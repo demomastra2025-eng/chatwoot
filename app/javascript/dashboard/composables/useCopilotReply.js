@@ -1010,6 +1010,19 @@ export function useCopilotReply({ syncSuggestions = false } = {}) {
       applyStartError(answer || {});
       return;
     }
+    if (answer.state.cached) {
+      const remaining = Math.max(0, 2000 - (Date.now() - localStartedAt.value));
+      await new Promise(resolve => {
+        setTimeout(resolve, remaining);
+      });
+      if (token.cancelled || myEpoch !== epoch) {
+        if (token.cancelled) {
+          ignoredRequestIds.add(answer.state.suggestion_request_id);
+          sendCancel(answer.state.suggestion_request_id, targetConversation);
+        }
+        return;
+      }
+    }
     applySuggestionState(answer.state);
     if (suggestionPhase.value === PHASE.REQUESTING) {
       // The state was refused (foreign conversation): do not hang

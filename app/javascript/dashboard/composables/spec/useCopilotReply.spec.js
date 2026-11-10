@@ -174,6 +174,53 @@ describe('useCopilotReply', () => {
   });
 
   describe('reply suggestion state machine', () => {
+    it('reveals a cached draft at two seconds from the click', async () => {
+      vi.useFakeTimers();
+      const copilot = create();
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: draftState({}, { cached: true }),
+      });
+      const started = copilot.startReplySuggestion();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(copilot.suggestionPhase.value).toBe('requesting');
+      await vi.advanceTimersByTimeAsync(1);
+      await started;
+      expect(copilot.suggestionPhase.value).toBe('draft');
+    });
+
+    it('cancels the server draft when cancelled during the cached animation', async () => {
+      vi.useFakeTimers();
+      const copilot = create();
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: draftState({}, { cached: true }),
+      });
+      const started = copilot.startReplySuggestion();
+      await vi.advanceTimersByTimeAsync(500);
+      copilot.cancelGeneration();
+      await vi.advanceTimersByTimeAsync(1500);
+      await started;
+      expect(mockCancelReplySuggestion).toHaveBeenCalledWith({
+        conversationId: 42,
+        suggestionRequestId: RUN,
+      });
+      expect(copilot.suggestionPhase.value).not.toBe('draft');
+    });
+
+    it('does not reveal a cached answer after switching conversations', async () => {
+      vi.useFakeTimers();
+      const copilot = create();
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: draftState({}, { cached: true }),
+      });
+      const started = copilot.startReplySuggestion();
+      await vi.advanceTimersByTimeAsync(500);
+      switchConversation(43);
+      copilot.reset(false);
+      await vi.advanceTimersByTimeAsync(1500);
+      await started;
+      expect(copilot.suggestionPhase.value).not.toBe('draft');
+    });
+
     it('goes start -> queued -> generating -> draft and fills the editor from the result only', async () => {
       const copilot = create();
       mockStartReplySuggestion.mockResolvedValueOnce({

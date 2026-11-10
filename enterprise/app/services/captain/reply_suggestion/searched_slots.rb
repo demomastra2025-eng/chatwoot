@@ -44,6 +44,20 @@ class Captain::ReplySuggestion::SearchedSlots
     @specialists.transform_values { |entry| { name: entry[:name], times: entry[:times].to_a.sort } }
   end
 
+  def starts(account:)
+    resources = Scheduling::Resource.where(account_id: account.id).index_by(&:id)
+    dated = days.filter_map do |resource_id, date, clock|
+      resource = resources[resource_id]
+      next unless resource
+
+      start = Time.find_zone!(resource.timezone).parse("#{date} #{clock}")
+      { 'resource_id' => resource_id, 'starts_at' => start.iso8601 }.merge(@requirements.fetch([resource_id, date, clock], {}))
+    end
+    dated + instants.map do |id, epoch|
+      { 'resource_id' => id, 'starts_at' => Time.at(epoch).utc.iso8601 }.merge(@requirements.fetch([id, epoch], {}))
+    end
+  end
+
   private
 
   # [resource_id, 'YYYY-MM-DD', 'HH:MM'] of every listed start.
@@ -61,6 +75,7 @@ class Captain::ReplySuggestion::SearchedSlots
   def read_data
     return if @days
 
+    @requirements = {}
     @days = Set.new
     @instants = Set.new
     @specialists = Hash.new { |hash, id| hash[id] = { name: nil, times: Set.new } }
@@ -84,32 +99,45 @@ class Captain::ReplySuggestion::SearchedSlots
     end
   end
 
-  def collect(node, depth)
+  def collect(node, depth, requirements = {})
     return if depth > MAX_DEPTH
 
     case node
-    when Hash then collect_hash(node.with_indifferent_access, depth)
-    when Array then node.each { |item| collect(item, depth + 1) }
-    when String then collect_json(node, depth)
+    when Hash then collect_hash(node.with_indifferent_access, depth, requirements)
+    when Array then node.each { |item| collect(item, depth + 1, requirements) }
+    when String then collect_json(node, depth, requirements)
     end
   end
 
-  def collect_hash(hash, depth)
-    add_day(hash) if hash[:times].is_a?(Array) && hash[:date].present?
-    add_instant(hash) if hash[:starts_at].present?
-    hash.each_value { |value| collect(value, depth + 1) }
+  def collect_hash(hash, depth, requirements)
+    requirements = requirements.merge(slot_requirements(hash))
+    add_day(hash, requirements) if hash[:times].is_a?(Array) && hash[:date].present?
+    add_instant(hash, requirements) if hash[:starts_at].present?
+    hash.each_value { |value| collect(value, depth + 1, requirements) }
   end
 
-  def collect_json(text, depth)
+  def slot_requirements(hash)
+    requirements = hash.slice(:duration_min, :service_id).stringify_keys
+    service_id = hash[:slots_service_id] || (hash[:service][:id] if hash[:service].is_a?(Hash))
+    requirements['service_id'] = service_id if service_id.present?
+    requirements
+  end
+
+  def collect_json(text, depth, requirements)
     stripped = text.lstrip
     return unless stripped.start_with?('{', '[')
 
-    collect(JSON.parse(stripped), depth + 1)
+    collect(JSON.parse(stripped), depth + 1, requirements)
   rescue JSON::ParserError
     nil
   end
 
-  def add_day(hash)
+  def remember_requirements(key, requirements)
+    previous = @requirements[key]
+    @requirements[key] = previous && previous != requirements ? { 'ambiguous' => true } : requirements
+  end
+
+  def add_day(hash, requirements)
     resource_id = hash[:resource_id].to_i
     name_specialist(resource_id, hash[:name])
     hash[:times].each do |time|
@@ -117,14 +145,16 @@ class Captain::ReplySuggestion::SearchedSlots
       next unless match
 
       clock = format('%<hour>02d:%<minute>s', hour: match[1].to_i, minute: match[2])
+      remember_requirements([resource_id, hash[:date].to_s, clock], requirements)
       @days << [resource_id, hash[:date].to_s, clock]
       @specialists[resource_id][:times] << clock
     end
   end
 
-  def add_instant(hash)
+  def add_instant(hash, requirements)
     start = Time.iso8601(hash[:starts_at].to_s)
     resource_id = hash[:resource_id].to_i
+    remember_requirements([resource_id, start.to_i], requirements)
     @instants << [resource_id, start.to_i]
     name_specialist(resource_id, hash[:resource_name])
     zone = ActiveSupport::TimeZone[hash[:timezone].to_s]

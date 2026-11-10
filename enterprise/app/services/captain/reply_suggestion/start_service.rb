@@ -19,14 +19,17 @@ class Captain::ReplySuggestion::StartService
 
   pattr_initialize [:account!, :user!, :conversation!, :conversation_display_id!]
 
-  def perform
+  def perform(background: false)
+    @background = background
     code = precondition_error
     return reject(code) if code
 
     id = Captain::ReplySuggestion::RequestStore.new_id
-    holder = claim_active_lock(id)
+    holder = claim_active_lock(id) unless @background
     return reused(holder) if holder
 
+    cached = Captain::ReplySuggestion::BackgroundDraft.fresh(conversation, user.id) unless @background
+    return queue_run(id, cached: cached) if cached
     return release_and_reject(id, :busy) unless Captain::ReplySuggestion::RequestLocks.claim_account_slot(account.id, id)
 
     queue_run(id)
@@ -88,14 +91,19 @@ class Captain::ReplySuggestion::StartService
     Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record, reused: true).as_json)
   end
 
-  def queue_run(id)
+  def queue_run(id, cached: nil)
+    return deliver_cached(lock_owner(id), cached) if cached
+
     record = create_record(id)
+
     # The approval cards of this manager's earlier suggestions in the conversation go: the new suggestion prepares its own. Their
     # provisional sticky agent goes too («Повторить» over a draft or a notice is not a use of it): the confirmed one leads again.
-    Captain::ReplySuggestion::ActionApprovalService.discard_superseded!(
-      account_id: account.id, conversation_id: conversation.id, user_id: user.id, keep_request_id: id
-    )
-    Captain::ReplySuggestion::StickyAgent.withdraw_superseded!(conversation, user_id: user.id, keep_request_id: id)
+    unless @background
+      Captain::ReplySuggestion::ActionApprovalService.discard_superseded!(
+        account_id: account.id, conversation_id: conversation.id, user_id: user.id, keep_request_id: id
+      )
+    end
+    Captain::ReplySuggestion::StickyAgent.withdraw_superseded!(conversation, user_id: user.id, keep_request_id: id) unless @background
     Captain::ReplySuggestion::GenerateJob.perform_later(id)
     Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record, reused: false).as_json)
   rescue StandardError
@@ -103,11 +111,20 @@ class Captain::ReplySuggestion::StartService
     raise
   end
 
+  def deliver_cached(record, cached)
+    Captain::ReplySuggestion::RequestLocks.release!(record)
+    record = Captain::ReplySuggestion::RequestStore.create!(cached.merge('background' => false))
+    Redis::Alfred.delete(Captain::ReplySuggestion::BackgroundDraft.key(conversation, user.id))
+    Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record).as_json.merge(cached: true))
+  end
+
   def create_record(id)
     engine = task_service.suggestion_engine
     Captain::ReplySuggestion::RequestStore.create!(
       lock_owner(id).merge(
-        'conversation_display_id' => conversation_display_id.to_i, 'engine' => engine[:engine],
+        'conversation_display_id' => conversation_display_id.to_i, 'engine' => engine[:engine], 'background' => @background,
+        'calendar_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.stamp(conversation) : nil),
+        'last_message_id' => Captain::ReplySuggestion::BackgroundDraft.messages(conversation).maximum(:id),
         'based_on_message_id' => based_on_message_id, 'budget_seconds' => Captain::ReplySuggestion.budget_seconds(router: routed?(engine))
       )
     )

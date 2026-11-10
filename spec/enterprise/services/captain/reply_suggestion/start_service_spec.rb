@@ -369,4 +369,25 @@ RSpec.describe Captain::ReplySuggestion::StartService do
       expect(Redis::Alfred.zcard(Captain::ReplySuggestion::RequestLocks.account_active_key(account.id))).to eq(0)
     end
   end
+
+  it 'delivers a validated background draft without queuing a second generation or holding a slot' do
+    allow(Captain::ReplySuggestion::BackgroundDraft).to receive(:fresh).and_return(
+      { 'id' => SecureRandom.uuid, 'account_id' => account.id, 'user_id' => agent.id, 'conversation_id' => conversation.id,
+        'conversation_display_id' => conversation.display_id, 'status' => 'draft',
+        'result' => { 'message' => 'Консультация стоит 15000.', 'pending_actions' => [] } }
+    )
+    expect(Captain::ReplySuggestion::GenerateJob).not_to receive(:perform_later)
+    result = service.perform
+    expect(result.body).to include(status: 'draft', cached: true)
+    expect(result.body.dig(:result, 'message')).to eq('Консультация стоит 15000.')
+    expect(Captain::ReplySuggestion::RequestLocks.claim_active(account.id, agent.id, conversation.id, 'probe')).to be_nil
+  end
+
+  it 'keeps a background request out of the manager latest-state pointer' do
+    result = service.perform(background: true)
+    expect(result.http_status).to eq(:accepted)
+    expect(Captain::ReplySuggestion::RequestStore.latest_id(account.id, agent.id, conversation.id)).to be_nil
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(result.body[:suggestion_request_id])
+    expect(record).to include('background' => true, 'status' => 'queued')
+  end
 end

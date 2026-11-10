@@ -25,8 +25,10 @@ module Captain::ReplySuggestion::RequestStore
         'result' => nil
       }.merge(attributes.stringify_keys)
       write!(record)
-      Redis::Alfred.set(latest_key(record['account_id'], record['user_id'], record['conversation_id']), record['id'],
-                        ex: Captain::ReplySuggestion::TTL_SECONDS)
+      unless record['background']
+        Redis::Alfred.set(latest_key(record['account_id'], record['user_id'], record['conversation_id']), record['id'],
+                          ex: Captain::ReplySuggestion::TTL_SECONDS)
+      end
       record
     end
 

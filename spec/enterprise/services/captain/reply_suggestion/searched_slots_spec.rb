@@ -139,4 +139,23 @@ RSpec.describe Captain::ReplySuggestion::SearchedSlots do
       expect(described_class.new({}).specialists).to eq({})
     end
   end
+
+  it 'retains duration and service identity when capturing dated live recheck evidence' do
+    account = create(:account)
+    resource = create(:scheduling_resource, account: account, timezone: almaty)
+    answer = { duration_min: 60, service_id: 123, days: [day(resource.id, '2026-11-20', '14:30')] }
+    context = context_with(['search_available_slots', { success: true, message: JSON.generate(answer) }])
+    expect(described_class.new(context).starts(account: account)).to include(
+      'resource_id' => resource.id, 'starts_at' => '2026-11-20T14:30:00+05:00', 'duration_min' => 60, 'service_id' => 123
+    )
+  end
+
+  it 'marks conflicting service durations for one start as unsafe to reuse' do
+    account = create(:account)
+    resource = create(:scheduling_resource, account: account, timezone: almaty)
+    first = { duration_min: 60, days: [day(resource.id, '2026-11-20', '14:30')] }
+    second = first.merge(duration_min: 30)
+    context = context_with(['search_available_slots', first], ['search_available_slots', second])
+    expect(described_class.new(context).starts(account: account).first['ambiguous']).to be(true)
+  end
 end

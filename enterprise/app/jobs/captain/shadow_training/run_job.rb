@@ -8,6 +8,8 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
     return unless @run
 
+    return compare_actual_draft if @run.comparison['source'] == 'background_draft'
+
     judge = Captain::ShadowTraining::LocalJudge.new
     return unless claim(judge, resume: resume)
     return update_owned!(status: 'pending_input', error_code: 'comparison_input_too_large') unless judge.representable?(@run)
@@ -26,6 +28,21 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
   end
 
   private
+
+  def compare_actual_draft
+    @run.with_lock do
+      recover_stale_phase!
+      return unless @run.status.in?(%w[queued awaiting_comparison])
+
+      Captain::ShadowTraining::Eligibility.ensure_run!(@run)
+      @execution_token = SecureRandom.uuid
+      @run.update!(status: 'comparing', execution_token: @execution_token, phase_started_at: Time.current)
+    end
+    comparison = Captain::ShadowTraining::Decider.compare(@run)
+    complete(comparison.merge('source' => 'background_draft'))
+  rescue Llm::DecisionChain::ExhaustedError
+    update_owned!(status: 'awaiting_comparison', error_code: 'semantic_gate_unavailable')
+  end
 
   def run_pipeline(judge)
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
@@ -100,6 +117,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
 
       create_candidates(comparison) if comparison.fetch('verdict') == 'discrepancy'
       @run.update!(status: 'completed', comparison: comparison, error_code: nil)
+      Captain::ShadowTraining::SupportWebhookJob.perform_later(@run.id) if comparison['verdict'] == 'discrepancy'
     end
   end
 

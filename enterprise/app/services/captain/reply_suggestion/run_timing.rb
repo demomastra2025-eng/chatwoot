@@ -20,7 +20,7 @@ module Captain::ReplySuggestion::RunTiming
   # One hash for the whole run: the service reads its timing from it, and a shortened deadline updates it (#deadline_shortened).
   def progress_context
     @progress_context ||= {
-      suggestion_request_id: @request_id, conversation_id: @state['conversation_display_id'],
+      background: @state['background'], suggestion_request_id: @request_id, conversation_id: @state['conversation_display_id'],
       started_at: Time.zone.parse(@state['started_at']), deadline_at: Time.zone.parse(@state['deadline_at']),
       budget_seconds: @state['budget_seconds']
     }

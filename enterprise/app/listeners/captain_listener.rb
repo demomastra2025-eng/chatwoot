@@ -14,9 +14,18 @@ class CaptainListener < BaseListener
     Captain::ReplySuggestion::StickyAgent::ManualReply.mark!(message)
     track_dismissal(message)
     capture_shadow_training(message)
+    prefetch_reply(message)
   end
 
   private
+
+  def prefetch_reply(message)
+    return unless message.incoming? && Captain::ShadowTraining::Eligibility.allowed?(message.account)
+
+    Captain::ReplySuggestion::PrefetchJob.perform_later(message.id)
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][CaptainListener] prefetch skipped: #{e.class}")
+  end
 
   def capture_shadow_training(message)
     Captain::ShadowTraining::CaptureService.call(message)

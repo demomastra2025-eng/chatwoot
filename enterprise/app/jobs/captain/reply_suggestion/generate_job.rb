@@ -114,8 +114,12 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
     record = RequestStore.finish!(@state, status: outcome[:outcome], result: Outcome.public_result(outcome),
                                           reason_code: Outcome.reason_code(outcome), duration_ms: run_duration_ms)
     @state = record
-    apply_side_effects(outcome)
-    broadcaster.result(record)
+    if @state['background']
+      Captain::ReplySuggestion::BackgroundDraft.store(record, calendar: @state['calendar_stamp'], last_message_id: @state['last_message_id'])
+    else
+      apply_side_effects(outcome)
+      broadcaster.result(record)
+    end
   end
 
   # A request that never ran (cancelled or lost in the queue, or killed) has its event too: exactly one per request.
@@ -196,7 +200,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
   end
 
   def broadcaster
-    @broadcaster ||= Captain::ReplySuggestion::Broadcaster.new(user: user)
+    @broadcaster ||= Captain::ReplySuggestion::Broadcaster.new(user: @state['background'] ? nil : user)
   end
 
   def account

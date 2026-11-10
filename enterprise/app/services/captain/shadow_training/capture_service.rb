@@ -49,12 +49,30 @@ class Captain::ShadowTraining::CaptureService
     scope = Captain::ChannelScope.for_conversation(@message.conversation)
     agents = Captain::AgentGraph.new(scope).candidates
     holder = Captain::Conversation::AgentOwnership.new(conversation: @message.conversation).current_assistant
+    record = actual_draft(inbound)
     Captain::ShadowTraining::Run.create!(
       account: @message.account, conversation: @message.conversation, user: @message.sender,
       assistant: (agents.first if agents.one?), inbound_message: inbound, human_message: @message,
-      human_reply: @message.content,
+      human_reply: @message.content, shadow_reply: record&.dig('result', 'message'),
+      comparison: record ? { 'source' => 'background_draft' } : {},
       snapshot: Captain::ShadowTraining::Snapshot.new(inbound, agents, current_assistant_id: holder&.id).call
     )
+  end
+
+  def actual_draft(inbound)
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(
+      Captain::ReplySuggestion::RequestStore.latest_id(@message.account_id, @message.sender_id, @message.conversation_id)
+    )
+    return record if draft_matches?(record, inbound)
+
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@message.conversation, @message.sender_id)
+    record = cached&.fetch('record', nil)
+    record if draft_matches?(record, inbound)
+  end
+
+  def draft_matches?(record, inbound)
+    record && record['status'] == 'draft' && record['based_on_message_id'] == inbound.id &&
+      Time.iso8601(record['finished_at']) <= @message.created_at
   end
 
   def messages

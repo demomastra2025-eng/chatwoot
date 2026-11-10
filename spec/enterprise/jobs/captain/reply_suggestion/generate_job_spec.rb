@@ -547,4 +547,14 @@ RSpec.describe Captain::ReplySuggestion::GenerateJob do
       end
     end
   end
+
+  it 'stores a background draft without publishing cable events or manager feedback' do
+    script_run { draft_outcome }
+    id = start_request(background: true)
+    expect(Captain::ReplySuggestion::BackgroundDraft).to receive(:store).with(hash_including('status' => 'draft'), any_args)
+    record = run_job(id)
+    expect(record['status']).to eq('draft')
+    expect(broadcasts).to be_empty
+    expect(feedback_events(id, 'generated')).to be_empty
+  end
 end

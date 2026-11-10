@@ -208,7 +208,7 @@ module Enterprise::Captain::ReplySuggestionService
       @conversation = conversation
       @user = user
       @progress_context = progress_context
-      @broadcaster = Captain::ReplySuggestion::Broadcaster.new(user: user)
+      @broadcaster = Captain::ReplySuggestion::Broadcaster.new(user: @progress_context.to_h[:background] ? nil : user)
       @turns = 0
       @tools_called = 0
       @steps = @tool_steps = @parallel_steps = @max_tools_in_step = 0
@@ -273,6 +273,7 @@ module Enterprise::Captain::ReplySuggestionService
           'council' => council_snapshot(payload),
           'handoffs' => @handoffs.presence,
           'routing' => @routing,
+          'background_slots' => @background_slots,
           'pending_actions' => resolve_pending_actions(payload).presence,
           'superseded_action_ids' => @superseded_action_ids.presence
         }.compact
@@ -372,6 +373,9 @@ module Enterprise::Captain::ReplySuggestionService
         event = Captain::ToolResult.error?(normalized) ? 'failed' : 'finish'
         append_step!(tool_name: tool_name, event: event, output: normalized, current_agent: actor&.dig('name'))
         capture_pending_actions!(context_wrapper&.context)
+        if @progress_context.to_h[:background]
+          @background_slots = Captain::ReplySuggestion::SearchedSlots.new(context_wrapper&.context).starts(account: @conversation.account)
+        end
         broadcast_progress!
       end
     end
