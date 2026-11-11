@@ -8,9 +8,9 @@ RSpec.describe 'Captain follow-up provider dispatch boundary', :captain_live_rol
 
   after { CommittedRowsCleanup.truncate! }
 
-  def in_thread(&)
+  def in_thread(&block)
     Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection(&)
+      ActiveRecord::Base.connection_pool.with_connection(&block)
     end
   end
 
@@ -100,13 +100,15 @@ RSpec.describe 'Captain follow-up provider dispatch boundary', :captain_live_rol
   def wait_for_signal(queue, worker, timeout: 10)
     Timeout.timeout(timeout) do
       loop do
-        return queue.pop(true)
-      rescue ThreadError
-        unless worker.alive?
-          result = worker.value
-          raise "Worker exited before signaling: #{result.inspect}"
+        begin
+          return queue.pop(true)
+        rescue ThreadError
+          unless worker.alive?
+            result = worker.value
+            raise "Worker exited before signaling: #{result.inspect}"
+          end
+          sleep 0.01
         end
-        sleep 0.01
       end
     end
   end
