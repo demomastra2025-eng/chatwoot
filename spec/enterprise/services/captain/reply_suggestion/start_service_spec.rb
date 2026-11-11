@@ -390,4 +390,35 @@ RSpec.describe Captain::ReplySuggestion::StartService do
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(result.body[:suggestion_request_id])
     expect(record).to include('background' => true, 'status' => 'queued')
   end
+
+  it 'serializes overlapping cache deliveries across users and consumes the draft once' do
+    drafts = Captain::ReplySuggestion::BackgroundDraft
+    actions = Captain::ReplySuggestion::ActionApprovalService
+    other = create(:user, account: account, role: :agent)
+    cached = { 'id' => SecureRandom.uuid, 'account_id' => account.id, 'user_id' => agent.id, 'conversation_id' => conversation.id,
+               'conversation_display_id' => conversation.display_id, 'status' => 'draft',
+               'result' => { 'message' => 'Cached draft', 'pending_actions' => [] } }
+    Redis::Alfred.set(drafts.key(conversation, agent.id), { record: cached }.to_json)
+    allow(drafts).to receive(:fresh) { |conv, user_id| drafts.read(conv, user_id)&.fetch('record') }
+    allow(actions).to receive(:activate_for_request!).and_wrap_original do |original, **kwargs|
+      # Both overlapping starts must stop before cache validation or active-lock takeover.
+      expect(start_for(agent).body).to include(error_code: 'busy')
+      expect(start_for(other).body).to include(error_code: 'busy')
+      original.call(**kwargs)
+    end
+
+    expect(service.perform.body).to include(cached: true, suggestion_request_id: cached['id'])
+    expect(Redis::Alfred.get(drafts.key(conversation, agent.id))).to be_nil
+    expect(service.perform.body).to include(status: 'queued')
+    expect(actions).to have_received(:activate_for_request!).once
+  end
+
+  it 'releases delivery and active locks if cached activation fails' do
+    drafts = Captain::ReplySuggestion::BackgroundDraft
+    allow(drafts).to receive(:fresh).and_return({ 'id' => SecureRandom.uuid })
+    allow(Captain::ReplySuggestion::ActionApprovalService).to receive(:activate_for_request!).and_raise(Redis::BaseError)
+    expect { service.perform }.to raise_error(Redis::BaseError)
+    allow(drafts).to receive(:fresh).and_return(nil)
+    expect(service.perform.body).to include(status: 'queued')
+  end
 end

@@ -151,9 +151,16 @@ class Captain::ReplySuggestion::ActionApprovalService
     # Hidden proposals enter the visible bank only when StartService delivers the checked draft.
     def activate_for_request!(account_id:, conversation_id:, request_id:)
       cards = pending_records(account_id, conversation_id, request_id: request_id)
-      cards.select { |card| card['background'] && card['suggestion_request_id'] == request_id }.each do |card|
-        update_record!(card.merge!('background' => false))
-        supersede_kept!({}, card)
+      cards.each do |card|
+        with_action_lock(card['action_id']) do
+          current = fetch_record(card['action_id'])
+          next unless current && pending_in?(current, account_id, conversation_id) &&
+                      current['background'] == true && current['suggestion_request_id'].to_s == request_id.to_s
+
+          update_record!(current.merge!('background' => false))
+          supersede_kept!({}, current)
+          card.replace(current)
+        end
       end
       Redis::Alfred.delete(background_index_key(account_id, conversation_id, request_id))
       { 'pending_actions' => pending_for(account_id: account_id, conversation_id: conversation_id, request_id: request_id),
@@ -228,11 +235,13 @@ class Captain::ReplySuggestion::ActionApprovalService
     # included. Cards that were already acted on stay as they are.
     def discard!(action_ids:, reason:)
       Array(action_ids).each do |action_id|
-        record = fetch_record(action_id)
-        next unless record && record['status'] == PENDING_STATUS
+        with_action_lock(action_id) do
+          record = fetch_record(action_id)
+          next unless record && record['status'] == PENDING_STATUS
 
-        update_record!(record.merge('status' => REJECTED_STATUS, 'rejected_at' => Time.current.iso8601, 'rejected_reason' => reason.to_s))
-        restore_replaced_kept!(record)
+          update_record!(record.merge('status' => REJECTED_STATUS, 'rejected_at' => Time.current.iso8601, 'rejected_reason' => reason.to_s))
+          restore_replaced_kept!(record)
+        end
       end
     end
 
@@ -296,6 +305,19 @@ class Captain::ReplySuggestion::ActionApprovalService
 
     def lock_key(action_id)
       "#{LOCK_PREFIX}:#{action_id}"
+    end
+
+    def with_action_lock(action_id)
+      key = lock_key(action_id)
+      token = SecureRandom.uuid
+      acquired = Redis::Alfred.set(key, token, nx: true, ex: LOCK_TTL)
+      raise InvalidStateError, 'Action is currently being processed' unless acquired
+
+      yield
+    ensure
+      if defined?(acquired) && acquired
+        Redis::Alfred.delete_if_value(key, token)
+      end
     end
 
     private
@@ -1360,17 +1382,7 @@ class Captain::ReplySuggestion::ActionApprovalService
     nil
   end
 
-  def with_action_lock(action_id)
-    key = self.class.lock_key(action_id)
-    token = SecureRandom.uuid
-    acquired = Redis::Alfred.set(key, token, nx: true, ex: LOCK_TTL)
-    raise InvalidStateError, 'Action is currently being processed' unless acquired
-
-    yield
-  ensure
-    if defined?(acquired) && acquired
-      current = Redis::Alfred.get(key)
-      Redis::Alfred.delete(key) if current == token
-    end
+  def with_action_lock(action_id, &)
+    self.class.with_action_lock(action_id, &)
   end
 end

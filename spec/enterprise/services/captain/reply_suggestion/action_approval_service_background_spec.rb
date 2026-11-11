@@ -89,4 +89,64 @@ RSpec.describe Captain::ReplySuggestion::ActionApprovalService do
     finish(Captain::ReplySuggestion::Outcome.draft(message: 'Draft', engine: 'agent'))
     expect(actions.fetch_record(hidden['action_id'])['status']).to eq('rejected')
   end
+
+  describe '.activate_for_request! interleaving' do
+    let(:account) { create(:account) }
+    let(:user) { create(:user, account: account) }
+    let(:conversation) { create(:conversation, account: account) }
+    let(:request_id) { SecureRandom.uuid }
+    let(:action_id) { SecureRandom.uuid }
+    let(:actions) { described_class }
+
+    def activate
+      actions.activate_for_request!(account_id: account.id, conversation_id: conversation.id, request_id: request_id)
+    end
+
+    before do
+      actions.store_record!({ 'action_id' => action_id, 'account_id' => account.id, 'conversation_id' => conversation.id,
+                              'suggestion_request_id' => request_id, 'background' => true, 'status' => 'pending', 'tool_name' => 'create_task' })
+    end
+
+    %w[rejected approved executing].each do |status|
+      it "preserves #{status} after another delivery and a manager decision overtake its snapshot" do
+        manager = actions.new(account: account, user: user, conversation_display_id: conversation.display_id)
+        allow(manager).to receive(:find_authorized_conversation!).and_return(conversation)
+        allow(manager).to receive(:publish_approval_event)
+        allow(manager).to receive(:resolve_execution_assistant!).and_return(instance_double(Captain::Assistant))
+        allow(manager).to receive(:execute_approved_action!) do |record:, **|
+          actions.store_record!(record.merge('status' => status))
+        end
+        interleaved = false
+        allow(actions).to receive(:pending_records).and_wrap_original do |original, *args, **kwargs|
+          snapshot = original.call(*args, **kwargs)
+          unless interleaved
+            interleaved = true
+            activate
+            status == 'rejected' ? manager.reject!(action_id: action_id) : manager.approve!(action_id: action_id)
+          end
+          snapshot
+        end
+
+        expect(activate['pending_actions']).to be_empty
+        expect(actions.fetch_record(action_id)).to include('status' => status, 'background' => false)
+      end
+    end
+
+    it 'uses the same action lock as manager decisions and leaves a busy card hidden' do
+      actions.with_action_lock(action_id) do
+        expect { activate }.to raise_error(described_class::InvalidStateError)
+        expect(actions.fetch_record(action_id)).to include('status' => 'pending', 'background' => true)
+      end
+      expect(activate['pending_actions'].pluck('action_id')).to eq([action_id])
+    end
+
+    it 'rechecks ownership and request identity after reading the index' do
+      allow(actions).to receive(:with_action_lock).and_wrap_original do |original, id, &block|
+        actions.update_record!(actions.fetch_record(id).merge('suggestion_request_id' => 'another-request'))
+        original.call(id, &block)
+      end
+      activate
+      expect(actions.fetch_record(action_id)['background']).to be(true)
+    end
+  end
 end

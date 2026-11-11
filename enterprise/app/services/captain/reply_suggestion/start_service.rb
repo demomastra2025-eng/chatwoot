@@ -24,6 +24,23 @@ class Captain::ReplySuggestion::StartService
     code = precondition_error
     return reject(code) if code
 
+    return start_run if @background
+
+    # This lock precedes every action lock and covers cache validation, publication and consumption.
+    key = "#{Captain::ReplySuggestion::RequestStore::PREFIX}:draft_delivery:#{account.id}:#{conversation.id}"
+    lock = Redis::LockManager.new
+    return reject(:busy) unless lock.lock(key, Captain::ReplySuggestion.active_lock_ttl_seconds)
+
+    begin
+      start_run
+    ensure
+      lock.unlock(key)
+    end
+  end
+
+  private
+
+  def start_run
     id = Captain::ReplySuggestion::RequestStore.new_id
     holder = claim_active_lock(id) unless @background
     return reused(holder) if holder
@@ -34,8 +51,6 @@ class Captain::ReplySuggestion::StartService
 
     queue_run(id)
   end
-
-  private
 
   def precondition_error
     code = task_service.start_error_code
@@ -111,8 +126,7 @@ class Captain::ReplySuggestion::StartService
     raise
   end
 
-  def deliver_cached(record, cached)
-    Captain::ReplySuggestion::RequestLocks.release!(record)
+  def deliver_cached(owner, cached)
     activated = Captain::ReplySuggestion::ActionApprovalService.activate_for_request!(
       account_id: account.id, conversation_id: conversation.id, request_id: cached['id']
     )
@@ -122,6 +136,8 @@ class Captain::ReplySuggestion::StartService
     record = Captain::ReplySuggestion::RequestStore.create!(cached.merge('background' => false))
     Redis::Alfred.delete(Captain::ReplySuggestion::BackgroundDraft.key(conversation, user.id))
     Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record).as_json.merge(cached: true))
+  ensure
+    Captain::ReplySuggestion::RequestLocks.release!(owner)
   end
 
   def create_record(id)
