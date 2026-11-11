@@ -25,6 +25,19 @@ class Captain::ReplySuggestion::HistoryBuilder
     history
   end
 
+  # Reuse requires a real boundary before the reference answer, never just a cutoff flag.
+  def self.safe_for_shadow?(record, inbound:, human:)
+    return false unless record && record['history_cutoff']
+    return false unless record.values_at('account_id', 'conversation_id', 'based_on_message_id') ==
+                        [inbound.account_id, inbound.conversation_id, inbound.id]
+
+    anchor = Captain::Conversation::ControlService.messages_scope(inbound.conversation).find_by(id: record['last_message_id'])
+    return false unless anchor
+
+    boundary = [anchor.created_at, anchor.id]
+    (boundary <=> [inbound.created_at, inbound.id]) <= 0 && (boundary <=> [human.created_at, human.id]).negative?
+  end
+
   private
 
   def history_messages
@@ -47,7 +60,7 @@ class Captain::ReplySuggestion::HistoryBuilder
     anchor = scope.find_by(id: record['last_message_id'])
     return scope.none unless anchor
 
-    scope.where('(messages.created_at, messages.id) <= (?, ?)', anchor.created_at, anchor.id)
+    scope.where('(messages.created_at, messages.id) <= (?, ?)', record['history_anchor_created_at'] || anchor.created_at, anchor.id)
   end
 
   def describe_images(messages)

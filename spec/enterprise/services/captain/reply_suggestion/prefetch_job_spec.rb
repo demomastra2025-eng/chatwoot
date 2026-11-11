@@ -10,7 +10,7 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
     service = instance_double(Captain::ReplySuggestion::StartService)
     expect(Captain::ShadowTraining::Decider).to receive(:substantive?).once.and_return(true)
     expect(Captain::ReplySuggestion::StartService).to receive(:new).once.and_return(service)
-    expect(service).to receive(:perform).with(background: true)
+    expect(service).to receive(:perform).with(background: true, inbound_message: incoming)
                                         .and_return(Captain::ReplySuggestion::StartService::Result.new(:accepted,
                                                                                                        { suggestion_request_id: 'prefetch-test' }))
     2.times { described_class.perform_now(incoming.id) }

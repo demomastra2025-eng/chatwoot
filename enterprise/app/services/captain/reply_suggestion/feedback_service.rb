@@ -127,11 +127,25 @@ class Captain::ReplySuggestion::FeedbackService
     return if suggestion_request_id.blank?
 
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(suggestion_request_id)
+    record ||= expired_feedback_record if outcome == 'thumbs_down'
     # The state lives 30 minutes; a manager who edits the draft for longer still has the text they sent recorded.
     return if record.nil? && outcome == 'sent'
     raise NotFoundError unless owned?(record)
 
     record
+  end
+
+  def expired_feedback_record
+    record = Captain::ReplySuggestion::RequestStore.feedback_context(suggestion_request_id)
+    raise NotFoundError unless owned?(record) && valid_feedback_inbound?(record)
+
+    record
+  end
+
+  def valid_feedback_inbound?(record)
+    conversation&.account_id == account.id &&
+      conversation.messages.exists?(id: record['based_on_message_id'], account_id: account.id,
+                                    message_type: :incoming, private: false, sender_type: 'Contact', sender_id: conversation.contact_id)
   end
 
   def owned?(record)

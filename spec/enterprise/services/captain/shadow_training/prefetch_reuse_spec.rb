@@ -28,7 +28,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     human
     allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with('synthetic-request').and_return(
       'id' => 'synthetic-request', 'status' => 'draft', 'account_id' => account.id, 'conversation_id' => conversation.id,
-      'based_on_message_id' => inbound.id, 'history_cutoff' => true, 'finished_at' => 1.minute.from_now.iso8601,
+      'based_on_message_id' => inbound.id, 'last_message_id' => inbound.id, 'history_cutoff' => true, 'finished_at' => 1.minute.from_now.iso8601,
       'result' => { 'message' => '1000' }
     )
     allow(Captain::ShadowTraining::Decider).to receive(:compare).and_return('verdict' => 'equivalent')

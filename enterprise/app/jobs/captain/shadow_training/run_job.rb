@@ -77,7 +77,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
 
     record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id] &&
       record.dig('result', 'message').present? &&
-      (record['history_cutoff'] || Time.iso8601(record['finished_at']) <= @run.human_message.created_at)
+      Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @run.human_message)
   end
 
   def compare_actual_draft(resume: false)

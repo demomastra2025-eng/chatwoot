@@ -19,8 +19,9 @@ class Captain::ReplySuggestion::StartService
 
   pattr_initialize [:account!, :user!, :conversation!, :conversation_display_id!]
 
-  def perform(background: false)
+  def perform(background: false, inbound_message: nil)
     @background = background
+    @inbound_message = inbound_message
     code = precondition_error
     return reject(code) if code
 
@@ -148,13 +149,15 @@ class Captain::ReplySuggestion::StartService
 
   def create_record(id)
     engine = task_service.suggestion_engine
+    anchor = history_anchor
     Captain::ReplySuggestion::RequestStore.create!(
       lock_owner(id).merge(
         'conversation_display_id' => conversation_display_id.to_i, 'engine' => engine[:engine], 'background' => @background,
         'history_cutoff' => true,
         'calendar_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.stamp(conversation) : nil),
-        'last_message_id' => Captain::ReplySuggestion::BackgroundDraft.messages(conversation).maximum(:id),
-        'based_on_message_id' => based_on_message_id, 'budget_seconds' => Captain::ReplySuggestion.budget_seconds(router: routed?(engine))
+        'last_message_id' => anchor&.id, 'history_anchor_created_at' => anchor&.created_at&.utc&.iso8601(6),
+        'based_on_message_id' => based_on_message_id,
+        'budget_seconds' => Captain::ReplySuggestion.budget_seconds(router: routed?(engine))
       )
     )
   end
@@ -173,8 +176,14 @@ class Captain::ReplySuggestion::StartService
     { 'id' => id, 'account_id' => account.id, 'user_id' => user.id, 'conversation_id' => conversation.id }
   end
 
-  # The latest customer message of the person, in whichever conversation of the thread it came (see StatePresenter.stale?).
+  def history_anchor
+    @inbound_message || Captain::ReplySuggestion::BackgroundDraft.messages(conversation).reorder(created_at: :desc, id: :desc).first
+  end
+
+  # The latest customer message across the thread (see StatePresenter.stale?).
   def based_on_message_id
+    return @inbound_message.id if @inbound_message
+
     Captain::ReplySuggestion::StatePresenter.customer_messages(conversation).maximum(:id)
   end
 end

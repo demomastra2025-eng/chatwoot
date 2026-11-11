@@ -7,7 +7,8 @@ require 'securerandom'
 #
 # One writer: StartService creates the record, the job (GenerateJob) is the only one that changes it afterwards. The cancel flag,
 # the consumed flag and the progress snapshot are separate keys, so no endpoint ever rewrites the main record (no lost updates).
-module Captain::ReplySuggestion::RequestStore
+module Captain::ReplySuggestion::RequestStore # rubocop:disable Metrics/ModuleLength
+  FEEDBACK_TTL = 24.hours.to_i
   PREFIX = 'captain:reply_suggestion'
   ACTIVE_STATUSES = %w[queued running].freeze
   TERMINAL_STATUSES = %w[draft no_reply human_needed failed cancelled].freeze
@@ -25,6 +26,10 @@ module Captain::ReplySuggestion::RequestStore
         'result' => nil
       }.merge(attributes.stringify_keys)
       write!(record)
+      # Keep only ownership and the exact turn after the short-lived generation state expires.
+      Redis::Alfred.set(feedback_key(record['id']),
+                        JSON.generate(record.slice('id', 'account_id', 'user_id', 'conversation_id', 'based_on_message_id')),
+                        ex: FEEDBACK_TTL)
       unless record['background']
         Redis::Alfred.set(latest_key(record['account_id'], record['user_id'], record['conversation_id']), record['id'],
                           ex: Captain::ReplySuggestion::TTL_SECONDS)
@@ -63,6 +68,14 @@ module Captain::ReplySuggestion::RequestStore
       view = Captain::ReplySuggestion::RequestView.apply(record, now: now)
       view['progress'] = read_progress(id) if ACTIVE_STATUSES.include?(view['status'])
       view
+    end
+
+    def feedback_context(id)
+      raw = Redis::Alfred.get(feedback_key(id))
+      parsed = JSON.parse(raw) if raw.present?
+      parsed if parsed.is_a?(Hash)
+    rescue JSON::ParserError
+      nil
     end
 
     def latest_id(account_id, user_id, conversation_id)
@@ -120,6 +133,7 @@ module Captain::ReplySuggestion::RequestStore
       Redis::Alfred.exists?(consumed_key(id))
     end
 
+    def feedback_key(id) = "#{PREFIX}:feedback:#{id}"
     def key(id) = "#{PREFIX}:req:#{id}"
     def progress_key(id) = "#{PREFIX}:progress:#{id}"
     def cancel_key(id) = "#{PREFIX}:cancel:#{id}"

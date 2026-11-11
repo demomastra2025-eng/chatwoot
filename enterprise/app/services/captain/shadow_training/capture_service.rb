@@ -98,7 +98,7 @@ class Captain::ShadowTraining::CaptureService
 
   def draft_matches?(record, inbound)
     record && record['status'] == 'draft' && record['based_on_message_id'] == inbound.id &&
-      (record['history_cutoff'] || Time.iso8601(record['finished_at']) <= @message.created_at)
+      Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @message)
   end
 
   def messages

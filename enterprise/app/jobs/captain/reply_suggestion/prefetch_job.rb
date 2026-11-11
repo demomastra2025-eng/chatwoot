@@ -16,7 +16,8 @@ class Captain::ReplySuggestion::PrefetchJob < ApplicationJob
     return clear_prefetch(message) unless eligible?(message.reload)
 
     result = Captain::ReplySuggestion::StartService.new(account: message.account, user: user, conversation: conversation,
-                                                        conversation_display_id: conversation.display_id).perform(background: true)
+                                                        conversation_display_id: conversation.display_id)
+                                                   .perform(background: true, inbound_message: message)
     pin_request(message, result)
   rescue Llm::DecisionChain::ExhaustedError
     # An unavailable optional gate never prevents a manager's explicit request.

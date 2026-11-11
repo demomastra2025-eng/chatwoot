@@ -28,6 +28,60 @@ RSpec.describe Captain::ReplySuggestion::FeedbackService do
     LlmEvent.where(event_name: 'llm.copilot.feedback', status: status).sole
   end
 
+  describe 'feedback after the request expires' do
+    let!(:inbound) { create(:message, conversation: conversation, sender: conversation.contact, content: 'Original question') }
+    let(:record) do
+      store.create!('account_id' => account.id, 'conversation_id' => conversation.id, 'user_id' => agent.id,
+                    'based_on_message_id' => inbound.id)
+    end
+
+    before do
+      account.update!(shadow_training_settings: { mode: 'custom', percentage: 1 })
+      inbound.update!(shadow_training_sampled: false)
+      create(:message, conversation: conversation, sender: agent, message_type: :outgoing, content: 'Human reply')
+      allow(Redis::Alfred).to receive(:set).and_call_original
+      id = record['id']
+      Redis::Alfred.delete(store.key(id))
+      allow(Captain::CopilotFeedbackRecorder).to receive(:record!)
+    end
+
+    it 'captures the original turn idempotently even after another incoming message' do
+      create(:message, conversation: conversation, sender: conversation.contact, content: 'Different turn')
+      expect(Redis::Alfred).to have_received(:set).with(store.feedback_key(record['id']), kind_of(String), ex: 24.hours.to_i)
+      travel_to(31.minutes.from_now) { 2.times { perform('thumbs_down') } }
+      expect(Captain::ShadowTraining::Run.where(inbound_message_id: inbound.id).count).to eq(1)
+      expect(inbound.reload.shadow_training_capture_reason).to eq('thumbs_down')
+    end
+
+    it 'rejects a different user, conversation, or account' do
+      [
+        { user: create(:user, account: account) },
+        { conversation: create(:conversation, account: account) },
+        { account: create(:account) }
+      ].each do |override|
+        expect do
+          described_class.new(account: account, user: agent, conversation: conversation, outcome: 'thumbs_down',
+                              copilot_action: 'reply_suggestion', suggestion_request_id: record['id'], **override).perform
+        end.to raise_error(described_class::NotFoundError)
+      end
+      expect(Captain::ShadowTraining::Run.count).to eq(0)
+    end
+
+    it 'rejects a saved link to an incoming message from another conversation' do
+      foreign = create(:message, message_type: :incoming)
+      context = store.feedback_context(record['id']).merge('based_on_message_id' => foreign.id)
+      Redis::Alfred.set(store.feedback_key(record['id']), context.to_json, ex: 24.hours.to_i)
+      expect { perform('thumbs_down') }.to raise_error(described_class::NotFoundError)
+      expect(Captain::ShadowTraining::Run.count).to eq(0)
+    end
+
+    it 'rejects a missing long-lived turn link' do
+      Redis::Alfred.delete(store.feedback_key(record['id']))
+      expect { perform('thumbs_down') }.to raise_error(described_class::NotFoundError)
+      expect(Captain::ShadowTraining::Run.count).to eq(0)
+    end
+  end
+
   describe 'generated, applied, sent, dismissed: what the manager did with the suggestion' do
     it 'records applied with the preview of the inserted text' do
       perform('applied', generated_text: suggestion_text)
