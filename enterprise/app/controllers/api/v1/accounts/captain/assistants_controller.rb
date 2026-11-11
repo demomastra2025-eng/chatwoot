@@ -4,7 +4,7 @@ class Api::V1::Accounts::Captain::AssistantsController < Api::V1::Accounts::Base
   VOICE_SETTINGS_SCALAR_FIELDS = (Telephony::AiVoice::VoiceSettingsDefaults::DEFAULTS.keys - VOICE_SETTINGS_ARRAY_FIELDS.keys).freeze
 
   before_action :current_account
-  before_action :hide_prompt_preview_from_clinics, only: [:voice_preview]
+  before_action :hide_prompt_preview_from_clinics, only: [:prompt_preview, :voice_preview]
   before_action -> { check_authorization(Captain::Assistant) }
 
   before_action :set_assistant, only: [:show, :update, :destroy, :playground, :avatar, :prompt_preview, :voice_preview]
@@ -18,7 +18,7 @@ class Api::V1::Accounts::Captain::AssistantsController < Api::V1::Accounts::Base
   end
 
   def show
-    return if @assistant.internal_assistant?
+    return if @assistant.internal_assistant? || !platform_access?
 
     model = @assistant.resolved_agent_model
     metadata = Llm::Models.feature_config(:assistant, account: Current.account, model_names: [model])
@@ -119,7 +119,11 @@ class Api::V1::Accounts::Captain::AssistantsController < Api::V1::Accounts::Base
 
   private
 
-  # The policy also needs the verified «Войти как» session to recognise a super admin inside a clinic.
+  def platform_access?
+    Captain::PromptInspectorAccess.allowed?(user: Current.user, impersonation: @super_admin_impersonation)
+  end
+
+  # Policies also need the verified platform impersonation context.
   def pundit_user
     super.merge(super_admin_impersonation: @super_admin_impersonation)
   end
@@ -153,7 +157,7 @@ class Api::V1::Accounts::Captain::AssistantsController < Api::V1::Accounts::Base
   end
 
   def with_model_metadata_snapshot(&)
-    return yield if @assistant&.internal_assistant?
+    return yield if @assistant&.internal_assistant? || !platform_access?
 
     Llm::Config.with_runtime_cache do
       Llm::OpenRouterModelCatalog.with_model_configs_snapshot do

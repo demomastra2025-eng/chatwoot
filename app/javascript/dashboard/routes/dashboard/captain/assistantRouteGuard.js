@@ -1,3 +1,4 @@
+import { canInspectCompiledPrompts } from 'dashboard/composables/captain/usePromptInspectorAccess';
 import store from '../../../store';
 import { isInternalAssistant } from '../../../store/captain/assistant';
 
@@ -36,3 +37,12 @@ export const redirectHiddenAssistant = async to => {
 };
 
 export default redirectHiddenAssistant;
+
+export const redirectPlatformOnly = to =>
+  canInspectCompiledPrompts({ currentUser: store.getters?.getCurrentUser })
+    ? true
+    : {
+        name: 'captain_agents_index',
+        params: { accountId: to.params.accountId },
+        replace: true,
+      };

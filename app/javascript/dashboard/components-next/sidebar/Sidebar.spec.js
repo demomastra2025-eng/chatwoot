@@ -153,10 +153,12 @@ const mountSidebar = async ({
   routeParams = {},
   routeQuery = {},
   routePath = null,
+  platform = false,
 }) => {
   mocks.user = {
     id: 7,
     name: 'Employee',
+    captain_platform_access: platform,
     accounts: [{ id: ACCOUNT_ID, permissions }],
   };
   const mergedParams = { accountId: String(ACCOUNT_ID), ...routeParams };
@@ -345,7 +347,6 @@ describe('Sidebar', () => {
       'Channels',
       'Knowledge Base',
       'Documents',
-      'Tools',
       'AI Settings',
     ];
 
@@ -373,6 +374,17 @@ describe('Sidebar', () => {
       ).not.toContain('Settings Captain');
     });
 
+    it('shows tools only for verified platform access', async () => {
+      const wrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'captain_agents_index',
+        platform: true,
+      });
+      expect(captainChild(wrapper, 'Tools')?.to.name).toBe(
+        'captain_tools_index'
+      );
+    });
+
     it('links every item straight to its page', async () => {
       const wrapper = await mountSidebar({
         permissions: ADMINISTRATOR,
@@ -386,7 +398,6 @@ describe('Sidebar', () => {
         'captain_channels_index',
         'captain_assistants_responses_index',
         'captain_assistants_documents_index',
-        'captain_tools_index',
         'captain_ai_settings_index',
       ]);
       ADMIN_AI_ITEMS.forEach(name =>
@@ -428,7 +439,6 @@ describe('Sidebar', () => {
         'Agents',
         'Knowledge Base',
         'Documents',
-        'Tools',
       ]);
     });
   });

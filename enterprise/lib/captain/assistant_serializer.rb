@@ -29,7 +29,7 @@ class Captain::AssistantSerializer
     @assistant = assistant
     @user = user
     @impersonation = impersonation
-    @prompt_access = true
+    @prompt_access = Captain::PromptInspectorAccess.allowed?(user: user, impersonation: impersonation)
   end
 
   def profile
@@ -51,10 +51,11 @@ class Captain::AssistantSerializer
   end
 
   def api_payload
+    settings = Captain::AssistantConfigContract.effective_settings(@assistant, platform: @prompt_access)
     profile.merge(
       type: 'captain_assistant', config: config, avatar_url: @assistant.avatar_url,
       created_at: @assistant.created_at.to_i, updated_at: @assistant.updated_at.to_i,
-      effective_settings: Captain::AssistantConfigContract.effective_settings(@assistant),
+      effective_settings: settings,
       voice_inbox_ids: @assistant.voice_inbox_ids, legacy_scenario_id: @assistant.legacy_scenario_id,
       migration_warnings: [], outcome_reason_options: Captain::OutcomeReasonConfig.new(@assistant).normalized_settings
     )

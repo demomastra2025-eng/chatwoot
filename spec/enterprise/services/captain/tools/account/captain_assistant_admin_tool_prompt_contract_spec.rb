@@ -16,7 +16,7 @@ RSpec.describe Captain::Tools::Account::CaptainAssistantAdminTool do
     tools.each do |tool|
       service = tool.new(assistant, user: admin)
       result = tool == tools.first ? service.execute : service.execute(assistant_id: assistant.id)
-      expect(result).not_to include('Private instructions', '"description"')
+      expect(result).not_to include('Private instructions', '"description"', '"model"')
     end
   end
 

@@ -29,6 +29,15 @@ RSpec.describe Telephony::AiVoice::PlatformPolicy do
     end
   end
 
+  it 'keeps native model controls visible only to the platform' do
+    policy = described_class.new(account: account)
+    customer = create(:user, :administrator, account: account)
+    expect(policy.public_settings(user: customer)).not_to include(*described_class::RETIRED_FIELDS)
+    platform = policy.public_settings(user: create(:super_admin))
+    expect(platform).to include('delegation_model' => 'platform/text-model', 'model' => profile['model'])
+    expect(policy.resolve).to include('delegation_model' => 'platform/text-model')
+  end
+
   it 'preserves a compatible selected voice and canonicalizes its case' do
     expect(described_class.new(account: account, settings: { voice: 'Puck' }).resolve['voice']).to eq('puck')
   end

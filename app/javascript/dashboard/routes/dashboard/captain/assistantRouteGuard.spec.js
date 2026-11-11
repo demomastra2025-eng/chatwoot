@@ -2,17 +2,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   records: [],
+  getters: { getCurrentUser: {} },
   dispatch: vi.fn(),
 }));
 
 vi.mock('../../../store', () => ({
   default: {
+    getters: mocks.getters,
     state: { captainAssistants: { records: mocks.records } },
     dispatch: (...args) => mocks.dispatch(...args),
   },
 }));
 
-const { redirectHiddenAssistant } = await import('./assistantRouteGuard');
+const { redirectHiddenAssistant, redirectPlatformOnly } = await import(
+  './assistantRouteGuard'
+);
 
 const toRoute = assistantId => ({
   params: { accountId: '1', assistantId },
@@ -70,5 +74,19 @@ describe('redirectHiddenAssistant', () => {
       true
     );
     expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe('platform tools route', () => {
+  it.each([false, undefined, 'true'])(
+    'blocks customer access flag %s',
+    flag => {
+      mocks.getters.getCurrentUser = { captain_platform_access: flag };
+      expect(redirectPlatformOnly(toRoute('7'))).toEqual(listRedirect);
+    }
+  );
+  it('allows verified platform access', () => {
+    mocks.getters.getCurrentUser = { captain_platform_access: true };
+    expect(redirectPlatformOnly(toRoute('7'))).toBe(true);
   });
 });

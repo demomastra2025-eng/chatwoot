@@ -6,7 +6,7 @@ require 'rails_helper'
 RSpec.describe 'Captain custom tool admin copilot tools' do
   let(:account) { create(:account) }
   let(:assistant) { create(:captain_assistant, account: account, name: 'Main Bot') }
-  let(:admin) { create(:user, :administrator, account: account) }
+  let(:admin) { create(:super_admin).tap { |user| create(:account_user, account: account, user: user, role: :administrator) } }
   let(:custom_tool) do
     create(
       :captain_custom_tool,
@@ -40,6 +40,13 @@ RSpec.describe 'Captain custom tool admin copilot tools' do
       expect(payload['action']).to eq('list_captain_custom_tools')
       expect(payload['custom_tools'].pluck('id')).to eq([custom_tool.id])
       expect(payload['custom_tools'].first).to include('slug' => custom_tool.slug, 'enabled' => true, 'param_count' => 2)
+    end
+
+    it 'denies customer administrators even on direct execution' do
+      customer = create(:user, :administrator, account: account)
+      tool = described_class.new(assistant, user: customer)
+      expect(tool.active?).to be(false)
+      expect(tool.execute.to_s).to include('Tool is not active')
     end
 
     it 'rejects direct non-admin execution as defense in depth' do

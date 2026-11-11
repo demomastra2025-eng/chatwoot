@@ -11,7 +11,7 @@ class Accounts::PublicSettings
   ].freeze
   PLATFORM_KEYS = %w[captain_models captain_runtime captain_observability mcp_access].freeze
   PUBLIC_RUNTIME_KEYS = %w[
-    privacy_profile assistant_thinking_effort copilot_thinking_effort assistant_moderation copilot_moderation
+    privacy_profile assistant_moderation copilot_moderation
     openrouter_allow_model_fallbacks moderation_failure_mode prompt_injection_guardrail sensitive_info_guardrail
     assistant_prompt_injection_guardrail assistant_sensitive_info_guardrail copilot_prompt_injection_guardrail
     copilot_sensitive_info_guardrail knowledge_chunk_size trace_input_capture trace_output_capture openrouter_routing_strategy

@@ -54,10 +54,11 @@ class Captain::Tools::Account::CaptainAssistantAdminTool < Captain::Tools::Accou
   end
 
   def assistant_config_summary_payload(assistant)
+    platform = Captain::PromptInspectorAccess.allowed?(user: @user)
     {
       feature_faq: assistant.feature_faq,
       feature_memory: false,
-      effective_settings: Captain::AssistantConfigContract.effective_settings(assistant)
+      effective_settings: Captain::AssistantConfigContract.effective_settings(assistant, platform: platform)
     }
   end
 

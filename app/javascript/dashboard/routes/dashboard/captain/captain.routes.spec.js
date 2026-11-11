@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../store', () => ({
   default: {
+    getters: { getCurrentUser: { captain_platform_access: true } },
     state: { captainAssistants: { records: mocks.records } },
     dispatch: (...args) => mocks.dispatch(...args),
   },

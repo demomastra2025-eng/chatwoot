@@ -57,6 +57,10 @@ class Api::V1::Accounts::Captain::CustomToolsController < Api::V1::Accounts::Bas
 
   private
 
+  def pundit_user
+    super.merge(super_admin_impersonation: @super_admin_impersonation)
+  end
+
   def set_custom_tool
     @custom_tool = account_custom_tools.find(params[:id])
   end

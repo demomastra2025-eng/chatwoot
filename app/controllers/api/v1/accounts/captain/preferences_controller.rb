@@ -76,8 +76,8 @@ class Api::V1::Accounts::Captain::PreferencesController < Api::V1::Accounts::Bas
         Llm::OpenRouterEndpointCatalog.with_endpoint_configs_snapshot do
           features = features_with_account_preferences
           {
-            providers: Llm::ProviderVisibilityPolicy.visible_providers,
-            models: visible_models_payload(features),
+            providers: platform_prompt_access? ? Llm::ProviderVisibilityPolicy.visible_providers : [],
+            models: platform_prompt_access? ? visible_models_payload(features) : {},
             features: features,
             runtime: runtime_with_account_preferences,
             observability: observability_with_account_preferences,
@@ -324,6 +324,8 @@ class Api::V1::Accounts::Captain::PreferencesController < Api::V1::Accounts::Bas
     account_features = preferences[:features] || {}
 
     Llm::Models.feature_keys.index_with do |feature_key|
+      next { enabled: account_features[feature_key] == true, managed: true } unless platform_prompt_access?
+
       selected_model = preferences.dig(:models, feature_key)
       config = client_feature_config(feature_key, selected_model)
       selected_diagnostics = if selected_model.present?
@@ -356,7 +358,10 @@ class Api::V1::Accounts::Captain::PreferencesController < Api::V1::Accounts::Bas
   end
 
   def runtime_metadata_payload
-    metadata = params[:client_metadata_only] == 'true' ? {} : Llm::ModelRegistryService.runtime_metadata(account: Current.account)
+    metadata = {}
+    if platform_prompt_access? && params[:client_metadata_only] != 'true'
+      metadata = Llm::ModelRegistryService.runtime_metadata(account: Current.account)
+    end
     metadata.merge(
       safety_defaults: safety_defaults_payload,
       web_access: web_access_metadata_payload,

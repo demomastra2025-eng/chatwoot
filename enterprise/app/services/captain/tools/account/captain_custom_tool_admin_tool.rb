@@ -8,7 +8,16 @@ class Captain::Tools::Account::CaptainCustomToolAdminTool < Captain::Tools::Acco
     title group_name description endpoint_url request_template response_template enabled allow_file_artifacts
   ].freeze
 
+  def active?
+    super && Captain::PromptInspectorAccess.allowed?(user: @user)
+  end
+
   private
+
+  def ensure_account_administrator!
+    super
+    ensure_platform_prompt_access!('custom_tools')
+  end
 
   def custom_tools_scope
     account.captain_custom_tools.order(updated_at: :desc)

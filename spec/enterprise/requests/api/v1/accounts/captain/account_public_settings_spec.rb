@@ -42,7 +42,7 @@ RSpec.describe 'Account public settings contract', type: :request do
     get "/api/v1/accounts/#{account.id}/captain/preferences?client_metadata_only=true", headers: admin.create_new_auth_token, as: :json
     expect(response).to have_http_status(:ok)
     expect(response.body).not_to include(marker)
-    expect(response.parsed_body.fetch('runtime')).to include('assistant_thinking_effort' => 'low')
+    expect(response.parsed_body.fetch('runtime')).not_to include('assistant_thinking_effort', 'copilot_thinking_effort')
   end
 
   it 'preserves the existing denial of Preferences to agents without exposing archived data' do

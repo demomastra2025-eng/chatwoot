@@ -4,6 +4,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
   let(:account) { create(:account) }
   let(:admin) { create(:user, account: account, role: :administrator) }
   let(:agent) { create(:user, account: account, role: :agent) }
+  let(:super_admin) { create(:super_admin).tap { |user| create(:account_user, account: account, user: user, role: :administrator) } }
 
   def json_response
     JSON.parse(response.body, symbolize_names: true)
@@ -89,7 +90,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
           .with(:assistant, account: account, model_names: ['vendor/saved-model'])
           .and_return(models: [metadata])
 
-        get "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}", headers: agent.create_new_auth_token, as: :json
+        get "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}", headers: super_admin.create_new_auth_token, as: :json
 
         expect(response).to have_http_status(:success)
         expect(json_response[:playground_model]).to eq(metadata)
@@ -101,7 +102,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
           .with(:assistant, account: account, model_names: ['vendor/default-model'])
           .and_return(models: [])
 
-        get "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}", headers: agent.create_new_auth_token, as: :json
+        get "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}", headers: super_admin.create_new_auth_token, as: :json
 
         expect(json_response[:playground_model]).to eq(
           id: 'vendor/default-model', supports_temperature: false, capabilities: [], reasoning_efforts: []
@@ -113,7 +114,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
         expect(Llm::OpenRouterModelCatalog).not_to receive(:model_configs)
         expect(Llm::OpenRouterEndpointCatalog).not_to receive(:endpoint_configs)
 
-        get "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}", headers: agent.create_new_auth_token, as: :json
+        get "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}", headers: super_admin.create_new_auth_token, as: :json
 
         expect(response).to have_http_status(:success)
         expect(json_response).not_to have_key(:playground_model)
@@ -147,7 +148,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
 
         it 'materializes each catalog and reads the provider config once while returning native model metadata' do
           path = "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}"
-          headers = agent.create_new_auth_token
+          headers = super_admin.create_new_auth_token
           allow(Llm::OpenRouterModelCatalog).to receive(:db_model_configs).and_call_original
           allow(Llm::OpenRouterEndpointCatalog).to receive(:db_endpoint_configs).and_call_original
           allow(InstallationConfig).to receive(:find_by).and_call_original
@@ -167,7 +168,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
 
         it 'observes changed model and endpoint metadata on the next request' do
           path = "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}"
-          headers = agent.create_new_auth_token
+          headers = super_admin.create_new_auth_token
           allow(Llm::OpenRouterModelCatalog).to receive(:db_model_configs).and_call_original
           allow(Llm::OpenRouterEndpointCatalog).to receive(:db_endpoint_configs).and_call_original
           allow(InstallationConfig).to receive(:find_by).and_call_original
@@ -495,7 +496,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
       create(:captain_assistant_response, assistant: assistant, account: account)
       get "/api/v1/accounts/#{account.id}/captain/assistants/tools",
           params: { assistant_id: assistant.id },
-          headers: admin.create_new_auth_token,
+          headers: super_admin.create_new_auth_token,
           as: :json
 
       expect(response).to have_http_status(:success)
@@ -568,7 +569,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
     it 'returns only selected tools for the requested assistant scope' do
       get "/api/v1/accounts/#{account.id}/captain/assistants/tools",
           params: { assistant_id: assistant.id, scope: 'assistant' },
-          headers: admin.create_new_auth_token,
+          headers: super_admin.create_new_auth_token,
           as: :json
 
       expect(response).to have_http_status(:success)

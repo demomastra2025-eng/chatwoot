@@ -1,25 +1,11 @@
 class Captain::CustomToolPolicy < ApplicationPolicy
   def index?
-    true
+    Captain::PromptInspectorAccess.allowed?(user: user, impersonation: user_context[:super_admin_impersonation])
   end
 
-  def show?
-    true
-  end
-
-  def create?
-    @account_user.administrator?
-  end
-
-  def update?
-    @account_user.administrator?
-  end
-
-  def test?
-    @account_user.administrator?
-  end
-
-  def destroy?
-    @account_user.administrator?
-  end
+  alias show? index?
+  alias create? index?
+  alias update? index?
+  alias test? index?
+  alias destroy? index?
 end

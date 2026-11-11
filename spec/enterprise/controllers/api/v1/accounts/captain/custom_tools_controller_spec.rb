@@ -2,7 +2,7 @@ require 'rails_helper'
 
 RSpec.describe 'Api::V1::Accounts::Captain::CustomTools', type: :request do
   let(:account) { create(:account) }
-  let(:admin) { create(:user, account: account, role: :administrator) }
+  let(:admin) { create(:super_admin).tap { |user| create(:account_user, account: account, user: user, role: :administrator) } }
   let(:agent) { create(:user, account: account, role: :agent) }
 
   def json_response
@@ -24,8 +24,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::CustomTools', type: :request do
             headers: agent.create_new_auth_token,
             as: :json
 
-        expect(response).to have_http_status(:success)
-        expect(json_response[:payload].length).to eq(3)
+        expect(response).to have_http_status(:unauthorized)
       end
     end
 
@@ -70,16 +69,14 @@ RSpec.describe 'Api::V1::Accounts::Captain::CustomTools', type: :request do
             headers: agent.create_new_auth_token,
             as: :json
 
-        expect(response).to have_http_status(:success)
-        expect(json_response[:id]).to eq(custom_tool.id)
-        expect(json_response[:title]).to eq(custom_tool.title)
+        expect(response).to have_http_status(:unauthorized)
       end
     end
 
     context 'when custom tool does not exist' do
       it 'returns not found status' do
         get "/api/v1/accounts/#{account.id}/captain/custom_tools/999999",
-            headers: agent.create_new_auth_token
+            headers: admin.create_new_auth_token
 
         expect(response).to have_http_status(:not_found)
       end

@@ -12,7 +12,7 @@ class Telephony::AiVoice::PlatformPolicy
 
   def self.schema(prompt_access: true)
     fields = DEFAULTS::DEFAULTS.transform_values { |value| value.is_a?(Array) ? [:scalar] : :scalar }
-    prompt_access ? fields : fields.except(*PROMPT_FIELDS)
+    prompt_access ? fields : fields.except(*PROMPT_FIELDS, *RETIRED_FIELDS)
   end
 
   def self.write_violation(settings, platform:, path: 'voice_settings')

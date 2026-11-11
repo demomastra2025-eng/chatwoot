@@ -1,4 +1,5 @@
 <script setup>
+import { canInspectCompiledPrompts } from 'dashboard/composables/captain/usePromptInspectorAccess';
 import { h, ref, computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { provideSidebarContext } from './provider';
@@ -1198,13 +1199,17 @@ const menuItems = computed(() => {
             activeOn: ['captain_assistants_documents_index'],
             to: accountScopedRoute('captain_assistants_documents_index'),
           },
-          {
-            name: 'Tools',
-            visibilityKey: 'Captain:Tools',
-            label: t('CAPTAIN.NAV.TOOLS'),
-            activeOn: ['captain_tools_index'],
-            to: accountScopedRoute('captain_tools_index'),
-          },
+          ...(canInspectCompiledPrompts({ currentUser: currentUser.value })
+            ? [
+                {
+                  name: 'Tools',
+                  visibilityKey: 'Captain:Tools',
+                  label: t('CAPTAIN.NAV.TOOLS'),
+                  activeOn: ['captain_tools_index'],
+                  to: accountScopedRoute('captain_tools_index'),
+                },
+              ]
+            : []),
           ...(checkPermissions(['administrator'])
             ? [
                 {

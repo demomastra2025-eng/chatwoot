@@ -1,7 +1,10 @@
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import { INSTALLATION_TYPES } from 'dashboard/constants/installationTypes';
 import { frontendURL } from '../../../helper/URLHelper';
-import { redirectHiddenAssistant } from './assistantRouteGuard';
+import {
+  redirectHiddenAssistant,
+  redirectPlatformOnly,
+} from './assistantRouteGuard';
 import {
   AGENT_PAGE_TABS,
   AI_SETTINGS_SECTION_HASHES,
@@ -16,14 +19,12 @@ import {
 const CaptainPageRouteView = () => import('./pages/CaptainPageRouteView.vue');
 const AgentsIndex = () => import('./agents/Index.vue');
 const AgentPage = () => import('./agents/AgentPage.vue');
-const PlaygroundIndex = () => import('./playground/Index.vue');
 const ChannelsIndex = () => import('./channels/Index.vue');
 const AiSettingsIndex = () => import('./aiSettings/Index.vue');
 const DocumentsIndex = () => import('./documents/Index.vue');
 const ResponsesIndex = () => import('./responses/Index.vue');
 const ResponsesPendingIndex = () => import('./responses/Pending.vue');
 const CustomToolsIndex = () => import('./tools/Index.vue');
-const ObservabilityIndex = () => import('./observability/Index.vue');
 
 const installationTypes = [
   INSTALLATION_TYPES.CLOUD,
@@ -116,6 +117,7 @@ const sharedKnowledgeRoutes = [
     path: frontendURL('accounts/:accountId/captain/tools'),
     component: CustomToolsIndex,
     name: 'captain_tools_index',
+    beforeEnter: redirectPlatformOnly,
     meta: metaV2,
   },
   {

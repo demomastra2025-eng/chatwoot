@@ -25,6 +25,36 @@ RSpec.describe Captain::AssistantConfigContract, type: :request do
     end
   end
 
+  it 'rejects the system instruction alias without partial writes' do
+    patch "#{path}/#{assistant.id}", params: { assistant: { system_instruction: 'Secret', active: false } },
+                                     headers: admin_headers, as: :json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(assistant.reload).to be_active
+  end
+
+  it 'protects every tools operation from both customer roles' do
+    tool = create(:captain_custom_tool, account: account)
+    [admin, agent].each do |user|
+      headers = user.create_new_auth_token
+      [['get', '/custom_tools'], ['get', "/custom_tools/#{tool.id}"], ['post', '/custom_tools'],
+       ['patch', "/custom_tools/#{tool.id}"], ['delete', "/custom_tools/#{tool.id}"], ['post', '/custom_tools/test'],
+       ['get', '/assistants/tools']].each do |verb, suffix|
+        public_send(verb, "/api/v1/accounts/#{account.id}/captain#{suffix}", headers: headers, as: :json)
+        expect(response).to have_http_status(:unauthorized)
+      end
+    end
+    expect(tool.reload).to be_persisted
+  end
+
+  %w[model temperature effort thinking_effort].each do |field|
+    it "rejects top-level #{field} before business changes" do
+      patch "#{path}/#{assistant.id}", params: { assistant: { 'name' => 'Must not save', field => 'override' } },
+                                       headers: admin_headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(assistant.reload.name).not_to eq('Must not save')
+    end
+  end
+
   it 'returns prompts to the platform team and permits a platform edit' do
     patch "#{path}/#{assistant.id}", params: { assistant: { description: 'Updated platform instructions' } },
                                      headers: platform.create_new_auth_token, as: :json
@@ -105,12 +135,22 @@ RSpec.describe Captain::AssistantConfigContract, type: :request do
     get "#{path}/#{assistant.id}", headers: admin_headers, as: :json
 
     expect(payload['config']).not_to include(*stored.keys)
-    expect(payload['effective_settings']).to include('model' => 'platform/model', 'feature_memory' => false, 'history_message_limit' => 40)
-    expect(assistant.reload.config).to include(stored)
+    expect(payload['effective_settings']).to include('feature_memory' => false, 'history_message_limit' => 40)
+    expect(payload).not_to have_key('playground_model')
+    expect(payload['effective_settings']).not_to have_key('model')
+    expect(assistant.resolved_agent_model).to eq('platform/model')
 
     patch "#{path}/#{assistant.id}", params: { assistant: { active: false } }, headers: admin_headers, as: :json
     expect(response).to have_http_status(:ok)
     expect(assistant.reload.config).to include(stored)
+  end
+
+  it 'redacts model catalogs and effort from customer preferences' do
+    get "/api/v1/accounts/#{account.id}/captain/preferences", headers: admin_headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(payload['models']).to eq({})
+    expect(payload['features'].values).to all(match('enabled' => be_in([true, false]), 'managed' => true))
+    expect(payload['runtime']).not_to include('assistant_thinking_effort', 'copilot_thinking_effort')
   end
 
   it 'rejects account model overrides for every conversational function' do

@@ -58,7 +58,9 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
       end
     end
 
-    context 'when it is an admin' do
+    context 'when it is a platform admin' do
+      let(:admin) { create(:super_admin).tap { |user| create(:account_user, account: account, user: user, role: :administrator) } }
+
       it 'returns captain config' do
         get "/api/v1/accounts/#{account.id}/captain/preferences",
             headers: admin.create_new_auth_token,
@@ -364,7 +366,9 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
       end
     end
 
-    context 'when it is an admin' do
+    context 'when it is a platform admin' do
+      let(:admin) { create(:super_admin).tap { |user| create(:account_user, account: account, user: user, role: :administrator) } }
+
       it 'rejects platform model writes: updates the captain_models an account may still choose' do
         put "/api/v1/accounts/#{account.id}/captain/preferences",
             headers: admin.create_new_auth_token,

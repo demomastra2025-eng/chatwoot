@@ -8,7 +8,7 @@ class Captain::AssistantPolicy < ApplicationPolicy
   end
 
   def tools?
-    @account_user.administrator?
+    voice_preview?
   end
 
   def context_fields?
@@ -35,9 +35,9 @@ class Captain::AssistantPolicy < ApplicationPolicy
     true
   end
 
-  # Read-only compiled prompt preview is available to account administrators and platform team.
+  # Compiled prompts belong to the platform team, including verified impersonation.
   def prompt_preview?
-    @account_user&.administrator? || Captain::PromptInspectorAccess.allowed?(user: user, impersonation: user_context[:super_admin_impersonation])
+    voice_preview?
   end
 
   def voice_preview?

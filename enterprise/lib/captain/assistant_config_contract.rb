@@ -41,6 +41,10 @@ module Captain::AssistantConfigContract
     return unless attributes.respond_to?(:key?)
 
     attributes = normalized_attributes(attributes)
+    top_level_settings_violation(attributes) || config_violation(attributes, platform: platform)
+  end
+
+  def self.config_violation(attributes, platform:)
     return unsupported_settings(['config']) if malformed_config?(attributes)
 
     restricted = platform_violation(attributes) unless platform
@@ -48,6 +52,11 @@ module Captain::AssistantConfigContract
     return restricted if restricted
 
     fields = Captain::AssistantSerializer.unknown_fields(attributes[:config])
+    unsupported_settings(fields) if fields.any?
+  end
+
+  def self.top_level_settings_violation(attributes)
+    fields = attributes.keys.map(&:to_s) & %w[model temperature effort thinking_effort]
     unsupported_settings(fields) if fields.any?
   end
 
@@ -74,21 +83,21 @@ module Captain::AssistantConfigContract
 
   def self.platform_violation(attributes)
     fields = voice_prompt_fields(attributes[:config]) + follow_up_prompt_fields(attributes[:config])
-    fields.unshift('description') if attributes.key?(:description)
+    fields.unshift(*%w[description system_instruction].select { |field| attributes.key?(field) })
     return { error: 'platform_managed_prompt', fields: fields } if fields.any?
 
     fields = platform_capability_fields(attributes[:config])
     { error: 'platform_managed_capabilities', fields: fields } if fields.any?
   end
 
-  def self.effective_settings(assistant)
+  def self.effective_settings(assistant, platform: false)
     settings = {
       voice_options: Telephony::AiVoice::PlatformPolicy::VOICE_OPTIONS,
       feature_memory: assistant.feature_memory,
       history_message_limit: assistant.history_message_limit_value,
       message_collapse_window_seconds: assistant.message_collapse_window_seconds_value
     }
-    settings[:model] = assistant.resolved_agent_model unless assistant.internal_assistant?
+    settings[:model] = assistant.resolved_agent_model if platform && !assistant.internal_assistant?
     settings
   end
 end
