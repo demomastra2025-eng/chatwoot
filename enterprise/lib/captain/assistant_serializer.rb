@@ -43,7 +43,10 @@ class Captain::AssistantSerializer
   def config
     schema = self.class.config_schema(prompt_access: @prompt_access)
     schema = schema.except('tool_access') if Captain::Capabilities.configured?(@assistant.config)
-    PublicJsonFields.project(@assistant.config, schema).merge(
+    projected = PublicJsonFields.project(@assistant.config, schema)
+    return projected if @assistant.internal_assistant?
+
+    projected.merge(
       'voice_settings' => Telephony::AiVoice::PlatformPolicy.new(
         account: @assistant.account, settings: @assistant.config.to_h['voice_settings']
       ).public_settings(user: @user, impersonation: @impersonation)
