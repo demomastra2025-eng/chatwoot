@@ -5,6 +5,13 @@ class Captain::ShadowTraining::CaptureService
     new(message).call
   end
 
+  def self.draft_assistant(record, agents)
+    id = record&.dig('result', 'agent', 'id')
+    return agents.find { |agent| agent.id.to_s == id.to_s } if id.present?
+
+    agents.first if agents.one?
+  end
+
   def initialize(message)
     @message = message
   end
@@ -66,7 +73,7 @@ class Captain::ShadowTraining::CaptureService
     record = actual_draft(inbound)
     Captain::ShadowTraining::Run.create!(
       account: @message.account, conversation: @message.conversation, user: @message.sender,
-      assistant: (agents.first if agents.one?), inbound_message: inbound, human_message: @message,
+      assistant: self.class.draft_assistant(record, agents), inbound_message: inbound, human_message: @message,
       human_reply: @message.content, shadow_reply: record&.dig('result', 'message'),
       comparison: comparison_source(inbound, record),
       snapshot: Captain::ShadowTraining::Snapshot.new(inbound, agents, current_assistant_id: holder&.id).call

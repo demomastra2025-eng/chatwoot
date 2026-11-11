@@ -69,7 +69,9 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
   def adopt_prefetch(record, inbound)
     return false unless usable_prefetch?(record, inbound)
 
-    @run.update!(shadow_reply: record.dig('result', 'message'), comparison: @run.comparison.merge('source' => 'background_draft'))
+    agents = Captain::AgentGraph.new(Captain::ChannelScope.for_conversation(@run.conversation)).candidates
+    actor = Captain::ShadowTraining::CaptureService.draft_assistant(record, agents)
+    @run.update!(assistant: actor, shadow_reply: record.dig('result', 'message'), comparison: @run.comparison.merge('source' => 'background_draft'))
   end
 
   def usable_prefetch?(record, inbound)
@@ -90,6 +92,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     end
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
     return update_owned!(status: 'skipped', error_code: 'non_substantive') unless semantic_substantive?
+
+    if @run.shadow_reply.present? && @run.assistant.nil?
+      return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown')
+    end
 
     if @run.shadow_reply.blank?
       return unless select_agent
