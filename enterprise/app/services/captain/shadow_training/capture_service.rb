@@ -9,7 +9,7 @@ class Captain::ShadowTraining::CaptureService
     id = record&.dig('result', 'agent', 'id')
     return agents.find { |agent| agent.id.to_s == id.to_s } if id.present?
 
-    agents.first if agents.one?
+    agents.first if record.nil? && agents.one?
   end
 
   def initialize(message)

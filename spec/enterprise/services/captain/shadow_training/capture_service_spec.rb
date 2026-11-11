@@ -17,4 +17,8 @@ RSpec.describe Captain::ShadowTraining::CaptureService do
   it 'does not guess an author for an unattributed multiagent draft' do
     expect(described_class.draft_assistant({ 'result' => {} }, [lead, author])).to be_nil
   end
+
+  it 'does not reassign an unattributed ready draft after routing shrinks to one agent' do
+    expect(described_class.draft_assistant({ 'result' => {} }, [author])).to be_nil
+  end
 end

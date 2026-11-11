@@ -5,6 +5,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
   let(:user) { create(:user, account: account) }
   let(:conversation) { create(:conversation, account: account) }
   let!(:inbound) { create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена?') }
+  let!(:assistant) { create(:captain_assistant, account: account) }
   let(:human) { create(:message, conversation: conversation, sender: user, message_type: :outgoing, content: '1000') }
   let(:run) do
     Captain::ShadowTraining::Run.create!(account: account, conversation: conversation, user: user,
@@ -29,7 +30,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with('synthetic-request').and_return(
       'id' => 'synthetic-request', 'status' => 'draft', 'account_id' => account.id, 'conversation_id' => conversation.id,
       'based_on_message_id' => inbound.id, 'last_message_id' => inbound.id, 'history_cutoff' => true, 'finished_at' => 1.minute.from_now.iso8601,
-      'result' => { 'message' => '1000' }
+      'result' => { 'message' => '1000', 'agent' => { 'id' => assistant.id } }
     )
     allow(Captain::ShadowTraining::Decider).to receive(:compare).and_return('verdict' => 'equivalent')
     described_class.perform_now(run.id)
