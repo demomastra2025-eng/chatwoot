@@ -3,6 +3,7 @@
 # Local evidence only. Never a reply suggestion, a session, or approved knowledge.
 class Captain::ShadowTraining::Run < ApplicationRecord
   self.table_name = 'captain_shadow_training_runs'
+  after_update_commit -> { Captain::RolloutRuntime.capture_shadow(self) }, if: :saved_change_to_comparison?
 
   belongs_to :account, class_name: '::Account'
   belongs_to :conversation, class_name: '::Conversation'

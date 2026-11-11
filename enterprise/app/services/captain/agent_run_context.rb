@@ -54,6 +54,11 @@ class Captain::AgentRunContext
 
   # The chosen agent takes the turn: its configuration, its runtime preferences and the public history (never another agent's
   # private retrievals or provider reasoning).
+  def isolate_session!(context)
+    @session = Captain::Conversation::AgentSession.new(conversation: @conversation, ephemeral: true)
+    context[:agent_session] = @session
+  end
+
   def activate(actor, context)
     state = context[:state] ||= {}
     previous_id = state[:assistant_id]

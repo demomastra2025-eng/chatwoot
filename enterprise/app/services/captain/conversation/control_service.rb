@@ -57,6 +57,7 @@ class Captain::Conversation::ControlService
 
         already_activated = previously_activated_owner == control_owner_identity &&
                             previously_activated_generation.to_i == control_owner.captain_control_generation.to_i
+        Captain::RolloutRuntime.human_takeover(conversation, emergency: actor.is_a?(::User))
         mirror_legacy_control_state(HUMAN_CONTROL)
         unless already_activated
           control_owner.captain_control_generation += 1

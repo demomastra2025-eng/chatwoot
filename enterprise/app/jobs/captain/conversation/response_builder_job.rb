@@ -120,7 +120,15 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     resolve_response_assistant!
     Current.executed_by = response_assistant
     attach_tool_trace_to_response!(tool_trace_steps)
+    if @response['rollout_draft']
+      create_private_note(@response['response']) if @response['response'].present?
+      return
+    end
     process_response
+    return unless response_assistant && v2_resolve_tool_fired? && @conversation.reload.resolved?
+
+    Captain::RolloutService.new(response_assistant).record!(conversation: @conversation, kind: 'success',
+                                                            source_key: "resolved:#{@conversation.id}")
   end
 
   # The agent the reply is sent as: the one that produced it, else the one that holds the conversation. nil: no agent produced it and
@@ -323,9 +331,19 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       @conversation.with_captain_control_lock do
         Telephony::AiVoice::AssistantAssignmentLock.acquire!(@conversation.inbox_id)
         ensure_response_fence_current!(stage: stage)
+        ensure_rollout_actors_live!
         yield
       end
     end
+  end
+
+  def ensure_rollout_actors_live!
+    contributors = Array(@response.to_h['council_contributors']).map { |actor| actor.to_h.with_indifferent_access[:id] }
+    ids = [response_assistant&.id, *contributors].compact.uniq
+    actors = ids.map { |id| channel_graph.find(id) || raise(Captain::Conversation::ControlGenerationStaleError, 'rollout_actor_missing') }
+    rollout_ids = actors.map { |actor| Captain::Rollout.for(actor).id }
+    Captain::Rollout.where(id: rollout_ids).order(:id).lock.load
+    actors.each { |actor| Captain::RolloutRuntime.ensure_live!(@conversation, actor) }
   end
 
   def sync_resolved_status_transition_fence!

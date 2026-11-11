@@ -32,6 +32,8 @@ class SendReplyJob < ApplicationJob
     message = Message.find(message_id)
     return unless message.outgoing?
 
+    return false if defined?(Captain::RolloutRuntime) && Captain::RolloutRuntime.block_message?(message)
+
     Outbound::PlaygroundDeliveryPolicy.ensure!(
       conversation: message.conversation,
       policy: Outbound::PlaygroundDeliveryPolicy.policy_for(conversation: message.conversation, message: message),

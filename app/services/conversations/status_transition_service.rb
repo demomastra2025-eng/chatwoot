@@ -72,6 +72,9 @@ class Conversations::StatusTransitionService
     changed = conversation.changed?
     conversation.save! if changed
 
+    if defined?(Captain::RolloutRuntime) && previous_status == 'pending' && target_status == 'open' && actor.is_a?(User)
+      Captain::RolloutRuntime.human_takeover(conversation, emergency: true)
+    end
     record_status_transition(previous_status, reason) if changed && status_changing
     publish_captain_control_release!
     true

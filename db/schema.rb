@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_03_010000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_11_050000) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -1174,6 +1174,46 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_03_010000) do
     t.datetime "updated_at", null: false
     t.index ["conversation_id"], name: "idx_reply_suggestion_identity_conversation"
     t.index ["request_id"], name: "idx_reply_suggestion_identity_request", unique: true
+  end
+
+  create_table "captain_rollout_enrollments", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.bigint "conversation_id", null: false
+    t.jsonb "cohort", default: {}, null: false
+    t.boolean "human_owned", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["conversation_id"], name: "index_captain_rollout_enrollments_on_conversation_id", unique: true
+  end
+
+  create_table "captain_rollout_evidence", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.bigint "assistant_id", null: false
+    t.bigint "conversation_id", null: false
+    t.bigint "message_id"
+    t.bigint "user_id"
+    t.string "source_key", null: false
+    t.string "kind", null: false
+    t.string "category"
+    t.text "correction"
+    t.datetime "resolved_at"
+    t.integer "generation", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "source_key"], name: "index_captain_rollout_evidence_on_account_id_and_source_key", unique: true
+    t.index ["assistant_id", "created_at"], name: "index_captain_rollout_evidence_on_assistant_id_and_created_at"
+  end
+
+  create_table "captain_rollouts", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.bigint "assistant_id", null: false
+    t.integer "percentage", default: 0, null: false
+    t.integer "generation", default: 0, null: false
+    t.datetime "stage_started_at", null: false
+    t.jsonb "pause", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "assistant_id"], name: "index_captain_rollouts_on_account_id_and_assistant_id", unique: true
   end
 
   create_table "captain_scenarios", force: :cascade do |t|

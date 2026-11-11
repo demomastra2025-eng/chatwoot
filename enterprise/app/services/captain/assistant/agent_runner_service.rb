@@ -108,6 +108,7 @@ class Captain::Assistant::AgentRunnerService
   def with_outcome_facts(response)
     return response unless response.is_a?(Hash)
 
+    response['rollout_draft'] = true if @rollout_draft
     response.merge('outcome_run_facts' => Captain::OutcomeFacts.from_run(@custom_guardrail_context, response))
   end
 
@@ -256,6 +257,7 @@ class Captain::Assistant::AgentRunnerService
     return routed_human_response(context) if @turn_decision&.human?
     return routed_no_reply_response if no_reply_without_runner?
 
+    configure_rollout_mode(context)
     time_phase('dispatch') { turn_dispatcher.prepare!(context) } if graph_run?
     # The chosen agent (or the acting agent of a council) holds the conversation now: a failure of its run answers as it.
     @acting_assistant_id = context[:acting_assistant_id] if context[:acting_assistant_id]
@@ -269,6 +271,28 @@ class Captain::Assistant::AgentRunnerService
 
   # Every agent of the channel is off, or several are on and none has a card to be chosen by (see Captain::AgentGraph#unavailable_reason):
   # nobody answers, and the turn ends through the technical-failure path (the conversation goes to staff with a note of the code).
+  def configure_rollout_mode(context)
+    return unless @conversation && @source.blank? && graph_run?
+
+    actors = rollout_actors(context)
+    return unless Captain::RolloutRuntime.draft?(@conversation, actors)
+
+    @rollout_draft = true
+    @source = 'reply_suggestion'
+    context[:state][:source] = @source
+    context[:state].delete(:captain_response_fence)
+    agent_run_context.isolate_session!(context)
+  end
+
+  def rollout_actors(context)
+    ids = if @turn_decision&.council?
+            @turn_decision.agent_ids
+          else
+            [@turn_decision&.agent_id || context[:acting_assistant_id]]
+          end
+    ids.filter_map { |id| agent_run_context.graph.find(id) }
+  end
+
   def nobody_can_answer?
     graph_run? && agent_run_context.graph.candidates.empty?
   end

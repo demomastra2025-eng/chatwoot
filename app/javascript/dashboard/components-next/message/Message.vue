@@ -36,6 +36,7 @@ import {
 } from './helpers/captainSender';
 import { isAttachmentConfirmedPurged } from 'dashboard/composables/useAttachmentAvailability';
 
+import AgentMessageFeedback from 'dashboard/components-next/captain/agent/AgentMessageFeedback.vue';
 import Avatar from 'next/avatar/Avatar.vue';
 import CaptainSenderAvatars from './CaptainSenderAvatars.vue';
 
@@ -840,6 +841,13 @@ provideMessageContext({
           <span class="i-lucide-smile-plus size-3.5 skip-context-menu" />
         </button>
       </div>
+      <AgentMessageFeedback
+        v-if="isCaptainAssistantSender(sender, senderType) && messageType === 1"
+        :assistant-id="Number(senderId || sender?.id)"
+        :message-id="id"
+        :conversation-id="conversationId"
+        class="[grid-area:meta]"
+      />
       <MessageError
         v-if="contentAttributes.externalError"
         class="[grid-area:meta]"

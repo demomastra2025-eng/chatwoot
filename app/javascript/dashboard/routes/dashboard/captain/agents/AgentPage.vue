@@ -22,6 +22,7 @@ import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import PageLayout from 'dashboard/components-next/captain/PageLayout.vue';
 import CaptainPaywall from 'dashboard/components-next/captain/pageComponents/Paywall.vue';
 import TabBar from 'dashboard/components-next/tabbar/TabBar.vue';
+import AgentReadiness from 'dashboard/components-next/captain/agent/AgentReadiness.vue';
 import AgentPageHeader from 'dashboard/components-next/captain/agent/AgentPageHeader.vue';
 import AgentInstructionTab from 'dashboard/components-next/captain/agent/AgentInstructionTab.vue';
 import AgentFollowUpsTab from 'dashboard/components-next/captain/agent/AgentFollowUpsTab.vue';
@@ -326,6 +327,7 @@ onBeforeUnmount(() => {
 
     <template #body>
       <div v-if="hasAssistant && draft" :key="assistant.id" class="pb-8">
+        <AgentReadiness :assistant-id="assistant.id" :can-advance="isAdmin" />
         <AgentInstructionTab
           v-if="canInspectPrompts && visitedTabs[TABS.INSTRUCTION]"
           v-show="activeTab === TABS.INSTRUCTION"

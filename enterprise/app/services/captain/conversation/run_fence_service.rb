@@ -26,6 +26,9 @@ class Captain::Conversation::RunFenceService
   def ensure_current!
     return if fence.blank?
 
+    if stage == 'tool_execution' && state[:source].to_s != 'reply_suggestion' && conversation
+      Captain::RolloutRuntime.ensure_live!(conversation, assistant)
+    end
     reason = stale_reason
     return if reason.blank?
 

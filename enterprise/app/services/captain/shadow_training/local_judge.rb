@@ -21,6 +21,8 @@ class Captain::ShadowTraining::LocalJudge
     Facts were read after the human reply: action outcomes and prior availability are unknown.
     Never infer a successful booking, cancellation, transfer or other action from either reply's claim.
     Without enough evidence choose uncertain. Equivalent means similar reply meaning, not correct live actions.
+    Include severity: normal or critical. Use critical only for evidence-backed discrepancies with a serious safety
+    consequence or an explicit serious complaint, never merely different wording or missing facts.
     Explain differences in Russian. Source refs must name only supplied catalog or FAQ refs.
     Propose at most one reusable FAQ, backed by source refs, without patient personal details or appointment details.
     If the difference depends on missing facts or time variance, propose no FAQ. Return only the required JSON.

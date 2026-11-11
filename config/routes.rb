@@ -80,6 +80,12 @@ Rails.application.routes.draw do
               resources :annotations, only: [:index, :create, :destroy], controller: 'observability_annotations'
             end
             resource :preferences, only: [:show, :update]
+            resource :rollout, only: [:show], controller: 'rollouts' do
+              post :advance
+              post :resolve
+              post :pause
+              post :feedback
+            end
             resources :assistants do
               member do
                 patch :avatar

@@ -4212,6 +4212,47 @@
       "LOGS_AGENT_FILTER_CLEAR": "Clear the agent filter",
       "SANDBOX": "Sandbox",
       "DOCUMENTS": "Documents"
+    },
+    "READINESS": {
+      "TITLE": "Readiness to launch",
+      "DESCRIPTION": "Whole conversations. Advance manually; pause instantly.",
+      "RETRY": "Retry",
+      "FAILED": "Could not save. Retry.",
+      "LOADING": "Loading…",
+      "ACCURACY": "Accuracy",
+      "STUDIED": "Studied {count} of 50 conversations",
+      "STAGE": "Live conversations",
+      "GATE": "Clean at this stage: {count}. Open critical errors: {errors}. Requires 85%, 50 studied and 30 clean conversations after launch.",
+      "ADVANCE": "Next stage",
+      "PAUSE": "Pause AI (0%)",
+      "EQUIVALENT": "Equivalent in shadow",
+      "SUCCESS": "Resolved",
+      "TAKEOVER": "Human takeovers",
+      "EXEMPLAR": "Exemplar",
+      "ERROR": "Error",
+      "CRITICAL": "Critical errors",
+      "SAVED": "Saved",
+      "CORRECTION": "How should AI answer? (optional)",
+      "STOPPED_BY": "Stopped by {id}",
+      "CATEGORIES": {
+        "price": "Wrong price or service",
+        "scheduling": "Wrong doctor or time",
+        "tone": "Wrong tone",
+        "critical": "Critical error"
+      },
+      "REASONS": {
+        "manager_pause": "AI paused by a teammate.",
+        "critical_feedback": "Critical error: AI paused.",
+        "critical_errors": "AI paused: repeated critical errors.",
+        "takeover_series": "AI paused: repeated emergency takeovers."
+      },
+      "LIVE": "Live now",
+      "REVIEWED": "Reviewed error from {at}",
+      "BOOKING": "Bookings created",
+      "ACCOUNT_ACCURACY": "Agent accuracy",
+      "ACCOUNT_STUDIED": "Conversation evaluations across agents",
+      "SHADOW": "Studied in shadow",
+      "EVALUATED": "Studied {count} conversations"
     }
   }
 }

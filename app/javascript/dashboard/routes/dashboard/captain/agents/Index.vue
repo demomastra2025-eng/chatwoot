@@ -10,6 +10,8 @@ import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import Button from 'dashboard/components-next/button/Button.vue';
 import PageLayout from 'dashboard/components-next/captain/PageLayout.vue';
 import CaptainPaywall from 'dashboard/components-next/captain/pageComponents/Paywall.vue';
+import { DsStatGroup } from 'dashboard/components-next/ds';
+import AgentReadiness from 'dashboard/components-next/captain/agent/AgentReadiness.vue';
 import AgentGalleryCard from 'dashboard/components-next/captain/agent/AgentGalleryCard.vue';
 import AgentNewTile from 'dashboard/components-next/captain/agent/AgentNewTile.vue';
 import AgentSwitchOffDialog from 'dashboard/components-next/captain/agent/AgentSwitchOffDialog.vue';
@@ -36,6 +38,7 @@ const isBulkToggling = ref(false);
 const pendingSwitchOff = ref(null);
 const switchOffText = ref('');
 
+const readiness = ref({});
 const uiFlags = useMapGetter('captainAssistants/getUIFlags');
 // getRecords already hides the internal assistants: only AI agents are listed.
 const assistants = useMapGetter('captainAssistants/getRecords');
@@ -58,6 +61,22 @@ const agents = computed(() =>
     );
   })
 );
+
+const readinessStats = computed(() => {
+  const rows = agents.value
+    .map(agent => readiness.value[agent.id])
+    .filter(Boolean);
+  const total = rows.reduce((sum, row) => sum + row.evaluated, 0);
+  const accuracy = total
+    ? Math.floor(
+        rows.reduce((sum, row) => sum + row.accuracy * row.evaluated, 0) / total
+      )
+    : 0;
+  return [
+    { label: t('CAPTAIN.READINESS.ACCOUNT_ACCURACY'), value: `${accuracy}%` },
+    { label: t('CAPTAIN.READINESS.ACCOUNT_STUDIED'), value: total },
+  ];
+});
 
 const enabledCount = computed(() => enabledAgentsCount(agents.value));
 const hasActiveAgents = computed(() => enabledCount.value > 0);
@@ -175,6 +194,10 @@ onMounted(() => {
 
     <template #body>
       <div class="flex flex-col gap-4 pb-6">
+        <DsStatGroup
+          v-if="Object.keys(readiness).length"
+          :items="readinessStats"
+        />
         <div
           v-if="agents.length"
           class="flex flex-wrap items-center justify-end gap-2"
@@ -202,6 +225,14 @@ onMounted(() => {
         >
           {{ t('CAPTAIN.GALLERY.EMPTY') }}
         </p>
+        <AgentReadiness
+          v-for="agent in agents"
+          :key="`readiness-${agent.id}`"
+          :assistant-id="agent.id"
+          :assistant-name="agent.name"
+          :can-advance="isAdmin"
+          @loaded="value => (readiness[agent.id] = value)"
+        />
         <div
           v-if="agents.length || canCreate"
           class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"

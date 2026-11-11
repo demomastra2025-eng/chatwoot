@@ -60,6 +60,7 @@ class Captain::Runtime::OperationGuard
       done = done_entry(result) if outcome == Captain::Runtime::ToolFailure::SUCCESS
       @session.finish_operation(@key, normalized, outcome: outcome, done: done)
       remember_done(done)
+      Captain::RolloutRuntime.capture_booking(@context, done, @key)
     end
   end
 
