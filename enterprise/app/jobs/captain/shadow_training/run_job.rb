@@ -96,6 +96,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') if @run.shadow_reply.present? && @run.assistant.nil?
 
     return unless native_draft_ready?
+
     comparison = Captain::ShadowTraining::Decider.compare(@run)
     complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
   rescue Llm::DecisionChain::ExhaustedError
