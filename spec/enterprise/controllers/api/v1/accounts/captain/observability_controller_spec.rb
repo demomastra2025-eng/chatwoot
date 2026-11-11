@@ -370,7 +370,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Observability', type: :request do
       expect(response.media_type).to start_with('text/plain')
       expect(response.content_type).to include('version=0.0.4')
       expect(response.body).to include("llm_events_total{account_id=\"#{account.id}\"} 1")
-      expect(response.body).to include("llm_requests_by_model_total{account_id=\"#{account.id}\",model=\"gpt-4.1-mini\"} 1")
+      expect(response.body).not_to include("llm_requests_by_model_total{account_id=\"#{account.id}\",model=\"gpt-4.1-mini\"} 1")
       expect(response.body).to include("llm_release_gate_status{account_id=\"#{account.id}\",status=\"insufficient_data\"} 1")
       expect(response.body).to include("llm_alerts_active_total{account_id=\"#{account.id}\"} 0")
     end

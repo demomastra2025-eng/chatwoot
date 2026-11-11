@@ -2,7 +2,7 @@ require 'rails_helper'
 
 RSpec.describe 'Api::V1::Accounts::Captain::McpServers', type: :request do
   let(:account) { create(:account) }
-  let(:admin) { create(:user, account: account, role: :administrator) }
+  let(:admin) { create(:super_admin).tap { |user| create(:account_user, account: account, user: user, role: :administrator) } }
   let(:agent) { create(:user, account: account, role: :agent) }
 
   def json_response
@@ -10,26 +10,9 @@ RSpec.describe 'Api::V1::Accounts::Captain::McpServers', type: :request do
   end
 
   describe 'GET /api/v1/accounts/:account_id/captain/mcp_servers' do
-    it 'returns redacted servers for agent users' do
-      create(
-        :captain_mcp_server,
-        account: account,
-        server_config: {
-          'url' => 'https://example.com/mcp',
-          'headers' => { 'Authorization' => 'Bearer token' }
-        }
-      )
-
-      get "/api/v1/accounts/#{account.id}/captain/mcp_servers",
-          headers: agent.create_new_auth_token,
-          as: :json
-
-      expect(response).to have_http_status(:success)
-      expect(json_response[:payload].length).to eq(1)
-      expect(json_response.dig(:payload, 0, :server_config)).to eq(
-        url: 'https://example.com/mcp',
-        headers: { Authorization: '[FILTERED]' }
-      )
+    it 'denies listing to client agents' do
+      get "/api/v1/accounts/#{account.id}/captain/mcp_servers", headers: agent.create_new_auth_token, as: :json
+      expect(response).to have_http_status(:forbidden)
     end
   end
 
@@ -41,10 +24,10 @@ RSpec.describe 'Api::V1::Accounts::Captain::McpServers', type: :request do
           headers: agent.create_new_auth_token,
           as: :json
 
-      expect(response).to have_http_status(:unauthorized)
+      expect(response).to have_http_status(:forbidden)
     end
 
-    it 'returns full server config for admins' do
+    it 'returns full server config for platform administrators' do
       server = create(
         :captain_mcp_server,
         account: account,
@@ -89,10 +72,10 @@ RSpec.describe 'Api::V1::Accounts::Captain::McpServers', type: :request do
            headers: agent.create_new_auth_token,
            as: :json
 
-      expect(response).to have_http_status(:unauthorized)
+      expect(response).to have_http_status(:forbidden)
     end
 
-    it 'creates a server for admins' do
+    it 'creates a server for platform administrators' do
       post "/api/v1/accounts/#{account.id}/captain/mcp_servers",
            params: valid_attributes,
            headers: admin.create_new_auth_token,
@@ -144,7 +127,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::McpServers', type: :request do
   end
 
   describe 'GET /api/v1/accounts/:account_id/captain/mcp_servers/:id/surface' do
-    it 'returns the admin-only MCP surface' do
+    it 'returns the platform-only MCP surface' do
       server = create(:captain_mcp_server, account: account)
       surface = {
         tools: [{ id: 'mcp__github__list_issues', title: 'List issues' }],
@@ -188,7 +171,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::McpServers', type: :request do
   end
 
   describe 'DELETE /api/v1/accounts/:account_id/captain/mcp_servers/:id/oauth_disconnect' do
-    it 'clears persisted oauth state for admins' do
+    it 'clears persisted oauth state for platform administrators' do
       server = create(
         :captain_mcp_server,
         account: account,

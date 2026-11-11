@@ -13,6 +13,10 @@ class Captain::Tools::Account::BaseObservabilityService < Captain::Tools::Accoun
 
   private
 
+  def formatted_payload(payload)
+    super(Captain::ObservabilityProjection.call(payload, platform: Captain::PromptInspectorAccess.allowed?(user: @user)))
+  end
+
   def time_range(since_value = nil, until_value = nil)
     until_time = parse_observability_time(until_value) || Time.current
     since_time = parse_observability_time(since_value) || (until_time - DEFAULT_LOOKBACK)

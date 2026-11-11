@@ -51,7 +51,6 @@ class Api::V1::Accounts::Captain::PreferencesController < Api::V1::Accounts::Bas
       return if performed?
 
       params_to_update = captain_params
-      remove_stale_installation_managed_model_overrides
       @current_account.captain_models = params_to_update[:captain_models] if params_to_update[:captain_models]
       @current_account.captain_features = params_to_update[:captain_features] if params_to_update[:captain_features]
       @current_account.captain_runtime = params_to_update[:captain_runtime] if params_to_update[:captain_runtime]
@@ -168,7 +167,7 @@ class Api::V1::Accounts::Captain::PreferencesController < Api::V1::Accounts::Bas
   end
 
   def merged_captain_models
-    existing_models = @current_account.captain_models.to_h.except(*INSTALLATION_MANAGED_MODEL_KEYS)
+    existing_models = @current_account.captain_models.to_h
     existing_models.merge(permitted_captain_models)
   end
 
@@ -190,14 +189,6 @@ class Api::V1::Accounts::Captain::PreferencesController < Api::V1::Accounts::Bas
       migrated_model = Llm::OpenRouterModelMigration.resolve(model_name, feature: feature_key, account: @current_account)
       [model_name, migrated_model].compact_blank.none? { |candidate| Llm::Models.model_selectable_for_feature?(feature_key, candidate) }
     end.keys
-  end
-
-  # Values stored before a model became platform-managed are ignored at runtime; they are dropped on the next
-  # save of the preferences so that the account validation does not trip over them.
-  def remove_stale_installation_managed_model_overrides
-    current_models = @current_account.captain_models.to_h
-    normalized_models = current_models.except(*INSTALLATION_MANAGED_MODEL_KEYS)
-    @current_account.captain_models = normalized_models if normalized_models != current_models
   end
 
   def merged_captain_features

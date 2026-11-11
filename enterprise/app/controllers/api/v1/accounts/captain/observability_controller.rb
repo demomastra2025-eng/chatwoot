@@ -23,18 +23,18 @@ class Api::V1::Accounts::Captain::ObservabilityController < Api::V1::Accounts::B
     events = query.paginated_events.to_a
     parent_durations = parent_request_durations_for(events)
 
-    render json: {
-      snapshot: snapshot,
-      time_series: query.time_series,
-      release_gate: release_gate,
-      alerts: alerts,
-      runtime_health: runtime_health,
-      performance_budget: query.performance_budget,
-      alert_delivery_state: Llm::Monitoring::AlertNotifier.state_for(Current.account),
-      preferences: observability_preferences,
-      payload: events.map { |event| serialize_event(event, parent_durations) },
-      meta: query.meta
-    }
+    render json: public_projection({
+                                     snapshot: snapshot,
+                                     time_series: query.time_series,
+                                     release_gate: release_gate,
+                                     alerts: alerts,
+                                     runtime_health: runtime_health,
+                                     performance_budget: query.performance_budget,
+                                     alert_delivery_state: Llm::Monitoring::AlertNotifier.state_for(Current.account),
+                                     preferences: observability_preferences,
+                                     payload: events.map { |event| serialize_event(event, parent_durations) },
+                                     meta: query.meta
+                                   })
   end
 
   def metrics
@@ -43,7 +43,7 @@ class Api::V1::Accounts::Captain::ObservabilityController < Api::V1::Accounts::B
     alerts = Llm::Monitoring::AlertEvaluator.new(release_gate_report: release_gate).call
 
     render plain: Llm::Monitoring::PrometheusExporter.new(
-      snapshot: query.snapshot,
+      snapshot: public_projection(query.snapshot),
       release_gate: release_gate,
       alerts: alerts,
       labels: { account_id: Current.account.id }
@@ -60,7 +60,7 @@ class Api::V1::Accounts::Captain::ObservabilityController < Api::V1::Accounts::B
       include_live_evals: ActiveModel::Type::Boolean.new.cast(params[:include_live]) == true
     ).call
 
-    render json: report.to_h
+    render json: public_projection(report.to_h)
   end
 
   def export
@@ -81,6 +81,14 @@ class Api::V1::Accounts::Captain::ObservabilityController < Api::V1::Accounts::B
   end
 
   private
+
+  def platform_access?
+    Captain::PromptInspectorAccess.allowed?(user: Current.user, impersonation: @super_admin_impersonation)
+  end
+
+  def public_projection(value)
+    Captain::ObservabilityProjection.call(value, platform: platform_access?)
+  end
 
   def events_query
     @events_query ||= Llm::Monitoring::EventsQuery.new(
@@ -132,21 +140,21 @@ class Api::V1::Accounts::Captain::ObservabilityController < Api::V1::Accounts::B
   end
 
   def json_export(query, payload, total_count:, truncated:)
-    JSON.pretty_generate(
-      exported_at: Time.current.iso8601,
-      account_id: Current.account.id,
-      meta: query.meta.merge(
-        exported_count: payload.size,
-        total_matching_count: total_count,
-        truncated: truncated
-      ),
-      payload: payload
-    )
+    JSON.pretty_generate(public_projection(
+                           exported_at: Time.current.iso8601,
+                           account_id: Current.account.id,
+                           meta: query.meta.merge(
+                             exported_count: payload.size,
+                             total_matching_count: total_count,
+                             truncated: truncated
+                           ),
+                           payload: payload
+                         ))
   end
 
   def csv_export(payload)
     CSV.generate(headers: true) do |csv|
-      csv << %w[
+      headers = %w[
         id created_at event_name feature runtime_mode status reason provider model
         tool_name schema_name request_id trace_id trace_name root_span_id span_id
         parent_span_id span_kind span_name moderation_stage safety_rule failure_mode
@@ -156,55 +164,11 @@ class Api::V1::Accounts::Captain::ObservabilityController < Api::V1::Accounts::B
         moderation_skipped schema_invalid tool_failure zero_completion_recovered
         recovery_kind context_transform_status error
       ]
+      headers -= %w[provider model] unless platform_access?
+      csv << headers
 
       payload.each do |event|
-        csv << [
-          event[:id],
-          event[:created_at],
-          event[:event_name],
-          event[:feature],
-          event[:runtime_mode],
-          event[:status],
-          event[:reason],
-          event[:provider],
-          event[:model],
-          event[:tool_name],
-          event[:schema_name],
-          event[:request_id],
-          event[:trace_id],
-          event[:trace_name],
-          event[:root_span_id],
-          event[:span_id],
-          event[:parent_span_id],
-          event[:span_kind],
-          event[:span_name],
-          event[:moderation_stage],
-          event[:safety_rule],
-          event[:failure_mode],
-          Array(event[:flagged_categories]).join('|'),
-          event[:current_agent],
-          event[:channel_type],
-          event[:source],
-          event[:session_id],
-          event[:assistant_id],
-          event[:conversation_id],
-          event[:conversation_display_id],
-          event[:copilot_thread_id],
-          event[:prompt_tokens],
-          event[:completion_tokens],
-          event[:thinking_tokens],
-          event[:total_tokens],
-          event[:duration_ms],
-          event[:estimated_cost],
-          event[:blocked],
-          event[:moderation_skipped],
-          event[:schema_invalid],
-          event[:tool_failure],
-          event[:zero_completion_recovered],
-          event[:recovery_kind],
-          event[:context_transform_status],
-          event[:error]
-        ]
+        csv << headers.map { |key| key == 'flagged_categories' ? Array(event[key.to_sym]).join('|') : event[key.to_sym] }
       end
     end
   end

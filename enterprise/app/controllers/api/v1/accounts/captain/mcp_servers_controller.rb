@@ -1,6 +1,6 @@
 class Api::V1::Accounts::Captain::McpServersController < Api::V1::Accounts::BaseController
   before_action :current_account
-  before_action -> { check_authorization(Captain::McpServer) }
+  before_action :authorize_platform_management
   before_action :set_mcp_server,
                 only: [:show, :update, :destroy, :surface, :read_resource, :fetch_resource_template, :fetch_prompt,
                        :task_get, :task_result, :task_cancel, :oauth_start, :oauth_disconnect]
@@ -125,6 +125,16 @@ class Api::V1::Accounts::Captain::McpServersController < Api::V1::Accounts::Base
   end
 
   private
+
+  def authorize_platform_management
+    return if Captain::McpServerPolicy.new(pundit_user, Captain::McpServer).public_send("#{action_name}?")
+
+    head :forbidden
+  end
+
+  def pundit_user
+    super.merge(super_admin_impersonation: @super_admin_impersonation)
+  end
 
   def set_mcp_server
     @mcp_server = account_mcp_servers.find(params[:id])

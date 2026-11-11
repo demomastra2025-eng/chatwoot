@@ -402,7 +402,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
         expect(account.reload.captain_models).to be_blank
       end
 
-      it 'removes stale installation-managed overrides on the next preferences update' do
+      it 'preserves archived installation-managed overrides on business preference updates' do
         account.update!(captain_models: { 'audio_transcription' => 'whisper-1', 'editor' => 'gpt-4.1' })
 
         put "/api/v1/accounts/#{account.id}/captain/preferences",
@@ -411,7 +411,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
             as: :json
 
         expect(response).to have_http_status(:success)
-        expect(account.reload.captain_models).to be_blank
+        expect(account.reload.captain_models).to eq('audio_transcription' => 'whisper-1', 'editor' => 'gpt-4.1')
       end
 
       it 'rejects platform model writes: rejects an assistant model the platform did not put on its short list' do
@@ -650,7 +650,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
 
         account.reload
         expect(account.captain_runtime['knowledge_chunk_size']).to eq(40_000)
-        expect(account.captain_models).not_to have_key('help_center_search')
+        expect(account.captain_models).to include('help_center_search' => 'openai/text-embedding-3-small')
       end
 
       it 'rejects platform model writes: merges with existing captain_models' do

@@ -1,61 +1,33 @@
 class Captain::McpServerPolicy < ApplicationPolicy
   def index?
-    true
+    Captain::PromptInspectorAccess.allowed?(user: user, impersonation: user_context[:super_admin_impersonation])
   end
 
-  def show?
-    @account_user.administrator?
-  end
+  alias show? index?
 
-  def create?
-    @account_user.administrator?
-  end
+  alias create? index?
 
-  def update?
-    @account_user.administrator?
-  end
+  alias update? index?
 
-  def test?
-    @account_user.administrator?
-  end
+  alias test? index?
 
-  def surface?
-    @account_user.administrator?
-  end
+  alias surface? index?
 
-  def read_resource?
-    @account_user.administrator?
-  end
+  alias read_resource? index?
 
-  def fetch_resource_template?
-    @account_user.administrator?
-  end
+  alias fetch_resource_template? index?
 
-  def fetch_prompt?
-    @account_user.administrator?
-  end
+  alias fetch_prompt? index?
 
-  def task_get?
-    @account_user.administrator?
-  end
+  alias task_get? index?
 
-  def task_result?
-    @account_user.administrator?
-  end
+  alias task_result? index?
 
-  def task_cancel?
-    @account_user.administrator?
-  end
+  alias task_cancel? index?
 
-  def oauth_start?
-    @account_user.administrator?
-  end
+  alias oauth_start? index?
 
-  def oauth_disconnect?
-    @account_user.administrator?
-  end
+  alias oauth_disconnect? index?
 
-  def destroy?
-    @account_user.administrator?
-  end
+  alias destroy? index?
 end
