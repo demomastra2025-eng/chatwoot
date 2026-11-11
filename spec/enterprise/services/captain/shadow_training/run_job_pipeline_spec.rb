@@ -1,7 +1,7 @@
 require 'rails_helper'
 
 RSpec.describe Captain::ShadowTraining::RunJob do
-  let(:account) { create(:account, internal_attributes: { 'captain_shadow_training' => 'clinic' }) }
+  let(:account) { create(:account, shadow_training_settings: { mode: 'custom', percentage: 100 }) }
   let(:user) { create(:user, account: account) }
   let(:contact) { create(:contact, account: account, name: 'Айгерим', last_name: 'Ахметова', phone_number: '+77015556677') }
   let(:inbox) { create(:inbox, account: account) }
@@ -16,7 +16,8 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     create(:message, conversation: conversation, sender: user, message_type: :outgoing,
                      content: 'Консультация стоит 15000. HUMAN_TARGET_ONLY', created_at: moment + 1.second)
   end
-  let(:capture) { Captain::ShadowTraining::CaptureService.call(reply) }
+  # Persisted legacy runs still use the local pipeline; newly captured pairs have a native semantic source.
+  let(:capture) { Captain::ShadowTraining::CaptureService.call(reply).tap { |run| run&.update!(comparison: {}) } }
   let(:verdict) do
     {
       'verdict' => 'discrepancy', 'explanation' => 'Различается цена, источник — каталог.',
@@ -107,7 +108,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
   it 'does not generate or queue anything for an incoming event or a disabled account' do
     expect(described_class).not_to receive(:perform_later)
     expect(Captain::ShadowTraining::CaptureService.call(inbound)).to be_nil
-    account.update!(internal_attributes: {})
+    account.update!(shadow_training_settings: { mode: 'off' })
     expect(capture).to be_nil
     expect(Llm::Runtime).not_to have_received(:chat)
   end
@@ -229,7 +230,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     assistant.update!(routing_description: 'Консультации')
     run = capture
     stub_request(:get, 'http://127.0.0.1:18080/health').to_return do
-      Account.find(account.id).update!(internal_attributes: {})
+      Account.find(account.id).update!(shadow_training_settings: { mode: 'off' })
       { status: 200, body: '{"status":"ok"}' }
     end
     expect(Captain::Runtime::DecisionRouter).not_to receive(:new)

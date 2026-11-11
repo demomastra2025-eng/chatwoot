@@ -33,9 +33,21 @@ class Captain::ReplySuggestion::HistoryBuilder
             .messages_scope(conversation)
             .where(message_type: [:incoming, :outgoing])
             .where(private: false)
+    scope = bounded_history(scope)
     return scope.reorder(created_at: :asc, id: :asc).to_a unless limit.positive?
 
     scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse
+  end
+
+  def bounded_history(scope)
+    request_id = Captain::ReplySuggestion::RunControl.current&.request_id
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)
+    return scope unless record && record['history_cutoff']
+
+    anchor = scope.find_by(id: record['last_message_id'])
+    return scope.none unless anchor
+
+    scope.where('(messages.created_at, messages.id) <= (?, ?)', anchor.created_at, anchor.id)
   end
 
   def describe_images(messages)

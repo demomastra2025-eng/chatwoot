@@ -1,0 +1,23 @@
+kk:
+  super_admin:
+    shadow_training:
+      title: AI жасырын оқыту
+      hint: Қызметкерлердің жауаптарымен фондық салыстыру. Алматы уақыты бойынша ағымдағы
+        ай шығыны.
+      pairs: Осы айда тексерілген жұптар
+      spend: Осы айдағы шығын
+      mode: Режим
+      percentage: Жеке пайыз (0–100%)
+      days: Бастапқы кезең
+      day_count: '%{count} күн'
+      auto_transition: Автоматты ауысу 100% → 20%
+      save: Оқытуды сақтау
+      modes:
+        auto: Тариф бойынша автоматты
+        'off': Өшірулі (0%)
+        maintenance: Қолдау (20%)
+        ramp_up: Бастапқы кезең (100%)
+        custom: Жеке %
+    accounts:
+      form_sections:
+        shadow_training: жасырын оқыту

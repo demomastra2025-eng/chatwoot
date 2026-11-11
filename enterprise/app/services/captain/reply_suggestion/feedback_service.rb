@@ -32,6 +32,7 @@ class Captain::ReplySuggestion::FeedbackService
     record_sent_provenance!
     record = load_record!
     record_event(record)
+    negative_feedback(record)
     return unless record
 
     Captain::ReplySuggestion::RequestStore.consume!(record['id']) if CONSUMING_OUTCOMES.include?(outcome)
@@ -42,6 +43,24 @@ class Captain::ReplySuggestion::FeedbackService
   end
 
   private
+
+  def negative_feedback(record)
+    return unless outcome == 'thumbs_down' && conversation
+
+    inbound_id = record&.fetch('based_on_message_id', nil) || rated_ai_inbound_id
+    return unless inbound_id
+
+    Captain::ShadowTraining::ForcedCapture.call(conversation, reason: 'thumbs_down', inbound_message_id: inbound_id)
+  end
+
+  def rated_ai_inbound_id
+    ai_reply = conversation.messages.where(account_id: account.id, sender_type: 'Captain::Assistant',
+                                           message_type: :outgoing, private: false).find_by(id: message_id)
+    return unless ai_reply
+
+    conversation.messages.where(account_id: account.id, message_type: :incoming, private: false, sender_type: 'Contact')
+                .where('(created_at, id) < (?, ?)', ai_reply.created_at, ai_reply.id).reorder(created_at: :desc, id: :desc).pick(:id)
+  end
 
   # Feedback may arrive before or after the provider ack. Keep provenance on the persisted
   # message so both orderings use the same Message callback and source identity.

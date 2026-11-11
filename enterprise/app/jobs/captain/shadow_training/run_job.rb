@@ -5,10 +5,9 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
   queue_as :low
 
   def perform(run_id, resume: false)
-    @run = Captain::ShadowTraining::Run.find_by(id: run_id)
-    return unless @run
+    return unless ready_run?(run_id)
 
-    return compare_actual_draft if @run.comparison['source'] == 'background_draft'
+    return compare_actual_draft(resume: resume) if @run.comparison['source'].in?(%w[background_draft forced_capture shadow_capture])
 
     judge = Captain::ShadowTraining::LocalJudge.new
     return unless claim(judge, resume: resume)
@@ -29,19 +28,82 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
 
   private
 
-  def compare_actual_draft
+  def ready_run?(run_id)
+    @run = Captain::ShadowTraining::Run.find_by(id: run_id)
+    @run && !prefetch_pending_or_unusable?
+  end
+
+  def prefetch_pending_or_unusable?
+    @run.with_lock { check_prefetch }
+  end
+
+  def check_prefetch
+    return false if @run.shadow_reply.present? || !@run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+    inbound = @run.inbound_message.reload
+    request_id = inbound.shadow_training_prefetch_request_id
+    return false unless prefetch_started?(request_id, inbound)
+
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)
+    if pending_prefetch?(record)
+      @run.update!(status: 'awaiting_comparison', error_code: 'prefetch_pending')
+      self.class.set(wait: 10.seconds).perform_later(@run.id)
+      return true
+    end
+    return false if adopt_prefetch(record, inbound)
+
+    return false if @run.comparison['capture_reason'].present?
+
+    @run.update!(status: 'skipped', error_code: 'prefetch_unavailable_without_regeneration')
+    true
+  end
+
+  def prefetch_started?(request_id, inbound)
+    request_id.present? || Redis::Alfred.get("captain:prefetch:#{@run.account_id}:#{inbound.id}").present?
+  end
+
+  def pending_prefetch?(record)
+    (record.nil? || record['status'].in?(Captain::ReplySuggestion::RequestStore::ACTIVE_STATUSES)) && @run.created_at > 10.minutes.ago
+  end
+
+  def adopt_prefetch(record, inbound)
+    return false unless usable_prefetch?(record, inbound)
+
+    @run.update!(shadow_reply: record.dig('result', 'message'), comparison: @run.comparison.merge('source' => 'background_draft'))
+  end
+
+  def usable_prefetch?(record, inbound)
+    return false unless record && record['status'] == 'draft'
+
+    record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id] &&
+      record.dig('result', 'message').present? &&
+      (record['history_cutoff'] || Time.iso8601(record['finished_at']) <= @run.human_message.created_at)
+  end
+
+  def compare_actual_draft(resume: false)
     @run.with_lock do
       recover_stale_phase!
-      return unless @run.status.in?(%w[queued awaiting_comparison])
+      return unless claimable?(resume)
 
-      Captain::ShadowTraining::Eligibility.ensure_run!(@run)
       @execution_token = SecureRandom.uuid
       @run.update!(status: 'comparing', execution_token: @execution_token, phase_started_at: Time.current)
     end
+    Captain::ShadowTraining::Eligibility.ensure_run!(@run)
+    return update_owned!(status: 'skipped', error_code: 'non_substantive') unless semantic_substantive?
+
+    if @run.shadow_reply.blank?
+      return unless select_agent
+      return unless generate
+    end
     comparison = Captain::ShadowTraining::Decider.compare(@run)
-    complete(comparison.merge('source' => 'background_draft'))
+    complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
   rescue Llm::DecisionChain::ExhaustedError
     update_owned!(status: 'awaiting_comparison', error_code: 'semantic_gate_unavailable')
+  end
+
+  def semantic_substantive?
+    @run.shadow_reply.present? || @run.comparison['capture_reason'].present? ||
+      Captain::ShadowTraining::Decider.substantive?(@run.inbound_message)
   end
 
   def run_pipeline(judge)
@@ -116,7 +178,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
       return @run.update!(status: 'skipped', error_code: 'no_longer_eligible') unless permitted?
 
       create_candidates(comparison) if comparison.fetch('verdict') == 'discrepancy'
-      @run.update!(status: 'completed', comparison: comparison, error_code: nil)
+      @run.update!(status: 'completed', completed_at: Time.current, comparison: comparison, error_code: nil)
       Captain::ShadowTraining::SupportWebhookJob.perform_later(@run.id) if comparison['verdict'] == 'discrepancy'
     end
   end

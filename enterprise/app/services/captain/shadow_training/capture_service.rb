@@ -25,12 +25,26 @@ class Captain::ShadowTraining::CaptureService
     @message.conversation.with_lock do
       inbound = matching_inbound
       return unless inbound && first_reply?(inbound)
+      return unless Captain::ShadowTraining::SamplingPolicy.new(@message.account).selected?(
+        inbound, forced: inbound.shadow_training_capture_reason.present?
+      )
 
       existing = Captain::ShadowTraining::Run.find_by(account_id: @message.account_id, inbound_message_id: inbound.id)
-      return existing if existing
+      return upgrade_forced(existing, inbound) if existing
 
       create_run(inbound)
     end
+  end
+
+  def upgrade_forced(run, inbound)
+    run.with_lock do
+      retryable = %w[queued awaiting_comparison pending_routing pending_input failed skipped interrupted_pending_review]
+      if inbound.shadow_training_capture_reason.present? && run.status.in?(retryable)
+        run.update!(status: 'queued', comparison: run.comparison.merge('source' => 'forced_capture',
+                                                                       'capture_reason' => inbound.shadow_training_capture_reason))
+      end
+    end
+    run
   end
 
   def matching_inbound
@@ -54,15 +68,27 @@ class Captain::ShadowTraining::CaptureService
       account: @message.account, conversation: @message.conversation, user: @message.sender,
       assistant: (agents.first if agents.one?), inbound_message: inbound, human_message: @message,
       human_reply: @message.content, shadow_reply: record&.dig('result', 'message'),
-      comparison: record ? { 'source' => 'background_draft' } : {},
+      comparison: comparison_source(inbound, record),
       snapshot: Captain::ShadowTraining::Snapshot.new(inbound, agents, current_assistant_id: holder&.id).call
     )
+  end
+
+  def comparison_source(inbound, record)
+    if inbound.shadow_training_capture_reason.present?
+      return { 'source' => 'forced_capture', 'capture_reason' => inbound.shadow_training_capture_reason }
+    end
+
+    { 'source' => record ? 'background_draft' : 'shadow_capture' }
   end
 
   def actual_draft(inbound)
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(
       Captain::ReplySuggestion::RequestStore.latest_id(@message.account_id, @message.sender_id, @message.conversation_id)
     )
+    if record && record['based_on_message_id'] == inbound.id
+      # Interactive requests also own the turn while generation is in flight.
+      inbound.update_column(:shadow_training_prefetch_request_id, record['id']) # rubocop:disable Rails/SkipsModelValidations
+    end
     return record if draft_matches?(record, inbound)
 
     cached = Captain::ReplySuggestion::BackgroundDraft.read(@message.conversation, @message.sender_id)
@@ -72,7 +98,7 @@ class Captain::ShadowTraining::CaptureService
 
   def draft_matches?(record, inbound)
     record && record['status'] == 'draft' && record['based_on_message_id'] == inbound.id &&
-      Time.iso8601(record['finished_at']) <= @message.created_at
+      (record['history_cutoff'] || Time.iso8601(record['finished_at']) <= @message.created_at)
   end
 
   def messages

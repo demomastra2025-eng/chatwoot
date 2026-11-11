@@ -57,7 +57,10 @@ class Llm::Monitoring::RetentionEnforcer
   def purge_scope(scope)
     deleted_events = 0
     deleted_annotations = 0
+    month_start = @now.in_time_zone('Asia/Almaty').beginning_of_month
+    # Preserve the current month's cost evidence until the counter rolls into the next month.
     purgeable_scope = scope.where.not(event_name: REPORT_CRITICAL_EVENT_NAMES)
+                           .where("project_case_id IS DISTINCT FROM 'shadow_training' OR created_at < ?", month_start)
 
     purgeable_scope.in_batches(of: EVENT_BATCH_SIZE) do |relation|
       ids = relation.pluck(:id)

@@ -29,7 +29,8 @@ class Captain::ShadowTraining::Routing
     )
     decision = Captain::Runtime::DecisionRouter.new(
       routing, account: run.account, request: { session_id: "shadow:#{run.id}" },
-               observability: { account_id: run.account_id, shadow_training_run_id: run.id, source: 'shadow_training' }
+               observability: { project_case_id: 'shadow_training', account_id: run.account_id,
+                                shadow_training_run_id: run.id, source: 'shadow_training' }
     ).decide
     Captain::ShadowTraining::Eligibility.ensure_run!(run)
     decision

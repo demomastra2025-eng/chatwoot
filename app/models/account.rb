@@ -68,6 +68,7 @@ class Account < ApplicationRecord
   validates_with JsonSchemaValidator,
                  schema: SETTINGS_PARAMS_SCHEMA,
                  attribute_resolver: ->(record) { record.settings }
+  validate :validate_shadow_training_settings
   validate :validate_reporting_timezone
 
   store_accessor :settings, :auto_resolve_after, :auto_resolve_message, :auto_resolve_ignore_waiting
@@ -764,6 +765,26 @@ class Account < ApplicationRecord
     settings['audio_transcriptions'] = true if settings['audio_transcriptions'].nil?
     # Call transcription follows audio_transcriptions while unset; new accounts start with it off.
     settings['call_transcriptions'] = false if new_record? && settings['call_transcriptions'].nil?
+  end
+
+  def validate_shadow_training_settings
+    values = shadow_training_settings
+    valid = values.is_a?(Hash) && valid_shadow_training_values?(values)
+    errors.add(:shadow_training_settings, 'invalid sampling settings') unless valid
+  rescue ArgumentError, TypeError
+    errors.add(:shadow_training_settings, 'invalid ramp-up start')
+  end
+
+  def valid_shadow_training_values?(values)
+    keys = %w[mode percentage ramp_up_days auto_transition ramp_up_started_at]
+    return false if (values.keys - keys).any?
+    return false unless %w[auto off ramp_up maintenance custom].include?(values.fetch('mode', 'auto'))
+    return false unless [14, 30].include?(values.fetch('ramp_up_days', 14))
+    return false unless [true, false].include?(values.fetch('auto_transition', true))
+
+    Time.iso8601(values['ramp_up_started_at']) if values.key?('ramp_up_started_at')
+    percentage = values.fetch('percentage', 20)
+    percentage.is_a?(Integer) && percentage.between?(0, 100)
   end
 
   def validate_reporting_timezone

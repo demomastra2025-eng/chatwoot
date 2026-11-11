@@ -1,0 +1,23 @@
+ru:
+  super_admin:
+    shadow_training:
+      title: Теневое обучение AI
+      hint: Фоновая сверка с ответами сотрудников. Расходы за текущий месяц по времени
+        Алматы.
+      pairs: Проверено пар за месяц
+      spend: Расход за месяц
+      mode: Режим
+      percentage: Свой процент (0–100%)
+      days: Период разгона
+      day_count: '%{count} дней'
+      auto_transition: Автопереход 100% → 20%
+      save: Сохранить обучение
+      modes:
+        auto: Авто по тарифу
+        'off': Выкл (0%)
+        maintenance: Поддержание (20%)
+        ramp_up: Разгон (100%)
+        custom: Свой %
+    accounts:
+      form_sections:
+        shadow_training: теневое обучение

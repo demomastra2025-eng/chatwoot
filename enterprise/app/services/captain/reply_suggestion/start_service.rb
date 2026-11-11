@@ -24,8 +24,6 @@ class Captain::ReplySuggestion::StartService
     code = precondition_error
     return reject(code) if code
 
-    return start_run if @background
-
     # This lock precedes every action lock and covers cache validation, publication and consumption.
     key = "#{Captain::ReplySuggestion::RequestStore::PREFIX}:draft_delivery:#{account.id}:#{conversation.id}"
     lock = Redis::LockManager.new
@@ -42,7 +40,7 @@ class Captain::ReplySuggestion::StartService
 
   def start_run
     id = Captain::ReplySuggestion::RequestStore.new_id
-    holder = claim_active_lock(id) unless @background
+    holder = claim_active_lock(id)
     return reused(holder) if holder
 
     cached = Captain::ReplySuggestion::BackgroundDraft.fresh(conversation, user.id) unless @background
@@ -103,6 +101,7 @@ class Captain::ReplySuggestion::StartService
   end
 
   def reused(record)
+    Captain::ReplySuggestion::RequestStore.promote!(record) if record['background'] && !@background
     Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record, reused: true).as_json)
   end
 
@@ -110,6 +109,7 @@ class Captain::ReplySuggestion::StartService
     return deliver_cached(lock_owner(id), cached) if cached
 
     record = create_record(id)
+    pin_background_request(record) if @background
 
     # The approval cards of this manager's earlier suggestions in the conversation go: the new suggestion prepares its own. Their
     # provisional sticky agent goes too («Повторить» over a draft or a notice is not a use of it): the confirmed one leads again.
@@ -126,13 +126,19 @@ class Captain::ReplySuggestion::StartService
     raise
   end
 
+  def pin_background_request(record)
+    conversation.messages.where(id: record['based_on_message_id']).update_all( # rubocop:disable Rails/SkipsModelValidations
+      shadow_training_prefetch_request_id: record['id']
+    )
+  end
+
   def deliver_cached(owner, cached)
     activated = Captain::ReplySuggestion::ActionApprovalService.activate_for_request!(
       account_id: account.id, conversation_id: conversation.id, request_id: cached['id']
     )
     result = cached.fetch('result')
     result['pending_actions'] = activated['pending_actions']
-    result['suggestion_meta'] = result.fetch('suggestion_meta', {}).merge(activated)
+    result['suggestion_meta'] = result['suggestion_meta'].to_h.merge(activated)
     record = Captain::ReplySuggestion::RequestStore.create!(cached.merge('background' => false))
     Redis::Alfred.delete(Captain::ReplySuggestion::BackgroundDraft.key(conversation, user.id))
     Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record).as_json.merge(cached: true))
@@ -145,6 +151,7 @@ class Captain::ReplySuggestion::StartService
     Captain::ReplySuggestion::RequestStore.create!(
       lock_owner(id).merge(
         'conversation_display_id' => conversation_display_id.to_i, 'engine' => engine[:engine], 'background' => @background,
+        'history_cutoff' => true,
         'calendar_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.stamp(conversation) : nil),
         'last_message_id' => Captain::ReplySuggestion::BackgroundDraft.messages(conversation).maximum(:id),
         'based_on_message_id' => based_on_message_id, 'budget_seconds' => Captain::ReplySuggestion.budget_seconds(router: routed?(engine))

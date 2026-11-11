@@ -1,0 +1,23 @@
+en:
+  super_admin:
+    shadow_training:
+      title: AI shadow training
+      hint: Background comparison with staff replies. Current calendar month in Almaty
+        time.
+      pairs: Pairs checked this month
+      spend: Spend this month
+      mode: Mode
+      percentage: Custom percentage (0–100%)
+      days: Ramp-up period
+      day_count: '%{count} days'
+      auto_transition: Automatic transition 100% → 20%
+      save: Save training
+      modes:
+        auto: Automatic by plan
+        'off': Off (0%)
+        maintenance: Maintenance (20%)
+        ramp_up: Ramp-up (100%)
+        custom: Custom %
+    accounts:
+      form_sections:
+        shadow_training: shadow training

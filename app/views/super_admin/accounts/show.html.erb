@@ -115,6 +115,7 @@ basic facts, organization, maintenance.
 
       <% if ChatwootApp.enterprise? %>
         <%= render 'limits_usage', account: account, usage: SuperAdmin::AccountUsage.new(account) %>
+        <%= render 'shadow_training', account: account %>
         <div class="hidden" aria-hidden="true">
           <%= render 'ai', account: account %>
         </div>

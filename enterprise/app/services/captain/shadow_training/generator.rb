@@ -24,7 +24,8 @@ class Captain::ShadowTraining::Generator
         tool_choice: 'none', cache_policy: 'disabled', max_tokens: 2000, observability_mode: 'metadata_only',
         runtime_preferences: preferences,
         observability: { feature: 'assistant', account_id: @run.account_id, assistant_id: @run.assistant_id, conversation_id: @run.conversation_id,
-                         shadow_training_run_id: @run.id, runtime_mode: 'shadow_training', source: 'shadow_training' }
+                         project_case_id: 'shadow_training', shadow_training_run_id: @run.id,
+                         runtime_mode: 'shadow_training', source: 'shadow_training' }
       )
       Captain::ShadowTraining::Eligibility.ensure_run!(@run)
       text = response_text(response)

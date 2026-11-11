@@ -25,10 +25,12 @@ class Llm::ObservabilityPayload
     def normalize(payload = nil, model: nil, feature: nil, runtime_mode: nil)
       source = payload.to_h.with_indifferent_access
       metadata = source[:metadata].to_h.with_indifferent_access
+      project_case = source[:project_case_id].presence || metadata[:project_case_id].presence || Llm::EventBus.snapshot_context['project_case_id']
       resolved_model = source[:model].presence || model
 
       base_payload = {
         request_id: source[:request_id].presence || metadata[:request_id],
+        project_case_id: Llm::ProjectCaseId.normalize(project_case),
         feature: source[:feature].presence || source[:feature_name].presence || feature,
         runtime_mode: source[:runtime_mode].presence || runtime_mode,
         status: source[:status],

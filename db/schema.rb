@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_11_061500) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -126,6 +126,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_061500) do
     t.index ["billing_organization_id"], name: "index_accounts_on_billing_organization_id"
     t.index ["organization_id"], name: "index_accounts_on_organization_id"
     t.index ["status"], name: "index_accounts_on_status"
+    t.jsonb "shadow_training_settings", default: {}, null: false
   end
 
   create_table "action_mailbox_inbound_emails", force: :cascade do |t|
@@ -1271,6 +1272,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_061500) do
     t.index ["human_message_id"], name: "index_captain_shadow_training_runs_on_human_message_id"
     t.index ["inbound_message_id"], name: "index_captain_shadow_training_runs_on_inbound_message_id"
     t.index ["user_id"], name: "index_captain_shadow_training_runs_on_user_id"
+    t.datetime "completed_at"
+    t.index ["account_id", "status", "completed_at"], name: "idx_shadow_training_monthly_completed"
   end
 
   create_table "captain_skills", force: :cascade do |t|
@@ -3085,6 +3088,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_061500) do
     t.index ["inbox_id"], name: "index_messages_on_inbox_id"
     t.index ["sender_type", "sender_id"], name: "index_messages_on_sender_type_and_sender_id"
     t.index ["source_id"], name: "index_messages_on_source_id"
+    t.string "shadow_training_capture_reason"
+    t.boolean "shadow_training_sampled"
+    t.string "shadow_training_prefetch_request_id"
   end
 
   create_table "meta_ad_referrals", force: :cascade do |t|

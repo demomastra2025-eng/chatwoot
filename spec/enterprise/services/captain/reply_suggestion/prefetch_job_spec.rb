@@ -1,7 +1,7 @@
 require 'rails_helper'
 
 RSpec.describe Captain::ReplySuggestion::PrefetchJob do
-  let(:account) { create(:account, internal_attributes: { captain_shadow_training: 'clinic' }) }
+  let(:account) { create(:account, shadow_training_settings: { mode: 'custom', percentage: 100 }) }
   let(:user) { create(:user, account: account) }
   let(:conversation) { create(:conversation, account: account, assignee: user) }
   let(:incoming) { create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена услуги?') }
@@ -11,6 +11,8 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
     expect(Captain::ShadowTraining::Decider).to receive(:substantive?).once.and_return(true)
     expect(Captain::ReplySuggestion::StartService).to receive(:new).once.and_return(service)
     expect(service).to receive(:perform).with(background: true)
+                                        .and_return(Captain::ReplySuggestion::StartService::Result.new(:accepted,
+                                                                                                       { suggestion_request_id: 'prefetch-test' }))
     2.times { described_class.perform_now(incoming.id) }
   end
 

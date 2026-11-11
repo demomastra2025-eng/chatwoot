@@ -11,7 +11,7 @@ require 'timeout'
 # and an account that has an agent never gets the old one-shot prompt instead.
 #
 # Never retried: a second run after the manager has moved on would be a second answer. #perform does not raise: every end is an outcome.
-class Captain::ReplySuggestion::GenerateJob < ApplicationJob
+class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable Metrics/ClassLength
   queue_as Captain::ReplySuggestion::QUEUE_NAME
   discard_on StandardError do |job, error|
     Rails.logger.error("[CAPTAIN][ReplySuggestion] #{job.class.name} discarded: #{error.class}: #{error.message}")
@@ -109,6 +109,22 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
   end
 
   def finish_run(outcome)
+    key = "#{RequestStore::PREFIX}:draft_delivery:#{@state['account_id']}:#{@state['conversation_id']}"
+    lock = Redis::LockManager.new
+    deadline = monotonic_now + 5
+    until lock.lock(key, Captain::ReplySuggestion.active_lock_ttl_seconds)
+      raise Timeout::Error, 'draft_publication_busy' if monotonic_now >= deadline
+
+      sleep 0.01
+    end
+    begin
+      finish_run_locked(outcome)
+    ensure
+      lock.unlock(key)
+    end
+  end
+
+  def finish_run_locked(outcome)
     @finished = true
     publish_outcome_event(outcome) unless @event_published
     record = RequestStore.finish!(@state, status: outcome[:outcome], result: Outcome.public_result(outcome),
@@ -122,10 +138,24 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
       ensure
         discard_run_actions unless saved
       end
+      publish_promoted(record, outcome) if saved && RequestStore.promoted?(record['id'])
     else
       apply_side_effects(outcome)
       broadcaster.result(record)
     end
+  end
+
+  def publish_promoted(record, outcome)
+    activated = Captain::ReplySuggestion::ActionApprovalService.activate_for_request!(
+      account_id: account.id, conversation_id: conversation.id, request_id: record['id']
+    )
+    result = record.fetch('result')
+    result['pending_actions'] = activated['pending_actions']
+    result['suggestion_meta'] = result['suggestion_meta'].to_h.merge(activated)
+    record = RequestStore.create!(record.merge('background' => false))
+    @state = record
+    apply_side_effects(outcome)
+    Captain::ReplySuggestion::Broadcaster.new(user: user).result(record)
   end
 
   # A request that never ran (cancelled or lost in the queue, or killed) has its event too: exactly one per request.
@@ -181,7 +211,9 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
     Current.account = account
     Current.account_user = account.account_users.find_by(user_id: user.id)
     I18n.with_locale(account_locale) do
-      Llm::EventBus.with_context(user_id: user.id, request_id: @request_id, &)
+      context = { user_id: user.id, request_id: @request_id }
+      context[:project_case_id] = 'shadow_training' if @state['background']
+      Llm::EventBus.with_context(context, &)
     end
   ensure
     Current.user, Current.account, Current.account_user = previous

@@ -1,0 +1,46 @@
+<%# Superadmin surface: existing admin-block / limits-form recipe, no dashboard components. %>
+<%
+  settings = { 'mode' => 'auto', 'percentage' => 20, 'ramp_up_days' => 14, 'auto_transition' => true }.merge(account.shadow_training_settings.to_h)
+  spend = Captain::ShadowTraining::MonthlySpend.new(account).call
+  prefix = 'account[shadow_training_settings]'
+%>
+<section class="admin-block" aria-labelledby="shadow-training-title" data-testid="shadow-training-block">
+  <div class="admin-block__head">
+    <h2 class="admin-block__title" id="shadow-training-title"><%= t('super_admin.shadow_training.title') %></h2>
+    <p class="admin-block__hint"><%= t('super_admin.shadow_training.hint') %></p>
+  </div>
+  <dl class="admin-kv admin-kv--stackable" data-testid="shadow-training-spend">
+    <div class="admin-kv__row">
+      <dt class="admin-kv__key"><%= t('super_admin.shadow_training.pairs') %></dt>
+      <dd class="admin-kv__value tabular-nums"><%= spend[:pairs] %></dd>
+    </div>
+    <div class="admin-kv__row">
+      <dt class="admin-kv__key"><%= t('super_admin.shadow_training.spend') %></dt>
+      <dd class="admin-kv__value tabular-nums"><%= number_to_currency(spend[:usd], unit: '$', precision: 4) %> · <%= number_to_currency(spend[:kzt], unit: '₸', format: '%n %u', precision: 2) %></dd>
+    </div>
+  </dl>
+  <%= form_with url: super_admin_account_path(account), method: :patch, local: true, class: 'flex flex-col gap-4', data: { testid: 'shadow-training-form' } do %>
+    <%= hidden_field_tag :return_to, 'card', id: nil %>
+    <%= render 'super_admin/accounts/form_state', account: account %>
+    <label class="flex flex-col gap-1" for="shadow-training-mode">
+      <%= t('super_admin.shadow_training.mode') %>
+      <%= select_tag "#{prefix}[mode]", options_for_select(%w[auto off maintenance ramp_up custom].map { |mode| [t("super_admin.shadow_training.modes.#{mode}"), mode] }, settings['mode']), id: 'shadow-training-mode' %>
+    </label>
+    <label class="flex flex-col gap-1" for="shadow-training-percentage">
+      <%= t('super_admin.shadow_training.percentage') %>
+      <%= number_field_tag "#{prefix}[percentage]", settings['percentage'], min: 0, max: 100, step: 1, required: true, id: 'shadow-training-percentage' %>
+    </label>
+    <label class="flex flex-col gap-1" for="shadow-training-days">
+      <%= t('super_admin.shadow_training.days') %>
+      <%= select_tag "#{prefix}[ramp_up_days]", options_for_select([14, 30].map { |days| [t('super_admin.shadow_training.day_count', count: days), days] }, settings['ramp_up_days']), id: 'shadow-training-days' %>
+    </label>
+    <label class="flex items-center gap-2" for="shadow-training-auto">
+      <%= hidden_field_tag "#{prefix}[auto_transition]", '0', id: nil %>
+      <%= check_box_tag "#{prefix}[auto_transition]", '1', settings['auto_transition'], id: 'shadow-training-auto' %>
+      <%= t('super_admin.shadow_training.auto_transition') %>
+    </label>
+    <div class="admin-block__footer">
+      <%= submit_tag t('super_admin.shadow_training.save'), name: nil %>
+    </div>
+  <% end %>
+</section>

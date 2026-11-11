@@ -9,10 +9,10 @@
 #   SuperAdmin::AccountFormState.tokens_for(account)                 # => { 'main' => 'a1b2...', 'limits' => ..., 'features' => ..., 'ai' => ... }
 #   SuperAdmin::AccountFormState.stale_sections(account, params[:form_state]) # => ['limits'] ([] when nothing is stale)
 class SuperAdmin::AccountFormState
-  SECTIONS = %w[main limits features ai].freeze
+  SECTIONS = %w[main limits features ai shadow_training].freeze
   # Sections added after forms were already open. A page drawn before has no token of such a section and no field of it either,
   # so a request without that token is not checked for it.
-  LATER_SECTIONS = %w[ai].freeze
+  LATER_SECTIONS = %w[ai shadow_training].freeze
   TOKEN_LENGTH = 16
 
   # The tokens to put into the form: the ones the page was first drawn with when the form comes back with errors (the
@@ -73,6 +73,7 @@ class SuperAdmin::AccountFormState
     when 'limits' then [sorted(@account.limits), Accounts::LimitSettings.marks_in(@account.custom_attributes).sort.to_h, excluded_user_ids]
     # The clinic context: the prompts-v2 rake writes it too, and a form opened before must not put the old text back
     when 'ai' then [@account.captain_clinic_context]
+    when 'shadow_training' then sorted(@account.shadow_training_settings)
     else @account.selected_feature_flags.map(&:to_s).sort
     end
   end

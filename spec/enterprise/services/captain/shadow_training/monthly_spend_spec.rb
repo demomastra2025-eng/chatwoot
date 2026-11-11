@@ -1,0 +1,38 @@
+require 'rails_helper'
+
+RSpec.describe Captain::ShadowTraining::MonthlySpend do
+  let(:account) { create(:account) }
+  let(:now) { Time.utc(2026, 11, 1, 0) }
+
+  it 'sums only this account background calls and native Decisions within the Almaty calendar month, without outer duplicates' do
+    base = { account: account, project_case_id: 'shadow_training' }
+    create(:llm_event, **base, created_at: Time.utc(2026, 10, 31, 19), estimated_cost: '0.1')
+    create(:llm_event, **base, event_name: 'llm.decision.complete', created_at: now, estimated_cost: '0.02')
+    create(:llm_event, **base, event_name: 'llm.embedding.complete', created_at: now, estimated_cost: '0.03')
+    create(:llm_event, **base, event_name: 'llm.chat.request', created_at: now, estimated_cost: '9')
+    create(:llm_event, **base, created_at: Time.utc(2026, 10, 31, 18, 59, 59), estimated_cost: '9')
+    create(:llm_event, **base, created_at: Time.utc(2026, 11, 30, 19), estimated_cost: '9')
+    create(:llm_event, account: account, created_at: now, estimated_cost: '9')
+    create(:llm_event, **base, account: create(:account), created_at: now, estimated_cost: '9')
+    result = described_class.new(account, now: now).call
+    expect(result).to include(pairs: 0, usd: BigDecimal('0.15'), kzt: OwnerFinance.to_kzt('0.15', 'USD'))
+  end
+
+  it 'counts completed pairs by completion time, not capture time' do
+    user = create(:user, account: account)
+    conversation = create(:conversation, account: account)
+    inbound = create(:message, conversation: conversation, sender: conversation.contact)
+    reply = create(:message, conversation: conversation, sender: user, message_type: :outgoing)
+    run = Captain::ShadowTraining::Run.create!(account: account, conversation: conversation, user: user,
+                                               inbound_message: inbound, human_message: reply, human_reply: 'Synthetic reply', snapshot: { mode: 'synthetic' },
+                                               status: 'completed', completed_at: now, created_at: Time.utc(2026, 10, 1), updated_at: now)
+    Captain::ShadowTraining::DataScope.with(run) do
+      expect(Llm::ObservabilityPayload.normalize[:project_case_id]).to eq('shadow_training')
+    end
+    expect(Llm::ObservabilityPayload.normalize[:project_case_id]).to be_nil
+    expect(described_class.new(account, now: now).call[:pairs]).to eq(1)
+    run.update_columns(completed_at: Time.utc(2026, 10, 31, 18, 59))
+    run.update_columns(updated_at: now + 2.days)
+    expect(described_class.new(account, now: now).call[:pairs]).to eq(0)
+  end
+end

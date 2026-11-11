@@ -227,7 +227,7 @@ class Message < ApplicationRecord
 
   def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET)
     data = {
-      **attributes.symbolize_keys,
+      **attributes.except('shadow_training_sampled', 'shadow_training_capture_reason', 'shadow_training_prefetch_request_id').symbolize_keys,
       content_attributes: public_content_attributes,
       content: content_for_display,
       created_at: created_at.to_i,

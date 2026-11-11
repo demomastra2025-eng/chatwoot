@@ -22,8 +22,7 @@ class Captain::ShadowTraining::Eligibility
   end
 
   def self.allowed?(account)
-    # Internal platform enrollment only; no customer settings or production activation by default.
-    account.internal_attributes.to_h[KEY] == 'clinic'
+    Captain::ShadowTraining::SamplingPolicy.new(account).active?
   end
 
   def self.human_reply?(message)

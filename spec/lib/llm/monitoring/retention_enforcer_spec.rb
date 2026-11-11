@@ -17,6 +17,20 @@ RSpec.describe Llm::Monitoring::RetentionEnforcer do
     let!(:old_usage_event) { create(:llm_usage_event, account: account, llm_event: old_event, occurred_at: old_event.created_at) }
     let!(:recent_usage_event) { create(:llm_usage_event, account: account, llm_event: recent_event, occurred_at: recent_event.created_at) }
 
+    it 'keeps current Almaty month shadow cost evidence even when retention is shorter' do
+      now = Time.utc(2026, 11, 30, 18)
+      account.update!(captain_observability: { 'retention_days' => 7 })
+      first_day = create(:llm_event, account: account, project_case_id: 'shadow_training', created_at: Time.utc(2026, 10, 31, 19))
+      previous = create(:llm_event, account: account, project_case_id: 'shadow_training', created_at: Time.utc(2026, 10, 31, 18, 59))
+      scope = LlmEvent.where(id: [first_day.id, previous.id])
+      described_class.new(account_scope: Account.where(id: account.id), event_scope: scope, now: now).call
+      expect(LlmEvent.exists?(first_day.id)).to be(true)
+      expect(LlmEvent.exists?(previous.id)).to be(false)
+      described_class.new(account_scope: Account.where(id: account.id), event_scope: scope, now: now + 1.day).call
+      expect(LlmEvent.exists?(first_day.id)).to be(false)
+      expect(LlmEvent.exists?(previous.id)).to be(false)
+    end
+
     it 'removes stale llm events and dependent annotations while preserving usage ledger and transfer report events' do
       summary = described_class.new(
         account_scope: Account.where(id: account.id),

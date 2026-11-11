@@ -32,6 +32,16 @@ module Captain::ReplySuggestion::RequestStore
       record
     end
 
+    def promote!(record)
+      Redis::Alfred.set("#{PREFIX}:promoted:#{record['id']}", '1', ex: Captain::ReplySuggestion::TTL_SECONDS)
+      Redis::Alfred.set(latest_key(record['account_id'], record['user_id'], record['conversation_id']), record['id'],
+                        ex: Captain::ReplySuggestion::TTL_SECONDS)
+    end
+
+    def promoted?(id)
+      Redis::Alfred.get("#{PREFIX}:promoted:#{id}").present?
+    end
+
     # The raw record, as the job wrote it.
     def fetch_raw(id)
       return if id.blank?

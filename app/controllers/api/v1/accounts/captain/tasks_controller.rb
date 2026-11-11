@@ -2,7 +2,7 @@ require 'securerandom'
 require 'timeout'
 
 class Api::V1::Accounts::Captain::TasksController < Api::V1::Accounts::BaseController
-  VALID_FEEDBACK_OUTCOMES = %w[generated applied dismissed sent notice_dismissed cancelled].freeze
+  VALID_FEEDBACK_OUTCOMES = %w[generated applied dismissed sent notice_dismissed cancelled thumbs_down].freeze
   ACTIVE_SUGGESTION_STATUSES = Captain::ReplySuggestion::RequestStore::ACTIVE_STATUSES
 
   before_action :check_authorization

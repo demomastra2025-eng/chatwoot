@@ -1,0 +1,54 @@
+# frozen_string_literal: true
+
+# The marker stays on the inbound turn until its first human answer exists, including late ratings.
+class Captain::ShadowTraining::ForcedCapture
+  REASONS = %w[thumbs_down handoff].freeze
+
+  def self.call(conversation, reason:, inbound_message_id: nil)
+    new(conversation, reason, inbound_message_id).call
+  end
+
+  def initialize(conversation, reason, inbound_message_id)
+    @conversation = conversation
+    @reason = reason
+    @inbound_message_id = inbound_message_id
+  end
+
+  def call
+    return unless eligible?
+
+    inbound = incoming
+    return unless inbound && inbound.content.present?
+
+    # An internal evidence marker must not trigger message delivery callbacks.
+    inbound.update_column(:shadow_training_capture_reason, @reason) # rubocop:disable Rails/SkipsModelValidations
+    human = first_human_after(inbound)
+    Captain::ShadowTraining::CaptureService.call(human) if human
+  rescue StandardError => e
+    # Optional evidence collection must never roll back a handoff or operator feedback.
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] forced capture skipped: #{e.class}")
+    nil
+  end
+
+  private
+
+  def eligible?
+    REASONS.include?(@reason) && Captain::ShadowTraining::Eligibility.allowed?(@conversation.account) &&
+      !Compliance::ExplicitAiConsentGate.blocked?(@conversation)
+  end
+
+  def messages
+    @conversation.messages.where(account_id: @conversation.account_id).without_imported_history
+  end
+
+  def incoming
+    scope = messages.where(message_type: :incoming, sender_type: 'Contact', sender_id: @conversation.contact_id, private: false)
+    @inbound_message_id ? scope.find_by(id: @inbound_message_id) : scope.reorder(created_at: :desc, id: :desc).first
+  end
+
+  def first_human_after(inbound)
+    messages.where(message_type: :outgoing, sender_type: 'User', private: false).where.not(status: :failed)
+            .where('(created_at, id) > (?, ?)', inbound.created_at, inbound.id)
+            .where(Message.person_activity_sql).reorder(:created_at, :id).first
+  end
+end

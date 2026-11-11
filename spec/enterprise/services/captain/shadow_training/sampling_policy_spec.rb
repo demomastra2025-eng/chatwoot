@@ -1,0 +1,125 @@
+require 'rails_helper'
+
+RSpec.describe Captain::ShadowTraining::SamplingPolicy do
+  let(:account) { create(:account, custom_attributes: { plan_tariff: 'text_call' }) }
+
+  it 'keeps the non-AI tariff free unless SuperAdmin explicitly enables it' do
+    expect(described_class.new(account).rate).to eq(0)
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 75 })
+    expect(described_class.new(account).rate).to eq(75)
+  end
+
+  it 'ramps new AI accounts up and transitions at the configured calendar duration' do
+    account.update!(custom_attributes: { plan_tariff: 'ai_agent_rop' })
+    expect(described_class.new(account, now: account.created_at + 13.days).rate).to eq(100)
+    expect(described_class.new(account, now: account.created_at + 14.days).rate).to eq(20)
+    account.update!(shadow_training_settings: { mode: 'auto', ramp_up_days: 30 })
+    expect(described_class.new(account, now: account.created_at + 29.days).rate).to eq(100)
+    expect(described_class.new(account, now: account.created_at + 30.days).rate).to eq(20)
+  end
+
+  it 'honors an explicit ramp-up start and disabling automatic transition' do
+    account.update!(shadow_training_settings: { mode: 'ramp_up', auto_transition: false })
+    expect(described_class.new(account, now: account.created_at + 60.days).rate).to eq(100)
+    account.update!(shadow_training_settings: { mode: 'ramp_up', ramp_up_started_at: 1.day.ago.iso8601 })
+    expect(described_class.new(account).rate).to eq(100)
+  end
+
+  it 'transitions early only with readiness evidence when auto-transition is enabled' do
+    account.update!(shadow_training_settings: { mode: 'ramp_up' })
+    policy = described_class.new(account)
+    allow(policy).to receive(:ready?).and_return(true)
+    expect(policy.mode).to eq('maintenance')
+    account.update!(shadow_training_settings: { mode: 'ramp_up', auto_transition: false })
+    expect(described_class.new(account).mode).to eq('ramp_up')
+  end
+
+  it 'uses the readiness service evidence threshold without treating missing evidence as ready' do
+    account.update!(shadow_training_settings: { mode: 'ramp_up' })
+    assistant = create(:captain_assistant, account: account)
+    service_class = Class.new { def initialize(_assistant); end }
+    stub_const('Captain::RolloutService', service_class)
+    service = double('rollout service')
+    allow(service_class).to receive(:new).with(assistant).and_return(service)
+    allow(service).to receive(:summary).and_return(evaluated: 50, accuracy: 85, open_critical: 0)
+    expect(described_class.new(account).rate).to eq(20)
+    allow(service).to receive(:summary).and_return(evaluated: 49, accuracy: 100, open_critical: 0)
+    expect(described_class.new(account).rate).to eq(100)
+    allow(service).to receive(:summary).and_return(evaluated: 100, accuracy: 84, open_critical: 0)
+    expect(described_class.new(account).rate).to eq(100)
+    allow(service).to receive(:summary).and_return(evaluated: 100, accuracy: 100, open_critical: 1)
+    expect(described_class.new(account).rate).to eq(100)
+  end
+
+  it 'selects identical deterministic turns in independent prefetch and capture policy instances' do
+    account.update!(shadow_training_settings: { mode: 'maintenance' })
+    prefetch = described_class.new(account)
+    capture = described_class.new(account.reload)
+    turns = (1..1000).map { |id| instance_double(Message, id: id, conversation_id: 73) }
+    first = turns.select { |turn| prefetch.sampled?(turn) }.map(&:id)
+    second = turns.select { |turn| capture.sampled?(turn) }.map(&:id)
+    expect(first).to eq(second)
+    expect(first.size).to be_between(160, 240)
+    expect(first).to eq(turns.reverse.select { |turn| capture.sampled?(turn) }.map(&:id).reverse)
+  end
+
+  it 'pins an inbound cohort across percentage changes while honoring off and forced capture' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
+    conversation = create(:conversation, account: account)
+    inbound = create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена?')
+    expect(described_class.new(account).selected?(inbound)).to be(true)
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 1 })
+    expect(described_class.new(account).selected?(inbound.reload)).to be(true)
+    account.update!(shadow_training_settings: { mode: 'off' })
+    expect(described_class.new(account).selected?(inbound.reload)).to be(false)
+  end
+
+  it 'bypasses sampling for negative feedback and handoff while preserving explicit zero percent' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 1 })
+    turn = instance_double(Message, id: 1, conversation_id: 73)
+    policy = described_class.new(account)
+    allow(policy).to receive(:bucket).and_return(99)
+    expect(policy.sampled?(turn)).to be(false)
+    expect(policy.sampled?(turn, forced: true)).to be(true)
+    account.update!(shadow_training_settings: { mode: 'off' })
+    expect(described_class.new(account).sampled?(turn, forced: true)).to be(false)
+  end
+end
+
+RSpec.describe 'Shadow prefetch/capture sampling parity' do
+  it 'routes exactly the same 1000 inbound turn keys through both call sites' do
+    account = create(:account, shadow_training_settings: { mode: 'maintenance' })
+    user = create(:user, account: account)
+    conversation = create(:conversation, account: account, assignee: user)
+    inbound = create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена?')
+    human = create(:message, conversation: conversation, sender: user, message_type: :outgoing, content: '1000')
+    prefetch = Captain::ReplySuggestion::PrefetchJob.new
+    capture = Captain::ShadowTraining::CaptureService.new(human)
+    allow(Message).to receive(:find_by).and_return(inbound)
+    allow(inbound).to receive(:reload).and_return(inbound)
+    allow(prefetch).to receive(:eligible?).and_return(true)
+    allow(capture).to receive_messages(matching_inbound: inbound, first_reply?: true)
+    allow(account.users).to receive(:exists?).and_return(true)
+    allow(Captain::ShadowTraining::Run).to receive(:find_by).and_return(nil)
+    allow_any_instance_of(Captain::ShadowTraining::SamplingPolicy).to receive(:selected?) do |policy, turn|
+      policy.sampled?(turn)
+    end
+    prefetched = []
+    captured = []
+    allow(Redis::Alfred).to receive(:set) {
+      prefetched << inbound.id
+      false
+    }
+    allow(capture).to receive(:create_run) {
+      captured << inbound.id
+      nil
+    }
+    (1..1000).each do |id|
+      allow(inbound).to receive(:id).and_return(id)
+      prefetch.perform(id)
+      capture.send(:capture)
+    end
+    expect(prefetched).to eq(captured)
+    expect(captured.size).to be_between(160, 240)
+  end
+end

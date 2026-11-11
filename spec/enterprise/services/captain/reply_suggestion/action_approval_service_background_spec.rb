@@ -1,7 +1,7 @@
 require 'rails_helper'
 
 RSpec.describe Captain::ReplySuggestion::ActionApprovalService do
-  let(:account) { create(:account, internal_attributes: { captain_shadow_training: 'clinic' }) }
+  let(:account) { create(:account, shadow_training_settings: { mode: 'custom', percentage: 100 }) }
   let(:user) { create(:user, account: account) }
   let(:conversation) { create(:conversation, account: account) }
   let(:actions) { described_class }

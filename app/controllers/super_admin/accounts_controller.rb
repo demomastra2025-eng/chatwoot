@@ -56,6 +56,7 @@ class SuperAdmin::AccountsController < SuperAdmin::ApplicationController
     merge_limit_choices!(permitted_params)
     merge_selected_feature_flags!(permitted_params)
     merge_limit_counter_user_exclusions!(permitted_params)
+    merge_shadow_training_settings!(permitted_params)
     permitted_params
   end
 
@@ -554,7 +555,32 @@ class SuperAdmin::AccountsController < SuperAdmin::ApplicationController
     organization_flash(:stale, holder: holder ? "«#{holder.name}»" : organization_flash(:stale_none))
   end
 
-  # The sections of the edit form that changed while it was open (SuperAdmin::AccountFormState); they are not saved
+  # Internal controls are accepted only here; the client account API never permits this column.
+  def merge_shadow_training_settings!(permitted_params)
+    raw = params[:account]&.[](:shadow_training_settings)
+    return if raw.nil? || stale_form_sections.include?('shadow_training')
+
+    unless raw.respond_to?(:permit)
+      permitted_params[:shadow_training_settings] = raw
+      return
+    end
+
+    settings = normalized_shadow_training_settings(raw)
+    previous = limit_account.shadow_training_settings.to_h
+    settings['ramp_up_started_at'] = Time.current.iso8601 if settings['mode'] == 'ramp_up' && previous['mode'] != 'ramp_up'
+    permitted_params[:shadow_training_settings] = previous.merge(settings)
+  end
+
+  def normalized_shadow_training_settings(raw)
+    settings = raw.permit(:mode, :percentage, :ramp_up_days, :auto_transition).to_h
+    %w[percentage ramp_up_days].each do |key|
+      settings[key] = settings[key].to_i if settings[key].is_a?(String) && settings[key].match?(/\A\d+\z/)
+    end
+    settings['auto_transition'] = ActiveModel::Type::Boolean.new.cast(settings['auto_transition']) if settings.key?('auto_transition')
+    settings
+  end
+
+  # The sections of the edit form that changed while it was open are not saved.
   def stale_form_sections
     @stale_form_sections ||=
       action_name == 'update' ? SuperAdmin::AccountFormState.stale_sections(requested_resource, params[:form_state]) : []
@@ -584,12 +610,11 @@ class SuperAdmin::AccountsController < SuperAdmin::ApplicationController
   def carries_form_section?(section)
     fields = params[:account]
     fields = {} unless fields.respond_to?(:key?)
-    case section
-    when 'main' then %i[name locale].any? { |name| fields.key?(name) }
-    when 'limits' then limit_form.submitted? || fields.key?(:limit_counter_excluded_user_ids_raw)
-    when 'ai' then fields.key?(:captain_clinic_context)
-    else params[:enabled_features].respond_to?(:to_unsafe_h)
-    end
+    ordinary = { 'main' => %i[name locale], 'ai' => [:captain_clinic_context], 'shadow_training' => [:shadow_training_settings] }
+    return ordinary[section].any? { |name| fields.key?(name) } if ordinary.key?(section)
+    return limit_form.submitted? || fields.key?(:limit_counter_excluded_user_ids_raw) if section == 'limits'
+
+    params[:enabled_features].respond_to?(:to_unsafe_h)
   end
 
   # The list can be narrowed to the accounts of one organization (`organization_id`, or `none` for the accounts that have
