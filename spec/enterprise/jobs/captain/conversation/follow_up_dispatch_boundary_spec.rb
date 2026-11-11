@@ -3,14 +3,14 @@
 require 'rails_helper'
 require 'timeout'
 
-RSpec.describe 'Captain follow-up provider dispatch boundary', type: :job do
+RSpec.describe 'Captain follow-up provider dispatch boundary', :captain_live_rollout, type: :job do
   self.use_transactional_tests = false
 
   after { CommittedRowsCleanup.truncate! }
 
-  def in_thread(&block)
+  def in_thread(&)
     Thread.new do
-      ActiveRecord::Base.connection_pool.with_connection(&block)
+      ActiveRecord::Base.connection_pool.with_connection(&)
     end
   end
 
@@ -100,15 +100,13 @@ RSpec.describe 'Captain follow-up provider dispatch boundary', type: :job do
   def wait_for_signal(queue, worker, timeout: 10)
     Timeout.timeout(timeout) do
       loop do
-        begin
-          return queue.pop(true)
-        rescue ThreadError
-          unless worker.alive?
-            result = worker.value
-            raise "Worker exited before signaling: #{result.inspect}"
-          end
-          sleep 0.01
+        return queue.pop(true)
+      rescue ThreadError
+        unless worker.alive?
+          result = worker.value
+          raise "Worker exited before signaling: #{result.inspect}"
         end
+        sleep 0.01
       end
     end
   end

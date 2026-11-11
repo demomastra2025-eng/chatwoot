@@ -20,8 +20,8 @@ module Captain::RolloutRuntime
     actors.length == ids.length && actors.all? { |actor| enrollment.live?(actor) }
   end
 
-  # Writers take conversation/control/assignment before rollout rows. Provider
-  # follow-up guards also take account/assistant/reminder before entering here.
+  # Writers take conversation/control/assignment/account before sorted rollout rows.
+  # Follow-up guards also take assistant/reminder before entering here.
   # Never acquire those writer locks from inside a rollout lock.
   def self.with_rollout_locks(actors)
     Captain::Rollout.transaction do

@@ -330,6 +330,8 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     @conversation.with_lock do
       @conversation.with_captain_control_lock do
         Telephony::AiVoice::AssistantAssignmentLock.acquire!(@conversation.inbox_id)
+        # Response accounting updates this row; lock it before rollout, as provider/tool boundaries do.
+        @conversation.account.lock!
         ensure_response_fence_current!(stage: stage)
         ensure_rollout_actors_live!
         yield
