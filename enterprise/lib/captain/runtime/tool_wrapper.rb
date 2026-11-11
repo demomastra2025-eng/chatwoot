@@ -245,7 +245,11 @@ class Captain::Runtime::ToolWrapper
                intercept_for_approval(tool_context, normalized_args)
              else
                Captain::Playground::ExecutionBoundary.execute(@tool, tool_context, normalized_args) do
-                 @tool.execute(tool_context, **normalized_args)
+                 if mutating_tool?
+                   Captain::RolloutRuntime.with_tool_boundary(context_wrapper_context) { @tool.execute(tool_context, **normalized_args) }
+                 else
+                   @tool.execute(tool_context, **normalized_args)
+                 end
                end
              end
     result_error = tool_safety_error_for(:tool_results, safety_checked_result(result))

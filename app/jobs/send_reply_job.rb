@@ -65,6 +65,12 @@ class SendReplyJob < ApplicationJob
   private
 
   def dispatch_and_finalize(message)
+    return Captain::RolloutRuntime.with_message_boundary(message) { dispatch_authorized_message(message) } if defined?(Captain::RolloutRuntime)
+
+    dispatch_authorized_message(message)
+  end
+
+  def dispatch_authorized_message(message)
     result = dispatch_message(message) unless @captain_follow_up_retry && message.source_id.present?
     if @follow_up_finalizer
       @follow_up_finalizer.call

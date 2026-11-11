@@ -309,6 +309,8 @@ RSpec.describe Captain::Runtime::ToolWrapper do
       allow(Captain::Conversation::RunFenceService).to receive(:new)
         .with(assistant: assistant, state: fenced_context.context[:state])
         .and_return(fence_service)
+      # This unit context has synthetic IDs. Real boundary locks are covered by rollout_runtime_tool_boundary_spec.
+      allow(Captain::RolloutRuntime).to receive(:with_tool_boundary).with(fenced_context.context).and_yield
     end
 
     it 'checks the current run fence before emitting tool_start or executing the tool' do

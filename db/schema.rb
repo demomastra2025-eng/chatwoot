@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_11_050000) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_11_060000) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -1200,6 +1200,8 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_050000) do
     t.integer "generation", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "resolved_by_id"
+    t.text "resolution_reason"
     t.index ["account_id", "source_key"], name: "index_captain_rollout_evidence_on_account_id_and_source_key", unique: true
     t.index ["assistant_id", "created_at"], name: "index_captain_rollout_evidence_on_assistant_id_and_created_at"
   end

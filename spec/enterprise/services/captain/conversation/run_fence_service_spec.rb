@@ -1,8 +1,8 @@
 require 'rails_helper'
 
-RSpec.describe Captain::Conversation::RunFenceService do
+RSpec.describe Captain::Conversation::RunFenceService, :captain_live_rollout do
   let(:account) { create(:account) }
-  let!(:assistant) { create(:captain_assistant, account: account) }
+  let!(:assistant) { create(:captain_assistant, :legacy, account: account) }
   let(:inbox) { create(:inbox, account: account) }
   let(:captain_inbox) { create(:captain_inbox, inbox: inbox, reply_to_open_conversations: false) }
   let(:conversation) do
@@ -61,7 +61,7 @@ RSpec.describe Captain::Conversation::RunFenceService do
   end
 
   it 'does not fence the run when another agent of the workspace is switched off' do
-    peer = create(:captain_assistant, account: account)
+    peer = create(:captain_assistant, :legacy, account: account)
     fence = described_class.new(assistant: assistant, state: state)
     fence.ensure_current!
     peer.update!(active: false)
@@ -70,7 +70,7 @@ RSpec.describe Captain::Conversation::RunFenceService do
   end
 
   it 'does not fence the run when the agent that was once the default is switched off, if another agent acts' do
-    former_default = create(:captain_assistant, account: account)
+    former_default = create(:captain_assistant, :legacy, account: account)
     fence = described_class.new(assistant: assistant, state: state)
     fence.ensure_current!
     Captain::Assistant.find(former_default.id).update!(active: false)
@@ -79,7 +79,7 @@ RSpec.describe Captain::Conversation::RunFenceService do
   end
 
   it 'fences a delegated actor disabled while its loaded model still says active' do
-    peer = create(:captain_assistant, account: account)
+    peer = create(:captain_assistant, :legacy, account: account)
     current = state.deep_dup.merge(assistant_id: peer.id)
     fence = described_class.new(assistant: peer, state: current)
     fence.ensure_current!
@@ -91,7 +91,7 @@ RSpec.describe Captain::Conversation::RunFenceService do
   end
 
   it 'fences a run whose acting agent was taken out of the channel after an earlier successful check' do
-    peer = create(:captain_assistant, account: account)
+    peer = create(:captain_assistant, :legacy, account: account)
     current = state.deep_dup.merge(assistant_id: peer.id)
     fence = described_class.new(assistant: peer, state: current)
     fence.ensure_current!
@@ -132,7 +132,7 @@ RSpec.describe Captain::Conversation::RunFenceService do
 
   it 'keeps the run of an output no agent produced while any agent is enabled' do
     ai_state = state.except(:assistant_id)
-    other = create(:captain_assistant, account: account)
+    other = create(:captain_assistant, :legacy, account: account)
     fence = described_class.new(assistant: nil, state: ai_state)
     fence.ensure_current!
     assistant.update!(active: false)
@@ -146,7 +146,7 @@ RSpec.describe Captain::Conversation::RunFenceService do
     session = Captain::Conversation::AgentSession.new(conversation: conversation)
     current[:captain_response_fence][:routing_revision] = session.update_routing(actor_id: assistant.id)
     expect { described_class.new(assistant: assistant, state: current).ensure_current! }.not_to raise_error
-    peer = create(:captain_assistant, account: account)
+    peer = create(:captain_assistant, :legacy, account: account)
     session.update_routing(actor_id: peer.id)
     session.update_routing(actor_id: assistant.id)
     expect { described_class.new(assistant: assistant, state: current).ensure_current! }

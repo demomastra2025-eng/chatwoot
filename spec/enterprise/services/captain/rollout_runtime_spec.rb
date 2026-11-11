@@ -44,6 +44,23 @@ RSpec.describe Captain::RolloutRuntime do
     described_class.capture_shadow(run)
   end
 
+  it 'treats historical categorized comparisons without severity as ordinary discrepancies' do
+    service = instance_double(Captain::RolloutService)
+    allow(Captain::RolloutService).to receive(:new).with(assistant).and_return(service)
+    run = instance_double(Captain::ShadowTraining::Run, id: 10, assistant: assistant, conversation: conversation,
+                                                        status: 'completed', comparison: { 'verdict' => 'discrepancy', 'category' => 'price' })
+    expect(service).to receive(:record!).with(conversation: conversation, kind: 'discrepancy', source_key: 'shadow:10')
+    described_class.capture_shadow(run)
+  end
+
+  it 'accepts categorized comparison contracts with optional severity' do
+    comparison = { 'verdict' => 'discrepancy', 'category' => 'price', 'explanation' => 'Different price',
+                   'discrepancies' => [{ 'description' => 'Different price', 'source_refs' => [] }], 'faq_candidates' => [] }
+    expect(Captain::ShadowTraining::Comparison.validate!(comparison, facts: [])).to eq(comparison)
+    expect(Captain::ShadowTraining::Comparison.validate!(comparison.merge('severity' => 'critical'), facts: []))
+      .to include('severity' => 'critical')
+  end
+
   it 'isolates a quiet draft from live routing fences before any action tool is called' do
     runtime = Captain::Assistant::AgentRunnerService.allocate
     runtime.instance_variable_set(:@conversation, conversation)

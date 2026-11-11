@@ -32,6 +32,56 @@ afterEach(() => {
 });
 
 describe('Agent readiness', () => {
+  it('requires the review basis and submits it with the administrator decision', async () => {
+    const reviewState = {
+      ...state,
+      critical_reviews: [[3, '2026-11-11T00:00:00Z']],
+    };
+    window.axios = {
+      get: vi.fn().mockResolvedValue({ data: reviewState }),
+      post: vi.fn().mockResolvedValue({ data: state }),
+    };
+    const wrapper = render(AgentReadiness, {
+      assistantId: 2,
+      canAdvance: true,
+    });
+    await flushPromises();
+    const button = wrapper
+      .findAll('button')
+      .find(item => item.text().includes('REVIEWED'));
+    expect(button.attributes('disabled')).toBeDefined();
+    await wrapper
+      .find('input')
+      .setValue('Checked the source and corrected the price');
+    await button.trigger('click');
+    await flushPromises();
+    expect(window.axios.post).toHaveBeenCalledWith(
+      '/api/v1/accounts/1/captain/rollout/resolve',
+      {
+        assistant_id: 2,
+        evidence_id: 3,
+        reason: 'Checked the source and corrected the price',
+      }
+    );
+  });
+
+  it('displays aggregated errors once and preserves the separate critical counter', async () => {
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: { ...state, counters: { error: 2, discrepancy: 1, critical: 1 } },
+      }),
+    };
+    const wrapper = render(AgentReadiness, { assistantId: 2 });
+    await flushPromises();
+    const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
+    expect(groups[1].props('items')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: 'error', value: 2 }),
+        expect.objectContaining({ key: 'critical', value: 1 }),
+      ])
+    );
+  });
+
   it('keeps launch locked for preliminary scores while letting ordinary staff pause', async () => {
     window.axios = {
       get: vi.fn().mockResolvedValue({ data: state }),

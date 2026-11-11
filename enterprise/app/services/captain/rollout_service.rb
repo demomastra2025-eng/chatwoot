@@ -44,6 +44,16 @@ class Captain::RolloutService
     summary
   end
 
+  def resolve!(row, actor:, reason:)
+    row.with_lock do
+      return if row.resolved_at.present?
+
+      raise ArgumentError, 'resolution_reason_required' if reason.blank? || reason.length > 1000
+
+      row.update!(resolved_at: Time.current, resolved_by_id: actor.id, resolution_reason: reason)
+    end
+  end
+
   # rubocop:disable Metrics/ParameterLists
   def record!(conversation:, kind:, source_key:, message: nil, actor: nil, category: nil, correction: nil)
     raise ArgumentError, 'cross_account_evidence' unless conversation.account_id == @assistant.account_id
@@ -76,6 +86,7 @@ class Captain::RolloutService
 
   def counters
     counts = evidence.group(:kind).count
+    counts['error'] = counts.values_at('error', 'discrepancy').sum(&:to_i)
     counts['shadow'] = Captain::ShadowTraining::Run.where(account_id: @assistant.account_id, assistant_id: @assistant.id, status: 'completed').count
     selected = { @assistant.id.to_s => { selected: true, generation: @rollout.generation } }
     open_ids = ::Conversation.where(account_id: @assistant.account_id).where.not(status: :resolved).select(:id)

@@ -13,6 +13,7 @@ class Captain::ShadowTraining::Comparison
     type: 'object', additionalProperties: false, required: %w[verdict explanation discrepancies faq_candidates],
     properties: {
       verdict: { type: 'string', enum: %w[equivalent discrepancy uncertain] }, explanation: TEXT,
+      category: { type: 'string', enum: %w[equivalent price specialist rules availability uncertain] },
       severity: { type: 'string', enum: %w[normal critical] },
       discrepancies: {
         type: 'array', maxItems: 10, items: {

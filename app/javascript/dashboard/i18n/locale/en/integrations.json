@@ -4247,6 +4247,7 @@
         "takeover_series": "AI paused: repeated emergency takeovers."
       },
       "LIVE": "Live now",
+      "RESOLUTION_REASON": "Reason for resolving the critical error",
       "REVIEWED": "Reviewed error from {at}",
       "BOOKING": "Bookings created",
       "ACCOUNT_ACCURACY": "Agent accuracy",

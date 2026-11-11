@@ -3,6 +3,7 @@ import { onMounted, onBeforeUnmount, ref, computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import Button from 'dashboard/components-next/button/Button.vue';
+import Input from 'dashboard/components-next/input/Input.vue';
 import Banner from 'dashboard/components-next/banner/Banner.vue';
 import { DsMeter, DsStatGroup } from 'dashboard/components-next/ds';
 import SectionLayout from 'dashboard/routes/dashboard/settings/account/components/SectionLayout.vue';
@@ -18,6 +19,7 @@ const { t, locale } = useI18n();
 const state = ref(null);
 const busy = ref(false);
 const failed = ref(false);
+const resolutionReason = ref('');
 let timer;
 const stats = computed(() =>
   [
@@ -113,6 +115,13 @@ onBeforeUnmount(() => clearInterval(timer));
           },
         ]"
       />
+      <Input
+        v-if="canAdvance && state.critical_reviews?.length"
+        v-model="resolutionReason"
+        :label="t('CAPTAIN.READINESS.RESOLUTION_REASON')"
+        :disabled="busy"
+        :maxlength="1000"
+      />
       <div
         v-if="canAdvance && state.critical_reviews?.length"
         class="flex flex-wrap gap-2"
@@ -129,8 +138,13 @@ onBeforeUnmount(() => clearInterval(timer));
           variant="outline"
           color="slate"
           size="sm"
-          :disabled="busy"
-          @click="request('resolve', { evidence_id: review[0] })"
+          :disabled="busy || !resolutionReason.trim()"
+          @click="
+            request('resolve', {
+              evidence_id: review[0],
+              reason: resolutionReason.trim(),
+            })
+          "
         />
       </div>
       <DsMeter

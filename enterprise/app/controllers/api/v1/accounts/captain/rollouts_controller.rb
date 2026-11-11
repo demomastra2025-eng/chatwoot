@@ -17,8 +17,10 @@ class Api::V1::Accounts::Captain::RolloutsController < Api::V1::Accounts::BaseCo
   def resolve
     evidence = Captain::RolloutEvidence.find_by!(id: params[:evidence_id], account_id: Current.account.id,
                                                  assistant_id: @assistant.id, kind: 'critical')
-    evidence.update!(resolved_at: Time.current)
+    service.resolve!(evidence, actor: Current.user, reason: params[:reason].to_s)
     render json: service.summary
+  rescue ArgumentError => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def pause

@@ -2,7 +2,7 @@
 
 require 'rails_helper'
 
-RSpec.describe Captain::Assistant::AgentRunnerService do
+RSpec.describe Captain::Assistant::AgentRunnerService, :captain_live_rollout do
   let(:account) { create(:account) }
   let(:inbox) { create(:inbox, account: account) }
   let(:contact) { create(:contact, account: account) }
@@ -11,9 +11,9 @@ RSpec.describe Captain::Assistant::AgentRunnerService do
   let(:scope) { Captain::ChannelScope.for_inbox(conversation.inbox, account: account) }
   # Every agent of the channel is a peer with a competence card: the router (stubbed below at Llm::DecisionChain) gives the first
   # message to the anchor and keeps the agent that holds the conversation afterwards, as the main agent used to.
-  let!(:assistant) { create(:captain_assistant, account: account, routing_description: 'Main agent') }
-  let(:scenario) { create(:captain_assistant, account: account, routing_description: 'Specialist') }
-  let(:second_scenario) { create(:captain_assistant, account: account, routing_description: 'Second specialist') }
+  let!(:assistant) { create(:captain_assistant, :legacy, account: account, routing_description: 'Main agent') }
+  let(:scenario) { create(:captain_assistant, :legacy, account: account, routing_description: 'Specialist') }
+  let(:second_scenario) { create(:captain_assistant, :legacy, account: account, routing_description: 'Second specialist') }
   let(:captain_request_id_matcher) { a_string_matching(/\A\h{8}(-\h{4}){3}-\h{12}\z/) }
   # A response that no agent produced (nobody holds the conversation and the router chose none) names no agent: it is the AI's own.
   let(:entry_agent_identity) do

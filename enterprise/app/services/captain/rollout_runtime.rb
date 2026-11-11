@@ -12,13 +12,63 @@ module Captain::RolloutRuntime
   end
 
   def self.live_message?(message)
-    contributors = message.content_attributes.to_h['council_contributors'] || message.additional_attributes.to_h['council_contributors']
-    ids = [message.sender_id, *Array(contributors).map { |row| row.to_h.with_indifferent_access[:id] }].compact.uniq
+    ids = message_actor_ids(message)
     return false if ids.empty?
 
     actors = Captain::Assistant.where(account_id: message.account_id, id: ids).to_a
     enrollment = Captain::RolloutEnrollment.for(message.conversation)
     actors.length == ids.length && actors.all? { |actor| enrollment.live?(actor) }
+  end
+
+  # Writers take conversation/control/assignment before rollout rows. Provider
+  # follow-up guards also take account/assistant/reminder before entering here.
+  # Never acquire those writer locks from inside a rollout lock.
+  def self.with_rollout_locks(actors)
+    Captain::Rollout.transaction do
+      ids = actors.map { |actor| Captain::Rollout.for(actor).id }
+      Captain::Rollout.where(id: ids).order(:id).lock.load
+      yield
+    end
+  end
+
+  def self.message_actor_ids(message)
+    contributors = message.content_attributes.to_h['council_contributors'] || message.additional_attributes.to_h['council_contributors']
+    [message.sender_id, *Array(contributors).map { |row| row.to_h.with_indifferent_access[:id] }].compact.uniq
+  end
+
+  def self.with_message_boundary(message)
+    return yield unless message.sender_type == 'Captain::Assistant' && !message.private?
+
+    ids = message_actor_ids(message)
+    actors = Captain::Assistant.where(account_id: message.account_id, id: ids).to_a
+    with_execution_boundary(message.conversation, actors) do
+      next false if block_message?(message)
+
+      yield
+    end
+  end
+
+  def self.with_tool_boundary(context)
+    state = (context[:state] || {}).with_indifferent_access
+    return yield if state[:captain_response_fence].blank? || state[:source].to_s == 'reply_suggestion'
+
+    conversation = ::Conversation.find_by!(account_id: state[:account_id], id: state.dig(:conversation, :id))
+    assistant = Captain::Assistant.find_by(id: state[:assistant_id], account_id: state[:account_id])
+    with_execution_boundary(conversation, Array(assistant)) do
+      Captain::Conversation::RunFenceService.new(assistant: assistant, state: state).ensure_current!
+      yield
+    end
+  end
+
+  def self.with_execution_boundary(conversation, actors, &)
+    conversation.with_lock do
+      conversation.with_captain_control_lock do
+        Telephony::AiVoice::AssistantAssignmentLock.acquire!(conversation.inbox_id)
+        conversation.account.with_lock do
+          with_rollout_locks(actors, &)
+        end
+      end
+    end
   end
 
   def self.human_takeover(conversation, emergency: false)

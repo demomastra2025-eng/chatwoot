@@ -56,12 +56,27 @@ RSpec.describe 'Captain rollout API', type: :request do
 
   it 'allows only an administrator to close a reviewed critical error' do
     evidence = Captain::RolloutEvidence.create!(account_id: account.id, assistant_id: assistant.id,
-                                                conversation_id: 1, source_key: 'review-test', kind: 'critical')
+                                                conversation_id: 1, source_key: 'review-test', kind: 'critical', user_id: agent.id)
     post "#{url}/resolve", params: { assistant_id: assistant.id, evidence_id: evidence.id }, headers: headers, as: :json
     expect(response).to have_http_status(:unauthorized)
     admin = create(:user, account: account, role: :administrator)
-    post "#{url}/resolve", params: { assistant_id: assistant.id, evidence_id: evidence.id }, headers: admin.create_new_auth_token, as: :json
+    admin_headers = admin.create_new_auth_token
+    post "#{url}/resolve", params: { assistant_id: assistant.id, evidence_id: evidence.id },
+                           headers: admin_headers, as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(evidence.reload.resolved_at).to be_nil
+    post "#{url}/resolve", params: { assistant_id: assistant.id, evidence_id: evidence.id, reason: 'Reviewed source facts' },
+                           headers: admin_headers, as: :json
+    post "#{url}/resolve", params: { assistant_id: assistant.id, evidence_id: evidence.id },
+                           headers: admin_headers, as: :json
     expect(response).to have_http_status(:ok)
-    expect(evidence.reload.resolved_at).to be_present
+    expect(evidence.reload).to have_attributes(user_id: agent.id, resolved_by_id: admin.id, resolution_reason: 'Reviewed source facts')
+    resolved_at = evidence.resolved_at
+    other_admin = create(:user, account: account, role: :administrator)
+    post "#{url}/resolve", params: { assistant_id: assistant.id, evidence_id: evidence.id, reason: 'Changed' },
+                           headers: other_admin.create_new_auth_token, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(evidence.reload).to have_attributes(resolved_at: resolved_at, resolved_by_id: admin.id,
+                                               resolution_reason: 'Reviewed source facts')
   end
 end

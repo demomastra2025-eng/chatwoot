@@ -1,9 +1,9 @@
 require 'rails_helper'
 
-RSpec.describe Captain::Conversation::ResponseBuilderJob, type: :job do
+RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout, type: :job do
   let(:account) { create(:account, custom_attributes: { plan_name: 'startups' }) }
   let(:inbox) { create(:inbox, account: account) }
-  let!(:assistant) { create(:captain_assistant, account: account) }
+  let!(:assistant) { create(:captain_assistant, :legacy, account: account) }
 
   # The handoff message is one account-level Captain setting shared by every agent.
   def save_account_handoff_message(enabled: true, mode: 'fixed', text: '', instruction: '')
@@ -64,7 +64,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, type: :job do
       end
 
       it 'still runs a job that an earlier release queued with an agent argument, and ignores that agent' do
-        other = create(:captain_assistant, account: account)
+        other = create(:captain_assistant, :legacy, account: account)
         answered_by(other)
 
         described_class.perform_now(conversation, assistant)
@@ -146,7 +146,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, type: :job do
       end
 
       it 'sends the reply when another agent was switched off after the job was queued: only the channel and the acting agent count' do
-        other = create(:captain_assistant, account: account)
+        other = create(:captain_assistant, :legacy, account: account)
         answered_by(assistant)
         other.update!(active: false)
 

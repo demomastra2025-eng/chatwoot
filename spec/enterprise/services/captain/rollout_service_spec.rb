@@ -13,6 +13,13 @@ RSpec.describe Captain::RolloutService do
     end
   end
 
+  it 'includes discrepancies in errors while keeping critical separate' do
+    %w[error discrepancy critical].each do |kind|
+      service.record!(conversation: conversation, kind: kind, source_key: kind)
+    end
+    expect(service.summary[:counters]).to include('error' => 2, 'discrepancy' => 1, 'critical' => 1)
+  end
+
   it 'starts in quiet mode and does not confuse missing data with readiness' do
     expect(service.summary).to include(percentage: 0, evaluated: 0, accuracy: 0, can_advance: false)
   end
