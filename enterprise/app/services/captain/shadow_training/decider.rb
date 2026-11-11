@@ -10,7 +10,11 @@ class Captain::ShadowTraining::Decider
     'rules' => 'Material disagreement about rules or preparation.',
     'availability' => 'Material disagreement about availability or an appointment.',
     'uncertain' => 'Insufficient evidence; a human answer is not ground truth.'
-  }.freeze
+  }.tap do |categories|
+    %w[price specialist rules availability].each do |category|
+      categories["critical_#{category}"] = "#{categories.fetch(category)} Evidence-backed serious safety consequence or explicit serious complaint."
+    end
+  end.freeze
 
   def self.substantive?(message)
     text = message.content.to_s.strip
@@ -30,10 +34,12 @@ class Captain::ShadowTraining::Decider
       )
       decide(run.conversation, data, CATEGORIES)
     end
+    severity = category.to_s.start_with?('critical_') ? 'critical' : 'normal'
+    category = category.to_s.delete_prefix('critical_')
     discrepancy = CATEGORIES.key?(category) && !category.in?(%w[equivalent uncertain])
     verdict = category == 'equivalent' ? 'equivalent' : 'uncertain'
     verdict = 'discrepancy' if discrepancy
-    { 'verdict' => verdict,
+    { 'verdict' => verdict, 'severity' => severity,
       'category' => category, 'explanation' => 'Требуется проверка фактов сотрудником сопровождения.',
       'discrepancies' => discrepancy ? [{ 'description' => category, 'source_refs' => [] }] : [], 'faq_candidates' => [] }
   end

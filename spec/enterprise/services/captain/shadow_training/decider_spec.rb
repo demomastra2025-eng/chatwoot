@@ -16,4 +16,19 @@ RSpec.describe Captain::ShadowTraining::Decider do
                                                   .and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
     expect(described_class.substantive?(message)).to be(true)
   end
+
+  { 'critical_rules' => ['discrepancy', 'rules', 'critical'],
+    'price' => ['discrepancy', 'price', 'normal'],
+    'uncertain' => ['uncertain', 'uncertain', 'normal'],
+    'equivalent' => ['equivalent', 'equivalent', 'normal'] }.each do |choice, expected|
+    it "preserves rollout severity for #{choice}" do
+      run = instance_double(Captain::ShadowTraining::Run, snapshot: { 'history' => ['Question'] },
+                            shadow_reply: 'AI reply', human_reply: 'Human reply', conversation: nil)
+      allow(Captain::ShadowTraining::DataScope).to receive(:with).with(run).and_yield
+      allow(described_class).to receive(:decide).and_return(choice)
+      result = described_class.compare(run)
+      expect(result.values_at('verdict', 'category', 'severity')).to eq(expected)
+      expect { Captain::ShadowTraining::Comparison.validate!(result, facts: []) }.not_to raise_error
+    end
+  end
 end
