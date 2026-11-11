@@ -3,7 +3,10 @@
 # User-scoped because approval cards and permissions belong to the requesting manager.
 class Captain::ReplySuggestion::BackgroundDraft
   MAX_AGE = 6.hours
-  CALENDAR = [Captain::Assistant, Scheduling::Appointment, Scheduling::Resource, Scheduling::Service, Scheduling::ServicePrice,
+  CALENDAR = [Captain::Assistant, Captain::AssistantResponse, Captain::Document, Captain::DocumentChunk,
+              Captain::KnowledgeGrant, Captain::KnowledgeNode, Captain::KnowledgeEdge, Captain::Scenario, Captain::Skill,
+              Captain::CustomTool, Captain::McpServer,
+              Scheduling::Appointment, Scheduling::Resource, Scheduling::Service, Scheduling::ServicePrice,
               Scheduling::WorkRule, Scheduling::BreakRule, Scheduling::Holiday, Scheduling::TimeOff,
               Scheduling::WorkdayOverride].freeze
 
@@ -16,10 +19,12 @@ class Captain::ReplySuggestion::BackgroundDraft
   end
 
   def self.stamp(conversation)
-    CALENDAR.map do |model|
+    sources = CALENDAR.map do |model|
       scope = model.where(account_id: conversation.account_id)
       [scope.count, scope.maximum(:updated_at)&.utc&.iso8601(6)]
     end
+    sources + [Account.where(id: conversation.account_id).pick(:updated_at)&.utc&.iso8601(6),
+               Digest::SHA256.hexdigest(InstallationConfig.where("name LIKE 'CAPTAIN_%'").order(:name).pluck(:name, :serialized_value).to_json)]
   end
 
   def self.store(record, calendar:, last_message_id:)
@@ -27,7 +32,18 @@ class Captain::ReplySuggestion::BackgroundDraft
 
     conversation = Conversation.find(record['conversation_id'])
     payload = { 'record' => record, 'calendar' => calendar, 'last_message_id' => last_message_id }
-    Redis::Alfred.set(key(conversation, record['user_id']), JSON.generate(payload), ex: MAX_AGE.to_i)
+    saved = Redis::Alfred.set(key(conversation, record['user_id']), JSON.generate(payload), ex: MAX_AGE.to_i)
+    discard_unused_actions(record) if saved
+    saved
+  end
+
+  def self.discard_unused_actions(record)
+    actions = Captain::ReplySuggestion::ActionApprovalService
+    cards = actions.pending_records(record['account_id'], record['conversation_id'], request_id: record['id'])
+                   .select { |card| card['background'] && card['suggestion_request_id'] == record['id'] }
+    result = record['result'] || {}
+    used = (Array(result['pending_actions']) + Array(result.dig('suggestion_meta', 'pending_actions'))).pluck('action_id')
+    actions.discard!(action_ids: cards.pluck('action_id') - used, reason: 'unused_background_action')
   end
 
   def self.read(conversation, user_id)

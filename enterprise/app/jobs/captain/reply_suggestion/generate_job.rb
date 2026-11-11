@@ -114,8 +114,14 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
     record = RequestStore.finish!(@state, status: outcome[:outcome], result: Outcome.public_result(outcome),
                                           reason_code: Outcome.reason_code(outcome), duration_ms: run_duration_ms)
     @state = record
+    discard_run_actions unless outcome[:outcome] == 'draft'
     if @state['background']
-      Captain::ReplySuggestion::BackgroundDraft.store(record, calendar: @state['calendar_stamp'], last_message_id: @state['last_message_id'])
+      begin
+        saved = Captain::ReplySuggestion::BackgroundDraft.store(record, calendar: @state['calendar_stamp'],
+                                                                        last_message_id: @state['last_message_id'])
+      ensure
+        discard_run_actions unless saved
+      end
     else
       apply_side_effects(outcome)
       broadcaster.result(record)
@@ -134,7 +140,6 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
     case outcome[:outcome]
     when 'draft' then record_generated(outcome)
     when 'no_reply', 'human_needed' then count_tokens(outcome)
-    else discard_run_actions
     end
     remember_sticky_agent(outcome)
   rescue StandardError => e
@@ -163,7 +168,10 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob
 
   # No partial results: the approval cards the run prepared go with it.
   def discard_run_actions
-    Captain::ReplySuggestion::ActionApprovalService.discard!(action_ids: @control&.action_ids, reason: 'suggestion_run_aborted')
+    actions = Captain::ReplySuggestion::ActionApprovalService
+    actions.discard!(action_ids: @control&.action_ids, reason: 'suggestion_run_aborted')
+    actions.discard_for_request!(account_id: @state['account_id'], conversation_id: @state['conversation_id'],
+                                 request_id: @request_id, reason: 'suggestion_run_aborted')
   end
 
   # The run is made as the manager who asked, in the language of the account.

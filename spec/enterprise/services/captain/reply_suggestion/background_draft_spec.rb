@@ -97,4 +97,41 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
     cache
     expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
   end
+
+  it 'invalidates immediately after a FAQ correction without touching the assistant' do
+    assistant = create(:captain_assistant, account: account)
+    faq = create(:captain_assistant_response, account: account, assistant: assistant, answer: 'Old rule')
+    cache
+    previous = assistant.reload.updated_at
+    faq.update!(answer: 'New rule')
+    expect(assistant.reload.updated_at).to eq(previous)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'invalidates after assistant instructions change' do
+    assistant = create(:captain_assistant, account: account)
+    cache
+    assistant.update!(description: 'Use the corrected clinic rule')
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'invalidates after account settings change' do
+    cache
+    account.update!(locale: 'ru')
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'invalidates after document knowledge changes' do
+    document = create(:captain_document, account: account)
+    cache
+    document.update!(name: 'Corrected document')
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'invalidates after global instructions change' do
+    setting = InstallationConfig.find_or_create_by!(name: 'CAPTAIN_AI_AGENT_SYSTEM_PROMPT')
+    cache
+    setting.update!(value: 'New global rules')
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
 end

@@ -113,6 +113,12 @@ class Captain::ReplySuggestion::StartService
 
   def deliver_cached(record, cached)
     Captain::ReplySuggestion::RequestLocks.release!(record)
+    activated = Captain::ReplySuggestion::ActionApprovalService.activate_for_request!(
+      account_id: account.id, conversation_id: conversation.id, request_id: cached['id']
+    )
+    result = cached.fetch('result')
+    result['pending_actions'] = activated['pending_actions']
+    result['suggestion_meta'] = result.fetch('suggestion_meta', {}).merge(activated)
     record = Captain::ReplySuggestion::RequestStore.create!(cached.merge('background' => false))
     Redis::Alfred.delete(Captain::ReplySuggestion::BackgroundDraft.key(conversation, user.id))
     Result.new(:accepted, Captain::ReplySuggestion::StatePresenter.new(record).as_json.merge(cached: true))

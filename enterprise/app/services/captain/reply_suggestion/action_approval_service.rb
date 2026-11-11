@@ -89,7 +89,7 @@ class Captain::ReplySuggestion::ActionApprovalService
     # The pending cards of the conversation. request_id: only the cards of that suggestion request, and after them the kept cards (of
     # a suggestion the manager inserted or sent, see keep_for_request!); the same action is shown once.
     def pending_for(account_id:, conversation_id:, request_id: nil)
-      records = pending_records(account_id, conversation_id)
+      records = pending_records(account_id, conversation_id, request_id: request_id)
       records = own_then_kept(records, request_id) if request_id
       records.map { |record| public_payload(record) }.uniq { |item| item['digest'] || item['action_id'] }
     rescue StandardError => e
@@ -119,7 +119,8 @@ class Captain::ReplySuggestion::ActionApprovalService
     # The manager inserted or sent the draft of this request: its pending cards are kept until the manager approves or rejects them
     # (or they expire), and the next suggestions show them again.
     def keep_for_request!(account_id:, conversation_id:, request_id:)
-      cards = pending_records(account_id, conversation_id).select { |record| record['suggestion_request_id'].to_s == request_id.to_s }
+      cards = pending_records(account_id, conversation_id, request_id: request_id)
+              .select { |record| record['suggestion_request_id'].to_s == request_id.to_s }
       cards.reject { |record| kept?(record) }.each { |record| update_record!(record.merge('kept_at' => Time.current.iso8601)) }
     rescue StandardError => e
       Rails.logger.warn("[CAPTAIN][ActionApprovalService] keep_for_request failed: #{e.class}: #{e.message}")
@@ -131,18 +132,46 @@ class Captain::ReplySuggestion::ActionApprovalService
 
     # The manager dismissed the suggestion: its pending cards go with it.
     def discard_for_request!(account_id:, conversation_id:, request_id:, reason:)
-      cards = pending_records(account_id, conversation_id).select { |record| record['suggestion_request_id'].to_s == request_id.to_s }
+      cards = pending_records(account_id, conversation_id, request_id: request_id)
+              .select { |record| record['suggestion_request_id'].to_s == request_id.to_s }
       discard!(action_ids: cards.pluck('action_id'), reason: reason)
     rescue StandardError => e
       Rails.logger.warn("[CAPTAIN][ActionApprovalService] discard_for_request failed: #{e.class}: #{e.message}")
     end
 
-    def pending_records(account_id, conversation_id)
+    def background_index_key(account_id, conversation_id, request_id)
+      "#{conversation_index_key(account_id, conversation_id)}:background:#{request_id}"
+    end
+
+    def background_run?
+      id = Captain::ReplySuggestion::RunControl.current&.request_id
+      id && Captain::ReplySuggestion::RequestStore.fetch_raw(id)&.fetch('background', false)
+    end
+
+    # Hidden proposals enter the visible bank only when StartService delivers the checked draft.
+    def activate_for_request!(account_id:, conversation_id:, request_id:)
+      cards = pending_records(account_id, conversation_id, request_id: request_id)
+      cards.select { |card| card['background'] && card['suggestion_request_id'] == request_id }.each do |card|
+        update_record!(card.merge!('background' => false))
+        supersede_kept!({}, card)
+      end
+      Redis::Alfred.delete(background_index_key(account_id, conversation_id, request_id))
+      { 'pending_actions' => pending_for(account_id: account_id, conversation_id: conversation_id, request_id: request_id),
+        'superseded_action_ids' => cards.flat_map { |card| Array(card['replaced_kept_ids']) }.uniq }
+    end
+
+    def pending_records(account_id, conversation_id, request_id: nil)
       return [] if account_id.blank? || conversation_id.blank?
 
-      raw_ids = Redis::Alfred.get(conversation_index_key(account_id, conversation_id))
-      ids = raw_ids.present? ? Array(JSON.parse(raw_ids)) : []
+      keys = [conversation_index_key(account_id, conversation_id)]
+      keys << background_index_key(account_id, conversation_id, request_id) if request_id
+      ids = keys.flat_map { |key| indexed_action_ids(key) }.uniq
       ids.filter_map { |action_id| fetch_record(action_id) }.select { |record| pending_in?(record, account_id, conversation_id) }
+    end
+
+    def indexed_action_ids(key)
+      raw = Redis::Alfred.get(key)
+      raw.present? ? Array(JSON.parse(raw)) : []
     end
 
     def pending_in?(record, account_id, conversation_id)
@@ -164,6 +193,7 @@ class Captain::ReplySuggestion::ActionApprovalService
 
     # Stores a card of the current run (a pending one is registered with the run, see track_for_run).
     def store_record!(record)
+      record['background'] = true if background_run?
       return unless write_record!(record)
 
       track_for_run(record)
@@ -183,7 +213,12 @@ class Captain::ReplySuggestion::ActionApprovalService
 
       Redis::Alfred.set(redis_key(action_id), JSON.generate(record), ex: TTL)
       if record['account_id'].present? && record['conversation_id'].present?
-        Redis::Alfred.prepend_to_json_list(conversation_index_key(record['account_id'], record['conversation_id']), action_id,
+        index = if record['background']
+                  background_index_key(record['account_id'], record['conversation_id'], record['suggestion_request_id'])
+                else
+                  conversation_index_key(record['account_id'], record['conversation_id'])
+                end
+        Redis::Alfred.prepend_to_json_list(index, action_id,
                                            limit: INDEX_LIMIT, ex: TTL)
       end
       true
@@ -295,7 +330,7 @@ class Captain::ReplySuggestion::ActionApprovalService
     def proposal_result(record, context, replaces)
       own = (Array(replaces).map(&:to_s) + replaced_booking_ids(context, record)).uniq - [record['action_id'].to_s]
       replaced = supersede_in_run!(context, own)
-      replaced += supersede_kept!(context, record)
+      replaced += supersede_kept!(context, record) unless record['background']
       render_interception_result(record, context, replaced)
     end
 
