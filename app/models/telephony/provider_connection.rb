@@ -104,7 +104,7 @@ class Telephony::ProviderConnection < ApplicationRecord
       last_reconciled_at: telephony_attribute(:last_reconciled_at),
       remote_drift_detected_at: telephony_attribute(:remote_drift_detected_at),
       remote_drift_summary: telephony_attribute(:remote_drift_summary),
-      metadata: metadata
+      metadata: metadata.to_h.except('wazo_api_password')
     }
     payload.compact
   end

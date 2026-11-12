@@ -30,6 +30,35 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
       ].all? { |key| ENV[key].present? }
   end
 
+  WAZO_PASSWORD_ENV_KEY_REGEX = /\ATELEPHONY_WAZO_[A-Z0-9_]+\z/
+
+  attr_reader :tenant_uuid
+
+  # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+  def self.for_connection(connection)
+    meta = connection&.metadata.to_h
+    conn_id = connection&.id
+    pw_env_key = meta['wazo_api_password_env'].to_s.strip
+    if pw_env_key.present? && !pw_env_key.match?(WAZO_PASSWORD_ENV_KEY_REGEX)
+      raise Telephony::Error.new(code: 'WAZO_CREDENTIALS_INVALID', message: 'Invalid Wazo API password env reference', status: :unprocessable_content)
+    end
+    env_pw = ENV.fetch(pw_env_key, nil) if pw_env_key.present?
+
+    new(
+      base_url: meta['wazo_api_url'].presence || conn_env(conn_id, 'API_URL') || ENV.fetch('TELEPHONY_WAZO_API_URL', nil),
+      username: meta['wazo_api_username'].presence || conn_env(conn_id, 'API_USERNAME') || ENV.fetch('TELEPHONY_WAZO_API_USERNAME', nil),
+      password: conn_env(conn_id, 'API_PASSWORD') || env_pw.presence || meta['wazo_api_password'].presence ||
+                ENV.fetch('TELEPHONY_WAZO_API_PASSWORD', nil),
+      tenant_uuid: meta['wazo_tenant_uuid'].presence || conn_env(conn_id, 'TENANT_UUID') || ENV.fetch('TELEPHONY_WAZO_TENANT_UUID', nil),
+      ca_file: meta['wazo_ca_file'].presence || conn_env(conn_id, 'CA_FILE') || ENV.fetch('TELEPHONY_WAZO_CA_FILE', nil)
+    )
+  end
+  # rubocop:enable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+
+  def self.conn_env(conn_id, suffix)
+    ENV["TELEPHONY_WAZO_#{suffix}_CONN_#{conn_id}"].presence if conn_id.present?
+  end
+
   def initialize(
     base_url: ENV.fetch('TELEPHONY_WAZO_API_URL', nil),
     username: ENV.fetch('TELEPHONY_WAZO_API_USERNAME', nil),
@@ -379,7 +408,7 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
     {}
   end
 
-  attr_reader :base_url, :username, :password, :tenant_uuid, :ca_file
+  attr_reader :base_url, :username, :password, :ca_file
 
   def request_binary(method, path, params: nil, auth_retry: true)
     response = connection.public_send(method, path) do |req|
@@ -453,7 +482,18 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
       end
       raise_request_error!(response) unless response.success?
 
-      parsed_body(response).dig('data', 'token').presence ||
+      token_data = parsed_body(response)['data'].to_h
+      token_tenant = token_data.dig('metadata', 'tenant_uuid').presence
+      if tenant_uuid.present? && token_tenant.present? && token_tenant != tenant_uuid
+        raise Telephony::Error.new(
+          code: 'WAZO_TENANT_FORBIDDEN',
+          message: 'Wazo auth token tenant does not match configured tenant',
+          status: :bad_gateway,
+          details: { http_status: 403 }
+        )
+      end
+
+      token_data['token'].presence ||
         raise(Telephony::Error.new(code: 'WAZO_AUTH_TOKEN_MISSING', message: 'Wazo API did not return an auth token', status: :bad_gateway))
     end
   end

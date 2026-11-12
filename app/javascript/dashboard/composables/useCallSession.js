@@ -975,6 +975,9 @@ export function useCallSession() {
         inbox_id: detail.inboxId || detail.inbox_id,
         call_ref: detail.callRef || detail.callSid,
         from: detail.from || detail.fromNumber || detail.from_number,
+        ...(detail.to || detail.toNumber || detail.to_number
+          ? { to: detail.to || detail.toNumber || detail.to_number }
+          : {}),
         session_key: detail.sessionKey || detail.session_key,
         sip_profile_id: detail.sipProfileId || detail.sip_profile_id,
         registration_instance_id:

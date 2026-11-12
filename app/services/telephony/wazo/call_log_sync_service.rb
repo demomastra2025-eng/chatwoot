@@ -10,22 +10,66 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   INITIAL_LOOKBACK = 24.hours
   CURSOR_TTL = 2.days
 
+  def self.global_sync_enabled?
+    ActiveModel::Type::Boolean.new.cast(ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED', nil))
+  end
+
+  def self.admitted_connection_ids
+    raw = ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS', '').to_s
+    raw.split(',').filter_map { |token| token.strip.presence&.to_i }.uniq
+  end
+
+  def self.sync_enabled_for_connection?(connection)
+    return false unless global_sync_enabled?
+    return false if connection.blank?
+    return false unless connection.status == 'active' && connection.provider_kind == 'wazo'
+    return false unless connection.metadata.to_h['wazo_call_log_sync_enabled'] == true
+
+    allowed_ids = admitted_connection_ids
+    allowed_ids.empty? || allowed_ids.include?(connection.id)
+  end
+
+  def self.cursor_key_for(connection_id)
+    "telephony:wazo:cdr:cursor:#{connection_id}"
+  end
+
+  def self.read_cursor(connection)
+    raw = Rails.cache.read(cursor_key_for(connection.id))
+    return raw if raw.is_a?(Time) || raw.is_a?(ActiveSupport::TimeWithZone)
+    return Time.zone.parse(raw) if raw.is_a?(String) && raw.present?
+
+    nil
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  def self.seed_cursor!(connection, at: Time.current)
+    timestamp = at.is_a?(String) ? Time.zone.parse(at) : at
+    raise ArgumentError, 'Invalid Wazo CDR cursor timestamp' if timestamp.blank?
+
+    Rails.cache.write(cursor_key_for(connection.id), timestamp, expires_in: CURSOR_TTL)
+    readback = read_cursor(connection)
+    raise 'Failed to verify Wazo CDR cursor seed in Rails.cache' if readback.blank?
+
+    readback
+  end
+
+  def self.clear_cursor!(connection)
+    Rails.cache.delete(cursor_key_for(connection.id))
+  end
+
   def initialize(connection:, client: nil)
     @connection = connection
     @client = client
   end
 
   def perform
-    return unless ActiveModel::Type::Boolean.new.cast(ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED', nil))
-    return unless connection.status == 'active' && connection.provider_kind == 'wazo'
-    return unless connection.metadata.to_h['wazo_call_log_sync_enabled'] == true
+    return unless self.class.sync_enabled_for_connection?(connection)
     return if bindings.empty?
-    raise 'Wazo CDR tenant is not configured' if ENV['TELEPHONY_WAZO_TENANT_UUID'].blank?
-
-    extension = connection.metadata.to_h['wazo_call_log_sync_operator_extension'].to_s
+    raise 'Wazo CDR tenant is not configured' if expected_tenant_uuid.blank?
 
     until_time = Time.current
-    from = (Rails.cache.read(cursor_key) || (until_time - INITIAL_LOOKBACK)) - OVERLAP
+    from = sync_from_time(until_time)
     offset = 0
     skipped = 0
 
@@ -34,7 +78,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
       rows = response['items'] if response.is_a?(Hash)
       raise 'Wazo CDR response has no items array' unless rows.is_a?(Array)
 
-      rows.each { |row| skipped += 1 unless ingest(row, extension) }
+      rows.each { |row| skipped += 1 unless ingest(row) }
       if rows.size < PAGE_SIZE
         Rails.cache.write(cursor_key, until_time, expires_in: CURSOR_TTL)
         Rails.logger.info("WAZO_CDR_SYNC connection_id=#{connection.id} skipped=#{skipped}")
@@ -50,46 +94,58 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   attr_reader :connection
 
   def client
-    @client ||= Telephony::Wazo::ApiClient.new
+    @client ||= Telephony::Wazo::ApiClient.for_connection(connection)
+  end
+
+  def expected_tenant_uuid
+    connection.metadata.to_h['wazo_tenant_uuid'].presence ||
+      ENV["TELEPHONY_WAZO_TENANT_UUID_CONN_#{connection.id}"].presence ||
+      ENV['TELEPHONY_WAZO_TENANT_UUID'].presence ||
+      (client.respond_to?(:tenant_uuid) ? client.tenant_uuid.presence : nil)
+  end
+
+  def sync_not_before
+    @sync_not_before ||= parse_time(connection.metadata.to_h['wazo_call_log_sync_not_before'])
+  end
+
+  def sync_from_time(until_time)
+    cursor = self.class.read_cursor(connection)
+    raw_from = (cursor || (until_time - INITIAL_LOOKBACK)) - OVERLAP
+    sync_not_before.present? ? [raw_from, sync_not_before].max : raw_from
   end
 
   def cursor_key
-    "telephony:wazo:cdr:cursor:#{connection.id}"
+    self.class.cursor_key_for(connection.id)
   end
 
-  def ingest(row, extension) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity -- Wazo v1/v24 CDR schema normalization
+  def ingest(row) # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/MethodLength,Metrics/PerceivedComplexity -- Wazo v1/v24 CDR schema normalization
     return false unless row.is_a?(Hash)
+    return false if foreign_tenant_row?(row)
 
-    direction = (row['direction'] || row['call_direction']).to_s.downcase
-    binding = find_binding(row, direction == 'outbound' ? 'outbound' : 'inbound')
-    return false unless binding
+    raw_direction = (row['direction'] || row['call_direction']).to_s.downcase
+    lookup_direction = raw_direction == 'outbound' ? 'outbound' : 'inbound'
+    return false if foreign_internal_context?(row, lookup_direction)
 
-    # Both Wazo direction labels require the same confirmed incall evidence to bypass an operator.
-    offline_incall = %w[inbound internal].include?(direction) &&
-                     (row['destination_internal_exten'] || row['destination_internal_extension']).blank? &&
-                     unanswered?(row) && external_source?(row) && incall_matches?(row, binding)
-    direction = 'inbound' if direction == 'internal' && offline_incall
+    binding, matched_did = find_binding(row, lookup_direction)
+    return false unless binding && matched_did
+
+    operator_extension = extract_operator_extension(row, lookup_direction)
+    offline_incall = unanswered_incall_row?(row, raw_direction, operator_extension, binding, matched_did)
+    direction = raw_direction == 'internal' && offline_incall ? 'inbound' : raw_direction
     return false unless %w[inbound outbound].include?(direction)
 
-    operator_extension = if direction == 'inbound'
-                           row['destination_internal_exten'] || row['destination_internal_extension']
-                         else
-                           row['source_internal_exten'] || row['source_internal_extension']
-                         end
-    profile = unless offline_incall
-                return false if extension.blank? || operator_extension.to_s != extension
-
-                connection.sip_profiles.find_by(account_id: connection.account_id, inbox_id: binding.inbox_id,
-                                                internal_extension: extension, enabled: true)
-              end
-    return false unless offline_incall || profile&.user_id
+    profile = resolve_operator_profile(row, direction, binding, operator_extension)
+    return false if profile.nil? && !(offline_incall && operator_extension_permitted_for_offline?(operator_extension, binding))
 
     started_at = parse_time(row['date'] || row['start'])
     ended_at = parse_time(row['date_end'] || row['end'])
     return false unless started_at && ended_at
+    return false if sync_not_before.present? && started_at < sync_not_before
 
-    cdr_ref = row['conversation_id'].presence || row['id'].presence
-    return false unless cdr_ref
+    conversation_id = row['conversation_id'].to_s.presence
+    cdr_id = row['id'].to_s.presence
+    raw_cdr_ref = conversation_id || cdr_id
+    return false unless raw_cdr_ref
 
     raw_caller = if direction == 'inbound'
                    row['source_exten'] || row['source_extension']
@@ -99,19 +155,22 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     caller = normalize(raw_caller)
     return false unless caller
 
-    cdr_ref = "wazo:cdr:#{cdr_ref}"
+    cdr_ref = "wazo:cdr:#{raw_cdr_ref}"
     answered_at = parse_time(row['date_answer'] || row['answer'])
     voicemail = ActiveModel::Type::Boolean.new.cast(row['reached_voicemail'])
     answered_at = nil if voicemail || row['answered'] == false
     # Keep lookup and admission atomic with native SIP ingestion for this account/caller.
     session = Telephony::CallIntakeLock.with_lock(account_id: connection.account_id, phone_number: caller) do # rubocop:disable Metrics/BlockLength
-      existing = cdr_session(cdr_ref, binding, direction) || Telephony::Wazo::CallLogCorrelator.find(
+      existing = cdr_session(cdr_ref, cdr_id, binding, direction) || Telephony::Wazo::CallLogCorrelator.find(
         account: connection.account, inbox: binding.inbox, caller: caller,
-        did: normalize(binding.phone_number), direction: direction, started_at: started_at,
-        cdr_ref: cdr_ref
+        did: matched_did, direction: direction, started_at: started_at, ended_at: ended_at,
+        cdr_ref: cdr_ref, conversation_id: conversation_id, operator_extension: operator_extension
       )
       # An unanswered routing hop carries no new evidence about an already answered call.
-      next nil if answered_at.nil? && existing&.answered_at.present?
+      if answered_at.nil? && existing.present? && group_already_answered?(existing)
+        heal_sibling_default_did!(existing, matched_did) if direction == 'inbound'
+        next nil
+      end
 
       status = if answered_at
                  'completed'
@@ -120,6 +179,12 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
                else
                  'no_answer'
                end
+      existing_route = existing&.metadata.to_h&.fetch('metadata', {}).to_h
+      merged_cdr_ids = (Array(existing_route['wazo_cdr_ids']) + [cdr_id]).filter_map { |v| v.to_s.presence }.uniq
+      merged_cdr_exts = (Array(existing_route['wazo_cdr_extensions']) + [operator_extension]).filter_map { |v| v.to_s.presence }.uniq
+      logical_key = existing&.canonical_logical_call_key.presence || cdr_ref
+      logical_group_ref = existing&.logical_call_group_ref.presence || existing&.external_call_ref || cdr_ref
+
       payload = {
         account_id: connection.account_id,
         inbox_id: binding.inbox_id,
@@ -129,8 +194,8 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
         provider: 'wazo',
         direction: direction,
         number_ref: binding.number_ref,
-        from_number: direction == 'inbound' ? caller : normalize(binding.phone_number),
-        to_number: direction == 'inbound' ? normalize(binding.phone_number) : caller,
+        from_number: direction == 'inbound' ? caller : matched_did,
+        to_number: direction == 'inbound' ? matched_did : caller,
         started_at: started_at.iso8601,
         answered_at: answered_at&.iso8601,
         answered_by: ("user:#{profile.user_id}" if answered_at && profile),
@@ -139,34 +204,150 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
         duration: (ended_at - (answered_at || started_at)).to_i.clamp(0, 86_400),
         end_reason: ('voicemail' if voicemail),
         metadata: {
-          wazo_cdr_ref: cdr_ref,
+          wazo_cdr_ref: existing_route['wazo_cdr_ref'].presence || cdr_ref,
+          wazo_conversation_id: conversation_id || existing_route['wazo_conversation_id'],
+          wazo_cdr_ids: merged_cdr_ids.presence,
+          wazo_cdr_extensions: merged_cdr_exts.presence,
+          logical_call_key: logical_key,
+          call_group_key: logical_key,
+          logical_call_group_ref: logical_group_ref,
+          to_number_source: ('cdr' if direction == 'inbound'),
           reached_voicemail: voicemail,
           chatwoot_user_id: (profile.user_id if answered_at && profile)
         }.compact
       }.compact
-      # A conversation is one call; each CDR row/revision is a distinct event.
-      # Hash normalized evidence so replay is stable, including a late answer on the same row.
-      evidence = payload.except(:call_ref)
+      # Hash core call evidence (excluding mutable merged hop tracking arrays) so replay is idempotent.
+      evidence = payload.except(:call_ref).merge(
+        metadata: payload[:metadata].except(:wazo_cdr_ids, :wazo_cdr_extensions, :logical_call_key, :call_group_key, :logical_call_group_ref)
+      )
       payload[:event_key] = "#{cdr_ref}:#{row['id']}:#{Digest::SHA256.hexdigest(evidence.to_json)}"
-      session = Telephony::EventsIngestionService.new(payload: payload).perform
-      raise 'Wazo CDR ingestion did not produce a call session' unless session
+      ingested = Telephony::EventsIngestionService.new(payload: payload).perform
+      raise 'Wazo CDR ingestion did not produce a call session' unless ingested
 
       event = connection.account.telephony_events.find_by(event_key: payload[:event_key])
       raise 'Wazo CDR ingestion did not complete' unless event&.processed?
 
-      session
+      heal_sibling_default_did!(ingested, matched_did) if direction == 'inbound'
+      ingested
     end
-    import_cdr_recording_if_needed!(session, row, cdr_ref) if session && !voicemail
+    import_cdr_recording_if_needed!(session, row, cdr_ref) if session && !voicemail && recordings_sync_enabled?
     true
   end
 
-  def cdr_session(cdr_ref, binding, direction)
+  def foreign_tenant_row?(row)
+    row_tenant = row['tenant_uuid'].to_s.strip.presence
+    row_tenant.present? && expected_tenant_uuid.present? && row_tenant != expected_tenant_uuid
+  end
+
+  def foreign_internal_context?(row, direction)
+    expected_internal = connection.metadata.to_h['wazo_internal_context'].to_s.strip.presence
+    return false if expected_internal.blank?
+
+    actual_internal = if direction == 'inbound'
+                        (row['destination_internal_context'] || row['requested_internal_context']).to_s.strip.presence
+                      else
+                        row['source_internal_context'].to_s.strip.presence
+                      end
+    actual_internal.present? && actual_internal != expected_internal
+  end
+
+  def extract_operator_extension(row, direction)
+    raw = if direction == 'inbound'
+            row['destination_internal_exten'] || row['destination_internal_extension']
+          else
+            row['source_internal_exten'] || row['source_internal_extension']
+          end
+    raw.to_s.strip.presence
+  end
+
+  def configured_operator_extensions
+    raw = connection.metadata.to_h['wazo_call_log_sync_operator_extension']
+    Array(raw).filter_map { |v| v.to_s.strip.presence }.uniq
+  end
+
+  def group_extensions
+    ext = connection.metadata.to_h['wazo_group_extension'].to_s.strip.presence
+    [ext, '2001'].compact.uniq
+  end
+
+  def resolve_operator_profile(row, direction, binding, operator_extension)
+    configured = configured_operator_extensions
+    return nil if configured.any? && (operator_extension.blank? || configured.exclude?(operator_extension))
+
+    scope = connection.sip_profiles.where(account_id: connection.account_id, inbox_id: binding.inbox_id, enabled: true)
+    line_identity = (direction == 'inbound' ? row['destination_line_identity'] : row['source_line_identity']).to_s.strip
+    if line_identity.present? && (sip_user = line_identity[%r{\Apjsip/([^/@;]+)\z}i, 1]).present?
+      by_line = scope.find_by(sip_username: sip_user)
+      return by_line if by_line&.user_id
+    end
+    return nil if operator_extension.blank?
+
+    profile = scope.find_by(internal_extension: operator_extension)
+    profile if profile&.user_id
+  end
+
+  def unanswered_incall_row?(row, raw_direction, operator_extension, binding, matched_did)
+    return false unless %w[inbound internal].include?(raw_direction)
+    return false unless unanswered?(row) && external_source?(row)
+    return false unless operator_extension.blank? || group_extensions.include?(operator_extension) ||
+                        inbox_has_operator_extension?(binding, operator_extension)
+
+    incall_matches?(row, binding, matched_did)
+  end
+
+  def operator_extension_permitted_for_offline?(operator_extension, binding)
+    return true if operator_extension.blank? || group_extensions.include?(operator_extension)
+
+    configured = configured_operator_extensions
+    return false if configured.any? && configured.exclude?(operator_extension)
+
+    inbox_has_operator_extension?(binding, operator_extension)
+  end
+
+  def inbox_has_operator_extension?(binding, operator_extension)
+    connection.sip_profiles.exists?(
+      account_id: connection.account_id,
+      inbox_id: binding.inbox_id,
+      internal_extension: operator_extension,
+      enabled: true
+    )
+  end
+
+  def group_already_answered?(session)
+    session.answered_at.present? || session.logical_group_sessions.any? { |sibling| sibling.answered_at.present? }
+  end
+
+  def heal_sibling_default_did!(session, matched_did)
+    return if matched_did.blank?
+
+    session.logical_group_sessions.each do |sibling|
+      route_meta = sibling.metadata.to_h['metadata'].to_h
+      next unless route_meta['to_number_source'] == 'binding_default' && sibling.to_number != matched_did
+
+      sibling.with_lock do
+        reloaded = sibling.reload
+        meta = reloaded.metadata.to_h.deep_dup.deep_stringify_keys
+        meta['metadata'] = (meta['metadata'].is_a?(Hash) ? meta['metadata'] : {}).merge('to_number_source' => 'cdr')
+        reloaded.update!(to_number: matched_did, metadata: meta)
+      end
+    end
+  end
+
+  def recordings_sync_enabled?
+    connection.metadata.to_h.fetch('wazo_call_log_sync_recordings_enabled', true) != false
+  end
+
+  def cdr_session(cdr_ref, cdr_id, binding, direction)
     scope = connection.account.telephony_call_sessions.where(provider: 'wazo', inbox_id: binding.inbox_id, direction: direction)
     exact = scope.find_by(external_call_ref: cdr_ref)
     return exact if exact
 
     matches = scope.where("metadata->'metadata'->>'wazo_cdr_ref' = ?", cdr_ref).limit(2).to_a
-    matches.first if matches.one?
+    return matches.first if matches.one?
+    return if cdr_id.blank?
+
+    id_matches = scope.where("metadata->'metadata'->'wazo_cdr_ids' ? :cdr_id", cdr_id: cdr_id.to_s).limit(2).to_a
+    id_matches.first if id_matches.one?
   end
 
   def unanswered?(row)
@@ -178,15 +359,21 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
       normalize(row['source_exten'] || row['source_extension']).present?
   end
 
-  def incall_matches?(row, binding)
+  def incall_matches?(row, binding, matched_did)
     context = (row['requested_context'].presence || connection.metadata.to_h['wazo_incall_context']).to_s
     return false if context.blank?
 
+    expected_group_id = connection.metadata.to_h['wazo_group_id'].presence&.to_i
     @incalls ||= client.incalls
     @incalls.any? do |incall|
+      if expected_group_id && incall['destination'].is_a?(Hash) && incall.dig('destination', 'type') == 'group' &&
+         incall.dig('destination', 'group_id').present? && incall.dig('destination', 'group_id').to_i != expected_group_id
+        next false
+      end
+
       Array(incall['extensions']).any? do |extension|
-        extension['context'] == context &&
-          [normalize(binding.phone_number), normalize(binding.ingress_number)].compact.include?(normalize(extension['exten']))
+        ext_did = normalize(extension['exten'])
+        extension['context'] == context && ext_did.present? && ext_did == matched_did && binding.bound_number?(ext_did)
       end
     end
   end
@@ -261,10 +448,16 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
                    )
                  end
     dids = candidates.filter_map { |value| normalize(value) }.uniq
-    matches = bindings.select do |binding|
-      dids.include?(normalize(binding.phone_number)) || dids.include?(normalize(binding.ingress_number))
+    matched_pairs = bindings.filter_map do |binding|
+      matched_did = dids.find { |did| binding.bound_number?(did) }
+      if matched_did.blank? && direction == 'outbound' &&
+         extract_operator_extension(row, 'outbound').present? &&
+         inbox_has_operator_extension?(binding, extract_operator_extension(row, 'outbound'))
+        matched_did = normalize(binding.phone_number)
+      end
+      [binding, matched_did] if matched_did.present?
     end
-    matches.first if matches.one?
+    matched_pairs.first if matched_pairs.one?
   end
 
   def bindings
@@ -275,8 +468,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def normalize(value)
-    Contacts::PhoneNumberNormalizer.normalize(value) ||
-      Contacts::PhoneNumberNormalizer.normalize(value, default_country: 'KZ')
+    Telephony::NumberBinding.normalize_phone_number(value)
   end
 
   def parse_time(value)

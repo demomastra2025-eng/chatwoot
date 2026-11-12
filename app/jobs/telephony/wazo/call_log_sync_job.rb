@@ -30,11 +30,11 @@ class Telephony::Wazo::CallLogSyncJob < ApplicationJob
   private
 
   def global_sync_enabled?
-    ActiveModel::Type::Boolean.new.cast(ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED', nil))
+    Telephony::Wazo::CallLogSyncService.global_sync_enabled?
   end
 
   def sync_enabled_for_connection?(connection)
-    connection.metadata.to_h['wazo_call_log_sync_enabled'] == true
+    Telephony::Wazo::CallLogSyncService.sync_enabled_for_connection?(connection)
   end
 
   def with_connection_lock(connection_id)

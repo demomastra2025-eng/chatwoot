@@ -22,6 +22,26 @@ const createCallStageEvent = detail =>
   new CustomEvent('call:stage', { detail });
 
 const WEBPHONE_PRESENCE_REFRESH_INTERVAL_MS = 30_000;
+const INCOMING_DID_HEADER_PREFIXES = ['X-OneLink-'];
+
+export const extractIncomingDidHeader = headers => {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+    return undefined;
+  }
+  const matches = Object.entries(headers).filter(
+    ([key]) => String(key).toLowerCase() === 'x-onelink-did'
+  );
+  if (matches.length !== 1) return undefined;
+
+  const rawValue = matches[0][1];
+  if (typeof rawValue !== 'string') return undefined;
+
+  const trimmed = rawValue.trim();
+  if (!trimmed || trimmed.includes(',') || trimmed.includes('\n') || trimmed.includes('\r')) {
+    return undefined;
+  }
+  return trimmed;
+};
 const WEBPHONE_JANUS_KEEPALIVE_INTERVAL_MS = 15_000;
 const WEBPHONE_REGISTRATION_TIMEOUT_MS = 8_000;
 const WEBPHONE_PRESENCE_CONFIRMATION_TIMEOUT_MS = 15_000;
@@ -767,6 +787,7 @@ export class JanusSipVoiceClient extends EventTarget {
       display_name: sip.displayName,
       secret: sip.password,
       proxy: sip.proxy,
+      incoming_header_prefixes: INCOMING_DID_HEADER_PREFIXES,
     };
     // Beeline registers at its SIP server but only accepts traffic through
     // its outbound proxy; Janus keeps using it for later INVITEs as well.
@@ -1034,12 +1055,14 @@ export class JanusSipVoiceClient extends EventTarget {
       this.currentCallDirection = 'inbound';
       this.currentJanusCallId = callId || null;
       this.callMediaAccepted = false;
+      const incomingDid = extractIncomingDidHeader(result.headers);
       this.dispatchEvent(
         createCallIncomingEvent({
           ...this.sessionEventDetail(),
           callRef: this.currentCallRef,
           janusCallRef: callId || this.currentCallRef,
           from: result.username || result.displayname,
+          ...(incomingDid ? { to: incomingDid } : {}),
         })
       );
       return;

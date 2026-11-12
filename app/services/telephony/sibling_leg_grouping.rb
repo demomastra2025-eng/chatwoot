@@ -27,8 +27,10 @@ require 'digest'
 # call, which is the case that matters; see webphone_same_caller_calls_spec.
 class Telephony::SiblingLegGrouping
   SIBLING_LEG_WINDOW = 20.seconds
+  WAZO_CDR_CORRELATION_WINDOW = 90.seconds
+  WAZO_CDR_POST_END_GRACE = 15.seconds
   # Providers whose legs are per-operator browser registrations.
-  PER_OPERATOR_LEG_PROVIDERS = %w[beeline].freeze
+  PER_OPERATOR_LEG_PROVIDERS = %w[beeline wazo].freeze
   KEY_PREFIX = 'native-sip-group'.freeze
   # A claim moves its leg to connecting, the answer to in_progress.
   OWNING_STATUSES = %w[connecting in_progress].freeze
@@ -89,21 +91,37 @@ class Telephony::SiblingLegGrouping
     def candidate_legs(number_binding, now)
       return [] if number_binding.inbox_id.blank?
 
-      Telephony::CallSession.where(account_id: number_binding.account_id, inbox_id: number_binding.inbox_id,
-                                   provider: number_binding.provider, direction: 'inbound')
-                            .where(created_at: (now - SIBLING_LEG_WINDOW)..)
-                            .where.not('external_call_ref LIKE ?', '%:janus-server:%')
-                            .to_a
+      base = Telephony::CallSession.where(account_id: number_binding.account_id, inbox_id: number_binding.inbox_id,
+                                          provider: number_binding.provider, direction: 'inbound')
+                                   .where.not('external_call_ref LIKE ?', '%:janus-server:%')
+      legs = base.where(created_at: (now - SIBLING_LEG_WINDOW)..).to_a
+      if number_binding.provider.to_s == 'wazo'
+        cdr_legs = base.where("external_call_ref LIKE 'wazo:cdr:%'")
+                       .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', now - WAZO_CDR_CORRELATION_WINDOW, now + WAZO_CDR_POST_END_GRACE)
+                       .to_a
+        legs = (legs + cdr_legs).uniq(&:id)
+      end
+      legs.select { |leg| candidate_active_for_join?(leg, now) }
+    end
+
+    def candidate_active_for_join?(leg, now)
+      return true unless leg.terminal?
+      return false unless leg.provider.to_s == 'wazo' && leg.external_call_ref.to_s.start_with?('wazo:cdr:')
+
+      end_time = leg.ended_at || leg.started_at || leg.created_at
+      end_time.present? && now <= (end_time + WAZO_CDR_POST_END_GRACE)
     end
 
     def owning_leg?(leg)
       !leg.terminal? && OWNING_STATUSES.include?(leg.canonical_status)
     end
 
-    # A leg that is over never counts: a caller who hangs up and dials again
-    # is not the same call, and a finished leg cannot answer for anybody.
+    # A leg that is over never counts for browser-to-browser joins: a caller who
+    # hangs up and dials again is not the same call. Correlated Wazo CDR rows are
+    # terminal on arrival and remain joinable only within candidate_active_for_join?.
     def sibling_candidate?(leg, digits, number_binding, destination_number)
-      phone_digits(leg.from_number) == digits && !leg.terminal? &&
+      phone_digits(leg.from_number) == digits &&
+        (!leg.terminal? || (leg.provider.to_s == 'wazo' && leg.external_call_ref.to_s.start_with?('wazo:cdr:'))) &&
         same_number_binding?(leg, number_binding) && same_destination?(leg, destination_number)
     end
 
@@ -111,10 +129,11 @@ class Telephony::SiblingLegGrouping
       leg.number_binding_id.blank? || leg.number_binding_id == number_binding.id
     end
 
-    # Unknown on either side does not exclude; a different number does.
+    # Unknown or fallback-default destination on either side does not exclude; a confirmed different DID does.
     def same_destination?(leg, destination_number)
       wanted = destination_digits(destination_number)
-      actual = destination_digits(leg.to_number)
+      leg_source = leg.metadata.to_h.dig('metadata', 'to_number_source')
+      actual = leg_source == 'binding_default' ? nil : destination_digits(leg.to_number)
       wanted.blank? || actual.blank? || wanted == actual
     end
 

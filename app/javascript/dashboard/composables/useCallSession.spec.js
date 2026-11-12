@@ -2837,4 +2837,48 @@ describe('useCallSession', () => {
       expect(expireSpy).toHaveBeenCalledTimes(checksWhileMounted);
     });
   });
+
+  it('forwards inbound X-OneLink-DID to parameter in reportBrowserSipIncoming for Wazo multi-DID channels', async () => {
+    reportBrowserSipIncomingMock.mockResolvedValueOnce({
+      callSid: 'wazo:janus:122:invite-new-did',
+      status: 'ringing',
+      provider: 'wazo',
+      inbox_id: 294,
+      call_direction: 'inbound',
+      from_number: '+77015550199',
+      to_number: '+77001001002',
+      operator_internal_extension: '1001',
+      sip_profile_id: 122,
+    });
+    mountUseCallSession();
+    await Promise.resolve();
+
+    const incomingHandler = addEventListenerMock.mock.calls.find(
+      ([eventName]) => eventName === 'call:incoming'
+    )?.[1];
+    await incomingHandler({
+      detail: {
+        provider: 'wazo',
+        inboxId: 294,
+        sipProfileId: 122,
+        sessionKey: 'sip_profile:122',
+        internalExtension: '1001',
+        callRef: 'wazo:janus:122:invite-new-did',
+        from: 'sip:+77015550199@wazo.example.test',
+        to: '+77001001002',
+      },
+    });
+
+    expect(reportBrowserSipIncomingMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'wazo',
+        inbox_id: 294,
+        call_ref: 'wazo:janus:122:invite-new-did',
+        from: 'sip:+77015550199@wazo.example.test',
+        to: '+77001001002',
+        sip_profile_id: 122,
+        internal_extension: '1001',
+      })
+    );
+  });
 });

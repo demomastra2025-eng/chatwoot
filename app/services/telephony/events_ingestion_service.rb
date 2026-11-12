@@ -297,6 +297,7 @@ class Telephony::EventsIngestionService
   end
 
   def close_sibling_legs!(call_session)
+    reconcile_wazo_cdr_missed_siblings!(call_session)
     Telephony::SiblingLegCloser.new(call_session: call_session).perform
   rescue StandardError => e
     Rails.logger.warn(
@@ -348,7 +349,7 @@ class Telephony::EventsIngestionService
   end
 
   def terminal_late_terminal_event?(call_session)
-    return false if wazo_cdr_event?
+    return false if wazo_cdr_event?(call_session)
     return false if beeline_cdr_event?
     return false if post_finalize_recording_event?
     return false if terminal_recording_update_event?
@@ -760,13 +761,15 @@ class Telephony::EventsIngestionService
   end
 
   def correlated_wazo_cdr_session(account)
-    return unless ActiveModel::Type::Boolean.new.cast(ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED', nil))
     return unless payload_value('provider') == 'wazo'
     return if metadata_value('wazo_cdr_ref').present?
 
     inbox = resolve_inbox(account)
+    return unless wazo_sync_enabled_for_inbox?(account, inbox)
+
     direction = resolved_direction
     return unless direction.in?(%w[inbound outbound])
+    return if direction == 'inbound' && metadata_value('source') == 'browser_janus_sip'
 
     started_at = resolved_started_at || resolved_occurred_at
     caller = direction == 'inbound' ? resolved_from_number : resolved_to_number
@@ -776,6 +779,35 @@ class Telephony::EventsIngestionService
       direction: direction, started_at: started_at
     )
     candidate if candidate&.metadata.to_h.dig('metadata', 'wazo_cdr_ref').present?
+  end
+
+  def wazo_sync_enabled_for_inbox?(account, inbox)
+    return false unless Telephony::Wazo::CallLogSyncService.global_sync_enabled?
+
+    if inbox.present?
+      connection = inbox.telephony_number_binding&.provider_connection
+      return Telephony::Wazo::CallLogSyncService.sync_enabled_for_connection?(connection) if connection.present?
+    end
+    return false if account.blank?
+
+    account.telephony_provider_connections.where(provider_kind: 'wazo', status: 'active').any? do |conn|
+      Telephony::Wazo::CallLogSyncService.sync_enabled_for_connection?(conn)
+    end
+  end
+
+  def reconcile_wazo_cdr_missed_siblings!(call_session)
+    return unless call_session.provider == 'wazo' && call_session.direction == 'inbound' && call_session.answered_at.present?
+
+    call_session.logical_group_sessions.each do |sibling|
+      next if sibling.id == call_session.id
+      next unless sibling.external_call_ref.to_s.start_with?('wazo:cdr:') && sibling.status == 'missed'
+
+      sibling.update_columns(
+        status: call_session.terminal? ? 'completed' : 'in_progress',
+        answered_at: call_session.answered_at,
+        answered_by: call_session.answered_by
+      )
+    end
   end
 
   def resolve_beeline_sibling_winner(session)
@@ -1448,9 +1480,17 @@ class Telephony::EventsIngestionService
     occurred_at.present? && call_session.last_event_at.present? && occurred_at < call_session.last_event_at
   end
 
-  def wazo_cdr_event?
-    ActiveModel::Type::Boolean.new.cast(ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED', nil)) &&
-      payload_value('provider') == 'wazo' && metadata_value('wazo_cdr_ref').present?
+  def wazo_cdr_event?(call_session = nil)
+    return false unless payload_value('provider') == 'wazo' && metadata_value('wazo_cdr_ref').present?
+
+    account = call_session&.account || resolved_account_without_raise
+    inbox = call_session&.inbox || (account && resolve_inbox(account))
+    wazo_sync_enabled_for_inbox?(account, inbox)
+  end
+
+  def resolved_account_without_raise
+    account_id = payload_value('account_id', 'accountId', 'chatwoot_account_id', 'chatwootAccountId')
+    Account.find_by(id: account_id) if account_id.present?
   end
 
   def beeline_cdr_event?
@@ -1994,6 +2034,10 @@ class Telephony::EventsIngestionService
       data['data']['from_number'] ||= call_session.from_number
       data['data']['to_number'] ||= call_session.to_number
     end
+    if call_session.to_number.present? && (wazo_cdr_event?(call_session) || call_session.metadata.to_h.dig('metadata', 'to_number_source') == 'cdr')
+      data['data']['to_number'] = call_session.to_number
+    end
+    reconcile_wazo_cdr_missed_siblings!(call_session) if call_session.answered_at.present?
     if (communication_thread_id = communication_thread_id_for(call_session)).present?
       data['data']['communication_thread_id'] = communication_thread_id
       data['data']['communicationThreadId'] = communication_thread_id
@@ -2802,7 +2846,8 @@ class Telephony::EventsIngestionService
               elsif number_ref.present?
                 scope.find_by(number_ref: number_ref)
               elsif inbound_number.present?
-                scope.find_by(phone_number: inbound_number)
+                scope.find_by(phone_number: inbound_number) ||
+                  scope.to_a.find { |candidate| candidate.bound_number?(inbound_number) }
               end
 
     raise_number_binding_mismatch! if account.present? && binding.blank? && number_binding_exists?
@@ -2814,7 +2859,8 @@ class Telephony::EventsIngestionService
     if number_ref.present?
       Telephony::NumberBinding.exists?(number_ref: number_ref)
     elsif inbound_number.present?
-      Telephony::NumberBinding.exists?(phone_number: inbound_number)
+      Telephony::NumberBinding.exists?(phone_number: inbound_number) ||
+        Telephony::NumberBinding.find_each.any? { |candidate| candidate.bound_number?(inbound_number) }
     else
       false
     end

@@ -142,6 +142,7 @@ vi.mock('./janusAiMediaBridge', () => ({
 import JanusSipVoiceClient, {
   JanusSipVoiceClient as JanusSipVoiceClientClass,
   createJanusSipVoiceClient,
+  extractIncomingDidHeader,
 } from './janusSipVoiceClient';
 
 let audioPlaySpy;
@@ -3485,5 +3486,80 @@ describe('janusSipVoiceClient', () => {
     } finally {
       restore();
     }
+  });
+
+  describe('X-OneLink-DID incoming header propagation (Case #988 F1/F2)', () => {
+    it('requests incoming_header_prefixes X-OneLink- on SIP register and extracts case-insensitive X-OneLink-DID', async () => {
+      const client = createJanusSipVoiceClient();
+      const received = [];
+      client.addEventListener('call:incoming', event => received.push(event.detail));
+
+      await client.initializeDevice(
+        {
+          ...sipuniSession,
+          provider: 'wazo',
+          sip: {
+            username: 'ol97i294u174',
+            password: 'test-wazo-password',
+            host: 'wazo.example.test',
+            internalExtension: '1001',
+          },
+        },
+        { inboxId: 294 }
+      );
+
+      const registerMsg = sentRegisterMessages().at(-1);
+      expect(registerMsg).toEqual(
+        expect.objectContaining({
+          request: 'register',
+          incoming_header_prefixes: ['X-OneLink-'],
+        })
+      );
+
+      pluginState.options?.onmessage?.(
+        {
+          result: {
+            event: 'incomingcall',
+            call_id: 'wazo-invite-did-1',
+            username: 'sip:+77015550199@wazo.example.test',
+            headers: {
+              'x-onelink-did': ' +77001001002 ',
+            },
+          },
+        },
+        { type: 'offer', sdp: 'remote-offer-sdp' }
+      );
+
+      expect(received).toHaveLength(1);
+      expect(received[0]).toEqual(
+        expect.objectContaining({
+          provider: 'wazo',
+          callRef: 'wazo-invite-did-1',
+          from: 'sip:+77015550199@wazo.example.test',
+          to: '+77001001002',
+        })
+      );
+    });
+
+    it('rejects duplicate, comma-separated, CRLF, or non-string X-OneLink-DID headers', () => {
+      expect(
+        extractIncomingDidHeader({
+          'X-OneLink-DID': '+77001001001',
+          'x-onelink-did': '+77001001002',
+        })
+      ).toBeUndefined();
+      expect(
+        extractIncomingDidHeader({
+          'X-OneLink-DID': '+77001001001, +77001001002',
+        })
+      ).toBeUndefined();
+      expect(
+        extractIncomingDidHeader({
+          'X-OneLink-DID': '+77001001002\r\nX-Injected: 1',
+        })
+      ).toBeUndefined();
+      expect(extractIncomingDidHeader({ 'X-OneLink-DID': ['+77001001002'] })).toBeUndefined();
+      expect(extractIncomingDidHeader(null)).toBeUndefined();
+    });
   });
 });

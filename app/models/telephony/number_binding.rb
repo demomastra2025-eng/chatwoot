@@ -50,6 +50,8 @@ class Telephony::NumberBinding < ApplicationRecord
   MANAGED_BY_ONELINK = 'onelink'
   MANAGED_OWNERSHIP_STATUSES = %w[local managed].freeze
   PROVIDER_OWNED_SIP_PROVIDERS = %w[asterisk_analog sipuni binotel beeline wazo].freeze
+  E164_PHONE_REGEX = /\A\+[1-9]\d{6,14}\z/
+  GLOBAL_NUMBER_OWNERSHIP_LOCK_KEY = Digest::SHA256.digest('telephony:number_ownership:v1').unpack1('q>')
 
   KNOWN_PROVIDER_CONFIG_KEYS = %w[
     number_ref
@@ -98,6 +100,7 @@ class Telephony::NumberBinding < ApplicationRecord
     binotel_webhook_token
     binotel_sync_enabled
     binotel_last_synced_at
+    additional_numbers
   ].freeze
 
   belongs_to :account, class_name: '::Account'
@@ -109,10 +112,14 @@ class Telephony::NumberBinding < ApplicationRecord
   has_many :provisioning_runs, class_name: '::Telephony::ProvisioningRun', dependent: :nullify, inverse_of: :number_binding
   has_many :sip_profiles, through: :inbox, source: :telephony_sip_profiles
 
+  before_validation :acquire_number_ownership_lock_if_open_tx
+  before_save :acquire_and_verify_global_number_ownership!
+
   validates :provider, presence: true
   validates :number_ref, presence: true, uniqueness: { scope: :account_id }
   validates :inbox_id, uniqueness: true
   validate :provider_connection_belongs_to_account
+  validate :validate_additional_numbers_and_global_ownership
 
   scope :recent, -> { order(updated_at: :desc, id: :desc) }
   scope :managed, -> { where(managed_by: MANAGED_BY_ONELINK, ownership_status: MANAGED_OWNERSHIP_STATUSES) }
@@ -124,8 +131,74 @@ class Telephony::NumberBinding < ApplicationRecord
     voice_channel.lock!
   end
 
+  def self.acquire_number_ownership_lock!
+    return unless connection.transaction_open?
+
+    connection.select_value("SELECT 1 FROM (SELECT pg_advisory_xact_lock(#{GLOBAL_NUMBER_OWNERSHIP_LOCK_KEY})) AS _lock")
+  end
+
+  def self.normalize_phone_number(value)
+    raw = value.to_s.strip
+    return if raw.blank?
+
+    cleaned = raw[/\A<?(?:sip|tel):([^@;>]+)/i, 1].presence || raw
+    normalized = Contacts::PhoneNumberNormalizer.normalize(cleaned) ||
+                 Contacts::PhoneNumberNormalizer.normalize(cleaned, default_country: 'KZ')
+    normalized if normalized.present? && normalized.match?(E164_PHONE_REGEX)
+  end
+
+  def self.parse_additional_numbers(raw_value)
+    return [[], []] if raw_value.nil?
+    return [[], [:not_an_array]] unless raw_value.is_a?(Array)
+
+    normalized = []
+    invalid = []
+    raw_value.each do |entry|
+      unless entry.is_a?(String) && entry.strip.present?
+        invalid << entry
+        next
+      end
+      parsed = normalize_phone_number(entry)
+      if parsed.present?
+        normalized << parsed
+      else
+        invalid << entry
+      end
+    end
+    [normalized.uniq, invalid]
+  end
+
+  def self.conflicting_number_owners(candidate_numbers, ignore_voice_channel_id: nil, ignore_binding_id: nil)
+    targets = Array(candidate_numbers).filter_map { |n| normalize_phone_number(n) }.uniq
+    return [] if targets.empty?
+
+    conflicts = []
+    voice_scope = ::Channel::Voice.all
+    voice_scope = voice_scope.where.not(id: ignore_voice_channel_id) if ignore_voice_channel_id.present?
+    voice_scope.select(:id, :account_id, :phone_number, :provider_config).find_each do |vc|
+      vc_aliases, = parse_additional_numbers(vc.provider_config_hash.to_h['additional_numbers'])
+      vc_numbers = [normalize_phone_number(vc.phone_number), *vc_aliases].compact.uniq
+      overlap = targets & vc_numbers
+      conflicts.concat(overlap) if overlap.any?
+    end
+
+    binding_scope = unscoped.all
+    binding_scope = binding_scope.where.not(id: ignore_binding_id) if ignore_binding_id.present?
+    binding_scope.select(:id, :account_id, :inbox_id, :phone_number, :ingress_number, :metadata).find_each do |b|
+      next if ignore_voice_channel_id.present? && b.inbox&.channel_type == 'Channel::Voice' && b.inbox.channel_id == ignore_voice_channel_id
+
+      b_aliases, = parse_additional_numbers(b.metadata.to_h['additional_numbers'])
+      b_numbers = [normalize_phone_number(b.phone_number), normalize_phone_number(b.ingress_number), *b_aliases].compact.uniq
+      overlap = targets & b_numbers
+      conflicts.concat(overlap) if overlap.any?
+    end
+
+    conflicts.uniq
+  end
+
   def self.with_voice_config_lock(voice_channel)
     transaction do
+      acquire_number_ownership_lock!
       lock_voice_config!(voice_channel) if voice_channel.present?
       yield voice_channel&.provider_config_hash&.with_indifferent_access
     end
@@ -150,7 +223,10 @@ class Telephony::NumberBinding < ApplicationRecord
       binding.trunk_ref = nil
       binding.managed_by = config[:managed_by]
       binding.ownership_status = config[:ownership_status].presence || binding.ownership_status || 'legacy_reference'
-      binding.metadata = binding.metadata.to_h.merge(normalized_metadata(config))
+      merged_metadata = binding.metadata.to_h.except('additional_numbers').merge(normalized_metadata(config))
+      synced_aliases, = parse_additional_numbers(config[:additional_numbers])
+      merged_metadata['additional_numbers'] = synced_aliases if synced_aliases.present?
+      binding.metadata = merged_metadata
       binding.last_synced_at = Time.current
       binding.save!
 
@@ -268,6 +344,22 @@ class Telephony::NumberBinding < ApplicationRecord
 
   def effective_ingress_number
     ingress_number.presence || metadata_value('ingress_number') || phone_number
+  end
+
+  def normalized_additional_numbers
+    parsed, = self.class.parse_additional_numbers(metadata.to_h['additional_numbers'])
+    parsed
+  end
+
+  def normalized_bound_numbers
+    [phone_number, ingress_number, display_phone_number, *normalized_additional_numbers]
+      .filter_map { |value| self.class.normalize_phone_number(value) }
+      .uniq
+  end
+
+  def bound_number?(value)
+    normalized = self.class.normalize_phone_number(value)
+    normalized.present? && normalized_bound_numbers.include?(normalized)
   end
 
   def phone_split_allowed?
@@ -393,5 +485,42 @@ class Telephony::NumberBinding < ApplicationRecord
     return if provider_connection.blank? || provider_connection.account_id == account_id
 
     errors.add(:provider_connection, 'must belong to account')
+  end
+
+  def acquire_number_ownership_lock_if_open_tx
+    self.class.acquire_number_ownership_lock!
+  end
+
+  def acquire_and_verify_global_number_ownership!
+    self.class.acquire_number_ownership_lock!
+    validate_additional_numbers_and_global_ownership
+    throw(:abort) if errors.any?
+  end
+
+  def validate_additional_numbers_and_global_ownership
+    raw_aliases = (metadata || {})['additional_numbers'] || (metadata || {})[:additional_numbers]
+    aliases, invalid = self.class.parse_additional_numbers(raw_aliases)
+    if invalid.any?
+      errors.add(:metadata, 'additional_numbers must be an array of valid E.164 phone numbers')
+      return
+    end
+
+    primaries = [phone_number, ingress_number].filter_map { |v| self.class.normalize_phone_number(v) }.uniq
+    if aliases.intersect?(primaries)
+      errors.add(:metadata, 'additional_numbers cannot duplicate primary or ingress phone number')
+      return
+    end
+
+    return unless raw_aliases.present? || will_save_change_to_phone_number? || will_save_change_to_ingress_number? || new_record?
+
+    ignore_vc_id = inbox&.channel_type == 'Channel::Voice' ? inbox.channel_id : nil
+    conflicts = self.class.conflicting_number_owners(
+      aliases,
+      ignore_voice_channel_id: ignore_vc_id,
+      ignore_binding_id: id
+    )
+    return if conflicts.empty?
+
+    errors.add(:metadata, 'additional_numbers collides with an existing voice number binding')
   end
 end

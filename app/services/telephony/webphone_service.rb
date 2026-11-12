@@ -1076,6 +1076,7 @@ class Telephony::WebphoneService
     binding = context.fetch(:binding)
     profile = context.fetch(:profile)
     params = context.fetch(:params)
+    resolved_to = resolved_browser_sip_incoming_to(params, inbox, binding)
 
     {
       account_id: account.id,
@@ -1085,17 +1086,18 @@ class Telephony::WebphoneService
       direction: 'inbound',
       call_ref: context.fetch(:call_ref),
       caller_number: browser_sip_incoming_from(params),
-      ingress_number: browser_sip_incoming_to(params, inbox, binding),
+      ingress_number: resolved_to[:number],
       target_extension: profile.internal_extension,
       target_sip_profile_id: profile.id,
       target_user_id: profile.user_id,
-      metadata: browser_sip_incoming_metadata(profile, params)
+      metadata: browser_sip_incoming_metadata(profile, params, to_number_source: resolved_to[:source])
     }.compact
   end
 
-  def browser_sip_incoming_metadata(profile, params)
+  def browser_sip_incoming_metadata(profile, params, to_number_source: nil)
     {
       source: BROWSER_SIP_INCOMING_SOURCE,
+      to_number_source: to_number_source,
       janus_call_ref: params_value(params, 'call_ref', 'callRef', 'call_sid', 'callSid'),
       janus_session_key: params_value(params, 'session_key', 'sessionKey'),
       janus_session_id: params_value(params, 'janus_session_id', 'janusSessionId'),
@@ -1159,15 +1161,26 @@ class Telephony::WebphoneService
     canonical_ref = canonical_session.external_call_ref
     return call_session if canonical_key.blank? || canonical_ref.blank?
 
+    cdr_did_session = group_sessions.find { |s| s.metadata.to_h.dig('metadata', 'to_number_source') == 'cdr' && s.to_number.present? }
+    hdr_did_session = group_sessions.find { |s| s.metadata.to_h.dig('metadata', 'to_number_source') == 'sip_header' && s.to_number.present? }
+    authoritative_did_session = cdr_did_session || hdr_did_session
+
     group_sessions.each do |session|
       session.with_lock do
-        metadata = session.reload.metadata.to_h.deep_dup.deep_stringify_keys
+        reloaded = session.reload
+        metadata = reloaded.metadata.to_h.deep_dup.deep_stringify_keys
         route_metadata = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
         route_metadata['logical_call_key'] = canonical_key
         route_metadata['call_group_key'] = canonical_key
         route_metadata['logical_call_group_ref'] = canonical_ref
+        attrs = {}
+        if authoritative_did_session.present? && route_metadata['to_number_source'] == 'binding_default'
+          attrs[:to_number] = authoritative_did_session.to_number
+          route_metadata['to_number_source'] = authoritative_did_session.metadata.to_h.dig('metadata', 'to_number_source')
+        end
         metadata['metadata'] = route_metadata
-        session.update!(metadata: metadata) if session.metadata.to_h.deep_stringify_keys != metadata
+        attrs[:metadata] = metadata if reloaded.metadata.to_h.deep_stringify_keys != metadata
+        reloaded.update!(attrs) if attrs.any?
       end
     end
 
@@ -1186,7 +1199,12 @@ class Telephony::WebphoneService
   end
 
   def browser_sip_incoming_route_metadata_payload(context, decision)
-    browser_sip_incoming_metadata(context.fetch(:profile), context.fetch(:params)).deep_stringify_keys.merge(
+    resolved_to = resolved_browser_sip_incoming_to(context.fetch(:params), context.fetch(:inbox), context.fetch(:binding))
+    browser_sip_incoming_metadata(
+      context.fetch(:profile),
+      context.fetch(:params),
+      to_number_source: resolved_to[:source]
+    ).deep_stringify_keys.merge(
       'route_action' => decision[:action] || decision['action'],
       'route_reason' => decision[:reason] || decision['reason'],
       'logical_call_key' => decision[:logical_call_key] || decision['logical_call_key'],
@@ -1299,8 +1317,25 @@ class Telephony::WebphoneService
   end
 
   def browser_sip_incoming_to(params, inbox, binding)
-    value = params_value(params, 'to_number', 'toNumber', 'to')
-    browser_sip_user_part(value).presence || binding.phone_number.presence || inbox.channel&.phone_number
+    resolved_browser_sip_incoming_to(params, inbox, binding)[:number]
+  end
+
+  def resolved_browser_sip_incoming_to(params, inbox, binding)
+    default_number = binding&.phone_number.presence || inbox&.channel&.try(:phone_number)
+    raw_candidates = %w[to_number toNumber to].filter_map do |key|
+      val = params.key?(key) ? params[key] : params[key.to_sym]
+      val.to_s.strip.presence
+    end
+    return { number: default_number, source: 'binding_default' } if raw_candidates.empty? || binding.blank?
+
+    normalized_candidates = raw_candidates.map do |raw|
+      Telephony::NumberBinding.normalize_phone_number(browser_sip_user_part(raw))
+    end
+    if normalized_candidates.all?(&:present?) && normalized_candidates.uniq.one? && binding.bound_number?(normalized_candidates.first)
+      return { number: normalized_candidates.first, source: 'sip_header' }
+    end
+
+    { number: default_number, source: 'binding_default' }
   end
 
   def browser_sip_user_part(value)

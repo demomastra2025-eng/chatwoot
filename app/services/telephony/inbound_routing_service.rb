@@ -732,8 +732,9 @@ class Telephony::InboundRoutingService
   def find_sibling_root_leg
     return unless sibling_leg_grouping?
 
+    confirmed_destination = inbound_number unless metadata_value('to_number_source') == 'binding_default'
     Telephony::SiblingLegGrouping.root_leg(
-      number_binding: number_binding, caller_number: caller_number, call_ref: call_ref, destination_number: inbound_number,
+      number_binding: number_binding, caller_number: caller_number, call_ref: call_ref, destination_number: confirmed_destination,
       operator_profile_id: payload_value('target_sip_profile_id', 'targetSipProfileId') ||
                            metadata_value('target_sip_profile_id', 'targetSipProfileId')
     )
@@ -1653,7 +1654,14 @@ class Telephony::InboundRoutingService
     if (number_ref = payload_value('number_ref', 'numberRef')).present?
       scope.find_by(number_ref: number_ref)
     elsif inbound_number.present?
-      scope.find_by(phone_number: inbound_number) || scope.find_by(ingress_number: inbound_number)
+      direct = scope.find_by(phone_number: inbound_number) || scope.find_by(ingress_number: inbound_number)
+      return direct if direct.present?
+
+      normalized = Telephony::NumberBinding.normalize_phone_number(inbound_number)
+      return if normalized.blank?
+
+      matches = scope.select { |candidate| candidate.bound_number?(normalized) }
+      matches.first if matches.one?
     end
   end
 

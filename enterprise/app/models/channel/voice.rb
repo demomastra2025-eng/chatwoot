@@ -35,8 +35,11 @@ class Channel::Voice < ApplicationRecord
   validates :phone_number, format: { with: /\A\+[1-9]\d{1,14}\z/ }
 
   # Provider-specific configs stored in JSON
-  validate :validate_provider_config
+  before_validation :acquire_number_ownership_lock_if_open_tx
   before_validation :provision_twilio_on_create, on: :create, if: :twilio?
+  validate :validate_provider_config
+  validate :validate_additional_numbers_and_global_ownership
+  before_save :acquire_and_verify_global_number_ownership!
   after_commit :sync_telephony_binding, on: %i[create update], if: :native_telephony_provider?
 
   EDITABLE_ATTRS = [:phone_number, :provider, { provider_config: {} }].freeze
@@ -191,6 +194,52 @@ class Channel::Voice < ApplicationRecord
 
   def native_telephony_provider?
     provider.in?(PROVIDER_OWNED_SIP_PROVIDERS)
+  end
+
+  def acquire_number_ownership_lock_if_open_tx
+    Telephony::NumberBinding.acquire_number_ownership_lock!
+  end
+
+  def acquire_and_verify_global_number_ownership!
+    Telephony::NumberBinding.acquire_number_ownership_lock!
+    validate_additional_numbers_and_global_ownership
+    throw(:abort) if errors.any?
+  end
+
+  def validate_additional_numbers_and_global_ownership
+    config = provider_config.is_a?(Hash) ? provider_config.with_indifferent_access : {}
+    has_aliases_key = config.key?(:additional_numbers)
+    raw_aliases = config[:additional_numbers]
+    aliases, invalid = Telephony::NumberBinding.parse_additional_numbers(raw_aliases)
+    if invalid.any?
+      errors.add(:provider_config, 'additional_numbers must be an array of valid E.164 phone numbers')
+      return
+    end
+
+    normalized_primary = Telephony::NumberBinding.normalize_phone_number(phone_number)
+    if normalized_primary.present? && aliases.include?(normalized_primary)
+      errors.add(:provider_config, 'additional_numbers cannot duplicate primary phone_number')
+      return
+    end
+
+    if has_aliases_key && raw_aliases.is_a?(Array)
+      updated = provider_config.with_indifferent_access
+      updated[:additional_numbers] = aliases
+      self.provider_config = updated
+    end
+
+    candidates = [normalized_primary, *aliases].compact.uniq
+    return if candidates.empty?
+    return unless new_record? || will_save_change_to_phone_number? || will_save_change_to_provider_config?
+
+    conflicts = Telephony::NumberBinding.conflicting_number_owners(
+      candidates,
+      ignore_voice_channel_id: id,
+      ignore_binding_id: inbox&.telephony_number_binding&.id
+    )
+    return if conflicts.empty?
+
+    errors.add(:provider_config, 'phone number or additional_numbers collides with an existing voice channel or binding')
   end
 
   def sync_telephony_binding
