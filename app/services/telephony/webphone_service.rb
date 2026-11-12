@@ -1096,8 +1096,19 @@ class Telephony::WebphoneService
 
   def browser_sip_incoming_metadata(profile, params, to_number_source: nil)
     {
-      source: BROWSER_SIP_INCOMING_SOURCE,
-      to_number_source: to_number_source,
+      source: BROWSER_SIP_INCOMING_SOURCE, to_number_source: to_number_source,
+      wazo_conversation_id: incoming_physical_call_id(params),
+      **browser_sip_janus_params_metadata(params),
+      **browser_sip_profile_metadata(profile)
+    }.compact
+  end
+
+  def incoming_physical_call_id(params)
+    params_value(params, 'wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId').to_s.strip.presence
+  end
+
+  def browser_sip_janus_params_metadata(params)
+    {
       janus_call_ref: params_value(params, 'call_ref', 'callRef', 'call_sid', 'callSid'),
       janus_session_key: params_value(params, 'session_key', 'sessionKey'),
       janus_session_id: params_value(params, 'janus_session_id', 'janusSessionId'),
@@ -1105,17 +1116,19 @@ class Telephony::WebphoneService
       janus_unique_id: params_value(params, 'janus_unique_id', 'janusUniqueId'),
       janus_master_id: params_value(params, 'janus_master_id', 'janusMasterId'),
       registration_instance_id: params_value(params, 'registration_instance_id', 'registrationInstanceId'),
-      registration_config_version: params_value(params, 'registration_config_version', 'registrationConfigVersion'),
-      provider_connection_id: profile.provider_connection_id,
-      telephony_sip_profile_id: profile.id,
+      registration_config_version: params_value(params, 'registration_config_version', 'registrationConfigVersion')
+    }
+  end
+
+  def browser_sip_profile_metadata(profile)
+    {
+      provider_connection_id: profile.provider_connection_id, telephony_sip_profile_id: profile.id,
       telephony_sip_profile_kind: profile.profile_kind,
-      voice_agent_sip_profile_id: profile.voice_agent? ? profile.id : nil,
-      target_sip_profile_id: profile.id,
-      target_user_id: profile.user_id,
-      target_extension: profile.internal_extension,
-      voice_agent: profile.voice_agent?,
+      voice_agent_sip_profile_id: (profile.id if profile.voice_agent?),
+      target_sip_profile_id: profile.id, target_user_id: profile.user_id,
+      target_extension: profile.internal_extension, voice_agent: profile.voice_agent?,
       operator_internal_extension: profile.internal_extension
-    }.compact
+    }
   end
 
   def persist_browser_sip_incoming_metadata!(call_session, context, decision)
@@ -1321,21 +1334,37 @@ class Telephony::WebphoneService
   end
 
   def resolved_browser_sip_incoming_to(params, inbox, binding)
-    default_number = binding&.phone_number.presence || inbox&.channel&.try(:phone_number)
-    raw_candidates = %w[to_number toNumber to].filter_map do |key|
+    default_number = browser_sip_default_to_number(inbox, binding)
+    verified = verified_browser_sip_incoming_did(params, binding)
+    return { number: verified, source: 'sip_header' } if verified.present?
+
+    { number: default_number, source: 'binding_default' }
+  end
+
+  def browser_sip_default_to_number(inbox, binding)
+    binding&.phone_number.presence || inbox&.channel&.try(:phone_number)
+  end
+
+  def verified_browser_sip_incoming_did(params, binding)
+    raw_candidates = raw_browser_sip_to_candidates(params)
+    return if raw_candidates.empty? || binding.blank?
+
+    normalized = raw_candidates.map { |raw| Telephony::NumberBinding.normalize_phone_number(browser_sip_user_part(raw)) }
+    single_bound_did(normalized, binding)
+  end
+
+  def single_bound_did(normalized, binding)
+    return unless normalized.all?(&:present?) && normalized.uniq.one?
+
+    candidate = normalized.first
+    candidate if binding.bound_number?(candidate)
+  end
+
+  def raw_browser_sip_to_candidates(params)
+    %w[to_number toNumber to].filter_map do |key|
       val = params.key?(key) ? params[key] : params[key.to_sym]
       val.to_s.strip.presence
     end
-    return { number: default_number, source: 'binding_default' } if raw_candidates.empty? || binding.blank?
-
-    normalized_candidates = raw_candidates.map do |raw|
-      Telephony::NumberBinding.normalize_phone_number(browser_sip_user_part(raw))
-    end
-    if normalized_candidates.all?(&:present?) && normalized_candidates.uniq.one? && binding.bound_number?(normalized_candidates.first)
-      return { number: normalized_candidates.first, source: 'sip_header' }
-    end
-
-    { number: default_number, source: 'binding_default' }
   end
 
   def browser_sip_user_part(value)

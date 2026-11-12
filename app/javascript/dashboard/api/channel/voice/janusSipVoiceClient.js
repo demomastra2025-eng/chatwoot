@@ -34,10 +34,12 @@ export const extractIncomingDidHeader = headers => {
   if (matches.length !== 1) return undefined;
 
   const rawValue = matches[0][1];
-  if (typeof rawValue !== 'string') return undefined;
+  if (typeof rawValue !== 'string' || /[\r\n]/.test(rawValue)) {
+    return undefined;
+  }
 
   const trimmed = rawValue.trim();
-  if (!trimmed || trimmed.includes(',') || trimmed.includes('\n') || trimmed.includes('\r')) {
+  if (!trimmed || trimmed.includes(',')) {
     return undefined;
   }
   return trimmed;

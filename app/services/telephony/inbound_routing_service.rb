@@ -139,9 +139,7 @@ class Telephony::InboundRoutingService
 
   def external_pbx_authority_decision
     if external_pbx_target_voice_agent_profile.present?
-      unless external_pbx_target_voice_agent_profile_active?
-        return reject_decision(reason: 'voice_agent_sip_profile_missing')
-      end
+      return reject_decision(reason: 'voice_agent_sip_profile_missing') unless external_pbx_target_voice_agent_profile_active?
       return ai_decision(reason: 'external_pbx_route') if resolved_ai_app_ref.present?
 
       return reject_decision(reason: ai_app_failure_reason)
@@ -436,9 +434,7 @@ class Telephony::InboundRoutingService
     metadata['metadata'] = existing_route_metadata.deep_merge(
       route_lifecycle_metadata(decision).deep_stringify_keys
     )
-    if ai_decision?(decision) && voice_agent_sip_profile.present?
-      metadata['voice_agent_sip_profile_id'] ||= voice_agent_sip_profile.id
-    end
+    metadata['voice_agent_sip_profile_id'] ||= voice_agent_sip_profile.id if ai_decision?(decision) && voice_agent_sip_profile.present?
     if include_broadcast_marker
       metadata['fast_incoming_broadcast'] = {
         'event' => 'voice_call.incoming',
@@ -734,9 +730,12 @@ class Telephony::InboundRoutingService
 
     confirmed_destination = inbound_number unless metadata_value('to_number_source') == 'binding_default'
     Telephony::SiblingLegGrouping.root_leg(
-      number_binding: number_binding, caller_number: caller_number, call_ref: call_ref, destination_number: confirmed_destination,
+      number_binding: number_binding, caller_number: caller_number, call_ref: call_ref,
+      destination_number: confirmed_destination,
       operator_profile_id: payload_value('target_sip_profile_id', 'targetSipProfileId') ||
-                           metadata_value('target_sip_profile_id', 'targetSipProfileId')
+                           metadata_value('target_sip_profile_id', 'targetSipProfileId'),
+      physical_call_id: payload_value('wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId') ||
+                        metadata_value('wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId')
     )
   end
 
@@ -978,17 +977,11 @@ class Telephony::InboundRoutingService
       return scoped_candidates.select { |c| c.sip_profile_id.to_s == external_pbx_explicit_profile_id.to_s }
     end
 
-    if external_pbx_explicit_user_id.present?
-      return scoped_candidates.select { |c| c.user_id.to_s == external_pbx_explicit_user_id.to_s }
-    end
+    return scoped_candidates.select { |c| c.user_id.to_s == external_pbx_explicit_user_id.to_s } if external_pbx_explicit_user_id.present?
 
-    if target_operator_extension.present?
-      return scoped_candidates.select { |c| c.sip_profile&.internal_extension.to_s == target_operator_extension }
-    end
+    return scoped_candidates.select { |c| c.sip_profile&.internal_extension.to_s == target_operator_extension } if target_operator_extension.present?
 
-    if target_operator_aor.present?
-      return scoped_candidates.select { |c| normalized_sip_aor(c.agent_aor) == normalized_sip_aor(target_operator_aor) }
-    end
+    return scoped_candidates.select { |c| normalized_sip_aor(c.agent_aor) == normalized_sip_aor(target_operator_aor) } if target_operator_aor.present?
 
     scoped_candidates.sort_by { |candidate| operator_candidate_sort_key(candidate) }.first(OPERATOR_CANDIDATE_LIMIT)
   end

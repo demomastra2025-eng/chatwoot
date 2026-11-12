@@ -24,7 +24,7 @@ RSpec.describe Telephony::NumberBinding do
           provider_connection_id: conn_97.id,
           routing_mode: 'operator',
           wazo_group_id: 2,
-          additional_numbers: [' +7 (700) 100-10-02 ', new_did]
+          additional_numbers: [' +7 (700) 100-10-02 ']
         }
       )
 
@@ -100,8 +100,8 @@ RSpec.describe Telephony::NumberBinding do
       described_class.sync_from_voice_channel!(ch)
     end
 
-    it 'rejects non-array, blank, invalid, or primary-duplicating additional_numbers' do
-      ['not-an-array', [''], ['invalid-phone'], [old_did]].each do |bad_value|
+    it 'rejects non-array, blank, invalid, duplicate, or primary-duplicating additional_numbers' do
+      ['not-an-array', [''], ['invalid-phone'], [old_did], [new_did, new_did], [new_did, new_did.delete_prefix('+')]].each do |bad_value|
         ch = build(
           :channel_voice,
           account: account_97,
@@ -199,6 +199,120 @@ RSpec.describe Telephony::NumberBinding do
       serialized = conn.to_virtual_pbx_h
       expect(serialized[:metadata]).not_to have_key('wazo_api_password')
       expect(serialized.to_json).not_to include('never-expose-secret')
+    end
+  end
+
+  describe 'direct NumberBinding primary/ingress/display/alias ownership & before_save enforcement (R3)' do
+    let!(:owner_channel) do
+      create(
+        :channel_voice,
+        account: account_97,
+        provider: 'wazo',
+        phone_number: old_did,
+        provider_config: {
+          number_ref: 'wazo-r3-owner',
+          provider_connection_id: conn_97.id,
+          routing_mode: 'operator',
+          additional_numbers: [new_did]
+        }
+      )
+    end
+    let!(:owner_binding) { described_class.sync_from_voice_channel!(owner_channel) }
+    let!(:foreign_channel) do
+      create(
+        :channel_voice,
+        account: account_60,
+        provider: 'wazo',
+        phone_number: acc60_did,
+        provider_config: {
+          number_ref: 'wazo-r3-foreign',
+          provider_connection_id: conn_60.id,
+          routing_mode: 'operator'
+        }
+      )
+    end
+    let!(:foreign_binding) { described_class.sync_from_voice_channel!(foreign_channel) }
+
+    it 'rejects direct NumberBinding primary, ingress, display, or duplicate-alias updates even with validate: false', :aggregate_failures do
+      expect(owner_binding).to be_persisted
+
+      foreign_binding.phone_number = new_did
+      expect(foreign_binding.save).to be(false)
+      expect(foreign_binding.errors[:phone_number]).to be_present
+
+      foreign_binding.reload
+      foreign_binding.ingress_number = old_did
+      expect(foreign_binding.save).to be(false)
+
+      foreign_binding.reload
+      foreign_binding.display_phone_number = new_did
+      expect(foreign_binding.save(validate: false)).to be(false)
+
+      foreign_binding.reload
+      foreign_binding.metadata = foreign_binding.metadata.merge('additional_numbers' => ['+77005556677', '77005556677'])
+      expect(foreign_binding.save).to be(false)
+      expect(foreign_binding.errors[:metadata]).to be_present
+    end
+  end
+
+  describe 'two-thread PostgreSQL advisory lock serialization across concurrent writers (R3)' do
+    self.use_transactional_tests = false
+
+    def wait_for_backend_lock!(pid)
+      Timeout.timeout(15) do
+        loop do
+          wait_type = ActiveRecord::Base.connection.select_value("SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{Integer(pid)}")
+          break if wait_type == 'Lock'
+
+          sleep 0.02
+        end
+      end
+    end
+
+    def seed_concurrent_channels!
+      ch97 = create(:channel_voice, account: account_97, provider: 'wazo', phone_number: old_did,
+                                    provider_config: { number_ref: 'wazo-conc-97', provider_connection_id: conn_97.id, routing_mode: 'operator' })
+      described_class.sync_from_voice_channel!(ch97)
+      ch60 = create(:channel_voice, account: account_60, provider: 'wazo', phone_number: acc60_did,
+                                    provider_config: { number_ref: 'wazo-conc-60', provider_connection_id: conn_60.id, routing_mode: 'operator' })
+      [ch97, described_class.sync_from_voice_channel!(ch60)]
+    end
+
+    it 'serializes concurrent conflicting Channel::Voice and NumberBinding writes via pg_advisory_xact_lock so only one commits' do
+      contested_did = '+77007778899'
+      ch97, b60 = seed_concurrent_channels!
+      locked, release, contender_pid, outcomes = Array.new(4) { Queue.new }
+
+      writer_one = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Channel::Voice.transaction do
+            c = Channel::Voice.find(ch97.id)
+            locked << c.update(provider_config: c.provider_config.merge('additional_numbers' => [contested_did]))
+            release.pop
+          end
+        end
+      end
+      expect(Timeout.timeout(15) { locked.pop }).to be(true)
+
+      writer_two = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          contender_pid << conn.select_value('SELECT pg_backend_pid()')
+          b = described_class.find(b60.id)
+          b.phone_number = contested_did
+          outcomes << [b.save, b.errors.full_messages.join('; ')]
+        end
+      end
+
+      wait_for_backend_lock!(Timeout.timeout(15) { contender_pid.pop })
+      release << true
+      [writer_one, writer_two].each { |t| Timeout.timeout(20) { t.value } }
+      second_saved, second_err = outcomes.pop
+
+      expect([second_saved, second_err]).to match([false, a_string_including('collides with an existing')])
+      expect([ch97.reload.provider_config['additional_numbers'], b60.reload.phone_number]).to eq([[contested_did], acc60_did])
+    ensure
+      release << true if release
+      [writer_one, writer_two].compact.each { |t| t.join(20) }
     end
   end
 end

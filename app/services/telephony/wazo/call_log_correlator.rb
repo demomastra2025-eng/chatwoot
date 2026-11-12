@@ -3,34 +3,57 @@
 class Telephony::Wazo::CallLogCorrelator
   WINDOW = 90.seconds
   PHYSICAL_FANOUT_START_SKEW = 15.seconds
-  BROWSER_END_SKEW = 5.seconds
 
-  # rubocop:disable Metrics/ParameterLists,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
-  def self.find(account:, inbox:, caller:, did:, direction:, started_at:, ended_at: nil, cdr_ref: nil,
-                conversation_id: nil, operator_extension: nil)
+  def self.find(account:, inbox:, caller:, did:, **options)
+    started_at = options[:started_at]
+    normalized = normalized_endpoints(inbox, caller, did, started_at)
+    return unless normalized
+
+    evidence = correlation_evidence(options)
+    matches = matching_candidates(account, inbox, options[:direction], normalized, evidence)
+    select_correlated_session(matches, started_at)
+  end
+
+  def self.correlation_evidence(options)
+    {
+      started_at: options[:started_at], ended_at: options[:ended_at], cdr_ref: options[:cdr_ref],
+      conversation_id: options[:conversation_id], operator_extension: options[:operator_extension],
+      exclude_cdr_sessions: options.fetch(:exclude_cdr_sessions, false)
+    }
+  end
+
+  def self.normalized_endpoints(inbox, caller, did, started_at)
     return if inbox.blank? || caller.blank? || did.blank? || started_at.blank?
 
     normalized_caller = normalize(caller)
     normalized_did = normalize(did)
-    return unless normalized_caller && normalized_did
+    [normalized_caller, normalized_did] if normalized_caller && normalized_did
+  end
 
-    candidates = account.telephony_call_sessions.where(provider: 'wazo', inbox_id: inbox.id, direction: direction)
-                        .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', started_at - WINDOW, started_at + WINDOW)
-                        .order(:id).limit(30).to_a
-    matches = candidates.select do |session|
-      session_caller = direction == 'inbound' ? session.from_number : session.to_number
-      next false unless normalize(session_caller) == normalized_caller
-      next false unless did_matches?(session, normalized_did, direction)
-
-      compatible_physical_call?(
-        session,
-        started_at: started_at,
-        ended_at: ended_at,
-        cdr_ref: cdr_ref,
-        conversation_id: conversation_id,
-        operator_extension: operator_extension
-      )
+  def self.matching_candidates(account, inbox, direction, normalized, evidence)
+    normalized_caller, normalized_did = normalized
+    candidates = candidate_scope(account, inbox, direction, evidence).order(:id).limit(30).to_a
+    candidates.select do |session|
+      caller_matches?(session, normalized_caller, direction) &&
+        did_matches?(session, normalized_did, direction) &&
+        compatible_physical_call?(session, evidence)
     end
+  end
+
+  def self.candidate_scope(account, inbox, direction, evidence)
+    started_at = evidence[:started_at]
+    scope = account.telephony_call_sessions
+                   .where(provider: 'wazo', inbox_id: inbox.id, direction: direction)
+                   .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', started_at - WINDOW, started_at + WINDOW)
+    evidence[:exclude_cdr_sessions] ? scope.where.not("external_call_ref LIKE 'wazo:cdr:%'") : scope
+  end
+
+  def self.caller_matches?(session, normalized_caller, direction)
+    session_caller = direction == 'inbound' ? session.from_number : session.to_number
+    normalize(session_caller) == normalized_caller
+  end
+
+  def self.select_correlated_session(matches, started_at)
     return if matches.empty?
 
     groups = matches.group_by { |session| session.canonical_logical_call_key.presence || "session:#{session.id}" }
@@ -39,7 +62,6 @@ class Telephony::Wazo::CallLogCorrelator
 
     preferred_group_session(groups.values.first)
   end
-  # rubocop:enable Metrics/ParameterLists,Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
 
   def self.did_matches?(session, normalized_did, direction)
     session_did = direction == 'inbound' ? session.to_number : session.from_number
@@ -47,58 +69,98 @@ class Telephony::Wazo::CallLogCorrelator
     return true if normalized_session_did == normalized_did
 
     binding = session.number_binding || session.inbox&.telephony_number_binding
-    if direction == 'inbound'
-      did_source = session.metadata.to_h.dig('metadata', 'to_number_source')
-      return true if (did_source == 'binding_default' || normalized_session_did.blank?) && binding&.bound_number?(normalized_did)
+    return normalize(binding&.phone_number) == normalized_did unless direction == 'inbound'
 
-      false
-    else
-      bound_did = binding&.phone_number
-      normalize(bound_did) == normalized_did
-    end
+    inbound_default_did_matches?(session, normalized_session_did, binding, normalized_did)
   end
 
-  # rubocop:disable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
-  def self.compatible_physical_call?(session, started_at:, ended_at:, cdr_ref:, conversation_id:, operator_extension:)
+  def self.inbound_default_did_matches?(session, normalized_session_did, binding, normalized_did)
+    return false unless binding&.bound_number?(normalized_did)
+
+    did_source = session.metadata.to_h.dig('metadata', 'to_number_source')
+    did_source == 'binding_default' || normalized_session_did.blank?
+  end
+
+  def self.compatible_physical_call?(session, evidence)
     route_meta = session.metadata.to_h['metadata'].to_h
-    existing_cdr_ref = route_meta['wazo_cdr_ref'].presence
-    session_start = session.started_at || session.created_at
+    conv_match = conversation_id_decision(route_meta, evidence[:conversation_id])
+    return conv_match unless conv_match.nil?
+    return true if same_cdr_ref?(route_meta, evidence[:cdr_ref])
 
-    if existing_cdr_ref.present? && cdr_ref.present?
-      return true if existing_cdr_ref == cdr_ref
-
-      existing_conv = route_meta['wazo_conversation_id'].to_s.presence
-      incoming_conv = conversation_id.to_s.presence
-      return true if existing_conv.present? && incoming_conv.present? && existing_conv == incoming_conv
-      return false if existing_conv.present? && incoming_conv.present? && existing_conv != incoming_conv
-
-      return false if session_start.blank? || (session_start - started_at).abs > PHYSICAL_FANOUT_START_SKEW
-
-      if ended_at.present? && session.ended_at.present?
-        overlap_start = [started_at, session_start].max
-        overlap_end = [ended_at, session.ended_at].min + 2.seconds
-        return false if overlap_start > overlap_end
-      end
-
-      existing_exts = Array(route_meta['wazo_cdr_extensions']).map(&:to_s).compact_blank
-      return false if operator_extension.present? && existing_exts.any? && existing_exts.include?(operator_extension.to_s)
+    if cdr_session?(session)
+      compatible_cdr_only_session?(session, evidence)
     else
-      return false if session.ended_at.present? && session.ended_at < (started_at - BROWSER_END_SKEW)
-      return false if ended_at.present? && session_start.present? && session_start > (ended_at + PHYSICAL_FANOUT_START_SKEW)
+      compatible_browser_session?(session, route_meta, evidence)
     end
-    true
   end
-  # rubocop:enable Metrics/AbcSize,Metrics/CyclomaticComplexity,Metrics/PerceivedComplexity
+
+  def self.conversation_id_decision(route_meta, conversation_id)
+    existing_conv = route_meta['wazo_conversation_id'].to_s.strip.presence
+    incoming_conv = conversation_id.to_s.strip.presence
+    return if existing_conv.blank? || incoming_conv.blank?
+
+    existing_conv == incoming_conv
+  end
+
+  def self.same_cdr_ref?(route_meta, cdr_ref)
+    existing_cdr_ref = route_meta['wazo_cdr_ref'].to_s.strip.presence
+    existing_cdr_ref.present? && cdr_ref.present? && existing_cdr_ref == cdr_ref
+  end
+
+  def self.cdr_session?(session)
+    session.external_call_ref.to_s.start_with?('wazo:cdr:')
+  end
+
+  # Two distinct CDR IDs NEVER merge onto a `wazo:cdr:*` session without matching non-blank `wazo_conversation_id`.
+  def self.compatible_cdr_only_session?(session, evidence)
+    return false if evidence[:cdr_ref].present?
+    return false if started_at_or_after_terminal_end?(session, evidence[:started_at])
+
+    within_start_skew?(session, evidence[:started_at])
+  end
+
+  def self.compatible_browser_session?(session, route_meta, evidence)
+    started_at = evidence[:started_at]
+    return false if started_at_or_after_terminal_end?(session, started_at)
+    return false unless within_start_skew?(session, started_at)
+    return true if route_meta['wazo_cdr_ref'].blank?
+
+    distinct_operator_hop?(route_meta, evidence[:operator_extension])
+  end
+
+  def self.started_at_or_after_terminal_end?(session, started_at)
+    session.terminal? && session.ended_at.present? && started_at >= session.ended_at
+  end
+
+  def self.within_start_skew?(session, started_at)
+    session_start = session.started_at || session.created_at
+    session_start.present? && (session_start - started_at).abs <= PHYSICAL_FANOUT_START_SKEW
+  end
+
+  def self.distinct_operator_hop?(route_meta, operator_extension)
+    ext = operator_extension.to_s.strip.presence
+    return false if ext.blank?
+
+    existing_exts = Array(route_meta['wazo_cdr_extensions']).map(&:to_s).compact_blank
+    existing_exts.exclude?(ext)
+  end
 
   def self.simultaneous_browser_fanout_groups?(matches, started_at)
-    return false unless matches.all? { |s| s.metadata.to_h.dig('metadata', 'wazo_cdr_ref').blank? && s.external_call_ref.to_s.include?(':janus:') }
-    return false unless matches.all? { |s| ((s.started_at || s.created_at) - started_at).abs <= PHYSICAL_FANOUT_START_SKEW }
+    return false unless matches.all? { |s| browser_fanout_leg?(s, started_at) }
 
-    profile_ids = matches.filter_map do |s|
-      meta = s.metadata.to_h['metadata'].to_h
-      meta['target_sip_profile_id'] || meta['telephony_sip_profile_id']
-    end
+    profile_ids = matches.filter_map { |s| leg_profile_id(s) }
     profile_ids.size == matches.size && profile_ids.uniq.size == matches.size
+  end
+
+  def self.browser_fanout_leg?(session, started_at)
+    session.metadata.to_h.dig('metadata', 'wazo_cdr_ref').blank? &&
+      session.external_call_ref.to_s.include?(':janus:') &&
+      within_start_skew?(session, started_at)
+  end
+
+  def self.leg_profile_id(session)
+    meta = session.metadata.to_h['metadata'].to_h
+    meta['target_sip_profile_id'] || meta['telephony_sip_profile_id']
   end
 
   def self.preferred_group_session(sessions)

@@ -761,22 +761,26 @@ class Telephony::EventsIngestionService
   end
 
   def correlated_wazo_cdr_session(account)
-    return unless payload_value('provider') == 'wazo'
-    return if metadata_value('wazo_cdr_ref').present?
+    return unless wazo_event_eligible_for_cdr_correlation?
 
     inbox = resolve_inbox(account)
     return unless wazo_sync_enabled_for_inbox?(account, inbox)
 
-    direction = resolved_direction
-    return unless direction.in?(%w[inbound outbound])
-    return if direction == 'inbound' && metadata_value('source') == 'browser_janus_sip'
+    wazo_cdr_correlator_lookup(account, inbox, resolved_direction)
+  end
 
-    started_at = resolved_started_at || resolved_occurred_at
-    caller = direction == 'inbound' ? resolved_from_number : resolved_to_number
-    did = direction == 'inbound' ? resolved_to_number : resolved_from_number
+  def wazo_event_eligible_for_cdr_correlation?
+    return false unless payload_value('provider') == 'wazo' && metadata_value('wazo_cdr_ref').blank?
+
+    direction = resolved_direction
+    direction.in?(%w[inbound outbound]) && !(direction == 'inbound' && metadata_value('source') == 'browser_janus_sip')
+  end
+
+  def wazo_cdr_correlator_lookup(account, inbox, direction)
+    caller, did = direction == 'inbound' ? [resolved_from_number, resolved_to_number] : [resolved_to_number, resolved_from_number]
     candidate = Telephony::Wazo::CallLogCorrelator.find(
-      account: account, inbox: inbox, caller: caller, did: did,
-      direction: direction, started_at: started_at
+      account: account, inbox: inbox, caller: caller, did: did, direction: direction,
+      started_at: resolved_started_at || resolved_occurred_at, conversation_id: metadata_value('wazo_conversation_id')
     )
     candidate if candidate&.metadata.to_h.dig('metadata', 'wazo_cdr_ref').present?
   end
@@ -796,17 +800,25 @@ class Telephony::EventsIngestionService
   end
 
   def reconcile_wazo_cdr_missed_siblings!(call_session)
-    return unless call_session.provider == 'wazo' && call_session.direction == 'inbound' && call_session.answered_at.present?
+    return unless wazo_inbound_answered_session?(call_session)
 
-    call_session.logical_group_sessions.each do |sibling|
-      next if sibling.id == call_session.id
-      next unless sibling.external_call_ref.to_s.start_with?('wazo:cdr:') && sibling.status == 'missed'
-
-      sibling.update_columns(
-        status: call_session.terminal? ? 'completed' : 'in_progress',
+    target_status = call_session.terminal? ? 'completed' : 'in_progress'
+    wazo_cdr_missed_siblings(call_session).each do |sibling|
+      sibling.update!(
+        status: target_status,
         answered_at: call_session.answered_at,
         answered_by: call_session.answered_by
       )
+    end
+  end
+
+  def wazo_inbound_answered_session?(call_session)
+    call_session.provider == 'wazo' && call_session.direction == 'inbound' && call_session.answered_at.present?
+  end
+
+  def wazo_cdr_missed_siblings(call_session)
+    call_session.logical_group_sessions.select do |sibling|
+      sibling.id != call_session.id && sibling.external_call_ref.to_s.start_with?('wazo:cdr:') && sibling.status == 'missed'
     end
   end
 

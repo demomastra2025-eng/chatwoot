@@ -3492,7 +3492,9 @@ describe('janusSipVoiceClient', () => {
     it('requests incoming_header_prefixes X-OneLink- on SIP register and extracts case-insensitive X-OneLink-DID', async () => {
       const client = createJanusSipVoiceClient();
       const received = [];
-      client.addEventListener('call:incoming', event => received.push(event.detail));
+      client.addEventListener('call:incoming', event =>
+        received.push(event.detail)
+      );
 
       await client.initializeDevice(
         {
@@ -3558,8 +3560,16 @@ describe('janusSipVoiceClient', () => {
           'X-OneLink-DID': '+77001001002\r\nX-Injected: 1',
         })
       ).toBeUndefined();
-      expect(extractIncomingDidHeader({ 'X-OneLink-DID': ['+77001001002'] })).toBeUndefined();
+      expect(
+        extractIncomingDidHeader({ 'X-OneLink-DID': ['+77001001002'] })
+      ).toBeUndefined();
       expect(extractIncomingDidHeader(null)).toBeUndefined();
+    });
+
+    it('independent review rejects CRLF at header boundaries', () => {
+      expect(
+        extractIncomingDidHeader({ 'X-OneLink-DID': '\r\n+77001001002\r\n' })
+      ).toBeUndefined();
     });
   });
 });

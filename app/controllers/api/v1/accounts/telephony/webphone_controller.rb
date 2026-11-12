@@ -47,7 +47,7 @@ class Api::V1::Accounts::Telephony::WebphoneController < Api::V1::Accounts::Tele
       webphone_service.report_browser_sip_incoming!(
         user: Current.user,
         inbox: inbox,
-        params: incoming_params.to_h
+        params: incoming_params.to_h.merge(incoming_physical_call_params.to_h)
       )
     )
   end
@@ -231,6 +231,10 @@ class Api::V1::Accounts::Telephony::WebphoneController < Api::V1::Accounts::Tele
 
   # Registration failure diagnostics (Beeline) stay in their own permit list so the
   # reviewed presence permit list above is unchanged.
+  def incoming_physical_call_params
+    params.permit(:wazo_conversation_id, :wazoConversationId, :physical_call_id, :physicalCallId)
+  end
+
   def presence_failure_params
     params.permit(:registration_failure_code, :registrationFailureCode, :registration_failure_reason, :registrationFailureReason)
   end

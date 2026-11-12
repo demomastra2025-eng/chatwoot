@@ -244,4 +244,59 @@ RSpec.describe Telephony::SiblingLegGrouping do
       expect(described_class.owner_leg(first)).to be_nil
     end
   end
+
+  describe 'Wazo terminal CDR leg join protection (Case #988 R1)' do
+    let(:wazo_binding) { create(:telephony_number_binding, account: account, inbox: inbox, provider: 'wazo') }
+
+    def create_wazo_cdr_leg(ref, status: 'missed', conv_id: 'wazo-conv-1', answered_at: nil)
+      create(
+        :telephony_call_session,
+        account: account,
+        inbox: inbox,
+        number_binding: wazo_binding,
+        provider: 'wazo',
+        direction: 'inbound',
+        status: status,
+        external_call_ref: ref,
+        from_number: caller_number,
+        to_number: wazo_binding.phone_number,
+        started_at: now - 10.seconds,
+        answered_at: answered_at,
+        ended_at: now - 2.seconds,
+        metadata: { 'metadata' => { 'wazo_cdr_ref' => ref, 'wazo_conversation_id' => conv_id }.compact }
+      )
+    end
+
+    it 'never joins a terminal wazo:cdr:* leg when incoming browser leg has no physical_call_id or mismatched physical_call_id' do
+      create_wazo_cdr_leg('wazo:cdr:finished-1', status: 'missed', conv_id: 'conv-1')
+
+      expect(
+        described_class.root_leg(number_binding: wazo_binding, caller_number: caller_number, call_ref: 'wazo:janus:1:new', now: now)
+      ).to be_nil
+      expect(
+        described_class.root_leg(
+          number_binding: wazo_binding, caller_number: caller_number, call_ref: 'wazo:janus:1:new',
+          physical_call_id: 'conv-different', now: now
+        )
+      ).to be_nil
+    end
+
+    it 'joins an unanswered missed wazo:cdr:* leg only when both legs carry identical non-blank physical_call_id, and never joins completed calls' do
+      missed_cdr = create_wazo_cdr_leg('wazo:cdr:conv-same', status: 'missed', conv_id: 'conv-same')
+      expect(
+        described_class.root_leg(
+          number_binding: wazo_binding, caller_number: caller_number, call_ref: 'wazo:janus:1:late',
+          physical_call_id: 'conv-same', now: now
+        )
+      ).to eq(missed_cdr)
+
+      missed_cdr.update!(status: 'completed', answered_at: now - 8.seconds)
+      expect(
+        described_class.root_leg(
+          number_binding: wazo_binding, caller_number: caller_number, call_ref: 'wazo:janus:1:after-complete',
+          physical_call_id: 'conv-same', now: now
+        )
+      ).to be_nil
+    end
+  end
 end

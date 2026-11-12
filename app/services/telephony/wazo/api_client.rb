@@ -42,6 +42,7 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
     if pw_env_key.present? && !pw_env_key.match?(WAZO_PASSWORD_ENV_KEY_REGEX)
       raise Telephony::Error.new(code: 'WAZO_CREDENTIALS_INVALID', message: 'Invalid Wazo API password env reference', status: :unprocessable_content)
     end
+
     env_pw = ENV.fetch(pw_env_key, nil) if pw_env_key.present?
 
     new(

@@ -131,6 +131,48 @@ class Telephony::NumberBinding < ApplicationRecord
     voice_channel.lock!
   end
 
+  def self.validate_voice_channel_ownership!(channel)
+    config = channel.provider_config.is_a?(Hash) ? channel.provider_config.with_indifferent_access : {}
+    aliases, invalid = parse_additional_numbers(config[:additional_numbers])
+    return add_invalid_voice_aliases_error!(channel) if invalid.any?
+
+    primaries = voice_channel_primary_numbers(channel, config)
+    return channel.errors.add(:provider_config, 'additional_numbers cannot duplicate primary phone_number') if aliases.intersect?(primaries)
+
+    assign_voice_channel_aliases!(channel, config, aliases)
+    add_voice_channel_conflict_errors!(channel, (primaries + aliases).uniq)
+  end
+
+  def self.add_invalid_voice_aliases_error!(channel)
+    channel.errors.add(:provider_config, 'additional_numbers must be an array of unique valid E.164 phone numbers')
+  end
+
+  def self.voice_channel_primary_numbers(channel, config)
+    fields = phone_fields_from_config(config, channel)
+    [channel.phone_number, fields[:display_phone_number], fields[:ingress_number]]
+      .filter_map { |v| normalize_phone_number(v) }
+      .uniq
+  end
+
+  def self.assign_voice_channel_aliases!(channel, config, aliases)
+    return unless config.key?(:additional_numbers) && config[:additional_numbers].is_a?(Array)
+
+    updated = channel.provider_config.with_indifferent_access
+    updated[:additional_numbers] = aliases
+    channel.provider_config = updated
+  end
+
+  def self.add_voice_channel_conflict_errors!(channel, candidates)
+    return if candidates.empty?
+
+    conflicts = conflicting_number_owners(
+      candidates, ignore_voice_channel_id: channel.id, ignore_binding_id: channel.inbox&.telephony_number_binding&.id
+    )
+    return if conflicts.empty?
+
+    channel.errors.add(:provider_config, 'phone number or additional_numbers collides with an existing voice channel or binding')
+  end
+
   def self.acquire_number_ownership_lock!
     return unless connection.transaction_open?
 
@@ -153,47 +195,72 @@ class Telephony::NumberBinding < ApplicationRecord
 
     normalized = []
     invalid = []
-    raw_value.each do |entry|
-      unless entry.is_a?(String) && entry.strip.present?
-        invalid << entry
-        next
-      end
-      parsed = normalize_phone_number(entry)
-      if parsed.present?
-        normalized << parsed
-      else
-        invalid << entry
-      end
+    raw_value.each { |entry| classify_additional_number_entry(entry, normalized, invalid) }
+    [normalized, invalid]
+  end
+
+  def self.classify_additional_number_entry(entry, normalized, invalid)
+    parsed = normalize_phone_number(entry) if entry.is_a?(String) && entry.strip.present?
+    if parsed.blank? || normalized.include?(parsed)
+      invalid << entry
+    else
+      normalized << parsed
     end
-    [normalized.uniq, invalid]
   end
 
   def self.conflicting_number_owners(candidate_numbers, ignore_voice_channel_id: nil, ignore_binding_id: nil)
     targets = Array(candidate_numbers).filter_map { |n| normalize_phone_number(n) }.uniq
     return [] if targets.empty?
 
-    conflicts = []
-    voice_scope = ::Channel::Voice.all
-    voice_scope = voice_scope.where.not(id: ignore_voice_channel_id) if ignore_voice_channel_id.present?
-    voice_scope.select(:id, :account_id, :phone_number, :provider_config).find_each do |vc|
-      vc_aliases, = parse_additional_numbers(vc.provider_config_hash.to_h['additional_numbers'])
-      vc_numbers = [normalize_phone_number(vc.phone_number), *vc_aliases].compact.uniq
-      overlap = targets & vc_numbers
-      conflicts.concat(overlap) if overlap.any?
+    uncached do
+      (
+        conflicting_voice_channel_numbers(targets, ignore_voice_channel_id) +
+        conflicting_binding_numbers(targets, ignore_voice_channel_id, ignore_binding_id)
+      ).uniq
     end
+  end
 
-    binding_scope = unscoped.all
-    binding_scope = binding_scope.where.not(id: ignore_binding_id) if ignore_binding_id.present?
-    binding_scope.select(:id, :account_id, :inbox_id, :phone_number, :ingress_number, :metadata).find_each do |b|
-      next if ignore_voice_channel_id.present? && b.inbox&.channel_type == 'Channel::Voice' && b.inbox.channel_id == ignore_voice_channel_id
-
-      b_aliases, = parse_additional_numbers(b.metadata.to_h['additional_numbers'])
-      b_numbers = [normalize_phone_number(b.phone_number), normalize_phone_number(b.ingress_number), *b_aliases].compact.uniq
-      overlap = targets & b_numbers
-      conflicts.concat(overlap) if overlap.any?
+  def self.conflicting_voice_channel_numbers(targets, ignore_voice_channel_id)
+    scope = ::Channel::Voice.all
+    scope = scope.where.not(id: ignore_voice_channel_id) if ignore_voice_channel_id.present?
+    scope.select(:id, :account_id, :phone_number, :provider_config).find_each.flat_map do |vc|
+      targets & owned_numbers_for_voice_channel(vc)
     end
+  end
 
-    conflicts.uniq
+  def self.owned_numbers_for_voice_channel(voice_channel)
+    cfg = voice_channel.provider_config_hash.to_h.with_indifferent_access
+    vc_aliases, = parse_additional_numbers(cfg[:additional_numbers])
+    fields = phone_fields_from_config(cfg, voice_channel)
+    [voice_channel.phone_number, fields[:display_phone_number], fields[:ingress_number], *vc_aliases]
+      .filter_map { |v| normalize_phone_number(v) }
+      .uniq
+  end
+
+  def self.conflicting_binding_numbers(targets, ignore_voice_channel_id, ignore_binding_id)
+    scope = unscoped.includes(:inbox)
+    scope = scope.where.not(id: ignore_binding_id) if ignore_binding_id.present?
+    cols = %i[id account_id inbox_id phone_number ingress_number display_phone_number provider_account_number metadata]
+    scope.select(*cols).find_each.flat_map do |binding|
+      next [] if same_voice_channel_binding?(binding, ignore_voice_channel_id)
+
+      targets & owned_numbers_for_binding(binding)
+    end
+  end
+
+  def self.same_voice_channel_binding?(binding, ignore_voice_channel_id)
+    ignore_voice_channel_id.present? &&
+      binding.inbox&.channel_type == 'Channel::Voice' &&
+      binding.inbox.channel_id == ignore_voice_channel_id
+  end
+
+  def self.owned_numbers_for_binding(binding)
+    meta = binding.metadata.to_h
+    b_aliases, = parse_additional_numbers(meta['additional_numbers'] || meta[:additional_numbers])
+    [
+      binding.phone_number, binding.ingress_number, binding.display_phone_number,
+      meta['ingress_number'], meta['display_phone_number'], *b_aliases
+    ].filter_map { |v| normalize_phone_number(v) }.uniq
   end
 
   def self.with_voice_config_lock(voice_channel)
@@ -498,29 +565,44 @@ class Telephony::NumberBinding < ApplicationRecord
   end
 
   def validate_additional_numbers_and_global_ownership
-    raw_aliases = (metadata || {})['additional_numbers'] || (metadata || {})[:additional_numbers]
+    raw_aliases = raw_additional_numbers_metadata
     aliases, invalid = self.class.parse_additional_numbers(raw_aliases)
-    if invalid.any?
-      errors.add(:metadata, 'additional_numbers must be an array of valid E.164 phone numbers')
-      return
-    end
+    return errors.add(:metadata, 'additional_numbers must be an array of unique valid E.164 phone numbers') if invalid.any?
 
-    primaries = [phone_number, ingress_number].filter_map { |v| self.class.normalize_phone_number(v) }.uniq
-    if aliases.intersect?(primaries)
-      errors.add(:metadata, 'additional_numbers cannot duplicate primary or ingress phone number')
-      return
-    end
+    primaries = bound_primary_numbers
+    return add_duplicate_primary_alias_error if aliases.intersect?(primaries)
 
-    return unless raw_aliases.present? || will_save_change_to_phone_number? || will_save_change_to_ingress_number? || new_record?
+    check_binding_global_number_conflicts(primaries, aliases, raw_aliases)
+  end
+
+  def add_duplicate_primary_alias_error
+    errors.add(:metadata, 'additional_numbers cannot duplicate primary, ingress, or display phone number')
+  end
+
+  def raw_additional_numbers_metadata
+    meta = metadata || {}
+    meta.key?('additional_numbers') ? meta['additional_numbers'] : meta[:additional_numbers]
+  end
+
+  def bound_primary_numbers
+    [
+      phone_number, ingress_number, display_phone_number,
+      metadata_value('ingress_number'), metadata_value('display_phone_number')
+    ].filter_map { |v| self.class.normalize_phone_number(v) }.uniq
+  end
+
+  def check_binding_global_number_conflicts(primaries, aliases, raw_aliases)
+    candidates = (primaries + aliases).uniq
+    return if candidates.empty?
 
     ignore_vc_id = inbox&.channel_type == 'Channel::Voice' ? inbox.channel_id : nil
-    conflicts = self.class.conflicting_number_owners(
-      aliases,
-      ignore_voice_channel_id: ignore_vc_id,
-      ignore_binding_id: id
-    )
+    conflicts = self.class.conflicting_number_owners(candidates, ignore_voice_channel_id: ignore_vc_id, ignore_binding_id: id)
     return if conflicts.empty?
 
-    errors.add(:metadata, 'additional_numbers collides with an existing voice number binding')
+    if raw_aliases.present? && conflicts.intersect?(aliases)
+      errors.add(:metadata, 'additional_numbers collides with an existing voice number binding')
+    else
+      errors.add(:phone_number, 'collides with an existing voice channel or number binding')
+    end
   end
 end

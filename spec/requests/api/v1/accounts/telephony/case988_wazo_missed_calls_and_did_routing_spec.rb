@@ -401,8 +401,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
       )
     end
 
-    it 'converges to 1 answered card when a CDR missed hop is synced BEFORE browser legs report and 1001 answers' do
-      # CDR missed hop lands first
+    it 'converges to 1 answered card when a CDR missed hop is synced BEFORE browser legs report with matching wazo_conversation_id' do
       sync_acc97!([
                     cdr_row(id: 1101, conv_id: 'conv-cdr-first', started_at: t0, ended_at: t0 + 4.seconds,
                             did: new_did, answered_at: nil, dest_internal_exten: '1002')
@@ -410,9 +409,8 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
       cdr_session = acc97.telephony_call_sessions.sole
       expect(cdr_session.status).to eq('missed')
 
-      # Browser legs report slightly late and 1001 answers
-      leg1 = report_wazo_incoming(profile97_1001, 'cdr-first-1', extra: { to: new_did })
-      leg2 = report_wazo_incoming(profile97_1002, 'cdr-first-2', extra: { to: new_did })
+      leg1 = report_wazo_incoming(profile97_1001, 'cdr-first-1', extra: { to: new_did, wazo_conversation_id: 'conv-cdr-first' })
+      leg2 = report_wazo_incoming(profile97_1002, 'cdr-first-2', extra: { to: new_did, wazo_conversation_id: 'conv-cdr-first' })
       expect(leg1.canonical_logical_call_key).to eq(cdr_session.reload.canonical_logical_call_key)
       expect(leg2.canonical_logical_call_key).to eq(cdr_session.canonical_logical_call_key)
 
@@ -421,12 +419,37 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
 
       hangup_or_miss!(profile97_1001, leg1, status: 'completed', reason: 'normal_clearing', ended_at: t0 + 20.seconds)
 
-      # Answered CDR hop arrives next
       sync_acc97!([
                     cdr_row(id: 1102, conv_id: 'conv-cdr-first', started_at: t0, answered_at: t0 + 4.seconds,
                             ended_at: t0 + 20.seconds, did: new_did, dest_internal_exten: '1001')
                   ])
 
+      voice_cards = Message.where(inbox_id: inbox97.id, content_type: :voice_call)
+      expect(voice_cards.count).to eq(1)
+      expect(voice_cards.sole.content_attributes.dig('data', 'status')).to eq('completed')
+    end
+
+    it 'converges to 1 answered card without premature terminal-CDR join when browser legs lack wazo_conversation_id' do
+      sync_acc97!([
+                    cdr_row(id: 1105, conv_id: 'conv-cdr-no-hdr', started_at: t0, ended_at: t0 + 4.seconds,
+                            did: new_did, answered_at: nil, dest_internal_exten: '1002')
+                  ])
+      cdr_session = acc97.telephony_call_sessions.sole
+
+      leg1 = report_wazo_incoming(profile97_1001, 'cdr-nohdr-1', extra: { to: new_did })
+      leg2 = report_wazo_incoming(profile97_1002, 'cdr-nohdr-2', extra: { to: new_did })
+      expect(leg1.canonical_logical_call_key).not_to eq(cdr_session.reload.canonical_logical_call_key)
+      expect(leg2.canonical_logical_call_key).to eq(leg1.canonical_logical_call_key)
+
+      claim_and_answer!(profile97_1001, leg1, answered_at: t0 + 4.seconds)
+      hangup_or_miss!(profile97_1001, leg1, status: 'completed', reason: 'normal_clearing', ended_at: t0 + 20.seconds)
+
+      sync_acc97!([
+                    cdr_row(id: 1106, conv_id: 'conv-cdr-no-hdr', started_at: t0, answered_at: t0 + 4.seconds,
+                            ended_at: t0 + 20.seconds, did: new_did, dest_internal_exten: '1001')
+                  ])
+
+      expect(cdr_session.reload.status).to eq('completed')
       voice_cards = Message.where(inbox_id: inbox97.id, content_type: :voice_call)
       expect(voice_cards.count).to eq(1)
       expect(voice_cards.sole.content_attributes.dig('data', 'status')).to eq('completed')
@@ -624,6 +647,122 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
       expect(acc97.telephony_call_sessions.pluck(:external_call_ref))
         .to contain_exactly('wazo:cdr:post-cutover-p1', 'wazo:cdr:post-cutover-p2')
       expect(Telephony::Wazo::CallLogSyncService.read_cursor(conn97)).to be > cutover_at
+    end
+  end
+
+  describe 'independent adversarial review probes and R1-R4 regressions' do
+    it 'creates exactly one offline OLD missed card after two replays' do
+      t = 1.minute.ago
+      rows = [cdr_row(id: 8401, conv_id: 'offline-old', started_at: t, ended_at: t + 10.seconds, did: old_did)]
+      3.times { sync_acc97!(rows) }
+      expect(acc97.telephony_call_sessions.count).to eq(1)
+      expect(acc97.telephony_call_sessions.sole.to_number).to eq(old_did)
+      expect(Message.where(inbox_id: inbox97.id, content_type: :voice_call).sole.content_attributes.dig('data', 'to_number')).to eq(old_did)
+    end
+
+    it 'does not merge a new browser call into a completed offline missed call' do
+      t = Time.current.change(usec: 0)
+      sync_acc97!([cdr_row(id: 8101, conv_id: 'finished-physical-call', started_at: t - 12.seconds, ended_at: t - 2.seconds)])
+      first = acc97.telephony_call_sessions.sole
+      mark_registered!(profile97_1001)
+      second = report_wazo_incoming(profile97_1001, 'brand-new-physical-call', extra: { to: new_did })
+      expect(second.canonical_logical_call_key).not_to eq(first.reload.canonical_logical_call_key)
+    end
+
+    it 'does not merge fast browser redials into finished missed or answered CDR calls on OLD or NEW' do
+      t = Time.current.change(usec: 0)
+      sync_acc97!([
+                    cdr_row(id: 8111, conv_id: 'finished-old-missed', started_at: t - 12.seconds, ended_at: t - 2.seconds, did: old_did),
+                    cdr_row(id: 8112, conv_id: 'finished-new-ans', started_at: t - 15.seconds, answered_at: t - 12.seconds,
+                            ended_at: t - 1.second, did: new_did, dest_internal_exten: '1001')
+                  ])
+      old_cdr = acc97.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:finished-old-missed')
+      new_ans = acc97.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:finished-new-ans')
+
+      mark_registered!(profile97_1001)
+      redial_old = report_wazo_incoming(profile97_1001, 'redial-old-1')
+      hangup_or_miss!(profile97_1001, redial_old, status: 'no_answer', reason: 'caller_hangup', ended_at: t + 2.seconds)
+
+      redial_new = report_wazo_incoming(profile97_1001, 'redial-new-1', extra: { to: new_did, wazo_conversation_id: 'finished-new-ans' })
+      expect(redial_old.canonical_logical_call_key).not_to eq(old_cdr.reload.canonical_logical_call_key)
+      expect(redial_new.canonical_logical_call_key).not_to eq(new_ans.reload.canonical_logical_call_key)
+    end
+
+    it 'keeps two quick offline calls separate when group CDR has no extension or conversation id' do
+      t = 1.minute.ago.change(usec: 0)
+      rows = [cdr_row(id: 8201, conv_id: nil, started_at: t, ended_at: t + 5.seconds),
+              cdr_row(id: 8202, conv_id: nil, started_at: t + 6.seconds, ended_at: t + 11.seconds)]
+      3.times { sync_acc97!(rows) }
+      expect(acc97.telephony_call_sessions.count).to eq(2)
+      expect(Message.where(inbox_id: inbox97.id, content_type: :voice_call).count).to eq(2)
+    end
+
+    it 'keeps rapid offline redials on OLD and post-browser 1s offline redials separate when conversation_id is nil' do
+      mark_registered!(profile97_1001)
+      t0 = 30.seconds.ago.change(usec: 0)
+      leg = report_wazo_incoming(profile97_1001, 'ans-before-fast-redial', extra: { to: old_did })
+      leg.update!(started_at: t0, created_at: t0)
+      claim_and_answer!(profile97_1001, leg, answered_at: t0 + 2.seconds)
+      hangup_or_miss!(profile97_1001, leg, status: 'completed', reason: 'normal_clearing', ended_at: t0 + 8.seconds)
+
+      rows = [
+        cdr_row(id: 8211, conv_id: nil, started_at: t0, answered_at: t0 + 2.seconds, ended_at: t0 + 8.seconds,
+                did: old_did, dest_internal_exten: '1001'),
+        cdr_row(id: 8212, conv_id: nil, started_at: t0 + 8.seconds, ended_at: t0 + 13.seconds,
+                did: old_did, dest_internal_exten: '2001'),
+        cdr_row(id: 8213, conv_id: nil, started_at: t0 + 14.seconds, ended_at: t0 + 19.seconds,
+                did: old_did, dest_internal_exten: '2001')
+      ]
+      2.times { sync_acc97!(rows) }
+
+      cards = Message.where(inbox_id: inbox97.id, content_type: :voice_call).order(:id)
+      expect(cards.count).to eq(3)
+      expect(cards.map { |m| m.content_attributes.dig('data', 'status') }).to eq(%w[completed missed missed])
+    end
+
+    it 'rejects primary binding updates that take another tenant alias' do
+      foreign_binding = inbox60.telephony_number_binding
+      foreign_binding.phone_number = new_did
+      expect(foreign_binding.save).to be(false)
+    end
+
+    it 'rejects a matched DID with wrong incall group on an operator hop' do
+      allow(client).to receive(:incalls).and_return([
+                                                      { 'destination' => { 'type' => 'group', 'group_id' => 1 },
+                                                        'extensions' => [{ 'context' => shared_incall_context,
+                                                                           'exten' => new_did.delete_prefix('+') }] }
+                                                    ])
+      t = 1.minute.ago
+      sync_acc97!([cdr_row(id: 8301, conv_id: 'wrong-group', started_at: t, ended_at: t + 10.seconds, dest_internal_exten: '1001')])
+      expect(acc97.telephony_call_sessions.count).to eq(0)
+    end
+
+    it 'fails closed when incall destination or group evidence is missing, empty, or non-group on operator hops' do
+      t = 1.minute.ago
+      [
+        [],
+        [{ 'extensions' => [{ 'context' => shared_incall_context, 'exten' => new_did.delete_prefix('+') }] }],
+        [{ 'destination' => {}, 'extensions' => [{ 'context' => shared_incall_context, 'exten' => new_did.delete_prefix('+') }] }],
+        [{ 'destination' => { 'type' => 'user', 'user_id' => 1 },
+           'extensions' => [{ 'context' => shared_incall_context, 'exten' => new_did.delete_prefix('+') }] }],
+        [{ 'destination' => { 'type' => 'group', 'group_id' => nil },
+           'extensions' => [{ 'context' => shared_incall_context, 'exten' => new_did.delete_prefix('+') }] }]
+      ].each_with_index do |bad_incalls, idx|
+        allow(client).to receive(:incalls).and_return(bad_incalls)
+        sync_acc97!([
+                      cdr_row(id: 8310 + idx, conv_id: "missing-dest-#{idx}", started_at: t,
+                              answered_at: t + 2.seconds, ended_at: t + 10.seconds, dest_internal_exten: '1001')
+                    ])
+      end
+      expect(acc97.telephony_call_sessions.count).to eq(0)
+    end
+
+    it 'requires explicit wazo_call_log_sync_enabled == true even when connection ID is in CONNECTION_IDS' do
+      conn97.update!(metadata: conn97.metadata.except('wazo_call_log_sync_enabled'))
+      expect { Telephony::Wazo::CallLogSyncJob.perform_now }.not_to have_enqueued_job(Telephony::Wazo::CallLogSyncJob)
+
+      Telephony::Wazo::CallLogSyncService.new(connection: conn97, client: client).perform
+      expect(acc97.telephony_call_sessions.count).to eq(0)
     end
   end
 end

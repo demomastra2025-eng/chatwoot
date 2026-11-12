@@ -133,6 +133,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     offline_incall = unanswered_incall_row?(row, raw_direction, operator_extension, binding, matched_did)
     direction = raw_direction == 'internal' && offline_incall ? 'inbound' : raw_direction
     return false unless %w[inbound outbound].include?(direction)
+    return false if direction == 'inbound' && !incall_matches?(row, binding, matched_did)
 
     profile = resolve_operator_profile(row, direction, binding, operator_extension)
     return false if profile.nil? && !(offline_incall && operator_extension_permitted_for_offline?(operator_extension, binding))
@@ -161,10 +162,10 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     answered_at = nil if voicemail || row['answered'] == false
     # Keep lookup and admission atomic with native SIP ingestion for this account/caller.
     session = Telephony::CallIntakeLock.with_lock(account_id: connection.account_id, phone_number: caller) do # rubocop:disable Metrics/BlockLength
-      existing = cdr_session(cdr_ref, cdr_id, binding, direction) || Telephony::Wazo::CallLogCorrelator.find(
-        account: connection.account, inbox: binding.inbox, caller: caller,
-        did: matched_did, direction: direction, started_at: started_at, ended_at: ended_at,
-        cdr_ref: cdr_ref, conversation_id: conversation_id, operator_extension: operator_extension
+      existing = resolve_existing_session_for_cdr(
+        { cdr_ref: cdr_ref, cdr_id: cdr_id, binding: binding, direction: direction, caller: caller,
+          matched_did: matched_did, started_at: started_at, ended_at: ended_at,
+          conversation_id: conversation_id, operator_extension: operator_extension, answered_at: answered_at }
       )
       # An unanswered routing hop carries no new evidence about an already answered call.
       if answered_at.nil? && existing.present? && group_already_answered?(existing)
@@ -271,16 +272,35 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def resolve_operator_profile(row, direction, binding, operator_extension)
-    configured = configured_operator_extensions
-    return nil if configured.any? && (operator_extension.blank? || configured.exclude?(operator_extension))
+    return nil unless permitted_configured_operator_extension?(operator_extension)
 
-    scope = connection.sip_profiles.where(account_id: connection.account_id, inbox_id: binding.inbox_id, enabled: true)
-    line_identity = (direction == 'inbound' ? row['destination_line_identity'] : row['source_line_identity']).to_s.strip
-    if line_identity.present? && (sip_user = line_identity[%r{\Apjsip/([^/@;]+)\z}i, 1]).present?
-      by_line = scope.find_by(sip_username: sip_user)
-      return by_line if by_line&.user_id
-    end
-    return nil if operator_extension.blank?
+    scope = active_inbox_sip_profiles(binding)
+    by_line = profile_by_line_identity(scope, row, direction)
+    return by_line if by_line
+
+    profile_by_operator_extension(scope, operator_extension)
+  end
+
+  def permitted_configured_operator_extension?(operator_extension)
+    configured = configured_operator_extensions
+    configured.empty? || (operator_extension.present? && configured.include?(operator_extension))
+  end
+
+  def active_inbox_sip_profiles(binding)
+    connection.sip_profiles.where(account_id: connection.account_id, inbox_id: binding.inbox_id, enabled: true)
+  end
+
+  def profile_by_line_identity(scope, row, direction)
+    key = direction == 'inbound' ? 'destination_line_identity' : 'source_line_identity'
+    sip_user = row[key].to_s.strip[%r{\Apjsip/([^/@;]+)\z}i, 1]
+    return if sip_user.blank?
+
+    profile = scope.find_by(sip_username: sip_user)
+    profile if profile&.user_id
+  end
+
+  def profile_by_operator_extension(scope, operator_extension)
+    return if operator_extension.blank?
 
     profile = scope.find_by(internal_extension: operator_extension)
     profile if profile&.user_id
@@ -359,22 +379,106 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
       normalize(row['source_exten'] || row['source_extension']).present?
   end
 
+  def resolve_existing_session_for_cdr(ctx)
+    exact_cdr = cdr_session(ctx[:cdr_ref], ctx[:cdr_id], ctx[:binding], ctx[:direction])
+    reconciled = reconcile_answered_cdr_with_browser(exact_cdr, ctx)
+    return reconciled if reconciled
+
+    exact_cdr || find_correlated_cdr_session(ctx)
+  end
+
+  def reconcile_answered_cdr_with_browser(exact_cdr, ctx)
+    return unless ctx[:answered_at].present? && unanswered_cdr_only_session?(exact_cdr)
+
+    browser_match = find_correlated_cdr_session(ctx, exclude_cdr_sessions: true)
+    return if browser_match&.answered_at.blank?
+
+    adopt_browser_group_for_cdr_hop!(exact_cdr, browser_match, ctx[:conversation_id])
+    browser_match
+  end
+
+  def find_correlated_cdr_session(ctx, exclude_cdr_sessions: false)
+    Telephony::Wazo::CallLogCorrelator.find(
+      account: connection.account, inbox: ctx[:binding].inbox, caller: ctx[:caller], did: ctx[:matched_did],
+      direction: ctx[:direction], started_at: ctx[:started_at], ended_at: ctx[:ended_at],
+      cdr_ref: ctx[:cdr_ref], conversation_id: ctx[:conversation_id],
+      operator_extension: ctx[:operator_extension], exclude_cdr_sessions: exclude_cdr_sessions
+    )
+  end
+
+  def unanswered_cdr_only_session?(session)
+    session.present? && session.external_call_ref.to_s.start_with?('wazo:cdr:') && session.answered_at.blank?
+  end
+
+  def adopt_browser_group_for_cdr_hop!(cdr_only_session, browser_session, conversation_id)
+    group_key = browser_session.canonical_logical_call_key.presence || browser_session.external_call_ref
+    group_ref = browser_session.logical_call_group_ref.presence || browser_session.external_call_ref
+    cdr_only_session.with_lock do
+      reloaded = cdr_only_session.reload
+      meta = reloaded.metadata.to_h.deep_dup.deep_stringify_keys
+      route_meta = (meta['metadata'].is_a?(Hash) ? meta['metadata'] : {}).merge(
+        'logical_call_key' => group_key,
+        'call_group_key' => group_key,
+        'logical_call_group_ref' => group_ref
+      )
+      route_meta['wazo_conversation_id'] = conversation_id if conversation_id.present?
+      meta['metadata'] = route_meta
+      reloaded.update!(metadata: meta)
+    end
+  end
+
   def incall_matches?(row, binding, matched_did)
-    context = (row['requested_context'].presence || connection.metadata.to_h['wazo_incall_context']).to_s
+    context = resolved_incall_context(row)
     return false if context.blank?
 
-    expected_group_id = connection.metadata.to_h['wazo_group_id'].presence&.to_i
-    @incalls ||= client.incalls
-    @incalls.any? do |incall|
-      if expected_group_id && incall['destination'].is_a?(Hash) && incall.dig('destination', 'type') == 'group' &&
-         incall.dig('destination', 'group_id').present? && incall.dig('destination', 'group_id').to_i != expected_group_id
-        next false
-      end
+    valid_group, expected_group_id = configured_incall_group_expectation
+    return false unless valid_group
 
-      Array(incall['extensions']).any? do |extension|
-        ext_did = normalize(extension['exten'])
-        extension['context'] == context && ext_did.present? && ext_did == matched_did && binding.bound_number?(ext_did)
-      end
+    incall_rows.any? do |incall|
+      incall.is_a?(Hash) &&
+        incall_group_matches?(incall, expected_group_id) &&
+        incall_extension_matches?(incall, context, binding, matched_did)
+    end
+  end
+
+  def resolved_incall_context(row)
+    configured = connection.metadata.to_h['wazo_incall_context'].to_s.strip.presence
+    row_context = row['requested_context'].to_s.strip.presence
+    return if configured.present? && row_context.present? && row_context != configured
+
+    row_context || configured
+  end
+
+  def configured_incall_group_expectation
+    raw_group = connection.metadata.to_h['wazo_group_id']
+    return [true, nil] if raw_group.to_s.strip.blank?
+
+    parsed = Integer(raw_group, exception: false)
+    return [false, nil] if parsed.nil? || parsed <= 0
+
+    [true, parsed]
+  end
+
+  def incall_rows
+    @incall_rows ||= Array(client.incalls)
+  end
+
+  def incall_group_matches?(incall, expected_group_id)
+    return true if expected_group_id.nil?
+
+    dest = incall['destination']
+    return false unless dest.is_a?(Hash) && dest['type'].to_s == 'group'
+
+    raw_id = dest['group_id']
+    raw_id.to_s.strip.present? && Integer(raw_id, exception: false) == expected_group_id
+  end
+
+  def incall_extension_matches?(incall, context, binding, matched_did)
+    Array(incall['extensions']).any? do |extension|
+      next false unless extension.is_a?(Hash)
+
+      ext_did = normalize(extension['exten'])
+      extension['context'].to_s == context && ext_did.present? && ext_did == matched_did && binding.bound_number?(ext_did)
     end
   end
 

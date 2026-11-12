@@ -224,8 +224,10 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     end
 
     it 'rejects an ambiguous DID instead of selecting the first inbox' do
-      create(:telephony_number_binding, account: account, provider_connection: connection,
-                                        provider: 'wazo', phone_number: binding.phone_number, ingress_number: binding.phone_number)
+      dup = create(:telephony_number_binding, account: account, provider_connection: connection,
+                                              provider: 'wazo', phone_number: '+77070001999', ingress_number: '+77070001999')
+      # Simulate legacy pre-validation duplicate rows in DB to exercise find_binding's ambiguity guard.
+      dup.update_columns(phone_number: binding.phone_number, ingress_number: binding.phone_number) # rubocop:disable Rails/SkipsModelValidations
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
     end
 
