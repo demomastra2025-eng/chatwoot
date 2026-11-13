@@ -11,15 +11,27 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
 
   it 'does nothing when the global flag is off' do
     connection
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: nil) do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: nil,
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
       described_class.perform_now
     end
   end
 
+  it 'fails closed with zero syncs when TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS is empty' do
+    connection
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
+      expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
+      expect { described_class.perform_now }.not_to have_enqueued_job(described_class)
+      described_class.perform_now(connection_id: connection.id)
+    end
+  end
+
   it 'fans out per-connection jobs when called without connection_id' do
     connection
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true') do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect do
         described_class.perform_now
       end.to have_enqueued_job(described_class).with(connection_id: connection.id)
@@ -32,7 +44,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     service = instance_double(Telephony::Wazo::CallLogSyncService, perform: true)
     allow(Telephony::Wazo::CallLogSyncService).to receive(:new).with(connection: connection).and_return(service)
 
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true') do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       described_class.perform_now(connection_id: connection.id)
     end
 
@@ -49,7 +62,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     lock_manager = instance_double(Redis::LockManager, lock: false)
     allow(Redis::LockManager).to receive(:new).and_return(lock_manager)
 
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true') do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
       described_class.perform_now(connection_id: connection.id)
     end
@@ -61,7 +75,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     allow(Telephony::Wazo::CallLogSyncService).to receive(:new).and_return(service)
     allow(service).to receive(:perform).and_raise(Telephony::Error.new(code: 'WAZO_AUTH_FAILED', message: 'Unauthorized'))
 
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true') do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect { described_class.perform_now(connection_id: connection.id) }.not_to raise_error
     end
   end

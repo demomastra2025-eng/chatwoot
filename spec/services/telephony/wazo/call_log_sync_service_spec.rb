@@ -40,7 +40,9 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   let(:service) { described_class.new(connection: connection, client: client) }
 
   around do |example|
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true', TELEPHONY_WAZO_TENANT_UUID: 'tenant-example') do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s,
+                      TELEPHONY_WAZO_TENANT_UUID: 'tenant-example') do
       example.run
     end
   end
@@ -144,6 +146,14 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
   it 'makes no HTTP call when the feature flag is off' do
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: nil) { service.perform }
+    expect(client).not_to have_received(:cdr)
+  end
+
+  it 'fails closed when TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS is empty' do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
+      expect(described_class.sync_enabled_for_connection?(connection)).to be(false)
+      service.perform
+    end
     expect(client).not_to have_received(:cdr)
   end
 

@@ -26,7 +26,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     return false unless connection.metadata.to_h['wazo_call_log_sync_enabled'] == true
 
     allowed_ids = admitted_connection_ids
-    allowed_ids.empty? || allowed_ids.include?(connection.id)
+    allowed_ids.present? && allowed_ids.include?(connection.id)
   end
 
   def self.cursor_key_for(connection_id)
@@ -357,17 +357,37 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     connection.metadata.to_h.fetch('wazo_call_log_sync_recordings_enabled', true) != false
   end
 
-  def cdr_session(cdr_ref, cdr_id, binding, direction)
-    scope = connection.account.telephony_call_sessions.where(provider: 'wazo', inbox_id: binding.inbox_id, direction: direction)
-    exact = scope.find_by(external_call_ref: cdr_ref)
+  def cdr_session(ctx)
+    scope = connection.account.telephony_call_sessions.where(
+      provider: 'wazo', inbox_id: ctx[:binding].inbox_id, direction: ctx[:direction]
+    )
+    exact = scope.find_by(external_call_ref: ctx[:cdr_ref])
     return exact if exact
 
-    matches = scope.where("metadata->'metadata'->>'wazo_cdr_ref' = ?", cdr_ref).limit(2).to_a
+    matches = scope.where("metadata->'metadata'->>'wazo_cdr_ref' = ?", ctx[:cdr_ref]).limit(2).to_a
     return matches.first if matches.one?
+
+    cdr_id_session(scope, ctx[:cdr_id]) || conversation_session(scope, ctx[:conversation_id])
+  end
+
+  def cdr_id_session(scope, cdr_id)
     return if cdr_id.blank?
 
     id_matches = scope.where("metadata->'metadata'->'wazo_cdr_ids' ? :cdr_id", cdr_id: cdr_id.to_s).limit(2).to_a
     id_matches.first if id_matches.one?
+  end
+
+  def conversation_session(scope, conversation_id)
+    conv_id = conversation_id.to_s.strip.presence
+    return if conv_id.blank?
+
+    conv_matches = scope.where("metadata->'metadata'->>'wazo_conversation_id' = ?", conv_id).order(:id).limit(10).to_a
+    return if conv_matches.empty?
+
+    groups = conv_matches.group_by { |s| s.canonical_logical_call_key.presence || "session:#{s.id}" }
+    return Telephony::Wazo::CallLogCorrelator.preferred_group_session(conv_matches) if groups.one?
+
+    conv_matches.find { |s| unanswered_cdr_only_session?(s) }
   end
 
   def unanswered?(row)
@@ -380,28 +400,38 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def resolve_existing_session_for_cdr(ctx)
-    exact_cdr = cdr_session(ctx[:cdr_ref], ctx[:cdr_id], ctx[:binding], ctx[:direction])
-    reconciled = reconcile_answered_cdr_with_browser(exact_cdr, ctx)
+    existing_cdr = cdr_session(ctx)
+    reconciled = reconcile_answered_cdr_with_browser(existing_cdr, ctx)
     return reconciled if reconciled
 
-    exact_cdr || find_correlated_cdr_session(ctx)
+    existing_cdr || find_correlated_cdr_session(ctx)
   end
 
-  def reconcile_answered_cdr_with_browser(exact_cdr, ctx)
-    return unless ctx[:answered_at].present? && unanswered_cdr_only_session?(exact_cdr)
+  def reconcile_answered_cdr_with_browser(existing_cdr, ctx)
+    return unless ctx[:answered_at].present? && unanswered_cdr_only_session?(existing_cdr)
 
     browser_match = find_correlated_cdr_session(ctx, exclude_cdr_sessions: true)
-    return if browser_match&.answered_at.blank?
+    return unless reconcilable_browser_match?(browser_match, ctx)
 
-    adopt_browser_group_for_cdr_hop!(exact_cdr, browser_match, ctx[:conversation_id])
+    adopt_browser_group_for_cdr_hop!(existing_cdr, browser_match, ctx[:conversation_id])
     browser_match
+  end
+
+  def reconcilable_browser_match?(browser_match, ctx)
+    return false if browser_match&.answered_at.blank?
+
+    existing_conv = browser_match.metadata.to_h.dig('metadata', 'wazo_conversation_id').to_s.strip.presence
+    incoming_conv = ctx[:conversation_id].to_s.strip.presence
+    return false if existing_conv.present? && incoming_conv.present? && existing_conv != incoming_conv
+
+    Telephony::Wazo::CallLogCorrelator.compatible_call_timing?(browser_match, ctx)
   end
 
   def find_correlated_cdr_session(ctx, exclude_cdr_sessions: false)
     Telephony::Wazo::CallLogCorrelator.find(
       account: connection.account, inbox: ctx[:binding].inbox, caller: ctx[:caller], did: ctx[:matched_did],
-      direction: ctx[:direction], started_at: ctx[:started_at], ended_at: ctx[:ended_at],
-      cdr_ref: ctx[:cdr_ref], conversation_id: ctx[:conversation_id],
+      direction: ctx[:direction], started_at: ctx[:started_at], answered_at: ctx[:answered_at],
+      ended_at: ctx[:ended_at], cdr_ref: ctx[:cdr_ref], conversation_id: ctx[:conversation_id],
       operator_extension: ctx[:operator_extension], exclude_cdr_sessions: exclude_cdr_sessions
     )
   end

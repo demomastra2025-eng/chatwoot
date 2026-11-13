@@ -361,7 +361,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
   end
 
   describe 'F4-3: multi-operator ring group (2001 -> 1001 + 1002) answered vs missed convergence' do
-    let(:t0) { 10.seconds.ago.change(usec: 0) }
+    let(:t0) { 30.seconds.ago.change(usec: 0) }
 
     before do
       mark_registered!(profile97_1001)
@@ -372,6 +372,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
       # Simulate browser legs arriving BEFORE header or with fallback OLD, then CDR confirms NEW
       leg1 = report_wazo_incoming(profile97_1001, 'rg-ans-1')
       leg2 = report_wazo_incoming(profile97_1002, 'rg-ans-2')
+      [leg1, leg2].each { |leg| leg.update!(started_at: t0, created_at: t0) }
       expect(leg1.canonical_logical_call_key).to eq(leg2.canonical_logical_call_key)
       expect(leg1.to_number).to eq(old_did)
       expect(leg1.metadata.dig('metadata', 'to_number_source')).to eq('binding_default')
@@ -411,6 +412,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
 
       leg1 = report_wazo_incoming(profile97_1001, 'cdr-first-1', extra: { to: new_did, wazo_conversation_id: 'conv-cdr-first' })
       leg2 = report_wazo_incoming(profile97_1002, 'cdr-first-2', extra: { to: new_did, wazo_conversation_id: 'conv-cdr-first' })
+      [leg1, leg2].each { |leg| leg.update!(started_at: t0, created_at: t0) }
       expect(leg1.canonical_logical_call_key).to eq(cdr_session.reload.canonical_logical_call_key)
       expect(leg2.canonical_logical_call_key).to eq(cdr_session.canonical_logical_call_key)
 
@@ -438,6 +440,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
 
       leg1 = report_wazo_incoming(profile97_1001, 'cdr-nohdr-1', extra: { to: new_did })
       leg2 = report_wazo_incoming(profile97_1002, 'cdr-nohdr-2', extra: { to: new_did })
+      [leg1, leg2].each { |leg| leg.update!(started_at: t0, created_at: t0) }
       expect(leg1.canonical_logical_call_key).not_to eq(cdr_session.reload.canonical_logical_call_key)
       expect(leg2.canonical_logical_call_key).to eq(leg1.canonical_logical_call_key)
 
@@ -458,6 +461,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
     it 'produces 1 missed card and 0 extra CDR sessions when both browsers ring, neither answers, and CDR sync runs later' do
       leg1 = report_wazo_incoming(profile97_1001, 'both-miss-1', extra: { to: new_did })
       leg2 = report_wazo_incoming(profile97_1002, 'both-miss-2', extra: { to: new_did })
+      [leg1, leg2].each { |leg| leg.update!(started_at: t0, created_at: t0) }
       hangup_or_miss!(profile97_1001, leg1, status: 'no_answer', reason: 'caller_hangup', ended_at: t0 + 8.seconds)
       hangup_or_miss!(profile97_1002, leg2, status: 'no_answer', reason: 'caller_hangup', ended_at: t0 + 8.seconds)
 
@@ -495,17 +499,19 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
 
     it 'keeps two simultaneous calls from the same caller — one to OLD and one to NEW — as 2 distinct calls' do
       mark_registered!(profile97_1001)
+      t_simul = 5.seconds.ago.change(usec: 0)
       leg_old = report_wazo_incoming(profile97_1001, 'simul-old', extra: { to: old_did })
       leg_new = report_wazo_incoming(profile97_1001, 'simul-new', extra: { to: new_did })
+      [leg_old, leg_new].each { |leg| leg.update!(started_at: t_simul, created_at: t_simul) }
 
       expect(leg_old.canonical_logical_call_key).not_to eq(leg_new.canonical_logical_call_key)
-      hangup_or_miss!(profile97_1001, leg_old, status: 'no_answer', reason: 'caller_hangup', ended_at: Time.current)
-      hangup_or_miss!(profile97_1001, leg_new, status: 'no_answer', reason: 'caller_hangup', ended_at: Time.current)
+      hangup_or_miss!(profile97_1001, leg_old, status: 'no_answer', reason: 'caller_hangup', ended_at: t_simul + 4.seconds)
+      hangup_or_miss!(profile97_1001, leg_new, status: 'no_answer', reason: 'caller_hangup', ended_at: t_simul + 4.seconds)
 
       sync_acc97!([
-                    cdr_row(id: 1311, conv_id: 'simul-cdr-old', started_at: 5.seconds.ago, ended_at: Time.current,
+                    cdr_row(id: 1311, conv_id: 'simul-cdr-old', started_at: t_simul, ended_at: t_simul + 4.seconds,
                             did: old_did, dest_internal_exten: '1001'),
-                    cdr_row(id: 1312, conv_id: 'simul-cdr-new', started_at: 5.seconds.ago, ended_at: Time.current,
+                    cdr_row(id: 1312, conv_id: 'simul-cdr-new', started_at: t_simul, ended_at: t_simul + 4.seconds,
                             did: new_did, dest_internal_exten: '1001')
                   ])
 
@@ -647,6 +653,55 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
       expect(acc97.telephony_call_sessions.pluck(:external_call_ref))
         .to contain_exactly('wazo:cdr:post-cutover-p1', 'wazo:cdr:post-cutover-p2')
       expect(Telephony::Wazo::CallLogSyncService.read_cursor(conn97)).to be > cutover_at
+    end
+  end
+
+  describe 'v3 independent late CDR adversarial probes' do
+    it 'keeps a finished physical call separate from a newer answered browser redial during late CDR reconciliation' do
+      t = Time.current.change(usec: 0)
+      sync_acc97!([cdr_row(id: 9101, conv_id: 'prior-distinct-call', started_at: t - 12.seconds, ended_at: t - 2.seconds)])
+      first = acc97.telephony_call_sessions.sole
+      mark_registered!(profile97_1001)
+      second = report_wazo_incoming(profile97_1001, 'newer-browser-redial', extra: { to: new_did })
+      second.update!(started_at: t, created_at: t)
+      claim_and_answer!(profile97_1001, second, answered_at: t + 1.second)
+      hangup_or_miss!(profile97_1001, second, status: 'completed', reason: 'normal_clearing', ended_at: t + 10.seconds)
+      expect(second.canonical_logical_call_key).not_to eq(first.reload.canonical_logical_call_key)
+      sync_acc97!([cdr_row(id: 9102, conv_id: 'prior-distinct-call', started_at: t - 12.seconds,
+                           answered_at: t - 10.seconds, ended_at: t - 2.seconds, dest_internal_exten: '1001')])
+      expect(first.reload).to have_attributes(status: 'completed', answered_at: t - 10.seconds)
+      expect(second.reload.canonical_logical_call_key).not_to eq(first.canonical_logical_call_key)
+      expect(Message.where(inbox_id: inbox97.id, content_type: :voice_call).count).to eq(2)
+    end
+
+    it 'keeps an earlier answered browser call separate from a newer offline redial and late CDR hops in reverse order' do
+      t = Time.current.change(usec: 0)
+      mark_registered!(profile97_1001)
+      first = report_wazo_incoming(profile97_1001, 'prior-browser-call', extra: { to: new_did })
+      first.update!(started_at: t - 12.seconds, created_at: t - 12.seconds)
+      claim_and_answer!(profile97_1001, first, answered_at: t - 10.seconds)
+      hangup_or_miss!(profile97_1001, first, status: 'completed', reason: 'normal_clearing', ended_at: t - 2.seconds)
+
+      sync_acc97!([cdr_row(id: 9201, conv_id: 'later-offline-redial', started_at: t, ended_at: t + 8.seconds)])
+      second = acc97.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:later-offline-redial')
+      expect(second.canonical_logical_call_key).not_to eq(first.reload.canonical_logical_call_key)
+
+      sync_acc97!([cdr_row(id: 9202, conv_id: 'later-offline-redial', started_at: t,
+                           answered_at: t + 2.seconds, ended_at: t + 8.seconds, dest_internal_exten: '1001')])
+      expect(second.reload).to have_attributes(status: 'completed', answered_at: t + 2.seconds)
+      expect(second.canonical_logical_call_key).not_to eq(first.reload.canonical_logical_call_key)
+      expect(Message.where(inbox_id: inbox97.id, content_type: :voice_call).count).to eq(2)
+    end
+
+    it 'requires a nonempty connection allowlist as claimed by manifest v3' do
+      allow(client).to receive(:cdr)
+      with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
+        expect(Telephony::Wazo::CallLogSyncService.sync_enabled_for_connection?(conn97)).to be(false)
+        expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
+        expect { Telephony::Wazo::CallLogSyncJob.perform_now }.not_to have_enqueued_job(Telephony::Wazo::CallLogSyncJob)
+        Telephony::Wazo::CallLogSyncJob.perform_now(connection_id: conn97.id)
+      end
+      expect(client).not_to have_received(:cdr)
     end
   end
 

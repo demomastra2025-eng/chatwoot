@@ -3,6 +3,7 @@
 class Telephony::Wazo::CallLogCorrelator
   WINDOW = 90.seconds
   PHYSICAL_FANOUT_START_SKEW = 15.seconds
+  ANSWERED_AT_MAX_SKEW = 5.seconds
 
   def self.find(account:, inbox:, caller:, did:, **options)
     started_at = options[:started_at]
@@ -16,8 +17,9 @@ class Telephony::Wazo::CallLogCorrelator
 
   def self.correlation_evidence(options)
     {
-      started_at: options[:started_at], ended_at: options[:ended_at], cdr_ref: options[:cdr_ref],
-      conversation_id: options[:conversation_id], operator_extension: options[:operator_extension],
+      started_at: options[:started_at], answered_at: options[:answered_at], ended_at: options[:ended_at],
+      cdr_ref: options[:cdr_ref], conversation_id: options[:conversation_id],
+      operator_extension: options[:operator_extension],
       exclude_cdr_sessions: options.fetch(:exclude_cdr_sessions, false)
     }
   end
@@ -113,28 +115,47 @@ class Telephony::Wazo::CallLogCorrelator
 
   # Two distinct CDR IDs NEVER merge onto a `wazo:cdr:*` session without matching non-blank `wazo_conversation_id`.
   def self.compatible_cdr_only_session?(session, evidence)
-    return false if evidence[:cdr_ref].present?
-    return false if started_at_or_after_terminal_end?(session, evidence[:started_at])
-
-    within_start_skew?(session, evidence[:started_at])
+    evidence[:cdr_ref].blank? && compatible_call_timing?(session, evidence)
   end
 
   def self.compatible_browser_session?(session, route_meta, evidence)
-    started_at = evidence[:started_at]
-    return false if started_at_or_after_terminal_end?(session, started_at)
-    return false unless within_start_skew?(session, started_at)
+    return false unless compatible_call_timing?(session, evidence)
     return true if route_meta['wazo_cdr_ref'].blank?
+    return false if route_meta['wazo_conversation_id'].to_s.strip.present? || evidence[:conversation_id].to_s.strip.present?
 
     distinct_operator_hop?(route_meta, evidence[:operator_extension])
   end
 
+  def self.compatible_call_timing?(session, evidence)
+    started_at = evidence[:started_at]
+    return false if started_at_or_after_terminal_end?(session, started_at)
+    return false if ended_at_or_before_session_start?(session, evidence[:ended_at])
+
+    within_start_skew?(session, started_at) && compatible_answer_timestamps?(session, evidence)
+  end
+
   def self.started_at_or_after_terminal_end?(session, started_at)
-    session.terminal? && session.ended_at.present? && started_at >= session.ended_at
+    session.terminal? && session.ended_at.present? && started_at.present? && started_at >= session.ended_at
+  end
+
+  def self.ended_at_or_before_session_start?(session, ended_at)
+    session_start = session.started_at || session.created_at
+    ended_at.present? && session_start.present? && ended_at <= session_start
+  end
+
+  def self.compatible_answer_timestamps?(session, evidence)
+    session_answer = session.answered_at
+    cdr_answer = evidence[:answered_at]
+    return true if session_answer.blank? || cdr_answer.blank?
+    return false if evidence[:ended_at].present? && session_answer > evidence[:ended_at]
+    return false if session.ended_at.present? && cdr_answer > session.ended_at
+
+    (session_answer - cdr_answer).abs <= ANSWERED_AT_MAX_SKEW
   end
 
   def self.within_start_skew?(session, started_at)
     session_start = session.started_at || session.created_at
-    session_start.present? && (session_start - started_at).abs <= PHYSICAL_FANOUT_START_SKEW
+    session_start.present? && started_at.present? && (session_start - started_at).abs <= PHYSICAL_FANOUT_START_SKEW
   end
 
   def self.distinct_operator_hop?(route_meta, operator_extension)

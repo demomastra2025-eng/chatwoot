@@ -7,7 +7,7 @@ class Telephony::Wazo::CallLogSyncJob < ApplicationJob
   LOCK_KEY_PREFIX = 'TELEPHONY::WAZO_CALL_LOG_SYNC_MUTEX'
 
   def perform(connection_id: nil)
-    return unless global_sync_enabled?
+    return unless global_sync_enabled? && admitted_connection_ids.present?
 
     if connection_id.present?
       connection = Telephony::ProviderConnection.find_by(id: connection_id, provider_kind: 'wazo', status: 'active')
@@ -31,6 +31,10 @@ class Telephony::Wazo::CallLogSyncJob < ApplicationJob
 
   def global_sync_enabled?
     Telephony::Wazo::CallLogSyncService.global_sync_enabled?
+  end
+
+  def admitted_connection_ids
+    Telephony::Wazo::CallLogSyncService.admitted_connection_ids
   end
 
   def sync_enabled_for_connection?(connection)
