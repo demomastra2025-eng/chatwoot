@@ -78,4 +78,42 @@ RSpec.describe 'CRM Task Activity API', type: :request do
 
     expect(conversation_payload.dig('payload', 'id')).to eq(conversation.id)
   end
+
+  it 'serializes event actor details and preloads actors without N+1 queries' do
+    task = create(:crm_task, account: account, status: account.crm_task_statuses.find_by!(code: 'todo'))
+    actors = Array.new(4) do |index|
+      create(:user, account: account, name: "Actor #{index}", email: "task-actor-#{index}@example.test")
+    end
+    actors.each_with_index do |actor, index|
+      create(
+        :crm_event,
+        account: account,
+        eventable: task,
+        actor: actor,
+        event_type: index.even? ? 'task_completed' : 'task_reopened',
+        created_at: (index + 1).minutes.ago
+      )
+    end
+    create(:crm_event, account: account, eventable: task, actor: nil, actor_kind: 'System', event_type: 'task_updated')
+
+    actor_ids = actors.map(&:id)
+    user_queries = []
+    subscriber = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql].to_s
+      next unless sql.match?(/SELECT .* FROM "users"/)
+      next unless payload[:binds].map(&:value_for_database).intersect?(actor_ids)
+
+      user_queries << sql
+    end
+
+    ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+      get "#{task_path}/#{task.id}/timeline", headers: headers, as: :json
+    end
+
+    expect(response).to have_http_status(:ok)
+    events = response.parsed_body.fetch('payload').select { |item| item['item_type'] == 'event' }
+    actor_names = events.map { |item| item.dig('payload', 'actor', 'name') }
+    expect(actor_names).to include('Actor 0', 'Actor 1', 'Actor 2', 'Actor 3', nil)
+    expect(user_queries.size).to be <= 1
+  end
 end

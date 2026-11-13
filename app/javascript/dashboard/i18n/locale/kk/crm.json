@@ -221,7 +221,10 @@
         "TASK_WAITING_CHANGED": "Тапсырманы күту күйі өзгерді",
         "TASK_UNARCHIVED": "Тапсырма қалпына келтірілді",
         "TASK_UPDATED": "Тапсырма жаңартылды"
-      }
+      },
+      "CANCELLATION_REASON": "Бас тарту себебі: {reason}",
+      "TASK_OUTCOME": "Нәтиже: {outcome}",
+      "TASK_RESULT_DETAIL": "{outcome}: {note}"
     },
     "ERRORS": {
       "DEAL_STAGE_ENTRY_RESTRICTED": "Ауысу құбыр кезеңдерінің рет ережелерімен бұғатталған.",
@@ -648,7 +651,19 @@
         "CANCEL_REASON": "Бас тарту себебі",
         "CANCEL_TITLE": "Тапсырмадан бас тарту",
         "REOPEN_ACTION": "Қайта ашу",
-        "REOPENED": "Тапсырма қайта ашылды"
+        "REOPENED": "Тапсырма қайта ашылды",
+        "COMPLETED_SUMMARY_TITLE": "Орындалу туралы белгі",
+        "CANCELLED_SUMMARY_TITLE": "Бас тарту туралы белгі",
+        "COMPLETED_BY_AT": "Белгілеген: {actor} · {time}",
+        "COMPLETED_BY": "Белгілеген: {actor}",
+        "CANCELLED_BY_AT": "Бас тартқан: {actor} · {time}",
+        "CANCELLED_BY": "Бас тартқан: {actor}",
+        "UNKNOWN_ACTOR": "Қызметкер көрсетілмеген",
+        "RECORDED_RESULT": "Көрсетілген нәтиже: {outcome}",
+        "RECORDED_NOTE": "Түсініктеме: {note}",
+        "RECORDED_CANCEL_REASON": "Бас тарту себебі: {reason}",
+        "MANUAL_COMPLETION_NOTE": "«Орындалды» — қызметкердің қолмен қойған белгісі. Жіберілген хабарламалар мен қоңырауларды байланыстырылған диалогтан тексеріңіз.",
+        "MANUAL_CANCELLATION_NOTE": "Бас тарту көрсетілген себеппен қолмен тіркелді."
       },
       "ACTIVITY_TYPE": {
         "call": "Қоңырау",

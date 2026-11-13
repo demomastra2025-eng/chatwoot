@@ -17,6 +17,51 @@ RSpec.describe Crm::PayloadBuilder do
 
       expect(payload.fetch(:meta)).to eq('changes' => { 'stage_id' => [1, 2] })
     end
+
+    it 'serializes actor details and safely handles nil or non-user actors' do
+      account = create(:account)
+      actor = create(:user, account: account, name: 'Manager A', email: 'manager-a@example.test')
+      user_event = create(:crm_event, account: account, actor: actor, event_type: 'task_completed')
+      system_event = create(:crm_event, account: account, actor: nil, actor_kind: 'System', event_type: 'task_updated')
+
+      expect(described_class.event(user_event)).to include(
+        actor_id: actor.id,
+        actor_kind: 'User',
+        actor: { id: actor.id, name: 'Manager A', email: 'manager-a@example.test' }
+      )
+      expect(described_class.event(system_event)).to include(
+        actor_id: nil,
+        actor_kind: 'System',
+        actor: nil
+      )
+
+      opaque_actor = Object.new
+      allow(system_event).to receive(:actor).and_return(opaque_actor)
+      expect(described_class.event(system_event).fetch(:actor)).to be_nil
+    end
+  end
+
+  describe '.task' do
+    it 'serializes completed_by and cancelled_by alongside actor IDs' do
+      account = create(:account)
+      completer = create(:user, account: account, name: 'Verifier One', email: 'verifier@example.test')
+      canceller = create(:user, account: account, name: 'Canceller Two', email: 'canceller@example.test')
+      completed_task = create(:crm_task, account: account, completed_at: Time.current, completed_by: completer)
+      cancelled_task = create(:crm_task, account: account, cancelled_at: Time.current, cancelled_by: canceller, cancellation_reason: 'Duplicate task')
+
+      expect(described_class.task(completed_task)).to include(
+        completed_by_id: completer.id,
+        completed_by: { id: completer.id, name: 'Verifier One', email: 'verifier@example.test' },
+        cancelled_by_id: nil,
+        cancelled_by: nil
+      )
+      expect(described_class.task(cancelled_task)).to include(
+        completed_by_id: nil,
+        completed_by: nil,
+        cancelled_by_id: canceller.id,
+        cancelled_by: { id: canceller.id, name: 'Canceller Two', email: 'canceller@example.test' }
+      )
+    end
   end
 
   describe '.pipeline' do

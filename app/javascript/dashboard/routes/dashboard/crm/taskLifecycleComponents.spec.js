@@ -26,12 +26,19 @@ const { referencesStore, runtime, taskFieldDefinitions, actionCableRuntime } =
       routerPush: vi.fn(),
       routerReplace: vi.fn(),
       settingsAccess: true,
+      renderTranslationParams: false,
     },
     taskFieldDefinitions: [],
   }));
 
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ locale: { value: 'en' }, t: key => key }),
+  useI18n: () => ({
+    locale: { value: 'en' },
+    t: (key, params) =>
+      runtime.renderTranslationParams && params
+        ? key + ' ' + Object.values(params).join(' · ')
+        : key,
+  }),
 }));
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: runtime.routeQuery, params: { accountId: 1 } }),
@@ -228,6 +235,7 @@ const open = (kind, state) =>
     : state.openEditDrawer(state.tasks[0]);
 
 beforeEach(() => {
+  runtime.renderTranslationParams = false;
   vi.clearAllMocks();
   actionCableRuntime.createConsumer.mockReset().mockImplementation(() => ({
     subscriptions: {
@@ -2217,4 +2225,138 @@ it('drops a late list response after the deal scope is cleared', async () => {
   await loading;
   expect(state.tasks).toEqual([]);
   expect(state.selectedTask).toBeNull();
+});
+
+it('preserves completion and cancellation actor metadata and renders the drawer completion summary without automatic verification claims', async () => {
+  runtime.renderTranslationParams = true;
+  CrmTasksAPI.get.mockResolvedValue(
+    response([
+      {
+        ...initialTask,
+        id: 81,
+        lock_version: 3,
+        completed_at: '2026-11-12T08:30:00Z',
+        completed_by_id: 9,
+        completed_by: {
+          id: 9,
+          name: 'Manager Verifier',
+          email: 'verifier@example.test',
+        },
+        outcome: 'answered',
+        outcome_note: 'Spoke with client, agreed on Tuesday',
+        task_outcome: {
+          id: 31,
+          code: 'answered',
+          name: 'Answered',
+          system: true,
+        },
+      },
+    ])
+  );
+
+  const wrapper = shallowMount(CrmTasksPage, {
+    global: {
+      mocks: { $t: key => key },
+      stubs: {
+        CrmTaskCompletionDialog: {
+          name: 'CrmTaskCompletionDialog',
+          emits: ['close', 'confirm'],
+          template: '<div />',
+          methods: { open() {}, close() {} },
+        },
+        Dialog: {
+          name: 'Dialog',
+          template: '<div />',
+          methods: { open() {}, close() {} },
+        },
+        SchedulingDrawer: {
+          name: 'SchedulingDrawer',
+          template: '<div><slot /><slot name="footer" /></div>',
+        },
+      },
+    },
+  });
+  wrappers.push(wrapper);
+  await flushPromises();
+  const state = wrapper.vm.$.setupState;
+  state.currentPresentation = 'list';
+  state.filters.taskState = 'all';
+  await state.loadTasks();
+  await flushPromises();
+
+  expect(state.tasks[0]).toMatchObject({
+    id: 81,
+    completedAt: '2026-11-12T08:30:00Z',
+    completedById: 9,
+    completedBy: {
+      id: 9,
+      name: 'Manager Verifier',
+      email: 'verifier@example.test',
+    },
+    outcome: 'answered',
+    outcomeNote: 'Spoke with client, agreed on Tuesday',
+  });
+
+  await state.openEditDrawer(state.tasks[0]);
+  await flushPromises();
+
+  const summary = wrapper.find('.crm-task-drawer-lifecycle-summary');
+  expect(summary.exists()).toBe(true);
+  expect(summary.text()).toContain('Manager Verifier');
+  expect(summary.text()).toContain('Spoke with client, agreed on Tuesday');
+  expect(summary.text()).toContain('01:30 PM');
+  expect(summary.classes()).not.toContain('rounded-xl');
+  expect(summary.classes()).not.toContain('outline');
+  expect(state.selectedTaskLifecycleSummary).toMatchObject({
+    title: 'CRM.TASKS.LIFECYCLE.COMPLETED_SUMMARY_TITLE',
+    actorLine: expect.stringContaining('CRM.TASKS.LIFECYCLE.COMPLETED_BY_AT'),
+    outcomeLine: expect.stringContaining('CRM.TASKS.LIFECYCLE.RECORDED_RESULT'),
+    detailLine: expect.stringContaining('CRM.TASKS.LIFECYCLE.RECORDED_NOTE'),
+    manualNote: 'CRM.TASKS.LIFECYCLE.MANUAL_COMPLETION_NOTE',
+  });
+});
+
+it('renders cancelled task actor summary using assignee fallback or unknown actor when cancelledBy is absent', async () => {
+  runtime.renderTranslationParams = true;
+  CrmTasksAPI.get.mockResolvedValue(
+    response([
+      {
+        ...initialTask,
+        id: 82,
+        cancelled_at: '2026-11-12T09:15:00Z',
+        cancelled_by_id: 1,
+        cancelled_by: null,
+        cancellation_reason: 'Client postponed',
+      },
+      {
+        ...initialTask,
+        id: 83,
+        cancelled_at: '2026-11-12T09:20:00Z',
+        cancelled_by_id: null,
+        cancelled_by: null,
+        cancellation_reason: 'Legacy cancellation',
+      },
+    ])
+  );
+
+  const { state } = await mountEditor('page');
+  state.currentPresentation = 'list';
+  state.filters.taskState = 'all';
+  await state.loadTasks();
+  await flushPromises();
+  await state.openEditDrawer(state.tasks[0]);
+  expect(state.selectedTaskLifecycleSummary).toMatchObject({
+    title: 'CRM.TASKS.LIFECYCLE.CANCELLED_SUMMARY_TITLE',
+    actorLine: expect.stringContaining('CRM.TASKS.LIFECYCLE.CANCELLED_BY_AT'),
+    detailLine: expect.stringContaining(
+      'CRM.TASKS.LIFECYCLE.RECORDED_CANCEL_REASON'
+    ),
+    manualNote: 'CRM.TASKS.LIFECYCLE.MANUAL_CANCELLATION_NOTE',
+  });
+
+  await state.openEditDrawer(state.tasks[1]);
+  expect(state.selectedTaskLifecycleSummary).toMatchObject({
+    title: 'CRM.TASKS.LIFECYCLE.CANCELLED_SUMMARY_TITLE',
+    actorLine: expect.stringContaining('CRM.TASKS.LIFECYCLE.CANCELLED_BY_AT'),
+  });
 });

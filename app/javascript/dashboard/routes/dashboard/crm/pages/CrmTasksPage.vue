@@ -549,6 +549,91 @@ const taskStateOptions = computed(() => [
   { label: t('CRM.TASKS.STATE_FILTER.all'), value: 'all' },
 ]);
 
+const formatTaskLifecycleTimestamp = value => {
+  if (!value) return '';
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+
+  return new Intl.DateTimeFormat(localeCode.value, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: workspaceTimezone.value,
+  }).format(date);
+};
+
+const resolveTaskOutcomeSummaryLabel = task => {
+  const taskOutcome = task?.taskOutcome || task?.task_outcome;
+  if (taskOutcome) return taskOutcomeLabel(taskOutcome, t);
+  if (!task?.outcome) return '';
+
+  return outcomeLabelByValue.value[task.outcome] || task.outcome;
+};
+
+const resolveTaskLifecycleActorName = (actor, actorId) => {
+  const directName = String(actor?.name || actor?.email || '').trim();
+  if (directName) return directName;
+
+  return (
+    assigneeNameById.value[actorId] || t('CRM.TASKS.LIFECYCLE.UNKNOWN_ACTOR')
+  );
+};
+
+const selectedTaskLifecycleSummary = computed(() => {
+  const task = selectedTask.value;
+  if (!task) return null;
+
+  const completedAt = task.completedAt || task.completed_at;
+  const cancelledAt = task.cancelledAt || task.cancelled_at;
+  if (!completedAt && !cancelledAt) return null;
+
+  if (cancelledAt) {
+    const actor = resolveTaskLifecycleActorName(
+      task.cancelledBy || task.cancelled_by,
+      task.cancelledById ?? task.cancelled_by_id
+    );
+    const time = formatTaskLifecycleTimestamp(cancelledAt);
+    const reason = String(
+      task.cancellationReason ?? task.cancellation_reason ?? ''
+    ).trim();
+
+    return {
+      actorLine: time
+        ? t('CRM.TASKS.LIFECYCLE.CANCELLED_BY_AT', { actor, time })
+        : t('CRM.TASKS.LIFECYCLE.CANCELLED_BY', { actor }),
+      detailLine: reason
+        ? t('CRM.TASKS.LIFECYCLE.RECORDED_CANCEL_REASON', { reason })
+        : '',
+      manualNote: t('CRM.TASKS.LIFECYCLE.MANUAL_CANCELLATION_NOTE'),
+      outcomeLine: '',
+      title: t('CRM.TASKS.LIFECYCLE.CANCELLED_SUMMARY_TITLE'),
+    };
+  }
+
+  const actor = resolveTaskLifecycleActorName(
+    task.completedBy || task.completed_by,
+    task.completedById ?? task.completed_by_id
+  );
+  const time = formatTaskLifecycleTimestamp(completedAt);
+  const outcomeLabel = resolveTaskOutcomeSummaryLabel(task);
+  const note = String(task.outcomeNote ?? task.outcome_note ?? '').trim();
+
+  return {
+    actorLine: time
+      ? t('CRM.TASKS.LIFECYCLE.COMPLETED_BY_AT', { actor, time })
+      : t('CRM.TASKS.LIFECYCLE.COMPLETED_BY', { actor }),
+    detailLine: note ? t('CRM.TASKS.LIFECYCLE.RECORDED_NOTE', { note }) : '',
+    manualNote: t('CRM.TASKS.LIFECYCLE.MANUAL_COMPLETION_NOTE'),
+    outcomeLine: outcomeLabel
+      ? t('CRM.TASKS.LIFECYCLE.RECORDED_RESULT', { outcome: outcomeLabel })
+      : '',
+    title: t('CRM.TASKS.LIFECYCLE.COMPLETED_SUMMARY_TITLE'),
+  };
+});
+
 const normalizeActivityType = value => {
   if (availableTaskTypes.value.some(taskType => taskType.code === value))
     return value;
@@ -3206,6 +3291,33 @@ watch(
           :update-all-day="updateAllDay"
           @update:field="(field, value) => (form[field] = value)"
         />
+
+        <section
+          v-if="selectedTaskLifecycleSummary"
+          class="crm-task-drawer-lifecycle-summary grid gap-1.5 border-t border-n-weak pt-4"
+        >
+          <h3 class="mb-0 text-heading-3 text-n-slate-12">
+            {{ selectedTaskLifecycleSummary.title }}
+          </h3>
+          <p class="mb-0 text-sm text-n-slate-11">
+            {{ selectedTaskLifecycleSummary.actorLine }}
+          </p>
+          <p
+            v-if="selectedTaskLifecycleSummary.outcomeLine"
+            class="mb-0 text-sm text-n-slate-12"
+          >
+            {{ selectedTaskLifecycleSummary.outcomeLine }}
+          </p>
+          <p
+            v-if="selectedTaskLifecycleSummary.detailLine"
+            class="mb-0 whitespace-pre-wrap text-sm text-n-slate-11"
+          >
+            {{ selectedTaskLifecycleSummary.detailLine }}
+          </p>
+          <p class="mb-0 text-xs text-n-slate-10">
+            {{ selectedTaskLifecycleSummary.manualNote }}
+          </p>
+        </section>
 
         <div
           v-if="selectedTask"

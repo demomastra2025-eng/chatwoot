@@ -221,7 +221,10 @@
         "TASK_WAITING_CHANGED": "Ожидание по задаче изменено",
         "TASK_UNARCHIVED": "Задача восстановлена",
         "TASK_UPDATED": "Задача обновлена"
-      }
+      },
+      "CANCELLATION_REASON": "Причина отмены: {reason}",
+      "TASK_OUTCOME": "Результат: {outcome}",
+      "TASK_RESULT_DETAIL": "{outcome}: {note}"
     },
     "ERRORS": {
       "DEAL_STAGE_INVALID_CLOSING_REASONS": "Выберите причину закрытия из настроенного списка.",
@@ -648,7 +651,19 @@
         "CANCEL_REASON": "Причина отмены",
         "CANCEL_TITLE": "Отменить задачу",
         "REOPEN_ACTION": "Вернуть в работу",
-        "REOPENED": "Задача возвращена в работу"
+        "REOPENED": "Задача возвращена в работу",
+        "COMPLETED_SUMMARY_TITLE": "Отметка о выполнении",
+        "CANCELLED_SUMMARY_TITLE": "Отметка об отмене",
+        "COMPLETED_BY_AT": "Отметил(а): {actor} · {time}",
+        "COMPLETED_BY": "Отметил(а): {actor}",
+        "CANCELLED_BY_AT": "Отменил(а): {actor} · {time}",
+        "CANCELLED_BY": "Отменил(а): {actor}",
+        "UNKNOWN_ACTOR": "Сотрудник не указан",
+        "RECORDED_RESULT": "Указанный результат: {outcome}",
+        "RECORDED_NOTE": "Комментарий: {note}",
+        "RECORDED_CANCEL_REASON": "Причина отмены: {reason}",
+        "MANUAL_COMPLETION_NOTE": "«Выполнено» — ручная отметка сотрудника. Отправленные сообщения и звонки проверяйте в связанном диалоге.",
+        "MANUAL_CANCELLATION_NOTE": "Отмена зафиксирована вручную с указанной причиной."
       },
       "ACTIVITY_TYPE": {
         "call": "Звонок",
@@ -745,6 +760,17 @@
           "TYPE": "Тип"
         },
         "TITLE": "Дополнительные поля"
+      },
+      "DEFAULT_TOUCH_PLAN": {
+        "DEAL_TITLE": "План напоминаний для новых сделок",
+        "DEAL_DESCRIPTION": "Автоматически применять этот план при создании сделки.",
+        "TASK_TITLE": "План напоминаний для новых задач",
+        "TASK_DESCRIPTION": "Автоматически применять этот план при создании задачи CRM.",
+        "LABEL": "План напоминаний",
+        "NOTE": "Здесь доступны только планы для этого типа объекта.",
+        "PLACEHOLDER": "Без плана по умолчанию",
+        "SAVE": "Сохранить план",
+        "ADMIN_ONLY": "План действует для всего аккаунта. Изменить его может только администратор."
       },
       "LOADING": "Загрузка настроек CRM...",
       "PIPELINES": {

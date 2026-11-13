@@ -12,6 +12,58 @@ RSpec.describe 'CRM Tasks Runtime API', type: :request do
     Crm::Bootstrap::AccountService.new(account: account).perform
   end
 
+  it 'serializes completed_by and cancelled_by on task list and detail without N+1 queries' do
+    done_status = account.crm_task_statuses.find_by!(category: 'done')
+    cancelled_status = account.crm_task_statuses.find_by!(category: 'cancelled')
+    completers = Array.new(3) do |index|
+      create(:user, account: account, name: "Completer #{index}", email: "completer-#{index}@example.test")
+    end
+    cancellers = Array.new(3) do |index|
+      create(:user, account: account, name: "Canceller #{index}", email: "canceller-#{index}@example.test")
+    end
+
+    completed_tasks = completers.map do |user|
+      create(:crm_task, account: account, status: done_status, completed_at: Time.current, completed_by: user)
+    end
+    cancelled_tasks = cancellers.map do |user|
+      create(:crm_task, account: account, status: cancelled_status, cancelled_at: Time.current, cancelled_by: user,
+                        cancellation_reason: 'Duplicate task')
+    end
+
+    actor_ids = (completers + cancellers).map(&:id)
+    user_queries = []
+    subscriber = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql].to_s
+      next unless sql.match?(/SELECT .* FROM "users"/)
+      next unless payload[:binds].map(&:value_for_database).intersect?(actor_ids)
+
+      user_queries << sql
+    end
+
+    ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+      get path, params: { task_state: 'all' }, headers: headers, as: :json
+    end
+
+    expect(response).to have_http_status(:ok)
+    payload_by_id = response.parsed_body.fetch('payload').index_by { |item| item['id'] }
+    expect(payload_by_id.dig(completed_tasks.first.id, 'completed_by')).to include(
+      'id' => completers.first.id,
+      'name' => 'Completer 0'
+    )
+    expect(payload_by_id.dig(cancelled_tasks.first.id, 'cancelled_by')).to include(
+      'id' => cancellers.first.id,
+      'name' => 'Canceller 0'
+    )
+    expect(user_queries.size).to be <= 2
+
+    get "#{path}/#{completed_tasks.first.id}", headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'completed_by')).to include(
+      'id' => completers.first.id,
+      'name' => 'Completer 0'
+    )
+  end
+
   it 'returns the authorized origin in detail when 50 newer events fill the timeline window' do
     conversation = create(:conversation, account: account, last_activity_at: 1.day.ago)
     conversation.update!(display_id: conversation.id + 100_000)

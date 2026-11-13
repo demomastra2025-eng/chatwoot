@@ -92,4 +92,35 @@ RSpec.describe 'CRM Deal Activity API', type: :request do
     expect(conversation_ids).to include(originating_conversation.id)
     expect(conversation_ids).not_to include(hidden_conversation.id)
   end
+
+  it 'serializes deal event actors and preloads them without N+1 queries' do
+    deal = create(:crm_deal, account: account, company: create(:company, account: account))
+    actors = Array.new(4) do |index|
+      create(:user, account: account, name: "Deal Actor #{index}", email: "deal-actor-#{index}@example.test")
+    end
+    actors.each do |actor|
+      create(:crm_event, account: account, eventable: deal, actor: actor, event_type: 'deal_updated')
+    end
+    create(:crm_event, account: account, eventable: deal, actor: nil, actor_kind: 'System', event_type: 'deal_waiting_cleared')
+
+    actor_ids = actors.map(&:id)
+    user_queries = []
+    subscriber = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql].to_s
+      next unless sql.match?(/SELECT .* FROM "users"/)
+      next unless payload[:binds].map(&:value_for_database).intersect?(actor_ids)
+
+      user_queries << sql
+    end
+
+    ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+      get "#{deal_path}/#{deal.id}/timeline", headers: headers, as: :json
+    end
+
+    expect(response).to have_http_status(:ok)
+    events = response.parsed_body.fetch('payload').select { |item| item['item_type'] == 'event' }
+    actor_names = events.map { |item| item.dig('payload', 'actor', 'name') }
+    expect(actor_names).to include('Deal Actor 0', 'Deal Actor 1', 'Deal Actor 2', 'Deal Actor 3', nil)
+    expect(user_queries.size).to be <= 1
+  end
 end

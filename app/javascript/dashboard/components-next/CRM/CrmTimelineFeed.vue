@@ -58,11 +58,19 @@ const eventIconByType = {
   deal_stage_changed: 'i-lucide-arrow-right-left',
   deal_unarchived: 'i-lucide-archive-restore',
   deal_updated: 'i-lucide-pencil-line',
+  deal_waiting_cleared: 'i-lucide-play',
+  deal_waiting_set: 'i-lucide-pause',
   task_archived: 'i-lucide-archive',
+  task_assigned: 'i-lucide-user-check',
+  task_cancelled: 'i-lucide-ban',
+  task_completed: 'i-lucide-circle-check-big',
   task_created: 'i-lucide-plus',
+  task_reopened: 'i-lucide-rotate-ccw',
+  task_rescheduled: 'i-lucide-calendar-clock',
   task_status_changed: 'i-lucide-arrow-right-left',
   task_unarchived: 'i-lucide-archive-restore',
   task_updated: 'i-lucide-pencil-line',
+  task_waiting_changed: 'i-lucide-clock-3',
 };
 
 const sortedItems = computed(() => {
@@ -77,11 +85,34 @@ const eventLabelByType = computed(() => ({
   deal_stage_changed: t('CRM.TIMELINE.EVENT_LABELS.DEAL_STAGE_CHANGED'),
   deal_unarchived: t('CRM.TIMELINE.EVENT_LABELS.DEAL_UNARCHIVED'),
   deal_updated: t('CRM.TIMELINE.EVENT_LABELS.DEAL_UPDATED'),
+  deal_waiting_cleared: t('CRM.TIMELINE.EVENT_LABELS.DEAL_WAITING_CLEARED'),
+  deal_waiting_set: t('CRM.TIMELINE.EVENT_LABELS.DEAL_WAITING_SET'),
   task_archived: t('CRM.TIMELINE.EVENT_LABELS.TASK_ARCHIVED'),
+  task_assigned: t('CRM.TIMELINE.EVENT_LABELS.TASK_ASSIGNED'),
+  task_cancelled: t('CRM.TIMELINE.EVENT_LABELS.TASK_CANCELLED'),
+  task_completed: t('CRM.TIMELINE.EVENT_LABELS.TASK_COMPLETED'),
   task_created: t('CRM.TIMELINE.EVENT_LABELS.TASK_CREATED'),
+  task_reopened: t('CRM.TIMELINE.EVENT_LABELS.TASK_REOPENED'),
+  task_rescheduled: t('CRM.TIMELINE.EVENT_LABELS.TASK_RESCHEDULED'),
   task_status_changed: t('CRM.TIMELINE.EVENT_LABELS.TASK_STATUS_CHANGED'),
   task_unarchived: t('CRM.TIMELINE.EVENT_LABELS.TASK_UNARCHIVED'),
   task_updated: t('CRM.TIMELINE.EVENT_LABELS.TASK_UPDATED'),
+  task_waiting_changed: t('CRM.TIMELINE.EVENT_LABELS.TASK_WAITING_CHANGED'),
+}));
+
+const outcomeLabelByValue = computed(() => ({
+  answered: t('CRM.TASKS.OUTCOME.answered'),
+  busy: t('CRM.TASKS.OUTCOME.busy'),
+  cancelled: t('CRM.TASKS.OUTCOME.cancelled'),
+  completed: t('CRM.TASKS.OUTCOME.completed'),
+  failed: t('CRM.TASKS.OUTCOME.failed'),
+  held: t('CRM.TASKS.OUTCOME.held'),
+  no_answer: t('CRM.TASKS.OUTCOME.no_answer'),
+  no_show: t('CRM.TASKS.OUTCOME.no_show'),
+  not_done: t('CRM.TASKS.OUTCOME.not_done'),
+  other: t('CRM.TASKS.OUTCOME.other'),
+  rescheduled: t('CRM.TASKS.OUTCOME.rescheduled'),
+  sent: t('CRM.TASKS.OUTCOME.sent'),
 }));
 
 const timelineSummary = computed(() => {
@@ -114,6 +145,9 @@ const formatRelativeTime = value => {
   return formatDistanceToNow(new Date(value), { addSuffix: true });
 };
 
+const eventTypeOf = item =>
+  item.payload?.eventType || item.payload?.event_type || '';
+
 const eventLabel = eventType => {
   const label = eventLabelByType.value[eventType];
   if (label) return label;
@@ -125,7 +159,10 @@ const eventLabel = eventType => {
 
 const eventDescription = item => {
   const meta = item.payload?.meta || {};
-  if (item.payload?.eventType === 'deal_stage_changed') {
+  const afterData = item.payload?.afterData || item.payload?.after_data || {};
+  const eventType = eventTypeOf(item);
+
+  if (eventType === 'deal_stage_changed') {
     const transitionReason = meta.transitionReason || meta.transition_reason;
     const closingReasons = meta.closingReasons || meta.closing_reasons;
 
@@ -142,6 +179,43 @@ const eventDescription = item => {
     }
   }
 
+  if (eventType === 'task_completed') {
+    const outcome = String(afterData.outcome || '').trim();
+    const outcomeLabel = outcome
+      ? outcomeLabelByValue.value[outcome] || outcome
+      : '';
+    const outcomeNote = String(
+      afterData.outcomeNote ?? afterData.outcome_note ?? ''
+    ).trim();
+
+    if (outcomeLabel && outcomeNote) {
+      return t('CRM.TIMELINE.TASK_RESULT_DETAIL', {
+        outcome: outcomeLabel,
+        note: outcomeNote,
+      });
+    }
+
+    if (outcomeNote) {
+      return outcomeNote;
+    }
+
+    if (outcomeLabel) {
+      return t('CRM.TIMELINE.TASK_OUTCOME', { outcome: outcomeLabel });
+    }
+  }
+
+  if (eventType === 'task_cancelled') {
+    const cancellationReason = String(
+      afterData.cancellationReason ?? afterData.cancellation_reason ?? ''
+    ).trim();
+
+    if (cancellationReason) {
+      return t('CRM.TIMELINE.CANCELLATION_REASON', {
+        reason: cancellationReason,
+      });
+    }
+  }
+
   const changesCount = Object.keys(meta.changes || {}).length;
   if (changesCount) {
     return t('CRM.TIMELINE.FIELD_CHANGES', { count: changesCount });
@@ -154,7 +228,7 @@ const itemIcon = item => {
   if (item.itemType === 'comment') return 'i-lucide-message-square-text';
   if (item.itemType === 'conversation') return 'i-lucide-messages-square';
 
-  return eventIconByType[item.payload?.eventType] || 'i-lucide-activity';
+  return eventIconByType[eventTypeOf(item)] || 'i-lucide-activity';
 };
 
 const itemMarkerClass = item => {
@@ -166,11 +240,16 @@ const itemMarkerClass = item => {
     return 'bg-n-teal-3 text-n-teal-11 ring-n-teal-4/60';
   }
 
-  if (
-    ['deal_stage_changed', 'task_status_changed'].includes(
-      item.payload?.eventType
-    )
-  ) {
+  const eventType = eventTypeOf(item);
+  if (eventType === 'task_completed') {
+    return 'bg-n-teal-3 text-n-teal-11 ring-n-teal-4/60';
+  }
+
+  if (eventType === 'task_cancelled') {
+    return 'bg-n-ruby-3 text-n-ruby-11 ring-n-ruby-4/60';
+  }
+
+  if (['deal_stage_changed', 'task_status_changed'].includes(eventType)) {
     return 'bg-n-amber-3 text-n-amber-11 ring-n-amber-4/60';
   }
 
@@ -182,7 +261,17 @@ const itemTitle = item => {
     return item.payload.user?.name || t('CRM.TIMELINE.COMMENT');
   }
 
-  return eventLabel(item.payload?.eventType);
+  return eventLabel(eventTypeOf(item));
+};
+
+const itemSubtitle = item => {
+  const relativeTime = formatRelativeTime(item.occurredAt);
+  if (item.itemType !== 'event') return relativeTime;
+
+  const actorName = String(
+    item.payload?.actor?.name || item.payload?.actor?.email || ''
+  ).trim();
+  return [actorName, relativeTime].filter(Boolean).join(' · ');
 };
 
 const itemBody = item => {
@@ -336,8 +425,11 @@ const submitComment = () => {
                   />
                   <template v-else>{{ itemTitle(item) }}</template>
                 </h4>
-                <p class="mb-0 text-xs leading-4 text-n-slate-10">
-                  {{ formatRelativeTime(item.occurredAt) }}
+                <p
+                  v-if="itemSubtitle(item)"
+                  class="mb-0 text-xs leading-4 text-n-slate-10"
+                >
+                  {{ itemSubtitle(item) }}
                 </p>
               </div>
 

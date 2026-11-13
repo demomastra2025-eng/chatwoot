@@ -386,6 +386,7 @@ module Crm::PayloadBuilder
 
   def compact_user(user)
     return if user.blank?
+    return unless user.respond_to?(:id) && user.respond_to?(:name) && user.respond_to?(:email)
 
     {
       id: user.id,
@@ -402,6 +403,7 @@ module Crm::PayloadBuilder
       eventable_id: event.eventable_id,
       actor_id: event.actor_id,
       actor_kind: event.actor_kind,
+      actor: compact_user(event.actor),
       event_type: event.event_type,
       source: event.source,
       before_data: event.before_data,
@@ -429,6 +431,8 @@ module Crm::PayloadBuilder
       creator_id: task.creator_id,
       completed_by_id: task.completed_by_id,
       cancelled_by_id: task.cancelled_by_id,
+      completed_by: compact_user(task.completed_by),
+      cancelled_by: compact_user(task.cancelled_by),
       team_id: task.team_id,
       originating_conversation_id: task.originating_conversation_id,
       title: task.title,

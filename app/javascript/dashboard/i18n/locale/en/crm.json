@@ -221,7 +221,10 @@
         "TASK_WAITING_CHANGED": "Task waiting state changed",
         "TASK_UNARCHIVED": "Task restored",
         "TASK_UPDATED": "Task updated"
-      }
+      },
+      "CANCELLATION_REASON": "Cancellation reason: {reason}",
+      "TASK_OUTCOME": "Result: {outcome}",
+      "TASK_RESULT_DETAIL": "{outcome}: {note}"
     },
     "ERRORS": {
       "DEAL_STAGE_INVALID_CLOSING_REASONS": "Choose a closing reason from the configured list.",
@@ -648,7 +651,19 @@
         "CANCEL_REASON": "Cancellation reason",
         "CANCEL_TITLE": "Cancel task",
         "REOPEN_ACTION": "Reopen",
-        "REOPENED": "Task reopened"
+        "REOPENED": "Task reopened",
+        "COMPLETED_SUMMARY_TITLE": "Completion record",
+        "CANCELLED_SUMMARY_TITLE": "Cancellation record",
+        "COMPLETED_BY_AT": "Marked by {actor} · {time}",
+        "COMPLETED_BY": "Marked by {actor}",
+        "CANCELLED_BY_AT": "Cancelled by {actor} · {time}",
+        "CANCELLED_BY": "Cancelled by {actor}",
+        "UNKNOWN_ACTOR": "Staff member not recorded",
+        "RECORDED_RESULT": "Recorded result: {outcome}",
+        "RECORDED_NOTE": "Comment: {note}",
+        "RECORDED_CANCEL_REASON": "Cancellation reason: {reason}",
+        "MANUAL_COMPLETION_NOTE": "“Completed” is a manual employee mark. Check sent messages and calls in the linked conversation.",
+        "MANUAL_CANCELLATION_NOTE": "Marked cancelled manually with the recorded reason."
       },
       "ACTIVITY_TYPE": {
         "call": "Call",
