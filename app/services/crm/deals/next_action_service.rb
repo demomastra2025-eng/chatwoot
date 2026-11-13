@@ -52,7 +52,7 @@ class Crm::Deals::NextActionService
 
   def open_tasks
     scope = deal.tasks
-    records = scope.loaded? ? scope.target : scope.includes(:status).to_a
+    records = scope.loaded? ? scope.target : scope.includes(:status, :completed_by, :cancelled_by).to_a
     records.select do |task|
       task.archived_at.nil? && OPEN_TASK_CATEGORIES.include?(task.status.category)
     end

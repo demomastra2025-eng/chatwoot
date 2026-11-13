@@ -24,6 +24,18 @@ RSpec.describe Captain::Tools::Account::GetTaskService do
     )
   end
 
+  %w[completed cancelled].each do |lifecycle|
+    it "returns the #{lifecycle} actor" do
+      actor = create(:user, account: account)
+      task = create(:crm_task, :account => account, **{ "#{lifecycle}_by" => actor })
+
+      payload = JSON.parse(service.execute(task_id: task.id))
+
+      expect(payload['task']["#{lifecycle}_by"]).to eq('id' => actor.id, 'name' => actor.name, 'email' => actor.email)
+      expect(payload['task'][lifecycle == 'completed' ? 'cancelled_by' : 'completed_by']).to be_nil
+    end
+  end
+
   it 'returns a structured failure when the task is missing' do
     expect(service.execute(task_id: 999)).to eq('ERROR: Task not found')
   end
