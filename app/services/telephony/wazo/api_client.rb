@@ -91,6 +91,14 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
     request_binary(:get, "#{CDR_PATH}/#{escape(cdr_id)}/recordings/#{escape(recording_uuid)}/media")
   end
 
+  def revoke_token!
+    token = @auth_token
+    @auth_token = nil
+    return false if token.blank?
+
+    revoke_raw_token(token)
+  end
+
   def create_sip_endpoint(payload)
     request(:post, SIP_ENDPOINTS_PATH, body: payload)
   end
@@ -486,6 +494,7 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
       token_data = parsed_body(response)['data'].to_h
       token_tenant = token_data.dig('metadata', 'tenant_uuid').presence
       if tenant_uuid.present? && token_tenant.present? && token_tenant != tenant_uuid
+        revoke_raw_token(token_data['token']) if token_data['token'].present?
         raise Telephony::Error.new(
           code: 'WAZO_TENANT_FORBIDDEN',
           message: 'Wazo auth token tenant does not match configured tenant',
@@ -503,10 +512,24 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
     @connection ||= Faraday.new(url: base_url, ssl: ssl_options)
   end
 
-  def ssl_options
-    return {} if ca_file.blank?
+  def revoke_raw_token(raw_token)
+    return false if raw_token.blank?
 
-    { ca_file: ca_file }
+    response = connection.delete("#{TOKEN_PATH}/#{escape(raw_token)}") do |request|
+      request.headers['Accept'] = 'application/json'
+      request.headers['X-Auth-Token'] = raw_token
+      request.headers['Wazo-Tenant'] = tenant_uuid if tenant_uuid.present?
+      request.options.timeout = REQUEST_TIMEOUT
+      request.options.open_timeout = REQUEST_TIMEOUT
+    end
+    response.success? || response.status == 404
+  rescue StandardError => e
+    Rails.logger.warn("[Telephony::Wazo::ApiClient] Token revocation failed: #{e.class.name}")
+    false
+  end
+
+  def ssl_options
+    ca_file.present? ? { verify: true, ca_file: ca_file } : { verify: true }
   end
 
   def parsed_body(response)

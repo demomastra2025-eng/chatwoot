@@ -112,4 +112,65 @@ RSpec.describe Telephony::Wazo::ApiClient do
       expect(client.incalls).to eq([])
     end
   end
+
+  describe '#revoke_token!' do
+    it 'returns false without HTTP calls when no token has been acquired' do
+      expect(client.revoke_token!).to be(false)
+      expect(WebMock).not_to have_requested(:delete, %r{https://wazo\.example\.com/api/auth/0\.1/token})
+    end
+
+    it 'revokes the acquired token with X-Auth-Token and Wazo-Tenant and clears cached token' do
+      stub_request(:post, 'https://wazo.example.com/api/auth/0.1/token')
+        .to_return(status: 200, body: { data: { token: 'token-secret-123' } }.to_json)
+      stub_request(:get, 'https://wazo.example.com/api/confd/1.1/incalls?limit=1000')
+        .to_return(status: 200, body: { items: [] }.to_json)
+      delete_req = stub_request(:delete, 'https://wazo.example.com/api/auth/0.1/token/token-secret-123')
+                   .with(headers: { 'Accept' => 'application/json', 'X-Auth-Token' => 'token-secret-123', 'Wazo-Tenant' => 'tenant-uuid' })
+                   .to_return(status: 204, body: '')
+
+      client.incalls
+      expect(client.revoke_token!).to be(true)
+      expect(client.revoke_token!).to be(false)
+      expect(delete_req).to have_been_requested.once
+    end
+
+    it 'treats HTTP 404 as already revoked' do
+      stub_request(:post, 'https://wazo.example.com/api/auth/0.1/token')
+        .to_return(status: 200, body: { data: { token: 'token-404' } }.to_json)
+      stub_request(:get, 'https://wazo.example.com/api/confd/1.1/incalls?limit=1000')
+        .to_return(status: 200, body: { items: [] }.to_json)
+      stub_request(:delete, 'https://wazo.example.com/api/auth/0.1/token/token-404')
+        .to_return(status: 404, body: '')
+
+      client.incalls
+      expect(client.revoke_token!).to be(true)
+    end
+
+    it 'returns false without raising and never logs token bytes or body on Faraday error' do
+      stub_request(:post, 'https://wazo.example.com/api/auth/0.1/token')
+        .to_return(status: 200, body: { data: { token: 'secret-tok-xyz' } }.to_json)
+      stub_request(:get, 'https://wazo.example.com/api/confd/1.1/incalls?limit=1000')
+        .to_return(status: 200, body: { items: [] }.to_json)
+      stub_request(:delete, 'https://wazo.example.com/api/auth/0.1/token/secret-tok-xyz')
+        .to_raise(Faraday::TimeoutError.new('timeout secret-tok-xyz body'))
+
+      allow(Rails.logger).to receive(:warn)
+      client.incalls
+      expect(client.revoke_token!).to be(false)
+      expect(Rails.logger).to have_received(:warn).with('[Telephony::Wazo::ApiClient] Token revocation failed: Faraday::TimeoutError')
+    end
+
+    it 'revokes a foreign-tenant token before raising WAZO_TENANT_FORBIDDEN' do
+      stub_request(:post, 'https://wazo.example.com/api/auth/0.1/token')
+        .to_return(status: 200, body: { data: { token: 'foreign-tok-1', metadata: { tenant_uuid: 'other-tenant' } } }.to_json)
+      delete_req = stub_request(:delete, 'https://wazo.example.com/api/auth/0.1/token/foreign-tok-1')
+                   .with(headers: { 'X-Auth-Token' => 'foreign-tok-1', 'Wazo-Tenant' => 'tenant-uuid' })
+                   .to_return(status: 204)
+
+      expect { client.incalls }.to raise_error(Telephony::Error) do |error|
+        expect(error.code).to eq('WAZO_TENANT_FORBIDDEN')
+      end
+      expect(delete_req).to have_been_requested.once
+    end
+  end
 end

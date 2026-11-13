@@ -142,6 +142,7 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
     allow(ActionCable.server).to receive(:broadcast)
     allow(client).to receive(:incalls).and_return(shared_incalls)
     allow(client).to receive(:cdr_recording_media)
+    allow(client).to receive(:revoke_token!).and_return(true)
   end
 
   def create_wazo_profile(account, inbox, conn, user, exten, sip_user)
@@ -605,10 +606,15 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
             headers: { 'Content-Type' => 'application/json' }
           )
 
+        revoke_req = stub_request(:delete, 'https://wazo-conn97.example.test/api/auth/0.1/token/tok-1')
+                     .with(headers: { 'X-Auth-Token' => 'tok-1', 'Wazo-Tenant' => shared_tenant_uuid })
+                     .to_return(status: 204)
+
         api_client = Telephony::Wazo::ApiClient.for_connection(conn97)
         expect { api_client.incalls }.to raise_error(Telephony::Error) do |err|
           expect(err.code).to eq('WAZO_TENANT_FORBIDDEN')
         end
+        expect(revoke_req).to have_been_requested.once
       end
     end
   end
@@ -817,6 +823,28 @@ RSpec.describe 'Case #988 Wazo multi-DID offline missed calls, ring-group conver
       expect { Telephony::Wazo::CallLogSyncJob.perform_now }.not_to have_enqueued_job(Telephony::Wazo::CallLogSyncJob)
 
       Telephony::Wazo::CallLogSyncService.new(connection: conn97, client: client).perform
+      expect(acc97.telephony_call_sessions.count).to eq(0)
+    end
+
+    it 'fails closed when connection metadata omits or has blank/nonpositive wazo_group_id' do
+      t = 1.minute.ago
+      [nil, '', 0, -1].each_with_index do |bad_group, idx|
+        meta = conn97.metadata.except('wazo_group_id')
+        meta['wazo_group_id'] = bad_group unless bad_group.nil?
+        conn97.update!(metadata: meta)
+
+        allow(client).to receive(:incalls).and_return([
+                                                        { 'destination' => { 'type' => 'group', 'group_id' => 1 },
+                                                          'extensions' => [{ 'context' => shared_incall_context,
+                                                                             'exten' => new_did.delete_prefix('+') }] },
+                                                        { 'extensions' => [{ 'context' => shared_incall_context,
+                                                                             'exten' => old_did.delete_prefix('+') }] }
+                                                      ])
+        sync_acc97!([
+                      cdr_row(id: 8410 + idx, conv_id: "missing-cfg-group-new-#{idx}", started_at: t, ended_at: t + 10.seconds, did: new_did),
+                      cdr_row(id: 8420 + idx, conv_id: "missing-cfg-group-old-#{idx}", started_at: t, ended_at: t + 10.seconds, did: old_did)
+                    ])
+      end
       expect(acc97.telephony_call_sessions.count).to eq(0)
     end
   end

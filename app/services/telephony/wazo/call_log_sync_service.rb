@@ -66,6 +66,19 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   def perform
     return unless self.class.sync_enabled_for_connection?(connection)
     return if bindings.empty?
+
+    begin
+      sync_cdrs!
+    ensure
+      revoke_client_token!
+    end
+  end
+
+  private
+
+  attr_reader :connection
+
+  def sync_cdrs!
     raise 'Wazo CDR tenant is not configured' if expected_tenant_uuid.blank?
 
     until_time = Time.current
@@ -74,24 +87,33 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     skipped = 0
 
     MAX_PAGES.times do
-      response = client.cdr(from: from, until_time: until_time, limit: PAGE_SIZE, offset: offset)
-      rows = response['items'] if response.is_a?(Hash)
-      raise 'Wazo CDR response has no items array' unless rows.is_a?(Array)
-
+      rows = fetch_cdr_page(from, until_time, offset)
       rows.each { |row| skipped += 1 unless ingest(row) }
-      if rows.size < PAGE_SIZE
-        Rails.cache.write(cursor_key, until_time, expires_in: CURSOR_TTL)
-        Rails.logger.info("WAZO_CDR_SYNC connection_id=#{connection.id} skipped=#{skipped}")
-        return
-      end
+      return finish_cdr_sync!(until_time, skipped) if rows.size < PAGE_SIZE
+
       offset += PAGE_SIZE
     end
     Rails.logger.warn("WAZO_CDR_SYNC_PAGE_LIMIT connection_id=#{connection.id} skipped=#{skipped}")
   end
 
-  private
+  def fetch_cdr_page(from, until_time, offset)
+    response = client.cdr(from: from, until_time: until_time, limit: PAGE_SIZE, offset: offset)
+    rows = response['items'] if response.is_a?(Hash)
+    raise 'Wazo CDR response has no items array' unless rows.is_a?(Array)
 
-  attr_reader :connection
+    rows
+  end
+
+  def finish_cdr_sync!(until_time, skipped)
+    Rails.cache.write(cursor_key, until_time, expires_in: CURSOR_TTL)
+    Rails.logger.info("WAZO_CDR_SYNC connection_id=#{connection.id} skipped=#{skipped}")
+  end
+
+  def revoke_client_token!
+    @client&.revoke_token!
+  rescue StandardError => e
+    Rails.logger.warn("[Telephony::Wazo::CallLogSyncService] Token cleanup failed: #{e.class.name}")
+  end
 
   def client
     @client ||= Telephony::Wazo::ApiClient.for_connection(connection)
@@ -481,9 +503,9 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
 
   def configured_incall_group_expectation
     raw_group = connection.metadata.to_h['wazo_group_id']
-    return [true, nil] if raw_group.to_s.strip.blank?
+    return [false, nil] if raw_group.to_s.strip.blank?
 
-    parsed = Integer(raw_group, exception: false)
+    parsed = raw_group.is_a?(Integer) ? raw_group : Integer(raw_group.to_s.strip, 10, exception: false)
     return [false, nil] if parsed.nil? || parsed <= 0
 
     [true, parsed]
@@ -494,13 +516,16 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def incall_group_matches?(incall, expected_group_id)
-    return true if expected_group_id.nil?
+    return false unless expected_group_id.is_a?(Integer) && expected_group_id.positive?
 
     dest = incall['destination']
     return false unless dest.is_a?(Hash) && dest['type'].to_s == 'group'
 
     raw_id = dest['group_id']
-    raw_id.to_s.strip.present? && Integer(raw_id, exception: false) == expected_group_id
+    return false if raw_id.to_s.strip.blank?
+
+    parsed_id = raw_id.is_a?(Integer) ? raw_id : Integer(raw_id.to_s.strip, 10, exception: false)
+    parsed_id == expected_group_id
   end
 
   def incall_extension_matches?(incall, context, binding, matched_did)

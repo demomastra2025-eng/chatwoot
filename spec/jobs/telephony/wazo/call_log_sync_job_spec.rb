@@ -6,6 +6,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
   let(:connection) do
     create(:telephony_provider_connection, provider_kind: 'wazo', status: 'active',
                                            metadata: { wazo_call_log_sync_enabled: true,
+                                                       wazo_group_id: 2,
                                                        wazo_call_log_sync_operator_extension: '101' })
   end
 

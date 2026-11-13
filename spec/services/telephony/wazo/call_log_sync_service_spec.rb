@@ -7,6 +7,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   let(:connection) do
     create(:telephony_provider_connection, account: account, provider_kind: 'wazo', status: 'active',
                                            metadata: { wazo_call_log_sync_enabled: true,
+                                                       wazo_group_id: 2,
                                                        wazo_call_log_sync_operator_extension: '101' })
   end
   let(:channel) do
@@ -51,8 +52,10 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     binding
     allow(client).to receive(:cdr).and_return('items' => [row])
     unless client.is_a?(Telephony::Wazo::ApiClient)
+      allow(client).to receive(:revoke_token!).and_return(true)
       allow(client).to receive(:incalls).and_return([
-                                                      { 'extensions' => [{ 'context' => 'owned-context', 'exten' => binding.phone_number }] }
+                                                      { 'destination' => { 'type' => 'group', 'group_id' => 2 },
+                                                        'extensions' => [{ 'context' => 'owned-context', 'exten' => binding.phone_number }] }
                                                     ])
     end
   end
@@ -192,7 +195,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
                                                         'destination' => { 'type' => 'group', 'group_id' => 42 } }
                                                     ])
       profile.destroy!
-      connection.update!(metadata: { wazo_call_log_sync_enabled: true })
+      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 42 })
     end
 
     it 'records an owned missed inbound call without an operator and deduplicates the CDR' do
@@ -282,7 +285,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     context "with confirmed offline #{direction} evidence" do
       before do
         profile.destroy!
-        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'owned-context' })
+        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'owned-context', wazo_group_id: 2 })
         allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => direction)])
       end
 
@@ -308,7 +311,10 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       end
 
       it 'rejects incall context matching only a foreign DID' do
-        allow(client).to receive(:incalls).and_return([{ 'extensions' => [{ 'context' => 'owned-context', 'exten' => '+77070009999' }] }])
+        allow(client).to receive(:incalls).and_return([
+                                                        { 'destination' => { 'type' => 'group', 'group_id' => 2 },
+                                                          'extensions' => [{ 'context' => 'owned-context', 'exten' => '+77070009999' }] }
+                                                      ])
         expect { service.perform }.not_to change(Telephony::CallSession, :count)
       end
     end
@@ -335,9 +341,12 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(account.telephony_call_sessions.last.status).to eq('completed')
   end
 
-  it 'missing configured operator still ingests DB internal offline schema with nil group' do
-    connection.update!(metadata: { wazo_call_log_sync_enabled: true })
-    allow(client).to receive(:incalls).and_return([{ 'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }])
+  it 'missing configured operator ingests DB internal offline schema when wazo_group_id matches incall' do
+    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2 })
+    allow(client).to receive(:incalls).and_return([
+                                                    { 'destination' => { 'type' => 'group', 'group_id' => 2 },
+                                                      'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }
+                                                  ])
     allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => 'internal', 'requested_context' => 'fake-incall',
                                                                             'requested_internal_exten' => nil)])
     service.perform
@@ -345,9 +354,43 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(account.telephony_call_sessions.last.answered_by).to be_nil
   end
 
+  [nil, '', 0, -1].each do |bad_group|
+    it "fails closed for wazo_group_id=#{bad_group.inspect} even on matching context and DID" do
+      meta = { wazo_call_log_sync_enabled: true }
+      meta[:wazo_group_id] = bad_group unless bad_group.nil?
+      connection.update!(metadata: meta)
+
+      [
+        [{ 'destination' => { 'type' => 'group', 'group_id' => 1 },
+           'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }],
+        [{ 'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }]
+      ].each do |incall_payload|
+        allow(client).to receive(:incalls).and_return(incall_payload)
+        allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => 'internal', 'requested_context' => 'fake-incall')])
+        expect { service.perform }.not_to change(Telephony::CallSession, :count)
+      end
+    end
+  end
+
+  it 'rejects foreign group_id and missing incall destination when wazo_group_id is configured' do
+    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2 })
+    [
+      [{ 'destination' => { 'type' => 'group', 'group_id' => 1 },
+         'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }],
+      [{ 'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }]
+    ].each do |incall_payload|
+      allow(client).to receive(:incalls).and_return(incall_payload)
+      allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => 'internal', 'requested_context' => 'fake-incall')])
+      expect { service.perform }.not_to change(Telephony::CallSession, :count)
+    end
+  end
+
   it 'connection incall context covers CDR without requested_context' do
-    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'fake-incall' })
-    allow(client).to receive(:incalls).and_return([{ 'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }])
+    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'fake-incall', wazo_group_id: 2 })
+    allow(client).to receive(:incalls).and_return([
+                                                    { 'destination' => { 'type' => 'group', 'group_id' => 2 },
+                                                      'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }
+                                                  ])
     allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => 'internal', 'requested_context' => nil)])
     expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
   end
@@ -362,6 +405,12 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   context 'with real ApiClient incall transport' do
     let(:client) { Telephony::Wazo::ApiClient.new(base_url: 'https://wazo-review.example.com', username: 'fiction', password: 'fiction', tenant_uuid: 'tenant-example') }
 
+    let!(:revoke_stub) do
+      stub_request(:delete, 'https://wazo-review.example.com/api/auth/0.1/token/fiction')
+        .with(headers: { 'X-Auth-Token' => 'fiction', 'Wazo-Tenant' => 'tenant-example' })
+        .to_return(status: 204, body: '')
+    end
+
     before do
       stub_request(:post, 'https://wazo-review.example.com/api/auth/0.1/token').to_return(status: 200, body: { data: { token: 'fiction' } }.to_json)
       allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => 'internal', 'requested_context' => 'fake-incall')])
@@ -371,13 +420,16 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     %w[inbound internal].each do |direction|
       it "uses owned DID and context from actual incalls JSON for #{direction}" do
         profile.destroy!
-        connection.update!(metadata: { wazo_call_log_sync_enabled: true })
+        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2 })
         allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => direction, 'requested_context' => 'fake-incall')])
         stub_request(:get, 'https://wazo-review.example.com/api/confd/1.1/incalls?limit=1000')
           .with(headers: { 'Wazo-Tenant' => 'tenant-example', 'X-Auth-Token' => 'fiction' }).to_return(
-            status: 200, body: { items: [{ extensions: [{ exten: binding.phone_number, context: 'fake-incall' }] }] }.to_json
+            status: 200,
+            body: { items: [{ destination: { type: 'group', group_id: 2 },
+                              extensions: [{ exten: binding.phone_number, context: 'fake-incall' }] }] }.to_json
           )
         expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
+        expect(revoke_stub).to have_been_requested.once
       end
     end
 
@@ -385,6 +437,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       stub_request(:get, 'https://wazo-review.example.com/api/confd/1.1/incalls?limit=1000').to_return(status: 403, body: '{}')
       expect { service.perform }.to raise_error(Telephony::Error) { |e| expect(e.code).to eq('WAZO_TENANT_FORBIDDEN') }
       expect(Rails.cache).not_to have_received(:write).with(service.send(:cursor_key), anything, anything)
+      expect(revoke_stub).to have_been_requested.once
     end
 
     it 'malformed incall response must preserve cursor instead of skipping rows' do
@@ -392,6 +445,70 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       expect { service.perform }.to raise_error(Telephony::Error) { |error| expect(error.code).to eq('WAZO_API_RESPONSE_INVALID') }
       expect(account.telephony_call_sessions.count).to eq(0)
       expect(Rails.cache).not_to have_received(:write).with(service.send(:cursor_key), anything, anything)
+      expect(revoke_stub).to have_been_requested.once
+    end
+  end
+
+  context 'with B2 token lifecycle cleanup' do
+    let(:real_client) do
+      Telephony::Wazo::ApiClient.new(base_url: 'https://wazo-b2.example.com', username: 'cdr-ro',
+                                     password: 'cdr-secret-password', tenant_uuid: 'tenant-example')
+    end
+
+    before do
+      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2, wazo_tenant_uuid: 'tenant-example' })
+      stub_request(:post, 'https://wazo-b2.example.com/api/auth/0.1/token')
+        .to_return(status: 200, body: { data: { token: 'b2-issued-tok-999' } }.to_json)
+    end
+
+    it 'revokes the issued token in ensure after a successful CDR sync' do
+      stub_request(:get, %r{https://wazo-b2\.example\.com/api/call-logd/1\.0/cdr\?})
+        .to_return(status: 200, body: { items: [row] }.to_json)
+      stub_request(:get, 'https://wazo-b2.example.com/api/confd/1.1/incalls?limit=1000')
+        .to_return(status: 200, body: { items: [{ destination: { type: 'group', group_id: 2 },
+                                                  extensions: [{ exten: binding.phone_number, context: 'owned-context' }] }] }.to_json)
+      delete_req = stub_request(:delete, 'https://wazo-b2.example.com/api/auth/0.1/token/b2-issued-tok-999')
+                   .with(headers: { 'X-Auth-Token' => 'b2-issued-tok-999', 'Wazo-Tenant' => 'tenant-example' })
+                   .to_return(status: 204, body: '')
+
+      described_class.new(connection: connection, client: real_client).perform
+      expect(delete_req).to have_been_requested.once
+    end
+
+    [
+      ['HTTP 500 on DELETE', { status: 500, body: 'secret-body-leak b2-issued-tok-999' }],
+      ['Faraday::TimeoutError on DELETE', Faraday::TimeoutError.new('timeout b2-issued-tok-999')]
+    ].each do |label, delete_outcome|
+      it "revokes token in ensure on /cdr HTTP 500 without masking WAZO_API_UNAVAILABLE (#{label})" do
+        stub_request(:get, %r{https://wazo-b2\.example\.com/api/call-logd/1\.0/cdr\?})
+          .to_return(status: 500, body: 'cdr-500-secret-body')
+        delete_req = stub_request(:delete, 'https://wazo-b2.example.com/api/auth/0.1/token/b2-issued-tok-999')
+                     .with(headers: { 'X-Auth-Token' => 'b2-issued-tok-999', 'Wazo-Tenant' => 'tenant-example' })
+        if delete_outcome.is_a?(Exception)
+          delete_req.to_raise(delete_outcome)
+        else
+          delete_req.to_return(delete_outcome)
+        end
+
+        logged_warnings = []
+        allow(Rails.logger).to receive(:warn) { |msg| logged_warnings << msg.to_s }
+
+        expect { described_class.new(connection: connection, client: real_client).perform }
+          .to raise_error(Telephony::Error) do |error|
+            expect(error.code).to eq('WAZO_API_UNAVAILABLE')
+            expect(error.message).not_to include('b2-issued-tok-999', 'cdr-500-secret-body', 'secret-body-leak')
+          end
+        expect(delete_req).to have_been_requested.once
+        expect(logged_warnings.join(' | ')).not_to include('b2-issued-tok-999', 'secret-body-leak', 'cdr-secret-password')
+      end
+    end
+
+    it 'does not instantiate ApiClient or make HTTP calls when sync is disabled' do
+      connection.update!(metadata: { wazo_call_log_sync_enabled: false, wazo_group_id: 2 })
+      expect(Telephony::Wazo::ApiClient).not_to receive(:for_connection)
+      described_class.new(connection: connection).perform
+      expect(WebMock).not_to have_requested(:post, %r{https://})
+      expect(WebMock).not_to have_requested(:delete, %r{https://})
     end
   end
 
@@ -495,9 +612,10 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
   context 'when the incall context comes from connection metadata' do
     before do
-      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'owned-context' })
+      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'owned-context', wazo_group_id: 2 })
       allow(client).to receive(:incalls).and_return([
-                                                      { 'extensions' => [{ 'context' => 'owned-context', 'exten' => binding.phone_number }] }
+                                                      { 'destination' => { 'type' => 'group', 'group_id' => 2 },
+                                                        'extensions' => [{ 'context' => 'owned-context', 'exten' => binding.phone_number }] }
                                                     ])
       allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => 'internal', 'requested_context' => context)])
     end
@@ -513,7 +631,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
       it 'still requires the incall DID to be owned' do
         allow(client).to receive(:incalls).and_return([
-                                                        { 'extensions' => [{ 'context' => 'owned-context', 'exten' => '+77070009999' }] }
+                                                        { 'destination' => { 'type' => 'group', 'group_id' => 2 },
+                                                          'extensions' => [{ 'context' => 'owned-context', 'exten' => '+77070009999' }] }
                                                       ])
         expect { service.perform }.not_to change(Telephony::CallSession, :count)
       end
