@@ -297,9 +297,11 @@ class Telephony::SipProfile < ApplicationRecord
     )
     result = nil
     with_browser_registration_lock(browser_instance_id) do
-      with_lock do
-        reload
-        result = browser_registration_lease_refusal(request) || grant_browser_registration_lease!(request)
+      with_operator_call_lock do
+        with_lock do
+          reload
+          result = browser_registration_lease_refusal(request) || grant_browser_registration_lease!(request)
+        end
       end
 
       release_other_users_in_browser!(browser_instance_id, user_id, occurred_at) if result[:acquired]
@@ -603,18 +605,27 @@ class Telephony::SipProfile < ApplicationRecord
     lease['browser_instance_id'].to_s == request.browser_instance_id.to_s && lease['user_id'].to_s == request.user_id.to_s
   end
 
+  def with_operator_call_lock(&)
+    return yield if user.blank?
+
+    account.account_users.find_by!(user_id: user_id).with_lock(&)
+  end
+
   def browser_registration_lease_refusal(request)
     lease = browser_registration_lease
     return blank_browser_registration_lease_refusal(request) if lease.blank?
+    return if lease['client_instance_id'].to_s == request.client_instance_id.to_s
+
+    if browser_call_in_progress?
+      return { acquired: false, registration_instance_id: lease['registration_instance_id'],
+               expires_at: lease['expires_at'], takeover_refused: LEASE_TAKEOVER_REFUSED_CALL_IN_PROGRESS }
+    end
     return unless browser_registration_lease_held_elsewhere?(lease, request)
 
     takeover = explicit_browser_lease_takeover?(lease, request) || same_browser_lease_takeover?(lease, request)
-    # A call in progress on the other computer is never cut.
-    return if takeover && !browser_call_in_progress?
+    return if takeover
 
-    refusal = { acquired: false, registration_instance_id: lease['registration_instance_id'], expires_at: lease['expires_at'] }
-    refusal[:takeover_refused] = LEASE_TAKEOVER_REFUSED_CALL_IN_PROGRESS if takeover
-    refusal
+    { acquired: false, registration_instance_id: lease['registration_instance_id'], expires_at: lease['expires_at'] }
   end
 
   def blank_browser_registration_lease_refusal(request)

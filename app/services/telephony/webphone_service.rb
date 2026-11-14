@@ -91,6 +91,14 @@ class Telephony::WebphoneService
   end
 
   def report_browser_sip_incoming!(user:, inbox:, params:)
+    account.account_users.find_by!(user_id: user.id).with_lock do
+      report_locked_browser_sip_incoming!(user: user, inbox: inbox, params: params)
+    end
+  end
+
+  private
+
+  def report_locked_browser_sip_incoming!(user:, inbox:, params:)
     provider = browser_sip_incoming_provider!(inbox)
     context = browser_sip_incoming_context(provider: provider, user: user, inbox: inbox, params: params)
     params = browser_sip_incoming_registration_context(context[:profile], params)
@@ -125,8 +133,6 @@ class Telephony::WebphoneService
 
     browser_sip_incoming_payload(call_session, decision, context[:profile])
   end
-
-  private
 
   attr_reader :account, :browser_instance_id, :observe_registration_lease, :lease_takeover
 

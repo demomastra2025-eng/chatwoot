@@ -1175,6 +1175,38 @@ describe('janusSipVoiceClient', () => {
     expect(client.janus).toBeNull();
   });
 
+  it.each(['hasActiveCall', 'pendingIncomingCall'])(
+    'preserves %s transport across rejected or failed presence, then retires when idle',
+    async callState => {
+      const client = createJanusSipVoiceClient();
+      client.sessionConfig =
+        JanusSipVoiceClientClass.normalizeSessionConfig(sipuniSession);
+      const detach = vi.fn();
+      const destroy = vi.fn();
+      client.janus = { destroy };
+      client.sipHandle = { detach, send: vi.fn() };
+      client.registered = true;
+      client.registrationInstanceId = 'registration-call-owner';
+      client.inboxId = 4769;
+      client[callState] = true;
+      updatePresenceMock.mockResolvedValue({
+        presence_update_accepted: false,
+        reason: 'sip_profile_registration_lease_owned_by_another_tab',
+      });
+      await client.refreshPresenceRegistration();
+      updatePresenceMock.mockRejectedValue(new Error('rails_unavailable'));
+      await client.refreshPresenceRegistration();
+      await client.refreshPresenceRegistration();
+      expect(client.registered).toBe(true);
+      expect(detach).not.toHaveBeenCalled();
+      expect(destroy).not.toHaveBeenCalled();
+      client[callState] = false;
+      await client.refreshPresenceRegistration();
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('retires the old Janus registration when its browser lease is fenced', async () => {
     const client = createJanusSipVoiceClient();
     const detach = vi.fn();

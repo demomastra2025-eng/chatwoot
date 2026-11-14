@@ -793,20 +793,17 @@ class WebphoneClient extends EventTarget {
       attempt: Number(baseState.attempt) || 0,
       blocked: Boolean(baseState.blocked),
     };
-    if (
-      isLineOpenElsewhere(state) ||
-      isLineOpenElsewhere(this.sessions[sessionKey])
-    ) {
-      // Only an explicit operator action may reclaim a displaced line.
-      this.clearNativeSessionRetry(sessionKey);
-      this.nativeSessionRetryState[sessionKey] = { ...state, blocked: true };
-      return;
-    }
     if (state.blocked) return;
 
     this.nativeSessionRetryState[sessionKey] = state;
     let delay = 0;
-    if (!immediate && state.credentialFailure) {
+    if (
+      isLineOpenElsewhere(state) ||
+      isLineOpenElsewhere(this.sessions[sessionKey])
+    ) {
+      // Probe Rails without takeover; only an expired/released lease can recover.
+      delay = 30_000;
+    } else if (!immediate && state.credentialFailure) {
       delay = WEBPHONE_NATIVE_SIP_CREDENTIAL_RETRY_DELAY_MS;
     } else if (!immediate) {
       delay = WebphoneClient.isNativeSipStandby(state)
@@ -1644,7 +1641,7 @@ class WebphoneClient extends EventTarget {
         this.clearNativeSessionRetry(sessionKey);
         this.nativeSessionRetryState[sessionKey] = {
           ...(this.nativeSessionConfigs[sessionKey] || {}),
-          blocked: true,
+          blocked: false,
           reason: WEBPHONE_LINE_ELSEWHERE_REASON,
         };
       }
@@ -1663,6 +1660,9 @@ class WebphoneClient extends EventTarget {
             ? 'sip_provider_credentials_failed'
             : error?.message || 'webphone_session_initialization_failed',
         });
+      }
+      if (isNative && isLineOpenElsewhere(error)) {
+        this.scheduleNativeSessionRetry(sessionKey);
       }
       throw error;
     }

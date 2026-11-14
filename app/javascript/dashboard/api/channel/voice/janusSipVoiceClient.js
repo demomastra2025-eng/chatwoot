@@ -3347,10 +3347,9 @@ export class JanusSipVoiceClient extends EventTarget {
         if (!this.isCurrentPresenceContext(context)) return payload;
 
         if (!JanusSipVoiceClient.isPresenceAcknowledged(payload)) {
-          this.transitionToUnregistered(
+          this.releaseTakenOverLine(
             payload?.reason || 'presence_lease_invalidated'
           );
-          this.retireRegistrationTransport();
         } else {
           this.presenceHeartbeatFailureCount = 0;
         }
@@ -3361,8 +3360,7 @@ export class JanusSipVoiceClient extends EventTarget {
 
         this.presenceHeartbeatFailureCount += 1;
         if (this.presenceHeartbeatFailureCount >= 2) {
-          this.transitionToUnregistered('presence_heartbeat_failed');
-          this.retireRegistrationTransport();
+          this.releaseTakenOverLine('presence_heartbeat_failed');
         }
         return null;
       })

@@ -688,7 +688,7 @@ describe('webphoneClient', () => {
     }
   });
 
-  it('keeps a competing tab passive until an explicit takeover', async () => {
+  it('passively recovers a displaced tab after the owner crashes and its lease expires', async () => {
     vi.useFakeTimers();
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const standbySession = {
@@ -714,7 +714,10 @@ describe('webphoneClient', () => {
       multi_session: true,
       sessions: [standbySession],
     });
-    getNativeWebphoneTokenMock.mockResolvedValueOnce(activeSession);
+    const expiresAt = Date.now() + 120_000;
+    getNativeWebphoneTokenMock.mockImplementation(async () =>
+      Date.now() > expiresAt ? activeSession : standbySession
+    );
     janusInitializeMock.mockImplementation(async session => ({
       provider: session.provider,
       sessionKey: session.sessionKey,
@@ -738,18 +741,12 @@ describe('webphoneClient', () => {
       ).toBeDefined();
       expect(
         WebphoneClient.nativeSessionRetryTimers['sip_profile:39']
-      ).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(getNativeWebphoneTokenMock).not.toHaveBeenCalled();
+      ).toBeDefined();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(4);
       expect(janusInitializeMock).not.toHaveBeenCalled();
-
-      await WebphoneClient.initializeDevice(4769, {
-        native: true,
-        takeover: true,
-      });
-      expect(getNativeWebphoneTokenMock).toHaveBeenCalledWith(4769, {
-        takeover: true,
-      });
+      expect(getNativeWebphoneTokenMock).toHaveBeenLastCalledWith(4769);
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(janusInitializeMock).toHaveBeenCalledTimes(1);
       expect(WebphoneClient.sessions['sip_profile:39']).toMatchObject({
         callingSupported: true,
@@ -772,7 +769,7 @@ describe('webphoneClient', () => {
     }
   });
 
-  it('stops a scheduled retry after the registered window loses its lease', async () => {
+  it('probes a lost lease passively without requesting takeover', async () => {
     vi.useFakeTimers();
     getNativeWebphoneTokenMock.mockResolvedValue({
       provider: 'sipuni',
@@ -793,24 +790,33 @@ describe('webphoneClient', () => {
       ...detail,
       reason: 'sip_profile_registration_lease_owned_by_another_tab',
     });
+    getNativeWebphoneTokenMock.mockResolvedValue({
+      provider: 'sipuni',
+      sip_profile_id: 39,
+      inbox_id: 4769,
+      calling_supported: false,
+      reason: 'sip_profile_registration_lease_owned_by_another_tab',
+    });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(
       WebphoneClient.nativeSessionRetryTimers['sip_profile:39']
-    ).toBeUndefined();
-    expect(
-      WebphoneClient.nativeSessionRetryState['sip_profile:39'].blocked
-    ).toBe(true);
-    expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(1);
+    ).toBeDefined();
+    expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(3);
+    expect(getNativeWebphoneTokenMock).toHaveBeenLastCalledWith(4769);
     vi.useRealTimers();
   });
 
-  it('does not retry a lease rejection during initial SIP registration', async () => {
+  it('recovers from a lease rejection during initial SIP registration', async () => {
     vi.useFakeTimers();
     getNativeWebphoneTokenMock.mockResolvedValue({
       provider: 'sipuni',
       sip_profile_id: 39,
       inbox_id: 4769,
       calling_supported: true,
+    });
+    janusInitializeMock.mockResolvedValue({
+      registered: true,
+      callingSupported: true,
     });
     janusInitializeMock.mockRejectedValueOnce(
       Object.assign(new Error('sip_profile_registration_lease_conflict'), {
@@ -824,11 +830,10 @@ describe('webphoneClient', () => {
     ).rejects.toThrow('sip_profile_registration_lease_conflict');
     expect(WebphoneClient.sessions['sip_profile:39'].registered).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(janusInitializeMock).toHaveBeenCalledTimes(1);
-    expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(1);
-    expect(
-      WebphoneClient.nativeSessionRetryState['sip_profile:39'].blocked
-    ).toBe(true);
+    expect(janusInitializeMock).toHaveBeenCalledTimes(2);
+    expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(2);
+    expect(getNativeWebphoneTokenMock).toHaveBeenLastCalledWith(4769);
+    expect(WebphoneClient.sessions['sip_profile:39'].registered).toBe(true);
     vi.useRealTimers();
   });
 

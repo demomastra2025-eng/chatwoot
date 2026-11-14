@@ -257,4 +257,68 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
       expect(profile.reload.metadata).to have_key('browser_registration_lease')
     end
   end
+
+  def expect_lease_owner(payload)
+    expect(profile.reload.metadata.dig('browser_registration_lease', 'registration_instance_id'))
+      .to eq(payload.fetch('registration_instance_id'))
+  end
+
+  def expect_call_transport_preserved(old_payload, call)
+    expect_lease_owner(old_payload)
+    status_before = call.status
+    post "/api/v1/accounts/#{account.id}/telephony/webphone/presence",
+         params: {
+           registered: true, inbox_id: profile.inbox_id, sip_profile_id: profile.id,
+           registration_config_version: profile.registration_config_version,
+           registration_instance_id: 'stale-tab-instance',
+           janus_session_id: 'stale-session', janus_handle_id: 'stale-handle'
+         }, headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'presence_update_accepted')).to be(false)
+    expect(call.reload.status).to eq(status_before)
+    expect_lease_owner(old_payload)
+  end
+
+  it 'expiry must not transfer an active-call lease' do
+    old = request_token(client_instance_id: 'tab-before', browser_instance_id: 'browser-shared')
+    register!(old)
+    call = create(
+      :telephony_call_session, account: account, status: 'in_progress',
+                               metadata: { 'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id } }
+    )
+    travel_to(3.minutes.from_now) do
+      [nil, true].each do |takeover|
+        result = request_token(client_instance_id: 'tab-after', browser_instance_id: 'browser-shared', takeover: takeover)
+        expect(result).to include('calling_supported' => false, 'takeover_refused' => 'call_in_progress')
+        expect_call_transport_preserved(old, call)
+      end
+    end
+  end
+
+  it 'native inbound ringing must block a takeover before the claim' do
+    old = request_token(client_instance_id: 'tab-before', browser_instance_id: 'browser-shared')
+    register!(old)
+    call = create(
+      :telephony_call_session, account: account, inbox: channel.inbox,
+                               number_binding: Telephony::NumberBinding.find_by!(account: account, inbox: channel.inbox),
+                               status: 'ringing', direction: 'inbound',
+                               metadata: { 'metadata' => { 'source' => 'browser_janus_sip', 'telephony_sip_profile_id' => profile.id,
+                                                           'target_sip_profile_id' => profile.id, 'target_user_id' => operator.id } }
+    )
+    result = request_token(client_instance_id: 'tab-after', browser_instance_id: 'browser-other', takeover: true)
+    expect(result).to include('calling_supported' => false, 'takeover_refused' => 'call_in_progress')
+    expect_call_transport_preserved(old, call)
+  end
+
+  it 'displaced owner cannot reclaim after a crash until TTL' do
+    register!(request_token(client_instance_id: 'tab-before', browser_instance_id: 'browser-shared'))
+    register!(request_token(client_instance_id: 'tab-after', browser_instance_id: 'browser-shared', takeover: true))
+    result = request_token(client_instance_id: 'tab-before', browser_instance_id: 'browser-shared')
+    expect(result).to include('calling_supported' => false)
+    travel_to(3.minutes.from_now) do
+      recovered = request_token(client_instance_id: 'tab-before', browser_instance_id: 'browser-shared')
+      expect(recovered).to include('calling_supported' => true)
+      expect(register!(recovered)).to eq(:updated)
+      expect(profile.reload).to be_registered_for_routing
+    end
+  end
 end

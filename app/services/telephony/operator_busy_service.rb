@@ -20,13 +20,18 @@ class Telephony::OperatorBusyService
     end
 
     def profile_user_ids(account, rows, user_ids)
-      profile_ids = rows.filter_map { |_, _, metadata| hash_from(metadata, 'operator_claim')['sip_profile_id'] }
+      profile_ids = rows.flat_map do |_, direction, metadata|
+        ids = [hash_from(metadata, 'operator_claim')['sip_profile_id']]
+        ids += hash_from(metadata, 'metadata').values_at('target_sip_profile_id', 'telephony_sip_profile_id') if direction == 'inbound'
+        ids.compact
+      end
       account.telephony_sip_profiles.human_operator.where(id: profile_ids, user_id: user_ids).pluck(:user_id)
     end
 
     def claimed_user_ids(rows)
       rows.flat_map do |_, direction, metadata|
         ids = [hash_from(metadata, 'operator_claim')['user_id']]
+        ids << hash_from(metadata, 'metadata')['target_user_id'] if direction == 'inbound'
         if direction == 'outbound'
           ids << hash_from(metadata, 'operator_identity')['user_id']
           ids << hash_from(metadata, 'metadata')['chatwoot_user_id']
@@ -116,6 +121,8 @@ class Telephony::OperatorBusyService
     scope.where(
       <<~SQL.squish,
         telephony_call_sessions.metadata -> 'operator_claim' ->> 'user_id' = :user_id OR
+        (telephony_call_sessions.direction = 'inbound' AND
+         telephony_call_sessions.metadata -> 'metadata' ->> 'target_user_id' = :user_id) OR
         (
           telephony_call_sessions.direction = 'outbound' AND
           (
@@ -132,7 +139,14 @@ class Telephony::OperatorBusyService
     profile_ids = account.telephony_sip_profiles.human_operator.where(user_id: user.id).pluck(:id)
     return if profile_ids.blank?
 
-    scope.where("telephony_call_sessions.metadata -> 'operator_claim' ->> 'sip_profile_id' IN (?)", profile_ids.map(&:to_s)).first
+    scope.where(
+      <<~SQL.squish, profile_ids: profile_ids.map(&:to_s)
+        telephony_call_sessions.metadata -> 'operator_claim' ->> 'sip_profile_id' IN (:profile_ids) OR
+        (telephony_call_sessions.direction = 'inbound' AND
+         (telephony_call_sessions.metadata -> 'metadata' ->> 'target_sip_profile_id' IN (:profile_ids) OR
+          telephony_call_sessions.metadata -> 'metadata' ->> 'telephony_sip_profile_id' IN (:profile_ids)))
+      SQL
+    ).first
   end
 
   def busy_whatsapp_call

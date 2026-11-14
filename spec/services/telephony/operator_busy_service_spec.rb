@@ -30,6 +30,20 @@ RSpec.describe Telephony::OperatorBusyService do
   end
 
   describe '#busy?' do
+    %w[target_user_id target_sip_profile_id telephony_sip_profile_id].each do |key|
+      it "protects pre-claim native ringing identified by #{key}" do
+        profile = create(:telephony_sip_profile, account: account, user: user)
+        value = key == 'target_user_id' ? user.id : profile.id
+        call = create(:telephony_call_session, account: account, status: 'ringing', direction: 'inbound',
+                                               metadata: { 'metadata' => { key => value } })
+
+        expect(service.busy?).to be(true)
+        expect(described_class.busy_user_ids(account: account, user_ids: [user.id])).to eq([user.id])
+        call.update!(status: 'completed')
+        expect(described_class.new(account: account, user: user).busy?).to be(false)
+      end
+    end
+
     it 'is false when the operator has no active call' do
       expect(service.busy?).to be(false)
     end
