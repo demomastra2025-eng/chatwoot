@@ -5,6 +5,7 @@ import { nextTick, reactive } from 'vue';
 const { runtime, referencesStore } = vi.hoisted(() => ({
   runtime: {
     accountId: null,
+    accountTimezone: 'Asia/Almaty',
     dispatch: vi.fn(),
     routeQuery: {},
     routeParams: null,
@@ -93,6 +94,9 @@ vi.mock('dashboard/composables/store', async () => {
       const values = {
         getCurrentAccountId: runtime.accountId,
         getCurrentUser: { __v_isRef: true, value: { id: 1 } },
+        'accounts/getAccount': ref(() => ({
+          settings: { reporting_timezone: runtime.accountTimezone },
+        })),
         'agents/getAgents': {
           __v_isRef: true,
           value: [{ id: 1, name: 'Agent' }],
@@ -175,6 +179,7 @@ const boardMeta = (overrides = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runtime.accountTimezone = 'Asia/Almaty';
   localStorage.clear();
   sessionStorage.clear();
   runtime.accountId.value = 1;
@@ -1834,4 +1839,45 @@ it('renders active filter chips inside the search trigger without a separate Fil
   const chipsStub = wrapper.findComponent({ name: 'CrmDealFilterChips' });
   expect(chipsStub.exists()).toBe(true);
   expect(trigger.contains(chipsStub.element)).toBe(true);
+});
+
+it.each([
+  ['invalid/timezone', 'Asia/Almaty'],
+  ['Eastern Time (US & Canada)', 'America/New_York'],
+  ['', 'Asia/Almaty'],
+  [undefined, 'Asia/Almaty'],
+  ['Europe/Berlin', 'Europe/Berlin'],
+])(
+  'resolves the Deal page workspace timezone for %s',
+  async (configured, expected) => {
+    runtime.accountTimezone = configured;
+    const { state } = await mountPage();
+    expect(state.workspaceTimezone).toBe(expected);
+  }
+);
+
+it('prefers canonical server timezone in list metadata', async () => {
+  CrmDealsAPI.get.mockResolvedValueOnce(
+    response([deal(1)], boardMeta({ workspace_timezone: 'America/New_York' }))
+  );
+  const { state } = await mountPage();
+  expect(state.workspaceTimezone).toBe('America/New_York');
+});
+
+it('uses show metadata when opening a deep-linked deal without a list', async () => {
+  runtime.routeParams.dealId = '11';
+  CrmDealsAPI.show.mockResolvedValueOnce(
+    response(deal(11), { workspace_timezone: 'America/New_York' })
+  );
+  const { state, wrapper } = await mountPage({
+    CrmTimelineFeed: {
+      name: 'CrmTimelineFeed',
+      props: ['timeZone'],
+      template: '<div />',
+    },
+  });
+  expect(CrmDealsAPI.get).not.toHaveBeenCalled();
+  expect(state.workspaceTimezone).toBe('America/New_York');
+  const timeline = wrapper.findComponent({ name: 'CrmTimelineFeed' });
+  expect(timeline.props('timeZone')).toBe('America/New_York');
 });

@@ -96,25 +96,26 @@ RSpec.describe 'CRM Task Activity API', type: :request do
     end
     create(:crm_event, account: account, eventable: task, actor: nil, actor_kind: 'System', event_type: 'task_updated')
 
+    auth_headers = headers
     actor_ids = actors.map(&:id)
     user_queries = []
     subscriber = lambda do |_name, _start, _finish, _id, payload|
       sql = payload[:sql].to_s
-      next unless sql.match?(/SELECT .* FROM "users"/)
-      next unless payload[:binds].map(&:value_for_database).intersect?(actor_ids)
+      next unless sql.match?(/\ASELECT "users"\.\* FROM "users" WHERE "users"\."id" (?:IN |= )/)
+      next unless payload[:binds].any? { |bind| bind.name == 'id' && actor_ids.include?(bind.value_for_database) }
 
       user_queries << sql
     end
 
     ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
-      get "#{task_path}/#{task.id}/timeline", headers: headers, as: :json
+      get "#{task_path}/#{task.id}/timeline", headers: auth_headers, as: :json
     end
 
     expect(response).to have_http_status(:ok)
     events = response.parsed_body.fetch('payload').select { |item| item['item_type'] == 'event' }
     actor_names = events.map { |item| item.dig('payload', 'actor', 'name') }
     expect(actor_names).to include('Actor 0', 'Actor 1', 'Actor 2', 'Actor 3', nil)
-    expect(user_queries.size).to be <= 1
+    expect(user_queries.size).to eq(1)
   end
 
   it 'hides historical foreign actors in task detail and timeline responses' do

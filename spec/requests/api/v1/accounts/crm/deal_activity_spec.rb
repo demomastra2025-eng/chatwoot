@@ -11,6 +11,17 @@ RSpec.describe 'CRM Deal Activity API', type: :request do
     Crm::Bootstrap::AccountService.new(account: account).perform
   end
 
+  it 'returns canonical workspace timezone for lists and deep-linked deals' do
+    account.update!(settings: account.settings.merge('reporting_timezone' => 'Eastern Time (US & Canada)'))
+    deal = create(:crm_deal, account: account)
+
+    [deal_path, "#{deal_path}/#{deal.id}"].each do |path|
+      get path, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig('meta', 'workspace_timezone')).to eq('America/New_York')
+    end
+  end
+
   it 'creates, updates, lists, and soft-deletes deal comments' do
     deal = create(:crm_deal, account: account, company: create(:company, account: account))
     comments_path = "#{deal_path}/#{deal.id}/comments"
@@ -103,24 +114,25 @@ RSpec.describe 'CRM Deal Activity API', type: :request do
     end
     create(:crm_event, account: account, eventable: deal, actor: nil, actor_kind: 'System', event_type: 'deal_waiting_cleared')
 
+    auth_headers = headers
     actor_ids = actors.map(&:id)
     user_queries = []
     subscriber = lambda do |_name, _start, _finish, _id, payload|
       sql = payload[:sql].to_s
-      next unless sql.match?(/SELECT .* FROM "users"/)
-      next unless payload[:binds].map(&:value_for_database).intersect?(actor_ids)
+      next unless sql.match?(/\ASELECT "users"\.\* FROM "users" WHERE "users"\."id" (?:IN |= )/)
+      next unless payload[:binds].any? { |bind| bind.name == 'id' && actor_ids.include?(bind.value_for_database) }
 
       user_queries << sql
     end
 
     ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
-      get "#{deal_path}/#{deal.id}/timeline", headers: headers, as: :json
+      get "#{deal_path}/#{deal.id}/timeline", headers: auth_headers, as: :json
     end
 
     expect(response).to have_http_status(:ok)
     events = response.parsed_body.fetch('payload').select { |item| item['item_type'] == 'event' }
     actor_names = events.map { |item| item.dig('payload', 'actor', 'name') }
     expect(actor_names).to include('Deal Actor 0', 'Deal Actor 1', 'Deal Actor 2', 'Deal Actor 3', nil)
-    expect(user_queries.size).to be <= 1
+    expect(user_queries.size).to eq(1)
   end
 end

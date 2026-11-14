@@ -49,11 +49,8 @@ RSpec.describe Crm::Task do
     it 'exposes inferred expand fields for a row committed by an old writer' do
       task = create(:crm_task, account: account, activity_type: 'task')
       task_type = task.task_type
-      # rubocop:disable Rails/SkipsModelValidations -- Simulates a mixed-version writer against the expand schema.
-      task.update_columns(task_type_id: nil, context_kind: nil)
-      # rubocop:enable Rails/SkipsModelValidations
-
-      task.reload
+      # The contract schema forbids NULL; hydrate a historical expand-schema row.
+      task = described_class.instantiate(task.attributes.merge('task_type_id' => nil, 'context_kind' => nil))
 
       expect(task.effective_context_kind).to eq('personal')
       expect(task.effective_task_type).to eq(task_type)

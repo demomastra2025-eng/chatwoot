@@ -2360,3 +2360,21 @@ it('renders cancelled task actor summary using assignee fallback or unknown acto
     actorLine: expect.stringContaining('CRM.TASKS.LIFECYCLE.CANCELLED_BY_AT'),
   });
 });
+
+it.each([
+  ['invalid/timezone', 'Asia/Almaty'],
+  ['Eastern Time (US & Canada)', 'America/New_York'],
+  ['', 'Asia/Almaty'],
+  [undefined, 'Asia/Almaty'],
+  ['Europe/Berlin', 'Europe/Berlin'],
+])(
+  'resolves the Task page workspace timezone for %s',
+  async (configured, expected) => {
+    runtime.accountTimezone = configured;
+    const { state } = await mountEditor('page');
+    state.tasksMeta = {};
+    expect(state.workspaceTimezone).toBe(expected);
+    state.tasksMeta = { workspaceTimezone: 'America/New_York' };
+    expect(state.workspaceTimezone).toBe('America/New_York');
+  }
+);

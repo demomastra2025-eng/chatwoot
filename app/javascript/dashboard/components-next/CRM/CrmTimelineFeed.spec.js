@@ -330,12 +330,45 @@ describe('CrmTimelineFeed', () => {
         { eventType: 'deal_waiting_set' },
         { timeZone }
       );
-      expect(wrapper.text()).toContain(
-        expectedTimestamp(
-          'ru-RU',
-          Intl.DateTimeFormat().resolvedOptions().timeZone
-        )
+      expect(wrapper.text()).toContain(expectedTimestamp('ru-RU'));
+    }
+  );
+
+  it.each([
+    ['invalid/timezone', 'Asia/Almaty', '15:00'],
+    ['Eastern Time (US & Canada)', 'America/New_York', '05:00'],
+    ['', 'Asia/Almaty', '15:00'],
+    [undefined, 'Asia/Almaty', '15:00'],
+    ['Europe/Berlin', 'Europe/Berlin', '11:00'],
+    ['Almaty', 'Asia/Almaty', '15:00'],
+    ['Astana', 'Asia/Almaty', '15:00'],
+  ])(
+    'keeps Task and Deal timestamps identical for %s',
+    (configured, canonical, clock) => {
+      const event = { eventType: 'task_completed', actor: { name: 'Actor' } };
+      const task = mountEvent(event, { timeZone: canonical });
+      const deal = mountEvent(
+        event,
+        { accountId: 74, timeZone: '' },
+        {
+          config: {
+            globalProperties: {
+              $store: {
+                getters: {
+                  'accounts/getAccount': () => ({
+                    settings: { reporting_timezone: configured },
+                  }),
+                },
+              },
+            },
+          },
+        }
       );
+      const explicit = mountEvent(event, { timeZone: configured });
+      expect(task.text()).toContain(clock);
+      expect(deal.text()).toBe(task.text());
+      expect(explicit.text()).toBe(task.text());
+      [task, deal, explicit].forEach(wrapper => wrapper.unmount());
     }
   );
 
@@ -380,12 +413,7 @@ describe('CrmTimelineFeed', () => {
         },
       }
     );
-    expect(wrapper.text()).toContain(
-      expectedTimestamp(
-        'ru-RU',
-        Intl.DateTimeFormat().resolvedOptions().timeZone
-      )
-    );
+    expect(wrapper.text()).toContain(expectedTimestamp('ru-RU'));
   });
 
   it.each([

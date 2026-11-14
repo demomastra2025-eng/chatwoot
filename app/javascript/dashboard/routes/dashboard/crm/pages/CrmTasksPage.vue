@@ -11,6 +11,7 @@ import {
 import { format } from 'date-fns';
 import { utcToZonedTime, zonedTimeToUtc } from 'date-fns-tz';
 import { useDebounceFn, useLocalStorage } from '@vueuse/core';
+import { resolveWorkspaceTimezone } from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 
@@ -267,19 +268,9 @@ const workspaceTimezone = computed(() => {
     typeof getAccount.value === 'function'
       ? getAccount.value(Number(accountId.value))
       : null;
-  const configured = account?.settings?.reporting_timezone;
-  if (tasksMeta.value.workspaceTimezone)
-    return tasksMeta.value.workspaceTimezone;
-  if (!configured) return 'Asia/Almaty';
-
-  try {
-    const supportedTimezone = new Intl.DateTimeFormat('en-US', {
-      timeZone: configured,
-    }).resolvedOptions().timeZone;
-    return supportedTimezone ? configured : 'Asia/Almaty';
-  } catch {
-    return 'Asia/Almaty';
-  }
+  return resolveWorkspaceTimezone(
+    tasksMeta.value.workspaceTimezone || account?.settings?.reporting_timezone
+  );
 });
 
 const canManageTasks = computed(() =>

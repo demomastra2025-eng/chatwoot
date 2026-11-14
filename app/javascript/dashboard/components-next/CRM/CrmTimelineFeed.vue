@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { resolveWorkspaceTimezone } from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
 import { useStore } from 'dashboard/composables/store';
 
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -84,14 +85,11 @@ const workspaceTimezone = computed(() => {
       const account = store?.getters?.['accounts/getAccount']?.(
         Number(props.accountId || store?.getters?.getCurrentAccountId)
       );
-      timeZone =
-        account?.settings?.reporting_timezone ||
-        (account ? 'Asia/Almaty' : undefined);
+      timeZone = account?.settings?.reporting_timezone;
     }
-    return new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions()
-      .timeZone;
+    return resolveWorkspaceTimezone(timeZone);
   } catch {
-    return undefined;
+    return resolveWorkspaceTimezone();
   }
 });
 

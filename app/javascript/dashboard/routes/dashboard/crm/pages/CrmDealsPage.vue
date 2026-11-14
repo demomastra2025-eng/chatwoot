@@ -10,6 +10,7 @@ import {
   watch,
 } from 'vue';
 import { useDebounceFn, useLocalStorage, useNow } from '@vueuse/core';
+import { resolveWorkspaceTimezone } from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
 import { useI18n } from 'vue-i18n';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
@@ -311,6 +312,13 @@ function formatConversationDisplayLabel(value) {
 }
 
 const accountId = useMapGetter('getCurrentAccountId');
+const getAccount = useMapGetter('accounts/getAccount');
+const workspaceTimezone = computed(() => {
+  const account = getAccount.value?.(Number(accountId.value));
+  return resolveWorkspaceTimezone(
+    dealsMeta.value.workspaceTimezone || account?.settings?.reporting_timezone
+  );
+});
 const agents = useMapGetter('agents/getAgents');
 const currentUser = useMapGetter('getCurrentUser');
 const teams = useMapGetter('teams/getTeams');
@@ -3809,6 +3817,7 @@ const openDealFromRoute = async isCurrent => {
     if (!deal) {
       const { data } = await CrmDealsAPI.show(dealId);
       if (!isCurrent()) return;
+      dealsMeta.value = { ...dealsMeta.value, ...normalizeMeta(data) };
       deal = normalizePayload(data);
     }
     if (!isCurrent()) return;
@@ -5177,6 +5186,7 @@ watch(
                   >
                     <CrmTimelineFeed
                       :account-id="accountId"
+                      :time-zone="workspaceTimezone"
                       :items="timelineItems"
                       :error="ui.timelineError"
                       :is-loading="ui.isTimelineLoading"

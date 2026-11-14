@@ -43,7 +43,7 @@ class Api::V1::Accounts::Crm::DealsController < Api::V1::Accounts::Crm::BaseCont
 
     render_payload(
       paginated_deals.map { |deal| ::Crm::PayloadBuilder.deal(deal, catalog_snapshot: catalog_snapshot) },
-      meta: pagination_meta(deals, paginated_deals)
+      meta: pagination_meta(deals, paginated_deals).merge(workspace_timezone: ::Crm::WorkspaceTimezone.resolve(Current.account))
     )
   end
 
@@ -66,7 +66,7 @@ class Api::V1::Accounts::Crm::DealsController < Api::V1::Accounts::Crm::BaseCont
 
   def show
     authorize @deal
-    render_payload(::Crm::PayloadBuilder.deal(@deal))
+    render_payload(::Crm::PayloadBuilder.deal(@deal), meta: { workspace_timezone: ::Crm::WorkspaceTimezone.resolve(Current.account) })
   end
 
   def appointment_options
