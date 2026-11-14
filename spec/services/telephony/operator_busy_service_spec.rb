@@ -140,6 +140,90 @@ RSpec.describe Telephony::OperatorBusyService do
     end
   end
 
+  describe 'status-aware freshness in individual and batched availability' do
+    def expect_availability(busy)
+      expect(service.busy?).to be(busy)
+      expect(service.busy_details.present?).to be(busy)
+      expect(described_class.busy_user_ids(account: account, user_ids: [user.id])).to eq(busy ? [user.id] : [])
+    end
+
+    stale_starts = [nil, 2.days]
+    stale_statuses = %w[ringing in_progress]
+    %i[call telephony_call_session].each do |factory|
+      context "with #{factory}" do
+        let(:call) do
+          attributes = if factory == :call
+                         { accepted_by_agent_id: user.id, provider: :whatsapp }
+                       else
+                         { metadata: { 'operator_claim' => { 'user_id' => user.id } } }
+                       end
+          create(factory, account: account, **attributes)
+        end
+
+        stale_statuses.each do |status|
+          stale_starts.each do |started_ago|
+            it "ignores multi-day #{status} with started_at #{started_ago.inspect}" do
+              call.update!(status: status, created_at: 3.days.ago, updated_at: 2.days.ago,
+                           started_at: started_ago&.ago)
+              expect_availability(false)
+            end
+          end
+        end
+
+        [
+          ['ringing', nil, 3.minutes, true],
+          ['ringing', nil, 3.minutes + 1.second, false],
+          ['in_progress', nil, 4.hours, true],
+          ['in_progress', nil, 4.hours + 1.second, false],
+          ['in_progress', 90.minutes, 2.days, true],
+          ['in_progress', 3.hours, 2.days, true],
+          ['in_progress', 2.days, 30.seconds, true]
+        ].each do |status, started_ago, updated_ago, busy|
+          it "uses the correct freshness window for #{status}, start #{started_ago}, update #{updated_ago}" do
+            freeze_time do
+              call.update!(status: status, created_at: 3.days.ago, updated_at: updated_ago.ago,
+                           started_at: started_ago&.ago)
+              expect_availability(busy)
+            end
+          end
+        end
+
+        it 'protects an answered call with no start using its creation time' do
+          call.update!(status: 'in_progress', started_at: nil, created_at: 90.minutes.ago, updated_at: 2.days.ago)
+          expect_availability(true)
+        end
+      end
+    end
+
+    Telephony::CallSession::ACTIVE_STATUS_VALUES.each do |status|
+      it "applies freshness to SIP status #{status}, including legacy aliases" do
+        call = create(:telephony_call_session, account: account,
+                                               metadata: { 'operator_claim' => { 'user_id' => user.id } })
+        answered = Telephony::CallSession.normalize_status(status) == 'in_progress'
+        # Legacy aliases must bypass the model normalization callback.
+        # rubocop:disable Rails/SkipsModelValidations
+        call.update_columns(status: status, created_at: 2.days.ago, started_at: nil,
+                            updated_at: (answered ? 4.hours + 1.second : 3.minutes + 1.second).ago)
+        expect_availability(false)
+        call.update_columns(updated_at: 30.seconds.ago)
+        # rubocop:enable Rails/SkipsModelValidations
+        expect(described_class.new(account: account, user: user).busy?).to be(true)
+        expect(described_class.busy_user_ids(account: account, user_ids: [user.id])).to eq([user.id])
+      end
+    end
+
+    %w[target_user_id target_sip_profile_id telephony_sip_profile_id].each do |key|
+      it "ignores stale native inbound #{key}" do
+        profile = create(:telephony_sip_profile, account: account, user: user)
+        value = key == 'target_user_id' ? user.id : profile.id
+        create(:telephony_call_session, account: account, status: 'ringing', direction: 'inbound',
+                                        created_at: 4.minutes.ago, updated_at: 4.minutes.ago,
+                                        metadata: { 'metadata' => { key => value } })
+        expect_availability(false)
+      end
+    end
+  end
+
   describe '#with_lock' do
     it 'raises a controlled conflict before yielding when the operator is busy' do
       create(

@@ -207,6 +207,61 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
     end
   end
 
+  describe 'expired browser lease with historical or live call rows' do
+    def create_busy_row(factory, status:, started_ago:, updated_ago:)
+      attributes = if factory == :call
+                     { accepted_by_agent_id: operator.id, provider: :whatsapp }
+                   else
+                     { direction: 'inbound', metadata: {
+                       'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id },
+                       'metadata' => { 'target_user_id' => operator.id, 'target_sip_profile_id' => profile.id,
+                                       'telephony_sip_profile_id' => profile.id }
+                     } }
+                   end
+      call = create(factory, account: account, status: status, **attributes)
+      call.update!(created_at: 3.days.ago, started_at: started_ago&.ago, updated_at: updated_ago.ago)
+      call
+    end
+
+    takeover_modes = [nil, true]
+    %i[call telephony_call_session].each do |factory|
+      takeover_modes.each do |takeover|
+        context "with #{factory} during #{takeover ? 'explicit takeover' : 'passive recovery'}" do
+          [
+            ['ringing', nil, 2.days],
+            ['ringing', 2.days, 4.minutes],
+            ['in_progress', nil, 2.days],
+            ['in_progress', 2.days, 5.hours]
+          ].each do |status, started_ago, updated_ago|
+            it "recovers from stale #{status} with start #{started_ago.inspect}" do
+              register!(request_token(client_instance_id: 'old-tab', browser_instance_id: 'old-browser'))
+              travel_to(3.minutes.from_now) do
+                create_busy_row(factory, status: status, started_ago: started_ago, updated_ago: updated_ago)
+                result = request_token(client_instance_id: 'new-tab', browser_instance_id: 'new-browser', takeover: takeover)
+                expect(result).to include('calling_supported' => true)
+                expect(register!(result)).to eq(:updated)
+                expect_lease_owner(result)
+              end
+            end
+          end
+
+          [['ringing', nil, 30.seconds], ['in_progress', 90.minutes, 2.days]].each do |status, started_ago, updated_ago|
+            it "protects live #{status} despite an expired browser lease" do
+              old = request_token(client_instance_id: 'old-tab', browser_instance_id: 'old-browser')
+              register!(old)
+              travel_to(3.minutes.from_now) do
+                call = create_busy_row(factory, status: status, started_ago: started_ago, updated_ago: updated_ago)
+                result = request_token(client_instance_id: 'new-tab', browser_instance_id: 'new-browser', takeover: takeover)
+                expect(result).to include('calling_supported' => false, 'takeover_refused' => 'call_in_progress')
+                expect_call_transport_preserved(old, call)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
   describe 'releasing the line from a closing tab' do
     it 'frees the line with the release key alone, so another computer gets it on its next retry' do
       old_payload = request_token(client_instance_id: 'tab-pc-1', browser_instance_id: 'browser-pc-1')

@@ -1,15 +1,33 @@
 class Telephony::OperatorBusyService
+  PRE_ANSWER_FRESH_FOR = 3.minutes
+  ANSWERED_FRESH_FOR = 4.hours
+  ANSWERED_STATUSES = (['in_progress'] + Telephony::CallSession::STATUS_ALIASES.select { |_, value| value == 'in_progress' }.keys).freeze
+
   class << self
     def busy_user_ids(account:, user_ids:, excluding_telephony_call_ref: nil)
       user_ids = Array(user_ids).compact.map(&:to_i).uniq
       return [] if user_ids.blank?
 
-      sessions = account.telephony_call_sessions.active
+      sessions = fresh_active_scope(account.telephony_call_sessions.active)
       sessions = sessions.where.not(external_call_ref: excluding_telephony_call_ref) if excluding_telephony_call_ref.present?
       rows = sessions.pluck(:agent_binding_id, :direction, :metadata)
 
       (binding_user_ids(account, rows, user_ids) + profile_user_ids(account, rows, user_ids) +
         claimed_user_ids(rows) + accepted_call_user_ids(account, user_ids)).uniq & user_ids
+    end
+
+    # Availability must not depend on asynchronous provider-specific cleanup.
+    def fresh_active_scope(scope)
+      table = scope.klass.quoted_table_name
+      scope.where(
+        <<~SQL.squish,
+          (#{table}.status NOT IN (:answered) AND COALESCE(#{table}.updated_at, #{table}.created_at) >= :pre_answer_since) OR
+          (#{table}.status IN (:answered) AND
+           GREATEST(COALESCE(#{table}.started_at, #{table}.created_at),
+                    COALESCE(#{table}.updated_at, #{table}.created_at)) >= :answered_since)
+        SQL
+        answered: ANSWERED_STATUSES, pre_answer_since: PRE_ANSWER_FRESH_FOR.ago, answered_since: ANSWERED_FRESH_FOR.ago
+      )
     end
 
     private
@@ -43,7 +61,7 @@ class Telephony::OperatorBusyService
     def accepted_call_user_ids(account, user_ids)
       return [] unless defined?(Call)
 
-      account.calls.active.where(accepted_by_agent_id: user_ids).distinct.pluck(:accepted_by_agent_id)
+      fresh_active_scope(account.calls.active).where(accepted_by_agent_id: user_ids).distinct.pluck(:accepted_by_agent_id)
     end
 
     def hash_from(value, key)
@@ -113,7 +131,7 @@ class Telephony::OperatorBusyService
   end
 
   def active_telephony_scope
-    scope = account.telephony_call_sessions.active
+    scope = self.class.fresh_active_scope(account.telephony_call_sessions.active)
     excluding_telephony_call.present? ? scope.where.not(id: excluding_telephony_call.id) : scope
   end
 
@@ -153,7 +171,7 @@ class Telephony::OperatorBusyService
     return @busy_whatsapp_call if defined?(@busy_whatsapp_call)
     return @busy_whatsapp_call = nil unless defined?(Call)
 
-    scope = account.calls.active_for_agent(user.id)
+    scope = self.class.fresh_active_scope(account.calls.active_for_agent(user.id))
     scope = scope.where.not(id: excluding_whatsapp_call.id) if excluding_whatsapp_call.present?
     @busy_whatsapp_call = scope.first
   end
