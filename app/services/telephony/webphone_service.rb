@@ -74,7 +74,7 @@ class Telephony::WebphoneService
     end
 
     outcome = update_browser_registration(operator_identity.record, registered, registration_context, registration_failure)
-    presence_update_payload(inbox, operator_identity, outcome)
+    presence_update_payload(inbox, operator_identity, outcome, registration_context)
   end
 
   # The beacon of a closing (or signed-out) tab: no user session, only the
@@ -420,6 +420,7 @@ class Telephony::WebphoneService
     granted = lease[:acquired] ? lease : {}
 
     {
+      registered: lease[:acquired] && profile.registered_for_routing?,
       session_key: session_key,
       sessionKey: session_key,
       sip_profile_id: profile.id,
@@ -545,12 +546,16 @@ class Telephony::WebphoneService
     )
   end
 
-  def presence_update_payload(inbox, operator_identity, outcome)
+  def presence_update_payload(inbox, operator_identity, outcome, context)
     payload = presence_payload(inbox, operator_identity)
     return payload.merge(presence_update_accepted: true) if outcome == :updated
 
     reason = outcome == :conflict ? 'sip_profile_registration_lease_conflict' : 'sip_profile_registration_context_stale'
-    payload.merge(presence_update_accepted: false, reason: reason)
+    profile = operator_identity.record
+    lease_id = profile.metadata.to_h.dig('browser_registration_lease', 'registration_instance_id')
+    incoming_id = context.to_h.with_indifferent_access.values_at(:registration_instance_id, :registrationInstanceId).find(&:present?)
+    reason = LINE_ELSEWHERE_REASON if lease_id.present? && lease_id.to_s != incoming_id.to_s && profile.browser_registration_lease_valid?(lease_id)
+    payload.merge(presence_update_accepted: false, registered: false, reason: reason)
   end
 
   def presence_payload(inbox, operator_identity)

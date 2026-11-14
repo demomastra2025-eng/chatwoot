@@ -597,6 +597,8 @@ class Telephony::SipProfile < ApplicationRecord
   def same_browser_lease_takeover?(lease, request)
     return false if request.browser_instance_id.blank? || lease.blank?
     return false if lease['client_instance_id'].to_s == request.client_instance_id.to_s
+    # A displaced tab must not silently take the line back on bootstrap/reconnect.
+    return false if metadata_value(LAST_BROWSER_TAKEOVER_KEY).to_h['client_instance_id'].to_s == request.client_instance_id.to_s
 
     lease['browser_instance_id'].to_s == request.browser_instance_id.to_s && lease['user_id'].to_s == request.user_id.to_s
   end
@@ -606,7 +608,7 @@ class Telephony::SipProfile < ApplicationRecord
     return blank_browser_registration_lease_refusal(request) if lease.blank?
     return unless browser_registration_lease_held_elsewhere?(lease, request)
 
-    takeover = explicit_browser_lease_takeover?(lease, request)
+    takeover = explicit_browser_lease_takeover?(lease, request) || same_browser_lease_takeover?(lease, request)
     # A call in progress on the other computer is never cut.
     return if takeover && !browser_call_in_progress?
 
@@ -625,12 +627,10 @@ class Telephony::SipProfile < ApplicationRecord
     { acquired: false, registration_instance_id: metadata.to_h.dig('registration_context', 'registration_instance_id') }
   end
 
-  # An active lease of another tab that this tab does not get by itself: only a
-  # tab of the same browser takes it over without asking.
+  # All competing tabs pass through the active-call guard before a transfer.
   def browser_registration_lease_held_elsewhere?(lease, request)
     browser_registration_lease_active?(lease, request.occurred_at) &&
-      lease['client_instance_id'].to_s != request.client_instance_id.to_s &&
-      !same_browser_lease_takeover?(lease, request)
+      lease['client_instance_id'].to_s != request.client_instance_id.to_s
   end
 
   def explicit_browser_lease_takeover?(lease, request)

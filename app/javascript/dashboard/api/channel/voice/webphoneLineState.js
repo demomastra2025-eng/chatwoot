@@ -8,4 +8,5 @@ export const WEBPHONE_LINE_ELSEWHERE_REASON =
 export const WEBPHONE_TAKEOVER_REFUSED_CALL = 'call_in_progress';
 
 export const isLineOpenElsewhere = session =>
-  session?.reason === WEBPHONE_LINE_ELSEWHERE_REASON;
+  session?.reason === WEBPHONE_LINE_ELSEWHERE_REASON ||
+  session?.reason === 'sip_profile_registration_lease_conflict';

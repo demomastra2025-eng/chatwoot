@@ -245,6 +245,7 @@ describe('VoiceCallButton', () => {
     expect(initializeDeviceMock).toHaveBeenCalledWith(4593, {
       native: true,
       claimOwnership: true,
+      takeover: true,
     });
     expect(prewarmMicrophoneMock).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'sipuni', inboxId: 4593 })
@@ -516,6 +517,7 @@ describe('VoiceCallButton', () => {
     expect(initializeDeviceMock).toHaveBeenCalledWith(4593, {
       native: true,
       claimOwnership: true,
+      takeover: true,
     });
     expect(alertMock).toHaveBeenCalledWith(
       'CONVERSATION.VOICE_WIDGET.BROWSER_LINE_OPEN_ELSEWHERE'
@@ -523,6 +525,24 @@ describe('VoiceCallButton', () => {
     expect(alertMock).not.toHaveBeenCalledWith(
       'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE'
     );
+  });
+
+  it('shows the lease refusal when ownership changes during registration', async () => {
+    const { wrapper, dispatchMock } = mountComponent();
+    initializeDeviceMock.mockRejectedValueOnce(
+      Object.assign(
+        new Error('sip_profile_registration_lease_owned_by_another_tab'),
+        { reason: 'sip_profile_registration_lease_owned_by_another_tab' }
+      )
+    );
+    await wrapper.find('button').trigger('click');
+    await flushPromises();
+
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(alertMock).toHaveBeenCalledWith(
+      'CONVERSATION.VOICE_WIDGET.BROWSER_LINE_OPEN_ELSEWHERE'
+    );
+    expect(stopMicrophonePrewarmMock).toHaveBeenCalled();
   });
 
   it('has the toast for a phone open elsewhere in every language', () => {

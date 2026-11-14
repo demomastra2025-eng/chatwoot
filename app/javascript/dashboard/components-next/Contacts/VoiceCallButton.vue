@@ -251,6 +251,7 @@ const prepareBrowserSipWebphone = async inbox => {
     let session = await WebphoneClient.initializeDevice(inbox.id, {
       native: true,
       claimOwnership: true,
+      takeover: true,
     });
     if (session?.registered === false && session?.callingSupported !== false) {
       // After a failed call or a network drop the phone registers again within
@@ -298,7 +299,11 @@ const prepareBrowserSipWebphone = async inbox => {
     stopMicrophonePrewarm(webphoneScope);
     // eslint-disable-next-line no-console
     console.warn('Failed to prepare browser SIP webphone:', error);
-    return { ready: false, sessionScope: webphoneScope };
+    return {
+      ready: false,
+      lineElsewhere: isLineOpenElsewhere(error),
+      sessionScope: webphoneScope,
+    };
   }
 };
 

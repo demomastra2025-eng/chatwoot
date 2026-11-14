@@ -1,6 +1,10 @@
 import Janus from 'janus-gateway';
 import { createJanusDependencies } from './janusDependencies';
 import VoiceAPI from './voiceAPIClient';
+import {
+  isLineOpenElsewhere,
+  WEBPHONE_LINE_ELSEWHERE_REASON,
+} from './webphoneLineState';
 import JanusAiMediaBridge from './janusAiMediaBridge';
 
 const createCallDisconnectedEvent = detail =>
@@ -1515,6 +1519,8 @@ export class JanusSipVoiceClient extends EventTarget {
   }
 
   transitionToUnregistered(reason = 'sip_unregistered', extra = {}) {
+    if (isLineOpenElsewhere({ reason }))
+      reason = WEBPHONE_LINE_ELSEWHERE_REASON;
     const offlinePresenceContext = {
       ...this.presenceContext(),
       ...JanusSipVoiceClient.registrationFailureContext(reason, extra),
@@ -3375,11 +3381,16 @@ export class JanusSipVoiceClient extends EventTarget {
   // sign-in on the other computer could not even send. A call in progress is
   // never cut: the heartbeat finds out afterwards.
   releaseTakenOverLine(reason = 'sip_line_taken_over') {
-    if (!this.registered) return false;
+    if (!this.registered && !this.registrationPromise && !this.sipHandle) {
+      return false;
+    }
     if (this.pendingIncomingCall || this.hasActiveCall || this.currentCallRef) {
       return false;
     }
 
+    // Fence an in-flight Rails ACK as well as an already registered phone.
+    this.registrationTimedOut = true;
+    this.registrationReject?.(Object.assign(new Error(reason), { reason }));
     this.transitionToUnregistered(reason);
     try {
       this.sipHandle?.send?.({ message: { request: 'unregister' } });

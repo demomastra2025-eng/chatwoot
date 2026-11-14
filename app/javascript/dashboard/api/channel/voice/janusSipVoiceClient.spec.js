@@ -1264,9 +1264,48 @@ describe('janusSipVoiceClient', () => {
       expect(janus.destroy).not.toHaveBeenCalled();
     });
 
-    it('has nothing to release when the phone is not registered', () => {
+    it('fences a pending registration and ignores its late presence ACK', async () => {
+      const client = createJanusSipVoiceClient();
+      let resolvePresence;
+      updatePresenceMock.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolvePresence = resolve;
+          })
+      );
+      const initialization = client.initializeDevice(
+        {
+          ...sipuniSession,
+          registrationInstanceId: 'registration-pending',
+        },
+        { inboxId: 4769 }
+      );
+      // Attach the rejection handler before broadcasting takeover.
+      const rejected = expect(initialization).rejects.toThrow(
+        'sip_profile_registration_lease_owned_by_another_tab'
+      );
+      await flushJanusInitialization();
+      expect(client.registered).toBe(false);
+      expect(
+        client.releaseTakenOverLine(
+          'sip_profile_registration_lease_owned_by_another_tab'
+        )
+      ).toBe(true);
+      resolvePresence({
+        presence_update_accepted: true,
+        registered_for_routing: true,
+      });
+      await rejected;
+      await flushJanusInitialization();
+      expect(client.registered).toBe(false);
+      expect(client.sipHandle).toBeNull();
+      expect(client.presenceHeartbeatTimer).toBeNull();
+    });
+
+    it('has nothing to release when the phone has no registration or transport', () => {
       const { client, handle } = movedLineClient();
       client.registered = false;
+      client.sipHandle = null;
 
       expect(client.releaseTakenOverLine()).toBe(false);
 

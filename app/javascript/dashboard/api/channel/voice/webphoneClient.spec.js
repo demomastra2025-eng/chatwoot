@@ -688,7 +688,7 @@ describe('webphoneClient', () => {
     }
   });
 
-  it('keeps a competing tab on standby and takes over after the lease is released', async () => {
+  it('keeps a competing tab passive until an explicit takeover', async () => {
     vi.useFakeTimers();
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const standbySession = {
@@ -714,9 +714,7 @@ describe('webphoneClient', () => {
       multi_session: true,
       sessions: [standbySession],
     });
-    getNativeWebphoneTokenMock
-      .mockResolvedValueOnce(standbySession)
-      .mockResolvedValueOnce(activeSession);
+    getNativeWebphoneTokenMock.mockResolvedValueOnce(activeSession);
     janusInitializeMock.mockImplementation(async session => ({
       provider: session.provider,
       sessionKey: session.sessionKey,
@@ -740,31 +738,18 @@ describe('webphoneClient', () => {
       ).toBeDefined();
       expect(
         WebphoneClient.nativeSessionRetryTimers['sip_profile:39']
-      ).toBeDefined();
-
-      await vi.advanceTimersByTimeAsync(4_999);
-
+      ).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(getNativeWebphoneTokenMock).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(1);
-
-      expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(1);
       expect(janusInitializeMock).not.toHaveBeenCalled();
-      expect(WebphoneClient.sessions['sip_profile:39']).toMatchObject({
-        registered: false,
-        reason: 'sip_profile_registration_lease_owned_by_another_tab',
+
+      await WebphoneClient.initializeDevice(4769, {
+        native: true,
+        takeover: true,
       });
-      expect(
-        WebphoneClient.nativeSessionRetryTimers['sip_profile:39']
-      ).toBeDefined();
-
-      await vi.advanceTimersByTimeAsync(4_999);
-
-      expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(1);
-
-      expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(2);
+      expect(getNativeWebphoneTokenMock).toHaveBeenCalledWith(4769, {
+        takeover: true,
+      });
       expect(janusInitializeMock).toHaveBeenCalledTimes(1);
       expect(WebphoneClient.sessions['sip_profile:39']).toMatchObject({
         callingSupported: true,
@@ -785,6 +770,66 @@ describe('webphoneClient', () => {
       randomSpy.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('stops a scheduled retry after the registered window loses its lease', async () => {
+    vi.useFakeTimers();
+    getNativeWebphoneTokenMock.mockResolvedValue({
+      provider: 'sipuni',
+      sip_profile_id: 39,
+      inbox_id: 4769,
+      calling_supported: true,
+    });
+    await WebphoneClient.initializeDevice(4769, { native: true });
+    const detail = { sessionKey: 'sip_profile:39', inboxId: 4769 };
+    WebphoneClient.updateProviderRegistration('sipuni', 'call:unregistered', {
+      ...detail,
+      reason: 'network_failed',
+    });
+    expect(
+      WebphoneClient.nativeSessionRetryTimers['sip_profile:39']
+    ).toBeDefined();
+    WebphoneClient.updateProviderRegistration('sipuni', 'call:unregistered', {
+      ...detail,
+      reason: 'sip_profile_registration_lease_owned_by_another_tab',
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(
+      WebphoneClient.nativeSessionRetryTimers['sip_profile:39']
+    ).toBeUndefined();
+    expect(
+      WebphoneClient.nativeSessionRetryState['sip_profile:39'].blocked
+    ).toBe(true);
+    expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('does not retry a lease rejection during initial SIP registration', async () => {
+    vi.useFakeTimers();
+    getNativeWebphoneTokenMock.mockResolvedValue({
+      provider: 'sipuni',
+      sip_profile_id: 39,
+      inbox_id: 4769,
+      calling_supported: true,
+    });
+    janusInitializeMock.mockRejectedValueOnce(
+      Object.assign(new Error('sip_profile_registration_lease_conflict'), {
+        reason: 'sip_profile_registration_lease_conflict',
+      })
+    );
+    await expect(
+      WebphoneClient.initializeDevice(4769, {
+        native: true,
+      })
+    ).rejects.toThrow('sip_profile_registration_lease_conflict');
+    expect(WebphoneClient.sessions['sip_profile:39'].registered).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(janusInitializeMock).toHaveBeenCalledTimes(1);
+    expect(getNativeWebphoneTokenMock).toHaveBeenCalledTimes(1);
+    expect(
+      WebphoneClient.nativeSessionRetryState['sip_profile:39'].blocked
+    ).toBe(true);
+    vi.useRealTimers();
   });
 
   it('bounds standby polling jitter between four and six seconds', () => {
@@ -2278,7 +2323,7 @@ describe('webphoneClient', () => {
     });
 
     afterEach(() => {
-      // A line in standby keeps retrying in the background.
+      // Clear timers from unrelated recovery scenarios.
       Object.values(WebphoneClient.nativeSessionRetryTimers).forEach(timer =>
         window.clearTimeout(timer)
       );

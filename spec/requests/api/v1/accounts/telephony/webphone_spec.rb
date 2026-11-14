@@ -2048,7 +2048,7 @@ RSpec.describe 'Telephony Webphone API', type: :request do
     expect(response.parsed_body['payload']).to include(
       'registered_for_routing' => true,
       'presence_update_accepted' => false,
-      'reason' => 'sip_profile_registration_lease_conflict'
+      'reason' => 'sip_profile_registration_lease_owned_by_another_tab'
     )
     expect(sip_profile.reload.metadata.dig('registration_context', 'registration_instance_id')).to eq(
       current_context[:registration_instance_id]
@@ -2123,7 +2123,7 @@ RSpec.describe 'Telephony Webphone API', type: :request do
     expect(response.parsed_body['payload']).to include(
       'registered_for_routing' => true,
       'presence_update_accepted' => false,
-      'reason' => 'sip_profile_registration_context_stale'
+      'reason' => 'sip_profile_registration_lease_owned_by_another_tab'
     )
   end
 

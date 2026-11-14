@@ -8,7 +8,10 @@ import WebphoneTabLeadership, {
   webphoneTabScope,
 } from './webphoneTabLeadership';
 import { registerWebphoneLogoutRelease } from './webphoneLogoutRelease';
-import { WEBPHONE_LINE_ELSEWHERE_REASON } from './webphoneLineState';
+import {
+  isLineOpenElsewhere,
+  WEBPHONE_LINE_ELSEWHERE_REASON,
+} from './webphoneLineState';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
 
@@ -790,6 +793,15 @@ class WebphoneClient extends EventTarget {
       attempt: Number(baseState.attempt) || 0,
       blocked: Boolean(baseState.blocked),
     };
+    if (
+      isLineOpenElsewhere(state) ||
+      isLineOpenElsewhere(this.sessions[sessionKey])
+    ) {
+      // Only an explicit operator action may reclaim a displaced line.
+      this.clearNativeSessionRetry(sessionKey);
+      this.nativeSessionRetryState[sessionKey] = { ...state, blocked: true };
+      return;
+    }
     if (state.blocked) return;
 
     this.nativeSessionRetryState[sessionKey] = state;
@@ -1139,6 +1151,9 @@ class WebphoneClient extends EventTarget {
     } else if (eventName === 'call:unregistered') {
       session.registered = false;
       session.reason = detail.reason || 'sip_unregistered';
+      if (isLineOpenElsewhere(session)) {
+        this.clearNativeSessionRetry(sessionKey);
+      }
       if (WebphoneClient.isNativeSipProvider(provider)) {
         if (WebphoneClient.isPermanentNativeSipFailure({}, detail)) {
           this.clearNativeSessionRetry(sessionKey);
@@ -1621,6 +1636,19 @@ class WebphoneClient extends EventTarget {
         { inboxId: resolvedInboxId }
       );
     } catch (error) {
+      if (
+        isNative &&
+        this.isNativeSessionOwner(sessionKey, operationGeneration, client) &&
+        isLineOpenElsewhere(error)
+      ) {
+        this.clearNativeSessionRetry(sessionKey);
+        this.nativeSessionRetryState[sessionKey] = {
+          ...(this.nativeSessionConfigs[sessionKey] || {}),
+          blocked: true,
+          reason: WEBPHONE_LINE_ELSEWHERE_REASON,
+        };
+      }
+
       // A refresh (e.g. after saving the channel settings) removes the line
       // before re-initialising it. If the registration then fails, keep the
       // line listed as failed so the phone stays on screen and retryable.

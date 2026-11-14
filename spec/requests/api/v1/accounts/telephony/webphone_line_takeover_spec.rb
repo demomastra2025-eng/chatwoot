@@ -109,6 +109,23 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
       )
     end
 
+    it 'does not let the displaced tab reclaim the same-browser lease on reconnect' do
+      request_token(client_instance_id: 'tab-old', browser_instance_id: 'browser-shared')
+      new_payload = request_token(client_instance_id: 'tab-new', browser_instance_id: 'browser-shared', takeover: true)
+      register!(new_payload)
+
+      passive_payload = request_token(client_instance_id: 'tab-old', browser_instance_id: 'browser-shared')
+
+      expect(passive_payload).to include(
+        'calling_supported' => false, 'registered' => false,
+        'reason' => 'sip_profile_registration_lease_owned_by_another_tab'
+      )
+      expect(profile.reload.metadata.dig('browser_registration_lease', 'registration_instance_id'))
+        .to eq(new_payload.fetch('registration_instance_id'))
+      expect(request_token(client_instance_id: 'tab-old', browser_instance_id: 'browser-shared', takeover: true))
+        .to include('calling_supported' => true)
+    end
+
     it 'tells nobody when the tab that holds the line asks again' do
       register!(request_token(client_instance_id: 'tab-pc-1', browser_instance_id: 'browser-pc-1'))
       allow(ActionCable.server).to receive(:broadcast)
@@ -121,18 +138,59 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
       )
     end
 
-    it 'says why the line stays on the other computer during a call' do
-      register!(request_token(client_instance_id: 'tab-pc-1', browser_instance_id: 'browser-pc-1'))
-      create(
-        :telephony_call_session,
-        account: account,
-        status: 'in_progress',
-        metadata: { 'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id } }
-      )
+    shared_examples 'protects the active call' do |browser_id|
+      it 'says why the line stays in the current window during a call' do
+        register!(request_token(client_instance_id: 'tab-pc-1', browser_instance_id: 'browser-pc-1'))
+        create(
+          :telephony_call_session,
+          account: account,
+          status: 'in_progress',
+          metadata: { 'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id } }
+        )
 
-      payload = request_token(client_instance_id: 'tab-pc-2', browser_instance_id: 'browser-pc-2', takeover: true)
+        payload = request_token(client_instance_id: 'tab-pc-2', browser_instance_id: browser_id, takeover: true)
 
-      expect(payload).to include('calling_supported' => false, 'takeover_refused' => 'call_in_progress')
+        expect(payload).to include('calling_supported' => false, 'takeover_refused' => 'call_in_progress')
+        expect(profile.reload).to be_registered_for_routing
+      end
+    end
+
+    it_behaves_like 'protects the active call', 'browser-pc-1'
+    it_behaves_like 'protects the active call', 'browser-pc-2'
+
+    it 'reports a displaced registration as elsewhere without changing the new owner' do
+      old_payload = request_token(client_instance_id: 'tab-old', browser_instance_id: 'browser-old')
+      register!(old_payload)
+      new_payload = request_token(client_instance_id: 'tab-new', browser_instance_id: 'browser-new', takeover: true)
+      register!(new_payload)
+
+      [true, false].each do |registered|
+        post "/api/v1/accounts/#{account.id}/telephony/webphone/presence",
+             params: {
+               registered: registered, inbox_id: profile.inbox_id, sip_profile_id: profile.id,
+               registration_config_version: profile.reload.registration_config_version,
+               registration_instance_id: old_payload.fetch('registration_instance_id'),
+               janus_session_id: 'janus-session-pc-1', janus_handle_id: 'janus-handle-pc-1'
+             },
+             headers: headers, as: :json
+
+        expect(response.parsed_body.fetch('payload')).to include(
+          'presence_update_accepted' => false, 'registered' => false,
+          'reason' => 'sip_profile_registration_lease_owned_by_another_tab'
+        )
+        expect(profile.reload).to be_registered_for_routing
+        expect(profile.metadata.dig('browser_registration_lease', 'registration_instance_id'))
+          .to eq(new_payload.fetch('registration_instance_id'))
+      end
+    end
+
+    it 'does not present the other window registration as this window being registered' do
+      register!(request_token(client_instance_id: 'tab-owner', browser_instance_id: 'browser-owner'))
+
+      payload = request_token(client_instance_id: 'tab-passive', browser_instance_id: 'browser-passive')
+
+      expect(payload).to include('calling_supported' => false, 'registered' => false)
+      expect(payload.keys).not_to include('sip', 'janus_server', 'registration_release_key')
       expect(profile.reload).to be_registered_for_routing
     end
 
