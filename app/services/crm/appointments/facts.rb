@@ -13,7 +13,7 @@ class Crm::Appointments::Facts
   end
 
   def self.timezone_for(account)
-    ActiveSupport::TimeZone[account.reporting_timezone.presence || Time.zone&.name || 'UTC']
+    Time.find_zone!(Crm::WorkspaceTimezone.resolve(account))
   end
 
   def initialize(deal:, now: Time.current)

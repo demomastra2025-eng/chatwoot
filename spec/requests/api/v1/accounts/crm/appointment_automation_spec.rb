@@ -45,6 +45,20 @@ RSpec.describe 'CRM appointment automation API', type: :request do
     expect(response.parsed_body['payload'].first).to include('id' => visit.id, 'status' => 'cancelled', 'actual_attended' => false)
   end
 
+  it 'returns appointments with the canonical CRM timezone for invalid historical workspace settings' do
+    visit = create(:scheduling_appointment, account: account, crm_deal: deal)
+    # Historical corrupt settings must bypass the normal timezone validation.
+    # rubocop:disable Rails/SkipsModelValidations
+    account.update_column(:settings, account.settings.merge('reporting_timezone' => 'Invalid/Zone'))
+    # rubocop:enable Rails/SkipsModelValidations
+
+    get "#{path}/#{deal.id}/appointments", headers: headers
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('meta', 'timezone')).to eq('Asia/Almaty')
+    expect(response.parsed_body['payload'].pluck('id')).to include(visit.id)
+  end
+
   it 'requires a version to resume paused stage automation and records the explicit resume' do
     deal.update!(appointment_automation_state: { paused_at: Time.current.iso8601, manual_fingerprint: 'old' })
     post "#{path}/#{deal.id}/resume_appointment_automation", headers: headers, as: :json

@@ -1,7 +1,10 @@
 <script setup>
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { resolveWorkspaceTimezone } from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
+import {
+  formatWorkspaceTimestamp,
+  resolveWorkspaceTimezone,
+} from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
 import { useStore } from 'dashboard/composables/store';
 
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -92,18 +95,6 @@ const workspaceTimezone = computed(() => {
     return resolveWorkspaceTimezone();
   }
 });
-
-const timestampFormatter = computed(
-  () =>
-    new Intl.DateTimeFormat(localeCode.value, {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: workspaceTimezone.value,
-    })
-);
 
 const commentBody = ref('');
 const isExpanded = ref(false);
@@ -196,12 +187,8 @@ const toggleExpanded = () => {
   isExpanded.value = !isExpanded.value;
 };
 
-const formatTimestamp = value => {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return timestampFormatter.value.format(date);
-};
+const formatTimestamp = value =>
+  formatWorkspaceTimestamp(value, localeCode.value, workspaceTimezone.value);
 
 const eventTypeOf = item =>
   item.payload?.eventType || item.payload?.event_type || '';

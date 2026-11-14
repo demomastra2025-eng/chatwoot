@@ -11,7 +11,10 @@ import {
 import { format } from 'date-fns';
 import { utcToZonedTime, zonedTimeToUtc } from 'date-fns-tz';
 import { useDebounceFn, useLocalStorage } from '@vueuse/core';
-import { resolveWorkspaceTimezone } from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
+import {
+  formatWorkspaceTimestamp,
+  resolveWorkspaceTimezone,
+} from 'dashboard/routes/dashboard/crm/helpers/workspaceTimezone';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 
@@ -540,21 +543,8 @@ const taskStateOptions = computed(() => [
   { label: t('CRM.TASKS.STATE_FILTER.all'), value: 'all' },
 ]);
 
-const formatTaskLifecycleTimestamp = value => {
-  if (!value) return '';
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-
-  return new Intl.DateTimeFormat(localeCode.value, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: workspaceTimezone.value,
-  }).format(date);
-};
+const formatTaskLifecycleTimestamp = value =>
+  formatWorkspaceTimestamp(value, localeCode.value, workspaceTimezone.value);
 
 const resolveTaskOutcomeSummaryLabel = task => {
   const taskOutcome = task?.taskOutcome || task?.task_outcome;

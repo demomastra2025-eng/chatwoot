@@ -21,6 +21,7 @@ const { referencesStore, runtime, taskFieldDefinitions, actionCableRuntime } =
     runtime: {
       accountId: null,
       accountTimezone: 'Asia/Almaty',
+      locale: 'en',
       dispatch: vi.fn(),
       routeQuery: {},
       routerPush: vi.fn(),
@@ -33,7 +34,7 @@ const { referencesStore, runtime, taskFieldDefinitions, actionCableRuntime } =
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    locale: { value: 'en' },
+    locale: { value: runtime.locale },
     t: (key, params) =>
       runtime.renderTranslationParams && params
         ? key + ' ' + Object.values(params).join(' · ')
@@ -235,6 +236,7 @@ const open = (kind, state) =>
     : state.openEditDrawer(state.tasks[0]);
 
 beforeEach(() => {
+  runtime.locale = 'en';
   runtime.renderTranslationParams = false;
   vi.clearAllMocks();
   actionCableRuntime.createConsumer.mockReset().mockImplementation(() => ({
@@ -2378,3 +2380,26 @@ it.each([
     expect(state.workspaceTimezone).toBe('America/New_York');
   }
 );
+
+it('renders Task summary with a canonical Kazakh month in stripped ICU', async () => {
+  runtime.locale = 'kk';
+  const nativeParts = Intl.DateTimeFormat.prototype.formatToParts;
+  const spy = vi
+    .spyOn(Intl.DateTimeFormat.prototype, 'formatToParts')
+    .mockImplementation(function parts(date) {
+      return nativeParts
+        .call(this, date)
+        .map(part =>
+          part.type === 'month' ? { ...part, value: 'M11' } : part
+        );
+    });
+  try {
+    const { state } = await mountEditor('page');
+    const text = state.formatTaskLifecycleTimestamp('2026-11-14T20:00:00Z');
+    expect(text).toContain('қар.');
+    expect(text).toContain('01:00');
+    expect(text).not.toContain('M11');
+  } finally {
+    spy.mockRestore();
+  }
+});

@@ -312,6 +312,28 @@ describe('CrmTimelineFeed', () => {
     }
   );
 
+  it('renders a canonical Kazakh month when Chrome returns an ICU month token', () => {
+    i18nState.locale.value = 'kk';
+    const nativeParts = Intl.DateTimeFormat.prototype.formatToParts;
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'formatToParts')
+      .mockImplementation(function parts(date) {
+        return nativeParts
+          .call(this, date)
+          .map(part =>
+            part.type === 'month' ? { ...part, value: 'M11' } : part
+          );
+      });
+    try {
+      const wrapper = mountEvent({ eventType: 'task_completed' });
+      expect(wrapper.text()).toContain('қар.');
+      expect(wrapper.text()).toContain('15:00');
+      expect(wrapper.text()).not.toContain('M11');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('updates timestamps when the locale and timezone change', async () => {
     const wrapper = mountEvent({ eventType: 'deal_waiting_set' });
     expect(wrapper.text()).toContain(expectedTimestamp('ru-RU'));

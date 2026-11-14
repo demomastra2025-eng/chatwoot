@@ -15,6 +15,31 @@ RSpec.describe Crm::Appointments::Facts do
     described_class.new(deal: deal.reload, now: at)
   end
 
+  describe '.timezone_for' do
+    it 'uses the CRM workspace fallback for invalid or missing persisted timezones' do
+      ['Invalid/Zone', '', nil].each do |configured|
+        # Historical corrupt settings must bypass the normal timezone validation.
+        # rubocop:disable Rails/SkipsModelValidations
+        account.update_column(:settings, account.settings.merge('reporting_timezone' => configured))
+        # rubocop:enable Rails/SkipsModelValidations
+        Time.use_zone('America/New_York') do
+          expect(described_class.timezone_for(account).tzinfo.name).to eq('Asia/Almaty')
+          expect(facts.fingerprint).to be_present
+        end
+      end
+    end
+
+    it 'preserves valid Rails and IANA workspace zones' do
+      ['Eastern Time (US & Canada)', 'America/New_York'].each do |configured|
+        # Historical corrupt settings must bypass the normal timezone validation.
+        # rubocop:disable Rails/SkipsModelValidations
+        account.update_column(:settings, account.settings.merge('reporting_timezone' => configured))
+        # rubocop:enable Rails/SkipsModelValidations
+        expect(described_class.timezone_for(account).tzinfo.name).to eq('America/New_York')
+      end
+    end
+  end
+
   it 'requires a successful provider booking rather than a local planned appointment' do
     local = appointment
     pending = appointment(custom_attributes: { medelement_reception_code: 'pending', medelement_provider_sync_status: 'pending' })
