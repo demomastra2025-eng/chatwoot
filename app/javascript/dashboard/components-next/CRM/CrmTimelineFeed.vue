@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
-import { formatDistanceToNow } from 'date-fns';
 import { useI18n } from 'vue-i18n';
+import { useStore } from 'dashboard/composables/store';
 
 import Button from 'dashboard/components-next/button/Button.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
@@ -39,6 +39,7 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  timeZone: { type: String, default: '' },
   showHeader: {
     type: Boolean,
     default: true,
@@ -47,7 +48,64 @@ const props = defineProps({
 
 const emit = defineEmits(['createComment', 'deleteComment', 'retry']);
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const store = useStore();
+
+const localeCode = computed(() => {
+  const candidates = [
+    locale?.value,
+    typeof window === 'undefined' ? '' : window.chatwootConfig?.selectedLocale,
+    typeof document === 'undefined' ? '' : document.documentElement?.lang,
+    'ru',
+  ];
+  return (
+    candidates
+      .filter(candidate => typeof candidate === 'string' && candidate.trim())
+      .map(candidate => {
+        const normalized = candidate.trim().replace(/_/g, '-');
+        return (
+          { ru: 'ru-RU', kk: 'kk-KZ', en: 'en-US' }[normalized] || normalized
+        );
+      })
+      .find(candidate => {
+        try {
+          return Intl.DateTimeFormat.supportedLocalesOf(candidate).length;
+        } catch {
+          return false;
+        }
+      }) || 'ru-RU'
+  );
+});
+
+const workspaceTimezone = computed(() => {
+  try {
+    let timeZone = props.timeZone;
+    if (!timeZone) {
+      const account = store?.getters?.['accounts/getAccount']?.(
+        Number(props.accountId || store?.getters?.getCurrentAccountId)
+      );
+      timeZone =
+        account?.settings?.reporting_timezone ||
+        (account ? 'Asia/Almaty' : undefined);
+    }
+    return new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions()
+      .timeZone;
+  } catch {
+    return undefined;
+  }
+});
+
+const timestampFormatter = computed(
+  () =>
+    new Intl.DateTimeFormat(localeCode.value, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: workspaceTimezone.value,
+    })
+);
 
 const commentBody = ref('');
 const isExpanded = ref(false);
@@ -140,9 +198,11 @@ const toggleExpanded = () => {
   isExpanded.value = !isExpanded.value;
 };
 
-const formatRelativeTime = value => {
+const formatTimestamp = value => {
   if (!value) return '';
-  return formatDistanceToNow(new Date(value), { addSuffix: true });
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return timestampFormatter.value.format(date);
 };
 
 const eventTypeOf = item =>
@@ -265,13 +325,18 @@ const itemTitle = item => {
 };
 
 const itemSubtitle = item => {
-  const relativeTime = formatRelativeTime(item.occurredAt);
-  if (item.itemType !== 'event') return relativeTime;
+  const timestamp = formatTimestamp(item.occurredAt);
+  if (item.itemType !== 'event') return timestamp;
 
   const actorName = String(
     item.payload?.actor?.name || item.payload?.actor?.email || ''
   ).trim();
-  return [actorName, relativeTime].filter(Boolean).join(' · ');
+  const actorLabel =
+    actorName ||
+    (['task_completed', 'task_cancelled'].includes(eventTypeOf(item))
+      ? t('CRM.TASKS.LIFECYCLE.UNKNOWN_ACTOR')
+      : '');
+  return [actorLabel, timestamp].filter(Boolean).join(' · ');
 };
 
 const itemBody = item => {

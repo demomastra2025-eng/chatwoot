@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import { shallowMount } from '@vue/test-utils';
 
 import enCrm from 'dashboard/i18n/locale/en/crm.json';
@@ -9,6 +10,7 @@ import CrmTimelineFeed from './CrmTimelineFeed.vue';
 const { i18nState } = vi.hoisted(() => ({
   i18nState: {
     messages: null,
+    locale: null,
   },
 }));
 
@@ -30,11 +32,16 @@ const resolveMessage = (messages, key, params = {}) => {
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
+    locale: i18nState.locale,
     t: (key, params) => resolveMessage(i18nState.messages, key, params),
   }),
 }));
 
 describe('CrmTimelineFeed', () => {
+  beforeEach(() => {
+    i18nState.locale = ref('ru');
+  });
+
   afterEach(() => {
     i18nState.messages = null;
   });
@@ -134,6 +141,7 @@ describe('CrmTimelineFeed', () => {
       cancelledDetail
     ) => {
       i18nState.messages = messages;
+      i18nState.locale.value = _locale;
 
       const wrapper = shallowMount(CrmTimelineFeed, {
         props: {
@@ -250,5 +258,203 @@ describe('CrmTimelineFeed', () => {
     expect(text).not.toMatch(
       /Deal Waiting|Task Assigned|Task Completed|Task Rescheduled|Task Waiting/
     );
+  });
+
+  const occurredAt = '2026-11-12T10:00:00Z';
+  const expectedTimestamp = (locale, timeZone = 'Asia/Almaty') =>
+    new Intl.DateTimeFormat(locale, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone,
+    }).format(new Date(occurredAt));
+  const mountEvent = (payload, props = {}, global = {}) =>
+    shallowMount(CrmTimelineFeed, {
+      props: {
+        collapsible: false,
+        timeZone: 'Asia/Almaty',
+        items: [{ itemType: 'event', occurredAt, payload }],
+        ...props,
+      },
+      global,
+    });
+
+  it.each([
+    ['ru', ruCrm, 'Сотрудник не указан'],
+    ['kk', kkCrm, 'Қызметкер көрсетілмеген'],
+    ['en', enCrm, 'Staff member not recorded'],
+  ])(
+    'formats absolute timestamps and lifecycle actors in %s',
+    (code, messages, unknownActor) => {
+      i18nState.locale.value = code;
+      i18nState.messages = messages;
+      const timestamp = expectedTimestamp(code);
+      ['task_completed', 'task_cancelled'].forEach(eventType => {
+        [null, { name: '  ', email: '' }].forEach(actor => {
+          const wrapper = mountEvent({ eventType, actor });
+          expect(wrapper.text()).toContain(`${unknownActor} · ${timestamp}`);
+          expect(wrapper.text()).not.toMatch(/ago|less than a minute/);
+          wrapper.unmount();
+        });
+      });
+      const named = mountEvent({
+        eventType: 'task_completed',
+        actor: { id: 1, name: 'Оператор А' },
+      });
+      expect(named.text()).toContain(`Оператор А · ${timestamp}`);
+      const system = mountEvent({ eventType: 'deal_waiting_set', actor: null });
+      expect(system.text()).toContain(timestamp);
+      expect(system.text()).not.toContain(unknownActor);
+      expect(system.text()).not.toContain(`· ${timestamp}`);
+      if (code !== 'en') expect(timestamp).toContain('15:00');
+    }
+  );
+
+  it('updates timestamps when the locale and timezone change', async () => {
+    const wrapper = mountEvent({ eventType: 'deal_waiting_set' });
+    expect(wrapper.text()).toContain(expectedTimestamp('ru-RU'));
+    i18nState.locale.value = 'kk';
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain(expectedTimestamp('kk-KZ'));
+    i18nState.locale.value = 'en';
+    await wrapper.setProps({ timeZone: 'UTC' });
+    expect(wrapper.text()).toContain(expectedTimestamp('en-US', 'UTC'));
+  });
+
+  it.each(['invalid/timezone', ''])(
+    'handles invalid or missing timezone %s without a store',
+    timeZone => {
+      const wrapper = mountEvent(
+        { eventType: 'deal_waiting_set' },
+        { timeZone }
+      );
+      expect(wrapper.text()).toContain(
+        expectedTimestamp(
+          'ru-RU',
+          Intl.DateTimeFormat().resolvedOptions().timeZone
+        )
+      );
+    }
+  );
+
+  it('uses the reactive account reporting timezone for the deal drawer without an explicit prop', async () => {
+    const account = ref({ settings: { reporting_timezone: 'Asia/Almaty' } });
+    const wrapper = mountEvent(
+      { eventType: 'deal_waiting_set' },
+      { accountId: 74, timeZone: '' },
+      {
+        config: {
+          globalProperties: {
+            $store: {
+              getters: {
+                'accounts/getAccount': id => (id === 74 ? account.value : null),
+              },
+            },
+          },
+        },
+      }
+    );
+    expect(wrapper.text()).toContain(expectedTimestamp('ru-RU'));
+    account.value.settings.reporting_timezone = 'UTC';
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain(expectedTimestamp('ru-RU', 'UTC'));
+  });
+
+  it('ignores a broken account getter', () => {
+    const wrapper = mountEvent(
+      { eventType: 'deal_waiting_set' },
+      { timeZone: '' },
+      {
+        config: {
+          globalProperties: {
+            $store: {
+              getters: {
+                'accounts/getAccount': () => {
+                  throw new Error('unavailable');
+                },
+              },
+            },
+          },
+        },
+      }
+    );
+    expect(wrapper.text()).toContain(
+      expectedTimestamp(
+        'ru-RU',
+        Intl.DateTimeFormat().resolvedOptions().timeZone
+      )
+    );
+  });
+
+  it.each([
+    ['', 'kk', 'en', 'kk-KZ'],
+    [undefined, '', 'en', 'en-US'],
+    ['bad_locale_!', '', '', 'ru-RU'],
+    ['kk_KZ', '', '', 'kk-KZ'],
+  ])(
+    'resolves locale fallbacks from %s / %s / %s',
+    (code, selectedLocale, lang, expected) => {
+      i18nState.locale.value = code;
+      const previousConfig = window.chatwootConfig;
+      const previousLang = document.documentElement.lang;
+      window.chatwootConfig = { selectedLocale };
+      document.documentElement.lang = lang;
+      try {
+        const wrapper = mountEvent({ eventType: 'deal_waiting_set' });
+        expect(wrapper.text()).toContain(expectedTimestamp(expected));
+      } finally {
+        window.chatwootConfig = previousConfig;
+        document.documentElement.lang = previousLang;
+      }
+    }
+  );
+
+  it('omits invalid timestamps instead of throwing', () => {
+    const wrapper = mountEvent(
+      { eventType: 'deal_waiting_set' },
+      {
+        items: [
+          {
+            itemType: 'event',
+            occurredAt: 'invalid',
+            payload: { eventType: 'deal_waiting_set' },
+          },
+        ],
+      }
+    );
+    expect(wrapper.text()).not.toMatch(/Invalid Date|ago/);
+  });
+
+  it('honors an explicit timezone without consulting the account store', () => {
+    const getAccount = vi.fn(() => {
+      throw new Error('unavailable');
+    });
+    const wrapper = mountEvent(
+      { eventType: 'deal_waiting_set' },
+      {},
+      {
+        config: {
+          globalProperties: {
+            $store: { getters: { 'accounts/getAccount': getAccount } },
+          },
+        },
+      }
+    );
+    expect(wrapper.text()).toContain(expectedTimestamp('ru-RU'));
+    expect(getAccount).not.toHaveBeenCalled();
+  });
+
+  it('handles an omitted locale ref in isolated consumers', () => {
+    i18nState.locale = undefined;
+    const previousLang = document.documentElement.lang;
+    document.documentElement.lang = 'kk';
+    try {
+      const wrapper = mountEvent({ eventType: 'deal_waiting_set' });
+      expect(wrapper.text()).toContain(expectedTimestamp('kk-KZ'));
+    } finally {
+      document.documentElement.lang = previousLang;
+    }
   });
 });

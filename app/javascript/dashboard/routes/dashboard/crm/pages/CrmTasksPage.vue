@@ -3325,6 +3325,7 @@ watch(
         >
           <CrmTimelineFeed
             :account-id="accountId"
+            :time-zone="workspaceTimezone"
             :items="timelineItems"
             :error="ui.timelineError"
             :is-loading="ui.isTimelineLoading"
