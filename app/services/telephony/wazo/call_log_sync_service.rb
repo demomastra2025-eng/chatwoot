@@ -180,7 +180,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
 
     cdr_ref = "wazo:cdr:#{raw_cdr_ref}"
     answered_at = parse_time(row['date_answer'] || row['answer'])
-    voicemail = ActiveModel::Type::Boolean.new.cast(row['reached_voicemail'])
+    voicemail = ActiveModel::Type::Boolean.new.cast(row['reached_voicemail']) || row['call_status'].to_s.casecmp?('voicemail')
     answered_at = nil if voicemail || row['answered'] == false
     # Keep lookup and admission atomic with native SIP ingestion for this account/caller.
     session = Telephony::CallIntakeLock.with_lock(account_id: connection.account_id, phone_number: caller) do # rubocop:disable Metrics/BlockLength
@@ -542,7 +542,9 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
 
     cdr_id = row['id'].presence
     recordings = Array.wrap(row['recordings'])
-    recording_uuid = recordings.filter_map { |r| r['uuid'].presence if r.is_a?(Hash) }.first
+    recording_uuid = recordings.filter_map do |recording|
+      recording['uuid'].presence if recording.is_a?(Hash) && !ActiveModel::Type::Boolean.new.cast(recording['deleted'])
+    end.first
     return if cdr_id.blank? || recording_uuid.blank?
 
     raw_audio = client.cdr_recording_media(cdr_id, recording_uuid)
@@ -579,7 +581,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     Telephony::VoiceMessageRecordingSyncService.new(call_session: updated_session).perform
     Telephony::CompressRecordingsJob.perform_later(call_session_id: updated_session.id)
   rescue StandardError => e
-    Rails.logger.warn("WAZO_CDR_RECORDING_IMPORT_FAILED connection_id=#{connection.id} cdr_ref=#{cdr_ref} error=#{e.class.name}: #{e.message}")
+    Rails.logger.warn("WAZO_CDR_RECORDING_IMPORT_FAILED connection_id=#{connection.id} error_class=#{e.class.name}")
   end
 
   def wazo_recording_storage_key(call_ref, sha256)

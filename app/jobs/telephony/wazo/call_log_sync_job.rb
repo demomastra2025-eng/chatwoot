@@ -14,10 +14,7 @@ class Telephony::Wazo::CallLogSyncJob < ApplicationJob
       return if connection.blank?
       return unless sync_enabled_for_connection?(connection)
 
-      with_connection_lock(connection.id) do
-        sync_connection(connection)
-      end
-      return
+      return sync_connection(connection)
     end
 
     Telephony::ProviderConnection.where(provider_kind: 'wazo', status: 'active').find_each do |active_connection|
@@ -44,7 +41,7 @@ class Telephony::Wazo::CallLogSyncJob < ApplicationJob
   def with_connection_lock(connection_id)
     lock_key = "#{LOCK_KEY_PREFIX}::#{connection_id}"
     lock_manager = Redis::LockManager.new
-    return unless lock_manager.lock(lock_key, LOCK_TTL)
+    return { ok: true, skipped: :locked, connection_id: connection_id } unless lock_manager.lock(lock_key, LOCK_TTL)
 
     begin
       yield
@@ -54,8 +51,15 @@ class Telephony::Wazo::CallLogSyncJob < ApplicationJob
   end
 
   def sync_connection(connection)
-    Telephony::Wazo::CallLogSyncService.new(connection: connection).perform
+    with_connection_lock(connection.id) do
+      Telephony::Wazo::CallLogSyncService.new(connection: connection).perform
+      { ok: true, connection_id: connection.id }
+    end
   rescue StandardError => e
-    Rails.logger.warn("WAZO_CDR_SYNC_FAILED connection_id=#{connection.id} error_class=#{e.class.name}")
+    result = { ok: false, connection_id: connection.id, error_class: e.class.name,
+               error_code: (e.code if e.respond_to?(:code)),
+               http_status: (e.details.to_h[:http_status] if e.respond_to?(:details)) }.compact
+    Rails.logger.error("WAZO_CDR_SYNC_FAILED #{result.except(:ok).map { |key, value| "#{key}=#{value}" }.join(' ')}")
+    result
   end
 end

@@ -83,7 +83,7 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
   def cdr(from:, until_time:, limit: 100, offset: 0)
     request(:get, CDR_PATH, params: {
               from: from.iso8601, until: until_time.iso8601,
-              limit: limit, offset: offset, order: 'asc'
+              limit: limit, offset: offset, order: 'start', direction: 'asc'
             })
   end
 

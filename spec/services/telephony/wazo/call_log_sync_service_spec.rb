@@ -69,6 +69,20 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(session.conversation.messages.voice_calls.count).to eq(1)
   end
 
+  it 'imports the serialized live CDRSchema field names' do
+    { 'date' => 'start', 'date_answer' => 'answer', 'date_end' => 'end', 'direction' => 'call_direction',
+      'source_exten' => 'source_extension', 'requested_exten' => 'requested_extension',
+      'destination_exten' => 'destination_extension', 'destination_internal_exten' => 'destination_internal_extension' }.each do |legacy, live|
+      row[live] = row.delete(legacy)
+    end
+    row.delete('reached_voicemail')
+    row.merge!('id' => 1, 'answered' => true, 'call_status' => 'answered', 'recordings' => [])
+
+    service.perform
+
+    expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 45, answered_by: "user:#{user.id}")
+  end
+
   it 'records a missed call and its timeline message' do
     row['date_answer'] = nil
     service.perform
@@ -87,6 +101,28 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(session).to have_attributes(status: 'missed', answered_by: nil)
     expect(session.recording_ref).to be_nil
     expect(session.conversation.messages.voice_calls.first.content_attributes.dig('data', 'meta', 'reached_voicemail')).to be(true)
+  end
+
+  it 'recognizes live call_status voicemail without reached_voicemail' do
+    row.delete('reached_voicemail')
+    row['call_status'] = 'Voicemail'
+    row['recordings'] = [{ 'uuid' => 'synthetic-voicemail-recording', 'deleted' => false }]
+    expect(client).not_to receive(:cdr_recording_media)
+
+    service.perform
+
+    session = account.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:conversation-one')
+    expect(session).to have_attributes(status: 'missed', end_reason: 'voicemail', answered_at: nil, answered_by: nil, recording_ref: nil)
+    expect(session.conversation.messages.voice_calls.first.content_attributes.dig('data', 'meta', 'reached_voicemail')).to be(true)
+  end
+
+  it 'skips deleted recording media' do
+    row['recordings'] = [{ 'uuid' => 'synthetic-deleted-recording', 'deleted' => true }]
+    expect(client).not_to receive(:cdr_recording_media)
+
+    service.perform
+
+    expect(account.telephony_call_sessions.last.recording_ref).to be_nil
   end
 
   it 'records an outbound call against the line DID' do
@@ -167,7 +203,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
   it 'downloads CDR recording media when present and session has no recording_ref' do
     wav_bytes = "RIFF\x24\x00\x00\x00WAVEfmt "
-    row['recordings'] = [{ 'uuid' => 'rec-uuid-123' }]
+    row['recordings'] = [{ 'uuid' => 'synthetic-deleted-recording', 'deleted' => 'true' },
+                         { 'uuid' => 'rec-uuid-123', 'deleted' => false }]
     expect(client).to receive(:cdr_recording_media).with('cdr-one', 'rec-uuid-123').and_return(wav_bytes)
     allow(Telephony::CompressRecordingsJob).to receive(:perform_later)
 

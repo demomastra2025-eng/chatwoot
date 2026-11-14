@@ -47,7 +47,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
 
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
-      described_class.perform_now(connection_id: connection.id)
+      expect(described_class.perform_now(connection_id: connection.id)).to eq(ok: true, connection_id: connection.id)
     end
 
     expect(lock_manager).to have_received(:lock).with(
@@ -66,19 +66,30 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
-      described_class.perform_now(connection_id: connection.id)
+      expect(described_class.perform_now(connection_id: connection.id)).to eq(ok: true, skipped: :locked, connection_id: connection.id)
     end
   end
 
-  it 'swallows a connection failure so the next tick can retry' do
+  it 'returns an explicit sanitized HTTP 400 failure without raising into periodic retries' do
     connection
+    lock_manager = instance_double(Redis::LockManager, lock: true, unlock: true)
+    allow(Redis::LockManager).to receive(:new).and_return(lock_manager)
+    allow(Rails.logger).to receive(:error)
     service = instance_double(Telephony::Wazo::CallLogSyncService)
     allow(Telephony::Wazo::CallLogSyncService).to receive(:new).and_return(service)
-    allow(service).to receive(:perform).and_raise(Telephony::Error.new(code: 'WAZO_AUTH_FAILED', message: 'Unauthorized'))
+    error = Telephony::Error.new(code: 'WAZO_API_REQUEST_FAILED', message: 'synthetic-private-body', details: { http_status: 400 })
+    allow(service).to receive(:perform).and_raise(error)
 
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
-      expect { described_class.perform_now(connection_id: connection.id) }.not_to raise_error
+      result = described_class.perform_now(connection_id: connection.id)
+      expect(result).to eq(ok: false, connection_id: connection.id, error_class: 'Telephony::Error',
+                           error_code: 'WAZO_API_REQUEST_FAILED', http_status: 400)
+      expect(result[:ok] == true).to be(false)
+      expect(Rails.logger).to have_received(:error).with(
+        "WAZO_CDR_SYNC_FAILED connection_id=#{connection.id} error_class=Telephony::Error error_code=WAZO_API_REQUEST_FAILED http_status=400"
+      )
+      expect(lock_manager).to have_received(:unlock)
     end
   end
 end

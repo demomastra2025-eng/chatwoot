@@ -30,8 +30,12 @@ RSpec.describe Telephony::Wazo::ApiClient do
   it 'reads paginated CDRs with the scoped Wazo tenant' do
     stub_request(:post, 'https://wazo.example.com/api/auth/0.1/token')
       .to_return(status: 200, body: { data: { token: 'token-value' } }.to_json)
+    stub_request(:get, %r{https://wazo\.example\.com/api/call-logd/1\.0/cdr\?})
+      .with { |request| request.uri.query_values['order'] == 'asc' }
+      .to_return(status: 400, body: '{}')
     request = stub_request(:get, %r{https://wazo\.example\.com/api/call-logd/1\.0/cdr\?})
-              .with(query: hash_including('limit' => '100', 'offset' => '100', 'order' => 'asc'),
+              .with(query: { 'from' => '2026-10-06T10:00:00Z', 'until' => '2026-10-06T11:00:00Z',
+                             'limit' => '100', 'offset' => '100', 'order' => 'start', 'direction' => 'asc' },
                     headers: { 'X-Auth-Token' => 'token-value', 'Wazo-Tenant' => 'tenant-uuid' })
               .to_return(status: 200, body: { items: [{ id: 'cdr-one' }] }.to_json)
 
