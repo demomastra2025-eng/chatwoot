@@ -61,7 +61,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   it 'records an answered inbound call with operator and duration' do
-    service.perform
+    expect(service).to receive(:sync_cdrs!).once.and_call_original
+    expect(service.perform).to eq(:synced)
 
     session = account.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:conversation-one')
     expect(session).to have_attributes(status: 'completed', direction: 'inbound', duration_seconds: 45,
@@ -149,7 +150,15 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
   it 'honors a connection opt-out' do
     connection.update!(metadata: { wazo_call_log_sync_enabled: false })
-    service.perform
+    expect(service).not_to receive(:sync_cdrs!)
+    expect(service.perform).to eq(:disabled)
+    expect(client).not_to have_received(:cdr)
+  end
+
+  it 'returns no_bindings without running the CDR sync when no lines are bound' do
+    allow(service).to receive(:bindings).and_return([])
+    expect(service).not_to receive(:sync_cdrs!)
+    expect(service.perform).to eq(:no_bindings)
     expect(client).not_to have_received(:cdr)
   end
 

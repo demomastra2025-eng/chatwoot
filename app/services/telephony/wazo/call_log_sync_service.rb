@@ -64,11 +64,12 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def perform
-    return unless self.class.sync_enabled_for_connection?(connection)
-    return if bindings.empty?
+    return :disabled unless self.class.sync_enabled_for_connection?(connection)
+    return :no_bindings if bindings.empty?
 
     begin
       sync_cdrs!
+      :synced
     ensure
       revoke_client_token!
     end

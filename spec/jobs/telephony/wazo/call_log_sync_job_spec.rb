@@ -15,7 +15,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: nil,
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
-      described_class.perform_now
+      expect(described_class.perform_now).to be_nil
     end
   end
 
@@ -25,7 +25,71 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
       expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
       expect { described_class.perform_now }.not_to have_enqueued_job(described_class)
-      described_class.perform_now(connection_id: connection.id)
+      expect(described_class.perform_now(connection_id: connection.id)).to eq(
+        ok: false, synced: false, skipped: :disabled, connection_id: connection.id
+      )
+    end
+  end
+
+  [nil, ''].each do |flag|
+    it "returns disabled for a targeted sync when the global flag is #{flag.inspect}" do
+      with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: flag,
+                        TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
+        expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
+        expect(described_class.perform_now(connection_id: connection.id)).to eq(
+          ok: false, synced: false, skipped: :disabled, connection_id: connection.id
+        )
+      end
+    end
+  end
+
+  [:missing, :inactive, :disabled, :unlisted].each do |state|
+    it "rejects a #{state} connection without running the service" do
+      connection.update!(status: 'disabled') if state == :inactive
+      connection.update!(metadata: { wazo_call_log_sync_enabled: false }) if state == :disabled
+      id = state == :missing ? -1 : connection.id
+      allowed_id = state == :unlisted ? -1 : connection.id
+      reason = [:missing, :inactive].include?(state) ? :not_found : :disabled
+
+      with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                        TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: allowed_id.to_s) do
+        expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
+        expect(described_class.perform_now(connection_id: id)).to eq(ok: false, synced: false, skipped: reason, connection_id: id)
+      end
+    end
+  end
+
+  [:no_bindings, :disabled, nil, true].each do |status|
+    it "rejects a service result of #{status.inspect}" do
+      allow(Redis::LockManager).to receive(:new).and_return(instance_double(Redis::LockManager, lock: true, unlock: true))
+      service = instance_double(Telephony::Wazo::CallLogSyncService, perform: status)
+      allow(Telephony::Wazo::CallLogSyncService).to receive(:new).and_return(service)
+
+      with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                        TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
+        expect(described_class.perform_now(connection_id: connection.id)).to eq(
+          ok: false, synced: false, skipped: :no_bindings, connection_id: connection.id
+        )
+      end
+    end
+  end
+
+  it 'accepts only a real service sync that executed sync_cdrs! without an error' do
+    allow(Redis::LockManager).to receive(:new).and_return(instance_double(Redis::LockManager, lock: true, unlock: true))
+    service = Telephony::Wazo::CallLogSyncService.new(connection: connection)
+    allow(Telephony::Wazo::CallLogSyncService).to receive(:new).and_return(service)
+    allow(service).to receive(:bindings).and_return([instance_double(Telephony::NumberBinding)])
+    expect(service).to receive(:sync_cdrs!).once.and_call_original
+    client = instance_double(Telephony::Wazo::ApiClient, cdr: { 'items' => [] }, revoke_token!: true)
+    allow(Telephony::Wazo::ApiClient).to receive(:for_connection).with(connection).and_return(client)
+
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
+                      TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s,
+                      TELEPHONY_WAZO_TENANT_UUID: 'synthetic-tenant') do
+      result = described_class.perform_now(connection_id: connection.id)
+      expect(result[:ok] == true && result[:synced] == true).to be(true)
+      expect(client).to have_received(:cdr).once
+      expect(client).to have_received(:revoke_token!).once
     end
   end
 
@@ -42,12 +106,12 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
   it 'runs CallLogSyncService under a per-connection Redis mutex lock when connection_id is given' do
     lock_manager = instance_double(Redis::LockManager, lock: true, unlock: true)
     allow(Redis::LockManager).to receive(:new).and_return(lock_manager)
-    service = instance_double(Telephony::Wazo::CallLogSyncService, perform: true)
+    service = instance_double(Telephony::Wazo::CallLogSyncService, perform: :synced)
     allow(Telephony::Wazo::CallLogSyncService).to receive(:new).with(connection: connection).and_return(service)
 
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
-      expect(described_class.perform_now(connection_id: connection.id)).to eq(ok: true, connection_id: connection.id)
+      expect(described_class.perform_now(connection_id: connection.id)).to eq(ok: true, synced: true, connection_id: connection.id)
     end
 
     expect(lock_manager).to have_received(:lock).with(
@@ -66,7 +130,9 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       expect(Telephony::Wazo::CallLogSyncService).not_to receive(:new)
-      expect(described_class.perform_now(connection_id: connection.id)).to eq(ok: true, skipped: :locked, connection_id: connection.id)
+      result = described_class.perform_now(connection_id: connection.id)
+      expect(result).to eq(ok: false, synced: false, skipped: :locked, connection_id: connection.id)
+      expect(result[:ok] == true).to be(false)
     end
   end
 
@@ -83,7 +149,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncJob do
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s) do
       result = described_class.perform_now(connection_id: connection.id)
-      expect(result).to eq(ok: false, connection_id: connection.id, error_class: 'Telephony::Error',
+      expect(result).to eq(ok: false, synced: false, connection_id: connection.id, error_class: 'Telephony::Error',
                            error_code: 'WAZO_API_REQUEST_FAILED', http_status: 400)
       expect(result[:ok] == true).to be(false)
       expect(Rails.logger).to have_received(:error).with(
