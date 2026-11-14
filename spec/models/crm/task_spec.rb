@@ -14,6 +14,22 @@ RSpec.describe Crm::Task do
     expect(task.reload.position).to eq(0)
   end
 
+  %i[completed_by cancelled_by].each do |attribute|
+    it "rejects a foreign #{attribute} on create and update" do
+      account = create(:account)
+      member = create(:user, account: account)
+      foreign_actor = create(:user, account: create(:account))
+      task = build(:crm_task, { :account => account, attribute => foreign_actor })
+      expect(task).not_to be_valid
+      expect(task.errors[attribute]).to include('must belong to the current account')
+
+      task.public_send("#{attribute}=", member)
+      task.save!
+      expect(task.update(attribute => foreign_actor)).to be(false)
+      expect(task.errors[attribute]).to include('must belong to the current account')
+    end
+  end
+
   describe 'task context' do
     let(:account) { create(:account) }
     let(:deal) { create(:crm_deal, account: account) }

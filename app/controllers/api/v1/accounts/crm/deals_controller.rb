@@ -6,7 +6,7 @@ class Api::V1::Accounts::Crm::DealsController < Api::V1::Accounts::Crm::BaseCont
   include ::Api::V1::Accounts::Crm::Concerns::DealsWriteHelpers
   DEAL_PRELOADS = [
     :account, :stage, :company, :originating_conversation, :originating_communication_thread,
-    { deal_contacts: :contact }, { tasks: [:status, :task_type, :task_outcome, :completed_by, :cancelled_by] }
+    { deal_contacts: :contact }, { tasks: [:status, :task_type, :task_outcome, { completed_by: :account_users, cancelled_by: :account_users }] }
   ].freeze
   DEAL_EXPORT_PRELOADS = [
     :account, :pipeline, :stage, :owner, :creator, :team, :company,

@@ -258,8 +258,9 @@ class Crm::Task < ApplicationRecord
     validate_account_match(:status, status)
     validate_account_match(:task_type, task_type)
     validate_account_match(:task_outcome, task_outcome)
-    validate_account_match(:assignee, assignee)
-    validate_account_match(:creator, creator)
+    %i[assignee creator completed_by cancelled_by].each do |attribute|
+      validate_account_match(attribute, public_send(attribute))
+    end
     validate_account_match(:team, team)
     validate_account_match(:originating_conversation, originating_conversation)
     return if task_outcome.blank? || task_outcome.task_type_id == task_type_id

@@ -38,7 +38,7 @@ class Crm::Timelines::DealService < Crm::Timelines::BaseService
   end
 
   def event_items
-    scope = deal.events.includes(:actor).order(created_at: :desc, id: :desc)
+    scope = deal.events.includes(actor: :account_users).order(created_at: :desc, id: :desc)
     scope = scope.where('crm_events.created_at < ?', before_time) if before_time.present?
 
     scope.limit(limit).map do |event|

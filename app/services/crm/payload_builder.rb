@@ -395,6 +395,26 @@ module Crm::PayloadBuilder
     }
   end
 
+  def compact_account_user(user, account_id:)
+    return if account_id.blank?
+    return if user.is_a?(ActiveRecord::Base) && !user.is_a?(User)
+
+    payload = compact_user(user)
+    return if payload&.fetch(:id).blank?
+
+    payload if account_user_member?(user, account_id)
+  end
+
+  def account_user_member?(user, account_id)
+    if user.respond_to?(:association) && user.association(:account_users).loaded?
+      user.account_users.any? { |account_user| account_user.account_id == account_id }
+    elsif user.is_a?(User)
+      AccountUser.exists?(account_id: account_id, user_id: user.id)
+    else
+      user.try(:account_ids)&.include?(account_id)
+    end
+  end
+
   def event(event)
     {
       id: event.id,
@@ -403,7 +423,7 @@ module Crm::PayloadBuilder
       eventable_id: event.eventable_id,
       actor_id: event.actor_id,
       actor_kind: event.actor_kind,
-      actor: compact_user(event.actor),
+      actor: compact_account_user(event.actor, account_id: event.account_id),
       event_type: event.event_type,
       source: event.source,
       before_data: event.before_data,
@@ -431,8 +451,8 @@ module Crm::PayloadBuilder
       creator_id: task.creator_id,
       completed_by_id: task.completed_by_id,
       cancelled_by_id: task.cancelled_by_id,
-      completed_by: compact_user(task.completed_by),
-      cancelled_by: compact_user(task.cancelled_by),
+      completed_by: compact_account_user(task.completed_by, account_id: task.account_id),
+      cancelled_by: compact_account_user(task.cancelled_by, account_id: task.account_id),
       team_id: task.team_id,
       originating_conversation_id: task.originating_conversation_id,
       title: task.title,

@@ -64,6 +64,38 @@ RSpec.describe Crm::PayloadBuilder do
     end
   end
 
+  describe 'account-bound actors' do
+    let(:account) { create(:account) }
+    let(:foreign_actor) { create(:user, account: create(:account)) }
+
+    it 'hides historical foreign users with and without preloaded memberships' do
+      task = create(:crm_task, account: account)
+      event = create(:crm_event, account: account, eventable: task)
+      # rubocop:disable Rails/SkipsModelValidations -- Reproduces historical cross-account references.
+      task.update_columns(completed_by_id: foreign_actor.id, cancelled_by_id: foreign_actor.id)
+      allow(event).to receive(:readonly?).and_return(false)
+      event.update_columns(actor_id: foreign_actor.id)
+      # rubocop:enable Rails/SkipsModelValidations
+
+      expect(described_class.task(task.reload)).to include(completed_by: nil, cancelled_by: nil)
+      expect(described_class.event(event.reload)[:actor]).to be_nil
+      loaded_task = Crm::Task.includes(completed_by: :account_users, cancelled_by: :account_users).find(task.id)
+      loaded_event = Crm::Event.includes(actor: :account_users).find(event.id)
+      expect(described_class.task(loaded_task)).to include(completed_by: nil, cancelled_by: nil)
+      expect(described_class.event(loaded_event)[:actor]).to be_nil
+    end
+
+    it 'fails closed for missing accounts and invalid synthetic users' do
+      actor = create(:user, account: account)
+      expect(described_class.compact_account_user(actor, account_id: nil)).to be_nil
+      expect(described_class.compact_account_user(nil, account_id: account.id)).to be_nil
+      expect(described_class.compact_account_user(Object.new, account_id: account.id)).to be_nil
+      double_actor = Struct.new(:id, :name, :email, :account_ids).new(1, 'Synthetic', 'synthetic@example.test', [account.id])
+      expect(described_class.compact_account_user(double_actor, account_id: account.id)).to include(name: 'Synthetic')
+      expect(described_class.compact_account_user(double_actor, account_id: account.id + 1)).to be_nil
+    end
+  end
+
   describe '.pipeline' do
     let(:account) { create(:account) }
     let(:pipeline) { create(:crm_pipeline, account: account) }

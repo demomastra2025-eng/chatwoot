@@ -178,11 +178,13 @@ class Api::V1::Accounts::Crm::TasksController < Api::V1::Accounts::Crm::BaseCont
     existing_task = Current.account.crm_tasks.find_by(idempotency_key: create_task_params[:idempotency_key])
     return if existing_task.blank?
 
-    policy_scope(Current.account.crm_tasks).preload(:task_type, :task_outcome, :completed_by, :cancelled_by).find(existing_task.id)
+    scope = policy_scope(Current.account.crm_tasks)
+    scope.preload(:task_type, :task_outcome, { completed_by: :account_users, cancelled_by: :account_users }).find(existing_task.id)
   end
 
   def set_task
-    @task = policy_scope(::Crm::Task).preload(:task_type, :task_outcome, :completed_by, :cancelled_by).find(params[:id])
+    scope = policy_scope(::Crm::Task)
+    @task = scope.preload(:task_type, :task_outcome, { completed_by: :account_users, cancelled_by: :account_users }).find(params[:id])
   end
 
   def update_task_params

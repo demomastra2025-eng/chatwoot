@@ -19,7 +19,7 @@ class Captain::Tools::Account::SearchTasksService < Captain::Tools::Account::Bas
     assignee_id = verified_optional_record_id(assignee_id, scope: account.users, field_name: 'assignee_id')
     deal_id = verified_optional_record_id(deal_id, scope: account.crm_deals, field_name: 'deal_id')
 
-    tasks = account.crm_tasks.includes(:status, :assignee, :team, :deal, :completed_by, :cancelled_by)
+    tasks = account.crm_tasks.includes(:status, :assignee, :team, :deal, { completed_by: :account_users, cancelled_by: :account_users })
     tasks = cast_boolean(archived) ? tasks.archived : tasks.kept
     tasks = tasks.where(assignee_id: assignee_id) if assignee_id.present?
     tasks = tasks.where(deal_id: deal_id) if deal_id.present?

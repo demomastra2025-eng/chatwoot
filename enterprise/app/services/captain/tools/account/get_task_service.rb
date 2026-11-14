@@ -7,7 +7,9 @@ class Captain::Tools::Account::GetTaskService < Captain::Tools::Account::BaseAcc
   param :task_id, type: :number, desc: 'The task ID', required: true
 
   def execute(task_id:)
-    task = account.crm_tasks.includes(:status, :assignee, :team, :deal, :completed_by, :cancelled_by).find_by(id: task_id)
+    task = account.crm_tasks.includes(
+      :status, :assignee, :team, :deal, { completed_by: :account_users, cancelled_by: :account_users }
+    ).find_by(id: task_id)
     return tool_failure('Task not found') if task.blank?
 
     formatted_payload(task: ::Crm::PayloadBuilder.task(task))
