@@ -55,12 +55,14 @@ RSpec.describe Telephony::Wazo::RingGroupProvisioningService do
     expect(client).to receive(:associate_group_extension).with('grp-uuid-1', 7)
 
     allow(client).to receive(:incalls).and_return([
-      { 'id' => 1, 'extensions' => [{ 'exten' => '77085012233' }] }
-    ])
+                                                    { 'id' => 1, 'extensions' => [{ 'exten' => '77085012233', 'context' => 'ctx-incall-1' }] }
+                                                  ])
     expect(client).to receive(:update_incall).with(1, hash_including(destination: { type: 'group', group_id: 1, ring_time: 45 }))
 
     result = service.sync!(ring_strategy: 'all', group_extension: '2001')
 
+    expect(connection.reload.metadata).to include('wazo_group_id' => 1, 'wazo_group_extension' => '2001',
+                                                  'wazo_incall_context' => 'ctx-incall-1', 'wazo_internal_context' => 'ctx-internal-1')
     expect(result).to eq(
       group_id: 1,
       group_uuid: 'grp-uuid-1',
@@ -69,7 +71,53 @@ RSpec.describe Telephony::Wazo::RingGroupProvisioningService do
       member_user_uuids: %w[wazo-u-1 wazo-u-2],
       group_extension: '2001',
       group_extension_id: 7,
-      bound_incall_ids: [1]
+      bound_incall_ids: [1], incall_id: 1, incall_context: 'ctx-incall-1', internal_context: 'ctx-internal-1'
     )
+  end
+
+  %w[foreign-user orphan-user].each do |uuid|
+    it "refuses #{uuid} before any mutation" do
+      create(:telephony_sip_profile, status: 'active', metadata: { 'wazo_user_uuid' => uuid }) if uuid == 'foreign-user'
+      connection.update!(metadata: { 'wazo_group_id' => 1 })
+      allow(client).to receive(:incalls).and_return([])
+      allow(client).to receive(:groups).and_return([{ 'id' => 1, 'uuid' => 'group' }])
+      allow(client).to receive(:group).with('group').and_return('members' => { 'users' => [{ 'uuid' => uuid }] })
+      expect(client).not_to receive(:update_group)
+      expect(client).not_to receive(:create_group)
+      expect(client).not_to receive(:update_group_user_members)
+      expect { service.sync! }.to raise_error(Telephony::Error) { |error| expect(error.code).to eq('WAZO_GROUP_OWNERSHIP_INVALID') }
+    end
+  end
+
+  it 'refuses ambiguous DID contexts before writes' do
+    allow(client).to receive(:incalls).and_return([
+                                                    { 'id' => 1, 'extensions' => [{ 'exten' => binding.phone_number, 'context' => 'one' }] },
+                                                    { 'id' => 2, 'extensions' => [{ 'exten' => binding.phone_number, 'context' => 'two' }] }
+                                                  ])
+    expect(client).not_to receive(:groups)
+    expect { service.sync! }.to raise_error(Telephony::Error)
+  end
+
+  it 'keeps owned members and chooses the configured incall context when DIDs overlap' do
+    connection.update!(metadata: { 'wazo_group_id' => 1, 'wazo_incall_id' => 2, 'wazo_incall_context' => 'owned' })
+    allow(client).to receive(:groups).and_return([{ 'id' => 1, 'uuid' => 'group' }])
+    allow(client).to receive(:group).with('group').and_return('members' => { 'users' => [{ 'uuid' => 'wazo-u-1' }] })
+    allow(client).to receive(:update_group)
+    allow(client).to receive(:update_group_user_members)
+    allow(client).to receive(:extensions).and_return([{ 'id' => 7, 'exten' => '2001', 'context' => 'ctx-internal-1' }])
+    allow(client).to receive(:associate_group_extension)
+    allow(client).to receive(:incalls).and_return([
+                                                    { 'id' => 2, 'extensions' => [{ 'exten' => binding.phone_number, 'context' => 'foreign' },
+                                                                                  { 'exten' => binding.phone_number, 'context' => 'owned' }] },
+                                                    { 'id' => 3, 'extensions' => [{ 'exten' => binding.phone_number, 'context' => 'foreign' }] }
+                                                  ])
+    expect(client).to receive(:update_incall).with(2, anything)
+    expect(client).not_to receive(:update_incall).with(3, anything)
+
+    result = service.sync!(group_extension: '2001')
+
+    expect(result[:member_user_uuids]).to contain_exactly(profile1.metadata['wazo_user_uuid'], profile2.metadata['wazo_user_uuid'])
+    expect(connection.reload.metadata).to include('wazo_group_id' => 1, 'wazo_group_uuid' => 'group',
+                                                  'wazo_group_extension_id' => 7, 'wazo_incall_id' => 2, 'wazo_incall_context' => 'owned')
   end
 end

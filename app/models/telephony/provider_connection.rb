@@ -72,6 +72,7 @@ class Telephony::ProviderConnection < ApplicationRecord
   validates :ownership_status, presence: true, inclusion: { in: OWNERSHIP_STATUSES }
 
   before_validation :normalize_values
+  before_save :seed_wazo_sync_floor
 
   scope :recent, -> { order(updated_at: :desc, id: :desc) }
   scope :managed, -> { where(managed_by: MANAGED_BY_ONELINK, ownership_status: %w[local managed]) }
@@ -116,6 +117,16 @@ class Telephony::ProviderConnection < ApplicationRecord
   end
 
   private
+
+  def seed_wazo_sync_floor
+    return unless provider_kind == 'wazo' && provisioning_status == 'ready' && will_save_change_to_provisioning_status?
+
+    # Serialize concurrent first-ready transitions without overwriting an established floor.
+    existing = persisted? ? self.class.lock.find(id).metadata.to_h['wazo_call_log_sync_not_before'] : nil
+    self.metadata = metadata.to_h.merge(
+      'wazo_call_log_sync_not_before' => existing.presence || metadata.to_h['wazo_call_log_sync_not_before'].presence || Time.current.utc.iso8601(6)
+    )
+  end
 
   def normalize_values
     self.provider_kind = provider_kind.to_s.tr('-', '_').strip.downcase.presence

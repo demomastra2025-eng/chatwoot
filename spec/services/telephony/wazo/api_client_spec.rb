@@ -177,4 +177,30 @@ RSpec.describe Telephony::Wazo::ApiClient do
       expect(delete_req).to have_been_requested.once
     end
   end
+
+  context 'with node credential isolation' do
+    let(:connection) { build(:telephony_provider_connection, metadata: { 'wazo_api_url' => 'https://other.example.test' }) }
+
+    around do |example|
+      with_modified_env(TELEPHONY_WAZO_API_URL: 'https://node.example.test', TELEPHONY_WAZO_API_USERNAME: 'node-user',
+                        TELEPHONY_WAZO_API_PASSWORD: 'node-secret', TELEPHONY_WAZO_TENANT_UUID: 'node-tenant') { example.run }
+    end
+
+    it 'does not borrow a global password for another host' do
+      expect { described_class.for_connection(connection) }.to raise_error(Telephony::Error)
+    end
+
+    it 'does not borrow a global tenant for another host with explicit credentials' do
+      connection.metadata['wazo_api_password_env'] = 'TELEPHONY_WAZO_OTHER_SECRET'
+      with_modified_env(TELEPHONY_WAZO_OTHER_SECRET: 'other-secret') do
+        expect(described_class.for_connection(connection).tenant_uuid).to be_nil
+      end
+    end
+
+    it 'shares the configured node secret when the host matches' do
+      connection.metadata['wazo_api_url'] = 'https://node.example.test'
+      expect(described_class.for_connection(connection).tenant_uuid).to eq('node-tenant')
+      expect(connection.metadata).not_to have_key('wazo_api_password')
+    end
+  end
 end

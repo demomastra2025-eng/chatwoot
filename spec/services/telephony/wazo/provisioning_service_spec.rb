@@ -26,6 +26,7 @@ RSpec.describe Telephony::Wazo::ProvisioningService do
   end
 
   before do
+    allow(client).to receive(:sip_endpoint).and_return('endpoint_section_options' => [%w[disallow all], %w[allow alaw,ulaw]])
     allow(profile_relation).to receive(:where).with(status: 'active', enabled: true).and_return([profile])
     allow(profile_relation).to receive(:to_a).and_return([profile])
     allow(profile).to receive(:update!) { |metadata:| profile_metadata.replace(metadata) }
@@ -360,5 +361,14 @@ RSpec.describe Telephony::Wazo::ProvisioningService do
 
     expect { service.delete_all! }.to raise_error(Telephony::Error, /ownership could not be proven/)
     expect(client).not_to have_received(:delete_sip_endpoint)
+  end
+
+  [[], [%w[allow alaw], %w[disallow all]], [%w[disallow all], ['allow', '']]].each do |options|
+    it "rejects unsafe codec readback #{options.inspect}" do
+      allow(client).to receive(:sip_endpoint).and_return('endpoint_section_options' => options)
+      expect { service.send(:verify_endpoint_codecs!, 'endpoint-uuid') }.to raise_error(Telephony::Error) do |error|
+        expect(error.code).to eq('WAZO_CODECS_INVALID')
+      end
+    end
   end
 end
