@@ -120,4 +120,24 @@ RSpec.describe Telephony::Wazo::RingGroupProvisioningService do
     expect(connection.reload.metadata).to include('wazo_group_id' => 1, 'wazo_group_uuid' => 'group',
                                                   'wazo_group_extension_id' => 7, 'wazo_incall_id' => 2, 'wazo_incall_context' => 'owned')
   end
+
+  it 'validates ambiguous incalls before mutations even with a configured context' do
+    connection.update!(metadata: { 'wazo_group_id' => 1, 'wazo_incall_context' => 'owned' })
+    allow(client).to receive(:incalls).and_return([1, 2].map do |id|
+      { 'id' => id, 'extensions' => [{ 'exten' => binding.phone_number, 'context' => 'owned' }] }
+    end)
+    expect(client).not_to receive(:create_group)
+    expect(client).not_to receive(:update_group)
+    expect(client).not_to receive(:update_group_user_members)
+    expect { service.sync! }.to raise_error(Telephony::Error)
+  end
+
+  it 'refuses a missing configured route before mutations' do
+    connection.update!(metadata: { 'wazo_incall_id' => 99, 'wazo_incall_context' => 'owned' })
+    allow(client).to receive(:incalls).and_return([])
+    expect(client).not_to receive(:groups)
+    expect(client).not_to receive(:create_group)
+    expect(client).not_to receive(:update_group_user_members)
+    expect { service.sync! }.to raise_error(Telephony::Error)
+  end
 end

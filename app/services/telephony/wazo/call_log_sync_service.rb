@@ -77,9 +77,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def self.clear_cursor!(connection)
-    connection.with_lock do
-      connection.update!(metadata: connection.metadata.to_h.except('wazo_call_log_last_synced_at'))
-    end
+    connection.clear_wazo_call_log_cursor!
     Rails.cache.delete(cursor_key_for(connection.id))
   end
 
@@ -454,7 +452,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
 
     participants = row['participants']
     return participant_answered_at(row, participants) if participants.is_a?(Array) && participants.any?
-    return if group_bridge_missing?(row)
+    return if group_destination?(row)
 
     legacy_answered_at(row)
   end
@@ -471,12 +469,18 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
       parse_time(row['date_answer'] || row['answer'])
   end
 
-  def group_bridge_missing?(row)
-    group_destination?(row) && row['destination_line_identity'].blank?
-  end
-
   def group_destination?(row)
-    row.dig('destination_details', 'type') == 'group' || group_extensions.include?(extract_operator_extension(row, 'inbound'))
+    return true if row.dig('destination_details', 'type') == 'group'
+
+    extension = extract_operator_extension(row, 'inbound')
+    return true if group_extensions.include?(extension)
+    return false if extension.present?
+
+    binding, did = find_binding(row, 'inbound')
+    return false unless binding && did
+    return false if profile_by_line_identity(active_inbox_sip_profiles(binding), row, 'inbound')
+
+    incall_matches?(row, binding, did)
   end
 
   def operator_participant_answered?(participant)

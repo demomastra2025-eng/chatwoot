@@ -13,6 +13,7 @@ class Telephony::Wazo::RingGroupProvisioningService
 
   def sync!(ring_strategy: 'all', timeout: 45, user_timeout: 25, retry_delay: 5, group_extension: nil, bind_incalls: true)
     validate_strategy!(ring_strategy)
+    matching_incalls
     matching_incall_context
     group = upsert_group!(ring_strategy: ring_strategy, timeout: timeout, user_timeout: user_timeout, retry_delay: retry_delay)
     group_uuid = group.fetch('uuid')
@@ -47,10 +48,8 @@ class Telephony::Wazo::RingGroupProvisioningService
   end
 
   def persist_group_refs!(result)
-    connection&.with_lock do
-      refs = result.slice(:group_id, :group_uuid, :group_extension, :group_extension_id, :incall_id, :incall_context, :internal_context)
-      connection.update!(metadata: connection.metadata.to_h.merge(refs.transform_keys { |key| "wazo_#{key}" }))
-    end
+    refs = result.slice(:group_id, :group_uuid, :group_extension, :group_extension_id, :incall_id, :incall_context, :internal_context)
+    connection&.merge_metadata!(refs.transform_keys { |key| "wazo_#{key}" })
   end
 
   def validate_strategy!(strategy)
@@ -121,8 +120,13 @@ class Telephony::Wazo::RingGroupProvisioningService
       meta = connection&.metadata.to_h
       matches = client.incalls.select { |inc| incall_owned?(inc, meta) }
       ownership_error! if matches.size > 1
+      ownership_error! if matches.empty? && configured_incall_route?(meta)
       matches
     end
+  end
+
+  def configured_incall_route?(meta)
+    meta.values_at('wazo_incall_id', 'wazo_incall_context').any?(&:present?)
   end
 
   def matching_incall_context

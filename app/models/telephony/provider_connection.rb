@@ -73,6 +73,7 @@ class Telephony::ProviderConnection < ApplicationRecord
 
   before_validation :normalize_values
   before_save :seed_wazo_sync_floor
+  before_save :preserve_wazo_sync_progress
 
   scope :recent, -> { order(updated_at: :desc, id: :desc) }
   scope :managed, -> { where(managed_by: MANAGED_BY_ONELINK, ownership_status: %w[local managed]) }
@@ -116,7 +117,58 @@ class Telephony::ProviderConnection < ApplicationRecord
     public_send(attr_name)
   end
 
+  def merge_metadata!(changes)
+    with_lock { update!(metadata: metadata.to_h.merge(changes.deep_stringify_keys)) }
+  end
+
+  def clear_wazo_call_log_cursor!
+    with_lock do
+      @reset_wazo_call_log_cursor = true
+      update!(metadata: metadata.to_h.except('wazo_call_log_last_synced_at'))
+    ensure
+      @reset_wazo_call_log_cursor = false
+    end
+  end
+
   private
+
+  def preserve_wazo_sync_progress
+    return unless persisted? && will_save_change_to_metadata?
+
+    # Hold the row lock until save commits, including writes from stale instances.
+    stored = self.class.lock.find(id).metadata.to_h
+    proposed = merge_metadata_changes(stored)
+    floor = 'wazo_call_log_sync_not_before'
+    proposed[floor] = stored[floor] if stored[floor].present? && !metadata_key_explicitly_deleted?(floor, stored)
+    preserve_wazo_cursor(proposed, stored)
+    self.metadata = proposed
+  end
+
+  def merge_metadata_changes(stored)
+    loaded = metadata_in_database.to_h
+    target = metadata.to_h
+    stored.dup.tap do |merged|
+      (loaded.keys | target.keys).each do |key|
+        next if loaded.key?(key) == target.key?(key) && loaded[key] == target[key]
+
+        target.key?(key) ? merged[key] = target[key] : merged.delete(key)
+      end
+    end
+  end
+
+  def metadata_key_explicitly_deleted?(key, stored)
+    loaded = metadata_in_database.to_h
+    loaded.key?(key) && loaded[key] == stored[key] && !metadata.to_h.key?(key)
+  end
+
+  def preserve_wazo_cursor(proposed, stored)
+    key = 'wazo_call_log_last_synced_at'
+    return if @reset_wazo_call_log_cursor || metadata_key_explicitly_deleted?(key, stored)
+
+    previous = Telephony::Wazo::CallLogSyncService.parse_timestamp(stored[key])
+    incoming = Telephony::Wazo::CallLogSyncService.parse_timestamp(proposed[key])
+    proposed[key] = stored[key] if previous && (incoming.nil? || incoming < previous)
+  end
 
   def seed_wazo_sync_floor
     return unless provider_kind == 'wazo' && provisioning_status == 'ready' && will_save_change_to_provisioning_status?

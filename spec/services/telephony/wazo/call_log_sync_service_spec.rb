@@ -210,7 +210,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
   it 'fails closed without a valid activation floor' do
     [nil, 'invalid'].each do |floor|
-      connection.update!(metadata: connection.metadata.merge('wazo_call_log_sync_not_before' => floor))
+      connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_not_before'))
+      connection.merge_metadata!('wazo_call_log_sync_not_before' => floor) if floor
       expect(service.perform).to eq(:disabled)
     end
   end
@@ -271,9 +272,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   it 'recovers a durable cursor older than 24 hours after cache eviction and respects T0' do
-    floor = 7.days.ago.change(usec: 0)
+    floor = Time.iso8601(connection.metadata.fetch('wazo_call_log_sync_not_before'))
     cursor = 3.days.ago.change(usec: 0)
-    connection.update!(metadata: connection.metadata.merge('wazo_call_log_sync_not_before' => floor.iso8601))
     described_class.seed_cursor!(connection, at: cursor)
     Rails.cache.delete(described_class.cursor_key_for(connection.id))
     expect(service.send(:sync_from_time, Time.current)).to eq(cursor - described_class::OVERLAP)
@@ -377,14 +377,16 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
     end
 
-    it 'does not infer inbound from an answered internal call to a known DID' do
+    it 'imports an owned internal group route with greeting answer as inbound missed' do
       row.merge!('answered' => true, 'date_answer' => answered_at.iso8601)
-      expect { service.perform }.not_to change(Telephony::CallSession, :count)
+      expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
+      expect(account.telephony_call_sessions.last).to have_attributes(direction: 'inbound', status: 'missed', answered_at: nil)
     end
 
-    it 'does not turn an explicit inbound answer with no operator into a missed call' do
+    it 'imports an owned inbound group route with greeting answer as missed' do
       row.merge!('call_direction' => 'inbound', 'answered' => true, 'date_answer' => answered_at.iso8601)
-      expect { service.perform }.not_to change(Telephony::CallSession, :count)
+      expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
+      expect(account.telephony_call_sessions.last).to have_attributes(direction: 'inbound', status: 'missed', answered_at: nil)
     end
 
     it 'requires a matching incall DID and context to reclassify internal CDRs' do
@@ -783,5 +785,41 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       direction: 'inbound', from_number: '+77071112233', to_number: binding.phone_number,
       started_at: started_at.iso8601, occurred_at: started_at.iso8601
     }.merge(attributes)).perform
+  end
+  [false, true].each do |explicit_group|
+    it "imports greeting-only owned group routes through the job (explicit group=#{explicit_group})" do
+      profile.destroy! unless explicit_group
+      connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_operator_extension'))
+      row.merge!('direction' => 'internal', 'answered' => true, 'participants' => [],
+                 'destination_internal_exten' => nil, 'destination_exten' => binding.phone_number)
+      row.merge!('destination_details' => { 'type' => 'group' }, 'destination_line_identity' => '101') if explicit_group
+      allow(described_class).to receive(:new).with(connection: anything).and_return(service)
+      job = Telephony::Wazo::CallLogSyncJob.new(connection_id: connection.id)
+      allow(job).to receive(:with_connection_lock).and_yield
+      2.times { job.perform_now }
+      expect(account.telephony_call_sessions.count).to eq(1)
+      session = account.telephony_call_sessions.last
+      expect(session).to have_attributes(status: 'missed', direction: 'inbound', answered_at: nil)
+      conversation = session.conversation.reload
+      expect(conversation.messages.voice_calls.count).to eq(1)
+      expect(conversation.messages.voice_calls.first.message_type).to eq('incoming')
+      expect(conversation.custom_attributes['waiting_for_callback']).to be(true)
+      expect(conversation.additional_attributes['waiting_for_callback']).to be(true)
+    end
+  end
+
+  it 'preserves legacy direct endpoint answers without group evidence' do
+    connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_operator_extension'))
+    profile.update!(sip_username: 'operator-direct')
+    row.merge!('destination_internal_exten' => nil, 'destination_line_identity' => 'PJSIP/operator-direct', 'participants' => [])
+    service.perform
+    expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', answered_by: "user:#{user.id}")
+  end
+
+  it 'does not infer a group operator answer from even a recognized line identity' do
+    profile.update!(sip_username: 'operator-direct')
+    row.merge!('destination_details' => { 'type' => 'group' }, 'destination_line_identity' => 'PJSIP/operator-direct', 'participants' => [])
+    service.perform
+    expect(account.telephony_call_sessions.last).to have_attributes(status: 'missed', answered_at: nil)
   end
 end
