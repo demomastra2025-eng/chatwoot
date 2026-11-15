@@ -160,6 +160,32 @@ const setIncomingCalls = calls => {
 };
 
 describe('PhoneWidget', () => {
+  it('reads channel capacity from the server payload envelope', async () => {
+    values['inboxes/getInboxes'] = [{ ...voiceInbox(), provider: 'wazo' }];
+    const originalAxios = window.axios;
+    const capacity = {
+      active_channels: 2,
+      effective_max_channels: 10,
+      peak_today: 3,
+    };
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: { payload: { capacity, transfer_targets: [] } },
+      }),
+    };
+    const wrapper = mountComponent();
+    try {
+      await wrapper.vm.$.setupState.fetchChannelCapacity();
+      await flushPromises();
+      expect(
+        wrapper.get('[data-testid="phone-widget-channel-capacity"]').text()
+      ).toContain('2 / 10');
+    } finally {
+      wrapper.unmount();
+      window.axios = originalAxios;
+    }
+  });
+
   beforeEach(() => {
     window.localStorage?.clear?.();
     setActivePinia(createPinia());

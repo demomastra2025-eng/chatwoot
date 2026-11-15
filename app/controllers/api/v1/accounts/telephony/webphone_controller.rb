@@ -92,10 +92,10 @@ class Api::V1::Accounts::Telephony::WebphoneController < Api::V1::Accounts::Tele
 
     connection = resolve_wazo_connection(inbox)
     capacity = connection.present? ? Telephony::Wazo::ChannelCapacityService.new(connection: connection).snapshot : nil
-    render_payload(
-      capacity: capacity,
-      transfer_targets: available_transfer_targets(inbox)
-    )
+    render_payload({
+                     capacity: capacity,
+                     transfer_targets: available_transfer_targets(inbox)
+                   })
   end
 
   def transfer

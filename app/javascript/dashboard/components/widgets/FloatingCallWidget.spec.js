@@ -204,6 +204,27 @@ const mountComponent = (props = {}) =>
   });
 
 describe('FloatingCallWidget', () => {
+  it('reads transfer targets from the server payload envelope', async () => {
+    const originalAxios = window.axios;
+    const targets = [
+      { user_id: 2, name: 'Synthetic operator', internal_extension: '602' },
+    ];
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: { payload: { capacity: null, transfer_targets: targets } },
+      }),
+    };
+    const wrapper = mountComponent();
+    try {
+      await wrapper.vm.$.setupState.loadTransferTargets({ inboxId: 43 });
+      expect(wrapper.vm.$.setupState.transferTargets).toEqual(targets);
+      expect(wrapper.vm.$.setupState.transferExtension).toBe('602');
+    } finally {
+      wrapper.unmount();
+      window.axios = originalAxios;
+    }
+  });
+
   beforeEach(() => {
     microphoneState.available = makeRef(false);
     microphoneState.muted = makeRef(false);

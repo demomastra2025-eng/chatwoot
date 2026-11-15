@@ -874,7 +874,7 @@ const loadTransferTargets = async call => {
       `/api/v1/accounts/${accountId}/telephony/webphone/channel_capacity`,
       { params: inboxId ? { inbox_id: inboxId } : {} }
     );
-    transferTargets.value = response?.data?.transfer_targets || [];
+    transferTargets.value = response?.data?.payload?.transfer_targets || [];
     if (!transferExtension.value && transferTargets.value.length) {
       transferExtension.value = transferTargets.value[0].internal_extension;
     }

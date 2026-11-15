@@ -743,7 +743,7 @@ const fetchChannelCapacity = async () => {
       `/api/v1/accounts/${accountId.value}/telephony/webphone/channel_capacity`,
       { params: { inbox_id: selectedInboxId.value } }
     );
-    channelCapacity.value = response?.data?.capacity || null;
+    channelCapacity.value = response?.data?.payload?.capacity || null;
   } catch {
     channelCapacity.value = null;
   }
