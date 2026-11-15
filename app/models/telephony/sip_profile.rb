@@ -277,6 +277,13 @@ class Telephony::SipProfile < ApplicationRecord
     end
   end
 
+  def browser_presence_sequence(registration_instance_id)
+    return 0 if registration_instance_id.blank?
+    return 0 unless metadata_value('last_registration_instance_id').to_s == registration_instance_id.to_s
+
+    metadata_value('last_presence_sequence').to_i
+  end
+
   def browser_registration_context_complete?(context)
     source = context.to_h.with_indifferent_access
 
@@ -365,18 +372,20 @@ class Telephony::SipProfile < ApplicationRecord
   def update_browser_registration!(registered:, occurred_at: Time.current, registration_context: nil, registration_failure: nil)
     outcome = nil
 
-    with_lock do
-      reload
-      outcome = browser_registration_update_rejection(registered, registration_context)
-      next if outcome
+    with_operator_call_lock do
+      with_lock do
+        reload
+        outcome = browser_registration_update_rejection(registered, registration_context)
+        next if outcome
 
-      persist_browser_registration!(
-        registered: registered,
-        occurred_at: occurred_at,
-        registration_context: registration_context,
-        registration_failure: registration_failure
-      )
-      outcome = :updated
+        persist_browser_registration!(
+          registered: registered,
+          occurred_at: occurred_at,
+          registration_context: registration_context,
+          registration_failure: registration_failure
+        )
+        outcome = :updated
+      end
     end
 
     outcome
@@ -576,9 +585,14 @@ class Telephony::SipProfile < ApplicationRecord
   def browser_registration_conflict?(context)
     registered_context = metadata_value('registration_context', 'registrationContext').to_h
     return false if registered_context.blank?
+    return false if browser_registration_context_matches?(context)
+    return true if browser_call_in_progress?
     return false unless browser_registered?
 
-    !browser_registration_context_matches?(context)
+    # A lost Janus session can be replaced by the lease holder, but never during a call.
+    sequence = context_value(context, 'presence_sequence').to_i
+    !(browser_registration_lease_matches?(context) &&
+      sequence > browser_presence_sequence(context_value(context, 'registration_instance_id')))
   end
 
   def browser_registration_lease

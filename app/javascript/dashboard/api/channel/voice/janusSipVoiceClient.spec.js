@@ -838,6 +838,151 @@ describe('janusSipVoiceClient', () => {
     );
   });
 
+  it('resyncs a recreated registration from sequence 1 past morning sequence 32 without teardown', async () => {
+    const client = createJanusSipVoiceClient();
+    updatePresenceMock.mockResolvedValueOnce({
+      presence_update_accepted: false,
+      reason: 'sip_profile_registration_sequence_stale',
+      presence_sequence: 32,
+      registered_for_routing: true,
+    });
+    await client.initializeDevice({
+      ...sipuniSession,
+      registrationInstanceId: 'same-lease',
+    });
+    expect(
+      updatePresenceMock.mock.calls.map(([online, { context }]) => [
+        online,
+        context.presence_sequence,
+      ])
+    ).toEqual([
+      [true, 1],
+      [true, 33],
+    ]);
+    expect(client.registered).toBe(true);
+    expect(pluginDetachMock).not.toHaveBeenCalled();
+    await client.refreshPresenceRegistration();
+    expect(
+      updatePresenceMock.mock.calls.at(-1)[1].context.presence_sequence
+    ).toBe(34);
+    await client.destroyDevice();
+  });
+
+  it.each([
+    'session-not-found',
+    'no-session-for-handle',
+    'no-NUA',
+    'wrong-state-not-registered',
+  ])(
+    'recovers from %s after morning sequence 32 with monotonic presence',
+    async error => {
+      const client = createJanusSipVoiceClient();
+      const config = {
+        ...sipuniSession,
+        registrationInstanceId: 'same-lease',
+        presence_sequence: 31,
+      };
+      await client.initializeDevice(config);
+      expect(client.presenceSequence).toBe(32);
+      client.handleSipMessage({ error });
+      await client.initializeDevice({ ...config, presence_sequence: 33 });
+      expect(client.registered).toBe(true);
+      expect(client.presenceSequence).toBeGreaterThan(33);
+      expect(
+        updatePresenceMock.mock.calls.map(
+          ([, { context }]) => context.presence_sequence
+        )
+      ).toEqual(
+        [
+          ...updatePresenceMock.mock.calls.map(
+            ([, { context }]) => context.presence_sequence
+          ),
+        ].sort((a, b) => a - b)
+      );
+      await client.destroyDevice();
+    }
+  );
+
+  it('seeds a fresh client from the same-tab token sequence', async () => {
+    const client = createJanusSipVoiceClient();
+    await client.initializeDevice({
+      ...sipuniSession,
+      registrationInstanceId: 'same-lease',
+      presence_sequence: 32,
+    });
+    expect(
+      updatePresenceMock.mock.calls.at(-1)[1].context.presence_sequence
+    ).toBe(33);
+    client.transitionToUnregistered('wifi_lost');
+    await client.initializeDevice({
+      ...sipuniSession,
+      registrationInstanceId: 'same-lease',
+      presence_sequence: 34,
+    });
+    expect(
+      updatePresenceMock.mock.calls.at(-1)[1].context.presence_sequence
+    ).toBeGreaterThan(34);
+    expect(client.registered).toBe(true);
+    await client.destroyDevice();
+  });
+
+  it('ignores a delayed stale heartbeat within the active cycle without tearing SIP down', async () => {
+    const client = createJanusSipVoiceClient();
+    await client.initializeDevice({
+      ...sipuniSession,
+      registrationInstanceId: 'same-lease',
+    });
+    let resolvePresence;
+    updatePresenceMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolvePresence = resolve;
+        })
+    );
+    const refresh = client.refreshPresenceRegistration();
+    // A later presence packet reached the server before this response.
+    client.reportPresence(true);
+    resolvePresence({
+      presence_update_accepted: false,
+      reason: 'sip_profile_registration_sequence_stale',
+      presence_sequence: 3,
+      registered_for_routing: true,
+    });
+    await refresh;
+    expect(client.registered).toBe(true);
+    expect(pluginDetachMock).not.toHaveBeenCalled();
+    expect(updatePresenceMock.mock.calls.every(([online]) => online)).toBe(
+      true
+    );
+    await client.destroyDevice();
+  });
+
+  it('does not replay stale online presence after an offline report supersedes it', async () => {
+    const client = createJanusSipVoiceClient();
+    await client.initializeDevice({
+      ...sipuniSession,
+      registrationInstanceId: 'same-lease',
+    });
+    let resolvePresence;
+    updatePresenceMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolvePresence = resolve;
+        })
+    );
+    const refresh = client.refreshPresenceRegistration();
+    client.transitionToUnregistered('wifi_lost');
+    resolvePresence({
+      presence_update_accepted: false,
+      reason: 'sip_profile_registration_sequence_stale',
+      presence_sequence: 32,
+    });
+    await refresh;
+    expect(client.registered).toBe(false);
+    expect(updatePresenceMock.mock.calls.at(-1)[0]).toBe(false);
+    await client.destroyDevice();
+  });
+
   // DEV 30.09 (Beeline, remote Janus): Janus answers REGISTER with the SIP
   // plugin `registered` event, the browser reports registered=true and the
   // backend refuses it (its SIP host check was case-sensitive). The client

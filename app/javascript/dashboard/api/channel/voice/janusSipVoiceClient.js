@@ -250,6 +250,10 @@ export class JanusSipVoiceClient extends EventTarget {
         sessionConfig.registrationInstanceId ||
         sessionConfig.registration_instance_id ||
         null,
+      presenceSequence:
+        Number(
+          sessionConfig.presenceSequence ?? sessionConfig.presence_sequence
+        ) || 0,
       registrationReleaseKey:
         sessionConfig.registrationReleaseKey ||
         sessionConfig.registration_release_key ||
@@ -533,6 +537,10 @@ export class JanusSipVoiceClient extends EventTarget {
     this.sipProfileId = normalized.sipProfileId;
     this.inboxId = resolvedInboxId;
     this.registrationInstanceId = normalized.registrationInstanceId;
+    this.presenceSequence = Math.max(
+      this.presenceSequence,
+      normalized.presenceSequence
+    );
     this.sessionSignature = signature;
     this.remoteAudioElement = this.ensureRemoteAudioElement();
     await JanusSipVoiceClient.initJanus();
@@ -934,7 +942,21 @@ export class JanusSipVoiceClient extends EventTarget {
         return;
       }
 
-      const normalizedError = String(error).toLowerCase();
+      const normalizedError = String(error).toLowerCase().replaceAll('-', ' ');
+      if (
+        [
+          'session not found',
+          'no session',
+          'no nua',
+          'wrong state not registered',
+        ].some(reason => normalizedError.includes(reason))
+      ) {
+        this.handleJanusDestroyed({
+          reason: 'janus_session_lost',
+          error: new Error(String(error)),
+        });
+        return;
+      }
       if (normalizedError.includes('already registered')) {
         if (this.registrationTimedOut) return;
 
@@ -1541,7 +1563,6 @@ export class JanusSipVoiceClient extends EventTarget {
     this.janusUniqueId = null;
     this.janusMasterId = null;
     this.registrationInstanceId = null;
-    this.presenceSequence = 0;
   }
 
   resetCurrentCall() {
@@ -3197,8 +3218,9 @@ export class JanusSipVoiceClient extends EventTarget {
       ...context,
       presence_sequence: presenceSequence,
     };
-    const report = () =>
-      keepalive && typeof VoiceAPI.updateWebphonePresenceOnUnload === 'function'
+    const report = async () => {
+      const payload = await (keepalive &&
+      typeof VoiceAPI.updateWebphonePresenceOnUnload === 'function'
         ? VoiceAPI.updateWebphonePresenceOnUnload(registered, {
             inboxId,
             context: reportContext,
@@ -3206,7 +3228,26 @@ export class JanusSipVoiceClient extends EventTarget {
         : VoiceAPI.updateWebphonePresence(registered, {
             inboxId,
             context: reportContext,
-          });
+          }));
+      const serverSequence = Number(payload?.presence_sequence);
+      if (
+        registered &&
+        !keepalive &&
+        payload?.reason === 'sip_profile_registration_sequence_stale' &&
+        Number.isSafeInteger(serverSequence) &&
+        serverSequence >= presenceSequence &&
+        this.presenceSequence === presenceSequence &&
+        this.isCurrentPresenceContext(context)
+      ) {
+        // Resync a recreated client once; never replay a report superseded by offline.
+        this.presenceSequence = serverSequence + 1;
+        return VoiceAPI.updateWebphonePresence(true, {
+          inboxId,
+          context: { ...context, presence_sequence: this.presenceSequence },
+        });
+      }
+      return payload;
+    };
 
     // A page may be frozen immediately after pagehide. Start the keepalive
     // request now; the backend sequence fence prevents an older in-flight
@@ -3345,6 +3386,9 @@ export class JanusSipVoiceClient extends EventTarget {
     const refreshPromise = this.reportPresence(true, { context })
       .then(payload => {
         if (!this.isCurrentPresenceContext(context)) return payload;
+        // An older heartbeat cannot revoke the current SIP registration.
+        if (payload?.reason === 'sip_profile_registration_sequence_stale')
+          return payload;
 
         if (!JanusSipVoiceClient.isPresenceAcknowledged(payload)) {
           this.releaseTakenOverLine(

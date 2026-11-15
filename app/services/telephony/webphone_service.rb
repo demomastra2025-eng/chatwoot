@@ -455,6 +455,7 @@ class Telephony::WebphoneService
                     Telephony::WebphoneLeaseReleaseKey.generate(profile: profile, registration_instance_id: lease[:registration_instance_id])
                   end
     {
+      presence_sequence: profile.browser_presence_sequence(lease[:acquired] ? lease[:registration_instance_id] : nil),
       registration_release_key: release_key,
       registrationReleaseKey: release_key,
       takeover_refused: lease[:takeover_refused],
@@ -556,12 +557,30 @@ class Telephony::WebphoneService
     payload = presence_payload(inbox, operator_identity)
     return payload.merge(presence_update_accepted: true) if outcome == :updated
 
+    payload.merge(presence_rejection_payload(operator_identity.record, outcome, context))
+  end
+
+  def presence_rejection_payload(profile, outcome, context)
+    sequence_rejection = stale_sequence_payload(profile, outcome, context)
+    return sequence_rejection if sequence_rejection
+
     reason = outcome == :conflict ? 'sip_profile_registration_lease_conflict' : 'sip_profile_registration_context_stale'
-    profile = operator_identity.record
     lease_id = profile.metadata.to_h.dig('browser_registration_lease', 'registration_instance_id')
     incoming_id = context.to_h.with_indifferent_access.values_at(:registration_instance_id, :registrationInstanceId).find(&:present?)
     reason = LINE_ELSEWHERE_REASON if lease_id.present? && lease_id.to_s != incoming_id.to_s && profile.browser_registration_lease_valid?(lease_id)
-    payload.merge(presence_update_accepted: false, registered: false, reason: reason)
+    { presence_update_accepted: false, registered: false, reason: reason }
+  end
+
+  def stale_sequence_payload(profile, outcome, context)
+    return unless outcome == :stale
+
+    source = context.to_h.with_indifferent_access
+    instance_id = source.values_at(:registration_instance_id, :registrationInstanceId).find(&:present?)
+    sequence = source.values_at(:presence_sequence, :presenceSequence).find(&:present?)
+    current_sequence = profile.browser_presence_sequence(instance_id)
+    return unless sequence.present? && sequence.to_i <= current_sequence && profile.browser_registration_lease_valid?(instance_id)
+
+    { presence_update_accepted: false, registered: false, reason: 'sip_profile_registration_sequence_stale', presence_sequence: current_sequence }
   end
 
   def presence_payload(inbox, operator_identity)

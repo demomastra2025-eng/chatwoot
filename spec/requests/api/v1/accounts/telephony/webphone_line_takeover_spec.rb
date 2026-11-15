@@ -59,6 +59,58 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
     )
   end
 
+  describe 'reconnecting after presence sequence 32' do
+    def send_presence(payload, sequence:, registered: true, handle: 'replacement')
+      post "/api/v1/accounts/#{account.id}/telephony/webphone/presence",
+           params: {
+             registered: registered, inbox_id: profile.inbox_id, sip_profile_id: profile.id,
+             registration_config_version: profile.reload.registration_config_version,
+             registration_instance_id: payload.fetch('registration_instance_id'),
+             presence_sequence: sequence, janus_session_id: 'session', janus_handle_id: handle
+           }, headers: headers, as: :json
+      response.parsed_body.fetch('payload')
+    end
+
+    it 'resyncs the same lease and replaces a lost transport without accepting delayed packets' do
+      payload = request_token(client_instance_id: 'same-tab', browser_instance_id: 'browser')
+      expect(send_presence(payload, sequence: 32, handle: 'morning')).to include('presence_update_accepted' => true)
+      renewed = request_token(client_instance_id: 'same-tab', browser_instance_id: 'browser')
+      expect(renewed).to include('registration_instance_id' => payload['registration_instance_id'], 'presence_sequence' => 32)
+      expect(send_presence(renewed, sequence: 1)).to include(
+        'presence_update_accepted' => false, 'reason' => 'sip_profile_registration_sequence_stale', 'presence_sequence' => 32
+      )
+      expect(send_presence(renewed, sequence: 33)).to include('presence_update_accepted' => true)
+      [[32, true], [31, false]].each do |sequence, registered|
+        expect(send_presence(renewed, sequence: sequence, registered: registered)).to include('presence_update_accepted' => false)
+      end
+      expect(profile.reload).to be_registered_for_routing
+      offline = send_presence(renewed, sequence: 34, registered: false)
+      expect([offline['presence_update_accepted'], profile.reload.registered_for_routing?]).to eq([true, false])
+    end
+
+    it 'does not replace a transport while a call is in progress' do
+      payload = request_token(client_instance_id: 'same-tab', browser_instance_id: 'browser')
+      send_presence(payload, sequence: 32, handle: 'morning')
+      create(:telephony_call_session, account: account, status: 'in_progress',
+                                      metadata: { 'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id } })
+      travel_to(3.minutes.from_now) do
+        request_token(client_instance_id: 'same-tab', browser_instance_id: 'browser')
+        expect(send_presence(payload, sequence: 33)).to include('presence_update_accepted' => false)
+        expect(profile.reload.metadata.dig('registration_context', 'janus_handle_id')).to eq('morning')
+      end
+    end
+
+    it 'starts a new sequence on legitimate same-user takeover and fences the old instance' do
+      old = request_token(client_instance_id: 'old-tab', browser_instance_id: 'old-browser')
+      send_presence(old, sequence: 32)
+      fresh = request_token(client_instance_id: 'new-tab', browser_instance_id: 'new-browser', takeover: true)
+      expect(fresh.fetch('presence_sequence')).to eq(0)
+      expect(send_presence(fresh, sequence: 1)).to include('presence_update_accepted' => true)
+      expect(send_presence(old, sequence: 99, registered: false)).to include('presence_update_accepted' => false)
+      expect(profile.reload).to be_registered_for_routing
+    end
+  end
+
   describe 'moving the line here' do
     it 'keeps the line on the other computer for an automatic retry' do
       register!(request_token(client_instance_id: 'tab-pc-1', browser_instance_id: 'browser-pc-1'))
