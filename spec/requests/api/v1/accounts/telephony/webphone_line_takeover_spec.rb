@@ -59,18 +59,18 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
     )
   end
 
-  describe 'reconnecting after presence sequence 32' do
-    def send_presence(payload, sequence:, registered: true, handle: 'replacement')
-      post "/api/v1/accounts/#{account.id}/telephony/webphone/presence",
-           params: {
-             registered: registered, inbox_id: profile.inbox_id, sip_profile_id: profile.id,
-             registration_config_version: profile.reload.registration_config_version,
-             registration_instance_id: payload.fetch('registration_instance_id'),
-             presence_sequence: sequence, janus_session_id: 'session', janus_handle_id: handle
-           }, headers: headers, as: :json
-      response.parsed_body.fetch('payload')
-    end
+  def send_presence(payload, sequence:, registered: true, handle: 'replacement')
+    post "/api/v1/accounts/#{account.id}/telephony/webphone/presence",
+         params: {
+           registered: registered, inbox_id: profile.inbox_id, sip_profile_id: profile.id,
+           registration_config_version: profile.reload.registration_config_version,
+           registration_instance_id: payload.fetch('registration_instance_id'),
+           presence_sequence: sequence, janus_session_id: 'session', janus_handle_id: handle
+         }, headers: headers, as: :json
+    response.parsed_body.fetch('payload')
+  end
 
+  describe 'reconnecting after presence sequence 32' do
     it 'resyncs the same lease and replaces a lost transport without accepting delayed packets' do
       payload = request_token(client_instance_id: 'same-tab', browser_instance_id: 'browser')
       expect(send_presence(payload, sequence: 32, handle: 'morning')).to include('presence_update_accepted' => true)
@@ -310,6 +310,79 @@ RSpec.describe 'Telephony webphone line takeover', type: :request do
             end
           end
         end
+      end
+    end
+  end
+
+  describe 'cleared registration during a call' do
+    clear_methods = %i[release offline]
+    takeover_modes = [nil, true]
+    clients = %w[owner other-tab]
+    %w[in_progress ringing].each do |status|
+      clear_methods.each do |clear_method|
+        it "fences new leases and transports after #{clear_method} during #{status}" do
+          owner = request_token(client_instance_id: 'owner', browser_instance_id: 'browser')
+          expect(send_presence(owner, sequence: 1, handle: 'original')['presence_update_accepted']).to be(true)
+          call = create(
+            :telephony_call_session, account: account, status: status, direction: 'inbound',
+                                     metadata: {
+                                       'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id },
+                                       'metadata' => { 'target_user_id' => operator.id, 'target_sip_profile_id' => profile.id }
+                                     }
+          )
+          cleared = if clear_method == :release
+                      post release_path, params: { release_key: owner.fetch('registration_release_key') }
+                      response.parsed_body.dig('payload', 'released')
+                    else
+                      send_presence(owner, sequence: 2, registered: false, handle: 'original')['presence_update_accepted']
+                    end
+          expect(cleared).to be(true)
+          expect(profile.reload.metadata).not_to have_key('registration_context')
+          snapshot = profile.metadata.deep_dup
+
+          takeover_modes.each do |takeover|
+            clients.each do |tab|
+              result = request_token(client_instance_id: tab, browser_instance_id: 'browser', takeover: takeover)
+              expect(result).to include('calling_supported' => false, 'takeover_refused' => 'call_in_progress')
+            end
+          end
+          [owner, owner.merge('registration_instance_id' => 'different-instance')].each do |payload|
+            expect(send_presence(payload, sequence: 3)['presence_update_accepted']).to be(false)
+          end
+          expect(profile.reload.metadata).to eq(snapshot)
+          expect(call.reload.status).to eq(status)
+        end
+      end
+
+      it "rejects transport replacement with a live lease but blank context during #{status}" do
+        owner = request_token(client_instance_id: 'owner', browser_instance_id: 'browser')
+        create(
+          :telephony_call_session, account: account, status: status,
+                                   metadata: { 'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id } }
+        )
+        snapshot = profile.reload.metadata.deep_dup
+        expect(send_presence(owner, sequence: 1)['presence_update_accepted']).to be(false)
+        expect(profile.reload.metadata).to eq(snapshot)
+      end
+    end
+
+    [nil, 'in_progress', 'ringing'].each do |historical_status|
+      it "allows release and immediate registration with #{historical_status || 'no'} historical call" do
+        owner = request_token(client_instance_id: 'owner', browser_instance_id: 'browser')
+        expect(send_presence(owner, sequence: 1)['presence_update_accepted']).to be(true)
+        if historical_status
+          create(
+            :telephony_call_session, account: account, status: historical_status,
+                                     started_at: 3.days.ago, created_at: 3.days.ago, updated_at: 3.days.ago,
+                                     metadata: { 'operator_claim' => { 'user_id' => operator.id, 'sip_profile_id' => profile.id } }
+          )
+        end
+        post release_path, params: { release_key: owner.fetch('registration_release_key') }
+        expect(response.parsed_body.dig('payload', 'released')).to be(true)
+        replacement = request_token(client_instance_id: 'other-tab', browser_instance_id: 'other-browser')
+        expect(replacement).to include('calling_supported' => true)
+        expect(send_presence(replacement, sequence: 1)['presence_update_accepted']).to be(true)
+        expect_lease_owner(replacement)
       end
     end
   end

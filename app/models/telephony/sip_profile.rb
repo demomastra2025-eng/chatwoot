@@ -584,7 +584,7 @@ class Telephony::SipProfile < ApplicationRecord
 
   def browser_registration_conflict?(context)
     registered_context = metadata_value('registration_context', 'registrationContext').to_h
-    return false if registered_context.blank?
+    return browser_call_in_progress? if registered_context.blank?
     return false if browser_registration_context_matches?(context)
     return true if browser_call_in_progress?
     return false unless browser_registered?
@@ -643,6 +643,8 @@ class Telephony::SipProfile < ApplicationRecord
   end
 
   def blank_browser_registration_lease_refusal(request)
+    return { acquired: false, registration_instance_id: nil, takeover_refused: LEASE_TAKEOVER_REFUSED_CALL_IN_PROGRESS } if browser_call_in_progress?
+
     displaced = released_browser_tab_still_displaced?(
       request.client_instance_id, request.browser_instance_id, request.user_id, request.occurred_at
     )
