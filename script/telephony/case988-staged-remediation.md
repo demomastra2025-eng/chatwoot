@@ -88,15 +88,25 @@ exactly one old Playback occurrence. `render(current, plan)` computes the apply
 bytes; `render(current, plan, rollback: true)` computes exact original bytes.
 Both reject unexpected drift and tampered deltas; both permit unchanged replay.
 
-Binding gate before live approval: identify the loaded `outcall,redial` source
-using `asterisk -rx 'dialplan show outcall'` and the node's include/template chain.
-Record its canonical source path, owner/mode, package/generator owner, before/after
-SHA256 and include order in the private runtime manifest. These are UNKNOWN in
-this isolated worktree; this document deliberately does not invent a live path.
-Do not edit a generated file that Confd will overwrite. If the source is generated,
-patch its authoritative template through the approved persistent configuration
-mechanism, then check the rendered delta is still exactly the one above.
-Multiple occurrences, a different branch or unexpected Answer require a new review.
+Pinned source (coordinator RO evidence, independently hash-checked here):
+`/usr/share/wazo-asterisk-config/dialplan/extensions_lib_outcall.conf`.
+Before SHA256: `88f309f72c7d493757f34ce476e4b89099c876e01208107a966b4b08ec1c3331`.
+After SHA256: `06458976643f7774d42f3794a304566b4ee7ff30ea11c16926817dbcfca4bd75`.
+The read-only check computed the after hash in memory; it did not write the source.
+Line 69 starts `redial`; line 70 tests the next trunk; line 71 is the Playback;
+line 72 is the unchanged Hangup. Both CONGESTION and CHANUNAVAIL route to redial.
+BUSY has its separate `Playback(busy-call)` and is OUTSIDE this delta; it may
+produce a similar implicit answer and requires its own evidence/approval.
+The same applies to `Playback(user-invalid)`: leave it unchanged in this scope.
+Do not claim this narrowly scoped fix handles every source of false answers.
+
+Before live approval, record owner/mode, package owner, include order and any
+Confd generator ownership in the private runtime manifest. Confirm the loaded
+`outcall,redial` branch using `asterisk -rx 'dialplan show outcall'`.
+The pinned /usr/share source is package-managed: preserve a private before copy
+and retain this delta as an upgrade check. If a generator also owns the file,
+patch its authoritative template through the approved persistent mechanism.
+Require both exact hashes above; any package update/source drift stops this plan.
 
 With the configuration lock held, save exact original bytes and metadata outside
 Git, compare the source to staged before, atomically install rendered after bytes
@@ -146,5 +156,7 @@ Ruby syntax PASS; RuboCop 0 new offenses (16 current, 19 on exact base, normaliz
 by cop/message with numeric measurement changes accounted for). Existing class
 length decreased by one; new remediation services/specs have no offenses.
 The Vitest jsdom media warnings did not fail tests. Rails CDR specs are NOT run.
-No e-heavy invocation, Rails boot, DB creation, remote connection or paid LLM call.
+At this checkpoint: no e-heavy invocation, Rails boot, DB creation or paid LLM call.
+Subsequently the coordinator authorized the isolated heavy slot and supplied the
+live dialplan source; one SSH read-only hash computation confirmed both hashes.
 Graphify was blocked on its shared file lock; the local waiting query was cancelled.
