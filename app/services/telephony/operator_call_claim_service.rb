@@ -47,7 +47,34 @@ class Telephony::OperatorCallClaimService
   end
 
   def call_session
-    @call_session ||= account.telephony_call_sessions.find_by!(external_call_ref: call_ref)
+    @call_session ||= begin
+      requested = account.telephony_call_sessions.find_by!(external_call_ref: call_ref)
+      requested.provider == 'sipuni' ? (local_sipuni_leg(requested) || requested) : requested
+    end
+  end
+
+  # A shared card may reference another browser's INVITE; only this user's leg can answer.
+  def local_sipuni_leg(requested)
+    return unless requested.direction == 'inbound'
+
+    profile_ids = account.telephony_sip_profiles.where(user_id: user.id).pluck(:id).map(&:to_s)
+    matching_legs = requested.logical_group_sessions.select do |leg|
+      profile_ids.include?(sipuni_browser_profile_id(leg))
+    end
+    matching_legs.min_by { |leg| leg.terminal? ? 1 : 0 } || missing_sipuni_browser_leg(requested)
+  end
+
+  def sipuni_browser_profile_id(session)
+    session.external_call_ref.to_s[/\Asipuni:janus:(\d+):/, 1]
+  end
+
+  def missing_sipuni_browser_leg(requested)
+    return if sipuni_browser_profile_id(requested).blank?
+
+    raise Telephony::Error.new(
+      code: 'OPERATOR_NOT_CANDIDATE', message: 'Local SIP operator leg is not ready', status: :forbidden,
+      details: { reason: 'sipuni_operator_leg_not_ready' }
+    )
   end
 
   # The fence is picked before its lock is taken; when its leg ended in
@@ -73,12 +100,16 @@ class Telephony::OperatorCallClaimService
   def claim_fence_session
     @claim_fence_session ||= begin
       canonical = call_session.canonical_logical_call_session
-      if canonical.terminal? && fence_can_move?
+      if movable_fence?(canonical)
         call_session.logical_group_sessions.reject(&:terminal?).min_by { |leg| [leg.started_at || leg.created_at, leg.id] } || canonical
       else
         canonical
       end
     end
+  end
+
+  def movable_fence?(canonical)
+    canonical.terminal? && fence_can_move? && canonical.metadata.to_h.dig('operator_claim', 'user_id').blank?
   end
 
   def fence_can_move?
@@ -95,14 +126,7 @@ class Telephony::OperatorCallClaimService
     call_session.reload
     claim_fence_session.reload
     validate_call_session_tenant_links!
-    raise_terminal_call! if call_session.terminal?
-    if claim_fence_session.terminal?
-      raise FenceMoved if fence_can_move?
-
-      raise_terminal_call!
-    end
-    raise_not_candidate! unless candidate_user?
-
+    raise_terminal_call! if terminal_non_sipuni_call?
     if claimed_by_other?
       raise Telephony::Error.new(
         code: 'CALL_ALREADY_CLAIMED',
@@ -111,8 +135,23 @@ class Telephony::OperatorCallClaimService
         details: claim_details
       )
     end
+    raise_terminal_call! if call_session.terminal?
+    validate_claim_fence!
+    raise_not_candidate! unless candidate_user?
 
     claim_call!
+  end
+
+  def validate_claim_fence!
+    return unless claim_fence_session.terminal? && operator_claim_user_id.blank?
+
+    raise FenceMoved if fence_can_move?
+
+    raise_terminal_call!
+  end
+
+  def terminal_non_sipuni_call?
+    call_session.terminal? && call_session.provider != 'sipuni'
   end
 
   def operator_availability
@@ -130,6 +169,8 @@ class Telephony::OperatorCallClaimService
   def sip_profile
     @sip_profile ||= begin
       scope = sip_profile_scope
+      local_profile_id = sipuni_browser_profile_id(call_session)
+      scope = scope.where(id: local_profile_id) if local_profile_id.present?
       scope = scope.where(id: operator_candidate_sip_profile_ids) if operator_candidate_sip_profile_ids.present?
       scope.find_by(user_id: user.id)
     end
@@ -366,7 +407,7 @@ class Telephony::OperatorCallClaimService
   end
 
   def claim_status(session)
-    return session.status if session.status == 'in_progress' || session.status == 'completed'
+    return session.status if session.terminal? || session.status == 'in_progress'
 
     'connecting'
   end
@@ -394,7 +435,15 @@ class Telephony::OperatorCallClaimService
       internal_extension: sip_profile&.internal_extension,
       user_id: user.id,
       user_name: user.name
-    }.compact
+    }.merge(local_leg_payload).compact
+  end
+
+  def local_leg_payload
+    route = route_metadata
+    {
+      janus_call_ref: route['janus_call_ref'],
+      janus_session_key: route['janus_session_key'].presence || route['session_key']
+    }
   end
 
   def operator_agent_ref

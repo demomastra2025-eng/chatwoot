@@ -26,10 +26,11 @@ RSpec.describe Telephony::SiblingLegGrouping do
   end
 
   describe '.applies?' do
-    it 'covers inbound Beeline legs only' do
+    it 'covers per-operator inbound legs only' do
       expect(described_class.applies?(provider: 'beeline')).to be(true)
       expect(described_class.applies?(provider: 'beeline', direction: 'outbound')).to be(false)
-      expect(described_class.applies?(provider: 'sipuni')).to be(false)
+      expect(described_class.applies?(provider: 'sipuni')).to be(true)
+      expect(described_class.applies?(provider: 'sipuni', direction: 'outbound')).to be(false)
     end
   end
 
@@ -118,7 +119,6 @@ RSpec.describe Telephony::SiblingLegGrouping do
       it 'never groups a leg that belongs to another number binding of the channel' do
         other_binding = create(:telephony_number_binding, account: account, inbox: create(:inbox, account: account), provider: 'beeline')
         create_leg('beeline:janus:1:a', created_at: now - 2.seconds, number_binding: other_binding)
-
 
         expect(root_leg).to be_nil
       end

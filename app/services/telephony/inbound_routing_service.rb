@@ -821,13 +821,16 @@ class Telephony::InboundRoutingService
   end
 
   def duplicate_broadcast_branch_decision
-    return unless routing_policy&.operator_mode?
-    return if targeted_operator_distribution?
+    return unless broadcast_branch_rejection_enabled?
     return if diagnostic_route_probe?
     return unless broadcast_operator_branch_target_metadata?
     return if broadcast_duplicate_call_session.blank?
 
     reject_decision(reason: 'duplicate_broadcast_branch', include_bridge_context: true)
+  end
+
+  def broadcast_branch_rejection_enabled?
+    routing_policy&.operator_mode? && !sibling_leg_grouping? && !targeted_operator_distribution?
   end
 
   def broadcast_operator_branch_target_metadata?
@@ -1063,10 +1066,14 @@ class Telephony::InboundRoutingService
     busy_user_ids = Telephony::OperatorBusyService.busy_user_ids(
       account: number_binding.account,
       user_ids: candidates.filter_map(&:user_id),
-      excluding_telephony_call_ref: call_ref
+      excluding_telephony_call_ref: busy_excluded_call_ref
     )
 
     candidates.reject { |candidate| busy_user_ids.include?(candidate.user_id) }
+  end
+
+  def busy_excluded_call_ref
+    sibling_root_leg&.external_call_ref || call_ref
   end
 
   def primary_operator_candidate

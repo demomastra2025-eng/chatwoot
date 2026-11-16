@@ -81,6 +81,7 @@ const BROWSER_SIP_INCOMING_REPORT_PROVIDERS = new Set([
   'wazo',
 ]);
 const STALE_BROWSER_SIP_INCOMING_STATUSES = new Set([404, 409, 422]);
+const SIPUNI_INCOMING_REPORT_TIMEOUT_MS = 2000;
 
 const positiveNumber = value => {
   const numericValue = Number(value);
@@ -124,6 +125,7 @@ export function useCallSession() {
   const isRefreshingWebphoneConfig = ref(false);
   const endingCallSids = ref(new Set());
   const releasingCallSids = ref(new Set());
+  const incomingReports = new Set();
   let bootstrapRetryTimer = null;
   let bootstrapIncomingPromise = null;
   let activeBootstrapInboxId;
@@ -969,8 +971,9 @@ export function useCallSession() {
     if (!BROWSER_SIP_INCOMING_REPORT_PROVIDERS.has(provider)) return;
     if (!detail.callRef && !detail.callSid) return;
 
+    const report = { provider, inboxId: detail.inboxId || detail.inbox_id };
     try {
-      const call = await VoiceAPI.reportBrowserSipIncoming({
+      report.promise = VoiceAPI.reportBrowserSipIncoming({
         provider,
         inbox_id: detail.inboxId || detail.inbox_id,
         call_ref: detail.callRef || detail.callSid,
@@ -995,6 +998,22 @@ export function useCallSession() {
         sip_host: detail.sipHost || detail.sip_host,
         agent_aor: detail.agentAor || detail.agent_aor,
       });
+      if (provider === 'sipuni') {
+        let timeout;
+        // Expire the barrier and ignore late results from a stalled transport.
+        report.promise = Promise.race([
+          report.promise,
+          new Promise(resolve => {
+            timeout = setTimeout(
+              () => resolve(null),
+              SIPUNI_INCOMING_REPORT_TIMEOUT_MS
+            );
+          }),
+        ]).finally(() => clearTimeout(timeout));
+      }
+      incomingReports.add(report);
+      const call = await report.promise;
+      if (!call) return;
       if ((call.route_action || call.routeAction) === 'ai') {
         await answerBrowserSipAiCall(call, detail);
         return;
@@ -1092,6 +1111,8 @@ export function useCallSession() {
       }
       // eslint-disable-next-line no-console
       console.warn('Failed to report browser SIP incoming call:', error);
+    } finally {
+      incomingReports.delete(report);
     }
   };
 
@@ -1506,6 +1527,31 @@ export function useCallSession() {
     );
   };
 
+  // A shared card can carry the first operator's ref. Select only a reported
+  // sibling with its own pending INVITE, never a different caller's handle.
+  const localBroadcastLeg = call => {
+    if (
+      call.provider !== 'sipuni' ||
+      isOutboundCallDirection(call.callDirection)
+    )
+      return null;
+
+    const tracked = trackedCallForSid(call.callSid, call);
+    const key = tracked?.logicalCallKey;
+    if (!key) return null;
+
+    const legs = callsStore.calls.filter(
+      candidate =>
+        candidate.provider === call.provider &&
+        String(candidate.inboxId) === String(call.inboxId) &&
+        candidate.logicalCallKey === key &&
+        !isOutboundCallDirection(candidate.callDirection) &&
+        janusCallRefForCall(candidate) &&
+        WebphoneClient.hasPendingIncomingCall(janusWebphoneCallScope(candidate))
+    );
+    return legs.length === 1 ? legs[0] : null;
+  };
+
   const joinCall = async ({
     conversationId,
     inboxId,
@@ -1523,6 +1569,20 @@ export function useCallSession() {
 
     isJoining.value = true;
     try {
+      const localLeg = localBroadcastLeg({
+        callSid,
+        provider,
+        inboxId,
+        sipProfileId,
+        callDirection,
+      });
+      if (localLeg) {
+        callSid = localLeg.callSid;
+        sipProfileId = sipProfileIdForCall(localLeg);
+        janusCallRef = janusCallRefForCall(localLeg);
+        janusSessionKey =
+          localLeg.janusSessionKey || localLeg.janus_session_key;
+      }
       const incomingNativeScope = {
         provider,
         inboxId,
@@ -1536,10 +1596,30 @@ export function useCallSession() {
         NATIVE_BROWSER_SIP_PROVIDERS.has(provider);
       const trackedIncomingCall =
         trackedCallForSid(callSid, incomingNativeScope) || {};
-      const authoritativeJanusCallRef =
+      let authoritativeJanusCallRef =
         janusCallRef ||
         janus_call_ref ||
         janusCallRefForCall(trackedIncomingCall);
+      if (
+        provider === 'sipuni' &&
+        isInboundNativeCall &&
+        (!authoritativeJanusCallRef ||
+          !WebphoneClient.hasPendingIncomingCall({
+            ...incomingNativeScope,
+            janusCallRef: authoritativeJanusCallRef,
+          }))
+      ) {
+        // Shared status references are not proof of a locally owned INVITE.
+        authoritativeJanusCallRef = undefined;
+        janusCallRef = undefined;
+        janus_call_ref = undefined;
+        janusSessionKey = undefined;
+        janus_session_key = undefined;
+        incomingNativeScope.janusCallRef = undefined;
+        sipProfileId = undefined;
+        incomingNativeScope.sipProfileId = undefined;
+        incomingNativeScope.sessionKey = undefined;
+      }
       const incomingSessionCandidate = isInboundNativeCall
         ? WebphoneClient.getSession(provider, incomingNativeScope)
         : null;
@@ -1600,7 +1680,27 @@ export function useCallSession() {
 
       if (NATIVE_BROWSER_SIP_PROVIDERS.has(resolvedProvider)) {
         const isOutbound = isOutboundCallDirection(callDirection);
-        const trackedCall = trackedIncomingCall;
+        const trackedCall =
+          resolvedProvider === 'sipuni' &&
+          isInboundNativeCall &&
+          !authoritativeJanusCallRef
+            ? {
+                ...trackedIncomingCall,
+                sessionKey: undefined,
+                session_key: undefined,
+                metadata: {
+                  ...trackedIncomingCall.metadata,
+                  janus_call_ref: undefined,
+                },
+                operatorClaim: undefined,
+                sipProfileId: undefined,
+                sip_profile_id: undefined,
+                janusCallRef: undefined,
+                janus_call_ref: undefined,
+                janusSessionKey: undefined,
+                janus_session_key: undefined,
+              }
+            : trackedIncomingCall;
         const joinCallData = {
           ...trackedCall,
           callSid,
@@ -1671,6 +1771,18 @@ export function useCallSession() {
             }
           }
 
+          if (resolvedProvider === 'sipuni') {
+            // A local report must persist its leg before the shared card can claim it.
+            await Promise.all(
+              [...incomingReports]
+                .filter(
+                  report =>
+                    report.provider === resolvedProvider &&
+                    String(report.inboxId) === String(inboxId)
+                )
+                .map(report => report.promise.catch(() => null))
+            );
+          }
           const claimResult = await claimBrowserSipIncomingCall(callSid);
           operatorSipProfileId =
             operatorSipProfileId ||
@@ -1713,9 +1825,29 @@ export function useCallSession() {
               ...(communicationThreadId ? { communicationThreadId } : {}),
             };
           }
+          const referenceRebound =
+            claimResult.call_ref && claimResult.call_ref !== callSid;
+          if (referenceRebound) {
+            callsStore.dismissCall(callSid, resolvedProvider, scopedJoinCall());
+            callSid = claimResult.call_ref;
+            joinCallData.callSid = callSid;
+          }
+          operatorSipProfileId =
+            claimResult.sip_profile_id || operatorSipProfileId;
+          joinCallData.sipProfileId = operatorSipProfileId;
+          joinCallData.sip_profile_id = operatorSipProfileId;
+          if (claimResult.janus_call_ref) {
+            joinCallData.janusCallRef = claimResult.janus_call_ref;
+            joinCallData.janus_call_ref = claimResult.janus_call_ref;
+          }
+          if (claimResult.janus_session_key) {
+            joinCallData.janusSessionKey = claimResult.janus_session_key;
+            joinCallData.janus_session_key = claimResult.janus_session_key;
+          }
           communicationThreadId = claimResult.communicationThreadId;
-          if (communicationThreadId) {
+          if (communicationThreadId || referenceRebound) {
             callsStore.addCall({
+              ...joinCallData,
               callSid,
               status: JANUS_NATIVE_BROWSER_SIP_PROVIDERS.has(resolvedProvider)
                 ? 'connecting'
@@ -1730,6 +1862,24 @@ export function useCallSession() {
               janusSessionKey:
                 joinCallData.janusSessionKey || joinCallData.janus_session_key,
             });
+          }
+
+          if (
+            JANUS_NATIVE_BROWSER_SIP_PROVIDERS.has(resolvedProvider) &&
+            claimResult.janus_call_ref &&
+            claimResult.janus_call_ref !== authoritativeJanusCallRef
+          ) {
+            const pending = await WebphoneClient.waitForPendingIncomingCall(
+              janusWebphoneCallScope(scopedJoinCall()),
+              { timeoutMs: 2500 }
+            );
+            if (!pending) {
+              return releaseClaimedNativeBrowserSipCallWithoutInvite(callSid, {
+                provider: resolvedProvider,
+                communicationThreadId,
+                scope: scopedJoinCall(),
+              });
+            }
           }
 
           if (
