@@ -135,6 +135,14 @@ export function useCallSession() {
         detail.callRef ||
         detail.callSid,
     ]);
+  const registrationIds = detail =>
+    [
+      ['registrationInstanceId', 'registration_instance_id'],
+      ['janusSessionId', 'janus_session_id'],
+      ['janusHandleId', 'janus_handle_id'],
+    ].map(([camel, snake]) => String(detail[camel] || detail[snake] || ''));
+  const sameRegistration = (left, right) =>
+    left.every((id, index) => !id || !right[index] || id === right[index]);
   const releasingCallSids = ref(new Set());
   let bootstrapRetryTimer = null;
   let bootstrapIncomingPromise = null;
@@ -843,24 +851,20 @@ export function useCallSession() {
     const detail = event?.detail || {};
     const detailProvider = detail.provider;
     const nativeProvider = NATIVE_BROWSER_SIP_PROVIDERS.has(detailProvider);
-    const pendingIncoming = pendingIncomingCalls.get(incomingEventKey(detail));
-    if (pendingIncoming) {
-      const sameRegistration = [
-        ['registrationInstanceId', 'registration_instance_id'],
-        ['janusSessionId', 'janus_session_id'],
-        ['janusHandleId', 'janus_handle_id'],
-      ].every(([camel, snake]) => {
-        const incomingId =
-          pendingIncoming.detail[camel] || pendingIncoming.detail[snake];
-        const disconnectedId = detail[camel] || detail[snake];
-        return (
-          !incomingId ||
-          !disconnectedId ||
-          String(incomingId) === String(disconnectedId)
-        );
-      });
-      if (sameRegistration) pendingIncoming.disconnectDetail ||= detail;
-      return;
+    const pendingCalls = pendingIncomingCalls.get(incomingEventKey(detail));
+    if (pendingCalls) {
+      const matches = [...pendingCalls.entries].filter(pending =>
+        sameRegistration(pending.registrationIds, registrationIds(detail))
+      );
+      if (matches.length === 1) {
+        matches[0].disconnectDetail ||= detail;
+        return;
+      }
+      if (
+        matches.length ||
+        !sameRegistration(pendingCalls.registrationIds, registrationIds(detail))
+      )
+        return;
     }
     let trackedCall;
     if (nativeProvider) {
@@ -1001,9 +1005,27 @@ export function useCallSession() {
     if (!detail.callRef && !detail.callSid) return;
 
     const incomingKey = incomingEventKey(detail);
-    if (pendingIncomingCalls.has(incomingKey)) return;
-    const pending = { detail };
-    pendingIncomingCalls.set(incomingKey, pending);
+    const pendingCalls = pendingIncomingCalls.get(incomingKey) || {
+      entries: new Set(),
+    };
+    const ids = registrationIds(detail);
+    const duplicate = [...pendingCalls.entries].find(
+      entry => !entry.superseded && sameRegistration(entry.registrationIds, ids)
+    );
+    if (duplicate) {
+      duplicate.registrationIds = duplicate.registrationIds.map(
+        (id, index) => id || ids[index]
+      );
+      pendingCalls.registrationIds = duplicate.registrationIds;
+      return;
+    }
+    pendingCalls.entries.forEach(entry => {
+      entry.superseded = true;
+    });
+    const pending = { registrationIds: ids };
+    pendingCalls.entries.add(pending);
+    pendingCalls.registrationIds = ids;
+    pendingIncomingCalls.set(incomingKey, pendingCalls);
     try {
       const call = await VoiceAPI.reportBrowserSipIncoming({
         provider,
@@ -1030,6 +1052,23 @@ export function useCallSession() {
         sip_host: detail.sipHost || detail.sip_host,
         agent_aor: detail.agentAor || detail.agent_aor,
       });
+      // A superseded registration may release its own leg, but cannot touch
+      // the current browser device, bindings or call cards.
+      if (pending.superseded) {
+        if (pending.disconnectDetail) {
+          await releaseBrowserSipCall(
+            call.callSid || call.call_sid || call.call_ref,
+            {
+              ...browserSipDisconnectRelease(call, pending.disconnectDetail),
+              endedAt:
+                pending.disconnectDetail.endedAt ||
+                pending.disconnectDetail.ended_at ||
+                new Date().toISOString(),
+            }
+          );
+        }
+        return;
+      }
       if (pending.disconnectDetail) {
         await handleBrowserSipClientDisconnect(
           browserSipCallWithEventScope(
@@ -1123,6 +1162,7 @@ export function useCallSession() {
       });
     } catch (error) {
       if (
+        !pending.superseded &&
         STALE_BROWSER_SIP_INCOMING_STATUSES.has(error?.response?.status) &&
         error?.response?.data?.code !== 'OPERATOR_BUSY'
       ) {
@@ -1144,7 +1184,8 @@ export function useCallSession() {
       // eslint-disable-next-line no-console
       console.warn('Failed to report browser SIP incoming call:', error);
     } finally {
-      pendingIncomingCalls.delete(incomingKey);
+      pendingCalls.entries.delete(pending);
+      if (!pendingCalls.entries.size) pendingIncomingCalls.delete(incomingKey);
     }
   };
 
