@@ -841,6 +841,9 @@ describe('useCallSession', () => {
       sipProfileId: 12,
       sessionKey: 'sip_profile:12',
       callRef: 'raw-synthetic-cancel',
+      registrationInstanceId: 'current-registration',
+      janusSessionId: 'current-session',
+      janusHandleId: 'current-handle',
     };
     const incoming = handler('call:incoming')({ detail });
     await handler('call:disconnected')({
@@ -865,37 +868,41 @@ describe('useCallSession', () => {
     expect(bindCurrentCallReferenceMock).not.toHaveBeenCalled();
   });
 
-  it('does not apply an early CANCEL from a different registration to a pending incoming call', async () => {
-    let resolveIncoming;
-    reportBrowserSipIncomingMock.mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          resolveIncoming = resolve;
-        })
-    );
-    mountUseCallSession();
-    const handler = name =>
-      addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
-    const detail = {
-      provider: 'wazo',
-      inboxId: 99,
-      sipProfileId: 12,
-      sessionKey: 'current',
-      callRef: 'raw-synthetic-live',
-    };
-    const incoming = handler('call:incoming')({ detail });
-    await handler('call:disconnected')({
-      detail: { ...detail, sessionKey: 'stale' },
-    });
-    resolveIncoming({
-      call_ref: 'wazo:janus:12:raw-synthetic-live',
-      provider: 'wazo',
-      status: 'ringing',
-    });
-    await incoming;
-    expect(rejectBackendCallMock).not.toHaveBeenCalled();
-    expect(useCallsStore().calls).toHaveLength(1);
-  });
+  it.each(['registrationInstanceId', 'janusSessionId', 'janusHandleId'])(
+    'does not apply an early CANCEL from a different registration to a pending incoming call with a different %s',
+    async field => {
+      let resolveIncoming;
+      reportBrowserSipIncomingMock.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveIncoming = resolve;
+          })
+      );
+      mountUseCallSession();
+      const handler = name =>
+        addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
+      const detail = {
+        provider: 'wazo',
+        inboxId: 99,
+        sipProfileId: 12,
+        sessionKey: 'sip_profile:12',
+        [field]: 'current',
+        callRef: 'raw-synthetic-live',
+      };
+      const incoming = handler('call:incoming')({ detail });
+      await handler('call:disconnected')({
+        detail: { ...detail, [field]: 'stale' },
+      });
+      resolveIncoming({
+        call_ref: 'wazo:janus:12:raw-synthetic-live',
+        provider: 'wazo',
+        status: 'ringing',
+      });
+      await incoming;
+      expect(rejectBackendCallMock).not.toHaveBeenCalled();
+      expect(useCallsStore().calls).toHaveLength(1);
+    }
+  );
 
   it('preserves the active SIP device when a different incoming call gets OPERATOR_BUSY', async () => {
     vi.spyOn(console, 'warn').mockImplementationOnce(() => {});

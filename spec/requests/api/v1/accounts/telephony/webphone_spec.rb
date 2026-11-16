@@ -1271,6 +1271,21 @@ RSpec.describe 'Telephony Webphone API', type: :request do
           expect(response.parsed_body.dig('payload', 'status')).to eq('ringing')
         end
 
+        it 'keeps the newer ringing dialog when a terminal incoming request is replayed' do
+          event = incoming_event
+          post incoming_path, params: event, headers: selected_headers, as: :json
+          previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          post incoming_path, params: event.merge(call_ref: 'newer-synthetic-invite'), headers: selected_headers, as: :json
+          expect(response).to have_http_status(:ok)
+          current = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          expect(previous.reload).to be_terminal
+
+          post incoming_path, params: event, headers: selected_headers, as: :json
+
+          expect(current.reload.status).to eq('ringing')
+          expect(previous.reload).to be_terminal
+        end
+
         it 'keeps an answered dialog protected from a new INVITE' do
           post incoming_path, params: incoming_event, headers: selected_headers, as: :json
           previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))

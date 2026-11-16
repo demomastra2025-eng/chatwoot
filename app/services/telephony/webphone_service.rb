@@ -961,12 +961,23 @@ class Telephony::WebphoneService
   def process_available_browser_sip_incoming(context, user, params)
     return process_browser_sip_incoming(context, params) unless context[:provider] == 'wazo' && !context[:profile].voice_agent?
 
-    close_superseded_wazo_ringing!(context)
-    existing = account.telephony_call_sessions.find_by(external_call_ref: context[:call_ref])
-    availability = Telephony::OperatorBusyService.new(account: account, user: user, excluding_telephony_call: existing)
-    return process_browser_sip_incoming(context, params) unless availability.busy_details[:status] == 'in_progress'
+    context[:profile].with_lock do
+      existing = existing_wazo_browser_incoming(context)
+      close_superseded_wazo_ringing!(context) unless existing
+      availability = Telephony::OperatorBusyService.new(account: account, user: user, excluding_telephony_call: existing)
+      next process_browser_sip_incoming(context, params) unless availability.busy_details[:status] == 'in_progress'
 
-    availability.with_lock { process_browser_sip_incoming(context, params) }
+      availability.with_lock { process_browser_sip_incoming(context, params) }
+    end
+  end
+
+  def existing_wazo_browser_incoming(context)
+    sessions = account.telephony_call_sessions
+    sessions.find_by(external_call_ref: context[:call_ref]) ||
+      sessions.where(provider: 'wazo', direction: 'inbound', inbox_id: context[:inbox].id)
+              .where("metadata -> 'metadata' ->> 'telephony_sip_profile_id' = ?", context[:profile].id.to_s)
+              .find_by("metadata -> 'metadata' ->> 'janus_call_ref' = ?",
+                       browser_sip_janus_params_metadata(context[:params])[:janus_call_ref])
   end
 
   # One Wazo browser handle carries one dialog. A new INVITE supersedes only

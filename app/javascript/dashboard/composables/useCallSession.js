@@ -845,7 +845,21 @@ export function useCallSession() {
     const nativeProvider = NATIVE_BROWSER_SIP_PROVIDERS.has(detailProvider);
     const pendingIncoming = pendingIncomingCalls.get(incomingEventKey(detail));
     if (pendingIncoming) {
-      pendingIncoming.disconnectDetail ||= detail;
+      const sameRegistration = [
+        ['registrationInstanceId', 'registration_instance_id'],
+        ['janusSessionId', 'janus_session_id'],
+        ['janusHandleId', 'janus_handle_id'],
+      ].every(([camel, snake]) => {
+        const incomingId =
+          pendingIncoming.detail[camel] || pendingIncoming.detail[snake];
+        const disconnectedId = detail[camel] || detail[snake];
+        return (
+          !incomingId ||
+          !disconnectedId ||
+          String(incomingId) === String(disconnectedId)
+        );
+      });
+      if (sameRegistration) pendingIncoming.disconnectDetail ||= detail;
       return;
     }
     let trackedCall;
@@ -988,7 +1002,7 @@ export function useCallSession() {
 
     const incomingKey = incomingEventKey(detail);
     if (pendingIncomingCalls.has(incomingKey)) return;
-    const pending = {};
+    const pending = { detail };
     pendingIncomingCalls.set(incomingKey, pending);
     try {
       const call = await VoiceAPI.reportBrowserSipIncoming({
