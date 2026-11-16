@@ -1059,6 +1059,47 @@ describe('useCallSession', () => {
       expect(useCallsStore().calls).toHaveLength(0);
     });
 
+    it('releases only generation A and retains the separately reported generation B card', async () => {
+      let finishOld;
+      const oldResponse = {
+        ...response,
+        call_ref: 'wazo:janus:12:generation-A',
+      };
+      const newResponse = {
+        ...response,
+        call_ref: 'wazo:janus:12:generation-B',
+      };
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              finishOld = resolve;
+            })
+        )
+        .mockResolvedValueOnce(newResponse);
+      mountUseCallSession();
+      const previous = { ...detail, registrationInstanceId: 'A' };
+      const current = { ...detail, registrationInstanceId: 'B' };
+      const oldReport = handler('call:incoming')({ detail: previous });
+      await handler('call:disconnected')({ detail: previous });
+      await handler('call:incoming')({ detail: current });
+      finishOld(oldResponse);
+      await oldReport;
+      expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(2);
+      expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+      expect(rejectBackendCallMock).toHaveBeenCalledWith(
+        oldResponse.call_ref,
+        expect.objectContaining({ status: 'no_answer' })
+      );
+      expect(useCallsStore().calls.map(call => call.callSid)).toEqual([
+        newResponse.call_ref,
+      ]);
+      expect(bindCurrentCallReferenceMock).toHaveBeenCalledTimes(1);
+      expect(bindCurrentCallReferenceMock).toHaveBeenCalledWith(
+        expect.objectContaining({ callRef: newResponse.call_ref })
+      );
+    });
+
     it('does not destroy the new device after a stale old HTTP failure', async () => {
       let failOld;
       vi.spyOn(console, 'warn').mockImplementation(() => {});
