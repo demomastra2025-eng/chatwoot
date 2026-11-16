@@ -3918,6 +3918,104 @@ describe('useCallSession', () => {
     expect(store.calls.some(c => c.callSid === 'local')).toBe(false);
   });
 
+  it.each([false, true])(
+    'keeps incoming generation through report timeout (session generation fields: %s)',
+    async sessionHasGeneration => {
+      vi.useFakeTimers();
+      const prior = {
+        ...root,
+        callSid: 'local',
+        sipProfileId: 80,
+        janusCallRef: 'local-raw',
+        janusSessionKey: 'sip_profile:80',
+      };
+      const claim = deferred();
+      VoiceAPI.claimIncomingCall.mockReturnValueOnce(claim.promise);
+      const { session, send, store } = prepare(prior);
+      const joining = session.joinCall(prior);
+      await flush();
+      getSessionMock.mockReturnValue({
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 80,
+        sessionKey: 'sip_profile:80',
+        registered: true,
+        callingSupported: true,
+        pendingIncomingCall: true,
+        ...(sessionHasGeneration ? local : {}),
+      });
+      const report = deferred();
+      reportBrowserSipIncomingMock.mockReturnValueOnce(report.promise);
+      const incoming = send('call:incoming', local);
+      claim.resolve(payload);
+      await joining;
+      expect(joinClientCallMock).toHaveBeenCalled();
+      expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+        registrationInstanceId: 'NEW',
+        janusSessionId: 'NEW-s',
+        janusHandleId: 'NEW-h',
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await incoming;
+      await send('call:disconnected', local);
+      expect(store.calls.some(card => card.callSid === 'local')).toBe(false);
+      expect(rejectBackendCallMock).toHaveBeenCalledWith(
+        'local',
+        expect.objectContaining({ registration_instance_id: 'NEW' })
+      );
+    }
+  );
+
+  it('forgets incoming identity when the server removes its card', async () => {
+    vi.useFakeTimers();
+    const prior = {
+      ...root,
+      callSid: 'local',
+      sipProfileId: 80,
+      janusCallRef: 'local-raw',
+      janusSessionKey: 'sip_profile:80',
+    };
+    const { session, send, store } = prepare(prior);
+    reportBrowserSipIncomingMock.mockReturnValueOnce(deferred().promise);
+    const incoming = send('call:incoming', local);
+    await vi.advanceTimersByTimeAsync(2000);
+    await incoming;
+    store.addCall({
+      ...prior,
+      registrationInstanceId: 'NEW',
+      janusSessionId: 'NEW-s',
+      janusHandleId: 'NEW-h',
+    });
+    await flush();
+    store.dismissCall('local', 'sipuni', prior);
+    await flush();
+    store.addCall(prior);
+    VoiceAPI.claimIncomingCall.mockResolvedValueOnce(payload);
+    await session.joinCall(prior);
+    expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+      registrationInstanceId: 'ROOT',
+    });
+  });
+
+  it('prefers live session identity to a stale card without an incoming report', async () => {
+    const prior = {
+      ...root,
+      callSid: 'local',
+      sipProfileId: 80,
+      janusCallRef: 'local-raw',
+      janusSessionKey: 'sip_profile:80',
+    };
+    const { session, store } = prepare(prior);
+    getSessionMock.mockReturnValue(local);
+    VoiceAPI.claimIncomingCall.mockResolvedValueOnce(payload);
+    await session.joinCall(prior);
+    expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+      registrationInstanceId: 'NEW',
+      janusSessionId: 'NEW-s',
+      janusHandleId: 'NEW-h',
+    });
+  });
+
   it('does not release current canonical leg when old pending generation returns the same canonical ref', async () => {
     const old = deferred();
     const { send, store } = prepare();

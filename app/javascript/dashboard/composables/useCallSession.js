@@ -125,6 +125,7 @@ export function useCallSession() {
   const isRefreshingWebphoneConfig = ref(false);
   const endingCallSids = ref(new Set());
   const pendingIncomingCalls = new Map();
+  const latestIncomingLegs = new Map();
   const scopeId = (detail, camel, snake) =>
     String(
       [detail[camel], detail[snake]].find(
@@ -217,6 +218,50 @@ export function useCallSession() {
     ...webphoneCallScope(call),
     janusCallRef: janusCallRefForCall(call),
   });
+  const incomingLegMatches = (detail, call) => {
+    const scope = janusWebphoneCallScope(call);
+    if (detail.provider !== scope.provider) return false;
+    const compatible = (left, right) =>
+      !left || !right || String(left) === String(right);
+    if (
+      !compatible(detail.inboxId, scope.inboxId) ||
+      !compatible(detail.sipProfileId, scope.sipProfileId) ||
+      !compatible(detail.sessionKey, scope.sessionKey)
+    )
+      return false;
+    const prefix = `${scope.provider}:janus:${scope.sipProfileId}:`;
+    const rawRef = scope.callRef?.startsWith(prefix)
+      ? scope.callRef.slice(prefix.length)
+      : scope.callRef;
+    return [scope.callRef, scope.janusCallRef, rawRef].some(
+      callRef =>
+        callRef && [detail.callRef, detail.canonicalRef].includes(callRef)
+    );
+  };
+  const forgetIncomingLeg = call => {
+    latestIncomingLegs.forEach((detail, key) => {
+      if (
+        incomingLegMatches(detail, call) &&
+        sameRegistration(registrationIds(detail), registrationIds(call))
+      )
+        latestIncomingLegs.delete(key);
+    });
+  };
+  watch(
+    () => [...callsStore.calls],
+    (calls, previous = []) => {
+      previous.forEach(call => {
+        if (
+          !calls.some(
+            current =>
+              current.callSid === call.callSid &&
+              current.provider === call.provider
+          )
+        )
+          forgetIncomingLeg(call);
+      });
+    }
+  );
   const trackedCallForSid = (callSid, scope = {}) => {
     const scopeValueMatches = (actual, expected) =>
       expected === undefined ||
@@ -570,6 +615,7 @@ export function useCallSession() {
       return await callback();
     } finally {
       lockSetRef.value.delete(releaseKey);
+      if (scope) forgetIncomingLeg({ ...scope, callSid });
     }
   };
 
@@ -887,6 +933,7 @@ export function useCallSession() {
     if (event?.detail?.aiBridge || event?.detail?.callMode === 'ai') return;
 
     const detail = event?.detail || {};
+    forgetIncomingLeg(detail);
     const detailProvider = detail.provider;
     const nativeProvider = NATIVE_BROWSER_SIP_PROVIDERS.has(detailProvider);
     const pendingCalls = pendingIncomingCalls.get(incomingEventKey(detail));
@@ -1061,6 +1108,19 @@ export function useCallSession() {
     pendingCalls.entries.forEach(entry => {
       entry.superseded = true;
     });
+    // Keep event identity even when the incoming HTTP report times out.
+    const incomingLeg = {
+      provider,
+      inboxId: detail.inboxId || detail.inbox_id,
+      sipProfileId: detail.sipProfileId || detail.sip_profile_id,
+      sessionKey: detail.sessionKey || detail.session_key,
+      callRef: detail.callRef || detail.callSid,
+      registrationInstanceId: ids[0],
+      janusSessionId: ids[1],
+      janusHandleId: ids[2],
+      sipSessionId: detail.sipSessionId || detail.sip_session_id,
+    };
+    latestIncomingLegs.set(incomingKey, incomingLeg);
     const pending = { registrationIds: ids };
     pendingCalls.entries.add(pending);
     pendingCalls.registrationIds = ids;
@@ -1187,6 +1247,7 @@ export function useCallSession() {
       }
 
       const canonicalCallRef = call.callSid || call.call_sid || call.call_ref;
+      incomingLeg.canonicalRef = canonicalCallRef;
       WebphoneClient.bindCurrentCallReference({
         provider: call.provider || provider,
         inboxId:
@@ -1212,6 +1273,7 @@ export function useCallSession() {
       });
 
       if (TERMINAL_STATUSES.includes(call.status)) {
+        forgetIncomingLeg(detail);
         await dropClosedBrowserSipLeg(call, detail);
         return;
       }
@@ -1612,6 +1674,7 @@ export function useCallSession() {
   });
 
   onUnmounted(() => {
+    latestIncomingLegs.clear();
     clearInterval(staleIncomingCallTimer);
     staleIncomingCallTimer = null;
     durationTimer.stop();
@@ -1938,23 +2001,28 @@ export function useCallSession() {
             resolvedProvider,
             janusWebphoneCallScope(scopedJoinCall())
           );
-          // Session identity can change while claim or answer awaits the network.
-          [liveSession, liveCard].filter(Boolean).forEach(source => {
-            [
-              ['registrationInstanceId', 'registration_instance_id'],
-              ['janusSessionId', 'janus_session_id'],
-              ['janusHandleId', 'janus_handle_id'],
-              ['sipSessionId', 'sip_session_id'],
-              ['janusCallRef', 'janus_call_ref'],
-              ['janusSessionKey', 'janus_session_key'],
-            ].forEach(([camel, snake]) => {
-              const value = source[camel] ?? source[snake];
-              if (value !== undefined && value !== null && value !== '') {
-                joinCallData[camel] = value;
-                joinCallData[snake] = value;
-              }
+          const liveIncoming = [...latestIncomingLegs.values()].find(detail =>
+            incomingLegMatches(detail, scopedJoinCall())
+          );
+          // The local event survives report timeouts and outranks stale cards.
+          [liveCard, liveSession, liveIncoming]
+            .filter(Boolean)
+            .forEach(source => {
+              [
+                ['registrationInstanceId', 'registration_instance_id'],
+                ['janusSessionId', 'janus_session_id'],
+                ['janusHandleId', 'janus_handle_id'],
+                ['sipSessionId', 'sip_session_id'],
+                ['janusCallRef', 'janus_call_ref'],
+                ['janusSessionKey', 'janus_session_key'],
+              ].forEach(([camel, snake]) => {
+                const value = source[camel] ?? source[snake];
+                if (value !== undefined && value !== null && value !== '') {
+                  joinCallData[camel] = value;
+                  joinCallData[snake] = value;
+                }
+              });
             });
-          });
         };
 
         if (!isOutbound) {
@@ -2202,6 +2270,16 @@ export function useCallSession() {
           };
         }
 
+        const answeredCard = trackedCallForSid(callSid, scopedJoinCall());
+        if (answeredCard) {
+          callsStore.addCall({
+            ...answeredCard,
+            registrationInstanceId: joinCallData.registrationInstanceId,
+            janusSessionId: joinCallData.janusSessionId,
+            janusHandleId: joinCallData.janusHandleId,
+            sipSessionId: joinCallData.sipSessionId,
+          });
+        }
         callsStore.setCallActive(callSid, resolvedProvider, joinCallData);
 
         return {
