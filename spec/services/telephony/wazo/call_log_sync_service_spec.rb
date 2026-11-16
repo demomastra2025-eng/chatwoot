@@ -85,6 +85,29 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 45, answered_by: "user:#{user.id}")
   end
 
+  context 'with an outbound CDR' do
+    before do
+      row.merge!('direction' => 'outbound', 'source_exten' => '101', 'source_internal_exten' => '101',
+                 'destination_exten' => '+19995550105', 'destination_internal_exten' => nil,
+                 'requested_exten' => '+19995550105')
+    end
+
+    it 'preserves a real subsecond answer as completed with zero rounded seconds' do
+      row.merge!('answered' => true, 'date_end' => (answered_at + 0.2.seconds).iso8601(6))
+      service.perform
+
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 0,
+                                                                      answered_at: answered_at)
+    end
+
+    it 'records authoritative non-answer evidence without inventing an answer' do
+      row.merge!('answered' => false, 'date_answer' => nil)
+      service.perform
+
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'no_answer', answered_at: nil)
+    end
+  end
+
   it 'records a missed call and its timeline message' do
     row['date_answer'] = nil
     service.perform
@@ -281,6 +304,16 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(service.send(:sync_from_time, Time.current)).to eq(floor)
   end
 
+  # Retain the certified #988 scenario; missed-default replaces the legacy allowlist gate.
+  it 'fails closed when TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS is empty' do
+    connection.merge_metadata!('wazo_call_log_sync_enabled' => false)
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
+      expect(described_class.sync_enabled_for_connection?(connection)).to be(false)
+      service.perform
+    end
+    expect(client).not_to have_received(:cdr)
+  end
+
   it 'leaves the cursor unchanged when the API fails' do
     allow(client).to receive(:cdr).and_raise(Telephony::Error.new(code: 'WAZO_API_UNAVAILABLE', message: 'Unavailable'))
     expect { service.perform }.to raise_error(Telephony::Error)
@@ -374,6 +407,19 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     it 'rejects ordinary answered short to short calls' do
       row.merge!('source_extension' => '102', 'requested_extension' => '2099', 'destination_extension' => '101',
                  'answered' => true, 'date_answer' => answered_at.iso8601, 'destination_internal_extension' => '101')
+      expect { service.perform }.not_to change(Telephony::CallSession, :count)
+    end
+
+    # An unowned route stays closed; owned group greetings now import as missed.
+    it 'does not infer inbound from an answered internal call to a known DID' do
+      connection.merge_metadata!('wazo_group_id' => 0)
+      row.merge!('answered' => true, 'date_answer' => answered_at.iso8601)
+      expect { service.perform }.not_to change(Telephony::CallSession, :count)
+    end
+
+    it 'does not turn an explicit inbound answer with no operator into a missed call' do
+      connection.merge_metadata!('wazo_group_id' => 0)
+      row.merge!('call_direction' => 'inbound', 'answered' => true, 'date_answer' => answered_at.iso8601)
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
     end
 
