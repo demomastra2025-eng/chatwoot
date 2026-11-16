@@ -124,6 +124,7 @@ export function useCallSession() {
   const isRefreshingWebphoneConfig = ref(false);
   const endingCallSids = ref(new Set());
   const releasingCallSids = ref(new Set());
+  const incomingReports = new Set();
   let bootstrapRetryTimer = null;
   let bootstrapIncomingPromise = null;
   let activeBootstrapInboxId;
@@ -969,8 +970,9 @@ export function useCallSession() {
     if (!BROWSER_SIP_INCOMING_REPORT_PROVIDERS.has(provider)) return;
     if (!detail.callRef && !detail.callSid) return;
 
+    const report = { provider, inboxId: detail.inboxId || detail.inbox_id };
     try {
-      const call = await VoiceAPI.reportBrowserSipIncoming({
+      report.promise = VoiceAPI.reportBrowserSipIncoming({
         provider,
         inbox_id: detail.inboxId || detail.inbox_id,
         call_ref: detail.callRef || detail.callSid,
@@ -995,6 +997,8 @@ export function useCallSession() {
         sip_host: detail.sipHost || detail.sip_host,
         agent_aor: detail.agentAor || detail.agent_aor,
       });
+      incomingReports.add(report);
+      const call = await report.promise;
       if ((call.route_action || call.routeAction) === 'ai') {
         await answerBrowserSipAiCall(call, detail);
         return;
@@ -1092,6 +1096,8 @@ export function useCallSession() {
       }
       // eslint-disable-next-line no-console
       console.warn('Failed to report browser SIP incoming call:', error);
+    } finally {
+      incomingReports.delete(report);
     }
   };
 
@@ -1575,16 +1581,26 @@ export function useCallSession() {
         NATIVE_BROWSER_SIP_PROVIDERS.has(provider);
       const trackedIncomingCall =
         trackedCallForSid(callSid, incomingNativeScope) || {};
-      const authoritativeJanusCallRef =
+      let authoritativeJanusCallRef =
         janusCallRef ||
         janus_call_ref ||
         janusCallRefForCall(trackedIncomingCall);
       if (
         provider === 'sipuni' &&
         isInboundNativeCall &&
-        !authoritativeJanusCallRef
+        (!authoritativeJanusCallRef ||
+          !WebphoneClient.hasPendingIncomingCall({
+            ...incomingNativeScope,
+            janusCallRef: authoritativeJanusCallRef,
+          }))
       ) {
-        // A shared card without a local INVITE cannot name this browser's SIP profile.
+        // Shared status references are not proof of a locally owned INVITE.
+        authoritativeJanusCallRef = undefined;
+        janusCallRef = undefined;
+        janus_call_ref = undefined;
+        janusSessionKey = undefined;
+        janus_session_key = undefined;
+        incomingNativeScope.janusCallRef = undefined;
         sipProfileId = undefined;
         incomingNativeScope.sipProfileId = undefined;
         incomingNativeScope.sessionKey = undefined;
@@ -1649,7 +1665,27 @@ export function useCallSession() {
 
       if (NATIVE_BROWSER_SIP_PROVIDERS.has(resolvedProvider)) {
         const isOutbound = isOutboundCallDirection(callDirection);
-        const trackedCall = trackedIncomingCall;
+        const trackedCall =
+          resolvedProvider === 'sipuni' &&
+          isInboundNativeCall &&
+          !authoritativeJanusCallRef
+            ? {
+                ...trackedIncomingCall,
+                sessionKey: undefined,
+                session_key: undefined,
+                metadata: {
+                  ...trackedIncomingCall.metadata,
+                  janus_call_ref: undefined,
+                },
+                operatorClaim: undefined,
+                sipProfileId: undefined,
+                sip_profile_id: undefined,
+                janusCallRef: undefined,
+                janus_call_ref: undefined,
+                janusSessionKey: undefined,
+                janus_session_key: undefined,
+              }
+            : trackedIncomingCall;
         const joinCallData = {
           ...trackedCall,
           callSid,
@@ -1720,6 +1756,18 @@ export function useCallSession() {
             }
           }
 
+          if (resolvedProvider === 'sipuni') {
+            // A local report must persist its leg before the shared card can claim it.
+            await Promise.all(
+              [...incomingReports]
+                .filter(
+                  report =>
+                    report.provider === resolvedProvider &&
+                    String(report.inboxId) === String(inboxId)
+                )
+                .map(report => report.promise.catch(() => null))
+            );
+          }
           const claimResult = await claimBrowserSipIncomingCall(callSid);
           operatorSipProfileId =
             operatorSipProfileId ||
@@ -1803,8 +1851,8 @@ export function useCallSession() {
 
           if (
             JANUS_NATIVE_BROWSER_SIP_PROVIDERS.has(resolvedProvider) &&
-            !authoritativeJanusCallRef &&
-            claimResult.janus_call_ref
+            claimResult.janus_call_ref &&
+            claimResult.janus_call_ref !== authoritativeJanusCallRef
           ) {
             const pending = await WebphoneClient.waitForPendingIncomingCall(
               janusWebphoneCallScope(scopedJoinCall()),
