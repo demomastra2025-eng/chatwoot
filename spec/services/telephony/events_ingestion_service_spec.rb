@@ -29,7 +29,9 @@ RSpec.describe Telephony::EventsIngestionService do
     %w[inbound outbound].each do |direction|
       hidden_numbers.each do |hidden_number|
         it "ingests #{direction} #{hidden_number} without persisting an invalid contact phone" do
-          channel = create(:channel_voice, account: account, provider: 'wazo', phone_number: '+19995550110')
+          connection = create(:telephony_provider_connection, account: account, provider_kind: 'wazo')
+          channel = create(:channel_voice, account: account, provider: 'wazo', phone_number: '+19995550110',
+                                           provider_config: { number_ref: 'synthetic-hidden-did', provider_connection_id: connection.id })
           ref = "synthetic-hidden-#{direction}"
           event_payload = {
             account_id: account.id, inbox_id: channel.inbox.id, provider: 'wazo', direction: direction,
