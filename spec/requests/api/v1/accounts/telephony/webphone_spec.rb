@@ -3638,6 +3638,8 @@ RSpec.describe 'Telephony Webphone API', type: :request do
       report_leg(profile, 'same-call')
       previous
       params = leg_params(profile, 'same-call').merge(janus_session_id: 'replacement-session', janus_handle_id: 'replacement-handle')
+      # Seed the already registered replacement; this spec covers call release, not lease admission.
+      profile.send(:persist_browser_registration!, registered: true, occurred_at: Time.current, registration_context: params)
       post incoming_path, params: params, headers: auth_headers(profile.user), as: :json
     end
 

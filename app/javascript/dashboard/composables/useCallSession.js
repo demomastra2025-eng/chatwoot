@@ -1112,12 +1112,13 @@ export function useCallSession() {
       if (pending.superseded) {
         const canonicalRef = call.callSid || call.call_sid || call.call_ref;
         const rawRef = detail.callRef || detail.callSid;
-        const sameLocalLeg =
-          canonicalRef === rawRef ||
-          canonicalRef ===
-            `${provider}:janus:${detail.sipProfileId || detail.sip_profile_id}:${rawRef}`;
+        const janusLegPrefix = `${provider}:janus:${detail.sipProfileId || detail.sip_profile_id}:`;
+        const separateJanusLeg =
+          canonicalRef !== rawRef &&
+          canonicalRef.startsWith(janusLegPrefix) &&
+          canonicalRef !== `${janusLegPrefix}${rawRef}`;
         const newerPending =
-          sameLocalLeg &&
+          !separateJanusLeg &&
           [...pendingCalls.entries].some(
             entry => entry !== pending && !entry.superseded
           );
@@ -1127,7 +1128,7 @@ export function useCallSession() {
           sessionKey: detail.sessionKey || detail.session_key,
         });
         const newerSession =
-          sameLocalLeg &&
+          !separateJanusLeg &&
           localSession &&
           !sameRegistration(
             registrationIds(localSession),

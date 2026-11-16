@@ -3990,4 +3990,24 @@ describe('useCallSession', () => {
       })
     );
   });
+  it('protects a correlated canonical ref while a newer report still waits', async () => {
+    const oldReport = deferred();
+    const newReport = deferred();
+    const { send } = prepare();
+    reportBrowserSipIncomingMock
+      .mockReturnValueOnce(oldReport.promise)
+      .mockReturnValueOnce(newReport.promise);
+    const old = { ...local, registrationInstanceId: 'OLD' };
+    const oldIncoming = send('call:incoming', old);
+    await send('call:disconnected', old);
+    const newIncoming = send('call:incoming', local);
+    oldReport.resolve({
+      ...payload,
+      call_ref: 'sipuni:provider-correlated-call',
+    });
+    await oldIncoming;
+    expect(rejectBackendCallMock).not.toHaveBeenCalled();
+    newReport.resolve(payload);
+    await newIncoming;
+  });
 });
