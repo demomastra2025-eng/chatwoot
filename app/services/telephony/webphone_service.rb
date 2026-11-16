@@ -987,7 +987,7 @@ class Telephony::WebphoneService
 
   def superseded_wazo_ringing?(session, new_ref)
     session.status == 'ringing' && session.answered_at.blank? && session.metadata.to_h['operator_claim'].blank? &&
-      ![nil, '', new_ref].include?(session.metadata.to_h.dig('metadata', 'janus_call_ref'))
+      [nil, '', new_ref].exclude?(session.metadata.to_h.dig('metadata', 'janus_call_ref'))
   end
 
   def superseded_ringing_payload(session)
