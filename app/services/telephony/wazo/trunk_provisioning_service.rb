@@ -166,7 +166,6 @@ class Telephony::Wazo::TrunkProvisioningService
     name = "trunk_#{clean_did}"
     endpoint_options = [
       ['context', incall_context],
-      ['callerid', '<unknown>'],
       ['trust_id_inbound', 'yes'],
       ['transport', 'transport-udp'],
       ['from_user', trunk_username.to_s],
@@ -206,7 +205,7 @@ class Telephony::Wazo::TrunkProvisioningService
 
   def merged_endpoint_options(endpoint_uuid, endpoint_options)
     previous_options = Array(client.sip_endpoint(endpoint_uuid)['endpoint_section_options'])
-    managed_keys = endpoint_options.map(&:first) + ['send_pai']
+    managed_keys = endpoint_options.map(&:first) + %w[send_pai callerid]
     # Keep multi-value PJSIP options as pairs rather than collapsing them into a hash.
     previous_options.reject { |key, _| managed_keys.include?(key) } + endpoint_options # rubocop:disable Style/HashExcept
   end

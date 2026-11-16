@@ -84,6 +84,29 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 45, answered_by: "user:#{user.id}")
   end
 
+  context 'with an outbound CDR' do
+    before do
+      row.merge!('direction' => 'outbound', 'source_exten' => '101', 'source_internal_exten' => '101',
+                 'destination_exten' => '+19995550105', 'destination_internal_exten' => nil,
+                 'requested_exten' => '+19995550105')
+    end
+
+    it 'preserves a real subsecond answer as completed with zero rounded seconds' do
+      row.merge!('answered' => true, 'date_end' => (answered_at + 0.2.seconds).iso8601(6))
+      service.perform
+
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 0,
+                                                                      answered_at: answered_at)
+    end
+
+    it 'records authoritative non-answer evidence without inventing an answer' do
+      row.merge!('answered' => false, 'date_answer' => nil)
+      service.perform
+
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'no_answer', answered_at: nil)
+    end
+  end
+
   it 'records a missed call and its timeline message' do
     row['date_answer'] = nil
     service.perform
@@ -221,7 +244,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
     session = account.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:conversation-one')
     expect(session.recording_ref).to start_with("voice-recordings/wazo/#{account.id}/")
-    expect(session.recording_ref).to end_with(".wav")
+    expect(session.recording_ref).to end_with('.wav')
     expect(Telephony::CompressRecordingsJob).to have_received(:perform_later).with(call_session_id: session.id)
   end
 
