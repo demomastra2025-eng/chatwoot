@@ -3,15 +3,16 @@
 # own: its own call_ref (Janus handle and SIP Call-ID) through
 # POST telephony/webphone/incoming.
 RSpec.shared_context 'with three Beeline operator browsers' do
+  let(:leg_provider) { 'beeline' }
   let(:account) { create(:account) }
   let(:voice_phone_number) { "+1555#{SecureRandom.random_number(10**8).to_s.rjust(8, '0')}" }
   let(:caller_number) { '+70000000001' }
   let(:incoming_path) { "/api/v1/accounts/#{account.id}/telephony/webphone/incoming" }
-  let(:connection) { create(:telephony_provider_connection, account: account, provider_kind: 'beeline', host: 'cloudpbx.beeline.kz') }
+  let(:connection) { create(:telephony_provider_connection, account: account, provider_kind: leg_provider, host: 'cloudpbx.beeline.kz') }
   let(:channel) do
     create(
-      :channel_voice, account: account, provider: 'beeline', phone_number: voice_phone_number,
-                      provider_config: { provider_kind: 'beeline', provider_connection_id: connection.id,
+      :channel_voice, account: account, provider: leg_provider, phone_number: voice_phone_number,
+                      provider_config: { provider_kind: leg_provider, provider_connection_id: connection.id,
                                          number_ref: 'beeline-company-number', routing_mode: 'operator',
                                          operator_distribution_mode: 'broadcast' }
     )
@@ -65,7 +66,7 @@ RSpec.shared_context 'with three Beeline operator browsers' do
 
   def leg_params(profile, call_id, from: caller_number)
     {
-      inbox_id: channel.inbox.id, provider: 'beeline', call_ref: "beeline:janus:#{profile.id}:#{call_id}@sbc.example.test",
+      inbox_id: channel.inbox.id, provider: leg_provider, call_ref: "#{leg_provider}:janus:#{profile.id}:#{call_id}@sbc.example.test",
       from: "sip:#{from}@cloudpbx.beeline.kz", to: voice_phone_number
     }.merge(sip_presence_params(profile))
   end
@@ -83,7 +84,7 @@ RSpec.shared_context 'with three Beeline operator browsers' do
   end
 
   def leg_session(profile, call_id)
-    account.telephony_call_sessions.find_by!(external_call_ref: "beeline:janus:#{profile.id}:#{call_id}@sbc.example.test")
+    account.telephony_call_sessions.find_by!(external_call_ref: "#{leg_provider}:janus:#{profile.id}:#{call_id}@sbc.example.test")
   end
 
   def logical_key(session)

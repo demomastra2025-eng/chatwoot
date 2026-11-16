@@ -126,6 +126,9 @@ export class JanusSipVoiceClient extends EventTarget {
     this.sipHandleRecoveryPromise = null;
     this.remoteAudioElement = null;
     this.remoteStream = null;
+    this.remoteAudioPlayback = { state: 'idle', reason: null };
+    this.remoteAudioPlayAttempt = 0;
+    this.resumeRemoteAudio = () => this.playRemoteAudio();
     this.remoteTracks = {};
     this.localTracks = {};
     this.microphoneMuted = false;
@@ -1330,11 +1333,50 @@ export class JanusSipVoiceClient extends EventTarget {
     }
   }
 
-  playRemoteAudio() {
-    if (this.isAiBridgeCall()) return;
+  async playRemoteAudio() {
+    const audio = this.remoteAudioElement;
+    const stream = audio?.srcObject;
+    if (this.isAiBridgeCall() || !stream) return false;
 
-    const playResult = this.remoteAudioElement?.play?.();
-    playResult?.catch?.(() => {});
+    this.remoteAudioPlayAttempt += 1;
+    const attempt = this.remoteAudioPlayAttempt;
+    try {
+      await audio.play();
+      if (audio.srcObject !== stream || attempt !== this.remoteAudioPlayAttempt)
+        return false;
+
+      this.setRemoteAudioPlayback('playing');
+      return true;
+    } catch (error) {
+      if (audio.srcObject !== stream || attempt !== this.remoteAudioPlayAttempt)
+        return false;
+
+      const reason = [
+        'NotAllowedError',
+        'NotSupportedError',
+        'AbortError',
+      ].includes(error?.name)
+        ? error.name
+        : 'PlaybackError';
+      this.setRemoteAudioPlayback('blocked', reason);
+      return false;
+    }
+  }
+
+  setRemoteAudioPlayback(state, reason = null) {
+    if (state === 'idle') this.remoteAudioPlayAttempt += 1;
+    this.remoteAudioPlayback = { state, reason };
+    ['pointerdown', 'keydown'].forEach(type => {
+      document.removeEventListener(type, this.resumeRemoteAudio);
+      if (state === 'blocked') {
+        document.addEventListener(type, this.resumeRemoteAudio);
+      }
+    });
+    this.dispatchEvent(
+      new CustomEvent('audio:playback', {
+        detail: this.remoteAudioPlayback,
+      })
+    );
   }
 
   handlePeerCleanup() {
@@ -1566,6 +1608,7 @@ export class JanusSipVoiceClient extends EventTarget {
   }
 
   resetCurrentCall() {
+    this.setRemoteAudioPlayback('idle');
     this.currentCallRef = null;
     this.currentCallDirection = null;
     this.currentJanusCallId = null;
@@ -2273,6 +2316,7 @@ export class JanusSipVoiceClient extends EventTarget {
   }
 
   detachRemoteAudioElement() {
+    this.setRemoteAudioPlayback('idle');
     if (!this.remoteAudioElement) return;
 
     try {

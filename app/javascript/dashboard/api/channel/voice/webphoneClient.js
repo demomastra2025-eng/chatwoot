@@ -41,6 +41,7 @@ const WEBPHONE_LOGOUT_OWNER_WAIT_MS = 2_000;
 const WEBPHONE_REGISTRATION_WAIT_MS = 6_000;
 
 const FORWARDED_EVENTS = [
+  'audio:playback',
   'call:connected',
   'call:disconnected',
   'call:incoming',

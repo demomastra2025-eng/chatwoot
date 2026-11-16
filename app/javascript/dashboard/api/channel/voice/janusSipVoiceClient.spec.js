@@ -394,6 +394,88 @@ describe('janusSipVoiceClient', () => {
     vi.useRealTimers();
   });
 
+  it('reports playback rejection and resumes the same stream on a user gesture', async () => {
+    const client = createJanusSipVoiceClient();
+    const stream = {};
+    const play = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+      .mockResolvedValue();
+    client.remoteAudioElement = { srcObject: stream, play };
+    client.hasActiveCall = true;
+    client.registered = true;
+    const playback = vi.fn();
+    client.addEventListener('audio:playback', playback);
+
+    expect(await client.playRemoteAudio()).toBe(false);
+    expect(client.remoteAudioPlayback).toEqual({
+      state: 'blocked',
+      reason: 'NotAllowedError',
+    });
+    expect(playback.mock.calls[0][0].detail).toEqual({
+      state: 'blocked',
+      reason: 'NotAllowedError',
+    });
+    document.dispatchEvent(new Event('pointerdown'));
+    await Promise.resolve();
+    expect(client.remoteAudioPlayback.state).toBe('playing');
+    expect(client.remoteAudioElement.srcObject).toBe(stream);
+    expect(client.registered).toBe(true);
+    expect(client.hasActiveCall).toBe(true);
+    expect(pluginHangupMock).not.toHaveBeenCalled();
+    document.dispatchEvent(new Event('pointerdown'));
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an old playback rejection after its stream is detached', async () => {
+    const client = createJanusSipVoiceClient();
+    let rejectPlay;
+    client.remoteAudioElement = {
+      srcObject: {},
+      play: () =>
+        new Promise((resolve, reject) => {
+          rejectPlay = reject;
+        }),
+    };
+    const playback = client.playRemoteAudio();
+    client.detachRemoteAudioElement();
+    rejectPlay(new DOMException('blocked', 'NotAllowedError'));
+    await playback;
+    expect(client.remoteAudioPlayback.state).toBe('idle');
+  });
+
+  it('accepts only the winning local INVITE and declines a losing pending leg without unregistering', async () => {
+    const client = createJanusSipVoiceClient();
+    client.initialized = true;
+    client.registered = true;
+    client.sipHandle = { send: pluginSendMock };
+    client.pendingIncomingCall = { callId: 'profile80-invite', result: {} };
+    vi.spyOn(client, 'ensureRegistered').mockResolvedValue();
+    const accept = vi
+      .spyOn(client, 'acceptIncomingCall')
+      .mockResolvedValue({ answered: true });
+    expect(
+      client.pendingIncomingCallMatches({
+        callRef: 'profile86-invite',
+        strict: true,
+      })
+    ).toBeNull();
+    await client.joinClientCall({
+      callRef: 'local-leg80',
+      janusCallRef: 'profile80-invite',
+      callDirection: 'inbound',
+    });
+    expect(accept).toHaveBeenCalledWith(client.pendingIncomingCall);
+    await client.rejectIncomingCall({ janusCallRef: 'profile80-invite' });
+    expect(pluginSendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.objectContaining({ request: 'decline' }),
+      })
+    );
+    expect(client.pendingIncomingCall).toBeNull();
+    expect(client.registered).toBe(true);
+  });
+
   it('mutes only a connected operator audio track for the exact SIP call', () => {
     const client = createJanusSipVoiceClient();
     const track = fakeAudioTrack('operator-microphone');

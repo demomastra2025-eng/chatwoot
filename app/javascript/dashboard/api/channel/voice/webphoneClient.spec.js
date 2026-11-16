@@ -424,7 +424,10 @@ describe('webphoneClient', () => {
     });
   });
 
-  it('forwards native Janus SIP connected events with session context', async () => {
+  it.each([
+    ['call:connected', { callRef: 'asterisk_analog:local:connected-outbound' }],
+    ['audio:playback', { state: 'blocked', reason: 'NotAllowedError' }],
+  ])('forwards %s events with session context', async (eventName, payload) => {
     getWebphoneTokenMock.mockResolvedValue({
       multi_session: true,
       sessions: [
@@ -451,17 +454,17 @@ describe('webphoneClient', () => {
       registered: true,
     }));
     const connectedHandler = vi.fn();
-    WebphoneClient.addEventListener('call:connected', connectedHandler);
+    WebphoneClient.addEventListener(eventName, connectedHandler);
 
     await WebphoneClient.bootstrapIncomingSupport();
     const [, forwardConnected] =
       janusClientInstances[0].addEventListener.mock.calls.find(
-        ([eventName]) => eventName === 'call:connected'
+        ([type]) => type === eventName
       );
     forwardConnected({
       detail: {
         provider: 'asterisk_analog',
-        callRef: 'asterisk_analog:local:connected-outbound',
+        ...payload,
       },
     });
 
@@ -470,11 +473,11 @@ describe('webphoneClient', () => {
         detail: expect.objectContaining({
           provider: 'asterisk_analog',
           sessionKey: 'sip_profile:41',
-          callRef: 'asterisk_analog:local:connected-outbound',
+          ...payload,
         }),
       })
     );
-    WebphoneClient.removeEventListener('call:connected', connectedHandler);
+    WebphoneClient.removeEventListener(eventName, connectedHandler);
   });
 
   it('ignores late events from a replaced native Janus client', async () => {
