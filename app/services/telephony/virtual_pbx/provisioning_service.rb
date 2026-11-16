@@ -416,32 +416,27 @@ class Telephony::VirtualPbx::ProvisioningService
     inbox = account.inboxes.find(inbox_id)
     connection = inbox.telephony_number_binding&.provider_connection
     now = Time.current
-    extra_meta = { 'wazo_synced_at' => now.iso8601 }
-    if ring_group_result.present?
-      extra_meta['wazo_group_id'] = ring_group_result[:group_id]
-      extra_meta['wazo_group_uuid'] = ring_group_result[:group_uuid]
-      extra_meta['wazo_group_extension_id'] = ring_group_result[:group_extension_id]
+    group_refs = ring_group_result.to_h.slice(:group_id, :group_uuid, :group_extension, :group_extension_id,
+                                              :incall_id, :incall_context, :internal_context)
+    trunk_refs = trunk_result.to_h.slice(:trunk_id, :trunk_endpoint_uuid, :outcall_id, :incall_id)
+    extra_meta = group_refs.merge(trunk_refs).transform_keys { |key| "wazo_#{key}" }
+    extra_meta['wazo_synced_at'] = now.iso8601
+    extra_meta['wazo_incall_context'] = ENV.fetch('TELEPHONY_WAZO_INCALL_CONTEXT', nil) if trunk_refs[:incall_id].present?
+    connection&.with_lock do
+      connection.update!(ownership_status: 'managed', provisioning_status: 'ready', last_synced_at: now,
+                         metadata: connection.metadata.to_h.merge(extra_meta.compact))
     end
-    if trunk_result.present?
-      extra_meta['wazo_trunk_id'] = trunk_result[:trunk_id]
-      extra_meta['wazo_trunk_endpoint_uuid'] = trunk_result[:trunk_endpoint_uuid]
-      extra_meta['wazo_outcall_id'] = trunk_result[:outcall_id]
-      extra_meta['wazo_incall_id'] = trunk_result[:incall_id]
-    end
-    connection&.update!(ownership_status: 'managed', provisioning_status: 'ready', last_synced_at: now,
-                        metadata: connection.metadata.to_h.merge(extra_meta.compact))
     inbox.telephony_number_binding&.update!(ownership_status: 'managed', last_synced_at: now)
   end
 
   def sync_wazo_ring_group_if_configured!(inbox_id)
     inbox = account.inboxes.find(inbox_id)
     meta = inbox.telephony_number_binding&.provider_connection&.metadata.to_h
-    return if meta['ring_strategy'].blank? && meta['group_extension'].blank?
 
     strategy = meta['ring_strategy'].presence || 'all'
     Telephony::Wazo::RingGroupProvisioningService.new(account: account, inbox: inbox).sync!(
       ring_strategy: strategy,
-      group_extension: meta['group_extension'].presence
+      group_extension: meta['wazo_group_extension'].presence || meta['group_extension'].presence || '2001'
     )
   end
 
@@ -903,12 +898,13 @@ class Telephony::VirtualPbx::ProvisioningService
                          elsif explicit_authority.present?
                            explicit_authority.to_s == 'external_pbx' ? 'external_pbx' : 'onelink'
                          else
-                           fallback_authority = fallback.is_a?(Hash) ? (fallback[:routing_authority] || fallback.dig(:call_routing, 'inbound', 'routing_authority') || fallback.dig(:call_routing, :inbound, :routing_authority)) : nil
+                           fallback_authority = if fallback.is_a?(Hash)
+                                                  fallback[:routing_authority] || fallback.dig(:call_routing, 'inbound', 'routing_authority') ||
+                                                    fallback.dig(:call_routing, :inbound, :routing_authority)
+                                                end
                            fallback_authority.to_s == 'external_pbx' ? 'external_pbx' : 'onelink'
                          end
-    hash['inbound'] = (hash['inbound'].is_a?(Hash) ? hash['inbound'] : {}).merge(
-      'routing_authority' => resolved_authority
-    )
+    hash['inbound'] = (hash['inbound'].is_a?(Hash) ? hash['inbound'] : {}).merge('routing_authority' => resolved_authority)
     hash
   end
 
@@ -918,7 +914,9 @@ class Telephony::VirtualPbx::ProvisioningService
     candidate = first_present(
       call_routing&.dig('inbound', 'routing_authority'),
       source['routing_authority'],
-      fallback.is_a?(Hash) ? (fallback[:routing_authority] || fallback.dig(:call_routing, 'inbound', 'routing_authority') || fallback.dig(:call_routing, :inbound, :routing_authority)) : nil
+      fallback.is_a?(Hash) ? (fallback[:routing_authority] || fallback.dig(:call_routing, 'inbound',
+                                                                           'routing_authority') || fallback.dig(:call_routing, :inbound,
+                                                                                                                :routing_authority)) : nil
     ).to_s
     candidate == 'external_pbx' ? 'external_pbx' : 'onelink'
   end
@@ -1605,9 +1603,9 @@ class Telephony::VirtualPbx::ProvisioningService
       provider_connection_id: provider_connection.id,
       managed_by: MANAGED_BY_ONELINK,
       ownership_status: LOCAL_OWNERSHIP_STATUS,
-carrier_kind: first_present(payload.dig(:connection, :carrier_kind), payload.dig(:metadata, 'carrier_kind'),
-                            provider_connection.metadata.to_h['carrier_kind']),
-call_routing: payload.dig(:routing, :call_routing),
+      carrier_kind: first_present(payload.dig(:connection, :carrier_kind), payload.dig(:metadata, 'carrier_kind'),
+                                  provider_connection.metadata.to_h['carrier_kind']),
+      call_routing: payload.dig(:routing, :call_routing),
       source: payload.dig(:metadata, 'source') || payload[:provider_kind]
     )
 

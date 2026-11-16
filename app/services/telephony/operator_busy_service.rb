@@ -9,11 +9,23 @@ class Telephony::OperatorBusyService
       return [] if user_ids.blank?
 
       sessions = fresh_active_scope(account.telephony_call_sessions.active)
-      sessions = sessions.where.not(external_call_ref: excluding_telephony_call_ref) if excluding_telephony_call_ref.present?
+      excluded = account.telephony_call_sessions.find_by(external_call_ref: excluding_telephony_call_ref) if excluding_telephony_call_ref.present?
+      sessions = excluding_call(sessions, excluded)
       rows = sessions.pluck(:agent_binding_id, :direction, :metadata)
 
       (binding_user_ids(account, rows, user_ids) + profile_user_ids(account, rows, user_ids) +
         claimed_user_ids(rows) + accepted_call_user_ids(account, user_ids)).uniq & user_ids
+    end
+
+    def excluding_call(scope, call)
+      return scope if call.blank?
+
+      excluded = if Telephony::SiblingLegGrouping.applies?(provider: call.provider, direction: call.direction)
+                   call.logical_group_sessions.map(&:id)
+                 else
+                   [call.id]
+                 end
+      scope.where.not(id: excluded)
     end
 
     # Availability must not depend on asynchronous provider-specific cleanup.
@@ -132,7 +144,7 @@ class Telephony::OperatorBusyService
 
   def active_telephony_scope
     scope = self.class.fresh_active_scope(account.telephony_call_sessions.active)
-    excluding_telephony_call.present? ? scope.where.not(id: excluding_telephony_call.id) : scope
+    self.class.excluding_call(scope, excluding_telephony_call)
   end
 
   def claimed_metadata_call(scope)

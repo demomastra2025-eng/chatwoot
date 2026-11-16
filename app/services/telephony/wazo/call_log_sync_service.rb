@@ -11,22 +11,46 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   CURSOR_TTL = 2.days
 
   def self.global_sync_enabled?
-    ActiveModel::Type::Boolean.new.cast(ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED', nil))
-  end
-
-  def self.admitted_connection_ids
-    raw = ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS', '').to_s
-    raw.split(',').filter_map { |token| token.strip.presence&.to_i }.uniq
+    %w[false 0].exclude?(ENV['TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED'].to_s.strip.downcase)
   end
 
   def self.sync_enabled_for_connection?(connection)
-    return false unless global_sync_enabled?
-    return false if connection.blank?
-    return false unless connection.status == 'active' && connection.provider_kind == 'wazo'
-    return false unless connection.metadata.to_h['wazo_call_log_sync_enabled'] == true
+    return false unless global_sync_enabled? && connection_ready?(connection)
 
-    allowed_ids = admitted_connection_ids
-    allowed_ids.present? && allowed_ids.include?(connection.id)
+    return false if opted_out?(connection)
+    return false unless parse_timestamp(connection.metadata.to_h['wazo_call_log_sync_not_before']) && route_configured?(connection)
+
+    Telephony::Wazo::ApiClient.for_connection(connection)
+    true
+  rescue Telephony::Error, ArgumentError, URI::InvalidURIError
+    false
+  end
+
+  def self.connection_ready?(connection)
+    connection.present? && connection.status == 'active' && connection.provider_kind == 'wazo' && connection.provisioning_status == 'ready'
+  end
+
+  def self.opted_out?(connection)
+    meta = connection.metadata.to_h
+    disabled = ENV.fetch('TELEPHONY_WAZO_CALL_LOG_SYNC_DISABLED_CONNECTION_IDS', '').split(',').map(&:strip)
+    # Ignore the obsolete positive allowlist: onboarding no longer requires an environment edit.
+    meta['wazo_call_log_sync_disabled'] == true || meta['wazo_call_log_sync_enabled'] == false || disabled.include?(connection.id.to_s)
+  end
+
+  def self.route_configured?(connection)
+    meta = connection.metadata.to_h
+    return true if Integer(meta['wazo_group_id'].to_s, exception: false).to_i.positive? || meta['wazo_incall_context'].present?
+
+    bindings = connection.number_bindings.where(account_id: connection.account_id, provider: 'wazo', provisioning_status: 'ready').to_a
+    bindings.one? && Telephony::NumberBinding.normalize_phone_number(bindings.first.phone_number).present?
+  end
+
+  def self.parse_timestamp(value)
+    return value if value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone)
+
+    Time.iso8601(value.to_s) if value.present?
+  rescue ArgumentError, TypeError
+    nil
   end
 
   def self.cursor_key_for(connection_id)
@@ -34,27 +58,26 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def self.read_cursor(connection)
-    raw = Rails.cache.read(cursor_key_for(connection.id))
-    return raw if raw.is_a?(Time) || raw.is_a?(ActiveSupport::TimeWithZone)
-    return Time.zone.parse(raw) if raw.is_a?(String) && raw.present?
-
-    nil
-  rescue ArgumentError, TypeError
-    nil
+    parse_timestamp(connection.metadata.to_h['wazo_call_log_last_synced_at']) ||
+      parse_timestamp(Rails.cache.read(cursor_key_for(connection.id)))
   end
 
   def self.seed_cursor!(connection, at: Time.current)
-    timestamp = at.is_a?(String) ? Time.zone.parse(at) : at
-    raise ArgumentError, 'Invalid Wazo CDR cursor timestamp' if timestamp.blank?
+    timestamp = parse_timestamp(at)
+    raise ArgumentError, 'Invalid Wazo CDR cursor timestamp' unless timestamp
 
+    connection.with_lock do
+      meta = connection.metadata.to_h
+      previous = parse_timestamp(meta['wazo_call_log_last_synced_at'])
+      timestamp = [previous, timestamp].compact.max
+      connection.update!(metadata: meta.merge('wazo_call_log_last_synced_at' => timestamp.utc.iso8601(6)))
+    end
     Rails.cache.write(cursor_key_for(connection.id), timestamp, expires_in: CURSOR_TTL)
-    readback = read_cursor(connection)
-    raise 'Failed to verify Wazo CDR cursor seed in Rails.cache' if readback.blank?
-
-    readback
+    timestamp
   end
 
   def self.clear_cursor!(connection)
+    connection.clear_wazo_call_log_cursor!
     Rails.cache.delete(cursor_key_for(connection.id))
   end
 
@@ -106,7 +129,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def finish_cdr_sync!(until_time, skipped)
-    Rails.cache.write(cursor_key, until_time, expires_in: CURSOR_TTL)
+    self.class.seed_cursor!(connection, at: until_time)
     Rails.logger.info("WAZO_CDR_SYNC connection_id=#{connection.id} skipped=#{skipped}")
   end
 
@@ -121,10 +144,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def expected_tenant_uuid
-    connection.metadata.to_h['wazo_tenant_uuid'].presence ||
-      ENV["TELEPHONY_WAZO_TENANT_UUID_CONN_#{connection.id}"].presence ||
-      ENV['TELEPHONY_WAZO_TENANT_UUID'].presence ||
-      (client.respond_to?(:tenant_uuid) ? client.tenant_uuid.presence : nil)
+    Telephony::Wazo::ApiClient.for_connection(connection).tenant_uuid
   end
 
   def sync_not_before
@@ -133,7 +153,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
 
   def sync_from_time(until_time)
     cursor = self.class.read_cursor(connection)
-    raw_from = (cursor || (until_time - INITIAL_LOOKBACK)) - OVERLAP
+    raw_from = (cursor || sync_not_before || (until_time - INITIAL_LOOKBACK)) - OVERLAP
     sync_not_before.present? ? [raw_from, sync_not_before].max : raw_from
   end
 
@@ -153,7 +173,8 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     return false unless binding && matched_did
 
     operator_extension = extract_operator_extension(row, lookup_direction)
-    offline_incall = unanswered_incall_row?(row, raw_direction, operator_extension, binding, matched_did)
+    offline_incall = unanswered_incall_row?(row, raw_direction, operator_extension, binding, matched_did) ||
+                     answered_group_incall_row?(row, raw_direction, binding, matched_did)
     direction = raw_direction == 'internal' && offline_incall ? 'inbound' : raw_direction
     return false unless %w[inbound outbound].include?(direction)
     return false if direction == 'inbound' && !incall_matches?(row, binding, matched_did)
@@ -180,9 +201,9 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     return false unless caller
 
     cdr_ref = "wazo:cdr:#{raw_cdr_ref}"
-    answered_at = parse_time(row['date_answer'] || row['answer'])
+    answered_at = operator_answered_at(row)
     voicemail = ActiveModel::Type::Boolean.new.cast(row['reached_voicemail']) || row['call_status'].to_s.casecmp?('voicemail')
-    answered_at = nil if voicemail || row['answered'] == false
+    answered_at = nil if voicemail
     # Keep lookup and admission atomic with native SIP ingestion for this account/caller.
     session = Telephony::CallIntakeLock.with_lock(account_id: connection.account_id, phone_number: caller) do # rubocop:disable Metrics/BlockLength
       existing = resolve_existing_session_for_cdr(
@@ -338,6 +359,15 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     incall_matches?(row, binding, matched_did)
   end
 
+  def answered_group_incall_row?(row, raw_direction, binding, matched_did)
+    return false unless %w[inbound internal].include?(raw_direction) && external_source?(row) && group_destination?(row)
+
+    participants = row['participants']
+    return false unless participants.is_a?(Array) && participants.any? { |participant| operator_participant_answered?(participant) }
+
+    incall_matches?(row, binding, matched_did)
+  end
+
   def operator_extension_permitted_for_offline?(operator_extension, binding)
     return true if operator_extension.blank? || group_extensions.include?(operator_extension)
 
@@ -414,7 +444,50 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
   end
 
   def unanswered?(row)
-    row['answered'] != true && (row['date_answer'] || row['answer']).blank?
+    operator_answered_at(row).nil?
+  end
+
+  def operator_answered_at(row)
+    return legacy_answered_at(row) if (row['direction'] || row['call_direction']) == 'outbound'
+
+    participants = row['participants']
+    return participant_answered_at(row, participants) if participants.is_a?(Array) && participants.any?
+    return if group_destination?(row)
+
+    legacy_answered_at(row)
+  end
+
+  def legacy_answered_at(row)
+    parse_time(row['date_answer'] || row['answer']) unless row['answered'] == false
+  end
+
+  def participant_answered_at(row, participants)
+    answered = participants.select { |participant| operator_participant_answered?(participant) }
+    return if answered.empty?
+
+    answered.filter_map { |participant| parse_time(participant['answer_time'] || participant['answered_at']) }.min ||
+      parse_time(row['date_answer'] || row['answer'])
+  end
+
+  def group_destination?(row)
+    return true if row.dig('destination_details', 'type') == 'group'
+
+    extension = extract_operator_extension(row, 'inbound')
+    return true if group_extensions.include?(extension)
+    return false if extension.present?
+
+    binding, did = find_binding(row, 'inbound')
+    return false unless binding && did
+    return false if profile_by_line_identity(active_inbox_sip_profiles(binding), row, 'inbound')
+
+    incall_matches?(row, binding, did)
+  end
+
+  def operator_participant_answered?(participant)
+    return false unless participant.is_a?(Hash) && participant['role'] != 'source'
+    return false unless participant['role'].to_s.match?(/\A(destination|agent|operator)\z/) || participant['line_identity'].present?
+
+    participant['answered'] == true || parse_time(participant['answer_time'] || participant['answered_at']).present?
   end
 
   def external_source?(row)
@@ -485,6 +558,10 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     return false if context.blank?
 
     valid_group, expected_group_id = configured_incall_group_expectation
+    if connection.metadata.to_h['wazo_group_id'].nil?
+      expected_group_id = route_group_id(context, binding, matched_did)
+      valid_group = expected_group_id.to_i.positive?
+    end
     return false unless valid_group
 
     incall_rows.any? do |incall|
@@ -492,6 +569,13 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
         incall_group_matches?(incall, expected_group_id) &&
         incall_extension_matches?(incall, context, binding, matched_did)
     end
+  end
+
+  def route_group_id(context, binding, matched_did)
+    candidates = incall_rows.select { |incall| incall.is_a?(Hash) && incall_extension_matches?(incall, context, binding, matched_did) }
+    return unless candidates.one?
+
+    Integer(candidates.first.dig('destination', 'group_id').to_s, exception: false)
   end
 
   def resolved_incall_context(row)

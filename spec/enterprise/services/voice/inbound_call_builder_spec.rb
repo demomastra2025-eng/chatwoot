@@ -24,6 +24,21 @@ RSpec.describe Voice::InboundCallBuilder do
     )
   end
 
+  context 'with a hidden caller' do
+    let(:from_number) { 'unknown' }
+
+    it 'reuses only the same call identity and never links separate anonymous callers' do
+      first = perform_builder
+      replay = perform_builder
+      other = described_class.perform!(account: account, inbox: inbox, from_number: 'anonymous', call_sid: 'other-hidden-call')
+
+      expect(first.contact.phone_number).to be_nil
+      expect(replay.contact_id).to eq(first.contact_id)
+      expect(other.contact_id).not_to eq(first.contact_id)
+      expect(other.contact.phone_number).to be_nil
+    end
+  end
+
   context 'when no existing conversation matches call_sid' do
     it 'creates a new inbound conversation with ringing status' do
       conversation = nil

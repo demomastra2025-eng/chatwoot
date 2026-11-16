@@ -81,7 +81,10 @@ class Api::V1::Accounts::Telephony::WebphoneController < Api::V1::Accounts::Tele
         call_ref: params.require(:call_ref),
         status: params[:status],
         reason: params[:reason],
-        ended_at: params[:ended_at]
+        ended_at: params[:ended_at],
+        registration_instance_id: params[:registration_instance_id],
+        janus_session_id: params[:janus_session_id],
+        janus_handle_id: params[:janus_handle_id]
       ).perform
     )
   end

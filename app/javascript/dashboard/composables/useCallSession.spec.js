@@ -824,6 +824,480 @@ describe('useCallSession', () => {
     );
   });
 
+  it('defers a scoped Janus CANCEL until its incoming report returns the canonical reference', async () => {
+    let resolveIncoming;
+    reportBrowserSipIncomingMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveIncoming = resolve;
+        })
+    );
+    mountUseCallSession();
+    const handler = name =>
+      addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
+    const detail = {
+      provider: 'wazo',
+      inboxId: 99,
+      sipProfileId: 12,
+      sessionKey: 'sip_profile:12',
+      callRef: 'raw-synthetic-cancel',
+      registrationInstanceId: 'current-registration',
+      janusSessionId: 'current-session',
+      janusHandleId: 'current-handle',
+    };
+    const incoming = handler('call:incoming')({ detail });
+    await handler('call:disconnected')({
+      detail: { ...detail, endedAt: '2026-11-16T06:00:00.656Z' },
+    });
+    expect(rejectBackendCallMock).not.toHaveBeenCalled();
+    resolveIncoming({
+      call_ref: 'wazo:janus:12:raw-synthetic-cancel',
+      provider: 'wazo',
+      status: 'ringing',
+    });
+    await incoming;
+    expect(rejectBackendCallMock).toHaveBeenCalledWith(
+      'wazo:janus:12:raw-synthetic-cancel',
+      {
+        status: 'no_answer',
+        reason: 'remote_hangup',
+        ended_at: '2026-11-16T06:00:00.656Z',
+        registration_instance_id: 'current-registration',
+        janus_session_id: 'current-session',
+        janus_handle_id: 'current-handle',
+      }
+    );
+    expect(useCallsStore().calls).toEqual([]);
+    expect(bindCurrentCallReferenceMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['registrationInstanceId', 'janusSessionId', 'janusHandleId'])(
+    'does not apply an early CANCEL from a different registration to a pending incoming call with a different %s',
+    async field => {
+      let resolveIncoming;
+      reportBrowserSipIncomingMock.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveIncoming = resolve;
+          })
+      );
+      mountUseCallSession();
+      const handler = name =>
+        addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
+      const detail = {
+        provider: 'wazo',
+        inboxId: 99,
+        sipProfileId: 12,
+        sessionKey: 'sip_profile:12',
+        [field]: 'current',
+        callRef: 'raw-synthetic-live',
+      };
+      const incoming = handler('call:incoming')({ detail });
+      await handler('call:disconnected')({
+        detail: { ...detail, [field]: 'stale' },
+      });
+      resolveIncoming({
+        call_ref: 'wazo:janus:12:raw-synthetic-live',
+        provider: 'wazo',
+        status: 'ringing',
+      });
+      await incoming;
+      expect(rejectBackendCallMock).not.toHaveBeenCalled();
+      expect(useCallsStore().calls).toHaveLength(1);
+    }
+  );
+
+  describe('incoming reports across registration generations', () => {
+    const detail = {
+      provider: 'wazo',
+      inboxId: 99,
+      sipProfileId: 12,
+      sessionKey: 'sip_profile:12',
+      callRef: 'same-dialog',
+    };
+    const response = {
+      call_ref: 'wazo:janus:12:same-dialog',
+      provider: 'wazo',
+      status: 'ringing',
+    };
+    const handler = name =>
+      addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
+
+    it.each([
+      [{ registrationInstanceId: 'A' }, { registration_instance_id: 'B' }],
+      [{ janusSessionId: 1 }, { janus_session_id: 2 }],
+      [{ janusHandleId: 1 }, { janus_handle_id: 2 }],
+      [
+        { registrationInstanceId: 'same', janusSessionId: 1 },
+        { registration_instance_id: 'same', janus_session_id: 2 },
+      ],
+    ])(
+      'keeps the new card after a late old CANCEL response: %j / %j',
+      async (oldIds, newIds) => {
+        let finishOld;
+        reportBrowserSipIncomingMock
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finishOld = resolve;
+              })
+          )
+          .mockResolvedValueOnce(response);
+        mountUseCallSession();
+        const previous = { ...detail, ...oldIds };
+        const current = { ...detail, ...newIds };
+        const oldReport = handler('call:incoming')({ detail: previous });
+        await handler('call:disconnected')({ detail: previous });
+        await handler('call:incoming')({ detail: current });
+        expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(2);
+        expect(useCallsStore().incomingCalls).toHaveLength(1);
+        bindCurrentCallReferenceMock.mockClear();
+        finishOld(response);
+        await oldReport;
+        expect(rejectBackendCallMock).not.toHaveBeenCalled();
+        expect(useCallsStore().incomingCalls).toHaveLength(1);
+        expect(bindCurrentCallReferenceMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([false, true])(
+      'old finally preserves the new pending report (CANCEL=%s)',
+      async cancelOld => {
+        let finishOld;
+        let finishNew;
+        reportBrowserSipIncomingMock
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finishOld = resolve;
+              })
+          )
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finishNew = resolve;
+              })
+          )
+          .mockResolvedValue(response);
+        mountUseCallSession();
+        const previous = { ...detail, registrationInstanceId: 'A' };
+        const current = { ...detail, registrationInstanceId: 'B' };
+        const oldReport = handler('call:incoming')({ detail: previous });
+        const newReport = handler('call:incoming')({ detail: current });
+        if (cancelOld) await handler('call:disconnected')({ detail: previous });
+        finishOld(response);
+        await oldReport;
+        expect(useCallsStore().calls).toHaveLength(0);
+        expect(bindCurrentCallReferenceMock).not.toHaveBeenCalled();
+        await handler('call:incoming')({ detail: current });
+        expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(2);
+        await handler('call:disconnected')({ detail: current });
+        finishNew(response);
+        await newReport;
+        expect(useCallsStore().calls).toHaveLength(0);
+        expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+        await handler('call:incoming')({ detail: current });
+        expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(3);
+      }
+    );
+
+    it.each([
+      [{ janusSessionId: 123 }, { janus_session_id: '123' }],
+      [
+        { registrationInstanceId: '', janusHandleId: 123 },
+        { janus_handle_id: '123' },
+      ],
+      [{ registrationInstanceId: 'A' }, {}],
+      [{}, { registration_instance_id: 'A' }],
+      [{}, {}],
+    ])(
+      'coalesces compatible partial or empty IDs: %j / %j',
+      async (first, duplicate) => {
+        let finish;
+        reportBrowserSipIncomingMock.mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              finish = resolve;
+            })
+        );
+        mountUseCallSession();
+        const report = handler('call:incoming')({
+          detail: { ...detail, ...first },
+        });
+        await handler('call:incoming')({ detail: { ...detail, ...duplicate } });
+        expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(1);
+        await handler('call:disconnected')({
+          detail: { ...detail, ...duplicate },
+        });
+        finish(response);
+        await report;
+        expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+        expect(useCallsStore().calls).toHaveLength(0);
+      }
+    );
+
+    it('handles CANCEL of the displayed new card while the old report is still pending', async () => {
+      let finishOld;
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              finishOld = resolve;
+            })
+        )
+        .mockResolvedValueOnce(response);
+      mountUseCallSession();
+      const oldReport = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 'A' },
+      });
+      const current = { ...detail, registrationInstanceId: 'B' };
+      await handler('call:incoming')({ detail: current });
+      expect(useCallsStore().incomingCalls).toHaveLength(1);
+      await handler('call:disconnected')({ detail: current });
+      expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+      expect(useCallsStore().calls).toHaveLength(0);
+      finishOld(response);
+      await oldReport;
+      expect(bindCurrentCallReferenceMock).toHaveBeenCalledTimes(1);
+      expect(useCallsStore().calls).toHaveLength(0);
+    });
+
+    it('releases only generation A and retains the separately reported generation B card', async () => {
+      let finishOld;
+      const oldResponse = {
+        ...response,
+        call_ref: 'wazo:janus:12:generation-A',
+      };
+      const newResponse = {
+        ...response,
+        call_ref: 'wazo:janus:12:generation-B',
+      };
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              finishOld = resolve;
+            })
+        )
+        .mockResolvedValueOnce(newResponse);
+      mountUseCallSession();
+      const previous = { ...detail, registrationInstanceId: 'A' };
+      const current = { ...detail, registrationInstanceId: 'B' };
+      const oldReport = handler('call:incoming')({ detail: previous });
+      await handler('call:disconnected')({ detail: previous });
+      await handler('call:incoming')({ detail: current });
+      finishOld(oldResponse);
+      await oldReport;
+      expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(2);
+      expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+      expect(rejectBackendCallMock).toHaveBeenCalledWith(
+        oldResponse.call_ref,
+        expect.objectContaining({ status: 'no_answer' })
+      );
+      expect(useCallsStore().calls.map(call => call.callSid)).toEqual([
+        newResponse.call_ref,
+      ]);
+      expect(bindCurrentCallReferenceMock).toHaveBeenCalledTimes(1);
+      expect(bindCurrentCallReferenceMock).toHaveBeenCalledWith(
+        expect.objectContaining({ callRef: newResponse.call_ref })
+      );
+    });
+
+    it('deduplicates numeric camel IDs and string snake IDs in one scope', async () => {
+      let finish;
+      reportBrowserSipIncomingMock.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finish = resolve;
+          })
+      );
+      mountUseCallSession();
+      const report = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 123 },
+      });
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          inboxId: undefined,
+          sipProfileId: null,
+          inbox_id: '99',
+          sip_profile_id: '12',
+          registration_instance_id: '123',
+        },
+      });
+      expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(1);
+      finish(response);
+      await report;
+      expect(useCallsStore().calls).toHaveLength(1);
+    });
+
+    it.each(['inboxId', 'sipProfileId'])(
+      'keeps different %s scopes separate',
+      async key => {
+        let finish;
+        reportBrowserSipIncomingMock
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finish = resolve;
+              })
+          )
+          .mockResolvedValueOnce(response);
+        mountUseCallSession();
+        const report = handler('call:incoming')({ detail });
+        await handler('call:incoming')({ detail: { ...detail, [key]: '100' } });
+        expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(2);
+        finish(response);
+        await report;
+      }
+    );
+
+    it('ignores stale A HTTP 409 with numeric A and string snake B scope IDs', async () => {
+      let fail;
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              fail = reject;
+            })
+        )
+        .mockResolvedValueOnce(response);
+      mountUseCallSession();
+      const report = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 'A' },
+      });
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          inboxId: undefined,
+          sipProfileId: undefined,
+          inbox_id: '99',
+          sip_profile_id: '12',
+          registration_instance_id: 'B',
+        },
+      });
+      fail({ response: { status: 409 } });
+      await report;
+      expect(destroyDeviceMock).not.toHaveBeenCalled();
+      expect(useCallsStore().calls).toHaveLength(1);
+    });
+
+    it.each(['registrationInstanceId', 'janusSessionId', 'janusHandleId'])(
+      'rejects late old %s after both POSTs settle, including canonical disconnect',
+      async key => {
+        let finish;
+        const currentResponse = { ...response, call_ref: 'wazo:janus:12:B' };
+        reportBrowserSipIncomingMock
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finish = resolve;
+              })
+          )
+          .mockResolvedValueOnce(currentResponse);
+        mountUseCallSession();
+        const report = handler('call:incoming')({
+          detail: { ...detail, [key]: 'A' },
+        });
+        await handler('call:incoming')({ detail: { ...detail, [key]: 'B' } });
+        finish({ ...response, call_ref: 'wazo:janus:12:A' });
+        await report;
+        // Preserve the generation when the store merges a server update.
+        useCallsStore().addCall({
+          callSid: currentResponse.call_ref,
+          provider: 'wazo',
+          status: 'ringing',
+        });
+        await handler('call:disconnected')({
+          detail: { ...detail, [key]: 'A' },
+        });
+        await handler('call:disconnected')({
+          detail: { ...detail, callRef: currentResponse.call_ref, [key]: 'A' },
+        });
+        expect(useCallsStore().calls.map(call => call.callSid)).toEqual([
+          currentResponse.call_ref,
+        ]);
+        expect(rejectBackendCallMock).not.toHaveBeenCalled();
+        await handler('call:disconnected')({
+          detail: { ...detail, [key]: 'B' },
+        });
+        expect(useCallsStore().calls).toHaveLength(0);
+        expect(rejectBackendCallMock).toHaveBeenCalledWith(
+          currentResponse.call_ref,
+          expect.any(Object)
+        );
+      }
+    );
+
+    it('accepts a legacy disconnect without generation IDs after POST settlement', async () => {
+      reportBrowserSipIncomingMock.mockResolvedValueOnce(response);
+      mountUseCallSession();
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          registration_instance_id: 123,
+          janus_session_id: 456,
+          janus_handle_id: 789,
+        },
+      });
+      expect(useCallsStore().calls[0]).toEqual(
+        expect.objectContaining({
+          registrationInstanceId: '123',
+          janusSessionId: '456',
+          janusHandleId: '789',
+        })
+      );
+      await handler('call:disconnected')({ detail });
+      expect(useCallsStore().calls).toHaveLength(0);
+      expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not destroy the new device after a stale old HTTP failure', async () => {
+      let failOld;
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              failOld = reject;
+            })
+        )
+        .mockResolvedValueOnce(response);
+      mountUseCallSession();
+      const oldReport = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 'A' },
+      });
+      await handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 'B' },
+      });
+      failOld({ response: { status: 409 } });
+      await oldReport;
+      expect(destroyDeviceMock).not.toHaveBeenCalled();
+      expect(useCallsStore().incomingCalls).toHaveLength(1);
+    });
+  });
+
+  it('preserves the active SIP device when a different incoming call gets OPERATOR_BUSY', async () => {
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => {});
+    reportBrowserSipIncomingMock.mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'OPERATOR_BUSY' } },
+    });
+    mountUseCallSession();
+    const incomingHandler = addEventListenerMock.mock.calls.find(
+      ([name]) => name === 'call:incoming'
+    )?.[1];
+    await incomingHandler({
+      detail: {
+        provider: 'wazo',
+        callRef: 'busy-synthetic-dialog',
+        sipProfileId: 12,
+      },
+    });
+    expect(destroyDeviceMock).not.toHaveBeenCalled();
+    expect(endClientCallMock).not.toHaveBeenCalled();
+  });
+
   it.each([404, 409, 422])(
     'destroys a stale browser SIP device when incoming reporting is rejected with HTTP %s',
     async status => {
@@ -1191,7 +1665,12 @@ describe('useCallSession', () => {
       janusCallRef: 'raw-janus-call-id',
     });
 
-    expect(hasPendingIncomingCallMock).not.toHaveBeenCalled();
+    expect(hasPendingIncomingCallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sipProfileId: 42,
+        janusCallRef: 'raw-janus-call-id',
+      })
+    );
     expect(initializeDeviceMock).toHaveBeenCalledWith(4769, {
       native: true,
       provider: 'sipuni',
@@ -2137,7 +2616,441 @@ describe('useCallSession', () => {
     expect(callsStore.calls).toEqual([]);
   });
 
+  it('answers the local pending Sipuni sibling when the clicked card references another profile', async () => {
+    const callsStore = useCallsStore();
+    const root = {
+      callSid: 'root86',
+      provider: 'sipuni',
+      inboxId: 194,
+      sipProfileId: 86,
+      janusCallRef: 'invite86',
+      janusSessionKey: 'sip_profile:86',
+      logicalCallKey: 'broadcast-one',
+      callDirection: 'inbound',
+      status: 'ringing',
+    };
+    const local = {
+      ...root,
+      callSid: 'local80',
+      sipProfileId: 80,
+      janusCallRef: 'invite80',
+      janusSessionKey: 'sip_profile:80',
+    };
+    callsStore.calls = [root, local];
+    hasPendingIncomingCallMock.mockImplementation(
+      scope => scope.sipProfileId === 80 && scope.janusCallRef === 'invite80'
+    );
+    initializeDeviceMock.mockResolvedValue({
+      provider: 'sipuni',
+      callingSupported: true,
+      registered: true,
+      sipProfileId: 80,
+      sessionKey: 'sip_profile:80',
+    });
+    VoiceAPI.claimIncomingCall.mockResolvedValue({
+      claimed: true,
+      sip_profile_id: 80,
+      call_ref: 'local80',
+      janus_call_ref: 'invite80',
+      janus_session_key: 'sip_profile:80',
+    });
+    const callSession = mountUseCallSession();
+
+    const result = await callSession.joinCall(root);
+
+    expect(result.joinSupported).toBe(true);
+    expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledWith('local80');
+    expect(joinClientCallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callRef: 'local80',
+        sipProfileId: 80,
+        janusCallRef: 'invite80',
+        sessionKey: 'sip_profile:80',
+      })
+    );
+    expect(initializeDeviceMock).toHaveBeenCalledWith(
+      194,
+      expect.objectContaining({ sipProfileId: 80 })
+    );
+  });
+
+  it('rebinds an early shared card to the claimed local leg before waiting for its INVITE', async () => {
+    const callsStore = useCallsStore();
+    callsStore.calls = [
+      {
+        callSid: 'root86',
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 86,
+        callDirection: 'inbound',
+        status: 'ringing',
+        logicalCallKey: 'shared-early',
+      },
+    ];
+    VoiceAPI.claimIncomingCall.mockResolvedValue({
+      call_ref: 'local80',
+      sip_profile_id: 80,
+      janus_call_ref: 'invite80',
+      janus_session_key: 'sip_profile:80',
+      status: 'connecting',
+    });
+    const callSession = mountUseCallSession();
+
+    const result = await callSession.joinCall({
+      callSid: 'root86',
+      provider: 'sipuni',
+      inboxId: 194,
+      callDirection: 'inbound',
+    });
+
+    expect(result.joinSupported).toBe(true);
+    expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledWith('root86');
+    expect(waitForPendingIncomingCallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sipProfileId: 80,
+        janusCallRef: 'invite80',
+        sessionKey: 'sip_profile:80',
+      }),
+      { timeoutMs: 2500 }
+    );
+    expect(joinClientCallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callRef: 'local80',
+        sipProfileId: 80,
+        janusCallRef: 'invite80',
+      })
+    );
+    expect(callsStore.calls.map(call => call.callSid)).toEqual(['local80']);
+  });
+
+  it.each([false, true])(
+    'discards foreign media hints before claiming an early shared card (report in flight: %s)',
+    async reportInFlight => {
+      const callsStore = useCallsStore();
+      callsStore.calls = [
+        {
+          callSid: 'root86',
+          provider: 'sipuni',
+          inboxId: 194,
+          sipProfileId: 86,
+          janusCallRef: 'invite86',
+          janusSessionKey: 'sip_profile:86',
+          callDirection: 'inbound',
+          status: 'ringing',
+          logicalCallKey: 'shared-early',
+        },
+      ];
+      VoiceAPI.claimIncomingCall.mockResolvedValue({
+        call_ref: 'local80',
+        sip_profile_id: 80,
+        janus_call_ref: 'invite80',
+        janus_session_key: 'sip_profile:80',
+        status: 'connecting',
+      });
+      hasPendingIncomingCallMock.mockImplementation(
+        scope => scope.sipProfileId === 80 && scope.janusCallRef === 'invite80'
+      );
+      initializeDeviceMock.mockImplementation(async (_, options) =>
+        options.sipProfileId === 86
+          ? null
+          : {
+              provider: 'sipuni',
+              sipProfileId: 80,
+              sessionKey: 'sip_profile:80',
+              callingSupported: true,
+              registered: true,
+            }
+      );
+      const callSession = mountUseCallSession();
+      let finishReport;
+      let reporting;
+      if (reportInFlight) {
+        reportBrowserSipIncomingMock.mockReturnValue(
+          new Promise(resolve => {
+            finishReport = resolve;
+          })
+        );
+        const incomingHandler = addEventListenerMock.mock.calls.find(
+          ([event]) => event === 'call:incoming'
+        )[1];
+        reporting = incomingHandler({
+          detail: {
+            provider: 'sipuni',
+            inboxId: 194,
+            sipProfileId: 80,
+            sessionKey: 'sip_profile:80',
+            callRef: 'invite80',
+          },
+        });
+      }
+
+      const joining = callSession.joinCall(callsStore.calls[0]);
+      await vi.waitFor(() => expect(initializeDeviceMock).toHaveBeenCalled());
+      expect(
+        initializeDeviceMock.mock.calls.some(
+          ([, options]) =>
+            options.sipProfileId === 86 ||
+            options.sessionKey === 'sip_profile:86'
+        )
+      ).toBe(false);
+      if (reportInFlight) {
+        expect(VoiceAPI.claimIncomingCall).not.toHaveBeenCalled();
+        finishReport({
+          callSid: 'local80',
+          provider: 'sipuni',
+          inbox_id: 194,
+          sip_profile_id: 80,
+          janus_call_ref: 'invite80',
+          janus_session_key: 'sip_profile:80',
+          logical_call_key: 'shared-early',
+          status: 'ringing',
+        });
+        await reporting;
+      }
+      const result = await joining;
+
+      expect(result.joinSupported).toBe(true);
+      expect(waitForPendingIncomingCallMock).toHaveBeenCalledTimes(1);
+      expect(
+        waitForPendingIncomingCallMock.mock.invocationCallOrder[0]
+      ).toBeGreaterThan(VoiceAPI.claimIncomingCall.mock.invocationCallOrder[0]);
+      expect(joinClientCallMock.mock.invocationCallOrder[0]).toBeGreaterThan(
+        waitForPendingIncomingCallMock.mock.invocationCallOrder[0]
+      );
+      expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledWith('root86');
+      expect(waitForPendingIncomingCallMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sipProfileId: 80,
+          janusCallRef: 'invite80',
+          sessionKey: 'sip_profile:80',
+        }),
+        { timeoutMs: 2500 }
+      );
+      expect(joinClientCallMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callRef: 'local80',
+          sipProfileId: 80,
+          janusCallRef: 'invite80',
+        })
+      );
+      expect(callsStore.calls.map(call => call.callSid)).toEqual(['local80']);
+    }
+  );
+
+  it.each(['resolved', 'stalled'])(
+    'bounds a %s Sipuni incoming report and clears its deadline',
+    async outcome => {
+      vi.useFakeTimers();
+      const card = {
+        callSid: 'root86',
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 86,
+        janusCallRef: 'invite86',
+        janusSessionKey: 'sip_profile:86',
+        callDirection: 'inbound',
+        status: 'ringing',
+      };
+      useCallsStore().addCall(card);
+      initializeDeviceMock.mockResolvedValue({
+        provider: 'sipuni',
+        sipProfileId: 80,
+        sessionKey: 'sip_profile:80',
+        callingSupported: true,
+        registered: true,
+      });
+      hasPendingIncomingCallMock.mockImplementation(
+        scope => scope.janusCallRef === 'invite80'
+      );
+      VoiceAPI.claimIncomingCall.mockResolvedValue({
+        call_ref: 'local80',
+        sip_profile_id: 80,
+        janus_call_ref: 'invite80',
+        janus_session_key: 'sip_profile:80',
+      });
+      let finishReport;
+      reportBrowserSipIncomingMock.mockReturnValue(
+        new Promise(resolve => {
+          finishReport = resolve;
+        })
+      );
+      const callSession = mountUseCallSession();
+      const incomingHandler = addEventListenerMock.mock.calls.find(
+        ([event]) => event === 'call:incoming'
+      )[1];
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+      const reporting = incomingHandler({
+        detail: {
+          provider: 'sipuni',
+          inboxId: 194,
+          sipProfileId: 80,
+          sessionKey: 'sip_profile:80',
+          callRef: 'invite80',
+        },
+      });
+      const reportTimer = setTimeoutSpy.mock.results[0].value;
+      const joining = callSession.joinCall(card);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(callSession.isJoining.value).toBe(true);
+      expect(VoiceAPI.claimIncomingCall).not.toHaveBeenCalled();
+
+      const reportedCall = {
+        callSid: 'local80',
+        provider: 'sipuni',
+        inbox_id: 194,
+        sip_profile_id: 80,
+        janus_call_ref: 'invite80',
+        status: 'ringing',
+      };
+      if (outcome === 'resolved') {
+        finishReport(reportedCall);
+      } else {
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(VoiceAPI.claimIncomingCall).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await reporting;
+      await joining;
+      expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledTimes(1);
+      expect(callSession.isJoining.value).toBe(false);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(reportTimer);
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+
+      if (outcome === 'stalled') {
+        // The old request must not delay another call in the same inbox.
+        await callSession.joinCall({ ...card, callSid: 'other-call' });
+        expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledTimes(2);
+        expect(callSession.isJoining.value).toBe(false);
+        const bindCount = bindCurrentCallReferenceMock.mock.calls.length;
+        finishReport({ ...reportedCall, callSid: 'late-closed-call' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bindCurrentCallReferenceMock).toHaveBeenCalledTimes(bindCount);
+        expect(
+          useCallsStore().calls.some(
+            call => call.callSid === 'late-closed-call'
+          )
+        ).toBe(false);
+      }
+    }
+  );
+
+  it.each(['cancel', 'stale-http', 'timeout'])(
+    'isolates old Sipuni registration during a broadcast claim: %s',
+    async outcome => {
+      vi.useFakeTimers();
+      const root = {
+        callSid: 'train-root',
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 86,
+        janusCallRef: 'foreign',
+        callDirection: 'inbound',
+        status: 'ringing',
+      };
+      useCallsStore().addCall(root);
+      initializeDeviceMock.mockResolvedValue({
+        provider: 'sipuni',
+        sipProfileId: 80,
+        sessionKey: 'sip_profile:80',
+        callingSupported: true,
+        registered: true,
+      });
+      hasPendingIncomingCallMock.mockReturnValue(true);
+      let finishOld;
+      let rejectOld;
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              finishOld = resolve;
+              rejectOld = reject;
+            })
+        )
+        .mockResolvedValueOnce({
+          call_ref: 'train-local',
+          provider: 'sipuni',
+          inbox_id: 194,
+          sip_profile_id: 80,
+          janus_call_ref: 'train-invite',
+          status: 'ringing',
+        });
+      VoiceAPI.claimIncomingCall.mockResolvedValue({
+        call_ref: 'train-local',
+        sip_profile_id: 80,
+        janus_call_ref: 'train-invite',
+        janus_session_key: 'sip_profile:80',
+      });
+      const session = mountUseCallSession();
+      const handler = name =>
+        addEventListenerMock.mock.calls.find(([event]) => event === name)[1];
+      const detail = {
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 80,
+        sessionKey: 'sip_profile:80',
+        callRef: 'train-invite',
+      };
+      const old = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 'A' },
+      });
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          inboxId: '194',
+          sipProfileId: '80',
+          registrationInstanceId: 'B',
+        },
+      });
+      let finishClaim;
+      VoiceAPI.claimIncomingCall.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishClaim = resolve;
+          })
+      );
+      const joining = session.joinCall(root);
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === 'cancel') {
+        await handler('call:disconnected')({
+          detail: { ...detail, registrationInstanceId: 'A' },
+        });
+        finishOld({ call_ref: 'train-old', provider: 'sipuni' });
+      } else if (outcome === 'stale-http') {
+        rejectOld({ response: { status: 409 } });
+      } else {
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(VoiceAPI.claimIncomingCall).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await old;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        useCallsStore().calls.some(call => call.callSid === 'train-local')
+      ).toBe(true);
+      expect(destroyDeviceMock).not.toHaveBeenCalled();
+      expect(session.isJoining.value).toBe(true);
+      expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledTimes(1);
+      finishClaim({
+        call_ref: 'train-local',
+        sip_profile_id: 80,
+        janus_call_ref: 'train-invite',
+        janus_session_key: 'sip_profile:80',
+      });
+      await joining;
+      expect(session.isJoining.value).toBe(false);
+      expect(joinClientCallMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sipProfileId: 80,
+          janusCallRef: 'train-invite',
+        })
+      );
+    }
+  );
+
   it('stores the communication thread returned by an incoming call claim', async () => {
+    hasPendingIncomingCallMock.mockReturnValue(true);
     const callsStore = useCallsStore();
     callsStore.addCall({
       callSid: 'call-claim-thread',
@@ -2187,6 +3100,7 @@ describe('useCallSession', () => {
   });
 
   it('does not claim a Sipuni communication thread call when the Janus INVITE is not available', async () => {
+    hasPendingIncomingCallMock.mockReturnValue(true);
     const callsStore = useCallsStore();
     callsStore.addCall({
       callSid: 'call-claim-thread-waiting-for-invite',
@@ -2242,6 +3156,7 @@ describe('useCallSession', () => {
   });
 
   it('keeps a Sipuni call visible when Janus preflight fails before claim', async () => {
+    hasPendingIncomingCallMock.mockReturnValue(true);
     const callsStore = useCallsStore();
     callsStore.addCall({
       callSid: 'call-release-missing-invite-failed',
@@ -2287,6 +3202,7 @@ describe('useCallSession', () => {
   });
 
   it('releases the backend call when the browser SIP answer fails after claim', async () => {
+    hasPendingIncomingCallMock.mockReturnValue(true);
     const callsStore = useCallsStore();
     callsStore.addCall({
       callSid: 'call-sip-answer-failed',
@@ -2880,5 +3796,316 @@ describe('useCallSession', () => {
         internal_extension: '1001',
       })
     );
+  });
+  const flush = async () => {
+    for (let i = 0; i < 40; i += 1) {
+      // Drain the async claim chain without advancing application timers.
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.resolve();
+    }
+  };
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(r => {
+      resolve = r;
+    });
+    return { resolve, promise };
+  };
+  const root = {
+    callSid: 'root',
+    provider: 'sipuni',
+    inboxId: 194,
+    sipProfileId: 86,
+    janusCallRef: 'foreign',
+    janusSessionKey: 'sip_profile:86',
+    logicalCallKey: 'group',
+    callDirection: 'inbound',
+    status: 'ringing',
+    registrationInstanceId: 'ROOT',
+    janusSessionId: 'ROOT-s',
+    janusHandleId: 'ROOT-h',
+  };
+  const local = {
+    provider: 'sipuni',
+    inboxId: 194,
+    sipProfileId: 80,
+    sessionKey: 'sip_profile:80',
+    callRef: 'local-raw',
+    registrationInstanceId: 'NEW',
+    janusSessionId: 'NEW-s',
+    janusHandleId: 'NEW-h',
+  };
+  const payload = {
+    provider: 'sipuni',
+    call_ref: 'local',
+    inbox_id: 194,
+    sip_profile_id: 80,
+    janus_call_ref: 'local-raw',
+    janus_session_key: 'sip_profile:80',
+    logical_call_key: 'group',
+    status: 'ringing',
+    call_direction: 'inbound',
+  };
+  const prepare = (initial = root) => {
+    useCallsStore().addCall(initial);
+    initializeDeviceMock.mockResolvedValue({
+      provider: 'sipuni',
+      sipProfileId: 80,
+      sessionKey: 'sip_profile:80',
+      callingSupported: true,
+      registered: true,
+    });
+    hasPendingIncomingCallMock.mockImplementation(
+      s => s.janusCallRef === 'local-raw'
+    );
+    const session = mountUseCallSession();
+    const send = (type, detail) =>
+      addEventListenerMock.mock.calls.find(([name]) => name === type)[1]({
+        detail,
+      });
+    return { session, send, store: useCallsStore() };
+  };
+  it('preserves local generation when shared card claim starts before local report completes', async () => {
+    const claim = deferred();
+    VoiceAPI.claimIncomingCall.mockReturnValueOnce(claim.promise);
+    const { session, send, store } = prepare();
+    const joining = session.joinCall(root);
+    await flush();
+    reportBrowserSipIncomingMock.mockResolvedValueOnce(payload);
+    await send('call:incoming', local);
+    store.handleCallStatusChanged({
+      ...store.calls.find(c => c.callSid === 'local'),
+      status: 'ringing',
+      currentUserId: 7,
+    });
+    claim.resolve(payload);
+    await joining;
+    const card = store.calls.find(c => c.callSid === 'local');
+    expect.soft(card.registrationInstanceId).toBe('NEW');
+    await send('call:disconnected', {
+      ...local,
+      registrationInstanceId: 'OLD',
+      janusSessionId: 'OLD-s',
+      janusHandleId: 'OLD-h',
+    });
+    expect(store.calls.some(c => c.callSid === 'local')).toBe(true);
+    await send('call:disconnected', local);
+    expect(store.calls.some(c => c.callSid === 'local')).toBe(false);
+    expect(session.isJoining.value).toBe(false);
+  });
+
+  it('keeps replacement registration when same-profile same-Call-ID claim is already in flight', async () => {
+    const prior = {
+      ...root,
+      callSid: 'local',
+      sipProfileId: 80,
+      janusCallRef: 'local-raw',
+      janusSessionKey: 'sip_profile:80',
+    };
+    const claim = deferred();
+    VoiceAPI.claimIncomingCall.mockReturnValueOnce(claim.promise);
+    const { session, send, store } = prepare(prior);
+    const joining = session.joinCall(prior);
+    await flush();
+    reportBrowserSipIncomingMock.mockResolvedValueOnce(payload);
+    await send('call:incoming', local);
+    claim.resolve({ ...payload, communication_thread_id: 91 });
+    await joining;
+    expect
+      .soft(store.calls.find(c => c.callSid === 'local').registrationInstanceId)
+      .toBe('NEW');
+    await send('call:disconnected', local);
+    expect(store.calls.some(c => c.callSid === 'local')).toBe(false);
+  });
+
+  it.each([false, true])(
+    'keeps incoming generation through report timeout (session generation fields: %s)',
+    async sessionHasGeneration => {
+      vi.useFakeTimers();
+      const prior = {
+        ...root,
+        callSid: 'local',
+        sipProfileId: 80,
+        janusCallRef: 'local-raw',
+        janusSessionKey: 'sip_profile:80',
+      };
+      const claim = deferred();
+      VoiceAPI.claimIncomingCall.mockReturnValueOnce(claim.promise);
+      const { session, send, store } = prepare(prior);
+      const joining = session.joinCall(prior);
+      await flush();
+      getSessionMock.mockReturnValue({
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 80,
+        sessionKey: 'sip_profile:80',
+        registered: true,
+        callingSupported: true,
+        pendingIncomingCall: true,
+        ...(sessionHasGeneration ? local : {}),
+      });
+      const report = deferred();
+      reportBrowserSipIncomingMock.mockReturnValueOnce(report.promise);
+      const incoming = send('call:incoming', local);
+      claim.resolve(payload);
+      await joining;
+      expect(joinClientCallMock).toHaveBeenCalled();
+      expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+        registrationInstanceId: 'NEW',
+        janusSessionId: 'NEW-s',
+        janusHandleId: 'NEW-h',
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await incoming;
+      await send('call:disconnected', local);
+      expect(store.calls.some(card => card.callSid === 'local')).toBe(false);
+      expect(rejectBackendCallMock).toHaveBeenCalledWith(
+        'local',
+        expect.objectContaining({ registration_instance_id: 'NEW' })
+      );
+    }
+  );
+
+  it('forgets incoming identity when the server removes its card', async () => {
+    vi.useFakeTimers();
+    const prior = {
+      ...root,
+      callSid: 'local',
+      sipProfileId: 80,
+      janusCallRef: 'local-raw',
+      janusSessionKey: 'sip_profile:80',
+    };
+    const { session, send, store } = prepare(prior);
+    reportBrowserSipIncomingMock.mockReturnValueOnce(deferred().promise);
+    const incoming = send('call:incoming', local);
+    await vi.advanceTimersByTimeAsync(2000);
+    await incoming;
+    store.addCall({
+      ...prior,
+      registrationInstanceId: 'NEW',
+      janusSessionId: 'NEW-s',
+      janusHandleId: 'NEW-h',
+    });
+    await flush();
+    store.dismissCall('local', 'sipuni', prior);
+    await flush();
+    store.addCall(prior);
+    VoiceAPI.claimIncomingCall.mockResolvedValueOnce(payload);
+    await session.joinCall(prior);
+    expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+      registrationInstanceId: 'ROOT',
+    });
+  });
+
+  it('prefers live session identity to a stale card without an incoming report', async () => {
+    const prior = {
+      ...root,
+      callSid: 'local',
+      sipProfileId: 80,
+      janusCallRef: 'local-raw',
+      janusSessionKey: 'sip_profile:80',
+    };
+    const { session, store } = prepare(prior);
+    getSessionMock.mockReturnValue(local);
+    VoiceAPI.claimIncomingCall.mockResolvedValueOnce(payload);
+    await session.joinCall(prior);
+    expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+      registrationInstanceId: 'NEW',
+      janusSessionId: 'NEW-s',
+      janusHandleId: 'NEW-h',
+    });
+  });
+
+  it('does not release current canonical leg when old pending generation returns the same canonical ref', async () => {
+    const old = deferred();
+    const { send, store } = prepare();
+    reportBrowserSipIncomingMock
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(payload);
+    const a = {
+      ...local,
+      registrationInstanceId: 'OLD',
+      janusSessionId: 'OLD-s',
+      janusHandleId: 'OLD-h',
+    };
+    const pending = send('call:incoming', a);
+    await send('call:disconnected', a);
+    await send('call:incoming', local);
+    old.resolve(payload);
+    await pending;
+    expect(
+      store.calls.find(c => c.callSid === 'local').registrationInstanceId
+    ).toBe('NEW');
+    expect(rejectBackendCallMock).not.toHaveBeenCalledWith(
+      'local',
+      expect.anything()
+    );
+  });
+
+  it('refreshes the replacement generation while joinClientCall is in flight', async () => {
+    const joiningClient = deferred();
+    joinClientCallMock.mockReturnValueOnce(joiningClient.promise);
+    const prior = {
+      ...root,
+      callSid: 'local',
+      sipProfileId: 80,
+      janusCallRef: 'local-raw',
+      janusSessionKey: 'sip_profile:80',
+    };
+    const { session, send, store } = prepare(prior);
+    VoiceAPI.claimIncomingCall.mockResolvedValueOnce(payload);
+    const joining = session.joinCall(prior);
+    await flush();
+    expect(joinClientCallMock).toHaveBeenCalled();
+    reportBrowserSipIncomingMock.mockResolvedValueOnce(payload);
+    await send('call:incoming', local);
+    joiningClient.resolve({ answered: true, provider: 'sipuni' });
+    await joining;
+    expect(store.calls.find(card => card.callSid === 'local')).toMatchObject({
+      registrationInstanceId: 'NEW',
+      janusSessionId: 'NEW-s',
+      janusHandleId: 'NEW-h',
+    });
+    await send('call:disconnected', local);
+    expect(store.calls.some(card => card.callSid === 'local')).toBe(false);
+  });
+
+  it('fences the delayed release when no replacement owns the superseded leg', async () => {
+    const report = deferred();
+    const { send } = prepare();
+    reportBrowserSipIncomingMock.mockReturnValueOnce(report.promise);
+    const pending = send('call:incoming', local);
+    await send('call:disconnected', local);
+    report.resolve(payload);
+    await pending;
+    expect(rejectBackendCallMock).toHaveBeenCalledWith(
+      'local',
+      expect.objectContaining({
+        status: 'no_answer',
+        registration_instance_id: 'NEW',
+        janus_session_id: 'NEW-s',
+        janus_handle_id: 'NEW-h',
+      })
+    );
+  });
+  it('protects a correlated canonical ref while a newer report still waits', async () => {
+    const oldReport = deferred();
+    const newReport = deferred();
+    const { send } = prepare();
+    reportBrowserSipIncomingMock
+      .mockReturnValueOnce(oldReport.promise)
+      .mockReturnValueOnce(newReport.promise);
+    const old = { ...local, registrationInstanceId: 'OLD' };
+    const oldIncoming = send('call:incoming', old);
+    await send('call:disconnected', old);
+    const newIncoming = send('call:incoming', local);
+    oldReport.resolve({
+      ...payload,
+      call_ref: 'sipuni:provider-correlated-call',
+    });
+    await oldIncoming;
+    expect(rejectBackendCallMock).not.toHaveBeenCalled();
+    newReport.resolve(payload);
+    await newIncoming;
   });
 });

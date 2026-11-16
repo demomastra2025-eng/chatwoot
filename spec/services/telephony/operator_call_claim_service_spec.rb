@@ -332,7 +332,7 @@ RSpec.describe Telephony::OperatorCallClaimService do
 
     expect(call_session.reload.metadata.dig('operator_claim', 'user_id')).to eq(winner_user.id)
     expect(leaf.reload.metadata.dig('operator_claim', 'user_id')).to eq(winner_user.id)
-    expect(middle.reload.status).to eq('ringing')
+    expect(middle.reload).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
     expect(broadcasts.last.dig(:data, :related_call_sids)).to contain_exactly(root_ref, middle_ref, leaf.external_call_ref)
 
     expect do

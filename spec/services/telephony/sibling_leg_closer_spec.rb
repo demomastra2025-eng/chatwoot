@@ -117,7 +117,7 @@ RSpec.describe Telephony::SiblingLegCloser do
     end
 
     it 'does not change the behaviour of other providers' do
-      [winner_leg, second_leg, third_leg].each { |leg| leg.update!(provider: 'sipuni') }
+      [winner_leg, second_leg, third_leg].each { |leg| leg.update!(provider: 'binotel') }
 
       expect(described_class.new(call_session: winner_leg).perform).to eq([])
       expect(second_leg.reload.status).to eq('ringing')
@@ -235,7 +235,7 @@ RSpec.describe Telephony::SiblingLegCloser do
     end
 
     it 'does not change the behaviour of other providers' do
-      [winner_leg, second_leg].each { |leg| leg.update!(provider: 'sipuni') }
+      [winner_leg, second_leg].each { |leg| leg.update!(provider: 'binotel') }
 
       expect(described_class.close_late_leg(second_leg).status).to eq('ringing')
     end

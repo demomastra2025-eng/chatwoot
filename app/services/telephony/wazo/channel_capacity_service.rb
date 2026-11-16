@@ -70,14 +70,14 @@ class Telephony::Wazo::ChannelCapacityService
     return nil if current <= 0
 
     now = Time.current.iso8601
-    metadata = connection.metadata.to_h.merge(
+    metadata = {
       'detected_channel_limit' => current,
       'wazo_detected_channel_limit' => current,
       'wazo_last_channel_limit_hit_at' => now,
       'wazo_last_channel_limit_reason' => reason_code.to_s,
       'detection_source' => 'runtime_congestion'
-    )
-    connection.update!(metadata: metadata)
+    }
+    connection.merge_metadata!(metadata)
     current
   end
 
@@ -130,15 +130,15 @@ class Telephony::Wazo::ChannelCapacityService
                      end
     probed_at = Time.current.iso8601
 
-    metadata = connection.metadata.to_h.merge(
+    metadata = {
       'detected_channel_limit' => detected_limit,
       'wazo_detected_channel_limit' => detected_limit,
       'max_channels' => detected_limit,
       'last_channel_probe_at' => probed_at,
       'detection_source' => 'active_probe'
-    )
+    }
     metadata['wazo_last_channel_limit_reason'] = rejection_reason if rejection_reason.present?
-    connection.update!(metadata: metadata)
+    connection.merge_metadata!(metadata)
 
     {
       connection_id: connection.id,

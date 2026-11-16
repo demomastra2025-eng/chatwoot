@@ -45,12 +45,17 @@ class Telephony::Wazo::ApiClient # rubocop:disable Metrics/ClassLength -- explic
 
     env_pw = ENV.fetch(pw_env_key, nil) if pw_env_key.present?
 
+    base_url = meta['wazo_api_url'].presence || conn_env(conn_id, 'API_URL') || ENV.fetch('TELEPHONY_WAZO_API_URL', nil)
+    global_url = ENV.fetch('TELEPHONY_WAZO_API_URL', nil)
+    same_node = global_url.present? && URI.parse(base_url.to_s).host == URI.parse(global_url).host
+
     new(
-      base_url: meta['wazo_api_url'].presence || conn_env(conn_id, 'API_URL') || ENV.fetch('TELEPHONY_WAZO_API_URL', nil),
+      base_url: base_url,
       username: meta['wazo_api_username'].presence || conn_env(conn_id, 'API_USERNAME') || ENV.fetch('TELEPHONY_WAZO_API_USERNAME', nil),
       password: conn_env(conn_id, 'API_PASSWORD') || env_pw.presence || meta['wazo_api_password'].presence ||
-                ENV.fetch('TELEPHONY_WAZO_API_PASSWORD', nil),
-      tenant_uuid: meta['wazo_tenant_uuid'].presence || conn_env(conn_id, 'TENANT_UUID') || ENV.fetch('TELEPHONY_WAZO_TENANT_UUID', nil),
+                (ENV.fetch('TELEPHONY_WAZO_API_PASSWORD', nil) if same_node),
+      tenant_uuid: meta['wazo_tenant_uuid'].presence || conn_env(conn_id,
+                                                                 'TENANT_UUID') || (ENV.fetch('TELEPHONY_WAZO_TENANT_UUID', nil) if same_node),
       ca_file: meta['wazo_ca_file'].presence || conn_env(conn_id, 'CA_FILE') || ENV.fetch('TELEPHONY_WAZO_CA_FILE', nil)
     )
   end

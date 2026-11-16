@@ -5,8 +5,8 @@ require 'rails_helper'
 RSpec.describe Telephony::Wazo::CallLogSyncService do
   let(:account) { create(:account) }
   let(:connection) do
-    create(:telephony_provider_connection, account: account, provider_kind: 'wazo', status: 'active',
-                                           metadata: { wazo_call_log_sync_enabled: true,
+    create(:telephony_provider_connection, account: account, provider_kind: 'wazo', status: 'active', provisioning_status: 'ready',
+                                           metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601,
                                                        wazo_group_id: 2,
                                                        wazo_call_log_sync_operator_extension: '101' })
   end
@@ -43,7 +43,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   around do |example|
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'true',
                       TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: connection.id.to_s,
-                      TELEPHONY_WAZO_TENANT_UUID: 'tenant-example') do
+                      TELEPHONY_WAZO_TENANT_UUID: 'tenant-example', TELEPHONY_WAZO_API_URL: 'https://node.example.test',
+                      TELEPHONY_WAZO_API_USERNAME: 'test', TELEPHONY_WAZO_API_PASSWORD: 'synthetic') do
       example.run
     end
   end
@@ -82,6 +83,29 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     service.perform
 
     expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 45, answered_by: "user:#{user.id}")
+  end
+
+  context 'with an outbound CDR' do
+    before do
+      row.merge!('direction' => 'outbound', 'source_exten' => '101', 'source_internal_exten' => '101',
+                 'destination_exten' => '+19995550105', 'destination_internal_exten' => nil,
+                 'requested_exten' => '+19995550105')
+    end
+
+    it 'preserves a real subsecond answer as completed with zero rounded seconds' do
+      row.merge!('answered' => true, 'date_end' => (answered_at + 0.2.seconds).iso8601(6))
+      service.perform
+
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', duration_seconds: 0,
+                                                                      answered_at: answered_at)
+    end
+
+    it 'records authoritative non-answer evidence without inventing an answer' do
+      row.merge!('answered' => false, 'date_answer' => nil)
+      service.perform
+
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'no_answer', answered_at: nil)
+    end
   end
 
   it 'records a missed call and its timeline message' do
@@ -193,11 +217,96 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   it 'makes no HTTP call when the feature flag is off' do
-    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: nil) { service.perform }
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: 'false') { service.perform }
     expect(client).not_to have_received(:cdr)
   end
 
-  it 'fails closed when TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS is empty' do
+  [nil, '', '51,55'].each do |legacy_allowlist|
+    it "ignores the obsolete allowlist #{legacy_allowlist.inspect}" do
+      connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_enabled'))
+      with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: legacy_allowlist) do
+        expect(described_class.sync_enabled_for_connection?(connection)).to be(true)
+        expect(service.perform).to eq(:synced)
+      end
+    end
+  end
+
+  it 'fails closed without a valid activation floor' do
+    [nil, 'invalid'].each do |floor|
+      connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_not_before'))
+      connection.merge_metadata!('wazo_call_log_sync_not_before' => floor) if floor
+      expect(service.perform).to eq(:disabled)
+    end
+  end
+
+  [nil, '', 'true'].each do |flag|
+    it "defaults the global switch on for #{flag.inspect}" do
+      with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_ENABLED: flag) do
+        expect(described_class.sync_enabled_for_connection?(connection)).to be(true)
+      end
+    end
+  end
+
+  it 'requires ready status and resolvable API credentials' do
+    connection.update!(provisioning_status: 'pending')
+    expect(service.perform).to eq(:disabled)
+    connection.update!(provisioning_status: 'ready')
+    with_modified_env(TELEPHONY_WAZO_API_PASSWORD: nil) do
+      expect(service.perform).to eq(:disabled)
+    end
+  end
+
+  it 'honors the emergency denylist and explicit disable metadata' do
+    with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_DISABLED_CONNECTION_IDS: connection.id.to_s) do
+      expect(service.perform).to eq(:disabled)
+    end
+    connection.update!(metadata: connection.metadata.merge('wazo_call_log_sync_disabled' => true))
+    expect(service.perform).to eq(:disabled)
+  end
+
+  [false, true].each do |answered|
+    it "uses destination participants after greeting: operator answered=#{answered}" do
+      row['answered'] = true
+      row['participants'] = [{ 'role' => 'source', 'answered' => true }, { 'role' => 'destination', 'answered' => answered }]
+      service.perform
+      session = account.telephony_call_sessions.last
+      expect(session.status).to eq(answered ? 'completed' : 'missed')
+      expect(session.answered_at).to be_nil unless answered
+      expect(session.conversation.reload.custom_attributes['waiting_for_callback']).to be(true) unless answered
+    end
+  end
+
+  %w[inbound internal].each do |direction|
+    it "imports a group aggregate with an answered operator participant (#{direction})" do
+      connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_operator_extension'))
+      row.merge!('direction' => direction, 'destination_internal_exten' => '2001',
+                 'destination_details' => { 'type' => 'group' }, 'participants' => [{ 'role' => 'destination', 'answered' => true }])
+      service.perform
+      expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', direction: 'inbound')
+    end
+  end
+
+  it 'imports a greeting-only group CDR as missed without an operator bridge' do
+    connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_operator_extension'))
+    row.merge!('answered' => true, 'participants' => [], 'destination_internal_exten' => '2001',
+               'destination_details' => { 'type' => 'group' }, 'destination_line_identity' => nil)
+    service.perform
+    expect(account.telephony_call_sessions.last).to have_attributes(status: 'missed', answered_at: nil)
+  end
+
+  it 'recovers a durable cursor older than 24 hours after cache eviction and respects T0' do
+    floor = Time.iso8601(connection.metadata.fetch('wazo_call_log_sync_not_before'))
+    cursor = 3.days.ago.change(usec: 0)
+    described_class.seed_cursor!(connection, at: cursor)
+    Rails.cache.delete(described_class.cursor_key_for(connection.id))
+    expect(service.send(:sync_from_time, Time.current)).to eq(cursor - described_class::OVERLAP)
+    described_class.clear_cursor!(connection)
+    expect(service.send(:sync_from_time, Time.current)).to eq(floor)
+  end
+
+  # Retain the certified #988 scenario; missed-default replaces the legacy allowlist gate.
+  it 'skips sync after explicit opt-out even with an empty legacy allowlist' do
+    connection.merge_metadata!('wazo_call_log_sync_enabled' => false)
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
       expect(described_class.sync_enabled_for_connection?(connection)).to be(false)
       service.perform
@@ -221,7 +330,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
     session = account.telephony_call_sessions.find_by!(external_call_ref: 'wazo:cdr:conversation-one')
     expect(session.recording_ref).to start_with("voice-recordings/wazo/#{account.id}/")
-    expect(session.recording_ref).to end_with(".wav")
+    expect(session.recording_ref).to end_with('.wav')
     expect(Telephony::CompressRecordingsJob).to have_received(:perform_later).with(call_session_id: session.id)
   end
 
@@ -241,7 +350,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
                                                         'destination' => { 'type' => 'group', 'group_id' => 42 } }
                                                     ])
       profile.destroy!
-      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 42 })
+      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601, wazo_group_id: 42 })
     end
 
     it 'records an owned missed inbound call without an operator and deduplicates the CDR' do
@@ -301,14 +410,29 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
     end
 
+    # An unowned route stays closed; owned group greetings now import as missed.
     it 'does not infer inbound from an answered internal call to a known DID' do
+      connection.merge_metadata!('wazo_group_id' => 0)
       row.merge!('answered' => true, 'date_answer' => answered_at.iso8601)
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
     end
 
     it 'does not turn an explicit inbound answer with no operator into a missed call' do
+      connection.merge_metadata!('wazo_group_id' => 0)
       row.merge!('call_direction' => 'inbound', 'answered' => true, 'date_answer' => answered_at.iso8601)
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
+    end
+
+    it 'imports an owned internal group route with greeting answer as inbound missed' do
+      row.merge!('answered' => true, 'date_answer' => answered_at.iso8601)
+      expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
+      expect(account.telephony_call_sessions.last).to have_attributes(direction: 'inbound', status: 'missed', answered_at: nil)
+    end
+
+    it 'imports an owned inbound group route with greeting answer as missed' do
+      row.merge!('call_direction' => 'inbound', 'answered' => true, 'date_answer' => answered_at.iso8601)
+      expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
+      expect(account.telephony_call_sessions.last).to have_attributes(direction: 'inbound', status: 'missed', answered_at: nil)
     end
 
     it 'requires a matching incall DID and context to reclassify internal CDRs' do
@@ -331,7 +455,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     context "with confirmed offline #{direction} evidence" do
       before do
         profile.destroy!
-        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'owned-context', wazo_group_id: 2 })
+        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601,
+                                       wazo_incall_context: 'owned-context', wazo_group_id: 2 })
         allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => direction)])
       end
 
@@ -388,7 +513,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   it 'missing configured operator ingests DB internal offline schema when wazo_group_id matches incall' do
-    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2 })
+    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601, wazo_group_id: 2 })
     allow(client).to receive(:incalls).and_return([
                                                     { 'destination' => { 'type' => 'group', 'group_id' => 2 },
                                                       'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }
@@ -419,7 +544,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   it 'rejects foreign group_id and missing incall destination when wazo_group_id is configured' do
-    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2 })
+    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601, wazo_group_id: 2 })
     [
       [{ 'destination' => { 'type' => 'group', 'group_id' => 1 },
          'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }],
@@ -432,7 +557,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   it 'connection incall context covers CDR without requested_context' do
-    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'fake-incall', wazo_group_id: 2 })
+    connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601,
+                                   wazo_incall_context: 'fake-incall', wazo_group_id: 2 })
     allow(client).to receive(:incalls).and_return([
                                                     { 'destination' => { 'type' => 'group', 'group_id' => 2 },
                                                       'extensions' => [{ 'context' => 'fake-incall', 'exten' => binding.phone_number }] }
@@ -466,7 +592,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     %w[inbound internal].each do |direction|
       it "uses owned DID and context from actual incalls JSON for #{direction}" do
         profile.destroy!
-        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2 })
+        connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601, wazo_group_id: 2 })
         allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('direction' => direction, 'requested_context' => 'fake-incall')])
         stub_request(:get, 'https://wazo-review.example.com/api/confd/1.1/incalls?limit=1000')
           .with(headers: { 'Wazo-Tenant' => 'tenant-example', 'X-Auth-Token' => 'fiction' }).to_return(
@@ -502,7 +628,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     end
 
     before do
-      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_group_id: 2, wazo_tenant_uuid: 'tenant-example' })
+      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601, wazo_group_id: 2,
+                                     wazo_tenant_uuid: 'tenant-example' })
       stub_request(:post, 'https://wazo-b2.example.com/api/auth/0.1/token')
         .to_return(status: 200, body: { data: { token: 'b2-issued-tok-999' } }.to_json)
     end
@@ -658,7 +785,8 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
 
   context 'when the incall context comes from connection metadata' do
     before do
-      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_incall_context: 'owned-context', wazo_group_id: 2 })
+      connection.update!(metadata: { wazo_call_log_sync_enabled: true, wazo_call_log_sync_not_before: 7.days.ago.iso8601,
+                                     wazo_incall_context: 'owned-context', wazo_group_id: 2 })
       allow(client).to receive(:incalls).and_return([
                                                       { 'destination' => { 'type' => 'group', 'group_id' => 2 },
                                                         'extensions' => [{ 'context' => 'owned-context', 'exten' => binding.phone_number }] }
@@ -703,5 +831,41 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
       direction: 'inbound', from_number: '+77071112233', to_number: binding.phone_number,
       started_at: started_at.iso8601, occurred_at: started_at.iso8601
     }.merge(attributes)).perform
+  end
+  [false, true].each do |explicit_group|
+    it "imports greeting-only owned group routes through the job (explicit group=#{explicit_group})" do
+      profile.destroy! unless explicit_group
+      connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_operator_extension'))
+      row.merge!('direction' => 'internal', 'answered' => true, 'participants' => [],
+                 'destination_internal_exten' => nil, 'destination_exten' => binding.phone_number)
+      row.merge!('destination_details' => { 'type' => 'group' }, 'destination_line_identity' => '101') if explicit_group
+      allow(described_class).to receive(:new).with(connection: anything).and_return(service)
+      job = Telephony::Wazo::CallLogSyncJob.new(connection_id: connection.id)
+      allow(job).to receive(:with_connection_lock).and_yield
+      2.times { job.perform_now }
+      expect(account.telephony_call_sessions.count).to eq(1)
+      session = account.telephony_call_sessions.last
+      expect(session).to have_attributes(status: 'missed', direction: 'inbound', answered_at: nil)
+      conversation = session.conversation.reload
+      expect(conversation.messages.voice_calls.count).to eq(1)
+      expect(conversation.messages.voice_calls.first.message_type).to eq('incoming')
+      expect(conversation.custom_attributes['waiting_for_callback']).to be(true)
+      expect(conversation.additional_attributes['waiting_for_callback']).to be(true)
+    end
+  end
+
+  it 'preserves legacy direct endpoint answers without group evidence' do
+    connection.update!(metadata: connection.metadata.except('wazo_call_log_sync_operator_extension'))
+    profile.update!(sip_username: 'operator-direct')
+    row.merge!('destination_internal_exten' => nil, 'destination_line_identity' => 'PJSIP/operator-direct', 'participants' => [])
+    service.perform
+    expect(account.telephony_call_sessions.last).to have_attributes(status: 'completed', answered_by: "user:#{user.id}")
+  end
+
+  it 'does not infer a group operator answer from even a recognized line identity' do
+    profile.update!(sip_username: 'operator-direct')
+    row.merge!('destination_details' => { 'type' => 'group' }, 'destination_line_identity' => 'PJSIP/operator-direct', 'participants' => [])
+    service.perform
+    expect(account.telephony_call_sessions.last).to have_attributes(status: 'missed', answered_at: nil)
   end
 end

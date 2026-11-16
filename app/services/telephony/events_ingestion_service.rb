@@ -1722,16 +1722,13 @@ class Telephony::EventsIngestionService
 
   def ensure_outbound_conversation!(account:, inbox:, call_session:, reuse_existing_conversation: true, excluded_conversation_id: nil,
                                     conversation_identifier: nil)
-    contact_number = call_session.to_number.presence || resolved_to_number
-    if contact_number.blank?
-      raise Telephony::Error.new(code: 'CONTACT_PHONE_NOT_FOUND', message: 'Unable to resolve contact phone number for outbound call',
-                                 status: :unprocessable_content)
-    end
+    contact_number = outbound_contact_number!(call_session)
 
     ActiveRecord::Base.transaction do
-      contact_source = normalized_call_phone(contact_number)
+      identity = Telephony::CallContactIdentity.new(number: contact_number, inbox_id: inbox.id, call_ref: call_ref)
+      contact_source = identity.source_id
       lock_call_contact_identity!(account, contact_source)
-      contact = ensure_call_contact!(account, contact_source)
+      contact = call_identity_contact(account, identity)
       contact_inbox = ensure_call_contact_inbox!(contact, inbox, contact_source)
       contact = contact_inbox.contact
       validate_call_contact_account!(contact, account)
@@ -1748,6 +1745,19 @@ class Telephony::EventsIngestionService
       update_outbound_conversation!(conversation, call_session)
       conversation
     end
+  end
+
+  def outbound_contact_number!(call_session)
+    contact_number = call_session.to_number.presence || resolved_to_number
+    if contact_number.blank?
+      raise Telephony::Error.new(code: 'CONTACT_PHONE_NOT_FOUND', message: 'Unable to resolve contact phone number for outbound call',
+                                 status: :unprocessable_content)
+    end
+    contact_number
+  end
+
+  def call_identity_contact(account, identity)
+    identity.phone_number ? ensure_call_contact!(account, identity.phone_number) : identity.contact!(account)
   end
 
   def create_outbound_conversation!(account:, inbox:, contact:, contact_inbox:, call_session:, reuse_existing_conversation: true,

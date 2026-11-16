@@ -1,6 +1,16 @@
 # frozen_string_literal: true
 
-require 'rails_helper'
+require 'spec_helper'
+require 'active_support/all'
+
+module Telephony
+end
+
+module Telephony::Wazo
+end
+
+require_relative '../../../../app/services/telephony/wazo/api_client'
+require_relative '../../../../app/services/telephony/wazo/trunk_provisioning_service'
 
 RSpec.describe Telephony::Wazo::TrunkProvisioningService do
   let(:client) { instance_double(Telephony::Wazo::ApiClient) }
@@ -16,12 +26,11 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     allow(client).to receive(:sip_endpoints).and_return([])
     expect(client).to receive(:create_sip_endpoint).with(
       hash_including(
-        name: 'trunk_77085012233',
+        name: 'trunk_19995550101',
         endpoint_section_options: array_including(
-          ['from_user', 'f9bOCzgF'],
+          %w[from_user synthetic-login],
           ['from_domain', 'astpbx.tele2.kz'],
           %w[transport transport-udp],
-          ['callerid', '<unknown>'],
           %w[trust_id_inbound yes]
         )
       )
@@ -39,29 +48,30 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_7XXXXXXXXXX').and_return('id' => 101)
     expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_+7XXXXXXXXXX').and_return('id' => 102)
     expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_87XXXXXXXXX').and_return('id' => 103)
-    expect(client).to receive(:associate_outcall_extension).with(20, 101, hash_including(caller_id: '77085012233', strip_digits: 0))
-    expect(client).to receive(:associate_outcall_extension).with(20, 102, hash_including(caller_id: '77085012233', strip_digits: 1))
-    expect(client).to receive(:associate_outcall_extension).with(20, 103, hash_including(caller_id: '77085012233', strip_digits: 1, external_prefix: '7'))
+    expect(client).to receive(:associate_outcall_extension).with(20, 101, hash_including(caller_id: '19995550101', strip_digits: 0))
+    expect(client).to receive(:associate_outcall_extension).with(20, 102, hash_including(caller_id: '19995550101', strip_digits: 1))
+    expect(client).to receive(:associate_outcall_extension).with(20, 103,
+                                                                 hash_including(caller_id: '19995550101', strip_digits: 1, external_prefix: '7'))
 
     allow(client).to receive(:incalls).and_return([])
     expect(client).to receive(:create_incall).with(
       destination: { type: 'user', user_id: 3, ring_time: 45 },
-      description: 'OneLink DID 77085012233'
+      description: 'OneLink DID 19995550101'
     ).and_return('id' => 30)
-    expect(client).to receive(:create_extension).with(context: 'ctx-incall-1', exten: '77085012233').and_return('id' => 104)
+    expect(client).to receive(:create_extension).with(context: 'ctx-incall-1', exten: '19995550101').and_return('id' => 104)
     expect(client).to receive(:associate_incall_extension).with(30, 104)
 
     result = service.provision_trunk!(
-      did: '+7 708 501 22 33',
-      trunk_username: 'f9bOCzgF',
+      did: '+1 999 555 01 01',
+      trunk_username: 'synthetic-login',
       trunk_password: 'secret',
       trunk_domain: 'astpbx.tele2.kz',
-      trunk_host: '91.185.24.71',
+      trunk_host: '192.0.2.10',
       target_wazo_user_id: 3
     )
 
     expect(result).to eq(
-      did: '77085012233',
+      did: '19995550101',
       carrier_kind: 'custom',
       trunk_endpoint_uuid: 'ep-trunk-1',
       trunk_id: 10,
@@ -74,11 +84,11 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     allow(client).to receive(:sip_endpoints).and_return([])
     expect(client).to receive(:create_sip_endpoint).with(
       hash_including(
-        name: 'trunk_77273001122',
-        label: 'OneLink Trunk 77273001122',
+        name: 'trunk_19995550102',
+        label: 'OneLink Trunk 19995550102',
         endpoint_section_options: array_including(
           ['from_domain', 'sip.telecom.kz'],
-          ['send_pai', 'yes']
+          %w[send_pai yes]
         )
       )
     ).and_return('uuid' => 'ep-kt-1')
@@ -99,13 +109,13 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     expect(client).to receive(:create_incall).with(
       hash_including(
         destination: { type: 'group', group_id: 7, ring_time: 45 },
-        description: 'OneLink DID 77273001122'
+        description: 'OneLink DID 19995550102'
       )
     ).and_return('id' => 31)
     expect(client).to receive(:associate_incall_extension).with(31, 201)
 
     result = service.provision_trunk!(
-      did: '+7 727 300 11 22',
+      did: '+1 999 555 01 02',
       carrier_kind: 'kazakhtelecom',
       trunk_username: 'kt_user',
       trunk_password: 'kt_password',
@@ -113,7 +123,7 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     )
 
     expect(result).to eq(
-      did: '77273001122',
+      did: '19995550102',
       carrier_kind: 'kazakhtelecom',
       trunk_endpoint_uuid: 'ep-kt-1',
       trunk_id: 11,
@@ -122,11 +132,22 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     )
   end
 
+  it 'never creates a callerid override on a new trunk' do
+    allow(client).to receive(:sip_endpoints).and_return([])
+    expect(client).to receive(:create_sip_endpoint) do |payload|
+      expect(payload.fetch(:endpoint_section_options).map(&:first)).not_to include('callerid')
+      { 'uuid' => 'synthetic-endpoint' }
+    end
+    service.send(:upsert_trunk_endpoint!, clean_did: '19995550104', trunk_username: 'synthetic-login',
+                                          trunk_password: 'synthetic-secret', trunk_domain: 'carrier.example.test',
+                                          trunk_host: '192.0.2.10', trunk_port: 5060)
+  end
+
   it 'merges existing trunk options while restoring inbound identity and keeping outbound routing' do
-    allow(client).to receive(:sip_endpoints).and_return([{ 'name' => 'trunk_77070001001', 'uuid' => 'existing-trunk' }])
+    allow(client).to receive(:sip_endpoints).and_return([{ 'name' => 'trunk_19995550103', 'uuid' => 'existing-trunk' }])
     allow(client).to receive(:sip_endpoint).with('existing-trunk').and_return(
       'endpoint_section_options' => [
-        ['callerid', 'Old trunk name'], ['trust_id_inbound', 'no'], ['context', 'old-context'],
+        ['callerid', '<unknown>'], ['trust_id_inbound', 'no'], ['context', 'old-context'],
         ['acl', 'carrier-only'], ['send_pai', 'yes']
       ]
     )
@@ -139,25 +160,25 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
                                                                              ]
                                                                            )) do |_, payload|
       options = payload.fetch(:endpoint_section_options)
-      expect(options.to_h).to include('callerid' => '<unknown>', 'trust_id_inbound' => 'yes',
+      expect(options.to_h).to include('trust_id_inbound' => 'yes',
                                       'acl' => 'carrier-only', 'context' => 'ctx-incall-1', 'from_user' => 'fake-login')
-      expect(options.map(&:first).count('callerid')).to eq(1)
+      expect(options.map(&:first)).not_to include('callerid')
       expect(options.to_h).not_to have_key('send_pai')
     end
     allow(client).to receive(:trunks).and_return([{ 'id' => 10, 'endpoint_sip' => { 'uuid' => 'existing-trunk' } }])
     allow(client).to receive(:associate_trunk_sip_endpoint).with(10, 'existing-trunk')
-    allow(client).to receive(:outcalls).and_return([{ 'id' => 20, 'name' => 'onelink-outcall-77070001001' }])
+    allow(client).to receive(:outcalls).and_return([{ 'id' => 20, 'name' => 'onelink-outcall-19995550103' }])
     allow(client).to receive(:associate_outcall_trunks).with(20, [10])
     allow(client).to receive(:extensions).and_return([
                                                        { 'id' => 101, 'context' => 'ctx-outcall-1', 'exten' => '_7XXXXXXXXXX' },
                                                        { 'id' => 102, 'context' => 'ctx-outcall-1', 'exten' => '_+7XXXXXXXXXX' },
                                                        { 'id' => 103, 'context' => 'ctx-outcall-1', 'exten' => '_87XXXXXXXXX' }
                                                      ])
-    expect(client).to receive(:associate_outcall_extension).with(20, 101, caller_id: '77070001001', strip_digits: 0, external_prefix: '')
-    expect(client).to receive(:associate_outcall_extension).with(20, 102, caller_id: '77070001001', strip_digits: 1, external_prefix: '')
-    expect(client).to receive(:associate_outcall_extension).with(20, 103, caller_id: '77070001001', strip_digits: 1, external_prefix: '7')
+    expect(client).to receive(:associate_outcall_extension).with(20, 101, caller_id: '19995550103', strip_digits: 0, external_prefix: '')
+    expect(client).to receive(:associate_outcall_extension).with(20, 102, caller_id: '19995550103', strip_digits: 1, external_prefix: '')
+    expect(client).to receive(:associate_outcall_extension).with(20, 103, caller_id: '19995550103', strip_digits: 1, external_prefix: '7')
 
-    service.provision_trunk!(did: '+77070001001', trunk_username: 'fake-login', trunk_password: 'fake-secret',
+    service.provision_trunk!(did: '+19995550103', trunk_username: 'fake-login', trunk_password: 'fake-secret',
                              trunk_domain: 'carrier.example.test')
   end
 end

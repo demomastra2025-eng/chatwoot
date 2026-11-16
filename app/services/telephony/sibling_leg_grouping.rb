@@ -24,7 +24,7 @@ class Telephony::SiblingLegGrouping
   WAZO_CDR_CORRELATION_WINDOW = 90.seconds
   WAZO_CDR_POST_END_GRACE = 15.seconds
   # Providers whose legs are per-operator browser registrations.
-  PER_OPERATOR_LEG_PROVIDERS = %w[beeline wazo].freeze
+  PER_OPERATOR_LEG_PROVIDERS = %w[beeline wazo sipuni].freeze
   KEY_PREFIX = 'native-sip-group'
   # A claim moves its leg to connecting, the answer to in_progress.
   OWNING_STATUSES = %w[connecting in_progress].freeze

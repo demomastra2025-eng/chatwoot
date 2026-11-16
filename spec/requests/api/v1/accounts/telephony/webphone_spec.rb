@@ -1258,6 +1258,69 @@ RSpec.describe 'Telephony Webphone API', type: :request do
         expect(ActionCable.server).not_to have_received(:broadcast)
       end
 
+      if provider_kind == 'wazo'
+        it 'supersedes only the same profile ringing dialog when a new INVITE arrives' do
+          post incoming_path, params: incoming_event, headers: selected_headers, as: :json
+          previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          post incoming_path, params: incoming_event.merge(call_ref: 'new-synthetic-invite'),
+                              headers: selected_headers, as: :json
+
+          expect(response).to have_http_status(:ok)
+          expect(previous.reload).to have_attributes(status: 'missed', end_reason: 'superseded_browser_sip_invite')
+          expect(response.parsed_body.dig('payload', 'route_action')).to eq('operator')
+          expect(response.parsed_body.dig('payload', 'status')).to eq('ringing')
+        end
+
+        it 'keeps the newer ringing dialog when a terminal incoming request is replayed' do
+          event = incoming_event
+          post incoming_path, params: event, headers: selected_headers, as: :json
+          previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          post incoming_path, params: event.merge(call_ref: 'newer-synthetic-invite'), headers: selected_headers, as: :json
+          expect(response).to have_http_status(:ok)
+          current = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          expect(previous.reload).to be_terminal
+
+          post incoming_path, params: event, headers: selected_headers, as: :json
+
+          expect(current.reload.status).to eq('ringing')
+          expect(previous.reload).to be_terminal
+        end
+
+        it 'keeps an answered dialog protected from a new INVITE' do
+          post incoming_path, params: incoming_event, headers: selected_headers, as: :json
+          previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          previous.update!(status: 'in_progress', answered_at: Time.current)
+          post incoming_path, params: incoming_event.merge(call_ref: 'answered-synthetic-invite'), headers: selected_headers, as: :json
+
+          expect(response).to have_http_status(:conflict)
+          expect(response.parsed_body['code']).to eq('OPERATOR_BUSY')
+          expect(previous.reload.status).to eq('in_progress')
+        end
+
+        it 'does not release another operator dialog by a raw Janus reference' do
+          post incoming_path, params: incoming_event, headers: selected_headers, as: :json
+          previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          post "/api/v1/accounts/#{account.id}/telephony/webphone/reject",
+               params: { call_ref: incoming_event[:call_ref], status: 'no_answer' },
+               headers: administrator.create_new_auth_token, as: :json
+
+          expect(response).to have_http_status(:not_found)
+          expect(previous.reload.status).to eq('ringing')
+        end
+
+        it 'releases the persisted leg by its raw Janus reference without creating a second session' do
+          post incoming_path, params: incoming_event, headers: selected_headers, as: :json
+          previous = account.telephony_call_sessions.find_by!(external_call_ref: response.parsed_body.dig('payload', 'call_ref'))
+          post "/api/v1/accounts/#{account.id}/telephony/webphone/reject",
+               params: { call_ref: incoming_event[:call_ref], status: 'no_answer', reason: 'remote_hangup' },
+               headers: selected_headers, as: :json
+
+          expect(response).to have_http_status(:ok)
+          expect(previous.reload.status).to eq('no_answer')
+          expect(account.telephony_call_sessions.count).to eq(1)
+        end
+      end
+
       it 'returns the selected operator SIP credentials separately from the provider connection credentials' do
         with_modified_env("TELEPHONY_#{provider_kind.upcase}_JANUS_WS_URL" => 'wss://app.example.test/janus-pbx') do
           post path, params: { client_instance_id: 'test-tab', inbox_id: channel.inbox.id }, headers: selected_headers, as: :json
@@ -3561,5 +3624,44 @@ RSpec.describe 'Telephony Webphone API', type: :request do
       availability_mode: 'browser_webphone',
       status: 'active'
     )
+  end
+
+  context 'with browser incoming generation release fence' do
+    include_context 'with three Beeline operator browsers'
+
+    let(:profile) { profiles.first }
+    let(:session) { leg_session(profile, 'same-call') }
+    let(:reject_path) { "/api/v1/accounts/#{account.id}/telephony/webphone/reject" }
+    let(:previous) { session.metadata.fetch('metadata').slice('registration_instance_id', 'janus_session_id', 'janus_handle_id') }
+
+    before do
+      report_leg(profile, 'same-call')
+      previous
+      params = leg_params(profile, 'same-call').merge(janus_session_id: 'replacement-session', janus_handle_id: 'replacement-handle')
+      # Seed the already registered replacement; this spec covers call release, not lease admission.
+      profile.send(:persist_browser_registration!, registered: true, occurred_at: Time.current, registration_context: params)
+      post incoming_path, params: params, headers: auth_headers(profile.user), as: :json
+    end
+
+    it 'updates generation metadata without creating another canonical leg' do
+      expect(response).to have_http_status(:ok)
+      expect(leg_session(profile, 'same-call').id).to eq(session.id)
+      expect(session.reload.metadata.dig('metadata', 'janus_session_id')).to eq('replacement-session')
+    end
+
+    it 'ignores a stale generation release' do
+      post reject_path, params: previous.merge(call_ref: session.external_call_ref, status: 'no_answer'),
+                        headers: auth_headers(profile.user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload')).to include('released' => false, 'reason' => 'stale_browser_generation')
+      expect(session.reload).not_to be_terminal
+    end
+
+    it 'keeps ordinary operator release unchanged' do
+      post reject_path, params: { call_ref: session.external_call_ref, status: 'no_answer' },
+                        headers: auth_headers(profile.user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(session.reload).to be_terminal
+    end
   end
 end

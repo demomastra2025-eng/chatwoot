@@ -122,6 +122,7 @@ class Telephony::Wazo::ProvisioningService # rubocop:disable Metrics/ClassLength
     remote_refs = resolve_graph_resources!(profile, endpoint, created)
     user_uuid, line_id, extension_id, endpoint_uuid = remote_refs.values_at(:user_uuid, :line_id, :extension_id, :endpoint_uuid)
     associate_graph!(user_uuid, line_id, extension_id, endpoint_uuid, profile)
+    verify_endpoint_codecs!(endpoint_uuid)
     persist_remote_refs!(profile, name, remote_refs)
 
     graph_operation(created, name, remote_refs)
@@ -320,6 +321,19 @@ class Telephony::Wazo::ProvisioningService # rubocop:disable Metrics/ClassLength
     )
   end
 
+  def verify_endpoint_codecs!(uuid)
+    options = Array(client.sip_endpoint(uuid)['endpoint_section_options'])
+    reset = options.index { |key, value| key == 'disallow' && value == 'all' }
+    allows = options.each_index.select { |index| options[index][0] == 'allow' }
+    return if reset && allows.any? && allows.all? { |index| valid_codec_allow?(options[index], index, reset) }
+
+    raise Telephony::Error.new(code: 'WAZO_CODECS_INVALID', message: 'Wazo endpoint codec readback failed', status: :bad_gateway)
+  end
+
+  def valid_codec_allow?(option, index, reset)
+    index > reset && option[1].to_s.split(',').any?(&:present?)
+  end
+
   def upsert_endpoint!(profile, endpoint)
     payload = endpoint_payload(profile)
     return create_resource!(:create_sip_endpoint, payload, 'uuid') if endpoint.blank?
@@ -343,9 +357,7 @@ class Telephony::Wazo::ProvisioningService # rubocop:disable Metrics/ClassLength
 
   def associate_graph!(user_uuid, line_id, extension_id, endpoint_uuid, profile = nil)
     client.associate_line_sip_endpoint(line_id, endpoint_uuid)
-    if profile.present? && @deferred_caller_id_line_ids.delete?(line_id.to_s)
-      client.update_line(line_id, line_payload(profile))
-    end
+    client.update_line(line_id, line_payload(profile)) if profile.present? && @deferred_caller_id_line_ids.delete?(line_id.to_s)
     client.associate_line_extension(line_id, extension_id)
     client.associate_user_line(user_uuid, line_id)
   end
