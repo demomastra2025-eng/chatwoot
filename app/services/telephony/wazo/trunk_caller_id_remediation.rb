@@ -5,6 +5,8 @@ class Telephony::Wazo::TrunkCallerIdRemediation
   BAD_OPTION = ['callerid', '<unknown>'].freeze
 
   def initialize(client:, verify_runtime:)
+    raise ArgumentError, 'Runtime verifier must be callable' unless verify_runtime.respond_to?(:call)
+
     @client = client
     @verify_runtime = verify_runtime
   end

@@ -29,6 +29,11 @@ RSpec.describe Telephony::Wazo::TrunkCallerIdRemediation do
     end
   end
 
+  it 'rejects a missing verifier before any API access' do
+    expect(client).not_to receive(:update_sip_endpoint)
+    expect { described_class.new(client: client, verify_runtime: nil) }.to raise_error(ArgumentError, /must be callable/)
+  end
+
   it 'stages only the exact bad pair, preserving order and repeated options' do
     expect(plan['after']).to eq([%w[context incall-test], %w[acl first], %w[acl second]])
     expect(client).not_to receive(:update_sip_endpoint)
