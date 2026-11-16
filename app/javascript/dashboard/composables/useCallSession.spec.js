@@ -1100,6 +1100,156 @@ describe('useCallSession', () => {
       );
     });
 
+    it('deduplicates numeric camel IDs and string snake IDs in one scope', async () => {
+      let finish;
+      reportBrowserSipIncomingMock.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finish = resolve;
+          })
+      );
+      mountUseCallSession();
+      const report = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 123 },
+      });
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          inboxId: undefined,
+          sipProfileId: null,
+          inbox_id: '99',
+          sip_profile_id: '12',
+          registration_instance_id: '123',
+        },
+      });
+      expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(1);
+      finish(response);
+      await report;
+      expect(useCallsStore().calls).toHaveLength(1);
+    });
+
+    it.each(['inboxId', 'sipProfileId'])(
+      'keeps different %s scopes separate',
+      async key => {
+        let finish;
+        reportBrowserSipIncomingMock
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finish = resolve;
+              })
+          )
+          .mockResolvedValueOnce(response);
+        mountUseCallSession();
+        const report = handler('call:incoming')({ detail });
+        await handler('call:incoming')({ detail: { ...detail, [key]: '100' } });
+        expect(reportBrowserSipIncomingMock).toHaveBeenCalledTimes(2);
+        finish(response);
+        await report;
+      }
+    );
+
+    it('ignores stale A HTTP 409 with numeric A and string snake B scope IDs', async () => {
+      let fail;
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      reportBrowserSipIncomingMock
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              fail = reject;
+            })
+        )
+        .mockResolvedValueOnce(response);
+      mountUseCallSession();
+      const report = handler('call:incoming')({
+        detail: { ...detail, registrationInstanceId: 'A' },
+      });
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          inboxId: undefined,
+          sipProfileId: undefined,
+          inbox_id: '99',
+          sip_profile_id: '12',
+          registration_instance_id: 'B',
+        },
+      });
+      fail({ response: { status: 409 } });
+      await report;
+      expect(destroyDeviceMock).not.toHaveBeenCalled();
+      expect(useCallsStore().calls).toHaveLength(1);
+    });
+
+    it.each(['registrationInstanceId', 'janusSessionId', 'janusHandleId'])(
+      'rejects late old %s after both POSTs settle, including canonical disconnect',
+      async key => {
+        let finish;
+        const currentResponse = { ...response, call_ref: 'wazo:janus:12:B' };
+        reportBrowserSipIncomingMock
+          .mockImplementationOnce(
+            () =>
+              new Promise(resolve => {
+                finish = resolve;
+              })
+          )
+          .mockResolvedValueOnce(currentResponse);
+        mountUseCallSession();
+        const report = handler('call:incoming')({
+          detail: { ...detail, [key]: 'A' },
+        });
+        await handler('call:incoming')({ detail: { ...detail, [key]: 'B' } });
+        finish({ ...response, call_ref: 'wazo:janus:12:A' });
+        await report;
+        // Preserve the generation when the store merges a server update.
+        useCallsStore().addCall({
+          callSid: currentResponse.call_ref,
+          provider: 'wazo',
+          status: 'ringing',
+        });
+        await handler('call:disconnected')({
+          detail: { ...detail, [key]: 'A' },
+        });
+        await handler('call:disconnected')({
+          detail: { ...detail, callRef: currentResponse.call_ref, [key]: 'A' },
+        });
+        expect(useCallsStore().calls.map(call => call.callSid)).toEqual([
+          currentResponse.call_ref,
+        ]);
+        expect(rejectBackendCallMock).not.toHaveBeenCalled();
+        await handler('call:disconnected')({
+          detail: { ...detail, [key]: 'B' },
+        });
+        expect(useCallsStore().calls).toHaveLength(0);
+        expect(rejectBackendCallMock).toHaveBeenCalledWith(
+          currentResponse.call_ref,
+          expect.any(Object)
+        );
+      }
+    );
+
+    it('accepts a legacy disconnect without generation IDs after POST settlement', async () => {
+      reportBrowserSipIncomingMock.mockResolvedValueOnce(response);
+      mountUseCallSession();
+      await handler('call:incoming')({
+        detail: {
+          ...detail,
+          registration_instance_id: 123,
+          janus_session_id: 456,
+          janus_handle_id: 789,
+        },
+      });
+      expect(useCallsStore().calls[0]).toEqual(
+        expect.objectContaining({
+          registrationInstanceId: '123',
+          janusSessionId: '456',
+          janusHandleId: '789',
+        })
+      );
+      await handler('call:disconnected')({ detail });
+      expect(useCallsStore().calls).toHaveLength(0);
+      expect(rejectBackendCallMock).toHaveBeenCalledTimes(1);
+    });
+
     it('does not destroy the new device after a stale old HTTP failure', async () => {
       let failOld;
       vi.spyOn(console, 'warn').mockImplementation(() => {});

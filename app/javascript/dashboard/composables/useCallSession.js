@@ -124,23 +124,32 @@ export function useCallSession() {
   const isRefreshingWebphoneConfig = ref(false);
   const endingCallSids = ref(new Set());
   const pendingIncomingCalls = new Map();
+  const scopeId = (detail, camel, snake) =>
+    String(
+      [detail[camel], detail[snake]].find(
+        value => value !== undefined && value !== null && value !== ''
+      ) ?? ''
+    );
   const incomingEventKey = detail =>
     JSON.stringify([
-      detail.provider,
-      detail.inboxId || detail.inbox_id,
-      detail.sipProfileId || detail.sip_profile_id,
-      detail.sessionKey || detail.session_key,
-      detail.janusCallRef ||
-        detail.janus_call_ref ||
-        detail.callRef ||
-        detail.callSid,
+      scopeId(detail, 'provider'),
+      scopeId(detail, 'inboxId', 'inbox_id'),
+      scopeId(detail, 'sipProfileId', 'sip_profile_id'),
+      scopeId(detail, 'sessionKey', 'session_key'),
+      String(
+        detail.janusCallRef ||
+          detail.janus_call_ref ||
+          detail.callRef ||
+          detail.callSid ||
+          ''
+      ),
     ]);
   const registrationIds = detail =>
     [
       ['registrationInstanceId', 'registration_instance_id'],
       ['janusSessionId', 'janus_session_id'],
       ['janusHandleId', 'janus_handle_id'],
-    ].map(([camel, snake]) => String(detail[camel] || detail[snake] || ''));
+    ].map(([camel, snake]) => scopeId(detail, camel, snake));
   const sameRegistration = (left, right) =>
     left.every((id, index) => !id || !right[index] || id === right[index]);
   const releasingCallSids = ref(new Set());
@@ -605,6 +614,7 @@ export function useCallSession() {
         String(actual) === String(expected));
     const eventScopeCompatible = call =>
       call?.provider === provider &&
+      sameRegistration(registrationIds(call), registrationIds(detail)) &&
       scopeValueCompatible(
         call?.janusSessionKey || call?.janus_session_key || call?.sessionKey,
         eventSessionKey
@@ -613,6 +623,7 @@ export function useCallSession() {
       scopeValueCompatible(call?.inboxId || call?.inbox_id, eventInboxId);
     const eventScopeMatchesExactly = call =>
       call?.provider === provider &&
+      sameRegistration(registrationIds(call), registrationIds(detail)) &&
       scopeValueMatchesExactly(
         call?.janusSessionKey || call?.janus_session_key || call?.sessionKey,
         eventSessionKey
@@ -664,6 +675,16 @@ export function useCallSession() {
     if (!canonicalPrefixes.some(prefix => String(callRef).startsWith(prefix))) {
       return null;
     }
+
+    if (
+      callsStore.calls.some(
+        call =>
+          call.provider === provider &&
+          String(call.callSid) === String(callRef) &&
+          !sameRegistration(registrationIds(call), registrationIds(detail))
+      )
+    )
+      return null;
 
     return browserSipCallWithEventScope(
       {
@@ -1090,14 +1111,18 @@ export function useCallSession() {
       const canonicalCallRef = call.callSid || call.call_sid || call.call_ref;
       WebphoneClient.bindCurrentCallReference({
         provider: call.provider || provider,
-        inboxId: call.inboxId || call.inbox_id || detail.inboxId,
+        inboxId:
+          call.inboxId || call.inbox_id || detail.inboxId || detail.inbox_id,
         sessionKey:
           call.janusSessionKey ||
           call.janus_session_key ||
           detail.sessionKey ||
           detail.session_key,
         sipProfileId:
-          call.sipProfileId || call.sip_profile_id || detail.sipProfileId,
+          call.sipProfileId ||
+          call.sip_profile_id ||
+          detail.sipProfileId ||
+          detail.sip_profile_id,
         callRef: canonicalCallRef,
         janusCallRef:
           call.janusCallRef ||
@@ -1114,6 +1139,9 @@ export function useCallSession() {
       }
 
       callsStore.addCall({
+        registrationInstanceId: pending.registrationIds[0],
+        janusSessionId: pending.registrationIds[1],
+        janusHandleId: pending.registrationIds[2],
         callSid: canonicalCallRef,
         status: call.status || 'ringing',
         conversationId: call.conversation_id,
@@ -1121,7 +1149,8 @@ export function useCallSession() {
         conversationDisplayId: call.conversation_display_id,
         communicationThreadId:
           call.communication_thread_id || call.communicationThreadId,
-        inboxId: call.inboxId || call.inbox_id || detail.inboxId,
+        inboxId:
+          call.inboxId || call.inbox_id || detail.inboxId || detail.inbox_id,
         provider: call.provider || provider,
         callDirection: call.call_direction || call.direction || 'inbound',
         contactId: call.contact_id,
@@ -1141,7 +1170,10 @@ export function useCallSession() {
           detail.internalExtension ||
           detail.internal_extension,
         sipProfileId:
-          call.sipProfileId || call.sip_profile_id || detail.sipProfileId,
+          call.sipProfileId ||
+          call.sip_profile_id ||
+          detail.sipProfileId ||
+          detail.sip_profile_id,
         janusCallRef:
           call.janusCallRef ||
           call.janus_call_ref ||
