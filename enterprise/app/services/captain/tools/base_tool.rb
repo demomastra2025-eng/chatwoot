@@ -27,6 +27,12 @@ class Captain::Tools::BaseTool < RubyLLM::Tool
     super()
   end
 
+  # RubyLLM calls this boundary after execute has recorded the structured audit.
+  def call(...)
+    result = super
+    result.is_a?(Hash) ? Captain::ToolResult.render(result) : result
+  end
+
   def active?
     true
   end

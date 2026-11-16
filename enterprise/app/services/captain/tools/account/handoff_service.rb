@@ -9,7 +9,9 @@ class Captain::Tools::Account::HandoffService < Captain::Tools::Account::BaseAcc
                         required: false
 
   def execute(reason: nil, status_reason: nil)
-    conversation = conversation_operations.handoff(reason: reason, status_reason: status_reason)
+    failure_stage = 'handoff_execute'
+    conversation = conversation_operations.handoff(reason: reason, status_reason: status_reason) { |stage| failure_stage = stage }
+    failure_stage = 'handoff_status_lookup'
     resolved_status_reason = latest_status_transition_reason(conversation, 'open')
     formatted_payload(
       action: 'handoff',
@@ -21,7 +23,8 @@ class Captain::Tools::Account::HandoffService < Captain::Tools::Account::BaseAcc
       status_reason: resolved_status_reason
     ).presence
   rescue StandardError => e
-    tool_failure(e)
+    Captain::ToolResult.failure(error: e, audit: { failure_metadata: Captain::ToolResult.exception_metadata(e),
+                                                   failure_stage: failure_stage })
   end
 
   def active?

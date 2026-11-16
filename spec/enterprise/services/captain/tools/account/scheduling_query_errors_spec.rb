@@ -9,7 +9,7 @@ RSpec.describe 'Native scheduling query error contracts' do
   let(:to) { '2026-10-12T12:00:00+05:00' }
 
   def error_payload(result)
-    JSON.parse(result.delete_prefix('ERROR:').strip).fetch('data')
+    JSON.parse(Captain::ToolResult.render(result).delete_prefix('ERROR:').strip).fetch('data')
   end
 
   {
@@ -23,7 +23,7 @@ RSpec.describe 'Native scheduling query error contracts' do
 
       it 'rejects an impossible date before provider access with a repairable cause' do
         expect(Integrations::Medelement::Client).not_to receive(:new)
-        payload = error_payload(tool.execute(**args.merge(from: '2026-02-30T09:00:00+05:00')))
+        payload = error_payload(tool.execute(**args, from: '2026-02-30T09:00:00+05:00'))
         expect(payload).to include('code' => 'INVALID_DATE', 'reason' => 'invalid_date')
         expect(payload.dig('details', 'field')).to eq('from')
       end
@@ -34,7 +34,7 @@ RSpec.describe 'Native scheduling query error contracts' do
         invalid_tos = ['2026-10-12T08:00:00+05:00', '2026-11-14T09:00:00+05:00']
         invalid_tos << from unless defaults.key?(:resource_ids)
         invalid_tos.each do |invalid_to|
-          payload = error_payload(tool.execute(**args.merge(to: invalid_to)))
+          payload = error_payload(tool.execute(**args, to: invalid_to))
           expect(payload).to include('code' => 'INVALID_DATE_RANGE', 'reason' => 'invalid_date_range', 'error_class' => 'business')
         end
       end
@@ -43,14 +43,14 @@ RSpec.describe 'Native scheduling query error contracts' do
       # specialist the model got wrong is an answer it can fix by searching again, so the tool declares it.
       it 'declares a specialist that does not exist a business answer, and the runtime takes it for one' do
         missing = defaults.key?(:resource_ids) ? { resource_ids: [999_999_999] } : { resource_id: 999_999_999 }
-        result = tool.execute(**args.merge(missing))
+        result = tool.execute(**args, **missing)
 
         expect(error_payload(result)).to include('error_class' => 'business')
         expect(Captain::Runtime::ToolFailure.classify(result)).to eq('business')
       end
 
       it 'declares a malformed date a business answer too' do
-        result = tool.execute(**args.merge(from: '2026-02-30T09:00:00+05:00'))
+        result = tool.execute(**args, from: '2026-02-30T09:00:00+05:00')
 
         expect(error_payload(result)).to include('error_class' => 'business')
         expect(Captain::Runtime::ToolFailure.classify(result)).to eq('business')
@@ -62,14 +62,18 @@ RSpec.describe 'Native scheduling query error contracts' do
     it "rejects foreign and malformed service IDs through #{tool_class.name} without a provider read" do
       other_service = create(:scheduling_service)
       tool = tool_class.new(assistant, user: user)
-      args = { from: from, to: to }.merge(tool_class == Captain::Tools::Account::SearchAvailableSlotsService ?
-                                        { resource_ids: [resource.id] } : { resource_id: resource.id })
+      selection = if tool_class == Captain::Tools::Account::SearchAvailableSlotsService
+                    { resource_ids: [resource.id] }
+                  else
+                    { resource_id: resource.id }
+                  end
+      args = { from: from, to: to }.merge(selection)
       expect(Integrations::Medelement::Client).not_to receive(:new)
 
-      expect(error_payload(tool.execute(**args.merge(service_id: other_service.id)))).to include(
+      expect(error_payload(tool.execute(**args, service_id: other_service.id))).to include(
         'code' => 'UNKNOWN_SERVICE', 'reason' => 'unknown_service'
       )
-      expect(error_payload(tool.execute(**args.merge(service_id: 'not-an-id')))).to include(
+      expect(error_payload(tool.execute(**args, service_id: 'not-an-id'))).to include(
         'code' => 'INVALID_SERVICE_ID', 'reason' => 'invalid_service_id'
       )
     end
@@ -79,7 +83,7 @@ RSpec.describe 'Native scheduling query error contracts' do
     resource.update!(custom_attributes: { 'medelement_specialist_code' => 'doctor-1' })
     expect(Integrations::Medelement::Client).not_to receive(:new)
     result = Captain::Tools::Account::SearchAvailableSlotsService.new(assistant, user: user)
-                                                              .execute(from: from, to: to, resource_ids: [resource.id])
+                                                                 .execute(from: from, to: to, resource_ids: [resource.id])
     payload = JSON.parse(result)
 
     expect(payload['slots']).to be_empty
@@ -91,10 +95,19 @@ RSpec.describe 'Native scheduling query error contracts' do
     allow(reader).to receive(:perform).and_raise(ArgumentError, 'PRIVATE internal patient data')
     allow(Scheduling::ResourceScheduleService).to receive(:new).and_return(reader)
     result = Captain::Tools::Account::GetSchedulingResourceScheduleService.new(assistant, user: user)
-                                                                      .execute(resource_id: resource.id, from: from, to: to)
+                                                                          .execute(resource_id: resource.id, from: from, to: to)
 
     expect(error_payload(result)).to include('code' => 'INTERNAL_FAILURE', 'reason' => 'internal_failure', 'error_class' => 'technical')
     expect(Captain::Runtime::ToolFailure.classify(result)).to eq('technical')
-    expect(result).not_to include('PRIVATE', 'patient data', 'ArgumentError')
+    expect(Captain::ToolResult.render(result)).not_to include('PRIVATE', 'patient data', 'ArgumentError')
+  end
+
+  it 'captures a transport timeout before the existing internal-failure wrapping without inventing HTTP 500 telemetry' do
+    allow(Scheduling::AvailableSlotSearchService).to receive(:new).and_raise(Timeout::Error, 'SYNTHETIC_FAILURE')
+    tool = Captain::Tools::Account::SearchAvailableSlotsService.new(assistant, user: user)
+    result = tool.execute(from: from, to: to, resource_ids: [resource.id])
+    expect(error_payload(result)).to include('code' => 'INTERNAL_FAILURE', 'error_class' => 'technical')
+    expect(result.dig(:audit, :failure_metadata)).to include(error_code: 'transport_timeout', error_category: 'transport', http_status: nil)
+    expect(Captain::Runtime::ToolFailure.classify(result)).to eq('technical')
   end
 end

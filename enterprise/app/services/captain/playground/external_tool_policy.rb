@@ -16,7 +16,8 @@ class Captain::Playground::ExternalToolPolicy
     Captain::ToolResult.failure(
       error: MESSAGE, retryable: false,
       data: { code: REASON, reason: REASON, blocked: true, delivered: false },
-      audit: { failure_stage: 'playground_policy', failure_reason: REASON, provider_call_blocked: true }
+      audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: REASON), failure_stage: 'playground_policy',
+               failure_reason: REASON, provider_call_blocked: true }
     )
   end
 

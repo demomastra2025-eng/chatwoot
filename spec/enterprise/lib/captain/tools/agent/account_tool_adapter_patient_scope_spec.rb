@@ -15,7 +15,7 @@ RSpec.describe Captain::Tools::Agent::AccountToolAdapter do
   end
 
   def call_tool(tool_id, **arguments)
-    described_class.new(assistant, tool_id: tool_id).execute(tool_context, **arguments)
+    Captain::ToolResult.render(described_class.new(assistant, tool_id: tool_id).execute(tool_context, **arguments))
   end
 
   it 'reads an own appointment and gives identical failures for same-account, cross-account and absent ids' do
@@ -76,7 +76,7 @@ RSpec.describe Captain::Tools::Agent::AccountToolAdapter do
   it 'lists the visit the same caller booked for another patient with a task token, and still hides a visit booked from another chat' do
     own = create(:scheduling_appointment, account: account, contact: contact, conversation: conversation)
     family = create(:scheduling_appointment, account: account, contact: contact, patient_contact: other_contact,
-                                           conversation: conversation, client_name: 'Patient Beta')
+                                             conversation: conversation, client_name: 'Patient Beta')
     stranger = create(:contact, account: account, name: 'Patient Gamma')
     foreign = create(:scheduling_appointment, account: account, contact: stranger, client_name: 'Patient Gamma')
 
@@ -91,7 +91,7 @@ RSpec.describe Captain::Tools::Agent::AccountToolAdapter do
       .to eq('success' => false, 'reason' => 'not_found')
 
     lookup = JSON.parse(call_tool('search_appointments', client_name: foreign.client_name, resource_id: foreign.resource_id,
-                                                       from: foreign.starts_at.beginning_of_day.iso8601))
+                                                         from: foreign.starts_at.beginning_of_day.iso8601))
     token = lookup.fetch('appointments').sole.fetch('appointment_access_token')
     expect(JSON.parse(call_tool('get_appointment', appointment_id: foreign.id, appointment_access_token: token)))
       .to include('success' => true, 'appointment_id' => foreign.id)
@@ -120,11 +120,11 @@ RSpec.describe Captain::Tools::Agent::AccountToolAdapter do
   it 'allows a specifically identified family appointment without granting the rest of their history' do
     resource = create(:scheduling_resource, account: account)
     selected = create(:scheduling_appointment, account: account, contact: other_contact, resource: resource,
-                                             client_name: 'Patient Beta', starts_at: 1.day.from_now.change(hour: 10))
+                                               client_name: 'Patient Beta', starts_at: 1.day.from_now.change(hour: 10))
     historical = create(:scheduling_appointment, account: account, contact: other_contact,
-                                               client_name: 'Patient Beta', starts_at: 2.days.ago)
+                                                 client_name: 'Patient Beta', starts_at: 2.days.ago)
     lookup = JSON.parse(call_tool('search_appointments', client_name: 'Patient Beta', resource_id: resource.id,
-                                                       from: selected.starts_at.beginning_of_day.iso8601))
+                                                         from: selected.starts_at.beginning_of_day.iso8601))
     expect(lookup.fetch('appointments').pluck('appointment_id')).to eq([selected.id])
     token = lookup.fetch('appointments').first.fetch('appointment_access_token')
 

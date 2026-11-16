@@ -93,15 +93,15 @@ class Captain::AppointmentContext
     JSON.generate(value)
   end
 
-  def list(**filters)
+  def list(**filters, &)
     status = filters.fetch(:status, 'any').to_s.presence || 'any'
-    raise ArgumentError, 'Invalid status' unless STATUSES.include?(status)
+    raise Captain::ToolResult::InputFailure.new('invalid_appointment_status', 'Invalid status') unless STATUSES.include?(status)
 
     limit = integer_in_range(filters[:limit], default: DEFAULT_LIMIT, maximum: MAX_LIMIT, cap: true)
     offset = integer_in_range(filters[:offset], default: 0)
     from = parse_date(filters[:date_from])
     to = parse_date(filters[:date_to])
-    raise ArgumentError, 'Invalid date range' if from && to && from > to
+    raise Captain::ToolResult::InputFailure.new('invalid_appointment_date_range', 'Invalid date range') if from && to && from > to
 
     scope = filtered_appointments(status: status, from: from, to: to, doctor: filters[:doctor])
 
@@ -109,7 +109,14 @@ class Captain::AppointmentContext
     return empty_list(total) if offset >= total
 
     records = scope.order(starts_at: :desc, id: :desc).offset(offset).limit(limit).includes(:resource, :service)
-    { success: true, total: total, has_more: offset + limit < total, appointments: records.map { |record| card(record) } }
+    { success: true, total: total, has_more: offset + limit < total, appointments: list_cards(records, &) }
+  end
+
+  def list_cards(records)
+    records.map do |record|
+      yield 'list_card' if block_given?
+      card(record)
+    end
   end
 
   def card(appointment)
@@ -227,21 +234,24 @@ class Captain::AppointmentContext
   def parse_date(value)
     return if value.blank?
 
-    raise ArgumentError, 'Invalid date' unless value.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+    raise Captain::ToolResult::InputFailure.new('invalid_appointment_date', 'Invalid date') unless value.to_s.match?(/\A\d{4}-\d{2}-\d{2}\z/)
 
     Date.iso8601(value.to_s)
   rescue Date::Error
-    raise ArgumentError, 'Invalid date'
+    raise Captain::ToolResult::InputFailure.new('invalid_appointment_date', 'Invalid date')
   end
 
   def integer_in_range(value, default:, maximum: nil, cap: false)
     number = value.nil? ? default : Integer(value)
-    raise ArgumentError, 'Invalid pagination' if number.negative? || (default.positive? && number.zero?)
+    if number.negative? || (default.positive? && number.zero?)
+      raise Captain::ToolResult::InputFailure.new('invalid_appointment_pagination',
+                                                  'Invalid pagination')
+    end
     return maximum if maximum && cap && number > maximum
-    raise ArgumentError, 'Invalid pagination' if maximum && number > maximum
+    raise Captain::ToolResult::InputFailure.new('invalid_appointment_pagination', 'Invalid pagination') if maximum && number > maximum
 
     number
-  rescue TypeError
-    raise ArgumentError, 'Invalid pagination'
+  rescue ArgumentError, TypeError
+    raise Captain::ToolResult::InputFailure.new('invalid_appointment_pagination', 'Invalid pagination')
   end
 end

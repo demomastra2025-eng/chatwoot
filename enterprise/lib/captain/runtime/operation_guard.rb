@@ -34,14 +34,16 @@ class Captain::Runtime::OperationGuard
                'Resume the appropriate existing task only when its required information is available, or hand it to its assigned agent. ' \
                'Keep existing task IDs and completed results; do not create a replacement plan.',
         retryable: false,
-        audit: { failure_reason: 'agent_task_not_active', failure_stage: 'tool_execution', mutation_executed: false }
+        audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'agent_task_not_active'), failure_reason: 'agent_task_not_active',
+                 failure_stage: 'tool_execution', mutation_executed: false }
       )
     end
     return replay(entry) if entry['status'] == 'finished' && @session.arguments_match?(entry, @arguments)
 
     Captain::ToolResult.failure(
       error: 'This action was already started for this request. Check its recorded result before taking another action; do not repeat it.',
-      retryable: false, audit: { failure_reason: 'mutation_retry_blocked', failure_stage: 'tool_execution' }
+      retryable: false, audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'mutation_retry_blocked'),
+                                 failure_reason: 'mutation_retry_blocked', failure_stage: 'tool_execution' }
     )
   end
 
@@ -82,7 +84,8 @@ class Captain::Runtime::OperationGuard
     if entry['actor_id'] != actor_id
       return Captain::ToolResult.failure(
         error: 'Another agent already completed this action. Read the current record with your own permitted tools; do not repeat the action.',
-        retryable: false, audit: { failure_reason: 'mutation_retry_blocked', failure_stage: 'tool_execution' }
+        retryable: false, audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'mutation_retry_blocked'),
+                                   failure_reason: 'mutation_retry_blocked', failure_stage: 'tool_execution' }
       )
     end
 

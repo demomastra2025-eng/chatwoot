@@ -151,7 +151,9 @@ RSpec.describe Captain::Runtime::ToolWrapper do
 
     def perform(_tool_context, **params)
       @calls += 1
-      Captain::ToolResult.success(message: "done #{params[:starts_at]}", data: { id: @calls, patient: params[:patient], appointment_id: params[:appointment_id] })
+      Captain::ToolResult.success(message: "done #{params[:starts_at]}",
+                                  data: { id: @calls, patient: params[:patient],
+                                          appointment_id: params[:appointment_id] })
     end
   end
 
@@ -217,7 +219,8 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     end
 
     it 'allows a generic search after a failed service-specific attempt' do
-      failure = Captain::ToolResult.failure(error: 'Service is not available for the requested specialists', retryable: false, audit: { error_class: 'business' })
+      failure = Captain::ToolResult.failure(error: 'Service is not available for the requested specialists', retryable: false,
+                                            audit: { error_class: 'business' })
       scheduling_tool.result = failure
 
       expect_tool_error(scheduling_wrapper.call(service_id: 469, resource_ids: ['157']),
@@ -254,7 +257,8 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     end
 
     it 'allows a different positive service id after a failed service-specific attempt' do
-      failure = Captain::ToolResult.failure(error: 'Service is not available for the requested specialists', retryable: false, audit: { error_class: 'business' })
+      failure = Captain::ToolResult.failure(error: 'Service is not available for the requested specialists', retryable: false,
+                                            audit: { error_class: 'business' })
       scheduling_tool.result = failure
 
       scheduling_wrapper.call(service_id: 469, resource_ids: ['157'])
@@ -867,7 +871,9 @@ RSpec.describe Captain::Runtime::ToolWrapper do
       terminal_tool = terminal_tool_class.new(assistant)
       expect(terminal_tool).to receive(:perform).and_return(Captain::ToolResult.success(message: 'control applied'))
 
-      result = described_class.new(terminal_tool, context_wrapper).call(reason: 'All customer requests were processed')
+      arguments = { reason: 'All customer requests were processed' }
+      arguments[:clinic_related] = true if terminal_tool.is_a?(Captain::Tools::HandoffTool)
+      result = described_class.new(terminal_tool, context_wrapper).call(**arguments)
 
       expect(result).not_to be_a(RubyLLM::Tool::Halt)
       expect(result.to_s).to include('control applied')
@@ -884,7 +890,7 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     later_tool = ToolWrapperSpecMutatingTool.new
     later_wrapper = described_class.new(later_tool, context_wrapper)
 
-    handoff_result = handoff_wrapper.call(reason: 'Customer requested a human')
+    handoff_result = handoff_wrapper.call(reason: 'Customer requested a human', clinic_related: true)
     later_result = later_wrapper.call(title: 'must not create after handoff')
 
     expect(handoff_result).to be_a(RubyLLM::Tool::Halt)
@@ -1888,10 +1894,10 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     it 'does not end the run for a lookup of a specialist that does not exist or cannot be scheduled: the agent searches again' do
       reader = Class.new { include Captain::Tools::Account::SchedulingQueryValidation }.new
       missing = reader.send(:scheduling_tool_failure, Scheduling::Error.new(code: 'RESOURCE_NOT_FOUND', message: 'Resource not found',
-                                                                           status: :not_found, details: { reason: 'unknown_resource' }))
+                                                                            status: :not_found, details: { reason: 'unknown_resource' }))
       bad_ids = reader.send(:scheduling_tool_failure, Scheduling::Error.new(code: 'INVALID_RESOURCE_IDS', message: 'resource_ids must be integers',
-                                                                           status: :unprocessable_content,
-                                                                           details: { field: 'resource_ids', reason: 'invalid_resource_ids' }))
+                                                                            status: :unprocessable_content,
+                                                                            details: { field: 'resource_ids', reason: 'invalid_resource_ids' }))
 
       [missing, bad_ids].each { |failure| expect(read_only_wrapper.call(result: failure)).not_to be_a(RubyLLM::Tool::Halt) }
       expect(context_wrapper.context).not_to have_key(:technical_failure)

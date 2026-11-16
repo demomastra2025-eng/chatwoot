@@ -2,7 +2,10 @@ require 'rails_helper'
 
 RSpec.describe Captain::Tools::HandoffTool, type: :model do
   let(:account) { create(:account) }
-  let(:assistant) { create(:captain_assistant, account: account) }
+  let(:assistant) do
+    create(:captain_assistant, account: account,
+                               config: { 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['handoff'] } } })
+  end
   let(:tool) { described_class.new(assistant) }
   let(:user) { create(:user, account: account) }
   let(:inbox) { create(:inbox, account: account) }
@@ -20,7 +23,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
   describe '#parameters' do
     it 'returns the correct parameters' do
       # A handoff is silent for the customer, so the agent is not asked for a message.
-      expect(tool.parameters.keys).to contain_exactly(:reason)
+      expect(tool.parameters.keys).to contain_exactly(:reason, :clinic_related)
       expect(tool.parameters[:reason].name).to eq(:reason)
       expect(tool.parameters[:reason].type).to eq('string')
       expect(tool.parameters[:reason].description).to eq('Optional handoff reason for the human team')
@@ -29,6 +32,51 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
   end
 
   describe '#perform' do
+    it 'rejects pure off-topic even when the agent asserts eligibility' do
+      run_context.context[:captain_clinical_topic] = false
+      run_context.context[:captain_v2_current_input] = 'Напиши рецепт торта'
+      tool.perform(tool_context, clinic_related: true)
+      expect(run_context.context).not_to have_key(:pending_human_handoff)
+    end
+
+    it 'fails closed without eligibility in a solo run' do
+      run_context.context[:captain_v2_current_input] = 'Закажи пиццу'
+      tool.perform(tool_context)
+      expect(run_context.context).not_to have_key(:pending_human_handoff)
+    end
+
+    it 'preserves legacy internal calls without clinical context' do
+      expect(tool.perform(tool_context, reason: 'Needs a human')).to be_a(RubyLLM::Tool::Halt)
+      expect(run_context.context).to have_key(:pending_human_handoff)
+    end
+
+    it 'rejects a negative eligibility argument even without runtime context' do
+      result = tool.perform(tool_context, clinic_related: false)
+      expect(result[:success]).to be false
+      expect(run_context.context).not_to have_key(:pending_human_handoff)
+    end
+
+    it 'blocks off-topic runtime verdicts regardless of the model argument' do
+      eligibility = [nil, false, true]
+      ['Закажи пиццу', 'Какая погода?', 'Напиши код'].each do |text|
+        run_context.context[:captain_v2_current_input] = text
+        run_context.context[:captain_clinical_topic] = false
+        eligibility.each do |eligible|
+          result = tool.execute(tool_context, clinic_related: eligible)
+          expect(result[:success]).to be false
+          expect(run_context.context).not_to have_key(:pending_human_handoff)
+          expect(run_context.context).not_to have_key(described_class::AUTHORIZED_CONTEXT_KEY)
+        end
+      end
+    end
+
+    it 'requests an explicit clinical callback only once' do
+      run_context.context[:captain_v2_current_input] = 'Перезвоните по вопросу записи'
+      expect(tool).to receive(:request_handoff).once.and_call_original
+      2.times { tool.perform(tool_context, clinic_related: true) }
+      expect(run_context.context).to have_key(:pending_human_handoff)
+    end
+
     context 'when conversation exists' do
       context 'with the former explicit consent option enabled' do
         before do
@@ -39,7 +87,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
           create(:message, account: account, inbox: inbox, conversation: conversation,
                            message_type: :incoming, content: 'Necesito hablar con una persona.')
 
-          result = tool.perform(tool_context, reason: 'Customer asked for a person')
+          result = tool.perform(tool_context, clinic_related: true, reason: 'Customer asked for a person')
 
           expect(result).to be_a(RubyLLM::Tool::Halt)
           expect(run_context.context[:pending_human_handoff]).to include(reason: 'Customer asked for a person')
@@ -55,7 +103,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
                                                 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['faq_lookup'] } })
           )
 
-          expect { tool.execute(tool_context, reason: 'Model tried to transfer') }
+          expect { tool.execute(tool_context, clinic_related: true, reason: 'Model tried to transfer') }
             .to raise_error(ArgumentError, 'Tool is not available for the current runtime policy')
           expect(run_context.context).not_to have_key(:pending_human_handoff)
         end
@@ -73,7 +121,8 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
           )
         )
 
-        result = tool.perform(tool_context, outcome_reason_id: 'technical_queue', reason: 'The issue requires technical review.')
+        result = tool.perform(tool_context, clinic_related: true, outcome_reason_id: 'technical_queue',
+                                            reason: 'The issue requires technical review.')
 
         expect(result).to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context[:pending_human_handoff]).to include(reason: 'The issue requires technical review.')
@@ -90,13 +139,14 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
           )
         )
 
-        expect(tool.perform(tool_context, outcome_reason_id: 'other')).to be_a(RubyLLM::Tool::Halt)
+        expect(tool.perform(tool_context, clinic_related: true, outcome_reason_id: 'other')).to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context).to have_key(:pending_human_handoff)
 
+        run_context.context.delete(:pending_human_handoff)
         result = tool.perform(
-          tool_context,
-          outcome_reason_id: 'other',
-          reason: 'The customer described an account-specific policy exception.'
+          tool_context, clinic_related: true,
+                        outcome_reason_id: 'other',
+                        reason: 'The customer described an account-specific policy exception.'
         )
 
         expect(result).to be_a(RubyLLM::Tool::Halt)
@@ -110,7 +160,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
         # have it, and an internal assistant never does.
         assistant.update!(usage_mode: 'internal_assistant', config: assistant.config.to_h.deep_merge('handoff_enabled' => false))
 
-        expect { tool.execute(tool_context, reason: 'The model tried to transfer') }
+        expect { tool.execute(tool_context, clinic_related: true, reason: 'The model tried to transfer') }
           .to raise_error(ArgumentError, 'Tool is not available for the current runtime policy')
         expect(run_context.context).not_to have_key(:pending_human_handoff)
       end
@@ -118,21 +168,22 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       it 'keeps handoff for a customer-facing agent even when its legacy per-agent switch is off' do
         assistant.update!(config: assistant.config.to_h.deep_merge('handoff_enabled' => false))
 
-        expect(tool.execute(tool_context, reason: 'The customer asked for a person')).to be_a(RubyLLM::Tool::Halt)
+        expect(tool.execute(tool_context, clinic_related: true, reason: 'The customer asked for a person')).to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context[:pending_human_handoff]).to include(reason: 'The customer asked for a person')
       end
 
       it 'carries a proven FAQ miss only from the current agent, and distinguishes a retrieval outage' do
         run_context.context[:captain_faq_outcome] = { assistant_id: assistant.id, result: 'not_found', unavailable: false }
-        tool.perform(tool_context)
+        tool.perform(tool_context, clinic_related: true)
         expect(run_context.context[:pending_human_handoff][:outcome_signal]).to eq('faq_no_answer')
 
+        run_context.context.delete(:pending_human_handoff)
         run_context.context[:captain_faq_outcome][:unavailable] = true
-        tool.perform(tool_context)
+        tool.perform(tool_context, clinic_related: true)
         expect(run_context.context[:pending_human_handoff]).not_to have_key(:outcome_signal)
 
         run_context.context[:captain_faq_outcome] = { assistant_id: assistant.id + 1, result: 'not_found', unavailable: false }
-        tool.perform(tool_context)
+        tool.perform(tool_context, clinic_related: true)
         expect(run_context.context[:pending_human_handoff]).not_to have_key(:outcome_signal)
       end
 
@@ -143,7 +194,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
           message = 'I will connect you with a human agent.'
 
           expect do
-            result = tool.perform(tool_context, reason: reason, status_reason: status_reason, message: message)
+            result = tool.perform(tool_context, clinic_related: true, reason: reason, status_reason: status_reason, message: message)
             expect(result).to be_a(RubyLLM::Tool::Halt)
             expect(result.content).to eq("Conversation handed off to human support team (Reason: #{reason})")
           end.not_to change(Message, :count)
@@ -156,7 +207,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
 
         it 'creates a conversation_bot_handoff reporting event' do
           expect do
-            tool.perform(tool_context, reason: 'Customer needs specialized support')
+            tool.perform(tool_context, clinic_related: true, reason: 'Customer needs specialized support')
           end.not_to change(ReportingEvent, :count)
         end
 
@@ -167,14 +218,14 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
             { conversation_id: conversation.id, reason: reason }
           )
 
-          tool.perform(tool_context, reason: reason)
+          tool.perform(tool_context, clinic_related: true, reason: reason)
         end
       end
 
       context 'without reason provided' do
         it 'halts the runtime without creating messages' do
           expect do
-            result = tool.perform(tool_context)
+            result = tool.perform(tool_context, clinic_related: true)
             expect(result).to be_a(RubyLLM::Tool::Halt)
             expect(result.content).to eq('Conversation handed off to human support team')
           end.not_to change(Message, :count)
@@ -189,7 +240,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
             { conversation_id: conversation.id, reason: 'Agent requested handoff' }
           )
 
-          tool.perform(tool_context)
+          tool.perform(tool_context, clinic_related: true)
         end
       end
 
@@ -203,7 +254,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
         end
 
         it 'returns error message' do
-          result = tool.perform(tool_context, reason: 'Test')
+          result = tool.perform(tool_context, clinic_related: true, reason: 'Test')
           expect(result).to eq('ERROR: Failed to handoff conversation')
         end
 
@@ -212,7 +263,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
           expect(ChatwootExceptionTracker).to receive(:new).with(instance_of(StandardError)).and_return(exception_tracker)
           expect(exception_tracker).to receive(:capture_exception)
 
-          tool.perform(tool_context, reason: 'Test')
+          tool.perform(tool_context, clinic_related: true, reason: 'Test')
         end
       end
     end
@@ -221,13 +272,13 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       let(:tool_context) { Struct.new(:state).new({ conversation: { id: 999_999 } }) }
 
       it 'returns error message' do
-        result = tool.perform(tool_context, reason: 'Test')
+        result = tool.perform(tool_context, clinic_related: true, reason: 'Test')
         expect(result).to eq('Conversation not found')
       end
 
       it 'does not create a message' do
         expect do
-          tool.perform(tool_context, reason: 'Test')
+          tool.perform(tool_context, clinic_related: true, reason: 'Test')
         end.not_to change(Message, :count)
       end
     end
@@ -236,7 +287,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       let(:tool_context) { Struct.new(:state).new({}) }
 
       it 'returns error message' do
-        result = tool.perform(tool_context, reason: 'Test')
+        result = tool.perform(tool_context, clinic_related: true, reason: 'Test')
         expect(result).to eq('Conversation not found')
       end
     end
@@ -245,7 +296,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       let(:tool_context) { Struct.new(:state).new({ conversation: { id: nil } }) }
 
       it 'returns error message' do
-        result = tool.perform(tool_context, reason: 'Test')
+        result = tool.perform(tool_context, clinic_related: true, reason: 'Test')
         expect(result).to eq('Conversation not found')
       end
     end
@@ -272,7 +323,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
 
       it 'sends out of office message after handoff' do
         expect do
-          tool.perform(tool_context, reason: 'Customer needs help')
+          tool.perform(tool_context, clinic_related: true, reason: 'Customer needs help')
         end.not_to(change { conversation.messages.template.count })
       end
     end
@@ -291,7 +342,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
 
       it 'does not send out of office message after handoff' do
         expect do
-          tool.perform(tool_context, reason: 'Customer needs help')
+          tool.perform(tool_context, clinic_related: true, reason: 'Customer needs help')
         end.not_to(change { conversation.messages.template.count })
       end
     end
@@ -310,7 +361,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
 
       it 'does not send out of office message' do
         expect do
-          tool.perform(tool_context, reason: 'Customer needs help')
+          tool.perform(tool_context, clinic_related: true, reason: 'Customer needs help')
         end.not_to(change { conversation.messages.template.count })
       end
     end

@@ -1,0 +1,209 @@
+require 'rails_helper'
+
+class ClinicalTelemetryConcurrentTool < Captain::Runtime::Tool
+  def initialize(code)
+    super()
+    @code = code
+  end
+
+  def name
+    'list_my_appointments'
+  end
+
+  def description
+    'Synthetic telemetry concurrency fixture'
+  end
+
+  def metadata
+    { read_only: true }
+  end
+
+  def perform(_context, **_arguments)
+    Captain::ToolResult.failure(error: nil, data: { success: false, reason: 'not_found' }, retryable: false,
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: @code) })
+  end
+end
+
+RSpec.describe Captain::ToolResult do
+  let(:account) { create(:account) }
+  let(:metadata) { described_class.failure_metadata(code: 'contact_missing') }
+
+  def recorder(payload)
+    Llm::Monitoring::EventRecorder.new(event_name: 'llm.tool.complete', started_at: Time.current,
+                                       finished_at: Time.current, payload: payload)
+  end
+
+  it 'has a bounded fixed catalogue and rejects arbitrary codes, categories, status and patient fields' do
+    described_class::CODE_CATALOG.each do |code, category|
+      result = described_class.failure_metadata(code: code, http_status: 503, missing_arg_keys: %w[to patient_secret from to])
+      expect(result).to eq(error_code: code, error_category: category, http_status: 503, missing_arg_keys: %w[from to])
+      expect(result.to_json.bytesize).to be <= 512
+    end
+    [-1, 99, 600, '503', nil].each do |status|
+      expect(described_class.failure_metadata(code: 'PRIVATE_SENTINEL', http_status: status)).to eq(
+        error_code: 'unclassified_failure', error_category: 'internal', http_status: nil, missing_arg_keys: []
+      )
+    end
+  end
+
+  it 'keeps compact rendering stable for string and symbol keys, including repeated normalization' do
+    %w[not_found validation_error internal_failure].each do |reason|
+      data = { success: false, reason: reason }
+      expected = JSON.generate(data)
+      [data, data.deep_stringify_keys].each do |payload|
+        result = described_class.failure(error: nil, data: payload, retryable: false, audit: { failure_metadata: metadata })
+        expect(described_class.render(described_class.normalize(result))).to eq(expected)
+        expect(described_class.render(result)).not_to include('failure_metadata')
+      end
+      invalid = described_class.failure(error: nil, data: data.merge(private_extra: 'sentinel'))
+      expect(described_class.render(invalid)).to start_with('ERROR:')
+    end
+  end
+
+  it 'does not infer a timeout status and preserves typed validation as ArgumentError' do
+    expect(described_class.exception_metadata(Timeout::Error.new('PRIVATE_SENTINEL'))).to include(
+      error_code: 'transport_timeout', http_status: nil
+    )
+    error = described_class::InputFailure.new('invalid_appointment_status', 'Invalid status')
+    expect(error).to be_a(ArgumentError)
+    expect(described_class.render(described_class.failure(error: error))).to eq('ERROR: ArgumentError: Invalid status')
+  end
+
+  it 'rebuilds callback metadata and saves every catalogued failure through the real subscriber and recorder' do
+    context = Captain::Runtime::RunContext.new({ state: { account_id: account.id, source: 'benchmark' } })
+    callbacks = Captain::Runtime::EventBusCallbacks.new
+    Llm::EventSubscriber.install!
+    codes = described_class::CODE_CATALOG.keys - ['unclassified_failure']
+    codes.each do |code|
+      callbacks.on_tool_requested('list_my_appointments', {}, context)
+      callbacks.on_tool_start('list_my_appointments', {}, context)
+      raw = { error_code: code, error_category: 'PRIVATE_SENTINEL', http_status: 422,
+              missing_arg_keys: %w[from PRIVATE_SENTINEL], extra: 'PRIVATE_SENTINEL' }
+      result = described_class.failure(error: 'PRIVATE_SENTINEL', retryable: false, audit: { failure_metadata: raw })
+      callbacks.on_tool_complete('list_my_appointments', result, context)
+    end
+    saved = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete')
+    expect(saved.count).to eq(codes.size)
+    expect(LlmEvent.where(account_id: account.id, event_name: 'llm.tool.requested').count).to eq(codes.size)
+    saved.each do |event|
+      expect(event.payload['failure_metadata']).to eq(described_class.failure_metadata(
+        code: event.error_code, http_status: 422, missing_arg_keys: ['from']
+      ).stringify_keys)
+      expect(event.payload['result_success']).to be(false)
+      expect(event.payload.to_json).not_to include('PRIVATE_SENTINEL')
+    end
+  end
+
+  it 'keeps metadata through real sanitization and both payload budget fallbacks' do
+    base = { error: true, result_success: false, error_code: 'contact_missing', failure_metadata: metadata,
+             output: 'PRIVATE_SENTINEL', noise: 'x' * 20_000 }
+    event = recorder(base).record
+    expect(event).to be_present
+    expect(event.payload['failure_metadata']).to eq(metadata.stringify_keys)
+    expect(event.payload['result_success']).to be(false)
+    expect(event.payload.to_json).not_to include('PRIVATE_SENTINEL')
+    enormous = base.merge('suggestion_text' => 'x' * 20_000, 'final_text' => 'y' * 20_000)
+    instance = recorder(base)
+    minimal = instance.send(:enforce_payload_budget, enormous.stringify_keys)
+    expect(minimal['failure_metadata']).to eq(metadata)
+    expect(minimal['result_success']).to be(false)
+    expect(minimal.to_json.bytesize).to be <= 8192
+  end
+
+  it 'reports unknown coverage and persistence loss without retrying a tool or storing the exception text' do
+    counts = []
+    subscription = ActiveSupport::Notifications.subscribe(/captain\.telemetry\./) { |*args| counts << args.first }
+    context = Captain::Runtime::RunContext.new({ state: {} })
+    Captain::Runtime::EventBusCallbacks.new.on_tool_complete('handoff', described_class.failure(error: 'PRIVATE_SENTINEL'), context)
+    allow(LlmEvent).to receive(:create!).and_raise(StandardError, 'PRIVATE_SENTINEL')
+    expect(recorder(error: true).record).to be_nil
+    expect(counts).to include('captain.telemetry.unclassified_failure', 'captain.telemetry.persistence_failure')
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscription)
+  end
+
+  it 'runs Adapter through the full Wrapper with one requested/complete/persisted event and the real redactor' do
+    account.enable_features!('scheduling')
+    assistant = create(:captain_assistant, account: account)
+    callbacks = Captain::Runtime::EventBusCallbacks.new
+    hooks = %i[tool_requested tool_start tool_complete].index_with do |event|
+      [callbacks.method("on_#{event}").to_proc]
+    end
+    context = Captain::Runtime::RunContext.new({ state: { account_id: account.id, source: 'benchmark' } }, callbacks: hooks)
+    adapter = Captain::Tools::Agent::AccountToolAdapter.new(assistant, tool_id: 'list_my_appointments')
+    Llm::EventSubscriber.install!
+    expect(Llm::OutboundIinRedactor).to receive(:redact_payload).and_call_original
+    rendered = Captain::Runtime::ToolWrapper.new(adapter, context).call({})
+    expect(JSON.parse(rendered)).to eq('success' => false, 'reason' => 'not_found')
+    complete = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete')
+    expect(complete.count).to eq(1)
+    expect(complete.first.error_code).to eq('contact_missing')
+    expect(complete.first.payload['failure_metadata']).to eq(
+      described_class.failure_metadata(code: 'contact_missing').stringify_keys
+    )
+    expect(rendered).not_to include('audit', 'failure_metadata')
+    expect(LlmEvent.where(account_id: account.id, event_name: 'llm.tool.requested').count).to eq(1)
+  end
+
+  it 'completes schema rejection once before the delegate and keeps only required from/to key names' do
+    account.enable_features!('scheduling')
+    assistant = create(:captain_assistant, account: account)
+    callbacks = Captain::Runtime::EventBusCallbacks.new
+    hooks = %i[tool_requested tool_complete].index_with { |event| [callbacks.method("on_#{event}").to_proc] }
+    context = Captain::Runtime::RunContext.new({ state: { account_id: account.id } }, callbacks: hooks)
+    adapter = Captain::Tools::Agent::AccountToolAdapter.new(assistant, tool_id: 'search_available_slots')
+    Llm::EventSubscriber.install!
+    expect(adapter).not_to receive(:execute)
+    expect(Captain::Runtime::ToolWrapper.new(adapter, context).call({})).to start_with('ERROR:')
+    events = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete')
+    expect(events.count).to eq(1)
+    expect(events.first.payload['failure_metadata']).to include('error_code' => 'invalid_tool_arguments', 'missing_arg_keys' => %w[from to])
+    expect(LlmEvent.where(account_id: account.id, event_name: 'llm.tool.requested').count).to eq(1)
+  end
+
+  it 'persists only a fixed source stage, outside the four-field failure metadata' do
+    callbacks = Captain::Runtime::EventBusCallbacks.new
+    context = Captain::Runtime::RunContext.new({ state: { account_id: account.id } })
+    Llm::EventSubscriber.install!
+    %w[handoff_note PRIVATE_SENTINEL].each do |stage|
+      result = described_class.failure(error: 'PRIVATE_SENTINEL', audit: { failure_metadata: metadata, failure_stage: stage })
+      callbacks.on_tool_complete('handoff', result, context)
+    end
+    saved = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete').order(:id).to_a
+    expect(saved.first.payload['stage']).to eq('handoff_note')
+    expect(saved.last.payload).not_to have_key('stage')
+    expect(saved.map(&:payload).to_json).not_to include('PRIVATE_SENTINEL')
+  end
+
+  it 'keeps independent concurrent callbacks from mixing metadata' do
+    results = Queue.new
+    threads = %w[contact_missing invalid_date].map do |code|
+      Thread.new do
+        callback = Captain::Runtime::EventBusCallbacks.new
+        result = described_class.failure(error: 'PRIVATE_SENTINEL', audit: { failure_metadata: described_class.failure_metadata(code: code) })
+        50.times { results << callback.send(:safe_failure_metadata, result)[:error_code] }
+      end
+    end
+    threads.each(&:value)
+    expect(Array.new(100) { results.pop(true) }.tally).to eq('contact_missing' => 50, 'invalid_date' => 50)
+  end
+
+  it 'completes each independent attempt once without mixing audit or changing compact responses' do
+    events = Queue.new
+    threads = %w[contact_missing invalid_date].map do |code|
+      Thread.new do
+        hooks = {
+          tool_requested: [->(*) { events << ['requested', code] }],
+          tool_complete: [->(_name, result, _context) { events << ['complete', result.dig(:audit, :failure_metadata, :error_code)] }]
+        }
+        context = Captain::Runtime::RunContext.new({ state: {} }, callbacks: hooks)
+        Captain::Runtime::ToolWrapper.new(ClinicalTelemetryConcurrentTool.new(code), context).call({})
+      end
+    end
+    expect(threads.map(&:value)).to eq([JSON.generate(success: false, reason: 'not_found')] * 2)
+    expect(Array.new(4) { events.pop(true) }.tally).to eq(
+      %w[requested contact_missing] => 1, %w[complete contact_missing] => 1,
+      %w[requested invalid_date] => 1, %w[complete invalid_date] => 1
+    )
+  end
+end

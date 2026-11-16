@@ -2,7 +2,10 @@ require 'rails_helper'
 
 RSpec.describe Captain::Tools::BasePublicTool do
   let(:account) { create(:account) }
-  let(:assistant) { create(:captain_assistant, account: account) }
+  let(:assistant) do
+    create(:captain_assistant, account: account,
+                               config: { 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['handoff'] } } })
+  end
   let(:conversation) { create(:conversation, account: account, status: :pending) }
   let(:run_context) do
     instance_double(

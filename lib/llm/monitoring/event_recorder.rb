@@ -59,6 +59,7 @@ class Llm::Monitoring::EventRecorder
   PERSISTED_PAYLOAD_MAX_BYTES = 8.kilobytes
   DISPLAY_ID_COLUMN_RANGE = (-2_147_483_648..2_147_483_647)
   ESSENTIAL_PAYLOAD_KEYS = %w[
+    failure_metadata result_success
     canonical_event_name event_name_alias error_class error_code failure_mode openrouter_generation_id parent_request_id
     run_source from_agent_id to_agent_id participants outcome part_id part_version executor_agent_id state
     lane inline acted mutations_succeeded mutations_failed mutations_unknown tools_called turns duration_ms stage mutating
@@ -106,6 +107,7 @@ class Llm::Monitoring::EventRecorder
     @started_at = started_at
     @finished_at = finished_at
     payload = payload.to_h.stringify_keys
+    payload = payload.slice('failure_metadata', 'result_success', 'error_code').merge(payload) if @event_name == 'llm.tool.complete'
     if %w[provider_response outer_request].include?(payload['usage_scope'])
       payload = payload.slice(*CHAT_ACCOUNTING_KEYS).merge(payload.except(*CHAT_ACCOUNTING_KEYS))
     end
@@ -121,7 +123,12 @@ class Llm::Monitoring::EventRecorder
     project_conversation_timeline(event)
     event
   rescue StandardError => e
-    Rails.logger.warn("[Llm::Monitoring::EventRecorder] Failed to persist #{@event_name}: #{e.class}: #{e.message}")
+    if @event_name == 'llm.tool.complete'
+      ActiveSupport::Notifications.instrument('captain.telemetry.persistence_failure', count: 1)
+      Rails.logger.warn('[Llm::Monitoring::EventRecorder] Tool completion persistence failed')
+    else
+      Rails.logger.warn("[Llm::Monitoring::EventRecorder] Failed to persist #{@event_name}: #{e.class}: #{e.message}")
+    end
     nil
   end
 
@@ -265,7 +272,7 @@ class Llm::Monitoring::EventRecorder
 
   def minimal_payload(original_payload, budgeted_payload)
     minimal = budgeted_payload.slice(
-      'error_code',
+      'failure_metadata', 'result_success', 'error_code', 'stage',
       'payload_bytes',
       'payload_budget_bytes',
       'project_case_id',

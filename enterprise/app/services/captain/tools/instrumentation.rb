@@ -34,7 +34,8 @@ module Captain::Tools::Instrumentation
       audit_tool_execution(arguments: args, result: result)
       result
     rescue Llm::SafetyPolicy::UnsafeContentError, Llm::SafetyPolicy::UnavailableError => e
-      message = tool_failure(Captain::ToolSafety.blocked_message(stage: e.stage, error: e))
+      message = Captain::ToolResult.failure(error: Captain::ToolSafety.blocked_message(stage: e.stage, error: e),
+                                            audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: safety_failure_code(e)) })
       audit_tool_execution(arguments: args, result: message, error: e)
       message
     end
@@ -44,6 +45,12 @@ module Captain::Tools::Instrumentation
   end
 
   private
+
+  def safety_failure_code(error)
+    return 'safety_unavailable' if error.is_a?(Llm::SafetyPolicy::UnavailableError)
+
+    error.stage.to_s == 'tool_arguments' ? 'safety_arguments_blocked' : 'safety_result_blocked'
+  end
 
   def detokenize_iin_arguments?
     Llm::IinTokenVault.detokenizable_tool?(self)
@@ -74,15 +81,15 @@ module Captain::Tools::Instrumentation
       user: @user
     )
 
-    tool_failure(
-      ArgumentError.new(
+    Captain::ToolResult.failure(
+      error: ArgumentError.new(
         Captain::ToolPolicy.execution_error_message(
           tool_definition,
           assistant: assistant,
           scope_name: tool_scope_name,
           user: @user
         )
-      )
+      ), audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_policy_denied') }
     )
   end
 
@@ -100,7 +107,8 @@ module Captain::Tools::Instrumentation
 
   def inactive_tool_result
     message = account_administrator? ? inactive_tool_error_message : 'Account administrator permission is required'
-    tool_failure(ArgumentError.new(message))
+    Captain::ToolResult.failure(error: ArgumentError.new(message),
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_inactive') })
   end
 
   def tool_instrumentation_params(arguments)

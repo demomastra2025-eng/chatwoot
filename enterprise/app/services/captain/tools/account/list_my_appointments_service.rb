@@ -13,12 +13,19 @@ class Captain::Tools::Account::ListMyAppointmentsService < Captain::Tools::Accou
   param :offset, type: :number, desc: 'Number of records to skip', required: false
 
   def execute(**filters)
-    return formatted_payload(success: false, reason: 'not_found') if current_contact.blank?
+    if current_contact.blank?
+      return Captain::ToolResult.failure(error: nil, data: { success: false, reason: 'not_found' }, retryable: false,
+                                         audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'contact_missing') })
+    end
 
+    failure_stage = 'list_query'
     context = Captain::AppointmentContext.new(account: account, conversation: current_conversation)
-    formatted_payload(with_access_tokens(context.list(**filters)))
+    payload = context.list(**filters) { |stage| failure_stage = stage }
+    failure_stage = 'access_token'
+    formatted_payload(with_access_tokens(payload))
   rescue StandardError => e
-    formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e))
+    Captain::ToolResult.failure(error: nil, data: Captain::Tools::Agent::AppointmentResult.failure(e), retryable: false,
+                                audit: { failure_metadata: Captain::ToolResult.exception_metadata(e), failure_stage: failure_stage || 'list_query' })
   end
 
   def active?

@@ -11,7 +11,21 @@ RSpec.describe Captain::Tools::Account::ListMyAppointmentsService do
 
   def call_tool(**arguments)
     adapter = Captain::Tools::Agent::AccountToolAdapter.new(assistant, tool_id: 'list_my_appointments')
-    JSON.parse(adapter.execute(tool_context, **arguments))
+    JSON.parse(Captain::ToolResult.render(adapter.execute(tool_context, **arguments)))
+  end
+
+  it 'declares each invalid filter at its validator before compact formatting' do
+    adapter = Captain::Tools::Agent::AccountToolAdapter.new(assistant, tool_id: 'list_my_appointments')
+    {
+      { status: 'invalid' } => 'invalid_appointment_status',
+      { date_from: '2026-02-30' } => 'invalid_appointment_date',
+      { date_from: '2026-11-15', date_to: '2026-11-14' } => 'invalid_appointment_date_range',
+      { limit: -1 } => 'invalid_appointment_pagination'
+    }.each do |arguments, code|
+      result = adapter.execute(tool_context, **arguments)
+      expect(result.dig(:audit, :failure_metadata, :error_code)).to eq(code)
+      expect(JSON.parse(Captain::ToolResult.render(result))).to include('reason' => 'validation_error', 'error_class' => 'business')
+    end
   end
 
   it 'returns the appointments of the current contact across conversations, without the data of the system' do
@@ -80,6 +94,6 @@ RSpec.describe Captain::Tools::Account::ListMyAppointmentsService do
     expect(call_tool(date_to: '2026-02-30')).to eq('success' => false, 'reason' => 'validation_error', 'error_class' => 'business')
     absent_context = Struct.new(:state, :context).new({ conversation: { id: 2_147_483_647 } }, {})
     adapter = Captain::Tools::Agent::AccountToolAdapter.new(assistant, tool_id: 'list_my_appointments')
-    expect(JSON.parse(adapter.execute(absent_context))).to eq('success' => false, 'reason' => 'not_found')
+    expect(JSON.parse(Captain::ToolResult.render(adapter.execute(absent_context)))).to eq('success' => false, 'reason' => 'not_found')
   end
 end

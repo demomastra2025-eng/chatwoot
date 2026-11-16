@@ -136,8 +136,8 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
       ct_cabinet, mri_cabinet, mri_service = build_diagnostic_cabinets
       result = agent_tool.execute(from: '2026-04-20', to: '2026-04-21', resource_ids: [ct_cabinet.id], service_id: mri_service.id)
 
-      expect(result).to start_with('ERROR:')
-      expect(result).to include('SERVICE_RESOURCE_MISMATCH', 'service_resource_mismatch', 'MRI Cabinet')
+      expect(Captain::ToolResult.render(result)).to start_with('ERROR:')
+      expect(Captain::ToolResult.render(result)).to include('SERVICE_RESOURCE_MISMATCH', 'service_resource_mismatch', 'MRI Cabinet')
       expect(Captain::Runtime::ToolFailure.describe(result)).to include(failure: true, retryable: true)
       expect(Captain::Runtime::ToolFailure.classify(result)).to eq('business')
       expect(Captain::Runtime::ToolFailure.facts(result).dig('details', 'eligible_resources'))
@@ -165,7 +165,7 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
 
       create(:scheduling_service_price, account: account, service: consultation, resource: new_doctor, active: false, price: 20_000)
       rejected = agent_tool.execute(from: '2026-04-20', to: '2026-04-21', resource_ids: [new_doctor.id], service_id: consultation.id)
-      expect(rejected).to include('SERVICE_RESOURCE_MISMATCH')
+      expect(Captain::ToolResult.render(rejected)).to include('SERVICE_RESOURCE_MISMATCH')
     end
   end
 

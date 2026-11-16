@@ -4,6 +4,7 @@ class Captain::Playground::ExecutionBoundary
     session = tool_context.context[:playground_session]
     tainted = Captain::Playground::ExternalToolPolicy.tainted?(state)
     return failure('Legacy Playground execution is blocked; reset the session') if tainted && !session && !opaque_external_tool?(tool)
+
     unless state[:source] == 'playground' || state[:playground].present? || session
       blocked = Captain::Playground::ExternalToolPolicy.failure_if_tainted(state: state) if opaque_external_tool?(tool)
       return blocked if blocked
@@ -24,7 +25,8 @@ class Captain::Playground::ExecutionBoundary
 
     preview = Captain::Playground::ActionApproval.new(session).preview(tool.name.to_s, arguments)
     Captain::ToolResult.failure(error: 'Review and confirm this exact real action in Playground', retryable: false,
-                                data: { code: 'playground_confirmation_required', action_id: preview['id'], delivered: false })
+                                data: { code: 'playground_confirmation_required', action_id: preview['id'], delivered: false },
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'playground_confirmation_required') })
   rescue ArgumentError, Pundit::NotAuthorizedError, ActiveRecord::RecordNotFound, Outbound::PlaygroundDeliveryPolicy::Blocked => e
     failure(e.message)
   end
@@ -39,7 +41,8 @@ class Captain::Playground::ExecutionBoundary
   end
 
   def self.failure(message)
-    Captain::ToolResult.failure(error: message, data: { code: 'playground_policy_blocked', delivered: false }, retryable: false)
+    Captain::ToolResult.failure(error: message, data: { code: 'playground_policy_blocked', delivered: false }, retryable: false,
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'playground_policy_blocked') })
   end
 
   def self.opaque_external_tool?(tool)

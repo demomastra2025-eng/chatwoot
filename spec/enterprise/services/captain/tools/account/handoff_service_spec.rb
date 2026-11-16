@@ -21,6 +21,18 @@ RSpec.describe Captain::Tools::Account::HandoffService do
     end
   end
 
+  it 'keeps the original exception response while identifying failure inside the actual handoff note stage' do
+    conversation.update!(status: 'pending')
+    operations = service.send(:conversation_operations)
+    error = StandardError.new('SYNTHETIC_FAILURE')
+    allow(service).to receive(:conversation_operations).and_return(operations)
+    allow(operations).to receive(:add_private_note).and_raise(error)
+    result = service.execute(reason: 'SYNTHETIC_REQUEST')
+    expect(Captain::ToolResult.render(result)).to eq('ERROR: StandardError: SYNTHETIC_FAILURE')
+    expect(result.dig(:audit, :failure_stage)).to eq('handoff_note')
+    expect(result.dig(:audit, :failure_metadata, :error_code)).to eq('internal_exception')
+  end
+
   context 'with configured open status reasons' do
     let(:conversation) { create(:conversation, account: account, status: 'pending') }
 

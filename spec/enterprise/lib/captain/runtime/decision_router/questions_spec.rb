@@ -25,7 +25,7 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
   it 'asks route_mode and one yes/no question per agent in one call, with the card of the agent in its yes criterion' do
     questions = build(3, current: 20, card: 'УЗИ всех видов').to_h
 
-    expect(questions.keys).to eq(%w[route_mode include_agent_10 include_agent_20 include_agent_30])
+    expect(questions.keys).to eq(%w[route_mode clinical_topic include_agent_10 include_agent_20 include_agent_30])
     expect(questions['route_mode']).to include(instructions: 'ROUTER RULES')
     expect(questions['route_mode'][:criteria].keys).to eq(%w[stay_current route_agent council human_handoff no_reply_needed])
     expect(questions['include_agent_10'][:criteria].keys).to eq(%w[yes no])
@@ -101,6 +101,22 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
       end)
     end
 
+    it 'keeps an explicit human request with the offered agent when staff are unavailable' do
+      router = build(3, human: false, message: 'Соедините с оператором')
+
+      expect(router.mode_keys).not_to include('human_handoff')
+      expect(router.resolve(answered('route_agent', yes: [30])))
+        .to have_attributes(kind: 'agent', key: 'route_agent_30')
+    end
+
+    it 'rejects an unoffered human key in both routing modes' do
+      [:full, :singles].each do |mode|
+        router = build(3, human: false, mode: mode, message: 'Соедините с оператором')
+
+        expect(router.resolve(answered('human_handoff', yes: [30]))).to be_nil
+      end
+    end
+
     it 'routes to the one agent that is yes' do
       expect(questions.resolve(answered('route_agent', yes: [30]))).to have_attributes(kind: 'agent', agent_ids: [30], key: 'route_agent_30')
     end
@@ -123,10 +139,9 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
       expect(build(1, current: 10).resolve(answered('route_agent', all: [10]))).to have_attributes(kind: 'stay', key: 'stay_current')
     end
 
-    it 'keeps the current agent on stay_current whatever the include answers say, and routes to the top agent without one' do
+    it 'keeps the current agent on stay_current and rejects that key when no current agent exists' do
       expect(questions.resolve(answered('stay_current', yes: [10]))).to have_attributes(kind: 'stay', agent_ids: [20], key: 'stay_current')
-      expect(build(3).resolve(answered('stay_current', include_probabilities: { 10 => 0.2, 20 => 0.1, 30 => 0.45 })))
-        .to have_attributes(kind: 'agent', key: 'route_agent_30')
+      expect(build(3).resolve(answered('stay_current', include_probabilities: { 10 => 0.2, 20 => 0.1, 30 => 0.45 }))).to be_nil
     end
 
     it 'holds a council of the agents at 0.5 or more, ids ascending' do
@@ -137,23 +152,23 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
       expect(four.key).to eq('council_10_20_30_40')
     end
 
-    it 'selects all five qualifying agents among fifteen candidates, including the exact 0.5 boundary' do
-      ids = (1..15).map { |index| index * 10 }
-      chosen = [10, 40, 70, 100, 150]
+    it 'selects all five qualifying agents among fourteen candidates, including the exact 0.5 boundary' do
+      ids = (1..14).map { |index| index * 10 }
+      chosen = [10, 40, 70, 100, 140]
       probabilities = ids.index_with { |id| chosen.include?(id) ? 0.5 : 0.49 }
-      router = build(15)
+      router = build(14)
 
       expect(router.to_h.size).to eq(16)
       expect(router.resolve(answered('council', all: ids, include_probabilities: probabilities)).agent_ids).to eq(chosen)
       expect(router.to_h['route_mode'][:criteria]['council']).to include('two to 8 DIFFERENT agents')
     end
 
-    it 'keeps the eight most probable qualifying agents among fifteen, with stable ties and ascending output' do
-      ids = (1..15).map { |index| index * 10 }
+    it 'keeps the eight most probable qualifying agents among fourteen, with stable ties and ascending output' do
+      ids = (1..14).map { |index| index * 10 }
       probabilities = ids.index_with { |id| id >= 100 ? 0.9 : 0.6 }
-      result = build(15).resolve(answered('council', all: ids, include_probabilities: probabilities))
+      result = build(14).resolve(answered('council', all: ids, include_probabilities: probabilities))
 
-      expect(result.agent_ids).to eq([10, 20, 100, 110, 120, 130, 140, 150])
+      expect(result.agent_ids).to eq([10, 20, 30, 100, 110, 120, 130, 140])
     end
 
     it 'routes a council of fewer than two agents to the most probable agent, a stay when that is the current one' do

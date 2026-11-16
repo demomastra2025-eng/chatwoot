@@ -4,7 +4,14 @@ require 'digest'
 require 'json_schemer'
 
 class Captain::Runtime::ToolWrapper
-  class InvalidToolArgumentsError < ArgumentError; end
+  class InvalidToolArgumentsError < ArgumentError
+    attr_reader :missing_arg_keys
+
+    def initialize(message, missing_arg_keys: [])
+      @missing_arg_keys = missing_arg_keys
+      super(message)
+    end
+  end
 
   TOOL_NOT_BOUND_ERROR = 'Tool is not available for the current agent runtime'
   PARALLEL_MUTATING_TOOL_ERROR = 'Only one action tool can run per assistant tool-call batch'
@@ -200,7 +207,7 @@ class Captain::Runtime::ToolWrapper
 
   # An exception of a tool (or of the code around it) is an internal failure: the run ends and staff take over.
   def handle_execution_error(error)
-    failure = Captain::ToolResult.failure(error: error, retryable: false)
+    failure = Captain::ToolResult.failure(error: error, retryable: false, audit: { failure_metadata: Captain::ToolResult.exception_metadata(error) })
     record_mutating_tool_result(failure)
     Captain::OutcomeFacts.record_tool(context_wrapper_context, @tool.name, failure)
     register_technical_failure('tool' => Captain::Runtime::ToolFailure.canonical_name(@tool.name), 'kind' => Captain::Runtime::ToolFailure::TECHNICAL,
@@ -307,7 +314,9 @@ class Captain::Runtime::ToolWrapper
       Captain::ToolResult.failure(
         error: error.message,
         retryable: false,
-        audit: { failure_stage: 'tool_arguments', failure_reason: 'invalid_tool_arguments' }
+        audit: { failure_stage: 'tool_arguments',
+                 failure_metadata: Captain::ToolResult.failure_metadata(code: 'invalid_tool_arguments', missing_arg_keys: error.missing_arg_keys),
+                 failure_reason: 'invalid_tool_arguments' }
       )
     )
   end
@@ -509,7 +518,12 @@ class Captain::Runtime::ToolWrapper
 
     pointer = error['data_pointer'].presence || '/'
     error_type = error['type'].presence || 'schema violation'
-    raise InvalidToolArgumentsError, "Invalid tool arguments at #{pointer}: #{error_type}#{allowed_values_note(error)}"
+    raise InvalidToolArgumentsError.new("Invalid tool arguments at #{pointer}: #{error_type}#{allowed_values_note(error)}",
+                                        missing_arg_keys: missing_argument_keys(schema, args))
+  end
+
+  def missing_argument_keys(schema, args)
+    Array(schema['required']) - args.keys.map(&:to_s)
   end
 
   # A value outside an enum is told with the values the schema allows, so that the model can correct the call.
@@ -758,7 +772,8 @@ class Captain::Runtime::ToolWrapper
 
     Captain::ToolResult.failure(
       error: TOOL_NOT_BOUND_ERROR, retryable: false,
-      audit: { failure_stage: 'tool_execution', failure_reason: 'tool_not_bound', mutation_executed: false }
+      audit: { failure_stage: 'tool_execution', failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_not_bound'),
+               failure_reason: 'tool_not_bound', mutation_executed: false }
     )
   end
 
@@ -837,7 +852,7 @@ class Captain::Runtime::ToolWrapper
       retryable: false,
       audit: {
         failure_stage: 'tool_execution',
-        failure_reason: 'duplicate_failed_tool_call',
+        failure_metadata: Captain::ToolResult.failure_metadata(code: 'duplicate_failed_tool_call'), failure_reason: 'duplicate_failed_tool_call',
         original_error: cached_entry[:error] || cached_entry['error']
       }.compact
     )
@@ -884,7 +899,7 @@ class Captain::Runtime::ToolWrapper
       retryable: false,
       audit: {
         failure_stage: 'tool_execution',
-        failure_reason: 'tool_attempt_limit',
+        failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_attempt_limit'), failure_reason: 'tool_attempt_limit',
         total_attempts: counts[:total],
         identical_attempts: signature_count
       }
@@ -914,7 +929,8 @@ class Captain::Runtime::ToolWrapper
     Captain::ToolResult.failure(
       error: 'This action tool already ran in the current assistant run. Do not retry it with alternate arguments.',
       retryable: false,
-      audit: { failure_stage: 'tool_execution', failure_reason: 'mutation_retry_blocked' }
+      audit: { failure_stage: 'tool_execution', failure_metadata: Captain::ToolResult.failure_metadata(code: 'mutation_retry_blocked'),
+               failure_reason: 'mutation_retry_blocked' }
     )
   end
 
@@ -934,7 +950,8 @@ class Captain::Runtime::ToolWrapper
       error: SUGGESTION_CARD_LIMIT_ERROR,
       data: { status: 'not_prepared', waiting_cards: waiting_suggestion_cards(cards) },
       retryable: false,
-      audit: { failure_stage: 'tool_execution', failure_reason: 'suggestion_card_limit', mutation_executed: false }
+      audit: { failure_stage: 'tool_execution', failure_metadata: Captain::ToolResult.failure_metadata(code: 'suggestion_card_limit'),
+               failure_reason: 'suggestion_card_limit', mutation_executed: false }
     )
   end
 
@@ -1116,7 +1133,7 @@ class Captain::Runtime::ToolWrapper
       retryable: false,
       audit: {
         failure_stage: 'tool_arguments',
-        failure_reason: 'parallel_mutating_tool_call',
+        failure_metadata: Captain::ToolResult.failure_metadata(code: 'parallel_mutating_tool_call'), failure_reason: 'parallel_mutating_tool_call',
         batch_id: current_tool_batch_id,
         existing_tool_calls: mutating_tool_calls_for_current_batch.pluck(:tool_name)
       }
@@ -1162,8 +1179,15 @@ class Captain::Runtime::ToolWrapper
     Captain::ToolResult.failure(
       error: Captain::ToolSafety.blocked_message(stage: e.stage, error: e),
       retryable: false,
-      audit: { failure_stage: e.stage.to_s, failure_reason: e.reason.to_s }
+      audit: { failure_stage: e.stage.to_s, failure_reason: e.reason.to_s,
+               failure_metadata: Captain::ToolResult.failure_metadata(code: safety_error_code(e, stage)) }
     )
+  end
+
+  def safety_error_code(error, stage)
+    return 'safety_unavailable' if error.is_a?(Llm::SafetyPolicy::UnavailableError)
+
+    stage == :tool_arguments ? 'safety_arguments_blocked' : 'safety_result_blocked'
   end
 
   # The runtime guardrails scan tool data only for external tools (see Captain::ToolSafety.external_tool?); built-in system

@@ -1,7 +1,7 @@
 # Detect an affirmative public promise, not a request, quotation or a proposal
 # awaiting approval. This check never performs or authorizes a handoff.
 module Captain::Assistant::HandoffClaim
-  STAFF = '(?:сотрудник\p{L}*|оператор\p{L}*|администратор\p{L}*|менеджер\p{L}*|руководител\p{L}*|человек\p{L}*)'.freeze
+  STAFF = '(?:персонал\p{L}*|коллег\p{L}*|сотрудник\p{L}*|оператор\p{L}*|администратор\p{L}*|менеджер\p{L}*|руководител\p{L}*|человек\p{L}*)'.freeze
   RU_DONE = '(?:передал[аи]?|передан[аоы]?|передаю|перевел[аи]?|переведен[аоы]?|перевожу|' \
             'перенаправил[аи]?|перенаправлен[аоы]?|перенаправляю|переключил[аи]?|переключен[аоы]?|переключаю|' \
             'соединил[аи]?|соединяю|подключил[аи]?|подключаю)'.freeze
@@ -27,9 +27,16 @@ module Captain::Assistant::HandoffClaim
   )
   CONDITIONAL = Regexp.new(
     '(?:если|когда|после.{0,45}(?:подтвержд|соглас)|с вашего разрешения|могу|можем|можно|хотите|' \
-    'would|could|can i|can we|once|after.{0,35}(?:approv|confirm)|if\b|егер|растаган|растау|руксат)', Regexp::IGNORECASE
+    'would|could|can i|can we|once|after.{0,35}(?:approv|confirm)|if\b|егер|каласаныз|растаган|растау|руксат)', Regexp::IGNORECASE
   )
   NEGATED = /(?:не|not|never|жок)\s+(?:\p{L}+\s+){0,2}(?:#{RU_DONE}|#{RU_FUTURE}|transfer|forward|hand|connect)/i
+  STAFF_PROMISE = Regexp.new(
+    "(?:#{STAFF}.{0,70}?(?:уточнит|проверит|перезвонит|позвонит|наберет|свяжется)|" \
+    "(?:уточню|проверю|узнаю).{0,45}?(?:у|с).{0,15}?#{STAFF}|" \
+    '(?:кызметкер|акимши|ариптес)\\p{L}*.{0,70}?(?:нактылайды|тексереди|хабарласады|конырау шалады)|' \
+    '(?:кызметкер|акимши|ариптес)\\p{L}*.{0,45}?(?:нактылаймын|тексеремин|сураймын))', Regexp::IGNORECASE
+  )
+  PROMISE_NEGATION = /(?<!\p{L})(?:не|нет|not|never)(?!\p{L})|(?:нактыламайды|тексермейди|хабарласпайды|шалмайды|нактыламаймын|тексермеймин)/i
   DONE = /\A#{RU_DONE}\z/i
   REPORTED = /(?:оператор|сотрудник|пациент|вы|правил\p{L}*|инструкц\p{L}*).{0,35}(?:сказал|написал|сообщил|указан)/
   OTHER_SUBJECT = /(?<!\p{L})(?:вы|они|он|она|пациент|сотрудник|оператор)(?:\s+\p{L}+){0,2}\s*\z/i
@@ -53,7 +60,9 @@ module Captain::Assistant::HandoffClaim
   end
 
   def affirmative_claim?(sentence)
-    return false if sentence.match?(REPORTED) || sentence.match?(NEGATED)
+    return false if sentence.match?(Regexp.union(REPORTED, NEGATED))
+
+    return staff_promise?(sentence) if sentence.match?(STAFF_PROMISE)
 
     russian = sentence.match(RU_CLAIM)
     return russian_claim?(sentence, russian) if russian
@@ -63,6 +72,10 @@ module Captain::Assistant::HandoffClaim
 
     kazakh = sentence.match(KK_CLAIM)
     kazakh.present? && claim_asserted?(sentence, kazakh, kazakh[0].match?(KK_DONE))
+  end
+
+  def staff_promise?(sentence)
+    !sentence.match?(PROMISE_NEGATION) && claim_asserted?(sentence, sentence.match(STAFF_PROMISE), false)
   end
 
   def russian_claim?(sentence, match)

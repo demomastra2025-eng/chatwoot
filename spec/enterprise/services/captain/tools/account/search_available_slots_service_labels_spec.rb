@@ -46,9 +46,9 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
 
     result = tool.execute(from: from_time.iso8601, to: to_time.iso8601, service_id: service_record.id)
 
-    expect(result).to start_with('ERROR:')
-    expect(result).to include(described_class::RESOURCE_REQUIRED_MESSAGE, 'RESOURCE_REQUIRED', 'resource_required')
-    expect(result).not_to include('Service is not available for the requested specialists')
+    expect(Captain::ToolResult.render(result)).to start_with('ERROR:')
+    expect(Captain::ToolResult.render(result)).to include(described_class::RESOURCE_REQUIRED_MESSAGE, 'RESOURCE_REQUIRED', 'resource_required')
+    expect(Captain::ToolResult.render(result)).not_to include('Service is not available for the requested specialists')
     expect(Captain::Runtime::ToolFailure.classify(result)).to eq('business')
   end
 

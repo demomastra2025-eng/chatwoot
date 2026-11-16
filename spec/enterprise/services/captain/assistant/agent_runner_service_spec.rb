@@ -2800,7 +2800,10 @@ RSpec.describe Captain::Assistant::AgentRunnerService do
       tool_complete_callback = nil
       assistant.update!(config: assistant.config.merge(
         'handoff_requires_explicit_consent' => true,
-        'handoff_consent_reason' => 'Customer requested a human.'
+        'handoff_consent_reason' => 'Customer requested a human.',
+        'capabilities' => assistant.config.fetch('capabilities').deep_merge(
+          'scopes' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['handoff'] } }
+        )
       ))
       create(:captain_inbox, inbox: inbox)
       conversation.update!(status: :pending)
@@ -2833,7 +2836,7 @@ RSpec.describe Captain::Assistant::AgentRunnerService do
       handoff_tool = Captain::Tools::HandoffTool.new(assistant)
       wrapper = Captain::Runtime::ToolWrapper.new(handoff_tool, run_context)
 
-      first_result = wrapper.call(reason: 'Model supplied reason')
+      first_result = wrapper.call(reason: 'Model supplied reason', clinic_related: true)
 
       expect(first_result).to be_a(RubyLLM::Tool::Halt)
       expect(first_result.content).to include('Conversation handed off to human support team')

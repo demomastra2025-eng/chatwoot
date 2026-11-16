@@ -47,11 +47,7 @@ class Captain::Tools::Agent::AccountToolAdapter < Captain::Runtime::Tool
     audit_tool_execution(arguments: params, result: result, runtime_context: runtime_context(tool_context))
     result
   rescue Captain::Tools::Agent::PatientScope::Denied
-    result = if tool_id.in?(%w[get_appointment search_appointments])
-               JSON.generate(success: false, reason: 'not_found')
-             else
-               Captain::Tools::Agent::PatientScope::FAILURE
-             end
+    result = patient_scope_failure
     audit_tool_execution(arguments: {}, result: result, runtime_context: runtime_context(tool_context))
     result
   rescue StandardError => e
@@ -62,6 +58,15 @@ class Captain::Tools::Agent::AccountToolAdapter < Captain::Runtime::Tool
   private
 
   attr_reader :assistant, :tool_id
+
+  def patient_scope_failure
+    result = if tool_id.in?(%w[get_appointment search_appointments])
+               JSON.generate(success: false, reason: 'not_found')
+             else
+               Captain::Tools::Agent::PatientScope::FAILURE
+             end
+    Captain::ToolResult.normalize(result, audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'patient_scope_denied') })
+  end
 
   def detokenize_iin_arguments?
     Llm::IinTokenVault.detokenizable_tool?(account_tool_class)
@@ -82,12 +87,12 @@ class Captain::Tools::Agent::AccountToolAdapter < Captain::Runtime::Tool
       scope_name: Captain::ToolAccess::SCOPE_AGENT
     )
 
-    raise ArgumentError,
-          Captain::ToolPolicy.execution_error_message(
-            tool_definition,
-            assistant: assistant,
-            scope_name: Captain::ToolAccess::SCOPE_AGENT
-          )
+    raise Captain::ToolResult::InputFailure.new('tool_policy_denied',
+                                                Captain::ToolPolicy.execution_error_message(
+                                                  tool_definition,
+                                                  assistant: assistant,
+                                                  scope_name: Captain::ToolAccess::SCOPE_AGENT
+                                                ))
   end
 
   def delegate_class

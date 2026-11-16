@@ -14,6 +14,7 @@ class Captain::Playground::ToolSupport
 
   def self.failure(id)
     Captain::ToolResult.failure(error: "#{id} requires an external service and is unavailable in the isolated Playground",
-      retryable: false, data: { code: for_tool(id), simulated: true, delivered: false })
+                                retryable: false, data: { code: for_tool(id), simulated: true, delivered: false },
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: for_tool(id)) })
   end
 end

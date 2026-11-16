@@ -2,17 +2,20 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
   AUTHORIZED_CONTEXT_KEY = :captain_v2_handoff_authorized_tool_call
 
   description 'Hand off the current conversation to a human team'
+  param :clinic_related, type: 'boolean', desc: 'True only for a clinic-related request or clinical escalation, never a pure off-topic refusal',
+                         required: true
   param :reason, type: 'string', desc: 'Optional handoff reason for the human team', required: false
 
   # The tool writes no customer message. The platform sends the clinic-configured notice when enabled.
   # An older `message` argument is accepted and ignored.
-  def perform(tool_context, reason: nil, **_legacy_options)
-    unless assistant.handoff_enabled? && assistant.selected_agent_tool_ids.include?('handoff')
-      return tool_failure('Handoff tool is not enabled for this assistant')
-    end
+  def perform(tool_context, reason: nil, clinic_related: nil, **_legacy_options)
+    return tool_failure('Handoff tool is not enabled for this assistant') unless handoff_enabled?
 
     conversation = find_conversation(tool_context.state)
     return 'Conversation not found' unless conversation
+
+    preflight = handoff_preflight(tool_context.context, clinic_related)
+    return preflight if preflight
 
     # Log the handoff with reason
     log_tool_usage('tool_handoff', {
@@ -28,6 +31,34 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
   end
 
   private
+
+  def handoff_enabled?
+    assistant.handoff_enabled? && assistant.selected_agent_tool_ids.include?('handoff')
+  end
+
+  def handoff_preflight(context, clinic_related)
+    return clinical_refusal unless clinical_eligible?(context, clinic_related)
+
+    halt('Conversation handoff already requested') if context[:pending_human_handoff]
+  end
+
+  def clinical_refusal
+    Captain::ToolResult.failure(error: 'Handoff requires a clinic-related request', retryable: false,
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_policy_denied') })
+  end
+
+  def clinical_eligible?(context, clinic_related)
+    text = context[:captain_v2_current_input]
+    explicit_clinical = Captain::PatientIntent.human_request?(text) &&
+                        (Captain::PatientIntent.clinic_inquiry?(text) || Captain::PatientIntent.booking_change?(text))
+    return true if explicit_clinical
+    return false if context[:captain_clinical_topic] == false
+
+    return clinic_related == true unless clinic_related.nil?
+
+    # Legacy internal callers have neither the routing verdict nor the required LLM argument.
+    !context.key?(:captain_clinical_topic) && !context.key?(:captain_v2_current_input)
+  end
 
   def request_handoff(tool_context, reason)
     faq_result = tool_context.context[:captain_faq_outcome].to_h

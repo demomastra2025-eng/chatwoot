@@ -99,7 +99,7 @@ class Captain::Runtime::ToolLoopGuard
       retryable: false,
       audit: {
         failure_stage: 'tool_request',
-        failure_reason: 'tool_request_limit',
+        failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_request_limit'), failure_reason: 'tool_request_limit',
         total_requests: counts[:total],
         tool_requests: counts[:by_tool][request_count_key],
         tool_name: @tool_name
@@ -117,7 +117,7 @@ class Captain::Runtime::ToolLoopGuard
       retryable: false,
       audit: {
         failure_stage: 'tool_request',
-        failure_reason: 'tool_budget_exceeded',
+        failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_budget_exceeded'), failure_reason: 'tool_budget_exceeded',
         allowed: allowed,
         attempted: attempted,
         tool_name: canonical_tool_name

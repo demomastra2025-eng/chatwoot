@@ -184,16 +184,19 @@ class Captain::Tools::Operations::ConversationOperations < Captain::Tools::Opera
   end
 
   def handoff(reason: nil, status_reason: nil)
-    raise ArgumentError, 'Current conversation is not available' if conversation.blank?
+    raise Captain::ToolResult::InputFailure.new('handoff_context_missing', 'Current conversation is not available') if conversation.blank?
 
     canonical_status_reason, source = configured_handoff_status_reason(conversation, status_reason, fallback_reason: reason)
+    yield 'handoff_transition' if block_given?
     conversation.bot_handoff!(
       status_reason: canonical_status_reason,
       actor: actor || assistant,
       source: source
     ) do
+      yield 'handoff_note' if block_given?
       add_private_note(note: reason.presence || 'Conversation handed to staff for assistance.')
     end
+    yield 'handoff_reload' if block_given?
     conversation.reload
   end
 

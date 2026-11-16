@@ -34,6 +34,7 @@
 # canonical key of an outcome (stay_current, route_agent_<id>, council_<a>_<b>[_<c>], human_handoff, no_reply_needed, nobody) names
 # the decision in events and in the evaluation harness.
 class Captain::Runtime::DecisionRouter::Questions
+  CLINICAL = 'clinical_topic'
   MODE = 'route_mode'
   STAY = 'stay_current'
   ROUTE = 'route_agent'
@@ -44,7 +45,7 @@ class Captain::Runtime::DecisionRouter::Questions
   YES = 'yes'
   NO = 'no'
   INCLUDE_PREFIX = 'include_agent_'
-  MAX_AGENTS = Llm::OpenRouterDecisionClient::MAX_QUESTIONS - 1
+  MAX_AGENTS = Llm::OpenRouterDecisionClient::MAX_QUESTIONS - 2
   MAX_COUNCIL_AGENTS = Captain::Runtime::PartRegistry::MAX_COUNCIL_PARTS
   MAX_DESCRIPTION = 2000
   HUMAN_DESCRIPTION = 'A live staff member answers now: the patient explicitly asks for a person (administrator, operator, manager, ' \
@@ -89,7 +90,7 @@ class Captain::Runtime::DecisionRouter::Questions
   TEXT
 
   # confidence: the probability of the route_mode key that decided (nil when the model gave none).
-  Outcome = Struct.new(:kind, :agent_ids, :key, :confidence, keyword_init: true)
+  Outcome = Struct.new(:kind, :agent_ids, :key, :confidence, :clinical_topic, keyword_init: true)
 
   # mode: :full (a patient turn) or :singles (a council part that was not its owner's: one agent, staff or nobody, never a council).
   def self.build(snapshot, instructions:, mode: :full)
@@ -109,14 +110,21 @@ class Captain::Runtime::DecisionRouter::Questions
 
   def include_name(agent_id) = "#{INCLUDE_PREFIX}#{agent_id}"
   def agent_ids = @agents.map(&:id)
-  def names = [MODE, *agent_ids.map { |id| include_name(id) }]
+  def names = [MODE, CLINICAL, *agent_ids.map { |id| include_name(id) }]
   def size = names.size
 
   # { name => { criteria: { key => description }, instructions: } } in the order of the call.
   def to_h
-    { MODE => { criteria: mode_criteria, instructions: @instructions } }.merge(@agents.to_h do |agent|
+    questions = { MODE => { criteria: mode_criteria, instructions: @instructions }, CLINICAL => clinical_question }
+    questions.merge(@agents.to_h do |agent|
       [include_name(agent.id), { criteria: include_criteria(agent), instructions: INCLUDE_INSTRUCTIONS }]
     end)
+  end
+
+  def clinical_question
+    { criteria: { YES => 'Medicine, clinic services, doctors, appointments or contact with clinic staff.',
+                  NO => 'Purely unrelated topic, such as cooking, weather or programming; no clinic request.' },
+      instructions: 'Read the latest request with recent dialog. A clinical question without FAQ is still clinical.' }
   end
 
   def mode_keys = mode_criteria.keys
@@ -126,10 +134,14 @@ class Captain::Runtime::DecisionRouter::Questions
   # key. nil only for a route_mode key this call does not offer (the endpoint answers with offered keys only).
   def resolve(answers)
     answers = answers.to_h.transform_keys(&:to_s)
+    @clinical_topic = (answers[CLINICAL].choice == YES if answers[CLINICAL])
     mode = top_mode(answers[MODE])
     resolver = RESOLVERS[mode]
-    outcome = send(resolver, include_probabilities(answers)) if resolver
-    outcome&.tap { |item| item.confidence = probability(answers[MODE], mode) }
+    outcome = resolve_mode(mode, resolver, answers)
+    outcome&.tap do |item|
+      item.confidence = probability(answers[MODE], mode)
+      item.clinical_topic = @clinical_topic
+    end
   end
 
   # The probability of yes of the include question of every agent: { id => 0..1 }.
@@ -144,6 +156,12 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   private
+
+  def resolve_mode(mode, resolver, answers)
+    return human_outcome({}) if @mode == :full && @snapshot.human_available && human_requested?
+
+    send(resolver, include_probabilities(answers)) if resolver && mode_criteria.key?(mode)
+  end
 
   def current_id
     @snapshot.current_agent_id unless @mode == :singles
@@ -162,7 +180,11 @@ class Captain::Runtime::DecisionRouter::Questions
     agent_outcome(likeliest_agent(yes))
   end
 
-  def human_requested? = Captain::PatientIntent.human_request?(@snapshot.latest_message)
+  def human_requested?
+    text = @snapshot.latest_message
+    Captain::PatientIntent.human_request?(text) &&
+      (@clinical_topic != false || Captain::PatientIntent.clinic_inquiry?(text) || Captain::PatientIntent.booking_change?(text))
+  end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live
   # turn runs it for a short courtesy reply or nothing, with no action; a reply suggestion runs no agent. A wrong no_reply silences
@@ -265,7 +287,7 @@ class Captain::Runtime::DecisionRouter::Questions
     probabilities = probabilities_of(answer)
     return probabilities[key] if probabilities.key?(key)
 
-    answer.confidence if answer&.choice == key
+    answer&.confidence if answer&.choice == key
   end
 
   def probabilities_of(answer)

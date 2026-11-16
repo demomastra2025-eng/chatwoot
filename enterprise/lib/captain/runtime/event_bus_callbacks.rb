@@ -4,6 +4,10 @@ require 'digest'
 
 class Captain::Runtime::EventBusCallbacks
   EVENT_BUS_STATE_KEY = :__llm_event_bus
+  FAILURE_STAGES = %w[
+    tool_arguments tool_results tool_execution playground_policy handoff_execute handoff_transition handoff_note
+    handoff_reload handoff_status_lookup list_query list_card access_token
+  ].freeze
 
   def on_run_start(agent_name, input, context_wrapper)
     publish(
@@ -101,6 +105,7 @@ class Captain::Runtime::EventBusCallbacks
       result_size: payload_size(result),
       error: tool_error?(result),
       result_success: normalized_result[:success],
+      **failure_fields(normalized_result),
       # Set only for a success that changed or created nothing (an update that found the appointment as asked, a booking that
       # already exists): the tool did not mutate, which a count of successful mutations must not take for one.
       result_no_change: (true if Captain::ToolResult.no_change?(result)),
@@ -131,16 +136,32 @@ class Captain::Runtime::EventBusCallbacks
 
   private
 
+  def safe_failure_metadata(result)
+    raw = result.dig(:audit, :failure_metadata)
+    raw = raw.is_a?(Hash) ? raw.symbolize_keys : {}
+    metadata = Captain::ToolResult.failure_metadata(code: raw[:error_code], http_status: raw[:http_status],
+                                                    missing_arg_keys: raw[:missing_arg_keys])
+    ActiveSupport::Notifications.instrument('captain.telemetry.unclassified_failure', count: 1) if metadata[:error_code] == 'unclassified_failure'
+    metadata
+  end
+
   def publish(event_name, context_wrapper, payload = {})
     event_payload = base_payload(context_wrapper).merge(payload).compact
-    if event_name == 'chat.runtime_complete'
-      event_payload.except!(*Llm::ChatResponseObserver::USAGE_KEYS.map(&:to_sym), :usage, :generation_id)
-    end
+    event_payload.except!(*Llm::ChatResponseObserver::USAGE_KEYS.map(&:to_sym), :usage, :generation_id) if event_name == 'chat.runtime_complete'
     Llm::EventBus.publish(event_name, event_payload)
   end
 
+  def failure_fields(result)
+    return {} unless result[:success] == false
+
+    metadata = safe_failure_metadata(result)
+    stage = result.dig(:audit, :failure_stage)
+    { error_code: metadata&.dig(:error_code), failure_metadata: metadata, stage: (stage if FAILURE_STAGES.include?(stage)) }
+  end
+
   def base_payload(context_wrapper)
-    state = context_wrapper&.context&.dig(:state) || {}
+    context = context_wrapper&.context || {}
+    state = context[:state] || {}
     conversation = state[:conversation] || {}
 
     {
@@ -153,12 +174,12 @@ class Captain::Runtime::EventBusCallbacks
       channel_type: state[:channel_type],
       source: state[:source],
       run_source: %w[playground benchmark].include?(state[:source].to_s) ? state[:source] : 'live',
-      project_case_id: state[:project_case_id] || context_wrapper&.context&.dig(:project_case_id),
-      current_agent: context_wrapper&.context&.dig(:current_agent),
-      session_id: context_wrapper&.context&.dig(:session_id),
+      project_case_id: state[:project_case_id] || context[:project_case_id],
+      current_agent: context[:current_agent],
+      session_id: context[:session_id],
       # Set in the run of a council part, and in the run of an agent on its own single part.
-      part_id: context_wrapper&.context&.dig(:active_part_id),
-      part_version: context_wrapper&.context&.dig(:active_part_version)
+      part_id: context[:active_part_id],
+      part_version: context[:active_part_version]
     }.merge(trace_payload(context_wrapper))
   end
 

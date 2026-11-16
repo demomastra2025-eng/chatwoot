@@ -107,8 +107,8 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
       it 'rejects a range that ends before it starts' do
         result = service.execute(from: '2026-04-20T11:30:00+05:00', to: '2026-04-20T11:29:00+05:00')
 
-        expect(result).to start_with('ERROR:')
-        expect(result).to include('INVALID_DATE_RANGE')
+        expect(Captain::ToolResult.render(result)).to start_with('ERROR:')
+        expect(Captain::ToolResult.render(result)).to include('INVALID_DATE_RANGE')
       end
     end
 
@@ -123,9 +123,10 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
     it 'answers a specialist name in resource_ids with a business error instead of searching every specialist' do
       result = service.execute(from: from_time.iso8601, to: to_time.iso8601, resource_ids: ['Айгерим'], limit: 1)
 
-      expect(result).to start_with('ERROR:')
-      expect(result).to include('resource_ids takes specialist IDs from search_scheduling_resources', 'INVALID_RESOURCE_IDS', 'business')
-      expect(result).not_to include('INTERNAL_FAILURE')
+      expect(Captain::ToolResult.render(result)).to start_with('ERROR:')
+      expect(Captain::ToolResult.render(result))
+        .to include('resource_ids takes specialist IDs from search_scheduling_resources', 'INVALID_RESOURCE_IDS', 'business')
+      expect(Captain::ToolResult.render(result)).not_to include('INTERNAL_FAILURE')
     end
 
     it 'finds the starts up to the end of the range whose visit ends after it' do
@@ -169,8 +170,9 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
     it 'asks to choose the specialist first instead of searching every specialist for the service' do
       result = execute(service_id: consultation.id)
 
-      expect(result).to start_with('ERROR:')
-      expect(result).to include('Choose the specialist first', 'search_scheduling_resources', 'resource_ids', 'RESOURCE_REQUIRED')
+      expect(Captain::ToolResult.render(result)).to start_with('ERROR:')
+      expect(Captain::ToolResult.render(result))
+        .to include('Choose the specialist first', 'search_scheduling_resources', 'resource_ids', 'RESOURCE_REQUIRED')
       expect(result).not_to match(/\p{Cyrillic}/)
       expect(Captain::Runtime::ToolFailure.describe(result)).to include(retryable: true, code: 'resource_required')
       expect(Captain::Runtime::ToolFailure.classify(result)).to eq('business')
@@ -179,7 +181,7 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
     it 'gives the agent the same answer and infers no service from links when only specialists are given' do
       service.patient_scope = Captain::Tools::Agent::PatientScope.new(assistant: assistant, conversation: conversation)
       travel_to(Time.zone.parse('2026-04-19 12:00:00 +0500')) do
-        expect(execute(service_id: consultation.id)).to include('RESOURCE_REQUIRED')
+        expect(Captain::ToolResult.render(execute(service_id: consultation.id))).to include('RESOURCE_REQUIRED')
 
         payload = JSON.parse(execute(resource_ids: [resource.id], limit: 1))
         expect(payload).not_to include('service', 'service_id')

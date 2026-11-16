@@ -47,7 +47,7 @@ RSpec.describe Captain::Runtime::DecisionRouter do
     answer_chain(chain_answer('route_agent', yes: [84]))
 
     expect(router.decide).to have_attributes(key: 'route_agent_84', kind: 'agent', agent_ids: [84], decided_by: 'perplexity/pplx-decider-v1.2',
-                                             confidence: 0.93, criteria_count: 4, candidate_count: 3, first_message: true, mode: 'turn',
+                                             confidence: 0.93, criteria_count: 5, candidate_count: 3, first_message: true, mode: 'turn',
                                              answers: 'route_mode=route_agent include_agent_84=yes include_agent_119=no include_agent_120=no')
   end
 
@@ -58,7 +58,7 @@ RSpec.describe Captain::Runtime::DecisionRouter do
 
     question = calls.sole
     expect(question).to include(feature: :agent_routing, total_timeout: described_class::Settings::CHAIN_BUDGET_SECONDS, models: nil)
-    expect(question[:question][:questions].keys).to eq(%w[route_mode include_agent_84 include_agent_119 include_agent_120])
+    expect(question[:question][:questions].keys).to eq(%w[route_mode clinical_topic include_agent_84 include_agent_119 include_agent_120])
     expect(question[:question][:questions]['route_mode'][:instructions]).to eq(described_class::INSTRUCTIONS)
     expect(question[:question][:state]).to include(current_agent_id: nil, latest_message: snapshot.latest_message,
                                                    agents: agents.map { |agent| { id: agent.id, label: agent.label, handles: agent.card } })
@@ -81,14 +81,14 @@ RSpec.describe Captain::Runtime::DecisionRouter do
       expect(router.decide).to have_attributes(key: 'council_84_119', kind: 'council', agent_ids: [84, 119], confidence: 0.46)
     end
 
-    it 'gives staff only when human_handoff is the most probable route_mode, at any probability, for a message that asks for a person' do
+    it 'prioritizes an explicit request for available staff regardless of route_mode probability' do
       unsure = { 'route_mode' => { 'human_handoff' => 0.45, 'route_agent' => 0.55 } }.merge(includes(84 => 0.7))
       low = { 'route_mode' => { 'human_handoff' => 0.4, 'route_agent' => 0.35, 'council' => 0.25 } }
       answer_chain(chain_answer('human_handoff', probabilities: unsure), chain_answer('human_handoff', confidence: 0.4, probabilities: low))
       asking = Captain::Runtime::RoutingSnapshot.new(agents: agents, latest_message: 'Соедините с оператором', human_available: true)
       staff_router = described_class.new(asking, account: account)
 
-      expect(staff_router.decide).to have_attributes(key: 'route_agent_84', kind: 'agent')
+      expect(staff_router.decide).to have_attributes(key: 'human_handoff', kind: 'human')
       expect(staff_router.decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: [], confidence: 0.4)
     end
 
@@ -330,7 +330,7 @@ RSpec.describe Captain::Runtime::DecisionRouter do
 
       expect(decision).to have_attributes(key: 'route_agent_120', agent_ids: [120], mode: 'part')
       questions = calls.sole[:question][:questions]
-      expect(questions.keys).to eq(%w[route_mode include_agent_84 include_agent_120])
+      expect(questions.keys).to eq(%w[route_mode clinical_topic include_agent_84 include_agent_120])
       expect(questions['route_mode'][:criteria].keys).to eq(%w[route_agent human_handoff nobody])
       expect(calls.sole[:question][:state][:latest_message]).to eq('сколько стоит септопластика')
     end

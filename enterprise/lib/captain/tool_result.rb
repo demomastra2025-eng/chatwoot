@@ -10,7 +10,96 @@ class Captain::ToolResult
   # a booking that already exists. The call succeeded; no mutation happened.
   NO_CHANGE_STATUSES = %w[unchanged already_booked].freeze
 
+  CODE_CATALOG = {
+    'resource_required' => 'input',
+    'invalid_date' => 'input',
+    'invalid_date_range' => 'input',
+    'invalid_service_id' => 'input',
+    'invalid_resource_ids' => 'input',
+    'invalid_duration' => 'input',
+    'handoff_context_missing' => 'input',
+    'contact_missing' => 'input',
+    'invalid_appointment_status' => 'input',
+    'invalid_appointment_date_range' => 'input',
+    'invalid_appointment_date' => 'input',
+    'invalid_appointment_pagination' => 'input',
+    'invalid_tool_arguments' => 'input',
+    'resource_not_found' => 'catalog',
+    'service_resource_mismatch' => 'catalog',
+    'unknown_service' => 'catalog',
+    'record_not_found' => 'catalog',
+    'db_record_invalid' => 'data',
+    'provider_unavailable' => 'transport',
+    'medelement_availability_unverified' => 'transport',
+    'transport_timeout' => 'transport',
+    'internal_failure' => 'internal',
+    'internal_exception' => 'internal',
+    'db_unavailable' => 'internal',
+    'unclassified_failure' => 'internal',
+    'tool_not_bound' => 'policy',
+    'tool_policy_denied' => 'policy',
+    'tool_inactive' => 'policy',
+    'patient_scope_denied' => 'policy',
+    'playground_policy_blocked' => 'policy',
+    'playground_confirmation_required' => 'policy',
+    'unsupported_external_tool_in_playground' => 'policy',
+    'blocked_external_service' => 'policy',
+    'blocked_no_adapter' => 'policy',
+    'safety_arguments_blocked' => 'safety',
+    'safety_result_blocked' => 'safety',
+    'safety_unavailable' => 'safety',
+    'tool_request_limit' => 'runtime',
+    'tool_budget_exceeded' => 'runtime',
+    'tool_attempt_limit' => 'runtime',
+    'duplicate_failed_tool_call' => 'runtime',
+    'parallel_mutating_tool_call' => 'runtime',
+    'mutation_retry_blocked' => 'runtime',
+    'suggestion_card_limit' => 'runtime',
+    'agent_task_not_active' => 'runtime'
+  }.transform_values(&:freeze).freeze
+
+  class InputFailure < ArgumentError
+    attr_reader :telemetry_code
+
+    def initialize(telemetry_code, message)
+      @telemetry_code = telemetry_code
+      super(message)
+    end
+  end
+
   class << self
+    def failure_metadata(code:, http_status: nil, missing_arg_keys: [])
+      code = 'unclassified_failure' unless CODE_CATALOG.key?(code)
+      status = http_status if http_status.is_a?(Integer) && (100..599).cover?(http_status)
+      { error_code: code, error_category: CODE_CATALOG.fetch(code), http_status: status,
+        missing_arg_keys: Array(missing_arg_keys).select { |key| key.in?(%w[from to]) }.uniq.sort }
+    end
+
+    def exception_metadata(error)
+      code = case error
+             when InputFailure then error.telemetry_code
+             when Scheduling::Error then scheduling_failure_code(error.code)
+             else
+               {
+                 ActiveRecord::RecordNotFound => 'record_not_found', ActiveRecord::RecordInvalid => 'db_record_invalid',
+                 ActiveRecord::ConnectionNotEstablished => 'db_unavailable', ActiveRecord::StatementInvalid => 'db_unavailable',
+                 Timeout::Error => 'transport_timeout', Net::ReadTimeout => 'transport_timeout', Net::OpenTimeout => 'transport_timeout'
+               }.find { |type, _value| error.is_a?(type) }&.last || 'internal_exception'
+             end
+      failure_metadata(code: code, http_status: (error.status if error.is_a?(Scheduling::Error)))
+    end
+
+    def scheduling_failure_code(code)
+      {
+        'RESOURCE_REQUIRED' => 'resource_required', 'RESOURCE_NOT_FOUND' => 'resource_not_found',
+        'SERVICE_RESOURCE_MISMATCH' => 'service_resource_mismatch', 'INVALID_DATE' => 'invalid_date',
+        'INVALID_DATE_RANGE' => 'invalid_date_range', 'INVALID_SERVICE_ID' => 'invalid_service_id',
+        'UNKNOWN_SERVICE' => 'unknown_service', 'INVALID_RESOURCE_IDS' => 'invalid_resource_ids',
+        'INVALID_DURATION' => 'invalid_duration', 'PROVIDER_UNAVAILABLE' => 'provider_unavailable',
+        'MEDELEMENT_AVAILABILITY_UNVERIFIED' => 'medelement_availability_unverified', 'INTERNAL_FAILURE' => 'internal_failure'
+      }.fetch(code, 'unclassified_failure')
+    end
+
     def success(message: nil, data: nil, audit: nil)
       normalize(
         {
@@ -218,13 +307,15 @@ class Captain::ToolResult
     end
 
     def compact_reason_failure?(result)
+      result = result.deep_stringify_keys if result.is_a?(Hash)
       return true if compact_appointment_failure?(result)
 
-      result.is_a?(Hash) && result['success'] == false && result['reason'].in?(%w[
-        time_taken staff_will_help not_found validation_error schedule_not_open
-        invalid_date invalid_date_range invalid_duration invalid_service_id unknown_service medelement_service_unmapped
-        provider_unavailable internal_failure
-      ]) && (result.keys - %w[success reason last_available_date code correction field error_class]).empty?
+      return false unless result.is_a?(Hash) && result['success'] == false
+
+      reasons = %w[time_taken staff_will_help not_found validation_error schedule_not_open invalid_date invalid_date_range
+                   invalid_duration invalid_service_id unknown_service medelement_service_unmapped provider_unavailable internal_failure]
+      keys = %w[success reason last_available_date code correction field error_class]
+      result['reason'].in?(reasons) && (result.keys - keys).empty?
     end
 
     def compact_appointment_failure?(result)
@@ -252,7 +343,7 @@ class Captain::ToolResult
     def error_message(error)
       return Captain::EncodingNormalizer.string(error.to_s) unless error.is_a?(StandardError)
 
-      Captain::EncodingNormalizer.string("#{error.class.name}: #{error.message}")
+      Captain::EncodingNormalizer.string("#{error.is_a?(InputFailure) ? 'ArgumentError' : error.class.name}: #{error.message}")
     end
 
     def serialize_payload(value)
