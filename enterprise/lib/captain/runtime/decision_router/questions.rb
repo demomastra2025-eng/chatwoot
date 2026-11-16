@@ -181,9 +181,7 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   def human_requested?
-    text = @snapshot.latest_message
-    Captain::PatientIntent.human_request?(text) &&
-      (@clinical_topic != false || Captain::PatientIntent.clinic_inquiry?(text) || Captain::PatientIntent.booking_change?(text))
+    @clinical_topic != false && Captain::PatientIntent.human_request?(@snapshot.latest_message)
   end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live

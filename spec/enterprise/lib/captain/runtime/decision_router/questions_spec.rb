@@ -87,6 +87,26 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
 
   describe '#resolve' do
     let(:questions) { build(3, current: 20) }
+    let(:handoff_modes) { %w[route_agent human_handoff] }
+
+    ['Администратор, напиши код расписания поездов.',
+     'Перезвоните: какая цена игровой консоли?',
+     'Администратор, отмените подписку PlayStation.'].each do |text|
+      it "keeps a negative topic with the agent despite generic intent words: #{text}" do
+        handoff_modes.each do |mode|
+          answers = answered(mode, yes: [30]).merge('clinical_topic' => answer('no'))
+          expect(build(3, message: text).resolve(answers)).to have_attributes(kind: 'agent', clinical_topic: false)
+        end
+      end
+    end
+
+    [true, false].each do |human|
+      it "preserves a clinical callback with staff availability #{human}" do
+        answers = answered('route_agent', yes: [30]).merge('clinical_topic' => answer('yes'))
+        result = build(3, human: human, message: 'Перезвоните по вопросу записи').resolve(answers)
+        expect(result).to have_attributes(kind: human ? 'human' : 'agent', clinical_topic: true)
+      end
+    end
 
     # Answers as the endpoint gives them: a chosen key with its confidence and, when given, the probabilities of the keys.
     def answer(choice, confidence: 0.9, probabilities: {})

@@ -32,6 +32,8 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
   end
 
   describe '#perform' do
+    let(:clinical_verdicts) { [[false, nil], [false, true], [false, false], [true, false], [nil, false]] }
+
     it 'rejects pure off-topic even when the agent asserts eligibility' do
       run_context.context[:captain_clinical_topic] = false
       run_context.context[:captain_v2_current_input] = 'Напиши рецепт торта'
@@ -62,6 +64,21 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
         run_context.context[:captain_v2_current_input] = text
         run_context.context[:captain_clinical_topic] = false
         eligibility.each do |eligible|
+          result = tool.execute(tool_context, clinic_related: eligible)
+          expect(result[:success]).to be false
+          expect(run_context.context).not_to have_key(:pending_human_handoff)
+          expect(run_context.context).not_to have_key(described_class::AUTHORIZED_CONTEXT_KEY)
+        end
+      end
+    end
+
+    ['Администратор, напиши код расписания поездов.',
+     'Перезвоните: какая цена игровой консоли?',
+     'Администратор, отмените подписку PlayStation.'].each do |text|
+      it "rejects generic intent words against either negative clinical verdict: #{text}" do
+        clinical_verdicts.each do |topic, eligible|
+          run_context.context[:captain_v2_current_input] = text
+          run_context.context[:captain_clinical_topic] = topic
           result = tool.execute(tool_context, clinic_related: eligible)
           expect(result[:success]).to be false
           expect(run_context.context).not_to have_key(:pending_human_handoff)

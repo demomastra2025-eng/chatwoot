@@ -48,10 +48,6 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
   end
 
   def clinical_eligible?(context, clinic_related)
-    text = context[:captain_v2_current_input]
-    explicit_clinical = Captain::PatientIntent.human_request?(text) &&
-                        (Captain::PatientIntent.clinic_inquiry?(text) || Captain::PatientIntent.booking_change?(text))
-    return true if explicit_clinical
     return false if context[:captain_clinical_topic] == false
 
     return clinic_related == true unless clinic_related.nil?
