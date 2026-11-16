@@ -316,6 +316,80 @@ RSpec.describe Captain::Runtime::DecisionRouter do
     expect(instructions).not_to include('greets')
   end
 
+  describe 'clinical verdicts on human_handoff' do
+    let(:snapshot) do
+      Captain::Runtime::RoutingSnapshot.new(agents: agents, latest_message: 'Оператор, помогите выбрать видеокарту', human_available: true)
+    end
+    let(:clinical) { 'no' }
+    let(:included) { [] }
+    let(:result) do
+      response = chain_answer('human_handoff', yes: included)
+      response.answers['clinical_topic'] = Llm::OpenRouterDecisionClient::Answer.new(choice: clinical) if clinical
+      response
+    end
+
+    before { answer_chain(result) }
+
+    [[], [84]].each do |included_ids|
+      context "with include answers #{included_ids.empty? ? 'no' : 'yes'}" do
+        let(:included) { included_ids }
+
+        it 'blocks human in singles questions and selects only an eligible agent' do
+          questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: :singles)
+
+          expect(questions.resolve(result.answers)).to have_attributes(
+            kind: included.empty? ? 'none' : 'agent', key: included.empty? ? 'nobody' : 'route_agent_84', clinical_topic: false
+          )
+        end
+
+        it 'blocks human when redeciding a nonclinical council part' do
+          expect(router.redecide(fragment: snapshot.latest_message, without: [119])).to have_attributes(
+            kind: included.empty? ? 'none' : 'agent', key: included.empty? ? 'nobody' : 'route_agent_84', clinical_topic: false, mode: 'part'
+          )
+        end
+
+        it 'keeps routing a full nonclinical turn to the most likely agent even below the include threshold' do
+          expect(router.decide).to have_attributes(kind: 'agent', key: 'route_agent_84', clinical_topic: false)
+        end
+      end
+    end
+
+    ['yes', nil].each do |verdict|
+      context "with #{verdict || 'omitted legacy'} clinical verdict" do
+        let(:clinical) { verdict }
+
+        it 'preserves human when redeciding' do
+          expect(router.redecide(fragment: 'Оператор, помогите перенести приём', without: [119])).to have_attributes(
+            kind: 'human', key: 'human_handoff', clinical_topic: verdict == 'yes' ? true : nil
+          )
+        end
+      end
+    end
+
+    context 'without agents' do
+      let(:agents) { [] }
+
+      clinical_verdicts = ['yes', nil]
+      [:full, :singles].each do |mode|
+        it "returns nobody for a negative clinical verdict in #{mode} mode" do
+          questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: mode)
+
+          expect(questions.resolve(result.answers)).to have_attributes(kind: 'none', key: 'nobody', agent_ids: [], clinical_topic: false)
+        end
+
+        clinical_verdicts.each do |verdict|
+          it "preserves human for a #{verdict || 'legacy'} clinical verdict in #{mode} mode" do
+            answers = result.answers.except('clinical_topic')
+            answers['clinical_topic'] = Llm::OpenRouterDecisionClient::Answer.new(choice: verdict) if verdict
+            questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: mode)
+
+            expect(questions.resolve(answers)).to have_attributes(kind: 'human', key: 'human_handoff')
+          end
+        end
+      end
+    end
+  end
+
   describe '#redecide for a council part that was not its owner\'s' do
     it 'decides among the other agents, staff or nobody, never a council' do
       allow(Llm::DecisionChain).to receive(:decide) do |**kwargs|

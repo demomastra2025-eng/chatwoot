@@ -173,11 +173,21 @@ class Captain::Runtime::DecisionRouter::Questions
   # no agent to ask. The include answers of a human_handoff are all no by the instructions of the call, so they cannot tell whether an
   # agent fits: any other message goes to the agent with the highest include probability (the first message of a dialog asking for free
   # times for a child, a question about a booking), and that agent can still end with human_needed when only staff can answer. A
-  # council part keeps the model's word.
+  # council part keeps the model's word unless the topic is explicitly nonclinical.
   def human_outcome(yes)
+    return nonclinical_outcome(yes) if @clinical_topic == false
+
     return Outcome.new(kind: 'human', agent_ids: [], key: HUMAN) if @mode != :full || human_requested? || agent_ids.empty?
 
     agent_outcome(likeliest_agent(yes))
+  end
+
+  def nonclinical_outcome(yes)
+    agent = likeliest_agent(yes)
+    return nobody_outcome(yes) unless agent
+    return nobody_outcome(yes) if @mode == :singles && yes[agent] < YES_PROBABILITY
+
+    agent_outcome(agent)
   end
 
   def human_requested?
