@@ -2363,6 +2363,105 @@ describe('useCallSession', () => {
     }
   );
 
+  it.each(['resolved', 'stalled'])(
+    'bounds a %s Sipuni incoming report and clears its deadline',
+    async outcome => {
+      vi.useFakeTimers();
+      const card = {
+        callSid: 'root86',
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: 86,
+        janusCallRef: 'invite86',
+        janusSessionKey: 'sip_profile:86',
+        callDirection: 'inbound',
+        status: 'ringing',
+      };
+      useCallsStore().addCall(card);
+      initializeDeviceMock.mockResolvedValue({
+        provider: 'sipuni',
+        sipProfileId: 80,
+        sessionKey: 'sip_profile:80',
+        callingSupported: true,
+        registered: true,
+      });
+      hasPendingIncomingCallMock.mockImplementation(
+        scope => scope.janusCallRef === 'invite80'
+      );
+      VoiceAPI.claimIncomingCall.mockResolvedValue({
+        call_ref: 'local80',
+        sip_profile_id: 80,
+        janus_call_ref: 'invite80',
+        janus_session_key: 'sip_profile:80',
+      });
+      let finishReport;
+      reportBrowserSipIncomingMock.mockReturnValue(
+        new Promise(resolve => {
+          finishReport = resolve;
+        })
+      );
+      const callSession = mountUseCallSession();
+      const incomingHandler = addEventListenerMock.mock.calls.find(
+        ([event]) => event === 'call:incoming'
+      )[1];
+      const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+      const reporting = incomingHandler({
+        detail: {
+          provider: 'sipuni',
+          inboxId: 194,
+          sipProfileId: 80,
+          sessionKey: 'sip_profile:80',
+          callRef: 'invite80',
+        },
+      });
+      const reportTimer = setTimeoutSpy.mock.results[0].value;
+      const joining = callSession.joinCall(card);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(callSession.isJoining.value).toBe(true);
+      expect(VoiceAPI.claimIncomingCall).not.toHaveBeenCalled();
+
+      const reportedCall = {
+        callSid: 'local80',
+        provider: 'sipuni',
+        inbox_id: 194,
+        sip_profile_id: 80,
+        janus_call_ref: 'invite80',
+        status: 'ringing',
+      };
+      if (outcome === 'resolved') {
+        finishReport(reportedCall);
+      } else {
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(VoiceAPI.claimIncomingCall).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await reporting;
+      await joining;
+      expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledTimes(1);
+      expect(callSession.isJoining.value).toBe(false);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(reportTimer);
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+
+      if (outcome === 'stalled') {
+        // The old request must not delay another call in the same inbox.
+        await callSession.joinCall({ ...card, callSid: 'other-call' });
+        expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledTimes(2);
+        expect(callSession.isJoining.value).toBe(false);
+        const bindCount = bindCurrentCallReferenceMock.mock.calls.length;
+        finishReport({ ...reportedCall, callSid: 'late-closed-call' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bindCurrentCallReferenceMock).toHaveBeenCalledTimes(bindCount);
+        expect(
+          useCallsStore().calls.some(
+            call => call.callSid === 'late-closed-call'
+          )
+        ).toBe(false);
+      }
+    }
+  );
+
   it('stores the communication thread returned by an incoming call claim', async () => {
     hasPendingIncomingCallMock.mockReturnValue(true);
     const callsStore = useCallsStore();

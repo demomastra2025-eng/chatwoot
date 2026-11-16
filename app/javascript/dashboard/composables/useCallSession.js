@@ -81,6 +81,7 @@ const BROWSER_SIP_INCOMING_REPORT_PROVIDERS = new Set([
   'wazo',
 ]);
 const STALE_BROWSER_SIP_INCOMING_STATUSES = new Set([404, 409, 422]);
+const SIPUNI_INCOMING_REPORT_TIMEOUT_MS = 2000;
 
 const positiveNumber = value => {
   const numericValue = Number(value);
@@ -997,8 +998,22 @@ export function useCallSession() {
         sip_host: detail.sipHost || detail.sip_host,
         agent_aor: detail.agentAor || detail.agent_aor,
       });
+      if (provider === 'sipuni') {
+        let timeout;
+        // Expire the barrier and ignore late results from a stalled transport.
+        report.promise = Promise.race([
+          report.promise,
+          new Promise(resolve => {
+            timeout = setTimeout(
+              () => resolve(null),
+              SIPUNI_INCOMING_REPORT_TIMEOUT_MS
+            );
+          }),
+        ]).finally(() => clearTimeout(timeout));
+      }
       incomingReports.add(report);
       const call = await report.promise;
+      if (!call) return;
       if ((call.route_action || call.routeAction) === 'ai') {
         await answerBrowserSipAiCall(call, detail);
         return;
