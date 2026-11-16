@@ -40,7 +40,7 @@ RSpec.describe Telephony::EventsIngestionService do
           session = described_class.new(payload: event_payload).perform
 
           expect(session.contact.phone_number).to be_nil
-          expect(session.contact.identifier).to start_with('voice-anonymous:')
+          expect(session.conversation.contact_inbox.source_id).to start_with('voice-anonymous:')
           expect(account.telephony_events.find_by!(event_key: event_payload[:event_key])).to be_processed
           expect { described_class.new(payload: event_payload).perform }.not_to change(account.contacts, :count)
         end

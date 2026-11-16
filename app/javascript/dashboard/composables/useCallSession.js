@@ -1108,7 +1108,10 @@ export function useCallSession() {
           call.browserJoinSupported ?? call.browser_join_supported ?? true,
       });
     } catch (error) {
-      if (STALE_BROWSER_SIP_INCOMING_STATUSES.has(error?.response?.status)) {
+      if (
+        STALE_BROWSER_SIP_INCOMING_STATUSES.has(error?.response?.status) &&
+        error?.response?.data?.code !== 'OPERATOR_BUSY'
+      ) {
         try {
           await WebphoneClient.destroyDevice({
             provider,

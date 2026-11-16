@@ -972,18 +972,22 @@ class Telephony::WebphoneService
   # One Wazo browser handle carries one dialog. A new INVITE supersedes only
   # its own unclaimed ringing leg; an answered/connecting call stays protected.
   def close_superseded_wazo_ringing!(context)
+    new_ref = browser_sip_janus_params_metadata(context[:params])[:janus_call_ref]
     superseded_wazo_ringing_sessions(context).find_each do |session|
-      session.with_lock do
-        next unless session.status == 'ringing' && !session.answered_at
-        next if session.metadata.to_h['operator_claim'].present?
+      Telephony::CallIntakeLock.with_lock(account_id: account.id, phone_number: session.from_number) do
+        session.with_lock do
+          next unless superseded_wazo_ringing?(session, new_ref)
 
-        previous_ref = session.metadata.to_h.dig('metadata', 'janus_call_ref')
-        next if previous_ref.blank? || previous_ref == browser_sip_janus_params_metadata(context[:params])[:janus_call_ref]
-
-        closed = Telephony::EventsIngestionService.new(payload: superseded_ringing_payload(session)).perform
-        raise 'Superseded browser call did not close' unless closed&.terminal?
+          closed = Telephony::EventsIngestionService.new(payload: superseded_ringing_payload(session)).perform
+          raise 'Superseded browser call did not close' unless closed&.terminal?
+        end
       end
     end
+  end
+
+  def superseded_wazo_ringing?(session, new_ref)
+    session.status == 'ringing' && session.answered_at.blank? && session.metadata.to_h['operator_claim'].blank? &&
+      ![nil, '', new_ref].include?(session.metadata.to_h.dig('metadata', 'janus_call_ref'))
   end
 
   def superseded_ringing_payload(session)

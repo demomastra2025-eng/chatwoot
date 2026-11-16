@@ -181,13 +181,16 @@ On a validated new Wazo INVITE, the account-user transaction closes only unclaim
 unanswered ringing sessions on that exact operator profile with a different
 nonempty Janus reference. The session row lock fences concurrent answer updates.
 Connecting/answered calls, other profiles, providers and same-reference retries
-remain protected. An answered operator returns OPERATOR_BUSY. Normal event ingestion
+remain protected. An answered operator returns OPERATOR_BUSY; the client preserves its active SIP
+device for this error while retaining stale-registration cleanup for other 409s. Normal event ingestion
 records the old call as missed with superseded_browser_sip_invite, including timeline
 updates. Raw Janus release resolves only a unique Wazo inbound session of the
 authenticated operator's enabled browser profiles, then uses its canonical reference.
 
 Contact creation now uses one CallContactIdentity normalizer for both incoming and
 outgoing recovery. Invalid/hidden numbers never become Contact.phone_number.
-Anonymous contact identifiers/source IDs derive from inbox and call reference,
+Anonymous ContactInbox source IDs derive from inbox and call reference,
 so retry is idempotent and separate anonymous calls do not become one patient.
+The contact phone and identifier stay nil, preserving the existing unknown-caller
+label instead of showing an internal hash in the conversation header.
 Valid E.164 identity and outbound alias lookup retain their existing behavior.

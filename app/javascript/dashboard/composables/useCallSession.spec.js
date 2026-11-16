@@ -897,6 +897,26 @@ describe('useCallSession', () => {
     expect(useCallsStore().calls).toHaveLength(1);
   });
 
+  it('preserves the active SIP device when a different incoming call gets OPERATOR_BUSY', async () => {
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => {});
+    reportBrowserSipIncomingMock.mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'OPERATOR_BUSY' } },
+    });
+    mountUseCallSession();
+    const incomingHandler = addEventListenerMock.mock.calls.find(
+      ([name]) => name === 'call:incoming'
+    )?.[1];
+    await incomingHandler({
+      detail: {
+        provider: 'wazo',
+        callRef: 'busy-synthetic-dialog',
+        sipProfileId: 12,
+      },
+    });
+    expect(destroyDeviceMock).not.toHaveBeenCalled();
+    expect(endClientCallMock).not.toHaveBeenCalled();
+  });
+
   it.each([404, 409, 422])(
     'destroys a stale browser SIP device when incoming reporting is rejected with HTTP %s',
     async status => {
