@@ -123,6 +123,18 @@ export function useCallSession() {
   const pendingWebphoneConfigRefresh = ref(null);
   const isRefreshingWebphoneConfig = ref(false);
   const endingCallSids = ref(new Set());
+  const pendingIncomingCalls = new Map();
+  const incomingEventKey = detail =>
+    JSON.stringify([
+      detail.provider,
+      detail.inboxId || detail.inbox_id,
+      detail.sipProfileId || detail.sip_profile_id,
+      detail.sessionKey || detail.session_key,
+      detail.janusCallRef ||
+        detail.janus_call_ref ||
+        detail.callRef ||
+        detail.callSid,
+    ]);
   const releasingCallSids = ref(new Set());
   let bootstrapRetryTimer = null;
   let bootstrapIncomingPromise = null;
@@ -831,6 +843,11 @@ export function useCallSession() {
     const detail = event?.detail || {};
     const detailProvider = detail.provider;
     const nativeProvider = NATIVE_BROWSER_SIP_PROVIDERS.has(detailProvider);
+    const pendingIncoming = pendingIncomingCalls.get(incomingEventKey(detail));
+    if (pendingIncoming) {
+      pendingIncoming.disconnectDetail ||= detail;
+      return;
+    }
     let trackedCall;
     if (nativeProvider) {
       trackedCall = findDisconnectedBrowserSipCall(event);
@@ -969,6 +986,10 @@ export function useCallSession() {
     if (!BROWSER_SIP_INCOMING_REPORT_PROVIDERS.has(provider)) return;
     if (!detail.callRef && !detail.callSid) return;
 
+    const incomingKey = incomingEventKey(detail);
+    if (pendingIncomingCalls.has(incomingKey)) return;
+    const pending = {};
+    pendingIncomingCalls.set(incomingKey, pending);
     try {
       const call = await VoiceAPI.reportBrowserSipIncoming({
         provider,
@@ -995,6 +1016,19 @@ export function useCallSession() {
         sip_host: detail.sipHost || detail.sip_host,
         agent_aor: detail.agentAor || detail.agent_aor,
       });
+      if (pending.disconnectDetail) {
+        await handleBrowserSipClientDisconnect(
+          browserSipCallWithEventScope(
+            {
+              ...call,
+              callSid: call.callSid || call.call_sid || call.call_ref,
+            },
+            detail
+          ),
+          pending.disconnectDetail
+        );
+        return;
+      }
       if ((call.route_action || call.routeAction) === 'ai') {
         await answerBrowserSipAiCall(call, detail);
         return;
@@ -1092,6 +1126,8 @@ export function useCallSession() {
       }
       // eslint-disable-next-line no-console
       console.warn('Failed to report browser SIP incoming call:', error);
+    } finally {
+      pendingIncomingCalls.delete(incomingKey);
     }
   };
 

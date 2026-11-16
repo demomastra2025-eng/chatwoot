@@ -55,21 +55,23 @@ class Voice::InboundCallBuilder
 
   private
 
+  def contact_identity
+    @contact_identity ||= Telephony::CallContactIdentity.new(number: from_number, inbox_id: inbox.id, call_ref: call_sid)
+  end
+
   def ensure_contact!
-    account.contacts.find_or_create_by!(phone_number: normalized_from_number) do |record|
-      record.name = normalized_from_number if record.name.blank?
-    end
+    contact_identity.contact!(account)
   end
 
   def ensure_contact_inbox!(contact)
-    ContactInbox.find_by(inbox_id: inbox.id, source_id: normalized_from_number) ||
-      ContactInbox.create_or_find_by!(inbox_id: inbox.id, source_id: normalized_from_number) do |record|
+    ContactInbox.find_by(inbox_id: inbox.id, source_id: contact_identity.source_id) ||
+      ContactInbox.create_or_find_by!(inbox_id: inbox.id, source_id: contact_identity.source_id) do |record|
         record.contact = contact
       end
   end
 
   def lock_call_identity!
-    identity = ['voice-contact', account.id, normalized_from_number].join(':')
+    identity = ['voice-contact', account.id, contact_identity.source_id].join(':')
     lock_id = Digest::SHA256.digest(identity).unpack1('q>')
     ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(#{lock_id})")
   end
@@ -158,8 +160,7 @@ class Voice::InboundCallBuilder
 
   def normalized_from_number
     @normalized_from_number ||= Contacts::PhoneNumberNormalizer.normalize(from_number) ||
-                                Contacts::PhoneNumberNormalizer.normalize(from_number, default_country: 'KZ') ||
-                                from_number
+                                Contacts::PhoneNumberNormalizer.normalize(from_number, default_country: 'KZ')
   end
 
   def current_timestamp

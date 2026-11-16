@@ -1729,9 +1729,10 @@ class Telephony::EventsIngestionService
     end
 
     ActiveRecord::Base.transaction do
-      contact_source = normalized_call_phone(contact_number)
+      identity = Telephony::CallContactIdentity.new(number: contact_number, inbox_id: inbox.id, call_ref: call_ref)
+      contact_source = identity.source_id
       lock_call_contact_identity!(account, contact_source)
-      contact = ensure_call_contact!(account, contact_source)
+      contact = identity.phone_number ? ensure_call_contact!(account, identity.phone_number) : identity.contact!(account)
       contact_inbox = ensure_call_contact_inbox!(contact, inbox, contact_source)
       contact = contact_inbox.contact
       validate_call_contact_account!(contact, account)

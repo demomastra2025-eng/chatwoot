@@ -129,7 +129,7 @@ class Telephony::WebphoneService
       )
     end
 
-    decision, call_session = process_browser_sip_incoming(context, params)
+    decision, call_session = process_available_browser_sip_incoming(context, user, params)
 
     browser_sip_incoming_payload(call_session, decision, context[:profile])
   end
@@ -956,6 +956,49 @@ class Telephony::WebphoneService
       binding: binding,
       call_ref: browser_sip_incoming_call_ref(provider, profile, binding, params)
     }
+  end
+
+  def process_available_browser_sip_incoming(context, user, params)
+    return process_browser_sip_incoming(context, params) unless context[:provider] == 'wazo' && !context[:profile].voice_agent?
+
+    close_superseded_wazo_ringing!(context)
+    existing = account.telephony_call_sessions.find_by(external_call_ref: context[:call_ref])
+    availability = Telephony::OperatorBusyService.new(account: account, user: user, excluding_telephony_call: existing)
+    return process_browser_sip_incoming(context, params) unless availability.busy_details[:status] == 'in_progress'
+
+    availability.with_lock { process_browser_sip_incoming(context, params) }
+  end
+
+  # One Wazo browser handle carries one dialog. A new INVITE supersedes only
+  # its own unclaimed ringing leg; an answered/connecting call stays protected.
+  def close_superseded_wazo_ringing!(context)
+    superseded_wazo_ringing_sessions(context).find_each do |session|
+      session.with_lock do
+        next unless session.status == 'ringing' && !session.answered_at
+        next if session.metadata.to_h['operator_claim'].present?
+
+        previous_ref = session.metadata.to_h.dig('metadata', 'janus_call_ref')
+        next if previous_ref.blank? || previous_ref == browser_sip_janus_params_metadata(context[:params])[:janus_call_ref]
+
+        closed = Telephony::EventsIngestionService.new(payload: superseded_ringing_payload(session)).perform
+        raise 'Superseded browser call did not close' unless closed&.terminal?
+      end
+    end
+  end
+
+  def superseded_ringing_payload(session)
+    {
+      account_id: account.id, call_ref: session.external_call_ref, provider: 'wazo',
+      event: 'missed', status: 'missed', direction: 'inbound', ended_at: Time.current.iso8601(3),
+      event_key: "superseded_invite:#{session.id}", end_reason: 'superseded_browser_sip_invite'
+    }
+  end
+
+  def superseded_wazo_ringing_sessions(context)
+    account.telephony_call_sessions.where(provider: 'wazo', direction: 'inbound', inbox_id: context[:inbox].id,
+                                          status: 'ringing', answered_at: nil)
+           .where.not(external_call_ref: context[:call_ref])
+           .where("metadata -> 'metadata' ->> 'telephony_sip_profile_id' = ?", context[:profile].id.to_s)
   end
 
   def perform_browser_sip_incoming_route(context)

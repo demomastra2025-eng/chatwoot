@@ -160,3 +160,34 @@ At this checkpoint: no e-heavy invocation, Rails boot, DB creation or paid LLM c
 Subsequently the coordinator authorized the isolated heavy slot and supplied the
 live dialplan source; one SSH read-only hash computation confirmed both hashes.
 Graphify was blocked on its shared file lock; the local waiting query was cancelled.
+
+## V2: browser CANCEL and anonymous identities
+
+The dashboard FloatingCallWidget uses the existing useCallSession composable;
+its visual component, public controls, status presentation and layout stay intact.
+Design-system surface: dashboard; behavior recipe: preserve the existing widget,
+reuse its terminal/dismiss flow (catalogue existing-element behavior exception).
+Source example: app/javascript/dashboard/components/widgets/FloatingCallWidget.vue.
+No new visual pattern, strings or controls are introduced.
+
+A scoped pending-incoming entry records Janus disconnect while the incoming POST
+is pending. After its canonical reference arrives, the existing terminal flow sends
+release and clears the store instead of adding a stale ringing card. The pending
+entry is removed in finally, and a different registration cannot cancel this call.
+The current API calls this release endpoint `/webphone/reject`, not `/hangup`.
+No parallel termination endpoint was added.
+
+On a validated new Wazo INVITE, the account-user transaction closes only unclaimed,
+unanswered ringing sessions on that exact operator profile with a different
+nonempty Janus reference. The session row lock fences concurrent answer updates.
+Connecting/answered calls, other profiles, providers and same-reference retries
+remain protected. An answered operator returns OPERATOR_BUSY. Normal event ingestion
+records the old call as missed with superseded_browser_sip_invite, including timeline
+updates. Raw Janus release resolves only a unique Wazo inbound session of the
+authenticated operator's enabled browser profiles, then uses its canonical reference.
+
+Contact creation now uses one CallContactIdentity normalizer for both incoming and
+outgoing recovery. Invalid/hidden numbers never become Contact.phone_number.
+Anonymous contact identifiers/source IDs derive from inbox and call reference,
+so retry is idempotent and separate anonymous calls do not become one patient.
+Valid E.164 identity and outbound alias lookup retain their existing behavior.

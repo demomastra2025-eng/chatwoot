@@ -54,7 +54,22 @@ class Telephony::OperatorCallRejectService
   attr_reader :account, :sipuni_termination_error, :user, :call_ref, :reason, :status, :requested_ended_at
 
   def call_session
-    @call_session ||= account.telephony_call_sessions.find_by!(external_call_ref: call_ref)
+    @call_session ||= begin
+      session = account.telephony_call_sessions.find_by(external_call_ref: call_ref) || session_for_raw_janus_ref
+      raise ActiveRecord::RecordNotFound, 'Browser call not found' unless session
+
+      @call_ref = session.external_call_ref
+      session
+    end
+  end
+
+  def session_for_raw_janus_ref
+    profiles = account.telephony_sip_profiles.human_operator.enabled.where(user_id: user.id, availability_mode: 'browser_webphone')
+    matches = account.telephony_call_sessions.where(provider: 'wazo', direction: 'inbound')
+                     .where("metadata -> 'metadata' ->> 'janus_call_ref' = ?", call_ref)
+                     .where("metadata -> 'metadata' ->> 'telephony_sip_profile_id' IN (?)", profiles.pluck(:id).map(&:to_s))
+                     .limit(2).to_a
+    matches.first if matches.one?
   end
 
   def agent_binding

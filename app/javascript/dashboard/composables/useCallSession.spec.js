@@ -824,6 +824,79 @@ describe('useCallSession', () => {
     );
   });
 
+  it('defers a scoped Janus CANCEL until its incoming report returns the canonical reference', async () => {
+    let resolveIncoming;
+    reportBrowserSipIncomingMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveIncoming = resolve;
+        })
+    );
+    mountUseCallSession();
+    const handler = name =>
+      addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
+    const detail = {
+      provider: 'wazo',
+      inboxId: 99,
+      sipProfileId: 12,
+      sessionKey: 'sip_profile:12',
+      callRef: 'raw-synthetic-cancel',
+    };
+    const incoming = handler('call:incoming')({ detail });
+    await handler('call:disconnected')({
+      detail: { ...detail, endedAt: '2026-11-16T06:00:00.656Z' },
+    });
+    expect(rejectBackendCallMock).not.toHaveBeenCalled();
+    resolveIncoming({
+      call_ref: 'wazo:janus:12:raw-synthetic-cancel',
+      provider: 'wazo',
+      status: 'ringing',
+    });
+    await incoming;
+    expect(rejectBackendCallMock).toHaveBeenCalledWith(
+      'wazo:janus:12:raw-synthetic-cancel',
+      {
+        status: 'no_answer',
+        reason: 'remote_hangup',
+        ended_at: '2026-11-16T06:00:00.656Z',
+      }
+    );
+    expect(useCallsStore().calls).toEqual([]);
+    expect(bindCurrentCallReferenceMock).not.toHaveBeenCalled();
+  });
+
+  it('does not apply an early CANCEL from a different registration to a pending incoming call', async () => {
+    let resolveIncoming;
+    reportBrowserSipIncomingMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveIncoming = resolve;
+        })
+    );
+    mountUseCallSession();
+    const handler = name =>
+      addEventListenerMock.mock.calls.find(([event]) => event === name)?.[1];
+    const detail = {
+      provider: 'wazo',
+      inboxId: 99,
+      sipProfileId: 12,
+      sessionKey: 'current',
+      callRef: 'raw-synthetic-live',
+    };
+    const incoming = handler('call:incoming')({ detail });
+    await handler('call:disconnected')({
+      detail: { ...detail, sessionKey: 'stale' },
+    });
+    resolveIncoming({
+      call_ref: 'wazo:janus:12:raw-synthetic-live',
+      provider: 'wazo',
+      status: 'ringing',
+    });
+    await incoming;
+    expect(rejectBackendCallMock).not.toHaveBeenCalled();
+    expect(useCallsStore().calls).toHaveLength(1);
+  });
+
   it.each([404, 409, 422])(
     'destroys a stale browser SIP device when incoming reporting is rejected with HTTP %s',
     async status => {

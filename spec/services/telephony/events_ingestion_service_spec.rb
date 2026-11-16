@@ -25,6 +25,28 @@ RSpec.describe Telephony::EventsIngestionService do
       )
     end
 
+    hidden_numbers = %w[unknown anonymous <unknown> not-a-phone]
+    %w[inbound outbound].each do |direction|
+      hidden_numbers.each do |hidden_number|
+        it "ingests #{direction} #{hidden_number} without persisting an invalid contact phone" do
+          channel = create(:channel_voice, account: account, provider: 'wazo', phone_number: '+19995550110')
+          ref = "synthetic-hidden-#{direction}"
+          event_payload = {
+            account_id: account.id, inbox_id: channel.inbox.id, provider: 'wazo', direction: direction,
+            call_ref: ref, event_key: "#{ref}-ringing", event: 'ringing', status: 'ringing',
+            from_number: direction == 'inbound' ? hidden_number : channel.phone_number,
+            to_number: direction == 'outbound' ? hidden_number : channel.phone_number
+          }
+          session = described_class.new(payload: event_payload).perform
+
+          expect(session.contact.phone_number).to be_nil
+          expect(session.contact.identifier).to start_with('voice-anonymous:')
+          expect(account.telephony_events.find_by!(event_key: event_payload[:event_key])).to be_processed
+          expect { described_class.new(payload: event_payload).perform }.not_to change(account.contacts, :count)
+        end
+      end
+    end
+
     it 'preserves completed structured transcription on later voice event sync' do
       existing_call_session.update!(metadata: {
                                       'recording' => { 'transcription' => {
