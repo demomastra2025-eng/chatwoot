@@ -1220,10 +1220,12 @@ class Telephony::WebphoneService
   end
 
   def persist_browser_sip_incoming_metadata!(call_session, context, decision)
-    metadata = call_session.metadata.to_h.deep_dup.deep_stringify_keys
-    route_metadata = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
-    metadata['metadata'] = route_metadata.deep_merge(browser_sip_incoming_route_metadata_payload(context, decision))
-    call_session.update!(metadata: metadata)
+    call_session.with_lock do
+      metadata = call_session.metadata.to_h.deep_dup.deep_stringify_keys
+      route_metadata = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
+      metadata['metadata'] = route_metadata.deep_merge(browser_sip_incoming_route_metadata_payload(context, decision))
+      call_session.update!(metadata: metadata)
+    end
     normalize_browser_sip_logical_group!(call_session.reload)
   end
 

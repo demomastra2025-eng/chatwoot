@@ -15,6 +15,7 @@ class Telephony::OperatorCallRejectService
     @status = Telephony::CallSession.normalize_status(status.presence || 'rejected') || 'rejected'
     @reason = reason.presence || default_reason
     @requested_ended_at = options[:ended_at]
+    @generation = options.slice(:registration_instance_id, :janus_session_id, :janus_handle_id).compact_blank
     @sipuni_termination_error = nil
   end
 
@@ -24,21 +25,10 @@ class Telephony::OperatorCallRejectService
     raise_invalid_status! unless TERMINAL_STATUS_EVENT_TYPES.key?(status)
     return ai_voice_release_ignored_payload if ai_voice_call?
 
-    needs_ingestion = false
-    should_terminate_remote = false
-    call_session.with_lock do
-      if call_session.terminal?
-        validate_terminal_release!
-        @terminal_completion_repair = terminal_completion_repair?
-        needs_ingestion = @terminal_completion_repair
-      else
-        validate_release!
-        should_terminate_remote = true
-        apply_terminal_state!
-        needs_ingestion = true
-      end
-    end
+    release = release_call_session!
+    return reject_payload.merge(released: false, ignored: true, reason: 'stale_browser_generation') unless release
 
+    needs_ingestion, should_terminate_remote = release
     request_provider_termination! if should_terminate_remote
 
     if needs_ingestion
@@ -70,6 +60,29 @@ class Telephony::OperatorCallRejectService
                      .where("metadata -> 'metadata' ->> 'telephony_sip_profile_id' IN (?)", profiles.pluck(:id).map(&:to_s))
                      .limit(2).to_a
     matches.first if matches.one?
+  end
+
+  def release_call_session!
+    call_session.with_lock do
+      next if stale_browser_generation?
+
+      if call_session.terminal?
+        validate_terminal_release!
+        @terminal_completion_repair = terminal_completion_repair?
+        [@terminal_completion_repair, false]
+      else
+        validate_release!
+        apply_terminal_state!
+        [true, true]
+      end
+    end
+  end
+
+  def stale_browser_generation?
+    return false unless status == 'no_answer' && call_session.metadata.to_h['operator_claim'].blank?
+
+    current = call_session.metadata.to_h.fetch('metadata', {})
+    @generation.any? { |key, value| current[key.to_s].present? && current[key.to_s].to_s != value.to_s }
   end
 
   def agent_binding

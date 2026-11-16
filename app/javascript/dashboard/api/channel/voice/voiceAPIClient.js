@@ -184,7 +184,14 @@ class VoiceAPI extends ApiClient {
 
   rejectIncomingCall(
     callRef,
-    { status = 'rejected', reason, ended_at: endedAt } = {}
+    {
+      status = 'rejected',
+      reason,
+      ended_at: endedAt,
+      registration_instance_id: registrationInstanceId,
+      janus_session_id: janusSessionId,
+      janus_handle_id: janusHandleId,
+    } = {}
   ) {
     return axios
       .post(`${this.baseUrl()}/telephony/webphone/reject`, {
@@ -192,6 +199,11 @@ class VoiceAPI extends ApiClient {
         status,
         reason,
         ...(endedAt ? { ended_at: endedAt } : {}),
+        ...(registrationInstanceId
+          ? { registration_instance_id: registrationInstanceId }
+          : {}),
+        ...(janusSessionId ? { janus_session_id: janusSessionId } : {}),
+        ...(janusHandleId ? { janus_handle_id: janusHandleId } : {}),
       })
       .then(r => r.data.payload || r.data);
   }

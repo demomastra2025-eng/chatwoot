@@ -430,7 +430,12 @@ export function useCallSession() {
 
   const releaseBrowserSipCall = async (
     callSid,
-    { status = 'rejected', reason = 'operator_declined', endedAt = null } = {}
+    {
+      status = 'rejected',
+      reason = 'operator_declined',
+      endedAt = null,
+      ...generation
+    } = {}
   ) => {
     if (!callSid) return null;
 
@@ -438,6 +443,7 @@ export function useCallSession() {
       return await VoiceAPI.rejectIncomingCall(callSid, {
         status,
         reason,
+        ...generation,
         ...(endedAt ? { ended_at: endedAt } : {}),
       });
     } catch (error) {
@@ -851,6 +857,15 @@ export function useCallSession() {
             status: release.status,
             reason: release.reason,
             endedAt,
+            ...Object.fromEntries(
+              [
+                'registration_instance_id',
+                'janus_session_id',
+                'janus_handle_id',
+              ]
+                .map((key, index) => [key, registrationIds(detail)[index]])
+                .filter(([, value]) => value)
+            ),
           }),
         ]);
       },
@@ -1095,11 +1110,54 @@ export function useCallSession() {
       // A superseded registration may release its own leg, but cannot touch
       // the current browser device, bindings or call cards.
       if (pending.superseded) {
-        if (pending.disconnectDetail) {
+        const canonicalRef = call.callSid || call.call_sid || call.call_ref;
+        const rawRef = detail.callRef || detail.callSid;
+        const sameLocalLeg =
+          canonicalRef === rawRef ||
+          canonicalRef ===
+            `${provider}:janus:${detail.sipProfileId || detail.sip_profile_id}:${rawRef}`;
+        const newerPending =
+          sameLocalLeg &&
+          [...pendingCalls.entries].some(
+            entry => entry !== pending && !entry.superseded
+          );
+        const localSession = WebphoneClient.getSession(provider, {
+          inboxId: detail.inboxId || detail.inbox_id,
+          sipProfileId: detail.sipProfileId || detail.sip_profile_id,
+          sessionKey: detail.sessionKey || detail.session_key,
+        });
+        const newerSession =
+          sameLocalLeg &&
+          localSession &&
+          !sameRegistration(
+            registrationIds(localSession),
+            pending.registrationIds
+          );
+        const newerCard = callsStore.calls.some(
+          card =>
+            card.provider === provider &&
+            card.callSid === canonicalRef &&
+            !sameRegistration(registrationIds(card), pending.registrationIds)
+        );
+        if (
+          pending.disconnectDetail &&
+          !newerPending &&
+          !newerCard &&
+          !newerSession
+        ) {
           await releaseBrowserSipCall(
             call.callSid || call.call_sid || call.call_ref,
             {
               ...browserSipDisconnectRelease(call, pending.disconnectDetail),
+              ...Object.fromEntries(
+                [
+                  'registration_instance_id',
+                  'janus_session_id',
+                  'janus_handle_id',
+                ]
+                  .map((key, index) => [key, pending.registrationIds[index]])
+                  .filter(([, value]) => value)
+              ),
               endedAt:
                 pending.disconnectDetail.endedAt ||
                 pending.disconnectDetail.ended_at ||
@@ -1870,6 +1928,34 @@ export function useCallSession() {
             operatorSipProfileId || sipProfileIdForCall(joinCallData),
         });
 
+        const refreshJoinSession = () => {
+          const liveCard = callsStore.calls.find(
+            card =>
+              card.callSid === callSid && card.provider === resolvedProvider
+          );
+          const liveSession = WebphoneClient.getSession(
+            resolvedProvider,
+            janusWebphoneCallScope(scopedJoinCall())
+          );
+          // Session identity can change while claim or answer awaits the network.
+          [liveSession, liveCard].filter(Boolean).forEach(source => {
+            [
+              ['registrationInstanceId', 'registration_instance_id'],
+              ['janusSessionId', 'janus_session_id'],
+              ['janusHandleId', 'janus_handle_id'],
+              ['sipSessionId', 'sip_session_id'],
+              ['janusCallRef', 'janus_call_ref'],
+              ['janusSessionKey', 'janus_session_key'],
+            ].forEach(([camel, snake]) => {
+              const value = source[camel] ?? source[snake];
+              if (value !== undefined && value !== null && value !== '') {
+                joinCallData[camel] = value;
+                joinCallData[snake] = value;
+              }
+            });
+          });
+        };
+
         if (!isOutbound) {
           if (
             JANUS_NATIVE_BROWSER_SIP_PROVIDERS.has(resolvedProvider) &&
@@ -1885,6 +1971,7 @@ export function useCallSession() {
                 },
                 { timeoutMs: 2500 }
               );
+            refreshJoinSession();
             if (!pendingIncomingCall) {
               return failNativeBrowserSipCallWithoutInvite(callSid, {
                 provider: resolvedProvider,
@@ -1956,6 +2043,16 @@ export function useCallSession() {
             callsStore.dismissCall(callSid, resolvedProvider, scopedJoinCall());
             callSid = claimResult.call_ref;
             joinCallData.callSid = callSid;
+            [
+              'registrationInstanceId',
+              'registration_instance_id',
+              'janusSessionId',
+              'janus_session_id',
+              'janusHandleId',
+              'janus_handle_id',
+              'sipSessionId',
+              'sip_session_id',
+            ].forEach(key => delete joinCallData[key]);
           }
           operatorSipProfileId =
             claimResult.sip_profile_id || operatorSipProfileId;
@@ -1970,6 +2067,7 @@ export function useCallSession() {
             joinCallData.janus_session_key = claimResult.janus_session_key;
           }
           communicationThreadId = claimResult.communicationThreadId;
+          refreshJoinSession();
           if (communicationThreadId || referenceRebound) {
             callsStore.addCall({
               ...joinCallData,
@@ -1998,6 +2096,7 @@ export function useCallSession() {
               janusWebphoneCallScope(scopedJoinCall()),
               { timeoutMs: 2500 }
             );
+            refreshJoinSession();
             if (!pending) {
               return releaseClaimedNativeBrowserSipCallWithoutInvite(callSid, {
                 provider: resolvedProvider,
@@ -2034,6 +2133,7 @@ export function useCallSession() {
             janusCallRef: janusCallRefForCall(joinCallData),
           });
         } catch (error) {
+          refreshJoinSession();
           // eslint-disable-next-line no-console
           console.warn('Failed to answer browser SIP call:', error);
           if (isOutbound) {
@@ -2067,6 +2167,7 @@ export function useCallSession() {
           };
         }
 
+        refreshJoinSession();
         if (!joinResult) {
           if (isOutbound) {
             if (!hasTrackedCall(callSid, scopedJoinCall())) {

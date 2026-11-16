@@ -305,7 +305,7 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
   end
 
   # Retain the certified #988 scenario; missed-default replaces the legacy allowlist gate.
-  it 'fails closed when TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS is empty' do
+  it 'skips sync after explicit opt-out even with an empty legacy allowlist' do
     connection.merge_metadata!('wazo_call_log_sync_enabled' => false)
     with_modified_env(TELEPHONY_WAZO_CALL_LOG_SYNC_CONNECTION_IDS: '') do
       expect(described_class.sync_enabled_for_connection?(connection)).to be(false)

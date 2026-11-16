@@ -205,5 +205,24 @@ describe('#VoiceAPI virtual PBX remote commit defaults', () => {
       { max_probe_channels: 6 }
     );
   });
+  it('passes the optional incoming generation fence to the reject endpoint', async () => {
+    const generation = {
+      registration_instance_id: 'registration-A',
+      janus_session_id: 'session-A',
+      janus_handle_id: 'handle-A',
+    };
+    await voiceAPIClient.rejectIncomingCall('leg', {
+      status: 'no_answer',
+      ...generation,
+    });
+    expect(axiosMock.post).toHaveBeenCalledWith(
+      '/api/v1/accounts/530/telephony/webphone/reject',
+      {
+        call_ref: 'leg',
+        status: 'no_answer',
+        reason: undefined,
+        ...generation,
+      }
+    );
+  });
 });
-

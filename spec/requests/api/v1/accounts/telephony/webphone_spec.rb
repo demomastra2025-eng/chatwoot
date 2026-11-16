@@ -3625,4 +3625,41 @@ RSpec.describe 'Telephony Webphone API', type: :request do
       status: 'active'
     )
   end
+
+  context 'with browser incoming generation release fence' do
+    include_context 'with three Beeline operator browsers'
+
+    let(:profile) { profiles.first }
+    let(:session) { leg_session(profile, 'same-call') }
+    let(:reject_path) { "/api/v1/accounts/#{account.id}/telephony/webphone/reject" }
+    let(:previous) { session.metadata.fetch('metadata').slice('registration_instance_id', 'janus_session_id', 'janus_handle_id') }
+
+    before do
+      report_leg(profile, 'same-call')
+      previous
+      params = leg_params(profile, 'same-call').merge(janus_session_id: 'replacement-session', janus_handle_id: 'replacement-handle')
+      post incoming_path, params: params, headers: auth_headers(profile.user), as: :json
+    end
+
+    it 'updates generation metadata without creating another canonical leg' do
+      expect(response).to have_http_status(:ok)
+      expect(leg_session(profile, 'same-call').id).to eq(session.id)
+      expect(session.reload.metadata.dig('metadata', 'janus_session_id')).to eq('replacement-session')
+    end
+
+    it 'ignores a stale generation release' do
+      post reject_path, params: previous.merge(call_ref: session.external_call_ref, status: 'no_answer'),
+                        headers: auth_headers(profile.user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload')).to include('released' => false, 'reason' => 'stale_browser_generation')
+      expect(session.reload).not_to be_terminal
+    end
+
+    it 'keeps ordinary operator release unchanged' do
+      post reject_path, params: { call_ref: session.external_call_ref, status: 'no_answer' },
+                        headers: auth_headers(profile.user), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(session.reload).to be_terminal
+    end
+  end
 end
