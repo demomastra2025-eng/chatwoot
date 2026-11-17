@@ -26,6 +26,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
     result = safe_transcription_result(transcribe_recording)
     transcript = result['text']
+    return { error: 'Empty transcript' } if transcript.blank? && result['outcome'] != 'no_answer'
 
     update_call_and_message!(result, source: 'audio_transcription')
     account.increment_response_usage

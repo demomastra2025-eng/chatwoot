@@ -106,6 +106,44 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
     )
   end
 
+  describe 'transcription result validation' do
+    [nil, '', '   ', '{}', '{"summary":"Unsupported"}', '{"outcome":"consultation","summary":"Unsupported"}'].each do |raw|
+      it "rejects empty ASR #{raw.inspect} without persistence or usage" do
+        service = described_class.new(call_session)
+        allow(service).to receive(:transcribe_recording).and_return(raw)
+        expect(service).not_to receive(:update_call_and_message!)
+        expect(account).not_to receive(:increment_response_usage)
+
+        expect(service.perform).to eq(error: 'Empty transcript')
+        expect(call_session.reload.metadata.dig('recording', 'transcription')).to be_nil
+        expect(Accounts::AiUsageEvent.count).to eq(0)
+      end
+    end
+
+    it 'persists confirmed no_answer without unsupported claims from OpenRouter JSON' do
+      payload = { text: '', transcript_items: [], summary: 'Выдуманная задолженность', outcome: 'no_answer', topics: ['Долг'] }
+      allow(Llm::Runtime).to receive(:transcribe).and_return(described_class::TranscriptionResult.new(text: payload.to_json))
+
+      expect(described_class.new(call_session).perform).to eq(success: true, transcript: '')
+      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
+        'status' => 'completed', 'outcome' => 'no_answer', 'summary' => '', 'topics' => []
+      )
+    end
+
+    it 'preserves factual summary and topics for real consultation dialogue' do
+      payload = { items: [[0, 'op', 'Чем помочь?'], [1, 'cl', 'Уточните время приёма.']],
+                  outcome: 'consultation', summary: 'Клиент уточнил время приёма.', topics: ['расписание'] }
+      allow(Llm::Runtime).to receive(:transcribe).and_return(described_class::TranscriptionResult.new(text: payload.to_json))
+
+      result = described_class.new(call_session).perform
+      expect(result[:success]).to be(true)
+      expect(result[:transcript]).to be_present
+      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
+        'status' => 'completed', 'outcome' => 'consultation', 'summary' => payload[:summary], 'topics' => payload[:topics]
+      )
+    end
+  end
+
   describe 'atomic call metering' do
     let(:metering) { Accounts::MonthlyAiUsageService.new(account) }
 
@@ -389,6 +427,18 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
                                   'source' => 'audio_transcription')
       expect(metadata['transcript_items'].first).to include('speaker' => 'unknown', 'channel' => 0, 'start_sec' => 0.2, 'end_sec' => 1.1)
       expect(voice_message.reload.content_attributes.dig('data', 'transcript_items')).to eq(metadata['transcript_items'])
+    end
+
+    it 'completes empty VoiceCore dialogue without unsupported claims' do
+      native_response = { 'dialogue_turns' => [], 'channels' => 1, 'duration_sec' => 31,
+                          'model_version' => Telephony::VoiceCoreClient::APPROVED_MANIFEST_SHA256 }
+      native_result = Telephony::VoiceCoreRecordingTranscription.allocate.send(:result_for, native_response)
+      allow(adapter).to receive(:perform) { native_result.deep_dup }
+
+      expect(described_class.new(call_session).perform).to eq(success: true, transcript: '')
+      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
+        'status' => 'completed', 'outcome' => 'no_answer', 'summary' => '', 'topics' => []
+      )
     end
 
     it 'preserves native cache, force and one-time call metering' do
