@@ -83,7 +83,15 @@ class FieldReferences::RendererService
     contact = @contact || conversation&.contact
     return if contact.blank?
 
-    contact.attributes.symbolize_keys.slice(*CONTACT_STATE_ATTRIBUTES)
+    contact.attributes.symbolize_keys.slice(*CONTACT_STATE_ATTRIBUTES).merge(first_name: contact_first_name(contact))
+  end
+
+  def contact_first_name(contact)
+    imported_name = contact.custom_attributes.to_h['medelement_first_name'].to_s.strip.presence
+    return imported_name || contact.name.to_s.split.first.to_s unless contact.structured_full_name_present?
+
+    structured_name = Contact.strip_structured_name_suffix(contact.name, contact.middle_name, contact.last_name, contact.middle_name)
+    structured_name || imported_name || contact.name.to_s.strip
   end
 
   def conversation_state
@@ -118,6 +126,7 @@ class FieldReferences::RendererService
 
   def deal_state
     return unless defined?(Captain::ContextFields)
+
     context_account = account || deal&.account || conversation&.account
     return if context_account.blank?
     return unless Captain::ContextFields.scope_visible_for_user?(

@@ -55,6 +55,37 @@ RSpec.describe Reminder do
     expect(reminder).to be_pending
   end
 
+  [
+    ['structured name', { name: 'Patient Family', last_name: 'Family', middle_name: 'Middle' }, 'Patient'],
+    ['structured first-last-middle name', { name: 'Patient Family Middle', last_name: 'Family', middle_name: 'Middle' }, 'Patient'],
+    ['structured first-middle-last name', { name: 'Patient Middle Family', last_name: 'Family', middle_name: 'Middle' }, 'Patient'],
+    ['structured blank name', { name: '', last_name: 'Family', custom_attributes: { 'medelement_first_name' => ' Imported ' } }, 'Imported'],
+    ['unstructured name', { name: 'Patient Family', last_name: nil, middle_name: nil }, 'Patient'],
+    ['imported unstructured name', { name: 'Legacy Label', last_name: nil, middle_name: nil,
+                                     custom_attributes: { 'medelement_first_name' => ' Imported ' } }, 'Imported']
+  ].each do |label, attributes, expected|
+    it "renders first_name from #{label} in body and nested pending parameters" do
+      patient.update_columns(attributes) # rubocop:disable Rails/SkipsModelValidations
+      reminder.update!(body: '[F](field://contact.first_name)')
+      expect(FieldReferences::RendererService.new(contact: patient.reload).render(reminder.body)).to eq(expected)
+      # A blank patient card deliberately uses the appointment snapshot in the reminder projection.
+      expected_reminder_name = attributes[:name].empty? ? 'Patient' : expected
+      expect(reminder.renderable_body).to eq(expected_reminder_name)
+      channel.update!(message_templates: [{ name: 'visit', language: 'ru', status: 'APPROVED',
+                                            components: [{ type: 'BODY', text: '{{1}}' }] }])
+      reminder.update!(content_kind: :channel_template, template_params: {
+                         name: 'visit', language: 'ru', processed_params: { body: { '1' => reminder.body },
+                                                                            buttons: [{ parameter: reminder.body }] }
+                       })
+      snapshot = reminder.reload.template_params.deep_dup
+      rendered = reminder.renderable_template_params.fetch('processed_params')
+      expect(rendered.dig('body', '1')).to eq(expected_reminder_name)
+      expect(rendered.dig('buttons', 0, 'parameter')).to eq(expected_reminder_name)
+      expect(reminder.reload.template_params).to eq(snapshot)
+      expect(reminder).to be_pending
+    end
+  end
+
   it 'keeps explicit appointment fields with a patient different from the conversation contact' do
     reminder.update!(body: '[ID](field://appointment.id)|{{appointment.id}}|[Date](field://appointment.start_date)|' \
                            '[Time](field://appointment.start_time)|[Doctor](field://appointment.resource_name)|' \
@@ -156,6 +187,57 @@ RSpec.describe Reminder do
     expect(Reminders::SameDayAppointmentBatcher.new(reminder: reminder).send(:same_day_batching_enabled?)).to be(true)
     rule.update!(actions: [{ action_name: 'create_touch', action_params: params.merge('batch_same_day_appointments' => false) }])
     expect(Reminders::SameDayAppointmentBatcher.new(reminder: reminder).send(:same_day_batching_enabled?)).to be(false)
+  end
+
+  context 'when comparing patient identities for batching' do
+    let(:other) do
+      create(:scheduling_appointment, account: account, contact: holder, patient_contact: patient, conversation: conversation,
+                                      client_name: appointment.client_name, starts_at: starts_at + 1.hour, ends_at: starts_at + 90.minutes)
+    end
+    let(:batcher) { Reminders::SameDayAppointmentBatcher.new(reminder: reminder) }
+
+    before do
+      reminder.update!(metadata: { 'batch_same_day_appointments' => true })
+      create(:reminder, account: account, remindable: other, conversation: conversation, body: body,
+                        metadata: { 'batch_same_day_appointments' => true })
+    end
+
+    it 'batches the same patient card despite a revised appointment name snapshot' do
+      other.update!(client_name: 'Revised Snapshot')
+      expect(batcher.batched_appointments.map(&:id)).to eq([appointment.id, other.id])
+      expect(batcher).to be_batchable
+    end
+
+    it 'never batches distinct sibling cards with identical name snapshots' do
+      sibling = create(:contact, account: account, name: patient.name, phone_number: nil)
+      other.update!(patient_contact: sibling)
+      expect(batcher.batched_appointments.map(&:id)).to eq([appointment.id])
+      expect(batcher).not_to be_batchable
+    end
+
+    it 'does not mix a verified patient card with a missing patient card' do
+      other.update!(patient_contact: nil)
+      expect(batcher.batched_appointments.map(&:id)).to eq([appointment.id])
+    end
+
+    it 'does not mix a missing patient card with a verified patient card' do
+      appointment.update!(patient_contact: nil)
+      expect(batcher.batched_appointments.map(&:id)).to eq([appointment.id])
+    end
+
+    it 'falls back to the same holder and normalized structured booking name without verified cards' do
+      appointment.update!(patient_contact: nil)
+      other.update!(patient_contact: nil)
+      other.update_columns(client_name: '', client_first_name: ' patient ', client_last_name: ' FAMILY ', # rubocop:disable Rails/SkipsModelValidations
+                           client_middle_name: nil)
+      expect(batcher.batched_appointments.map(&:id)).to eq([appointment.id, other.id])
+    end
+
+    it 'rejects different legacy booking names without verified cards' do
+      appointment.update!(patient_contact: nil)
+      other.update!(patient_contact: nil, client_name: 'Sibling')
+      expect(batcher.batched_appointments.map(&:id)).to eq([appointment.id])
+    end
   end
 
   it 'still batches two same-day visits of the same patient' do

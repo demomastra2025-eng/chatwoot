@@ -152,9 +152,21 @@ class Reminders::SameDayAppointmentBatcher
 
   # A single template has one patient name: never coalesce relatives sharing its delivery chat.
   def same_patient?(appointment)
-    primary_patient_id = primary_appointment.patient_contact_id || primary_appointment.contact_id
-    patient_id = appointment.patient_contact_id || appointment.contact_id
-    patient_id == primary_patient_id && appointment.client_name.to_s.squish.casecmp?(primary_appointment.client_name.to_s.squish)
+    primary_patient_id = verified_patient_contact_id(primary_appointment)
+    patient_id = verified_patient_contact_id(appointment)
+    return primary_patient_id == patient_id if primary_patient_id || patient_id
+
+    appointment.contact_id == primary_appointment.contact_id && patient_name(appointment).casecmp?(patient_name(primary_appointment))
+  end
+
+  def verified_patient_contact_id(appointment)
+    appointment.patient_contact_id if appointment.patient_contact&.account_id == reminder.account_id
+  end
+
+  def patient_name(appointment)
+    name = appointment.client_name.presence ||
+           [appointment.client_first_name, appointment.client_last_name, appointment.client_middle_name].compact_blank.join(' ')
+    name.squish
   end
 
   def other_same_day_appointment_ids
