@@ -243,6 +243,7 @@ class Telephony::EventsIngestionService
         end
 
         if terminal_late_terminal_event?(call_session)
+          bind_sipuni_terminal_provider_sid!(call_session)
           terminal_late_terminal_event = true
           event.update!(call_session: call_session, status: 'processed', processed_at: Time.current, error_message: nil)
           next
@@ -346,6 +347,14 @@ class Telephony::EventsIngestionService
 
     status = resolved_status
     status.present? && !terminal_status?(status)
+  end
+
+  # Browser legs can finish before the provider reports the group's SID.
+  def bind_sipuni_terminal_provider_sid!(call_session)
+    return unless call_session.provider == 'sipuni' && call_session.provider_call_sid.blank?
+    return unless metadata_value('sipuni_native_webphone_correlation') && provider_call_sid.present?
+
+    call_session.update!(provider_call_sid: provider_call_sid)
   end
 
   def terminal_late_terminal_event?(call_session)

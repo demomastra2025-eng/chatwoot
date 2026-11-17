@@ -474,6 +474,132 @@ RSpec.describe 'Sipuni events webhook', type: :request do
     }
   end
 
+  describe 'broadcast terminal correlation' do
+    let(:started_at) { Time.zone.at(Time.current.to_i - 30) }
+    let(:root) { create_native_janus_sipuni_call_session(started_at).last }
+    let(:sibling) do
+      root.dup.tap do |leg|
+        leg.external_call_ref = "sipuni:janus:sibling:#{root.id}"
+        leg.metadata = root.metadata.deep_dup
+        leg.metadata['metadata'].merge!('logical_call_key' => 'broadcast-test', 'operator_internal_extension' => '506')
+        leg.save!
+      end
+    end
+    let(:shared_params) do
+      native_sipuni_terminal_webhook_event_params(started_at).merge(
+        dst_num: voice_channel.phone_number, short_dst_num: '', dst_type: '1',
+        is_inner_call: '0', channel: '', last_called: '505&506',
+        account_id: account.id, inbox_id: voice_inbox.id
+      )
+    end
+
+    before do
+      root.update!(metadata: root.metadata.deep_merge('metadata' => { 'logical_call_key' => 'broadcast-test' }))
+      sibling
+    end
+
+    def adapted_ref(params = shared_params)
+      Telephony::Sipuni::EventAdapter.new(params).payload.fetch(:call_ref)
+    end
+
+    def deliver_group_terminal(params = shared_params)
+      with_modified_env(SIPUNI_WEBHOOK_TOKEN: token, SIPUNI_EXTERNAL_NUMBER: voice_channel.phone_number) do
+        perform_enqueued_jobs(only: Telephony::InboundRouteLifecycleJob) do
+          post "/sipuni/events/#{token}", params: params
+        end
+      end
+      expect(response).to have_http_status(:ok)
+    end
+
+    it 'reuses the canonical browser group for NOANSWER and deduplicates replay without an orphan' do
+      [root, sibling].each { |leg| leg.update!(status: 'no_answer', ended_at: started_at + 25) }
+      expect(adapted_ref).to eq(root.external_call_ref)
+      2.times { deliver_group_terminal }
+      expect(account.telephony_call_sessions.count).to eq(2)
+      expect(account.telephony_call_sessions.where(status: 'missed')).to be_empty
+      expect(root.reload.provider_call_sid).to eq(shared_params[:call_id])
+      expect(account.telephony_events.where(event_key: "sipuni:#{shared_params[:call_id]}:2:NOANSWER").count).to eq(1)
+    end
+
+    it 'binds a four-leg closed browser group without an orphan on replay' do
+      2.times do |index|
+        sibling.dup.tap do |leg|
+          leg.external_call_ref = "sipuni:janus:four-leg:#{index}"
+          leg.save!
+        end
+      end
+      account.telephony_call_sessions.each { |leg| leg.update!(status: 'no_answer', ended_at: started_at + 25) }
+      2.times { deliver_group_terminal }
+      expect(account.telephony_call_sessions.count).to eq(4)
+      expect(account.telephony_call_sessions.where(status: 'missed')).to be_empty
+      expect(root.reload.provider_call_sid).to eq(shared_params[:call_id])
+    end
+
+    it 'selects and completes the answered winner instead of its closed sibling' do
+      root.update!(status: 'no_answer', ended_at: started_at + 5)
+      sibling.update!(status: 'in_progress', answered_at: started_at + 6,
+                      metadata: sibling.metadata.merge('operator_claim' => { 'user_id' => operator.id }))
+      params = shared_params.merge(status: 'ANSWER', call_answer_timestamp: (started_at + 6).to_i)
+      expect(adapted_ref(params)).to eq(sibling.external_call_ref)
+      deliver_group_terminal(params)
+      expect(sibling.reload).to have_attributes(status: 'completed', provider_call_sid: params[:call_id])
+      expect(root.reload.provider_call_sid).to be_nil
+      expect(account.telephony_call_sessions.count).to eq(2)
+    end
+
+    it 'selects the claimed connecting winner before an answer arrives' do
+      sibling.update!(status: 'connecting', metadata: sibling.metadata.merge('operator_claim' => { 'user_id' => operator.id }))
+      expect(adapted_ref).to eq(sibling.external_call_ref)
+    end
+
+    it 'refuses distinct groups even when a whole group exceeds the old three-row limit' do
+      3.times do |index|
+        sibling.dup.tap do |leg|
+          leg.external_call_ref = "sipuni:janus:extra:#{index}"
+          leg.save!
+        end
+      end
+      other = root.dup
+      other.external_call_ref = 'sipuni:janus:distinct'
+      other.metadata = root.metadata.deep_merge('metadata' => { 'logical_call_key' => 'distinct-test' })
+      other.save!
+      expect(adapted_ref).to eq("sipuni:#{shared_params[:call_id]}")
+    end
+
+    it 'filters an operator extension before deciding uniqueness' do
+      params = native_sipuni_webhook_event_params(started_at).merge(account_id: account.id, inbox_id: voice_inbox.id)
+      expect(adapted_ref(params)).to eq(root.external_call_ref)
+    end
+
+    it 'does not attach an event for an absent extension to a different media leg' do
+      params = native_sipuni_webhook_event_params(started_at).merge(
+        short_dst_num: '508', dst_num: '508', channel: '', account_id: account.id, inbox_id: voice_inbox.id
+      )
+      expect(adapted_ref(params)).to eq("sipuni:#{params[:call_id]}")
+    end
+
+    it 'does not choose another extension winner when two legs match an operator-scoped terminal' do
+      duplicate = root.dup
+      duplicate.external_call_ref = 'sipuni:janus:same-extension'
+      duplicate.save!
+      sibling.update!(status: 'in_progress', answered_at: started_at + 5)
+      params = native_sipuni_terminal_webhook_event_params(started_at).merge(
+        account_id: account.id, inbox_id: voice_inbox.id
+      )
+      expect(adapted_ref(params)).to eq("sipuni:#{params[:call_id]}")
+    end
+
+    it 'keeps exact provider SID priority over group selection and extension filtering' do
+      sibling.update!(provider_call_sid: shared_params[:call_id])
+      expect(adapted_ref).to eq(sibling.external_call_ref)
+    end
+
+    it 'does not use a browser group from another tenant' do
+      params = shared_params.merge(account_id: create(:account).id)
+      expect(adapted_ref(params)).to eq("sipuni:#{params[:call_id]}")
+    end
+  end
+
   def create_native_janus_sipuni_call_session(started_at)
     janus_call_ref = "sipuni:janus:#{sip_profile.id}:raw-sipuni-call-id@91.215.136.2:8217"
     call_session = create(

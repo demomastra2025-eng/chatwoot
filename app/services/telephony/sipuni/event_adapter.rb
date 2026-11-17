@@ -380,9 +380,9 @@ class Telephony::Sipuni::EventAdapter
 
     binding = number_binding
     @correlated_native_webphone_session = if inbound? && binding.present?
-                                            sessions = native_webphone_session_scope(binding).limit(3).to_a
-                                            session = unique_record(sessions)
-                                            session if session.present? && session_of_reported_operator?(session)
+                                            sessions = native_webphone_session_scope(binding).to_a
+                                            sessions.select! { |session| session_of_reported_operator?(session) }
+                                            unique_record(sessions) || correlated_terminal_group(sessions)
                                           end
   end
 
@@ -392,12 +392,33 @@ class Telephony::Sipuni::EventAdapter
   # his call into the call of somebody else. Without such a session the report
   # stays unmatched (reconciliation only).
   def session_of_reported_operator?(session)
-    extension = internal_extension_for_candidates if operator_leg?
+    extension = internal_extension_for_candidates if operator_leg? && !shared_terminal_event?
     return true if extension.blank?
 
     route_metadata = session.metadata.to_h['metadata'].to_h
     session_extension = route_metadata['target_extension'].presence || route_metadata['operator_internal_extension'].presence
-    session_extension.blank? || session_extension.to_s == extension
+    session_extension.to_s == extension
+  end
+
+  def shared_terminal_event?
+    terminal_event? && inbound_internal_extension_values.any? { |value| value.to_s.include?('&') }
+  end
+
+  def correlated_terminal_group(sessions)
+    return unless terminal_event? && sessions.many?
+    return if operator_leg? && !shared_terminal_event?
+
+    group = sessions.first.logical_group_sessions
+    return unless (sessions.pluck(:id) - group.pluck(:id)).empty?
+
+    terminal_group_winner(group)
+  end
+
+  def terminal_group_winner(group)
+    answered = group.select { |session| session.answered_at.present? }
+    return unique_record(answered) if answered.present?
+
+    Telephony::SiblingLegGrouping.owner_leg(group.first) || group.first.canonical_logical_call_session
   end
 
   def native_webphone_session_scope(binding)
