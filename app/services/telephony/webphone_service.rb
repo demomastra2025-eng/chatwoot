@@ -91,8 +91,23 @@ class Telephony::WebphoneService
   end
 
   def report_browser_sip_incoming!(user:, inbox:, params:)
-    account.account_users.find_by!(user_id: user.id).with_lock do
-      report_locked_browser_sip_incoming!(user: user, inbox: inbox, params: params)
+    retries = 0
+    begin
+      account.account_users.find_by!(user_id: user.id).with_lock(requires_new: true) do
+        report_locked_browser_sip_incoming!(user: user, inbox: inbox, params: params)
+      end
+    rescue *Telephony::EventsIngestionService::RETRYABLE_DATABASE_ERRORS => e
+      # A lost deadlock rolled the whole report back: run it again instead of
+      # answering the browser with a 500.
+      retries += 1
+      raise if retries > Telephony::EventsIngestionService::SIDE_EFFECT_CONFLICT_RETRIES
+
+      Rails.logger.warn(
+        "TELEPHONY_WEBPHONE_INCOMING_RETRY inbox_id=#{inbox.id} " \
+        "retry=#{retries} error_class=#{e.class.name}"
+      )
+      sleep(0.05 * retries) unless Rails.env.test?
+      retry
     end
   end
 
@@ -1037,28 +1052,12 @@ class Telephony::WebphoneService
   end
 
   def process_browser_sip_incoming(context, params)
-    retries = 0
-
-    begin
-      with_browser_sip_incoming_group_lock(context) do
-        decision = perform_browser_sip_incoming_route(context)
-        session = ensure_browser_sip_incoming_call_session!(context, decision)
-        session = admit_browser_sip_incoming_leg!(session, context, decision)
-        session = attach_browser_sip_ai_voice!(session, decision, context[:profile], params)
-        [decision, session]
-      end
-    rescue *Telephony::EventsIngestionService::RETRYABLE_DATABASE_ERRORS => e
-      # A lost deadlock rolled the whole report back: run it again instead of
-      # answering the browser with a 500.
-      retries += 1
-      raise if retries > Telephony::EventsIngestionService::SIDE_EFFECT_CONFLICT_RETRIES
-
-      Rails.logger.warn(
-        "TELEPHONY_WEBPHONE_INCOMING_RETRY inbox_id=#{context.fetch(:inbox).id} " \
-        "retry=#{retries} error_class=#{e.class.name}"
-      )
-      sleep(0.05 * retries) unless Rails.env.test?
-      retry
+    with_browser_sip_incoming_group_lock(context) do
+      decision = perform_browser_sip_incoming_route(context)
+      session = ensure_browser_sip_incoming_call_session!(context, decision)
+      session = admit_browser_sip_incoming_leg!(session, context, decision)
+      session = attach_browser_sip_ai_voice!(session, decision, context[:profile], params)
+      [decision, session]
     end
   end
 

@@ -47,6 +47,20 @@ RSpec.describe 'Telephony Webphone incoming report under conflicts', type: :requ
       expect(account.telephony_call_sessions.count).to eq(1)
     end
 
+    it 'rolls back a real aborted PostgreSQL transaction before retrying the report' do
+      attempts = 0
+      wrap_method_of(Telephony::WebphoneService, :perform_browser_sip_incoming_route) do |original, *args|
+        attempts += 1
+        ActiveRecord::Base.connection.execute("DO $$ BEGIN RAISE EXCEPTION 'test deadlock' USING ERRCODE = '40P01'; END $$") if attempts == 1
+        original.call(*args)
+      end
+
+      report_leg(profiles.first, 'sip-call-id-aborted-transaction')
+
+      expect(attempts).to eq(2)
+      expect(leg_session(profiles.first, 'sip-call-id-aborted-transaction')).to be_persisted
+    end
+
     it 'gives up with an error only after the bounded number of retries' do
       attempts = 0
       wrap_method_of(Telephony::WebphoneService, :perform_browser_sip_incoming_route) do |_original, *|

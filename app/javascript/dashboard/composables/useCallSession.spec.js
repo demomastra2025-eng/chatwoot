@@ -2674,6 +2674,131 @@ describe('useCallSession', () => {
     );
   });
 
+  describe('four Sipuni browsers receiving sibling broadcasts', () => {
+    const profiles = [80, 82, 83, 86];
+    const permutations = values =>
+      values.length
+        ? values.flatMap(value =>
+            permutations(values.filter(item => item !== value)).map(rest => [
+              value,
+              ...rest,
+            ])
+          )
+        : [[]];
+    it.each(
+      profiles.flatMap(local =>
+        permutations(profiles).map(order => [local, order])
+      )
+    )(
+      'keeps browser %s actionable in event order %j and answers its own INVITE',
+      async (local, order) => {
+        const store = useCallsStore();
+        const leg = profile => ({
+          callSid: `leg-${profile}`,
+          provider: 'sipuni',
+          inboxId: 194,
+          sipProfileId: profile,
+          janusCallRef: `invite-${profile}`,
+          janusSessionKey: `sip_profile:${profile}`,
+          logicalCallKey: 'four-operators',
+          callDirection: 'inbound',
+          status: 'ringing',
+          currentUserId: local,
+          operatorCandidateUserIds: profiles,
+        });
+        hasPendingIncomingCallMock.mockImplementation(
+          scope =>
+            scope.sipProfileId === local &&
+            scope.janusCallRef === `invite-${local}`
+        );
+        supportsBrowserCallingMock.mockImplementation(
+          (provider, scope) => scope.sipProfileId === local
+        );
+        const session = mountUseCallSession();
+        order.forEach(profile => store.addCall(leg(profile)));
+        // A late foreign update must never overwrite another physical leg.
+        store.handleCallStatusChanged(leg(order[0]));
+        expect(store.calls).toHaveLength(4);
+        expect(new Set(store.calls.map(call => call.janusCallRef)).size).toBe(
+          4
+        );
+        expect(session.hasActiveCall.value).toBe(false);
+        store.calls.forEach(card => {
+          expect(session.canHandleCallInBrowser(card)).toBe(true);
+          expect(session.isIncomingCallActionableInBrowser(card)).toBe(true);
+        });
+        initializeDeviceMock.mockResolvedValue({
+          provider: 'sipuni',
+          callingSupported: true,
+          registered: true,
+          sipProfileId: local,
+          sessionKey: `sip_profile:${local}`,
+        });
+        VoiceAPI.claimIncomingCall.mockResolvedValue({
+          claimed: true,
+          sip_profile_id: local,
+          call_ref: `leg-${local}`,
+          janus_call_ref: `invite-${local}`,
+          janus_session_key: `sip_profile:${local}`,
+        });
+        const result = await session.joinCall(store.calls[0]);
+        expect(result.joinSupported).toBe(true);
+        expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledWith(`leg-${local}`);
+        expect(joinClientCallMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            callRef: `leg-${local}`,
+            sipProfileId: local,
+            janusCallRef: `invite-${local}`,
+          })
+        );
+      }
+    );
+  });
+
+  it.each(
+    [80, 82, 83, 86].flatMap(local =>
+      [true, false].map(webhookFirst => [local, webhookFirst])
+    )
+  )(
+    'keeps local browser %s actionable with webhook first %s',
+    (local, webhookFirst) => {
+      const store = useCallsStore();
+      const common = {
+        provider: 'sipuni',
+        inboxId: 194,
+        logicalCallKey: 'webhook-and-browser',
+        callDirection: 'inbound',
+        status: 'ringing',
+      };
+      const webhook = { ...common, callSid: 'provider-ref' };
+      const browser = {
+        ...common,
+        callSid: `local-${local}`,
+        sipProfileId: local,
+        janusCallRef: `invite-${local}`,
+        janusSessionKey: `sip_profile:${local}`,
+      };
+      hasPendingIncomingCallMock.mockImplementation(
+        scope =>
+          scope.sipProfileId === local &&
+          scope.janusCallRef === `invite-${local}`
+      );
+      supportsBrowserCallingMock.mockImplementation(
+        (provider, scope) => scope.sipProfileId === local
+      );
+      const session = mountUseCallSession();
+      (webhookFirst ? [webhook, browser] : [browser, webhook]).forEach(call =>
+        store.addCall(call)
+      );
+      store.handleCallStatusChanged(webhook);
+      const card = store.calls.find(call => call.sipProfileId === local);
+      expect(card.janusCallRef).toBe(`invite-${local}`);
+      expect(session.canHandleCallInBrowser(card)).toBe(true);
+      expect(session.isIncomingCallActionableInBrowser(card)).toBe(true);
+      expect(session.hasActiveCall.value).toBe(false);
+    }
+  );
+
   it('rebinds an early shared card to the claimed local leg before waiting for its INVITE', async () => {
     const callsStore = useCallsStore();
     callsStore.calls = [

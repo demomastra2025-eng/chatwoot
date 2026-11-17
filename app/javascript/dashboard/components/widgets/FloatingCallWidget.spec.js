@@ -988,6 +988,37 @@ describe('FloatingCallWidget', () => {
     expect(wrapper.text()).toContain('+77070001003→+77070001001');
   });
 
+  it.each([80, 82, 83, 86])(
+    'enables Answer for browser %s with its live broadcast leg',
+    async local => {
+      mockSession.incomingCalls = [86, 80, 82, 83].map(profile => ({
+        callSid: `leg-${profile}`,
+        provider: 'sipuni',
+        inboxId: 194,
+        sipProfileId: profile,
+        janusCallRef: `invite-${profile}`,
+        logicalCallKey: 'four-operators',
+        callDirection: 'inbound',
+        status: 'ringing',
+      }));
+      // The composable resolves the pending local sibling for every shared card.
+      mockSession.canHandleCallInBrowser.mockImplementation(call =>
+        mockSession.incomingCalls.some(
+          leg =>
+            leg.logicalCallKey === call.logicalCallKey &&
+            leg.sipProfileId === local
+        )
+      );
+      mockSession.isIncomingCallActionableInBrowser.mockReturnValue(true);
+      const wrapper = mountComponent();
+      const buttons = wrapper.findAll('[aria-label="Call"]');
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0].attributes('disabled')).toBeUndefined();
+      await buttons[0].trigger('click');
+      expect(mockSession.joinCall).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('keeps an incoming call visible but blocks answer while WhatsApp is active', async () => {
     whatsappCallsState.hasActiveCall = true;
     mockSession.incomingCalls = [

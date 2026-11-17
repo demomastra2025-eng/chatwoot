@@ -1778,7 +1778,7 @@ export function useCallSession() {
   // sibling with its own pending INVITE, never a different caller's handle.
   const localBroadcastLeg = call => {
     if (
-      call.provider !== 'sipuni' ||
+      call?.provider !== 'sipuni' ||
       isOutboundCallDirection(call.callDirection)
     )
       return null;
@@ -2436,6 +2436,7 @@ export function useCallSession() {
   });
 
   const canHandleCallInBrowser = call => {
+    call = localBroadcastLeg(call) || call;
     const provider = resolveCallProvider(call);
     if (!provider) return false;
     if (call?.browserJoinSupported === false) return false;
@@ -2448,6 +2449,7 @@ export function useCallSession() {
   };
 
   const isIncomingCallActionableInBrowser = call => {
+    call = localBroadcastLeg(call) || call;
     const provider = resolveCallProvider(call);
     const direction = call?.callDirection || call?.call_direction;
     if (!provider || isOutboundCallDirection(direction)) return false;

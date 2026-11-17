@@ -156,12 +156,22 @@ const transcriptItems = computed(() =>
     ? data.value.transcriptItems
     : recordingTranscription.value?.transcriptItems || []
 );
-const transcriptSummary = computed(
-  () => data.value?.transcriptSummary || recordingTranscription.value?.summary
-);
-const transcriptTopics = computed(
+const hasSpeechAnalysis = computed(
   () =>
-    data.value?.transcriptTopics || recordingTranscription.value?.topics || []
+    (Boolean(transcript.value?.trim()) ||
+      transcriptItems.value.some(item => item.text?.trim())) &&
+    (data.value?.transcriptOutcome || recordingTranscription.value?.outcome) !==
+      'no_answer'
+);
+const transcriptSummary = computed(() =>
+  hasSpeechAnalysis.value
+    ? data.value?.transcriptSummary || recordingTranscription.value?.summary
+    : ''
+);
+const transcriptTopics = computed(() =>
+  hasSpeechAnalysis.value
+    ? data.value?.transcriptTopics || recordingTranscription.value?.topics || []
+    : []
 );
 const dialogueTurns = computed(() => {
   if (transcriptItems.value.length) return transcriptItems.value;

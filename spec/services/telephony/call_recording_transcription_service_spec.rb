@@ -291,7 +291,7 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
     expect(call_session.reload.metadata.dig('recording', 'transcription', 'model')).to eq('google/gemini-3.8-flash')
   end
 
-  it 'persists summary and clears stale transcript text when a forced re-transcription finds only IVR pre-roll' do
+  it 'clears unsupported summary and stale transcript text when a forced re-transcription finds only IVR pre-roll' do
     call_session.update!(
       metadata: call_session.metadata.deep_merge(
         'recording' => {
@@ -316,16 +316,46 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
     result = service.perform
     expect(result).to include(
       success: true,
-      transcript: 'Звонок прервался на приветствии автоответчика оператора связи, разговора не было.'
+      transcript: ''
     )
     tr = call_session.reload.metadata.dig('recording', 'transcription')
     expect(tr).to include(
       'status' => 'completed',
       'model' => 'google/gemini-3.8-flash',
       'outcome' => 'no_answer',
+      'summary' => '',
       'text' => '',
       'transcript_items' => []
     )
+  end
+
+  it 'removes model claims on blank speech or no_answer but preserves real speech summaries' do
+    service = described_class.new(call_session)
+    ['', " \n\t", 'Actual speech'].each do |text|
+      payload = { text: text, summary: 'Unsupported claim', outcome: 'no_answer' }
+      result = service.send(:safe_transcription_result, payload.to_json)
+      expect(result['summary']).to eq('')
+    end
+    result = service.send(:safe_transcription_result, { text: 'Actual speech', summary: 'Factual summary', outcome: 'consultation' }.to_json)
+    expect(result).to include('text' => 'Actual speech', 'summary' => 'Factual summary')
+  end
+
+  it 'does not ask a text model to summarize blank or whitespace dialogue' do
+    service = described_class.new(call_session)
+    allow(Llm::Runtime).to receive(:chat)
+
+    ['', " \n\t"].each do |blank|
+      result = JSON.parse(service.send(:enrich_segmented_transcript, [], blank))
+      expect(result).to include('text' => '', 'summary' => '', 'transcript_items' => [])
+    end
+    expect(Llm::Runtime).not_to have_received(:chat)
+  end
+
+  it 'attributes automated inbound announcements to the caller rather than the clinic' do
+    service = described_class.new(call_session)
+    expect(service.send(:transcription_prompt)).to include('Входящий автоинформатор со стороны звонящего', 'Never attribute debt')
+    call_session.direction = 'outbound'
+    expect(service.send(:transcription_prompt)).not_to include('Never attribute debt')
   end
 
   describe 'selected DEV VoiceCore provider' do

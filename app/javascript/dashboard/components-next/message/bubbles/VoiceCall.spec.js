@@ -542,6 +542,47 @@ describe('VoiceCall bubble', () => {
     ).toBe('Клиент: привет\nAI-агент: слушаю вас');
   });
 
+  it.each(['', '   '])(
+    'hides stored model claims when transcript is blank (%j)',
+    text => {
+      const wrapper = buildWrapper({
+        contentAttributes: ref({
+          data: {
+            status: 'completed',
+            recordingUrl: 'test-recording',
+            transcript: text,
+            transcriptSummary: 'Unsupported claim',
+            transcriptTopics: ['Unsupported topic'],
+            recording: {
+              transcription: {
+                text,
+                summary: 'Unsupported claim',
+                topics: ['Unsupported topic'],
+              },
+            },
+          },
+        }),
+      });
+      expect(wrapper.text()).not.toContain('Unsupported claim');
+      expect(wrapper.text()).not.toContain('Unsupported topic');
+    }
+  );
+
+  it('hides stored no_answer claims even when some speech was transcribed', () => {
+    const wrapper = buildWrapper({
+      contentAttributes: ref({
+        data: {
+          status: 'completed',
+          recordingUrl: 'test-recording',
+          transcript: 'Actual speech',
+          transcriptOutcome: 'no_answer',
+          transcriptSummary: 'Unsupported claim',
+        },
+      }),
+    });
+    expect(wrapper.text()).not.toContain('Unsupported claim');
+  });
+
   it('renders a role-separated dialogue and a separate summary with topics', () => {
     const wrapper = buildWrapper({
       contentAttributes: ref({

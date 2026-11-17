@@ -24,9 +24,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
       return { success: true, transcript: cached_transcript }
     end
 
-    result = Telephony::CallTranscript.parse(transcribe_recording)
-    transcript = result['text'].presence || result['summary']
-    return { error: 'Empty transcript' } if transcript.blank?
+    result = safe_transcription_result(transcribe_recording)
+    transcript = result['text']
 
     update_call_and_message!(result, source: 'audio_transcription')
     account.increment_response_usage
@@ -43,6 +42,15 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   private
+
+  def safe_transcription_result(raw)
+    result = Telephony::CallTranscript.parse(raw)
+    if result['text'].blank? || result['outcome'] == 'no_answer'
+      result['summary'] = ''
+      result['topics'] = []
+    end
+    result
+  end
 
   def voicecore_error_result(error)
     Rails.logger.warn("[VoiceCore] Transcription failed account_id=#{account.id} call_session_id=#{call_session.id} code=#{error.code}")
@@ -62,7 +70,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   def persist_cached_transcript!
     return if recording_metadata.dig('transcription', 'status') == 'completed'
 
-    update_call_and_message!(Telephony::CallTranscript.parse(cached_transcript), source: cached_transcript_source)
+    update_call_and_message!(safe_transcription_result(cached_transcript), source: cached_transcript_source)
   end
 
   def cached_transcript_source
@@ -145,7 +153,13 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def enrich_segmented_transcript(items, fallback_text)
-    dialogue = Telephony::CallTranscript.format(items).presence || fallback_text
+    dialogue = [Telephony::CallTranscript.format(items), fallback_text].find(&:present?)
+    return { 'transcript_items' => items, 'text' => '', 'summary' => '' }.to_json if dialogue.blank?
+
+    analyze_segmented_transcript(items, dialogue)
+  end
+
+  def analyze_segmented_transcript(items, dialogue)
     prompt = 'Analyze this clinic call transcript. Return ONLY JSON with summary (1-2 factual sentences in Russian), ' \
              'outcome (booked/rescheduled/cancelled/consultation/callback_requested/no_answer/other), and topics (1-5 Russian tags).'
     prompt += ' Also include transcript_items (speaker operator/client, timestamp, start_sec, text).' unless dual_channel_recording?
@@ -425,16 +439,26 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     }
   end
 
+  def incoming_automated_caller_prompt
+    return unless call_session.direction == 'inbound'
+
+    'For inbound calls, announcements heard on the caller/peer channel belong to the CALLER side. ' \
+      'When transcribed speech supports a summary of an automated caller, begin the Russian summary with ' \
+      '«Входящий автоинформатор со стороны звонящего». Never attribute debt, account restrictions or service notices ' \
+      'from that channel to the clinic or its phone line. If no speech is audible, return an empty summary.'
+  end
+
   def transcription_prompt
     [
       'Transcribe the attached clinic call recording accurately in the languages spoken (Russian, Kazakh, or mixed). ' \
       'Preserve code switching; do not translate. Ignore carrier IVR pre-roll ' \
       '("Сервисті жақсарту үшін жазамыз / Ведётся запись для улучшения сервиса"). ' \
       'If the recording has only carrier IVR pre-roll, ringback, or silence with no human conversation, return items: [], ' \
-      'outcome: "no_answer", and a 1-sentence Russian summary stating that no conversation took place. ' \
+      'outcome: "no_answer", summary: "", and topics: []. Do not infer claims when transcribed speech is empty. ' \
       'Return ONLY valid compact JSON with summary in Russian (1-2 factual sentences), ' \
       'outcome (booked/rescheduled/cancelled/consultation/callback_requested/no_answer/other), 1-5 topics, ' \
       'and items ([[start_sec, "op"|"cl", "text"]]) or transcript_items (speaker operator/client, timestamp MM:SS, start_sec, text).',
+      incoming_automated_caller_prompt,
       clinic_doctors_prompt,
       speaker_channel_prompt,
       account.captain_audio_transcription_prompt.presence
