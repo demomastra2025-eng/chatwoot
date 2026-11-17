@@ -87,11 +87,19 @@ class FieldReferences::RendererService
   end
 
   def contact_first_name(contact)
-    imported_name = contact.custom_attributes.to_h['medelement_first_name'].to_s.strip.presence
+    attrs = contact.custom_attributes.to_h
+    imported_name = attrs['medelement_first_name'].to_s.strip.presence
+    return imported_name if contact.last_name.blank? && contact.middle_name.blank? && imported_name.present?
+
     return imported_name || contact.name.to_s.split.first.to_s unless contact.structured_full_name_present?
 
-    structured_name = Contact.strip_structured_name_suffix(contact.name, contact.middle_name, contact.last_name, contact.middle_name)
-    structured_name || imported_name || contact.name.to_s.strip
+    structured_contact_first_name(contact, attrs, imported_name)
+  end
+
+  def structured_contact_first_name(contact, attrs, imported_name)
+    last = contact.last_name.to_s.strip.presence || attrs['medelement_last_name'].to_s.strip.presence
+    middle = contact.middle_name.to_s.strip.presence || attrs['medelement_middle_name'].to_s.strip.presence
+    Contact.strip_structured_name_suffix(contact.name, middle, last, middle) || imported_name || contact.name.to_s.strip
   end
 
   def conversation_state

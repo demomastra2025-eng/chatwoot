@@ -60,6 +60,15 @@ RSpec.describe Reminder do
     ['structured first-last-middle name', { name: 'Patient Family Middle', last_name: 'Family', middle_name: 'Middle' }, 'Patient'],
     ['structured first-middle-last name', { name: 'Patient Middle Family', last_name: 'Family', middle_name: 'Middle' }, 'Patient'],
     ['structured blank name', { name: '', last_name: 'Family', custom_attributes: { 'medelement_first_name' => ' Imported ' } }, 'Imported'],
+    ['imported structured legacy name', { name: 'Given Compound Family Middle', last_name: nil, middle_name: nil,
+                                          custom_attributes: { 'medelement_first_name' => 'Given Compound',
+                                                               'medelement_last_name' => 'Family',
+                                                               'medelement_middle_name' => 'Middle' } }, 'Given Compound'],
+    ['imported legacy first name only', { name: 'Legacy Label', last_name: nil, middle_name: nil,
+                                          custom_attributes: { 'medelement_first_name' => 'Given Compound' } }, 'Given Compound'],
+    ['imported legacy suffixes only', { name: 'Given Compound Family Middle', last_name: nil, middle_name: nil,
+                                        custom_attributes: { 'medelement_last_name' => 'Family',
+                                                             'medelement_middle_name' => 'Middle' } }, 'Given Compound'],
     ['unstructured name', { name: 'Patient Family', last_name: nil, middle_name: nil }, 'Patient'],
     ['imported unstructured name', { name: 'Legacy Label', last_name: nil, middle_name: nil,
                                      custom_attributes: { 'medelement_first_name' => ' Imported ' } }, 'Imported']
@@ -99,6 +108,32 @@ RSpec.describe Reminder do
     appointment.update!(patient_contact: nil)
     expect(reminder.renderable_body).to eq('Patient|Patient|Family|Middle')
     expect(holder.reload.name).to eq('Holder')
+  end
+
+  %i[missing blank foreign].each do |patient_state|
+    it "ignores imported card names for a #{patient_state} patient when rendering the booking snapshot" do
+      imported = { 'medelement_first_name' => 'Holder Imported', 'medelement_last_name' => 'Holder Family',
+                   'medelement_middle_name' => 'Holder Middle', 'keep' => 'Unrelated' }
+      holder.update!(custom_attributes: imported)
+      case patient_state
+      when :missing
+        appointment.update!(patient_contact: nil)
+      when :blank
+        patient.update_columns(name: '', custom_attributes: imported) # rubocop:disable Rails/SkipsModelValidations
+      when :foreign
+        foreign = create(:contact, name: 'Foreign', custom_attributes: imported)
+        appointment.update_column(:patient_contact_id, foreign.id) # rubocop:disable Rails/SkipsModelValidations
+      end
+      reminder.update!(body: '[F](field://contact.first_name)')
+      snapshot = holder.reload.attributes.deep_dup
+      projection = reminder.send(:rendering_contact)
+      expect(projection).to be_readonly
+      expect(projection.custom_attributes).to eq('keep' => 'Unrelated')
+      expect(reminder.renderable_body).to eq('Patient')
+      expect(holder.reload.attributes).to eq(snapshot)
+      expect(patient.reload.custom_attributes).to eq(imported) if patient_state == :blank
+      expect(reminder.target_contact_id).to eq(holder.id)
+    end
   end
 
   it 'uses client_name when no structured first name exists' do

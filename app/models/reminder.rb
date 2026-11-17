@@ -745,6 +745,8 @@ class Reminder < ApplicationRecord
     subject.name = appointment.client_first_name.presence || appointment.client_name
     subject.last_name = patient&.last_name.presence || appointment.client_last_name.to_s
     subject.middle_name = patient&.middle_name.presence || appointment.client_middle_name.to_s
+    # The appointment snapshot replaces the card identity, including imported name parts.
+    subject.custom_attributes = subject.custom_attributes.to_h.except('medelement_first_name', 'medelement_last_name', 'medelement_middle_name')
     subject.readonly!
     subject
   end
