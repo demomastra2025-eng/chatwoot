@@ -549,7 +549,9 @@ module Telephony
       def extract_extension(raw_user_id)
         return nil if raw_user_id.blank?
 
-        raw_user_id.to_s.strip.sub(/\A(?:sip|sips|tel):/i, '').split('@').first.to_s.strip.presence
+        cleaned = raw_user_id.to_s.strip
+        cleaned = cleaned[/<(?:sips?|tel):([^@;>?]+)[^>]*>/i, 1] || cleaned
+        cleaned.sub(/\A(?:sip|sips|tel):/i, '').split(/[@;]/).first.to_s.strip.presence
       end
 
       def normalize_phone(raw)

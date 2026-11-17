@@ -41,7 +41,7 @@ class Telephony::AnonymousCallContactRepairService
     repair_messages!(conversation, old_contact, contact, field, number)
     Conversations::CommunicationThreadResolver.new(conversation: conversation, enforce_single_open_dialog: false).perform
     remove_empty_inbox!(old_inbox)
-    remove_empty_contact!(old_contact)
+    remove_empty_contact!(old_contact, contact)
   end
 
   def remove_empty_inbox!(inbox)
@@ -68,11 +68,26 @@ class Telephony::AnonymousCallContactRepairService
     end
   end
 
-  def remove_empty_contact!(contact)
+  def populated_profile?(contact)
+    fields = %w[name middle_name last_name email phone_number identifier location country_code
+                custom_attributes company_id owner_id]
+    values = contact.attributes.values_at(*fields)
+    values << contact.additional_attributes.to_h.except(*Contact::SERVER_OWNED_CLIENT_LANGUAGE_KEYS)
+    source = contact.additional_attributes.to_h[Contact::CLIENT_LANGUAGE_SOURCE_KEY]
+    return true if source.present? && source != Contact::CLIENT_LANGUAGE_SOURCE_AI
+
+    values.any?(&:present?) || contact.blocked? || contact.notifications_muted? || contact.avatar.attached?
+  end
+
+  def remove_empty_contact!(contact, target_contact)
+    return if contact.id == target_contact.id
+
     contact.with_lock do
-      next if contact.attributes.values_at('name', 'phone_number', 'email', 'identifier').any?(&:present?)
+      next if populated_profile?(contact)
       next if Telephony::CallSession.exists?(contact_id: contact.id)
-      next if Contact.reflect_on_all_associations(:has_many).any? { |association| contact.public_send(association.name).exists? }
+      next if Contact.reflect_on_all_associations.any? do |association|
+        [:has_many, :has_one].include?(association.macro) && contact.association(association.name).scope.exists?
+      end
 
       contact.destroy!
     end

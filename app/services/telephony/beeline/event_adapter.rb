@@ -593,6 +593,7 @@ module Telephony
         return nil if raw.blank?
 
         cleaned = raw.to_s.strip
+        cleaned = cleaned[/<(?:sips?|tel):([^@;>?]+)[^>]*>/i, 1] || cleaned
         cleaned = cleaned.sub(/\A(?:tel|sip|sips):/i, '')
         cleaned = cleaned.split('@').first.to_s
         cleaned = cleaned.split(';').first.to_s
@@ -600,12 +601,7 @@ module Telephony
       end
 
       def extract_operator_extension(raw_user_id)
-        return nil if raw_user_id.blank?
-
-        local_part = raw_user_id.to_s.strip.sub(/\A(?:sip|sips|tel):/i, '').split('@').first.to_s.strip
-        return nil if local_part.blank?
-
-        local_part
+        extract_address_number(raw_user_id)
       end
 
       def internal_number?(value)
