@@ -710,13 +710,43 @@ class Reminder < ApplicationRecord
     Outbound::RenderedTextService.new(
       content: content,
       conversation: conversation || target_conversation || self.conversation,
-      contact: target_contact || remindable.try(:contact),
+      contact: rendering_contact,
       inbox: target_inbox,
       account: account,
       sender: sender || message_sender,
       appointment: appointment_context,
       deal: deal_context
     ).render
+  end
+
+  # Patient identity belongs to the visit; target_contact remains the delivery recipient.
+  def rendering_contact
+    appointment = appointment_context
+    return target_contact || remindable.try(:contact) unless appointment
+
+    patient = appointment.patient_contact
+    patient = nil unless patient&.account_id == account_id
+    return patient if patient&.name.present?
+
+    appointment_name_contact(appointment, patient)
+  end
+
+  def appointment_name_contact(appointment, patient)
+    base = patient || appointment.contact || Contact.new(account_id: account_id)
+    return unless base&.account_id == account_id
+    return base if appointment.client_first_name.blank? && appointment.client_name.blank?
+
+    build_rendering_contact(base, appointment, patient)
+  end
+
+  def build_rendering_contact(base, appointment, patient)
+    subject = base.dup
+    subject.id = base.id
+    subject.name = appointment.client_first_name.presence || appointment.client_name
+    subject.last_name = patient&.last_name.presence || appointment.client_last_name.to_s
+    subject.middle_name = patient&.middle_name.presence || appointment.client_middle_name.to_s
+    subject.readonly!
+    subject
   end
 
   def appointment_context

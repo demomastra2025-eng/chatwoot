@@ -2,7 +2,7 @@ class FieldReferences::RendererService
   FIELD_REFERENCE_REGEX = %r{\[([^\]]+)\]\(field://([^)]+)\)}
   RAW_BLOCK_REGEX = /({% raw %}.*?{% endraw %})/m
   CONTACT_STATE_ATTRIBUTES = %i[
-    id name email phone_number identifier contact_type
+    id name last_name middle_name email phone_number identifier contact_type
     custom_attributes additional_attributes
   ].freeze
   CONVERSATION_STATE_ATTRIBUTES = %i[

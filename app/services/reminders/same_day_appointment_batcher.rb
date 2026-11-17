@@ -103,7 +103,7 @@ class Reminders::SameDayAppointmentBatcher
     return nil if rule.blank?
 
     touch_action = Array(rule.actions).find { |a| a.to_h['action_name'].to_s == 'create_touch' }
-    params = Array(touch_action&.dig('action_params')).first.to_h
+    params = Array.wrap(touch_action&.dig('action_params')).first.to_h
     return Reminders::BooleanParam.truthy?(params[OPT_IN_KEY]) if params.key?(OPT_IN_KEY)
 
     meta = params['metadata'].to_h
@@ -147,7 +147,14 @@ class Reminders::SameDayAppointmentBatcher
               scope.where(id: primary_appointment.id)
             end
 
-    @same_day_appointments = scope.order(:starts_at, :id).to_a
+    @same_day_appointments = scope.order(:starts_at, :id).select { |apt| same_patient?(apt) }
+  end
+
+  # A single template has one patient name: never coalesce relatives sharing its delivery chat.
+  def same_patient?(appointment)
+    primary_patient_id = primary_appointment.patient_contact_id || primary_appointment.contact_id
+    patient_id = appointment.patient_contact_id || appointment.contact_id
+    patient_id == primary_patient_id && appointment.client_name.to_s.squish.casecmp?(primary_appointment.client_name.to_s.squish)
   end
 
   def other_same_day_appointment_ids
