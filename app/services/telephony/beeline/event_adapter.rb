@@ -627,21 +627,7 @@ module Telephony
       end
 
       def normalize_phone(raw)
-        return nil if raw.blank?
-
-        cleaned = extract_address_number(raw)
-        return nil if cleaned.blank?
-
-        normalized = Contacts::PhoneNumberNormalizer.normalize(cleaned) ||
-                     Contacts::PhoneNumberNormalizer.normalize(cleaned, default_country: 'KZ')
-        return normalized if normalized.present?
-
-        digits = cleaned.gsub(/\D+/, '')
-        return nil if digits.blank?
-        return "+7#{digits[1..]}" if digits.length == 11 && digits.start_with?('8')
-        return "+#{digits}" if digits.length >= 10
-
-        cleaned
+        Contacts::PhoneNumberNormalizer.normalize(raw, default_country: 'KZ')
       end
 
       def parse_timestamp(raw)

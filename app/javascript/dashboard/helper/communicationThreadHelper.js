@@ -1,3 +1,4 @@
+import { isNonDisplayableVoiceIdentity } from './phoneDialNumber';
 import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
 import { timestampInSeconds } from './timestampHelper';
 
@@ -606,17 +607,18 @@ export const getCommunicationContactIdentityLabel = channel => {
     channel.channel_profile || channel.channelProfile || {};
 
   return (
-    channelProfile.phone_number ||
-    channelProfile.username ||
-    channelProfile.email ||
-    channelProfile.identifier ||
-    channelProfile.source_id ||
-    channel.source_id ||
-    channel.contact_source_id ||
-    channel.contact_identifier ||
-    channelProfile.display_name ||
-    channelProfile.name ||
-    ''
+    [
+      channelProfile.phone_number,
+      channelProfile.username,
+      channelProfile.email,
+      channelProfile.identifier,
+      channelProfile.source_id,
+      channel.source_id,
+      channel.contact_source_id,
+      channel.contact_identifier,
+      channelProfile.display_name,
+      channelProfile.name,
+    ].find(value => value && !isNonDisplayableVoiceIdentity(value)) || ''
   );
 };
 

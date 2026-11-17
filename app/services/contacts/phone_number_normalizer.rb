@@ -1,56 +1,62 @@
 class Contacts::PhoneNumberNormalizer
-  E164_PATTERN = /\A\+[1-9]\d{1,14}\z/.freeze
+  E164_PATTERN = /\A\+[1-9]\d{6,14}\z/
 
   class << self
     def normalize(raw_value, default_country: nil)
-      value = raw_value.to_s.strip
-      return nil if value.blank?
-      return value if e164?(value)
+      value = phone_token(raw_value)
+      return nil if value.blank? || value.match?(/[a-z]/i)
 
-      value = normalize_trunk_prefix(value, default_country)
-      return value if e164?(value)
+      return value if value.match?(E164_PATTERN)
 
-      parsed = parse_number(value, default_country)
-      return nil if parsed.blank?
+      digits = value.gsub(/\D/, '')
+      return nil unless (7..18).cover?(digits.length)
+      return parse_e164("+#{digits}") if value.start_with?('+')
 
-      international_number = parsed&.international_number.to_s
-      return nil if international_number.blank? || !parsed.valid?
+      international = digits.match(/\A(?:00|810)([1-9]\d{6,14})\z/)
+      return parse_e164("+#{international[1]}") if international
 
-      normalized_value = international_number.gsub(/[^\d+]/, '')
-      e164?(normalized_value) ? normalized_value : nil
+      normalize_national(digits, default_country)
     rescue StandardError
       nil
     end
 
     private
 
-    def e164?(value)
-      value.match?(E164_PATTERN)
+    def phone_token(raw_value)
+      value = raw_value.to_s.strip
+      token = value[/<(?:sips?|tel):([^@;>?]+)[^>]*>/i, 1] || value[/\A(?:sips?|tel):([^@;>?]+)/i, 1] || value
+      token.sub(/\A%2b/i, '+').strip
     end
 
-    def normalized_country(country)
-      country.to_s.downcase.to_sym
+    def normalize_national(digits, country)
+      if digits.length == 11 && %w[KZ RU].include?(country.to_s.upcase)
+        return parse_e164("+7#{digits[1..]}") if digits.start_with?('8')
+        return parse_e164("+#{digits}") if digits.start_with?('7')
+      end
+      national = parse_e164(digits, country) if country.present?
+      national || parse_bare_international(digits)
     end
 
-    def parse_number(value, default_country)
-      return TelephoneNumber.parse(value, normalized_country(default_country)) if default_country.present?
-      return TelephoneNumber.parse(value) if value.start_with?('+')
+    def parse_bare_international(digits)
+      return nil if digits.start_with?('8') || !digits.match?(/\A[1-9]\d{10,14}\z/)
 
-      nil
+      parse_e164("+#{digits}")
     end
 
-    def normalize_trunk_prefix(value, default_country)
-      return value if default_country.blank?
+    def parse_number(value, country)
+      country.present? ? TelephoneNumber.parse(value, country.to_s.downcase.to_sym) : TelephoneNumber.parse(value)
+    end
 
-      country = default_country.to_s.upcase
-      return value unless %w[KZ RU].include?(country)
+    def parse_e164(value, country = nil)
+      return nil if country.blank? && !value.match?(E164_PATTERN)
 
-      digits = value.gsub(/\D/, '')
-      return value if digits.blank?
-      return "+7#{digits[1..]}" if digits.length == 11 && digits.start_with?('8')
-      return "+#{digits}" if digits.length == 11 && digits.start_with?('7')
+      return value if value.match?(/\A\+7\d{10}\z/)
 
-      value
+      parsed = parse_number(value, country)
+      return nil unless parsed&.valid?
+
+      normalized = parsed.international_number.to_s.gsub(/[^\d+]/, '')
+      normalized if normalized.match?(E164_PATTERN)
     end
   end
 end

@@ -49,6 +49,25 @@ RSpec.describe Telephony::EventsIngestionService do
       end
     end
 
+    it 'upgrades an anonymous conversation when a later event identifies the caller' do
+      contact = create(:contact, account: account, phone_number: '+77011234567')
+      prior = create(:conversation, account: account, contact: contact)
+      real_thread = Conversations::CommunicationThreadResolver.new(conversation: prior).perform
+      channel = create(:channel_voice, :sipuni, account: account, phone_number: '+77070001001')
+      event = { account_id: account.id, inbox_id: channel.inbox.id, provider: 'sipuni', direction: 'inbound',
+                call_ref: 'late-caller-id', event_key: 'late-caller-ringing', event: 'ringing', status: 'ringing',
+                from_number: 'unknown', to_number: channel.phone_number }
+      session = described_class.new(payload: event).perform
+      conversation_id = session.conversation_id
+      expect(session.conversation.contact_inbox.source_id).to start_with('voice-anonymous:')
+      result = described_class.new(payload: event.merge(event_key: 'late-caller-answered', event: 'answered', status: 'answered',
+                                                        from_number: '0077011234567')).perform
+      expect(result.reload.contact).to eq(contact)
+      expect(result.conversation_id).to eq(conversation_id)
+      expect(result.conversation.reload.communication_thread).to eq(real_thread)
+      expect(result.conversation.contact_inbox.source_id).to eq('+77011234567')
+    end
+
     it 'preserves completed structured transcription on later voice event sync' do
       existing_call_session.update!(metadata: {
                                       'recording' => { 'transcription' => {
@@ -558,6 +577,38 @@ RSpec.describe Telephony::EventsIngestionService do
         expect(result.contact.phone_number).to eq(caller_number)
         expect(result.conversation.contact_inbox.source_id).to eq(caller_number)
         expect(account.telephony_events.find_by!(event_key: 'evt-provider-answered-without-phone-fields-1')).to be_processed
+      end
+    end
+
+    it 'preserves the caller when a later provider event sends unknown' do
+      caller_number = '+77014181818'
+      voice_inbox = create(:channel_voice, :sipuni, account: account).inbox
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_inbox.channel)
+      existing_call_session.update!(
+        conversation: nil,
+        contact: nil,
+        inbox: voice_inbox,
+        number_binding: voice_inbox.reload.telephony_number_binding,
+        provider: 'sipuni',
+        direction: 'inbound',
+        status: 'ringing',
+        from_number: caller_number
+      )
+
+      result = described_class.new(
+        payload: payload.merge(
+          event_key: 'evt-provider-answered-unknown-phone-1',
+          provider: 'sipuni',
+          event: 'operator_answered',
+          status: 'answered', from_number: 'unknown'
+        )
+      ).perform
+
+      aggregate_failures do
+        expect(result.reload.conversation).to be_present
+        expect(result.contact.phone_number).to eq(caller_number)
+        expect(result.conversation.contact_inbox.source_id).to eq(caller_number)
+        expect(account.telephony_events.find_by!(event_key: 'evt-provider-answered-unknown-phone-1')).to be_processed
       end
     end
 

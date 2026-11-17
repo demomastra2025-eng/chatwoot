@@ -1223,9 +1223,17 @@ class Telephony::WebphoneService
       metadata = call_session.metadata.to_h.deep_dup.deep_stringify_keys
       route_metadata = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
       metadata['metadata'] = route_metadata.deep_merge(browser_sip_incoming_route_metadata_payload(context, decision))
+      number = browser_sip_incoming_from(context.fetch(:params))
+      canonical = Telephony::NumberBinding.normalize_phone_number(number)
+      call_session.from_number = canonical if canonical
+      call_session.contact ||= Contacts::PhoneLookup.find_owner_contact(account, canonical, default_country: 'KZ') if canonical
       call_session.update!(metadata: metadata)
     end
     normalize_browser_sip_logical_group!(call_session.reload)
+  end
+
+  def browser_sip_incoming_contact(conversation, params)
+    conversation&.contact || Contacts::PhoneLookup.find_owner_contact(account, browser_sip_incoming_from(params), default_country: 'KZ')
   end
 
   def ensure_browser_sip_incoming_call_session!(context, decision)
@@ -1246,7 +1254,7 @@ class Telephony::WebphoneService
         started_at: Time.current,
         last_event_at: Time.current,
         conversation: conversation,
-        contact: conversation&.contact,
+        contact: browser_sip_incoming_contact(conversation, params),
         metadata: browser_sip_incoming_initial_metadata(context, decision)
       )
     end
@@ -1365,6 +1373,7 @@ class Telephony::WebphoneService
       conversation_db_id: call_session.conversation_id,
       contact_id: call_session.contact_id,
       sender_id: call_session.contact_id,
+      caller: call_session.contact&.slice(:id, :name, :phone_number),
       from_number: call_session.from_number,
       to_number: call_session.to_number,
       logical_call_key: logical_call_key,
@@ -1415,7 +1424,7 @@ class Telephony::WebphoneService
 
   def browser_sip_incoming_from(params)
     value = params_value(params, 'from_number', 'fromNumber', 'from')
-    browser_sip_user_part(value)
+    Contacts::PhoneNumberNormalizer.normalize(value, default_country: 'KZ') || browser_sip_user_part(value)
   end
 
   def browser_sip_incoming_to(params, inbox, binding)
@@ -1460,7 +1469,8 @@ class Telephony::WebphoneService
     raw_value = value.to_s.strip
     return if raw_value.blank?
 
-    raw_value[/\A<?sip:([^@;>]+)/i, 1].presence || raw_value
+    raw_value[/<(?:sips?|tel):([^@;>?]+)[^>]*>/i, 1].presence ||
+      raw_value[/\A(?:sips?|tel):([^@;>?]+)/i, 1].presence || raw_value
   end
 
   def browser_sip_phone_lookup_values(value)

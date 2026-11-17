@@ -29,7 +29,7 @@ class CommunicationThreads::ChannelPayloadBuilder
       conversation_id: conversation_id,
       inbox_id: inbox.id,
       inbox_name: inbox.name,
-      source_id: contact_inbox&.source_id,
+      source_id: (contact_inbox&.source_id unless contact_inbox&.source_id.to_s.match?(/\Avoice-anonymous:/i)),
       contact_inbox_id: payload[:contact_inbox_id],
       channel_profile: contact_inbox&.channel_profile&.push_event_data,
       channel: inbox.try(:channel_type),

@@ -53,3 +53,20 @@ describe('normalizeDialNumber', () => {
     expect(normalizeDialNumber(input)).toBe('');
   });
 });
+
+describe('carrier caller IDs', () => {
+  it.each([
+    '0077011234567',
+    '81077011234567',
+    '87011234567',
+    '77011234567',
+    '"Caller" <sip:0077011234567@carrier.test;user=phone>',
+    'tel:+77011234567',
+  ])('normalizes %s for callbacks', value => {
+    expect(normalizeDialNumber(value)).toBe('+77011234567');
+  });
+  it.each(['unknown', 'anonymous', 'voice-anonymous:abcd', '1001', '2001'])(
+    'rejects non-dialable %s',
+    value => expect(normalizeDialNumber(value)).toBe('')
+  );
+});

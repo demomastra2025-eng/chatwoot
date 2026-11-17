@@ -3115,7 +3115,7 @@ describe('janusSipVoiceClient', () => {
   });
 
   it('applies the configured Kazakhstan trunk format to Wazo calls', async () => {
-    const nationalNumber = '1234567890';
+    const nationalNumber = '7011234567';
     await JanusSipVoiceClient.initializeDevice(
       {
         ...asteriskAnalogSession,
@@ -3869,5 +3869,18 @@ describe('janusSipVoiceClient', () => {
         extractIncomingDidHeader({ 'X-OneLink-DID': '\r\n+77001001002\r\n' })
       ).toBeUndefined();
     });
+  });
+});
+
+describe('carrier dial target normalization', () => {
+  it.each([
+    ['0077011234567', '87011234567'],
+    ['81077011234567', '87011234567'],
+    ['+79261234567', '+79261234567'],
+    ['+74951234567', '+74951234567'],
+  ])('routes %s as %s', (input, expected) => {
+    expect(
+      JanusSipVoiceClient.constructor.dialTarget(input, { outboundDialFormat: 'kz_trunk' })
+    ).toBe(expected);
   });
 });

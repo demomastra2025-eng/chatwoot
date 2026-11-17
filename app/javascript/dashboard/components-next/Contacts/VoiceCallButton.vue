@@ -15,7 +15,10 @@ import { useWhatsappCallsStore } from 'dashboard/stores/whatsappCalls';
 import WebphoneClient from 'dashboard/api/channel/voice/webphoneClient';
 import { isLineOpenElsewhere } from 'dashboard/api/channel/voice/webphoneLineState';
 import ContactAPI from 'dashboard/api/contacts';
-import { parsePhoneNumberFromString } from 'libphonenumber-js';
+import {
+  normalizeDialNumber,
+  isNonDisplayableVoiceIdentity,
+} from 'dashboard/helper/phoneDialNumber';
 import { startOutboundBrowserCall } from 'dashboard/api/channel/voice/outboundCallCoordinator';
 
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -138,7 +141,12 @@ const candidateVoiceInboxes = computed(() => {
 const hasVoiceInboxes = computed(() => candidateVoiceInboxes.value.length > 0);
 
 // Unified behavior: hide when no phone
-const shouldRender = computed(() => hasVoiceInboxes.value && !!props.phone);
+const shouldRender = computed(
+  () =>
+    hasVoiceInboxes.value &&
+    !!props.phone &&
+    !isNonDisplayableVoiceIdentity(props.phone)
+);
 
 const isInitiatingCall = computed(() => {
   return contactsUiFlags.value?.isInitiatingCall || false;
@@ -200,12 +208,9 @@ const callSessionOperatorInternalExtension = callSession => {
 const digitsOnly = number => String(number || '').replace(/\D/g, '');
 const MAX_CONTACT_SEARCH_PAGES = 20;
 const canonicalDialNumber = phone => {
-  if (!/^\+?\d{3,20}$/.test(phone)) {
-    throw new Error(t('PHONE_WIDGET.INVALID_NUMBER'));
-  }
-  const parsed = parsePhoneNumberFromString(phone, 'KZ');
-  if (!parsed?.isValid()) throw new Error(t('PHONE_WIDGET.INVALID_NUMBER'));
-  return parsed.number;
+  const number = normalizeDialNumber(phone);
+  if (!number) throw new Error(t('PHONE_WIDGET.INVALID_NUMBER'));
+  return number;
 };
 const findDialContactId = async (phone, page = 1) => {
   const { data } = await ContactAPI.search(digitsOnly(phone), page);
@@ -371,7 +376,9 @@ const startCall = async inbox => {
       sipProfileId: sessionScope.sipProfileId,
       fromNumber:
         callSession.from_number || callSession.fromNumber || inbox.phone_number,
-      toNumber: callSession.to_number || callSession.toNumber || props.phone,
+      toNumber: normalizeDialNumber(
+        callSession.to_number || callSession.toNumber || props.phone
+      ),
       operatorCandidates: callSessionOperatorCandidates(callSession),
       operatorInternalExtension:
         callSessionOperatorInternalExtension(callSession),

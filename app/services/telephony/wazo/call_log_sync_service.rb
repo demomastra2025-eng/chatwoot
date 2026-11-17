@@ -198,6 +198,7 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
                    row['destination_exten'] || row['destination_extension']
                  end
     caller = normalize(raw_caller)
+    caller ||= 'unknown' if direction == 'inbound' && anonymous_external_source?(row)
     return false unless caller
 
     cdr_ref = "wazo:cdr:#{raw_cdr_ref}"
@@ -490,9 +491,16 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     participant['answered'] == true || parse_time(participant['answer_time'] || participant['answered_at']).present?
   end
 
+  def anonymous_external_source?(row)
+    raw = (row['source_exten'] || row['source_extension']).to_s.strip
+    raw.match?(/\A(unknown|anonymous|unavailable|restricted|private)\z/i) &&
+      (row['direction'] == 'inbound' || row['requested_context'] == 'from-extern') &&
+      (row['source_internal_exten'] || row['source_internal_extension']).blank?
+  end
+
   def external_source?(row)
     (row['source_internal_exten'] || row['source_internal_extension']).blank? &&
-      normalize(row['source_exten'] || row['source_extension']).present?
+      (normalize(row['source_exten'] || row['source_extension']).present? || anonymous_external_source?(row))
   end
 
   def resolve_existing_session_for_cdr(ctx)

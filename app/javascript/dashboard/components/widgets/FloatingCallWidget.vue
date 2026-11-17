@@ -1,4 +1,5 @@
 <script setup>
+import { isNonDisplayableVoiceIdentity } from 'dashboard/helper/phoneDialNumber';
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
@@ -172,7 +173,8 @@ const shouldPlayIncomingCallRingtone = computed(
 
 useIncomingCallRingtone('voice', shouldPlayIncomingCallRingtone);
 
-const firstPresent = values => values.find(value => Boolean(value));
+const firstPresent = values =>
+  values.find(value => Boolean(value) && !isNonDisplayableVoiceIdentity(value));
 
 const displayNameFrom = value => {
   if (!value) return '';
@@ -316,12 +318,13 @@ const getCallInfo = call => {
     inbox,
     provider,
     contactName:
-      sender?.name ||
-      sender?.phone_number ||
-      caller?.name ||
-      caller?.phone_number ||
-      caller?.phone ||
-      t('CONVERSATION.VOICE_WIDGET.UNKNOWN_CALLER'),
+      firstPresent([
+        sender?.name,
+        sender?.phone_number,
+        caller?.name,
+        caller?.phone_number,
+        caller?.phone,
+      ]) || t('CONVERSATION.VOICE_WIDGET.UNKNOWN_CALLER'),
     inboxName: inbox?.name || t('CONVERSATION.VOICE_WIDGET.DEFAULT_INBOX_NAME'),
     avatar: sender?.avatar || sender?.thumbnail || caller?.avatar,
   };

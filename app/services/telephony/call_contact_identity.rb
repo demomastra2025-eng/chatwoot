@@ -19,6 +19,9 @@ class Telephony::CallContactIdentity
              account.contacts.create!
     end
 
+    existing = Contacts::PhoneLookup.find_owner_contact(account, phone_number, default_country: 'KZ')
+    return existing if existing
+
     account.contacts.find_or_create_by!(phone_number: phone_number) do |record|
       record.name = phone_number if phone_number.present? && record.name.blank?
     end

@@ -47,7 +47,9 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     allow(client).to receive(:extensions).and_return([])
     expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_7XXXXXXXXXX').and_return('id' => 101)
     expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_+7XXXXXXXXXX').and_return('id' => 102)
-    expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_87XXXXXXXXX').and_return('id' => 103)
+    expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_8XXXXXXXXXX').and_return('id' => 103)
+    expect(client).to receive(:create_extension).with(context: 'ctx-outcall-1', exten: '_007XXXXXXXXXX').and_return('id' => 105)
+    expect(client).to receive(:associate_outcall_extension).with(20, 105, hash_including(strip_digits: 2, external_prefix: ''))
     expect(client).to receive(:associate_outcall_extension).with(20, 101, hash_including(caller_id: '19995550101', strip_digits: 0))
     expect(client).to receive(:associate_outcall_extension).with(20, 102, hash_including(caller_id: '19995550101', strip_digits: 1))
     expect(client).to receive(:associate_outcall_extension).with(20, 103,
@@ -62,8 +64,7 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     expect(client).to receive(:associate_incall_extension).with(30, 104)
 
     result = service.provision_trunk!(
-      did: '+1 999 555 01 01',
-      trunk_username: 'synthetic-login',
+      did: '+1 999 555 01 01', trunk_username: 'synthetic-login',
       trunk_password: 'secret',
       trunk_domain: 'astpbx.tele2.kz',
       trunk_host: '192.0.2.10',
@@ -172,11 +173,14 @@ RSpec.describe Telephony::Wazo::TrunkProvisioningService do
     allow(client).to receive(:extensions).and_return([
                                                        { 'id' => 101, 'context' => 'ctx-outcall-1', 'exten' => '_7XXXXXXXXXX' },
                                                        { 'id' => 102, 'context' => 'ctx-outcall-1', 'exten' => '_+7XXXXXXXXXX' },
-                                                       { 'id' => 103, 'context' => 'ctx-outcall-1', 'exten' => '_87XXXXXXXXX' }
+                                                       { 'id' => 103, 'context' => 'ctx-outcall-1', 'exten' => '_8XXXXXXXXXX' },
+                                                       { 'id' => 105, 'context' => 'ctx-outcall-1', 'exten' => '_007XXXXXXXXXX' }
                                                      ])
     expect(client).to receive(:associate_outcall_extension).with(20, 101, caller_id: '19995550103', strip_digits: 0, external_prefix: '')
     expect(client).to receive(:associate_outcall_extension).with(20, 102, caller_id: '19995550103', strip_digits: 1, external_prefix: '')
     expect(client).to receive(:associate_outcall_extension).with(20, 103, caller_id: '19995550103', strip_digits: 1, external_prefix: '7')
+
+    allow(client).to receive(:associate_outcall_extension).with(20, 105, caller_id: '19995550103', strip_digits: 2, external_prefix: '')
 
     service.provision_trunk!(did: '+19995550103', trunk_username: 'fake-login', trunk_password: 'fake-secret',
                              trunk_domain: 'carrier.example.test')

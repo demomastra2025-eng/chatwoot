@@ -1096,3 +1096,27 @@ describe('communicationThreadHelper', () => {
     });
   });
 });
+
+describe('hidden voice identities', () => {
+  it.each([
+    'voice-anonymous:abc',
+    'unknown',
+    'Anonymous',
+    'restricted',
+    'private',
+  ])('does not display %s in any identity field', value => {
+    expect(
+      getCommunicationContactIdentityLabel({
+        source_id: value,
+        contact_source_id: value,
+        contact_identifier: value,
+        channel_profile: {
+          phone_number: value,
+          identifier: value,
+          display_name: value,
+          name: value,
+        },
+      })
+    ).toBe('');
+  });
+});

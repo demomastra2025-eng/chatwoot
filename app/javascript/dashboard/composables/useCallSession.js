@@ -1,3 +1,4 @@
+import { normalizeDialNumber } from 'dashboard/helper/phoneDialNumber';
 import { computed, ref, watch, onUnmounted, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { useStore } from 'vuex';
@@ -2196,7 +2197,7 @@ export function useCallSession() {
             conversationId,
             callRef: callSid,
             callDirection,
-            toNumber,
+            toNumber: isOutbound ? normalizeDialNumber(toNumber) : toNumber,
             sessionKey:
               joinCallData.janusSessionKey || joinCallData.janus_session_key,
             janusCallRef: janusCallRefForCall(joinCallData),

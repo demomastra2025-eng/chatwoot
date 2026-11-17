@@ -1,3 +1,4 @@
+import { preprocessCarrierPhoneInput } from 'dashboard/helper/phoneDialNumber';
 import Janus from 'janus-gateway';
 import { createJanusDependencies } from './janusDependencies';
 import VoiceAPI from './voiceAPIClient';
@@ -361,7 +362,7 @@ export class JanusSipVoiceClient extends EventTarget {
     toNumber,
     { provider = null, outboundDialFormat = null } = {}
   ) {
-    const target = String(toNumber || '')
+    const target = preprocessCarrierPhoneInput(toNumber)
       .replace(/^tel:/i, '')
       .replace(/[^\d+]/g, '');
 
@@ -370,7 +371,7 @@ export class JanusSipVoiceClient extends EventTarget {
         outboundDialFormat
       )
     ) {
-      return target.replace(/^\+?7(?=\d{10}$)/, '8');
+      return target.replace(/^\+?7(?=[67]\d{9}$)/, '8');
     }
 
     if (['e164', 'e164_plus', 'plus_e164'].includes(outboundDialFormat)) {

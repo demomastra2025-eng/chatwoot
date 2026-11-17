@@ -1,4 +1,5 @@
 <script setup>
+import { isNonDisplayableVoiceIdentity } from 'dashboard/helper/phoneDialNumber';
 import { computed, ref } from 'vue';
 
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
@@ -46,11 +47,13 @@ const channelType = channel =>
   channel.medium || channel.provider || channel.channel || 'Channel';
 
 const channelIdentifier = channel =>
-  channel.source_id ||
-  channel.channel_profile?.name ||
-  channel.channel_key ||
-  channel.contact_inbox_id ||
-  channel.conversation_id;
+  [
+    channel.source_id,
+    channel.channel_profile?.name,
+    channel.channel_key,
+    channel.contact_inbox_id,
+    channel.conversation_id,
+  ].find(value => value && !isNonDisplayableVoiceIdentity(value));
 
 const channelTitle = channel =>
   [channel.inbox_name, channelType(channel)].filter(Boolean).join(' · ');

@@ -183,9 +183,8 @@ class Telephony::NumberBinding < ApplicationRecord
     raw = value.to_s.strip
     return if raw.blank?
 
-    cleaned = raw[/\A<?(?:sip|tel):([^@;>]+)/i, 1].presence || raw
-    normalized = Contacts::PhoneNumberNormalizer.normalize(cleaned) ||
-                 Contacts::PhoneNumberNormalizer.normalize(cleaned, default_country: 'KZ')
+    normalized = Contacts::PhoneNumberNormalizer.normalize(raw) ||
+                 Contacts::PhoneNumberNormalizer.normalize(raw, default_country: 'KZ')
     normalized if normalized.present? && normalized.match?(E164_PHONE_REGEX)
   end
 

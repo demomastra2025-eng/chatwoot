@@ -1,3 +1,4 @@
+import { preprocessCarrierPhoneInput } from 'dashboard/helper/phoneDialNumber';
 import { defineStore } from 'pinia';
 import { TERMINAL_STATUSES } from 'dashboard/helper/voice';
 
@@ -317,16 +318,9 @@ const sameNativeSipLogicalCall = (call, callData) => {
 };
 
 const normalizedPhoneIdentity = value => {
-  const raw = String(value || '').trim();
-  if (!raw) return null;
-
-  const sipUser = raw.match(/sip:\+?(\d+)/i)?.[1];
-  let digits = sipUser || raw.replace(/\D/g, '');
-  if (digits.startsWith('00')) digits = digits.slice(2);
-  if (digits.length === 11 && digits.startsWith('8')) {
-    digits = `7${digits.slice(1)}`;
-  }
-  return digits || null;
+  const raw = preprocessCarrierPhoneInput(value);
+  if (!raw || /[a-z]/i.test(raw)) return null;
+  return raw.replace(/\D/g, '') || null;
 };
 
 const callFromIdentity = call =>

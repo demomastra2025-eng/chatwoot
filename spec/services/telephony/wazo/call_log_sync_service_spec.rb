@@ -108,6 +108,17 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     end
   end
 
+  %w[0077071112233 81077071112233 87071112233 unknown anonymous].each do |caller|
+    it "records an offline missed carrier call from #{caller}" do
+      row.merge!('source_exten' => caller, 'date_answer' => nil, 'answered' => false)
+      expect(service.perform).to eq(:synced)
+      session = account.telephony_call_sessions.last
+      expect(session).to have_attributes(status: 'missed', inbox_id: inbox.id)
+      expected = %w[unknown anonymous].include?(caller) ? 'unknown' : '+77071112233'
+      expect(session.from_number).to eq(expected)
+    end
+  end
+
   it 'records a missed call and its timeline message' do
     row['date_answer'] = nil
     service.perform
@@ -567,11 +578,16 @@ RSpec.describe Telephony::Wazo::CallLogSyncService do
     expect { service.perform }.to change(Telephony::CallSession, :count).by(1)
   end
 
-  ['unknown', '', nil].each do |source|
-    it "rejects unknown or empty caller #{source.inspect}" do
+  ['', nil].each do |source|
+    it "rejects empty caller #{source.inspect}" do
       allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('source_exten' => source)])
       expect { service.perform }.not_to change(Telephony::CallSession, :count)
     end
+  end
+
+  it 'rejects an anonymous source without external inbound evidence' do
+    allow(client).to receive(:cdr).and_return('items' => [offline_row.merge('source_exten' => 'unknown', 'direction' => 'internal')])
+    expect { service.perform }.not_to change(Telephony::CallSession, :count)
   end
 
   context 'with real ApiClient incall transport' do

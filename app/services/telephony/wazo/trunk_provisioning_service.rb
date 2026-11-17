@@ -4,7 +4,8 @@ class Telephony::Wazo::TrunkProvisioningService
   OUTCALL_PATTERNS = [
     { exten: '_7XXXXXXXXXX', strip_digits: 0, external_prefix: '' },
     { exten: '_+7XXXXXXXXXX', strip_digits: 1, external_prefix: '' },
-    { exten: '_87XXXXXXXXX', strip_digits: 1, external_prefix: '7' }
+    { exten: '_8XXXXXXXXXX', strip_digits: 1, external_prefix: '7' },
+    { exten: '_007XXXXXXXXXX', strip_digits: 2, external_prefix: '' }
   ].freeze
 
   CARRIER_PRESETS = {

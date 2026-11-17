@@ -627,7 +627,7 @@ class Telephony::EventsIngestionService
     {
       id: contact&.id,
       name: contact&.name,
-      phone_number: contact&.phone_number || call_session.from_number
+      phone_number: Telephony::NumberBinding.normalize_phone_number(contact&.phone_number || call_session.from_number)
     }.compact
   end
 
@@ -1173,8 +1173,16 @@ class Telephony::EventsIngestionService
     resolved_end_reason || call_session.end_reason || status
   end
 
+  def incoming_from_number(call_session)
+    incoming = resolved_from_number
+    return incoming if Telephony::NumberBinding.normalize_phone_number(incoming)
+
+    Telephony::NumberBinding.normalize_phone_number(call_session.from_number) || incoming
+  end
+
   def next_from_number(call_session)
-    incoming_number = resolved_from_number
+    incoming_number = incoming_from_number(call_session)
+
     if outbound_call_for?(call_session) && internal_outbound_number?(incoming_number, call_session)
       return call_session.from_number.presence || call_session.number_binding&.phone_number || incoming_number
     end
@@ -1672,6 +1680,7 @@ class Telephony::EventsIngestionService
                            conversation_identifier: nil, build_voice_message: true)
     if call_session.conversation.present?
       validate_call_session_tenant_links!(call_session, account)
+      Telephony::AnonymousCallContactRepairService.new(call_session: call_session).perform
       return
     end
 
@@ -1720,7 +1729,7 @@ class Telephony::EventsIngestionService
     Voice::InboundCallBuilder.perform!(
       account: account,
       inbox: inbox,
-      from_number: normalized_caller_number || caller_number || call_session.from_number,
+      from_number: normalized_caller_number || call_session.from_number.presence || caller_number,
       call_sid: call_session.external_call_ref.presence || call_ref,
       reuse_existing_conversation: reuse_existing_conversation,
       excluded_conversation_id: excluded_conversation_id,
