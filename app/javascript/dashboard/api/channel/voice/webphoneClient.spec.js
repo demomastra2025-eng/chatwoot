@@ -2472,5 +2472,68 @@ describe('webphoneClient', () => {
         vi.useRealTimers();
       }
     });
+
+    it.each([
+      [401, 'Unauthorized'],
+      [403, 'Forbidden'],
+      [407, 'Proxy Authentication Required'],
+    ])(
+      'stamps sip_provider_credentials_failed on single-inbox SIP %i rejection without immediate re-registration',
+      async (sipCode, sipReason) => {
+        vi.useFakeTimers();
+        try {
+          getNativeWebphoneTokenMock.mockResolvedValue({
+            provider: 'beeline',
+            calling_supported: true,
+            sip_profile_id: 145,
+            inbox_id: 5245,
+            session_key: 'sip_profile:145',
+            janusServer: 'wss://janus-beeline.example.test/janus-beeline',
+            sip: {
+              username: 'ext-1',
+              password: 'bad-secret',
+              host: 'VPBX-COMPANY-TEST.CLOUDPBX.BEELINE.KZ',
+            },
+          });
+          janusInitializeMock.mockRejectedValueOnce(
+            Object.assign(new Error(`${sipCode} ${sipReason}`), {
+              sipCode,
+              sipReason,
+            })
+          );
+
+          let caughtError = null;
+          try {
+            await WebphoneClient.initializeDevice(5245, {
+              native: true,
+              claimOwnership: true,
+              takeover: true,
+            });
+          } catch (error) {
+            caughtError = error;
+          }
+
+          expect(janusInitializeMock).toHaveBeenCalledTimes(1);
+          expect(caughtError).toBeInstanceOf(Error);
+          expect(caughtError.reason).toBe('sip_provider_credentials_failed');
+          expect(WebphoneClient.isPermanentNativeSipFailure(caughtError)).toBe(
+            true
+          );
+          expect(WebphoneClient.sessions['sip_profile:145']).toMatchObject({
+            callingSupported: false,
+            registered: false,
+            reason: 'sip_provider_credentials_failed',
+          });
+          expect(
+            WebphoneClient.nativeSessionRetryState['sip_profile:145']
+          ).toMatchObject({
+            credentialFailure: true,
+            reason: 'sip_provider_credentials_failed',
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    );
   });
 });

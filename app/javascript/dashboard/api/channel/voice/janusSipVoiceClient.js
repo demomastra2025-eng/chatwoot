@@ -1042,20 +1042,6 @@ export class JanusSipVoiceClient extends EventTarget {
       }
 
       const normalizedError = String(error).toLowerCase().replaceAll('-', ' ');
-      if (
-        [
-          'session not found',
-          'no session',
-          'no nua',
-          'wrong state not registered',
-        ].some(reason => normalizedError.includes(reason))
-      ) {
-        this.handleJanusDestroyed({
-          reason: 'janus_session_lost',
-          error: new Error(String(error)),
-        });
-        return;
-      }
       if (normalizedError.includes('already registered')) {
         if (this.registrationTimedOut) return;
 

@@ -28,6 +28,7 @@ module Crm::TaskOutcomeNoteValidation
     return false unless will_save_change_to_task_outcome_id?
 
     task_outcome_id_in_database.present? ||
+      will_save_change_to_task_type_id? ||
       outcome_in_database.to_s.strip.downcase != task_outcome&.code
   end
 end

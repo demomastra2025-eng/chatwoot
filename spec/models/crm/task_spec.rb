@@ -307,5 +307,55 @@ RSpec.describe Crm::Task do
       expect(historical_open.reload.update(status: done_status, completed_at: Time.current)).to be(false)
       expect(historical_open.errors[:outcome_note]).to be_present
     end
+
+    it 'enforces outcome_note when changing task_type on a legacy nil-outcome_id row even if outcome code matches' do
+      call_cancelled = create(
+        :crm_task_outcome,
+        account: account,
+        task_type: call_type,
+        code: 'cancelled',
+        name: 'Cancelled Call',
+        requires_note: false
+      )
+      meeting_type = create(:crm_task_type, account: account, code: 'meeting', name: 'Meeting')
+      meeting_cancelled = create(
+        :crm_task_outcome,
+        account: account,
+        task_type: meeting_type,
+        code: 'cancelled',
+        name: 'Cancelled Meeting',
+        requires_note: true
+      )
+
+      legacy_task = create(
+        :crm_task,
+        account: account,
+        task_type: call_type,
+        activity_type: 'call',
+        task_outcome: call_cancelled,
+        outcome: 'cancelled',
+        outcome_note: nil,
+        status: done_status,
+        completed_at: 1.day.ago,
+        assignee: agent
+      )
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates pre-catalog row with NULL task_outcome_id.
+      legacy_task.update_columns(task_outcome_id: nil)
+      # rubocop:enable Rails/SkipsModelValidations
+
+      expect(legacy_task.reload.update(assignee: new_agent)).to be(true)
+      expect(
+        legacy_task.reload.update(task_type: meeting_type, task_outcome: meeting_cancelled, outcome_note: nil)
+      ).to be(false)
+      expect(legacy_task.errors[:outcome_note]).to be_present
+
+      expect(
+        legacy_task.reload.update(
+          task_type: meeting_type,
+          task_outcome: meeting_cancelled,
+          outcome_note: 'Client moved meeting to next week'
+        )
+      ).to be(true)
+    end
   end
 end

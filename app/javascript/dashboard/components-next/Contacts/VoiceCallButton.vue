@@ -266,18 +266,52 @@ const resolveCallErrorMessage = error =>
   nonEmptyErrorText(error?.message) ||
   t('CONTACT_PANEL.CALL_FAILED');
 
+const NON_RETRYABLE_AUTH_CODES = new Set([401, 403, 407]);
+
 const canRetryBrowserSipPreparation = ({
   session = null,
   error = null,
 } = {}) => {
-  if (isLineOpenElsewhere(session) || isLineOpenElsewhere(error)) return false;
-  if (session?.takeoverRefused || session?.takeover_refused) return false;
+  if (
+    isLineOpenElsewhere(session) ||
+    isLineOpenElsewhere(error) ||
+    isLineOpenElsewhere(error?.response?.data)
+  ) {
+    return false;
+  }
+  if (
+    session?.takeoverRefused ||
+    session?.takeover_refused ||
+    error?.takeoverRefused ||
+    error?.takeover_refused ||
+    error?.response?.data?.takeoverRefused ||
+    error?.response?.data?.takeover_refused
+  ) {
+    return false;
+  }
+  if (WebphoneClient.isPermanentNativeSipFailure?.(error)) return false;
+  const httpStatus = Number(
+    error?.response?.status ?? error?.status ?? session?.status
+  );
+  const sipCode = Number(
+    error?.sipCode ?? error?.sip_code ?? session?.sipCode ?? session?.sip_code
+  );
+  if (
+    NON_RETRYABLE_AUTH_CODES.has(httpStatus) ||
+    NON_RETRYABLE_AUTH_CODES.has(sipCode)
+  ) {
+    return false;
+  }
   const browserJoinSupported =
     session?.browserJoinSupported ?? session?.browser_join_supported;
   if (browserJoinSupported === false) return false;
 
   const reason = String(
-    session?.reason || error?.reason || error?.message || ''
+    session?.reason ||
+      error?.reason ||
+      error?.response?.data?.reason ||
+      error?.message ||
+      ''
   ).trim();
   if (NON_RETRYABLE_WEBPHONE_REASONS.has(reason)) return false;
   if (/not configured/i.test(reason)) return false;
@@ -289,70 +323,7 @@ const canRetryBrowserSipPreparation = ({
   return session.registered === false;
 };
 
-const reconnectBrowserSipWebphoneOnce = async ({
-  inbox,
-  provider,
-  webphoneScope,
-  prewarmMicrophone,
-  stopMicrophonePrewarm,
-}) => {
-  const microphonePrewarm = prewarmMicrophone(webphoneScope);
-  try {
-    let session = await WebphoneClient.initializeDevice(inbox.id, {
-      native: true,
-      claimOwnership: true,
-      takeover: true,
-    });
-    if (session?.registered === false && session?.callingSupported !== false) {
-      session =
-        (await WebphoneClient.waitForRegistration({
-          provider,
-          inboxId: inbox.id,
-          sessionKey: session.sessionKey,
-        })) || session;
-    }
-    const sessionScope = {
-      provider,
-      inboxId: inbox.id,
-      sessionKey: session?.sessionKey || session?.session_key,
-      sipProfileId: session?.sipProfileId || session?.sip_profile_id,
-    };
-    let microphone = await microphonePrewarm;
-    const browserJoinSupported =
-      session?.browserJoinSupported ?? session?.browser_join_supported;
-    if (browserJoinSupported === false) {
-      stopMicrophonePrewarm(sessionScope);
-      return { ready: true, browserJoinSupported: false, sessionScope };
-    }
-    if (!microphone) microphone = await prewarmMicrophone(sessionScope);
-
-    const phoneReady =
-      session?.provider === provider &&
-      session?.callingSupported !== false &&
-      session?.registered !== false;
-    const microphoneReady = microphone?.prewarmed !== false;
-    const ready = phoneReady && microphoneReady;
-    if (!ready) stopMicrophonePrewarm(sessionScope);
-    return {
-      ready,
-      lineElsewhere: !phoneReady && isLineOpenElsewhere(session),
-      microphoneBlocked: phoneReady && !microphoneReady,
-      browserJoinSupported: true,
-      sessionScope,
-    };
-  } catch (retryError) {
-    stopMicrophonePrewarm(webphoneScope);
-    // eslint-disable-next-line no-console
-    console.warn('Failed to reconnect browser SIP webphone:', retryError);
-    return {
-      ready: false,
-      lineElsewhere: isLineOpenElsewhere(retryError),
-      sessionScope: webphoneScope,
-    };
-  }
-};
-
-const prepareBrowserSipWebphone = async inbox => {
+const prepareBrowserSipWebphone = async (inbox, { allowRetry = true } = {}) => {
   if (!isBrowserSipInbox(inbox)) return { ready: true };
 
   const provider = inbox.provider;
@@ -405,15 +376,13 @@ const prepareBrowserSipWebphone = async inbox => {
       session?.callingSupported !== false &&
       session?.registered !== false;
     const microphoneReady = microphone?.prewarmed !== false;
-    if (!phoneReady && canRetryBrowserSipPreparation({ session })) {
+    if (
+      !phoneReady &&
+      allowRetry &&
+      canRetryBrowserSipPreparation({ session })
+    ) {
       stopMicrophonePrewarm(sessionScope);
-      return reconnectBrowserSipWebphoneOnce({
-        inbox,
-        provider,
-        webphoneScope,
-        prewarmMicrophone,
-        stopMicrophonePrewarm,
-      });
+      return prepareBrowserSipWebphone(inbox, { allowRetry: false });
     }
     const ready = phoneReady && microphoneReady;
     if (!ready) stopMicrophonePrewarm(sessionScope);
@@ -427,15 +396,9 @@ const prepareBrowserSipWebphone = async inbox => {
       sessionScope,
     };
   } catch (error) {
-    if (canRetryBrowserSipPreparation({ error })) {
+    if (allowRetry && canRetryBrowserSipPreparation({ error })) {
       stopMicrophonePrewarm(webphoneScope);
-      return reconnectBrowserSipWebphoneOnce({
-        inbox,
-        provider,
-        webphoneScope,
-        prewarmMicrophone,
-        stopMicrophonePrewarm,
-      });
+      return prepareBrowserSipWebphone(inbox, { allowRetry: false });
     }
     stopMicrophonePrewarm(webphoneScope);
     // eslint-disable-next-line no-console

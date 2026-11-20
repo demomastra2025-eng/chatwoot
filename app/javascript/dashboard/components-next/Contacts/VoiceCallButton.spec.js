@@ -1194,4 +1194,125 @@ describe('VoiceCallButton', () => {
       'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE'
     );
   });
+
+  it.each([
+    [
+      'SIP 401',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(new Error('401 Unauthorized'), {
+            sipCode: 401,
+            sipReason: 'Unauthorized',
+          })
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'SIP 403',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(new Error('403 Forbidden'), {
+            sipCode: 403,
+            sipReason: 'Forbidden',
+          })
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'SIP 407',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(new Error('407 Proxy Authentication Required'), {
+            sipCode: 407,
+            sipReason: 'Proxy Authentication Required',
+          })
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'HTTP 403',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(new Error('Request failed with status code 403'), {
+            response: { status: 403 },
+          })
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'isLineOpenElsewhere error',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(
+            new Error('sip_profile_registration_lease_owned_by_another_tab'),
+            { reason: 'sip_profile_registration_lease_owned_by_another_tab' }
+          )
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_LINE_OPEN_ELSEWHERE',
+    ],
+    [
+      'takeoverRefused error',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(new Error('Takeover refused'), {
+            takeoverRefused: 'call_in_progress',
+          })
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'takeoverRefused session',
+      () =>
+        initializeDeviceMock.mockResolvedValueOnce({
+          provider: 'beeline',
+          callingSupported: false,
+          registered: false,
+          takeoverRefused: 'call_in_progress',
+        }),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'webphone_owner_tab_busy error',
+      () =>
+        initializeDeviceMock.mockRejectedValueOnce(
+          Object.assign(new Error('webphone_owner_tab_busy'), {
+            reason: 'webphone_owner_tab_busy',
+          })
+        ),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+    [
+      'webphone_owner_tab_busy session',
+      () =>
+        initializeDeviceMock.mockResolvedValueOnce({
+          provider: 'beeline',
+          callingSupported: false,
+          registered: false,
+          reason: 'webphone_owner_tab_busy',
+        }),
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE',
+    ],
+  ])(
+    'calls initializeDevice exactly once without pre-call retry on %s',
+    async (_caseLabel, setupFailure, expectedAlert) => {
+      const { dispatchMock, wrapper } = mountComponent({
+        inboxes: [
+          voiceInbox({
+            id: 4593,
+            name: 'Beeline CloudPBX',
+            provider: 'beeline',
+            phone_number: '+77010000001',
+          }),
+        ],
+      });
+      setupFailure();
+
+      await wrapper.find('button').trigger('click');
+      await flushPromises();
+
+      expect(initializeDeviceMock).toHaveBeenCalledTimes(1);
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(alertMock).toHaveBeenCalledWith(expectedAlert);
+    }
+  );
 });

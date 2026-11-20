@@ -102,6 +102,8 @@ class WebphoneClient extends EventTarget {
     this.bootstrapIncomingPromise = null;
     this.deviceInitializationPromises = {};
     this.janusSipClientFactory = createJanusSipVoiceClient;
+    this.isPermanentNativeSipFailure =
+      WebphoneClient.isPermanentNativeSipFailure;
     this.clients = {
       twilio: TwilioVoiceClient,
       asterisk_analog: JanusSipVoiceClient,
@@ -1656,6 +1658,9 @@ class WebphoneClient extends EventTarget {
         this.isNativeSessionOwner(sessionKey, operationGeneration, client)
       ) {
         if (WebphoneClient.isPermanentNativeSipFailure(error)) {
+          if (error && typeof error === 'object') {
+            error.reason ||= 'sip_provider_credentials_failed';
+          }
           this.nativeSessionRetryState[sessionKey] = {
             ...(this.nativeSessionConfigs[sessionKey] || {}),
             blocked: false,
