@@ -45,7 +45,7 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   def retry
     return if message.blank?
 
-    retried = Reminders::AppointmentProviderGuard.with_current_delivery(message) { reset_message_for_retry }
+    retried = Reminders::AppointmentProviderGuard.prepare_current_delivery(message) { reset_message_for_retry }
     return render_could_not_create_error(retry_error) unless retried
 
     ::SendReplyJob.perform_later(message.id)

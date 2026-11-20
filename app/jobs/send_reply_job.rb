@@ -97,7 +97,9 @@ class SendReplyJob < ApplicationJob
   end
 
   def dispatch_message(message)
-    Reminders::AppointmentProviderGuard.with_current_delivery(message) { dispatch_to_channel(message) }
+    return false unless Reminders::AppointmentProviderGuard.allow_current_delivery?(message)
+
+    dispatch_to_channel(message)
   end
 
   def dispatch_to_channel(message)

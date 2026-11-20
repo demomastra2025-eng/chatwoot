@@ -234,4 +234,22 @@ RSpec.describe Reminders::AppointmentProviderGuard do
     expect(reminder.reload).to be_cancelled
     expect(reminder.last_error).to eq('local_appointment_cancelled')
   end
+
+  describe '.allow_current_delivery?' do
+    it 'allows a current appointment message and blocks a rescheduled snapshot' do
+      starts_at = 2.hours.from_now.change(usec: 0)
+      appointment.update!(starts_at: starts_at, ends_at: starts_at + 30.minutes)
+      snapshot = described_class.start_snapshot([appointment])
+      message = create(:message, account: account, conversation: conversation, message_type: :outgoing,
+                                 additional_attributes: { 'touch_id' => reminder.id, described_class::START_SNAPSHOT_KEY => snapshot })
+      reminder.mark_delivery_materialized!(message.id)
+
+      expect(described_class.allow_current_delivery?(message)).to be(true)
+
+      appointment.update!(starts_at: starts_at + 1.hour, ends_at: starts_at + 90.minutes)
+      expect(described_class.allow_current_delivery?(message)).to be(false)
+      expect(message.reload).to have_attributes(status: 'failed', external_error: described_class::STALE_SNAPSHOT_REASON)
+      expect(reminder.reload).to be_cancelled
+    end
+  end
 end

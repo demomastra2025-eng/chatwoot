@@ -9,12 +9,17 @@ class Reminders::AppointmentProviderGuard
   START_SNAPSHOT_KEY = 'appointment_start_snapshot'.freeze
   STALE_SNAPSHOT_REASON = 'appointment_changed_after_message_render'.freeze
 
-  def self.with_current_delivery(message, &)
+  def self.allow_current_delivery?(message)
+    prepare_current_delivery(message) { true }
+  end
+
+  # Runs only fast DB checks/updates under FOR UPDATE; never pass network I/O here.
+  def self.prepare_current_delivery(message, &)
     touch_id = message.additional_attributes.to_h['touch_id']
     return yield if touch_id.blank? || message.source_id.present?
 
     reminder = Reminder.find_by(id: touch_id, account_id: message.account_id, remindable_type: 'Scheduling::Appointment', action_type: :send_message)
-    return new(reminder: reminder, phase: :delivery).with_current_delivery(message, &) if reminder
+    return new(reminder: reminder, phase: :delivery).prepare_current_delivery(message, &) if reminder
     return yield if message.additional_attributes.to_h[START_SNAPSHOT_KEY].blank?
 
     message.with_lock do
@@ -57,18 +62,18 @@ class Reminders::AppointmentProviderGuard
     STOP
   end
 
-  def with_current_delivery(message, &)
+  def prepare_current_delivery(message, &)
     snapshot = message.additional_attributes.to_h[START_SNAPSHOT_KEY].to_h
     appointment_ids = snapshot.keys | [reminder.remindable_id]
     Scheduling::Appointment.transaction do
       appointments = Scheduling::Appointment.where(account_id: reminder.account_id, id: appointment_ids).order(:id).lock.to_a
-      reminder.with_lock { deliver_if_current(message, snapshot, appointments, &) }
+      reminder.with_lock { prepare_if_current(message, snapshot, appointments, &) }
     end
   end
 
   private
 
-  def deliver_if_current(message, snapshot, appointments)
+  def prepare_if_current(message, snapshot, appointments)
     message.reload
     return yield if message.source_id.present?
 
