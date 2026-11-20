@@ -59,6 +59,19 @@ RSpec.describe Reminders::SameDayAppointmentBatcher do
     )
   end
 
+  it 'excludes an earlier visit as soon as it starts' do
+    attributes = { account: account, target_contact: contact, target_inbox: inbox, body: 'Напоминание',
+                   timezone: 'Asia/Almaty', metadata: { 'batch_same_day_appointments' => true } }
+    create(:reminder, **attributes, remindable: apt_1)
+    reminder = create(:reminder, **attributes, remindable: apt_2)
+
+    travel_to(apt_1.starts_at) do
+      batcher = described_class.new(reminder: reminder)
+      expect(batcher.batched_appointments).to eq([apt_2])
+      expect(batcher.decorate_content(reminder.body)).to eq(reminder.body)
+    end
+  end
+
   describe 'Smart same-day reminder grouping (selective opt-in only)' do
     it 'does NOT combine same-day appointment reminders by default when batch_same_day_appointments is not enabled' do
       r1 = create(

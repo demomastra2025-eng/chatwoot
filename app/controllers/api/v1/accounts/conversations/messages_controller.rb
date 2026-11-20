@@ -45,15 +45,8 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   def retry
     return if message.blank?
 
-    retried = message.with_lock do
-      # The outbound job skips messages with a provider id; resetting one would only hide its failure.
-      next false if message.source_id.present?
-
-      Messages::StatusUpdateService.new(message, 'sent').perform
-      message.update!(content_attributes: message.content_attributes.to_h.except('external_error'))
-      true
-    end
-    return render_could_not_create_error(I18n.t('errors.messages.retry_provider_accepted')) unless retried
+    retried = Reminders::AppointmentProviderGuard.with_current_delivery(message) { reset_message_for_retry }
+    return render_could_not_create_error(retry_error) unless retried
 
     ::SendReplyJob.perform_later(message.id)
   rescue StandardError => e
@@ -89,6 +82,22 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   end
 
   private
+
+  def retry_error
+    return I18n.t('errors.messages.retry_provider_accepted') if message.source_id.present?
+
+    message.external_error
+  end
+
+  def reset_message_for_retry
+    message.with_lock do
+      # Resetting an accepted message would only hide its failure.
+      next false if message.source_id.present?
+
+      Messages::StatusUpdateService.new(message, 'sent').perform
+      message.update!(content_attributes: message.content_attributes.to_h.except('external_error'))
+    end
+  end
 
   def message
     @message ||= @conversation.messages.find(permitted_params[:id])

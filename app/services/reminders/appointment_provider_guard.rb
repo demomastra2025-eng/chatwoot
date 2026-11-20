@@ -6,6 +6,29 @@ class Reminders::AppointmentProviderGuard
   RETRY_DELAY = 5.minutes
   METADATA_KEY = 'medelement_provider_freshness'.freeze
 
+  START_SNAPSHOT_KEY = 'appointment_start_snapshot'.freeze
+  STALE_SNAPSHOT_REASON = 'appointment_changed_after_message_render'.freeze
+
+  def self.with_current_delivery(message, &)
+    touch_id = message.additional_attributes.to_h['touch_id']
+    return yield if touch_id.blank? || message.source_id.present?
+
+    reminder = Reminder.find_by(id: touch_id, account_id: message.account_id, remindable_type: 'Scheduling::Appointment', action_type: :send_message)
+    return new(reminder: reminder, phase: :delivery).with_current_delivery(message, &) if reminder
+    return yield if message.additional_attributes.to_h[START_SNAPSHOT_KEY].blank?
+
+    message.with_lock do
+      next yield if message.source_id.present?
+
+      message.update!(status: :failed, external_error: STALE_SNAPSHOT_REASON)
+      false
+    end
+  end
+
+  def self.start_snapshot(appointments)
+    appointments.to_h { |appointment| [appointment.id.to_s, appointment.starts_at&.utc&.iso8601(6)] }
+  end
+
   def initialize(reminder:, phase:)
     @reminder = reminder
     @phase = phase.to_s
@@ -34,7 +57,28 @@ class Reminders::AppointmentProviderGuard
     STOP
   end
 
+  def with_current_delivery(message, &)
+    snapshot = message.additional_attributes.to_h[START_SNAPSHOT_KEY].to_h
+    appointment_ids = snapshot.keys | [reminder.remindable_id]
+    Scheduling::Appointment.transaction do
+      appointments = Scheduling::Appointment.where(account_id: reminder.account_id, id: appointment_ids).order(:id).lock.to_a
+      reminder.with_lock { deliver_if_current(message, snapshot, appointments, &) }
+    end
+  end
+
   private
+
+  def deliver_if_current(message, snapshot, appointments)
+    message.reload
+    return yield if message.source_id.present?
+
+    reason = current_delivery_error(message, snapshot, appointments)
+    return yield unless reason
+
+    cancel!(cancellation_result('cancelled', reason)) if reminder.delivery_materialized_for?(message.id)
+    fail_message!(message, reason)
+    false
+  end
 
   attr_reader :reminder, :phase
 
@@ -149,7 +193,7 @@ class Reminders::AppointmentProviderGuard
   def cancel!(verification)
     reminder.with_lock do
       reminder.reload
-      next unless guardable?
+      next unless guardable? || (reminder.failed? && materialized_message.present?)
 
       reminder.update!(
         status: :cancelled,
@@ -191,13 +235,56 @@ class Reminders::AppointmentProviderGuard
   end
 
   def delivery_retry_result
-    return if materialized_message.blank?
+    message = materialized_message
+    return unless message
 
-    reason = Reminders::MissedAutomationTouchPolicy.new(reminder: reminder).delivery_retry_skip_reason
-    return cancellation_result('cancelled', reason) if reason
-    return unless Reminders::StaleAppointmentNoticePolicy.new(reminder: reminder).after_start?
+    reason = delivery_timing_error
+    return unless reason
 
-    cancellation_result('cancelled', Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
+    fail_message!(message, reason)
+    cancellation_result('cancelled', reason)
+  end
+
+  def delivery_timing_error
+    Reminders::MissedAutomationTouchPolicy.new(reminder: reminder).delivery_retry_skip_reason ||
+      (Reminders::StaleAppointmentNoticePolicy::STARTED_REASON if Reminders::StaleAppointmentNoticePolicy.new(reminder: reminder).after_start?)
+  end
+
+  def current_delivery_error(message, snapshot, appointments)
+    state_error = delivery_state_error(message, snapshot)
+    return state_error if state_error
+
+    appointment = appointments.find { |record| record.id == reminder.remindable_id }
+    return STALE_SNAPSHOT_REASON unless appointment
+    return 'local_appointment_cancelled' if locally_cancelled?(appointment)
+    return STALE_SNAPSHOT_REASON if stale_start_snapshot?(snapshot, appointments)
+
+    reminder.remindable = appointment
+    delivery_timing_error
+  end
+
+  def delivery_state_error(message, snapshot)
+    return STALE_SNAPSHOT_REASON if snapshot.present? && !reminder.delivery_materialized_for?(message.id)
+    return unless reminder.cancelled?
+
+    reminder.last_error.presence || 'appointment_touch_cancelled'
+  end
+
+  def locally_cancelled?(appointment)
+    appointment.status == 'cancelled' && !provider_cancellation_notification?(appointment)
+  end
+
+  def stale_start_snapshot?(snapshot, appointments)
+    return false if snapshot.empty?
+    return true unless snapshot == self.class.start_snapshot(appointments)
+
+    appointments.any? { |record| record.id != reminder.remindable_id && (record.starts_at <= Time.current || record.status == 'cancelled') }
+  end
+
+  def fail_message!(message, reason)
+    return if message.source_id.present? || message.read? || message.delivered?
+
+    message.update!(status: :failed, external_error: reason)
   end
 
   def materialized_message

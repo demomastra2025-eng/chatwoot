@@ -25,6 +25,36 @@ describe Whatsapp::Providers::WhatsappCloudService do
     stub_request(:get, "https://graph.facebook.com/#{api_version}/123456789/message_templates")
   end
 
+  [131_016, 130_429].each do |code|
+    it "does not retry a pre-visit message after the visit starts (provider error #{code})" do
+      starts_at = 10.minutes.from_now.change(usec: 0)
+      appointment = create(:scheduling_appointment, account: conversation.account, starts_at: starts_at, ends_at: starts_at + 30.minutes)
+      rule = build(:automation_rule, account: conversation.account, event_name: 'appointment_created')
+      rule.save!(validate: false)
+      touch = create(:reminder, account: conversation.account, touch_conversation: conversation, remindable: appointment,
+                                status: :completed, scheduled_at: Time.current)
+      touch.mark_automation_provenance!(rule)
+      conversation.contact_inbox.update!(source_id: '77015550101')
+      create(:message, conversation: conversation, inbox: whatsapp_channel.inbox, message_type: :incoming, sender: conversation.contact)
+      message.update!(source_id: nil, additional_attributes: { 'touch_id' => touch.id })
+      touch.mark_delivery_materialized!(message.id)
+      provider_request = stub_request(:post, "https://graph.facebook.com/#{api_version}/123456789/messages")
+                         .to_return(status: 503, headers: response_headers, body: { error: { code: code, message: 'Try again' } }.to_json)
+
+      travel_to(starts_at - 1.second) do
+        expect { SendReplyJob.perform_now(message.id) }.to have_enqueued_job(SendReplyJob).with(message.id)
+      end
+      touch.mark_delivery_dispatched!(message.id, stage: 'retry_scheduled')
+      retry_at = Time.zone.parse(message.reload.content_attributes.fetch('whatsapp_cloud_send_retry_next_at'))
+
+      travel_to(retry_at) { SendReplyJob.perform_now(message.id) }
+
+      expect(provider_request).to have_been_requested.once
+      expect(message.reload).to have_attributes(status: 'failed', external_error: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
+      expect(touch.reload).to be_cancelled
+    end
+  end
+
   describe '#send_message' do
     context 'when called' do
       it 'calls message endpoints for normal messages' do

@@ -144,7 +144,7 @@ class Reminders::ExecuteService
     conversation = Reminders::ConversationResolver.new(reminder: reminder).perform
     return reminder if execution_blocked?(conversation)
 
-    generated_payload = reminder.agent? ? generate_captain_message(conversation, mode: :touch) : {}
+    generated_payload = reminder.agent? ? generate_appointment_aware_message(conversation) : {}
     message = finalize_send_message(conversation, generated_payload)
     return reminder if execution_sentinel?(message)
 
@@ -160,6 +160,19 @@ class Reminders::ExecuteService
     )
   end
 
+  def generate_appointment_aware_message(conversation)
+    appointment = reminder.remindable
+    snapshot = Reminders::AppointmentProviderGuard.start_snapshot([appointment]) if appointment.is_a?(Scheduling::Appointment)
+    generate_captain_message(conversation, mode: :touch).merge(appointment_start_snapshot: snapshot)
+  end
+
+  def appointment_render_attributes(generated_payload)
+    return {} unless reminder.remindable.is_a?(Scheduling::Appointment)
+
+    snapshot = Reminders::AppointmentProviderGuard.start_snapshot(same_day_batcher.batched_appointments)
+    { Reminders::AppointmentProviderGuard::START_SNAPSHOT_KEY => snapshot.merge(generated_payload[:appointment_start_snapshot].to_h) }
+  end
+
   def materialize_send_message(conversation, generated_payload)
     sender = generated_payload[:assistant].presence || reminder.message_sender
     confirmation_request = Reminders::ConfirmationRequestService.new(reminder: reminder, conversation: conversation).perform
@@ -169,7 +182,8 @@ class Reminders::ExecuteService
     delivery_policy = send_message_delivery_policy(conversation, template_params: template_params)
 
     Reminders::MessageMaterializer.new(
-      reminder: reminder, template_params: template_params, confirmation_request: confirmation_request
+      reminder: reminder, template_params: template_params, confirmation_request: confirmation_request,
+      additional_attributes: appointment_render_attributes(generated_payload)
     ).perform(
       conversation: conversation, sender: sender, content: content,
       captain_trace: generated_payload[:captain_trace], delivery_policy: delivery_policy

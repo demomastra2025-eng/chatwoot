@@ -49,11 +49,13 @@ class Reminders::MaterializeEnrollmentStepService
   end
 
   def step_after_start?(step)
-    rule = enrollment.automation_rule
-    return false unless rule && enrollment.remindable.is_a?(Scheduling::Appointment)
+    appointment = enrollment.remindable
+    return false unless appointment.is_a?(Scheduling::Appointment)
 
-    Reminders::StaleAppointmentNoticePolicy.after_start?(
-      enrollment.remindable, event_name: rule.event_name, definition: step.definition, now: now
+    event_name = enrollment.automation_rule&.event_name
+    Reminders::AppointmentTouchTiming.after_start?(
+      appointment,
+      event_name: event_name, definition: step.definition, due_at: step.due_at, event_time: enrollment.activated_at, now: now
     )
   end
 

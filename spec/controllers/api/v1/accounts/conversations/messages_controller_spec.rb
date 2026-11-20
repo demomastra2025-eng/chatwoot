@@ -598,6 +598,25 @@ RSpec.describe 'Conversation Messages API', type: :request do
         end
       end
 
+      it 'rejects a retry of a stale automatic appointment confirmation before enqueueing' do
+        conversation = message.conversation
+        appointment = create(:scheduling_appointment, account: account, starts_at: 1.hour.ago, ends_at: 30.minutes.ago)
+        rule = build(:automation_rule, account: account, event_name: 'appointment_created')
+        rule.save!(validate: false)
+        touch = create(:reminder, account: account, remindable: appointment, body: 'Подтверждение записи')
+        touch.mark_automation_provenance!(rule)
+        message.update!(message_type: :outgoing, additional_attributes: { 'touch_id' => touch.id })
+        touch.mark_delivery_materialized!(message.id)
+        expect(SendReplyJob).not_to receive(:perform_later).with(message.id)
+
+        post "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages/#{message.id}/retry",
+             headers: agent.create_new_auth_token,
+             as: :json
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(message.reload).to have_attributes(status: 'failed', external_error: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
+      end
+
       context 'when a failed WhatsApp message already has a provider id' do
         let(:whatsapp_channel) { create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false) }
         let(:conversation) { create(:conversation, account: account, inbox: whatsapp_channel.inbox) }

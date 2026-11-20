@@ -785,6 +785,30 @@ RSpec.describe Reminders::ExecuteService do
       expect(touch.reload).to have_attributes(status: 'cancelled', last_error: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
     end
 
+    it 'blocks delivery when the visit moves to a different future time after rendering' do
+      conversation = create(:conversation)
+      conversation.account.enable_features!('scheduling')
+      starts_at = 2.days.from_now
+      appointment = create(:scheduling_appointment, account: conversation.account, contact: conversation.contact,
+                                                    conversation: conversation, starts_at: starts_at, ends_at: starts_at + 30.minutes)
+      touch = create(:reminder, account: conversation.account, touch_conversation: conversation,
+                                remindable: appointment, status: :pending, body: 'Визит в [Время](field://appointment.start_time)')
+      claim = touch.mark_processing!
+      message = described_class.new(reminder: touch, processing_claim: claim).perform
+
+      expect(message.additional_attributes[Reminders::AppointmentProviderGuard::START_SNAPSHOT_KEY])
+        .to eq(appointment.id.to_s => appointment.starts_at.utc.iso8601(6))
+      expect(message.content).to include(appointment.starts_at.in_time_zone(appointment.resource.timezone).strftime('%H:%M'))
+      appointment.update!(starts_at: starts_at + 1.hour, ends_at: starts_at + 90.minutes)
+      expect(Messages::SendEmailNotificationService).not_to receive(:new)
+
+      Reminders::DeliverMaterializedMessageJob.perform_now(touch.id, message.id, claim)
+
+      reason = Reminders::AppointmentProviderGuard::STALE_SNAPSHOT_REASON
+      expect(message.reload).to have_attributes(status: 'failed', external_error: reason)
+      expect(touch.reload).to have_attributes(status: 'cancelled', last_error: reason)
+    end
+
     it 'materializes a touch into a normal outgoing message' do
       conversation = create(:conversation)
       touch = create(

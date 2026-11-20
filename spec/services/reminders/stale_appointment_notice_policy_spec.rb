@@ -82,6 +82,7 @@ RSpec.describe Reminders::StaleAppointmentNoticePolicy do
   it 'cancels a delayed touch scheduled relative to its creation when the booking lead time was short' do
     appointment.starts_at = now + 45.minutes
     reminder.relative_anchor = 'touch.created_at'
+    reminder.created_at = now
     reminder.scheduled_at = now + 2.hours
     update_metadata({}, without: [described_class::LATE_IMPORT_OPT_IN_KEY])
 
@@ -122,24 +123,33 @@ RSpec.describe Reminders::StaleAppointmentNoticePolicy do
     expect(stale_reason).to be_nil
   end
 
-  describe 'a touch that is not a prompt text notice' do
+  describe 'when the visit has started' do
     before do
       appointment.starts_at = now - 1.minute
       update_metadata({}, without: [described_class::LATE_IMPORT_OPT_IN_KEY])
     end
 
-    it 'skips an after-created notice even if it was planned later than an hour after the event' do
+    it 'keeps an after-created follow-up and blocks an immediate confirmation' do
       expect(stale_reason).to eq(described_class::STARTED_REASON)
 
-      reminder.assign_attributes(relative_offset_seconds: 3.days.to_i, scheduled_at: now + 3.days)
-      expect(stale_reason).to eq(described_class::STARTED_REASON)
+      reminder.relative_offset_seconds = 2.days.to_i
+      expect(stale_reason).to be_nil
 
-      reminder.assign_attributes(timing_mode: 'absolute', relative_anchor: nil, relative_offset_seconds: 0, scheduled_at: now + 30.minutes)
+      reminder.assign_attributes(timing_mode: 'absolute', relative_anchor: nil, scheduled_at: now + 30.minutes)
       expect(stale_reason).to eq(described_class::STARTED_REASON)
     end
 
-    it 'cancels an absolute pre-visit touch even if it was planned days ahead' do
-      reminder.assign_attributes(timing_mode: 'absolute', relative_anchor: nil, created_at: now, scheduled_at: now + 2.days)
+    it 'blocks absolute touches scheduled before the visit and keeps absolute follow-ups' do
+      reminder.assign_attributes(timing_mode: 'absolute', relative_anchor: nil, created_at: now - 3.days, scheduled_at: now - 1.hour)
+      expect(stale_reason).to eq(described_class::STARTED_REASON)
+
+      reminder.scheduled_at = now + 2.days
+      expect(stale_reason).to be_nil
+    end
+
+    it 'uses the fixed local clock time even if the relative offset is positive' do
+      reminder.assign_attributes(relative_anchor: 'appointment.starts_at', relative_offset_seconds: 1.hour.to_i,
+                                 relative_time_mode: 'fixed_time_of_day', relative_time_of_day: '08:00', timezone: 'UTC')
 
       expect(stale_reason).to eq(described_class::STARTED_REASON)
     end

@@ -170,7 +170,9 @@ class Reminders::SameDayAppointmentBatcher
   end
 
   def other_same_day_appointment_ids
-    @other_same_day_appointment_ids ||= same_day_appointments.map(&:id) - [primary_appointment&.id]
+    @other_same_day_appointment_ids ||= same_day_appointments.filter_map do |appointment|
+      appointment.id if appointment.id != primary_appointment.id && appointment.starts_at > Time.current
+    end
   end
 
   def sibling_reminders

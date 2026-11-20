@@ -97,6 +97,10 @@ class SendReplyJob < ApplicationJob
   end
 
   def dispatch_message(message)
+    Reminders::AppointmentProviderGuard.with_current_delivery(message) { dispatch_to_channel(message) }
+  end
+
+  def dispatch_to_channel(message)
     channel_name = message.conversation.inbox.channel.class.to_s
 
     return send_on_facebook_page(message) if channel_name == 'Channel::FacebookPage'

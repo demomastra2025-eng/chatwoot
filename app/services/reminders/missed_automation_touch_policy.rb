@@ -58,8 +58,8 @@ class Reminders::MissedAutomationTouchPolicy
   def delivery_retry_skip_reason
     return unless automation_visit_touch?
 
-    return CLOSED_REASON if closed_before_visit?
-    return STARTED_REASON if started_before_visit?
+    cutoff = delivery_cutoff_reason
+    return cutoff if cutoff
     return if reminder.metadata.to_h[Reminder::APPOINTMENT_PROVIDER_RETRY_KEY].blank?
     return CANCEL_REASON if late?
     return if runtime_retry?
@@ -68,6 +68,13 @@ class Reminders::MissedAutomationTouchPolicy
   end
 
   private
+
+  def delivery_cutoff_reason
+    return CLOSED_REASON if closed_before_visit?
+    return STARTED_REASON if started_before_visit?
+
+    CANCEL_REASON if at_visit_start? && late?
+  end
 
   def cancel_reminder!(reason)
     cancelled_at = Time.current
@@ -100,16 +107,15 @@ class Reminders::MissedAutomationTouchPolicy
   end
 
   def recomputed_due_at
-    Reminders::RelativeScheduleProbe.new(
-      account: reminder.account, remindable: reminder.remindable, created_at: reminder.created_at,
-      definition: reminder.attributes.slice(
-        'timing_mode', 'relative_anchor', 'relative_offset_seconds', 'relative_time_mode', 'relative_time_of_day', 'timezone'
-      )
-    ).due_at
+    reminder.relative_due_at
   end
 
   def before_visit?
-    reminder.relative_anchor == 'appointment.starts_at' && reminder.relative_offset_seconds.to_i.negative?
+    Reminders::AppointmentTouchTiming.pre_visit_schedule?(reminder.remindable, recomputed_due_at)
+  end
+
+  def at_visit_start?
+    reminder.relative_anchor == 'appointment.starts_at' && recomputed_due_at == reminder.remindable.starts_at
   end
 
   def closed_before_visit?
@@ -118,7 +124,11 @@ class Reminders::MissedAutomationTouchPolicy
 
   def late?
     due_at = recomputed_due_at
-    !(before_visit? && runtime_retry?) && due_at.present? && due_at < now - GRACE_WINDOW
+    due_at.present? && due_at < now - GRACE_WINDOW && !late_provider_retry_allowed?
+  end
+
+  def late_provider_retry_allowed?
+    reminder.relative_anchor == 'appointment.starts_at' && before_visit? && runtime_retry?
   end
 
   def started_before_visit?

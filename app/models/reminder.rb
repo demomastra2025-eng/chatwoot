@@ -679,6 +679,11 @@ class Reminder < ApplicationRecord
     relative_time_mode == RELATIVE_TIME_MODE_FIXED_TIME_OF_DAY
   end
 
+  def relative_due_at
+    anchor = relative_anchor_time
+    materialized_schedule_at(anchor) if anchor
+  end
+
   def relative_schedule_stale?
     return false unless relative? && !manual_schedule_override?
 

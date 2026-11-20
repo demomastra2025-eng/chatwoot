@@ -13,31 +13,12 @@ class Reminders::StaleAppointmentNoticePolicy
   VISIT_ANCHORS = Reminders::MissedAutomationTouchPolicy::APPOINTMENT_ANCHORS
   LATE_IMPORT_OPT_IN_KEY = 'skip_if_imported_late'
   MAX_IMPORT_LAG = 1.hour
-  MAX_NOTICE_DELAY = 1.hour
+  MAX_NOTICE_DELAY = Reminders::AppointmentTouchTiming::PROMPT_NOTICE_WINDOW
   STARTED_REASON = 'appointment_notice_after_start'
   LATE_IMPORT_REASON = 'appointment_notice_late_import'
   SHORT_LEAD_REASON = 'appointment_notice_short_lead_time'
   CANCELLED_VIA = 'stale_appointment_notice'
   UNSCOPED_PROCESSING_CLAIM = Object.new.freeze
-
-  def self.after_start?(appointment, event_name:, definition:, now:)
-    return false unless NOTICE_EVENT_NAMES.include?(event_name.to_s)
-    return false unless appointment&.starts_at && appointment.starts_at <= now
-
-    pre_visit_message?(definition.with_indifferent_access)
-  end
-
-  def self.pre_visit_message?(params)
-    return false unless (params[:action_type].presence || 'send_message') == 'send_message'
-    return true unless params[:timing_mode] == 'relative'
-
-    case params[:relative_anchor]
-    when 'appointment.ends_at' then params[:relative_offset_seconds].to_i.negative?
-    when 'appointment.starts_at' then params[:relative_offset_seconds].to_i <= 0
-    else true
-    end
-  end
-  private_class_method :pre_visit_message?
 
   attr_reader :now, :processing_claim, :reminder
 
@@ -73,17 +54,27 @@ class Reminders::StaleAppointmentNoticePolicy
   end
 
   def after_start?
-    return false unless automation_touch? && appointment.present?
+    return false unless appointment&.starts_at && appointment.starts_at <= now
 
-    self.class.after_start?(
-      appointment,
-      event_name: metadata[Reminder::AUTOMATION_EVENT_NAME_KEY],
-      now: now,
-      definition: reminder.slice(:action_type, :timing_mode, :relative_anchor, :relative_offset_seconds)
-    )
+    pre_visit?
   end
 
   private
+
+  def pre_visit?
+    return false unless automation_touch? && appointment && reminder.send_message?
+    return false unless NOTICE_EVENT_NAMES.include?(metadata[Reminder::AUTOMATION_EVENT_NAME_KEY].to_s)
+
+    definition = reminder.slice(:action_type, :timing_mode, :relative_anchor, :relative_time_mode)
+    Reminders::AppointmentTouchTiming.pre_visit?(appointment, definition: definition, due_at: planned_due_at, now: now, event_time: event_time)
+  end
+
+  def planned_due_at
+    return reminder.relative_due_at if reminder.relative? && (!reminder.manual_schedule_override? || working_hours_rescheduled?)
+
+    previous_due = metadata['working_hours_previous_scheduled_at'] if working_hours_rescheduled?
+    previous_due.present? ? Time.zone.parse(previous_due) : reminder.scheduled_at
+  end
 
   def short_lead_time?
     return false unless prompt_notice? || reminder.relative_anchor.to_s.in?(%w[appointment.created_at touch.created_at])
@@ -142,7 +133,7 @@ class Reminders::StaleAppointmentNoticePolicy
   end
 
   def notice?
-    automation_notice? && appointment.present? && !visit_timed?
+    automation_notice? && !visit_timed? && pre_visit?
   end
 
   def cancellable_state?
@@ -177,8 +168,8 @@ class Reminders::StaleAppointmentNoticePolicy
   end
 
   def event_time
-    anchor = reminder.relative_anchor.to_s == 'appointment.created_at' ? appointment.created_at : reminder.created_at
-    anchor || now
+    anchor = reminder.relative_anchor == 'appointment.created_at' ? appointment.created_at : reminder.created_at
+    anchor || appointment.created_at || now
   end
 
   def late_import?
