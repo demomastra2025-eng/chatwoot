@@ -5,6 +5,15 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   class RecordingNotFound < StandardError; end
 
+  class EarlyTranscriptionCompletion < StandardError
+    attr_reader :silent
+
+    def initialize(silent: false)
+      @silent = silent
+      super()
+    end
+  end
+
   TranscriptionResult = Struct.new(:text, keyword_init: true)
 
   attr_reader :call_session, :account
@@ -32,8 +41,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     account.increment_response_usage
 
     { success: true, transcript: transcript }
-  rescue Telephony::VoiceCoreClient::Error => e
-    voicecore_error_result(e)
+  rescue Telephony::VoiceCoreClient::Error, EarlyTranscriptionCompletion => e
+    early_or_voicecore_result(e)
   rescue RubyLLM::UnauthorizedError, Faraday::UnauthorizedError
     Rails.logger.warn(
       '[TELEPHONY] Skipping call recording transcription: LLM provider configuration is invalid ' \
@@ -108,17 +117,18 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def transcribe_recording
+    raise EarlyTranscriptionCompletion if already_completed_empty_transcription?
     return transcribe_with_voicecore if Telephony::VoiceCoreClient.selected_for?(account)
 
-    file_path, staged_remote_file = resolve_recording_file!
-    provider_file_path = prepare_provider_audio!(file_path)
-    return silent_recording_response if silent_recording?
+    with_recording_file! do |file_path|
+      provider_file_path = prepare_provider_audio!(file_path)
+      raise EarlyTranscriptionCompletion.new(silent: true) if silent_recording?
 
-    response = transcribe_provider_audio(provider_file_path)
-    guard_transcription_output(format_transcription_response(response))
-  ensure
-    FileUtils.rm_f(provider_file_path) if provider_file_path.present? && provider_file_path != file_path
-    FileUtils.rm_f(file_path) if staged_remote_file && file_path.present?
+      response = transcribe_provider_audio(provider_file_path)
+      guard_transcription_output(format_transcription_response(response))
+    ensure
+      FileUtils.rm_f(provider_file_path) if provider_file_path.present? && provider_file_path != file_path
+    end
   end
 
   def transcribe_with_voicecore
@@ -214,6 +224,13 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     { temperature: 0.1, params: { reasoning: { effort: 'minimal' } } }
   end
 
+  def with_recording_file!(&)
+    local_path = local_recording_file_path
+    return yield(local_path) if local_path.present?
+
+    with_staged_remote_recording_file(&)
+  end
+
   def resolve_recording_file!
     local_path = local_recording_file_path
     return [local_path, false] if local_path.present?
@@ -260,6 +277,22 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     real_path.to_s
   end
 
+  def with_staged_remote_recording_file
+    storage_key = validated_recording_storage_key!
+    candidate_storage_keys(storage_key).each do |candidate_key|
+      bytes = Storage::VoiceRecordingRemoteStorage.download(candidate_key)
+      next if bytes.blank?
+
+      return Tempfile.create(['call-recording-remote-', File.extname(candidate_key).presence || '.mp3'], binmode: true) do |tempfile|
+        tempfile.write(bytes)
+        tempfile.close
+        yield(tempfile.path)
+      end
+    end
+
+    raise RecordingNotFound, 'Recording file could not be found'
+  end
+
   def stage_remote_recording_file
     storage_key = recording_storage_key
     return if storage_key.blank? || !storage_key.start_with?('voice-recordings/')
@@ -268,11 +301,11 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
       bytes = Storage::VoiceRecordingRemoteStorage.download(candidate_key)
       next if bytes.blank?
 
-      ext = File.extname(candidate_key).presence || '.mp3'
-      tempfile = Tempfile.new(['call-recording-remote-', ext], binmode: true)
-      tempfile.write(bytes)
-      tempfile.close
-      return tempfile.path
+      @staged_remote_tempfile&.close!
+      @staged_remote_tempfile = Tempfile.new(['call-recording-remote-', File.extname(candidate_key).presence || '.mp3'], binmode: true)
+      @staged_remote_tempfile.write(bytes)
+      @staged_remote_tempfile.close
+      return @staged_remote_tempfile.path
     end
 
     nil
@@ -315,21 +348,33 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def persist_call_transcript!(result, source, transcript_ref)
-    billable_source = source.to_s == 'audio_transcription'
+    billable_source = source.to_s == 'audio_transcription' && !pre_llm_silent_guard?(result)
     # Match contact merge's Account -> Call order. The fresh record also allows
     # retrying this service after a SQL counter refreshed its in-memory account.
     Account.find(account.id).with_lock('FOR NO KEY UPDATE') do
       call_session.with_lock do
-        metadata = (call_session.reload.metadata || {}).deep_dup
-        recording = metadata['recording'] ||= {}
-        existing_billed_at = recording.dig('transcription', 'billed_at')
-        recording['audio_probe'] = @audio_probe if @audio_probe.present?
-        billed_at = transcription_billed_at(existing_billed_at, billable_source)
-        recording['transcription'] = transcription_metadata(result, source, recording, billed_at: billed_at)
-        call_session.update!(metadata: metadata, transcript_ref: transcript_ref)
-        record_call_metering!(build_call_metering_payload(recording, metadata, result)) if billable_source && existing_billed_at.blank?
+        write_locked_call_transcript!(result, source, transcript_ref, billable_source)
       end
     end
+  end
+
+  def write_locked_call_transcript!(result, source, transcript_ref, billable_source)
+    metadata = (call_session.reload.metadata || {}).deep_dup
+    recording = metadata['recording'] ||= {}
+    existing_billed_at = recording.dig('transcription', 'billed_at')
+    recording['audio_probe'] = @audio_probe if @audio_probe.present?
+    billed_at = transcription_billed_at(existing_billed_at, billable_source)
+    recording['transcription'] = transcription_metadata(result, source, recording, billed_at: billed_at)
+    call_session.update!(call_session_update_attrs(metadata, transcript_ref, result))
+    record_call_metering!(build_call_metering_payload(recording, metadata, result)) if billable_source && existing_billed_at.blank?
+  end
+
+  def call_session_update_attrs(metadata, transcript_ref, result)
+    attrs = { metadata: metadata, transcript_ref: transcript_ref }
+    if result['text'].blank? && result['outcome'] == 'no_answer' && call_session.has_attribute?(:summary) && call_session.summary.present?
+      attrs[:summary] = nil
+    end
+    attrs
   end
 
   def transcription_billed_at(existing, billable_source)
@@ -505,17 +550,9 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def channel_role_label(channel_key, default:)
-    map = recording_metadata['channel_map'].to_h
-    aliases = channel_key == 'channel_1' ? %w[channel_1 left FL c0 1] : %w[channel_2 right FR c1 2]
-    role = aliases.filter_map { |key| map[key] }.first.to_s
-    case role
-    when 'user_audio', 'operator', 'agent'
-      'Operator'
-    when 'peer_audio', 'caller', 'customer', 'client'
-      'Client'
-    else
-      default
-    end
+    Telephony::CallTranscriptValidator.channel_role_label(
+      recording_metadata, channel_key == 'channel_1' ? 0 : 1, default: default
+    )
   end
 
   def openrouter_transcription_prompt
@@ -566,7 +603,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     return unless @audio_analysis&.dig('inspected')
 
     @audio_probe['channels'] ||= @audio_analysis['channels']
-    @audio_probe['duration_seconds'] ||= @audio_analysis['duration_seconds']
+    best_duration = Telephony::CallTranscriptValidator.max_positive(@audio_probe['duration_seconds'], @audio_analysis['duration_seconds'])
+    @audio_probe['duration_seconds'] = best_duration if best_duration
     @audio_probe.merge!(@audio_analysis.slice('speech_detected', 'speech_seconds', 'peak_db', 'rms_db', 'rms_peak_db'))
     @channel_activity = @audio_analysis['channel_activity'] if @audio_probe['channels'] == 2
   end
@@ -575,12 +613,38 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     @audio_analysis&.dig('inspected') == true && !@audio_analysis['speech_detected']
   end
 
-  def silent_recording_response
+  def early_or_voicecore_result(error)
+    return voicecore_error_result(error) unless error.is_a?(EarlyTranscriptionCompletion)
+    return { success: true, transcript: '' } unless error.silent
+
+    complete_silent_recording!
+  end
+
+  def complete_silent_recording!
     Rails.logger.info(
       "[TELEPHONY] Skipping LLM transcription: no speech activity account_id=#{account.id} " \
       "call_session_id=#{call_session.id} duration_seconds=#{@audio_analysis&.dig('duration_seconds')} peak_db=#{@audio_analysis&.dig('peak_db')}"
     )
-    Telephony::CallTranscriptValidator.empty_result(reason: 'no_speech_activity').to_json
+    result = Telephony::CallTranscriptValidator.empty_result(reason: 'no_speech_activity')
+    update_call_and_message!(result, source: 'audio_transcription')
+    { success: true, transcript: '' }
+  end
+
+  def already_completed_empty_transcription?
+    return false if @force
+
+    tr = recording_metadata['transcription']
+    return false unless tr.is_a?(Hash) && tr['status'] == 'completed' && tr['text'].to_s.empty?
+
+    completed_empty_marker?(tr)
+  end
+
+  def completed_empty_marker?(transcription)
+    transcription.values_at('guard_reason', 'rejected_reason').any?(&:present?) || transcription['outcome'] == 'no_answer'
+  end
+
+  def pre_llm_silent_guard?(result)
+    result['guard_reason'] == 'no_speech_activity' && result['rejected_reason'].blank?
   end
 
   def guard_transcription_output(raw)
@@ -619,7 +683,10 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def probed_audio_duration_seconds
-    @audio_analysis&.dig('duration_seconds') || @audio_probe&.dig('duration_seconds') || metadata_audio_duration_seconds
+    Telephony::CallTranscriptValidator.max_positive(
+      @audio_analysis&.dig('duration_seconds'), @audio_probe&.dig('duration_seconds'),
+      metadata_audio_duration_seconds, call_session_duration_seconds
+    )
   end
 
   def metadata_audio_duration_seconds

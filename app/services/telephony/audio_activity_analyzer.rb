@@ -1,27 +1,30 @@
 # frozen_string_literal: true
 
-require 'open3'
-
 class Telephony::AudioActivityAnalyzer
-  SPEECH_NOISE_THRESHOLD_DB = -35.0
-  MIN_RMS_PEAK_DB = -42.0
-  MIN_SPEECH_SECONDS = 0.25
-  MIN_CALL_DURATION_SECONDS = 0.35
-  SILENCE_MIN_DURATION_SECONDS = 0.25
+  SPEECH_NOISE_THRESHOLD_DB = -46.0
+  SILENCE_MIN_DURATION_SECONDS = 0.12
+  MIN_SPEECH_SECONDS = 0.12
+  RAW_SPAN_MIN_SECONDS = 0.04
+  INTER_SYLLABLE_GAP_SECONDS = 0.25
+  MIN_PEAK_DB = -44.0
+  MIN_RMS_PEAK_DB = -48.0
+  MIN_RMS_DB = -50.0
+  MIN_CALL_DURATION_SECONDS = 0.2
   SILENCE_FALLBACK_DB = -300.0
+  PROMPT_INTERVALS_LIMIT = 40
 
   class << self
-    def analyze(path, duration_seconds: nil)
+    def analyze(path, duration_seconds: nil, timeout_seconds: Telephony::SafeMediaSubprocess::DEFAULT_TIMEOUT_SECONDS)
       ffmpeg = Llm::OpenRouterAudioInput.ffmpeg_path
       return {} if ffmpeg.blank? || !File.file?(path.to_s)
 
       filter = "silencedetect=noise=#{SPEECH_NOISE_THRESHOLD_DB.to_i}dB:d=#{SILENCE_MIN_DURATION_SECONDS}:mono=1,astats=reset=0"
-      _stdout, stderr, status = Open3.capture3(ffmpeg, '-nostdin', '-hide_banner', '-t', '300', '-i', path.to_s, '-af', filter, '-f', 'null', '-')
-      return {} unless status.success?
-
-      build_analysis(stderr, duration_seconds)
-    rescue Errno::ENOENT
-      {}
+      # ffmpeg -i takes a URL spec rather than --; file: blocks both leading-dash flags and network protocols.
+      _stdout, stderr, status = Telephony::SafeMediaSubprocess.run(
+        ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info',
+        '-i', "file:#{File.expand_path(path.to_s)}", '-af', filter, '-f', 'null', '-', timeout_seconds: timeout_seconds
+      )
+      status&.success? ? build_analysis(stderr.to_s, duration_seconds) : {}
     end
 
     private
@@ -30,51 +33,55 @@ class Telephony::AudioActivityAnalyzer
       astats = parse_astats(stderr)
       duration = resolve_decoded_duration(astats, stderr, fallback_duration)
       channels_count = [astats['channels_count'].to_i, 1].max
-      channel_stats, channel_activity = build_channels(stderr, astats['channels'], channels_count, duration)
-      assemble_payload(astats['overall'] || {}, channels_count, duration, channel_stats, channel_activity)
+      bundle = build_channels(stderr, astats['channels'], channels_count, duration)
+      assemble_payload(astats['overall'] || {}, channels_count, duration, bundle)
     end
 
-    def assemble_payload(overall, channels_count, duration, channel_stats, channel_activity)
+    def assemble_payload(overall, channels_count, duration, bundle)
+      channel_stats = bundle[:stats]
       max_rms_peak = channel_stats.values.filter_map { |c| c['rms_peak_db'] }.max || overall.fetch('rms_peak_db', SILENCE_FALLBACK_DB)
       {
         'inspected' => true, 'channels' => channels_count, 'duration_seconds' => duration,
-        'speech_detected' => channel_stats.values.any? { |c| c['active'] },
-        'speech_seconds' => merged_speech_seconds(channel_activity.values.flatten(1)),
+        'speech_detected' => channel_stats.values.any? { |c| c['active'] }, 'speech_seconds' => bundle[:speech_seconds],
         'channel_speech_seconds' => channel_stats.values.sum { |c| c['speech_seconds'].to_f }.round(2),
+        'speech_intervals_count' => channel_stats.values.sum { |c| c['intervals_count'].to_i },
         'peak_db' => overall.fetch('peak_db', SILENCE_FALLBACK_DB), 'rms_db' => overall.fetch('rms_db', SILENCE_FALLBACK_DB),
-        'rms_peak_db' => max_rms_peak, 'channel_stats' => channel_stats, 'channel_activity' => channel_activity
+        'rms_peak_db' => max_rms_peak, 'channel_stats' => channel_stats, 'channel_activity' => bundle[:activity]
       }
     end
 
     def build_channels(stderr, raw_channels, channels_count, duration)
       stats = {}
       activity = {}
+      active_intervals = []
       channels_count.times do |idx|
         ch = idx.to_s
         ch_data = raw_channels.fetch(ch, {})
-        raw_intervals = active_intervals_for_channel(stderr, ch, duration)
-        raw_speech = raw_intervals.sum { |s, e| [e - s, 0.0].max }.round(2)
+        all_intervals = active_intervals_for_channel(stderr, ch, duration)
+        raw_speech = all_intervals.sum { |s, e| [e - s, 0.0].max }.round(2)
         active = channel_speech_active?(ch_data, duration, raw_speech)
-        activity[ch] = active ? raw_intervals : []
-        stats[ch] = channel_stat_entry(ch_data, active ? raw_speech : 0.0, active)
+        active_intervals.concat(all_intervals) if active
+        activity[ch] = active ? all_intervals.first(PROMPT_INTERVALS_LIMIT) : []
+        stats[ch] = channel_stat_entry(ch_data, active ? raw_speech : 0.0, active ? all_intervals.size : 0, active)
       end
-      [stats, activity]
+      { stats: stats, activity: activity, speech_seconds: merged_speech_seconds(active_intervals) }
     end
 
-    def channel_stat_entry(ch_data, speech_seconds, active)
+    def channel_stat_entry(ch_data, speech_seconds, intervals_count, active)
       {
-        'peak_db' => ch_data.fetch('peak_db', SILENCE_FALLBACK_DB),
-        'rms_db' => ch_data.fetch('rms_db', SILENCE_FALLBACK_DB),
+        'peak_db' => ch_data.fetch('peak_db', SILENCE_FALLBACK_DB), 'rms_db' => ch_data.fetch('rms_db', SILENCE_FALLBACK_DB),
         'rms_peak_db' => ch_data.fetch('rms_peak_db', SILENCE_FALLBACK_DB),
-        'speech_seconds' => speech_seconds, 'active' => active
+        'speech_seconds' => speech_seconds, 'intervals_count' => intervals_count, 'active' => active
       }
     end
 
     def channel_speech_active?(ch_data, duration, raw_speech)
-      duration >= MIN_CALL_DURATION_SECONDS &&
-        raw_speech >= MIN_SPEECH_SECONDS &&
-        ch_data.fetch('peak_db', SILENCE_FALLBACK_DB) >= SPEECH_NOISE_THRESHOLD_DB &&
-        ch_data.fetch('rms_peak_db', SILENCE_FALLBACK_DB) >= MIN_RMS_PEAK_DB
+      return false if duration < MIN_CALL_DURATION_SECONDS
+
+      peak_db = ch_data.fetch('peak_db', SILENCE_FALLBACK_DB)
+      rms_peak_db = ch_data.fetch('rms_peak_db', SILENCE_FALLBACK_DB)
+      rms_db = ch_data.fetch('rms_db', SILENCE_FALLBACK_DB)
+      (raw_speech >= MIN_SPEECH_SECONDS && peak_db >= MIN_PEAK_DB) || rms_peak_db >= MIN_RMS_PEAK_DB || rms_db >= MIN_RMS_DB
     end
 
     def parse_astats(stderr)
@@ -120,7 +127,7 @@ class Telephony::AudioActivityAnalyzer
     end
 
     def resolve_decoded_duration(astats, stderr, fallback_duration)
-      sample_duration(astats) || positive_fallback_duration(fallback_duration) || header_duration(stderr)
+      [sample_duration(astats), positive_duration(fallback_duration), header_duration(stderr)].compact.max || 0.0
     end
 
     def sample_duration(astats)
@@ -129,25 +136,41 @@ class Telephony::AudioActivityAnalyzer
       (samples.to_f / rate).round(3) if samples.is_a?(Integer) && rate.positive?
     end
 
-    def positive_fallback_duration(fallback_duration)
-      value = fallback_duration.to_f
-      [value, 300.0].min.round(3) if value.positive?
+    def positive_duration(value)
+      num = value.to_f
+      num.round(3) if num.positive?
     end
 
     def header_duration(stderr)
       match = stderr.match(/Duration:\s*(\d+):(\d+):([\d.]+)/)
-      match ? ((match[1].to_i * 3600) + (match[2].to_i * 60) + match[3].to_f).round(3) : 0.0
+      return unless match
+
+      val = ((match[1].to_i * 3600) + (match[2].to_i * 60) + match[3].to_f).round(3)
+      val if val.positive?
     end
 
     def active_intervals_for_channel(stderr, channel, duration)
+      spans = raw_voiced_spans(stderr, channel, duration)
+      merge_adjacent_spans(spans, INTER_SYLLABLE_GAP_SECONDS).filter_map do |s, e|
+        [s.round(2), e.round(2)] if e - s >= MIN_SPEECH_SECONDS
+      end
+    end
+
+    def raw_voiced_spans(stderr, channel, duration)
       cursor = 0.0
-      intervals = []
+      spans = []
       events_for_channel(stderr, channel).each do |kind, raw_time|
         time = raw_time.to_f.clamp(0.0, duration)
-        kind == 'start' ? (intervals << [cursor.round(1), time.round(1)] if time - cursor >= MIN_SPEECH_SECONDS) : (cursor = time)
+        kind == 'start' ? (spans << [cursor, time] if time - cursor >= RAW_SPAN_MIN_SECONDS) : (cursor = time)
       end
-      intervals << [cursor.round(1), duration.round(1)] if duration - cursor >= MIN_SPEECH_SECONDS
-      intervals.first(40)
+      spans << [cursor, duration] if duration - cursor >= RAW_SPAN_MIN_SECONDS
+      spans
+    end
+
+    def merge_adjacent_spans(spans, max_gap)
+      spans.each_with_object([]) do |(s, e), acc|
+        acc.empty? || s - acc.last[1] > max_gap ? acc << [s, e] : acc.last[1] = [acc.last[1], e].max
+      end
     end
 
     def events_for_channel(stderr, channel)
@@ -157,11 +180,7 @@ class Telephony::AudioActivityAnalyzer
     end
 
     def merged_speech_seconds(intervals)
-      sorted = intervals.sort_by(&:first)
-      merged = sorted.each_with_object([]) do |(s, e), acc|
-        acc.empty? || s > acc.last[1] ? acc << [s, e] : acc.last[1] = [acc.last[1], e].max
-      end
-      merged.sum { |s, e| [e - s, 0.0].max }.round(2)
+      merge_adjacent_spans(intervals.sort_by(&:first), 0.0).sum { |s, e| [e - s, 0.0].max }.round(2)
     end
   end
 end

@@ -3,20 +3,12 @@
 require 'rails_helper'
 
 RSpec.describe Telephony::CallTranscript do
-  def write_test_wav(path, duration_seconds:, channel_amplitudes:)
-    data = pcm_frames(duration_seconds, channel_amplitudes, 8000)
-    ch = channel_amplitudes.size
-    header = ['RIFF', 36 + data.bytesize, 'WAVE', 'fmt ', 16, 1, ch, 8000, 8000 * ch * 2, ch * 2, 16, 'data', data.bytesize].pack('A4VA4A4VvvVVvvA4V')
-    File.binwrite(path, header + data)
-  end
-
-  def pcm_frames(duration_seconds, channel_amplitudes, rate)
-    total = (duration_seconds * rate).round
-    unit = Array.new([rate, total].min) do |i|
-      wave = Math.sin((2.0 * Math::PI * 400.0 * i) / rate)
-      channel_amplitudes.map { |amp| (amp * wave).round }
-    end.flatten.pack('s<*')
-    (unit * ((total / rate) + 2)).byteslice(0, total * channel_amplitudes.size * 2)
+  def generate_ffmpeg_wav(path, expr:, duration:)
+    ok = system(
+      'ffmpeg', '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', "aevalsrc='#{expr}':s=8000:d=#{duration}", path.to_s
+    )
+    raise 'ffmpeg failed to generate test fixture' unless ok
   end
 
   it 'parses role-prefixed lines and keeps the summary separate' do
@@ -68,30 +60,78 @@ RSpec.describe Telephony::CallTranscript do
     expect(described_class.parse({ transcript_items: [{ text: 'Тест' }] }.to_json)['transcript_items'].first['speaker']).to eq('operator')
   end
 
-  describe '.analyze_audio and .physical_violation' do
-    it 'detects near-silent 3.66s stereo and mono recordings without speech activity' do
+  describe '.analyze_audio, .physical_violation, and SafeMediaSubprocess' do
+    it 'detects near-silent 3.66s stereo (-60.4 dBFS / -300 dBFS) and mono recordings without speech activity' do
       Tempfile.create(['silent-stereo', '.wav']) do |stereo|
-        write_test_wav(stereo.path, duration_seconds: 3.66, channel_amplitudes: [45, 0])
+        generate_ffmpeg_wav(stereo.path, expr: '0.00134*sin(2*PI*400*t)|0', duration: 3.66)
         analysis = described_class.analyze_audio(stereo.path)
 
         expect(analysis).to include('inspected' => true, 'channels' => 2, 'speech_detected' => false, 'speech_seconds' => 0.0)
+        expect(analysis.dig('channel_stats', '0', 'rms_db')).to be_within(0.3).of(-60.45)
         expect(analysis.dig('channel_stats', '1', 'rms_db')).to eq(-300.0)
       end
 
       Tempfile.create(['silent-mono', '.wav']) do |mono|
-        write_test_wav(mono.path, duration_seconds: 3.66, channel_amplitudes: [45])
+        generate_ffmpeg_wav(mono.path, expr: '0.00134*sin(2*PI*400*t)', duration: 3.66)
         expect(described_class.analyze_audio(mono.path)).to include('inspected' => true, 'channels' => 1, 'speech_detected' => false)
       end
     end
 
-    it 'detects active speech on a short 2.5s recording with normal voice RMS' do
-      Tempfile.create(['short-speech', '.wav']) do |wav|
-        write_test_wav(wav.path, duration_seconds: 2.5, channel_amplitudes: [6000, 0])
-        analysis = described_class.analyze_audio(wav.path)
+    it 'preserves full 360s duration without 300s truncation and accepts turns at start_sec=310' do
+      Tempfile.create(['six-min-call', '.wav']) do |wav|
+        generate_ffmpeg_wav(
+          wav.path, duration: 360,
+                    expr: '0.2*sin(2*PI*240*t)*(between(t,1,6)+between(t,310,316))|0.2*sin(2*PI*300*t)*between(t,10,16)'
+        )
+        probe = described_class.probe(wav.path)
+        analysis = described_class.analyze_audio(wav.path, duration_seconds: probe['duration_seconds'])
+        parsed = described_class.parse({
+          items: [[2, 'op', 'Здравствуйте, клиника'], [11, 'cl', 'Проверьте расписание врача'], [310, 'op', 'Записала вас на пятницу']]
+        }.to_json)
 
-        expect(analysis).to include('inspected' => true, 'speech_detected' => true)
-        expect(analysis['speech_seconds']).to be >= 2.0
+        expect(analysis['duration_seconds']).to be >= 360.0
+        expect(described_class.physical_violation(parsed, duration_seconds: probe['duration_seconds'], audio_analysis: analysis)).to be_nil
       end
+    end
+
+    it 'sums speech_seconds across all intervals before .first(40) truncation on a 180s call with 0.35s bursts and 275 words' do
+      Tempfile.create(['bursty-180s', '.wav']) do |wav|
+        generate_ffmpeg_wav(wav.path, expr: '0.22*sin(2*PI*260*t)*lt(mod(t,0.7),0.35)', duration: 180)
+        analysis = described_class.analyze_audio(wav.path)
+        words_per_turn = Array.new(55) { |i| [i * 3, i.even? ? 'op' : 'cl', 'да хорошо конечно запишите меня'] }
+        parsed = described_class.parse({ items: words_per_turn }.to_json)
+
+        expect(analysis['channel_speech_seconds']).to be >= 85.0
+        expect(analysis.dig('channel_activity', '0').size).to eq(40)
+        expect(Telephony::CallTranscriptValidator.count_words(parsed['text'])).to be >= 275
+        expect(described_class.physical_violation(parsed, duration_seconds: 180.0, audio_analysis: analysis)).to be_nil
+      end
+    end
+
+    it 'maps 0-indexed and 1-indexed channel_map dictionaries without inverting channel 0' do
+      expect(Telephony::CallTranscriptValidator.explicit_channel_roles('channel_map' => { '0' => 'operator', '1' => 'client' }))
+        .to eq(%w[operator client])
+      expect(Telephony::CallTranscriptValidator.explicit_channel_roles('channel_map' => { '1' => 'client', '2' => 'operator' }))
+        .to eq(%w[client operator])
+      expect(Telephony::CallTranscriptValidator.channel_role_label({ 'channel_map' => { '0' => 'operator', '1' => 'client' } }, 0, default: 'Client'))
+        .to eq('Operator')
+    end
+
+    it 'enforces wall-clock timeout and bounded stream capture in SafeMediaSubprocess' do
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      out, err, st = Telephony::SafeMediaSubprocess.run(RbConfig.ruby, '-e', 'sleep 30', timeout_seconds: 0.2)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+
+      expect([out, err, st]).to eq([nil, nil, nil])
+      expect(elapsed).to be < 2.0
+
+      _o2, noisy_err, st2 = Telephony::SafeMediaSubprocess.run(
+        RbConfig.ruby, '-e', '$stderr.write("HEAD\n" + ("x" * 2_500_000) + "\nTAIL_MARKER\n")', timeout_seconds: 5.0
+      )
+      expect(st2).to be_success
+      expect(noisy_err.bytesize).to be <= (Telephony::SafeMediaSubprocess::MAX_STREAM_HALF_BYTES * 2) + 16
+      expect(noisy_err).to start_with("HEAD\n")
+      expect(noisy_err).to end_with("TAIL_MARKER\n")
     end
 
     it 'flags out-of-bounds timestamps, impossible turn density and impossible speech density' do
@@ -104,16 +144,6 @@ RSpec.describe Telephony::CallTranscript do
 
       dense_monologue = described_class.parse({ items: [[0, 'op', Array.new(45, 'слово').join(' ')]] }.to_json)
       expect(described_class.physical_violation(dense_monologue, duration_seconds: 3.66)).to include('reason' => 'impossible_speech_density')
-    end
-
-    it 'accepts legitimate short and 45s dialogues within duration tolerance' do
-      short_ok = described_class.parse({ items: [[0, 'cl', 'Алло, перезвоните пожалуйста']] }.to_json)
-      expect(described_class.physical_violation(short_ok, duration_seconds: 2.5)).to be_nil
-
-      long_items = [[1, 'op', 'Добрый день, клиника Интермедикал'], [8, 'cl', 'Здравствуйте, хочу записаться на УЗИ'],
-                    [22, 'op', 'Есть окно завтра в пятнадцать тридцать'], [46, 'cl', 'Отлично, запишите меня пожалуйста']]
-      long_ok = described_class.parse({ items: long_items }.to_json)
-      expect(described_class.physical_violation(long_ok, duration_seconds: 45.0)).to be_nil
     end
   end
 end

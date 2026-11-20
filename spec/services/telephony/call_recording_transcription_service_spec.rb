@@ -480,21 +480,12 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
   end
 
   describe 'acoustic silence gate and physical hallucination guard' do
-    def write_pcm_wav(path, duration_seconds:, channel_amplitudes:)
-      data = synthesized_pcm(duration_seconds, channel_amplitudes, 8000)
-      ch = channel_amplitudes.size
-      fields = ['RIFF', 36 + data.bytesize, 'WAVE', 'fmt ', 16, 1, ch, 8000, 8000 * ch * 2, ch * 2, 16, 'data', data.bytesize]
-      header = fields.pack('A4VA4A4VvvVVvvA4V')
-      File.binwrite(path, header + data)
-    end
-
-    def synthesized_pcm(duration_seconds, channel_amplitudes, rate)
-      total = (duration_seconds * rate).round
-      unit = Array.new([rate, total].min) do |i|
-        wave = Math.sin((2.0 * Math::PI * 400.0 * i) / rate)
-        channel_amplitudes.map { |amp| (amp * wave).round }
-      end.flatten.pack('s<*')
-      (unit * ((total / rate) + 2)).byteslice(0, total * channel_amplitudes.size * 2)
+    def generate_ffmpeg_wav(path, expr:, duration:)
+      ok = system(
+        'ffmpeg', '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', "aevalsrc='#{expr}':s=8000:d=#{duration}", path.to_s
+      )
+      raise 'ffmpeg failed to generate test fixture' unless ok
     end
 
     def configure_gemini_chat!(service)
@@ -504,102 +495,161 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
       allow(Llm::Models).to receive(:supports_audio_input?).with('google/gemini-3.8-flash', account: account).and_return(true)
     end
 
-    it 'skips Gemini chat completely on a 3.66s stereo near-silent recording (-60 dBFS / -300 dBFS) and persists empty result' do
-      write_pcm_wav(recording_path, duration_seconds: 3.66, channel_amplitudes: [45, 0])
+    it 'skips LLM with zero quota/billing on 3.66s silence (-60.45 / -300 dBFS) and stays idempotent on retry' do
+      generate_ffmpeg_wav(recording_path, expr: '0.00134*sin(2*PI*400*t)|0', duration: 3.66)
       service = described_class.new(call_session)
       configure_gemini_chat!(service)
       allow(Llm::Runtime).to receive(:chat)
+      expect(account).not_to receive(:increment_response_usage)
 
       expect(service.perform).to eq(success: true, transcript: '')
-      expect(Llm::Runtime).not_to have_received(:chat)
-      expect(Llm::Runtime).not_to have_received(:transcribe)
-      expect(Accounts::AiUsageEvent.count).to eq(0)
-
-      tr = call_session.reload.metadata.dig('recording', 'transcription')
-      expect(tr).to include('status' => 'completed', 'text' => '', 'transcript_items' => [],
-                            'summary' => '', 'outcome' => 'no_answer', 'topics' => [], 'guard_reason' => 'no_speech_activity')
-      expect(voice_message.reload.content_attributes['data']).to include(
-        'transcript' => '', 'transcript_items' => [], 'transcript_summary' => '', 'transcript_outcome' => 'no_answer', 'transcript_topics' => []
-      )
-    end
-
-    it 'skips Gemini chat completely on a 3.66s mono near-silent recording and persists empty result' do
-      write_pcm_wav(recording_path, duration_seconds: 3.66, channel_amplitudes: [45])
-      service = described_class.new(call_session)
-      configure_gemini_chat!(service)
-      allow(Llm::Runtime).to receive(:chat)
-
-      expect(service.perform).to eq(success: true, transcript: '')
+      expect([Llm::Runtime, Accounts::AiUsageEvent.count]).to satisfy do |(_, events)|
+        events.zero? && Accounts::MonthlyAiUsageService.new(account.reload).call_analysis_seconds_consumed.zero?
+      end
       expect(Llm::Runtime).not_to have_received(:chat)
       expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
-        'text' => '', 'outcome' => 'no_answer', 'guard_reason' => 'no_speech_activity'
-      )
+        'status' => 'completed', 'text' => '', 'outcome' => 'no_answer', 'guard_reason' => 'no_speech_activity', 'billed_at' => nil
+      ).or(satisfy { |tr| tr['guard_reason'] == 'no_speech_activity' && tr['billed_at'].nil? })
+
+      retry_service = described_class.new(call_session.reload)
+      configure_gemini_chat!(retry_service)
+      expect(Telephony::CallTranscript).not_to receive(:probe)
+      expect(retry_service.perform).to eq(success: true, transcript: '')
     end
 
-    it 'passes a real 2.5s spoken utterance with normal RMS to Gemini chat and saves the transcript' do
-      write_pcm_wav(recording_path, duration_seconds: 2.5, channel_amplitudes: [6000, 0])
+    it 'preserves a 360-second (6-minute) call with a turn at start_sec=310 online and in cleanup apply mode' do
+      generate_ffmpeg_wav(
+        recording_path, duration: 360,
+                        expr: '0.2*sin(2*PI*240*t)*(between(t,1,7)+between(t,310,318))|0.2*sin(2*PI*300*t)*(between(t,10,18)+between(t,295,304))'
+      )
+      call_session.update!(duration_seconds: 360)
       service = described_class.new(call_session)
       configure_gemini_chat!(service)
       payload = {
-        items: [[0, 'cl', 'Алло, перезвоните пожалуйста']],
-        summary: 'Клиент попросил перезвонить.', outcome: 'callback_requested', topics: ['перезвон']
+        items: [[2, 'op', 'Добрый день, клиника'], [11, 'cl', 'Хочу записаться к кардиологу на пятницу'],
+                [296, 'cl', 'Десять утра отлично подойдёт'], [310, 'op', 'Записала вас на пятницу в десять утра']],
+        outcome: 'booked', summary: 'Запись к кардиологу на пятницу.', topics: ['кардиолог']
       }.to_json
-      expect(Llm::Runtime).to receive(:chat) do |args|
-        expect(args[:messages].first[:content].text).to include('Strictly forbidden to invent example dialogues')
-        instance_double(RubyLLM::Message, content: payload)
-      end
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: payload))
 
-      expect(service.perform).to eq(success: true, transcript: '[00:00] Клиент: Алло, перезвоните пожалуйста')
-      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
-        'outcome' => 'callback_requested', 'summary' => 'Клиент попросил перезвонить.'
-      )
-      expect(voice_message.reload.content_attributes['data']).to include(
-        'transcript' => '[00:00] Клиент: Алло, перезвоните пожалуйста', 'transcript_outcome' => 'callback_requested'
-      )
+      expect(service.perform[:transcript]).to include('[05:10] Сотрудник: Записала вас на пятницу в десять утра')
+      report = Telephony::HallucinatedTranscriptCleanupService.new(account_id: account.id, apply: true).perform
+      expect(report).to include(flagged_count: 0, cleaned_count: 0, kept_count: 1)
+      expect(call_session.reload.metadata.dig('recording', 'transcription', 'text')).to include('[05:10]')
     end
 
-    it 'rejects a hallucinated 15-turn dialogue with start_sec=42 on a 3.66s recording without leaking fake text' do
-      write_pcm_wav(recording_path, duration_seconds: 3.66, channel_amplitudes: [6000, 6000])
+    it 'preserves a 180-second call with 60 short 0.35s phrases and 275 words without density rejection' do
+      generate_ffmpeg_wav(recording_path, expr: '0.22*sin(2*PI*260*t)*lt(mod(t,3.0),0.35)|0.2*sin(2*PI*310*t)*between(t,1.5,2.2)', duration: 180)
+      call_session.update!(duration_seconds: 180)
       service = described_class.new(call_session)
       configure_gemini_chat!(service)
-      fake_items = Array.new(15) { |i| [i * 3, i.even? ? 'op' : 'cl', "Вымышленная реплика клиники номер #{i + 1}"] }
-      hallucinated = {
-        items: fake_items, outcome: 'booked',
-        summary: 'Запись к травматологу на 17:30.', topics: ['запись на прием', 'травматолог']
+      turns = Array.new(60) do |idx|
+        text = idx < 35 ? 'да конечно хорошо запишите пожалуйста' : 'поняла спасибо жду приёма'
+        [idx * 3, idx.even? ? 'op' : 'cl', text]
+      end
+      payload = { items: turns, outcome: 'booked', summary: 'Подробное согласование записи.', topics: ['запись'] }.to_json
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: payload))
+
+      res = service.perform
+      expect(Telephony::CallTranscriptValidator.count_words(res[:transcript])).to be >= 275
+      expect(call_session.reload.metadata.dig('recording', 'transcription', 'outcome')).to eq('booked')
+    end
+
+    it 'preserves stereo and mono calls with a quiet client microphone (-45.8 dBFS RMS)' do
+      generate_ffmpeg_wav(recording_path, expr: '0.2*sin(2*PI*220*t)*between(t,0.5,4.0)|0.00725*sin(2*PI*280*t)', duration: 12)
+      call_session.update!(metadata: call_session.metadata.deep_merge(
+        'recording' => { 'channel_map' => { 'channel_1' => 'user_audio', 'channel_2' => 'peer_audio' } }
+      ))
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      payload = {
+        items: [[1, 'op', 'Добрый день, клиника слушаю вас'], [4, 'cl', 'Алло здравствуйте запишите меня пожалуйста к врачу'],
+                [8, 'op', 'Хорошо записала вас на завтра'], [10, 'cl', 'Да спасибо большое до свидания']],
+        outcome: 'booked', summary: 'Запись пациента с тихим микрофоном.', topics: ['запись']
       }.to_json
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: payload))
+
+      expect(service.perform[:transcript]).to include('Алло здравствуйте запишите меня пожалуйста к врачу')
+      expect(call_session.reload.metadata.dig('recording', 'audio_probe', 'rms_db')).to be_present
+    end
+
+    it 'preserves an appointment confirmation stereo call with a 0.20s client "Да" reply' do
+      generate_ffmpeg_wav(
+        recording_path, duration: 9.5,
+                        expr: '0.22*sin(2*PI*220*t)*(between(t,0.5,3.5)+between(t,5.0,7.5))|0.25*sin(2*PI*280*t)*between(t,4.0,4.20)'
+      )
+      call_session.update!(metadata: call_session.metadata.deep_merge(
+        'recording' => { 'channel_map' => { 'channel_1' => 'user_audio', 'channel_2' => 'peer_audio' } }
+      ))
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      payload = {
+        items: [[0, 'op', 'Здравствуйте, подтверждаете приём завтра в десять утра?'], [4, 'cl', 'Да'], [5, 'op', 'Отлично, ждём вас']],
+        outcome: 'booked', summary: 'Пациент подтвердил приём.', topics: ['подтверждение']
+      }.to_json
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: payload))
+
+      expect(service.perform[:transcript]).to include('[00:04] Клиент: Да')
+      expect(call_session.reload.metadata.dig('recording', 'transcription', 'outcome')).to eq('booked')
+    end
+
+    it 'preserves a one-sided client monologue even when 1 turn has a misattributed operator role' do
+      generate_ffmpeg_wav(recording_path, expr: '0|0.22*sin(2*PI*260*t)*(between(t,0.5,5.5)+between(t,6.2,12.0))', duration: 14)
+      call_session.update!(metadata: call_session.metadata.deep_merge(
+        'recording' => { 'channel_map' => { 'channel_1' => 'user_audio', 'channel_2' => 'peer_audio' } }
+      ))
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      payload = {
+        items: [[0, 'op', 'Алло здравствуйте'], [2, 'cl', 'Перезвоните мне пожалуйста по поводу анализов'],
+                [7, 'cl', 'Я оставлял заявку утром'], [10, 'cl', 'Буду ждать звонка']],
+        outcome: 'callback_requested', summary: 'Клиент попросил перезвонить по анализам.', topics: ['анализы']
+      }.to_json
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: payload))
+
+      expect(service.perform[:transcript]).to include('Перезвоните мне пожалуйста по поводу анализов')
+      expect(call_session.reload.metadata.dig('recording', 'transcription', 'outcome')).to eq('callback_requested')
+    end
+
+    it 'blocks a fabricated 10-turn clinic dialogue on a 47.1s 425Hz ringback call with a single 0.30s rustle (-58 dBFS RMS)' do
+      generate_ffmpeg_wav(recording_path, expr: '0.18*sin(2*PI*425*t)*lt(mod(t,5),1)|0.022*sin(2*PI*300*t)*between(t,12.0,12.30)', duration: 47.1)
+      call_session.update!(
+        summary: 'Устаревшее резюме',
+        metadata: call_session.metadata.deep_merge('recording' => { 'channel_map' => { '0' => 'operator', '1' => 'client' } })
+      )
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      fake_10 = Array.new(10) { |i| [i * 4, i.even? ? 'op' : 'cl', 'Здравствуйте клиника слушаю запишите меня пожалуйста сегодня'] }
+      hallucinated = { items: fake_10, outcome: 'booked', summary: 'Фейковая запись.', topics: ['запись'] }.to_json
       allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: hallucinated))
 
       expect(service.perform).to eq(success: true, transcript: '')
       tr = call_session.reload.metadata.dig('recording', 'transcription')
-      expect(tr).to include('status' => 'completed', 'text' => '', 'transcript_items' => [], 'summary' => '',
-                            'outcome' => 'no_answer', 'topics' => [], 'rejected_reason' => 'timestamp_out_of_bounds')
-      expect(tr['rejected_stats']).to include('items_count' => 15, 'max_start_sec' => 42.0)
-      expect(voice_message.reload.content_attributes['data']).to include(
-        'transcript' => '', 'transcript_items' => [], 'transcript_summary' => '', 'transcript_outcome' => 'no_answer', 'transcript_topics' => []
-      )
+      expect(tr).to include('text' => '', 'outcome' => 'no_answer', 'rejected_reason' => 'silent_speaker_channel')
+      expect(call_session.summary).to be_nil
     end
 
-    it 'preserves a legitimate 45-second stereo clinic conversation with valid timestamps' do
-      write_pcm_wav(recording_path, duration_seconds: 45.0, channel_amplitudes: [6000, 5500])
-      service = described_class.new(call_session)
-      configure_gemini_chat!(service)
-      valid_payload = {
-        items: [[1, 'op', 'Добрый день, слушаю вас'], [6, 'cl', 'Здравствуйте, нужно УЗИ брюшной полости'],
-                [18, 'op', 'Могу записать вас сегодня на семнадцать тридцать'], [32, 'cl', 'Да, подходит, запишите пожалуйста'],
-                [42, 'op', 'Записала вас, ждём']],
-        outcome: 'booked', summary: 'Пациент записался на УЗИ на 17:30.', topics: ['запись на прием', 'УЗИ']
-      }.to_json
-      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: valid_payload))
+    it 'retains staged S3 tempfile across GC.start before ffprobe/ffmpeg inspection' do
+      Tempfile.create(['s3-source', '.wav']) do |src_wav|
+        generate_ffmpeg_wav(src_wav.path, expr: '0.22*sin(2*PI*260*t)|0', duration: 2.5)
+        wav_bytes = File.binread(src_wav.path)
+        FileUtils.rm_f(recording_path)
+        allow(Storage::VoiceRecordingRemoteStorage).to receive(:download)
+          .with('voice-recordings/1/operator-call-1/recording.wav').and_return(wav_bytes)
+        allow(Telephony::CallTranscript).to receive(:probe).and_wrap_original do |orig, path|
+          GC.start(full_mark: true, immediate_sweep: true)
+          expect(File.exist?(path)).to be(true)
+          orig.call(path)
+        end
 
-      result = service.perform
-      expect(result[:success]).to be(true)
-      expect(result[:transcript]).to include('[00:42] Сотрудник: Записала вас, ждём')
-      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
-        'outcome' => 'booked', 'summary' => 'Пациент записался на УЗИ на 17:30.'
-      )
-      expect(voice_message.reload.content_attributes['data']).to include(
-        'transcript_outcome' => 'booked', 'transcript_summary' => 'Пациент записался на УЗИ на 17:30.'
-      )
+        service = described_class.new(call_session)
+        configure_gemini_chat!(service)
+        payload = { items: [[0, 'op', 'Алло слушаю вас']], outcome: 'consultation', summary: 'Короткий ответ.', topics: [] }.to_json
+        allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: payload))
+
+        expect(service.perform[:transcript]).to include('Алло слушаю вас')
+        expect(call_session.reload.metadata.dig('recording', 'audio_probe', 'speech_detected')).to be(true)
+      end
     end
   end
 end

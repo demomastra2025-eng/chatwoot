@@ -1,27 +1,27 @@
 # frozen_string_literal: true
 
-require 'open3'
-
 class Telephony::CallTranscript
   LINE = /\A(?:\[(?<time>\d{1,2}:\d{2}(?::\d{2})?)\]\s*)?(?<role>Сотрудник|Оператор|Клиент|Говорящий|Operator|Client):\s*(?<text>.+)\z/i
   LABELS = { 'operator' => 'Сотрудник', 'client' => 'Клиент', 'unknown' => 'Говорящий' }.freeze
   GUARD_METADATA_KEYS = %w[guard_reason rejected_reason rejected_stats].freeze
 
   def self.probe(path)
-    stdout, _stderr, status = Open3.capture3(
-      'ffprobe', '-v', 'error', '-select_streams', 'a:0',
-      '-show_entries', 'stream=channels,channel_layout,duration:format=duration', '-of', 'json', path.to_s
+    return {} unless File.file?(path.to_s)
+
+    stdout, _stderr, status = Telephony::SafeMediaSubprocess.run(
+      'ffprobe', '-v', 'warning', '-select_streams', 'a:0',
+      '-show_entries', 'stream=channels,channel_layout,duration:format=duration', '-of', 'json', '--', path.to_s
     )
-    status.success? ? extract_probe_fields(JSON.parse(stdout)) : {}
-  rescue Errno::ENOENT, JSON::ParserError
+    status&.success? ? extract_probe_fields(JSON.parse(stdout.to_s)) : {}
+  rescue JSON::ParserError
     {}
   end
 
   def self.extract_probe_fields(result)
     stream = result.fetch('streams', []).first || {}
-    duration = (result.dig('format', 'duration') || stream['duration'])&.to_f
+    duration = [result.dig('format', 'duration')&.to_f, stream['duration']&.to_f].compact.select(&:positive?).max
     { 'channels' => stream['channels']&.to_i, 'channel_layout' => stream['channel_layout'],
-      'duration_seconds' => (duration if duration&.positive?) }.compact
+      'duration_seconds' => duration }.compact
   end
 
   def self.analyze_audio(path, duration_seconds: nil)

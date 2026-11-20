@@ -7,35 +7,51 @@ class Telephony::CallTranscriptValidator
   MAX_SPEECH_TURNS_PER_SECOND = 2.0
   MAX_WORDS_PER_SECOND = 5.5
   MAX_SPEECH_WORDS_PER_SECOND = 6.5
+  INTERVAL_CONSONANT_PADDING_SECONDS = 0.45
+  SILENT_CHANNEL_MIN_CALL_SECONDS = 10.0
+  SILENT_CHANNEL_SPEECH_MAX_SECONDS = 0.5
+  SILENT_CHANNEL_RMS_MAX_DB = -52.0
+  DEAD_CHANNEL_SPEECH_MAX_SECONDS = 0.05
+  DEAD_CHANNEL_RMS_MAX_DB = -55.0
+  MIN_DIALOGUE_TURNS_PER_PARTY = 3
+  MIN_DIALOGUE_WORDS_PER_PARTY = 12
+  OPERATOR_ROLES = %w[user_audio operator agent].freeze
+  CLIENT_ROLES = %w[peer_audio caller customer client].freeze
 
   class << self
     def physical_violation(parsed, duration_seconds: nil, audio_analysis: nil, channel_roles: nil)
       items, text = normalized_content(parsed)
       return if items.empty? && text.blank?
 
-      analysis = inspected_analysis(audio_analysis)
-      duration = resolved_duration(analysis, duration_seconds)
-      stats = base_stats(analysis, duration, items, text)
-      return violation('no_speech_activity', stats) if analysis && !analysis['speech_detected']
-
-      check_duration_and_density(items, duration, analysis, stats) || check_silent_channel(items, analysis, channel_roles, stats)
+      analysis = inspected_hash(audio_analysis)
+      duration = max_positive(analysis&.dig('duration_seconds'), duration_seconds).to_f
+      evaluate_physical_rules(items, text, duration, analysis, channel_roles)
     end
 
     def empty_result(reason:, stats: nil, rejected: false)
-      payload = {
-        'text' => '', 'transcript_items' => [], 'summary' => '',
-        'outcome' => 'no_answer', 'topics' => [], 'guard_reason' => reason
-      }
+      payload = { 'text' => '', 'transcript_items' => [], 'summary' => '', 'outcome' => 'no_answer', 'topics' => [], 'guard_reason' => reason }
       payload['rejected_reason'] = reason if rejected
       payload['rejected_stats'] = stats if rejected && stats.present?
       payload
     end
 
     def explicit_channel_roles(recording_metadata)
-      map = recording_metadata.to_h['channel_map']
-      return unless map.is_a?(Hash) && map.present?
+      map = valid_channel_map(recording_metadata)
+      return unless map
 
-      [mapped_role(map, %w[channel_1 left FL c0 1]), mapped_role(map, %w[channel_2 right FR c1 2])]
+      roles = channel_aliases(map).map { |aliases| mapped_role(map, aliases) }
+      roles if roles.compact.any? && roles.compact.uniq.size == roles.compact.size
+    end
+
+    def channel_role_label(recording_metadata, channel_index, default:)
+      map = valid_channel_map(recording_metadata)
+      return default unless map
+
+      { 'operator' => 'Operator', 'client' => 'Client' }.fetch(mapped_role(map, channel_aliases(map).fetch(channel_index)), default)
+    end
+
+    def max_positive(*values)
+      values.filter_map { |val| val.to_f if val.to_f.positive? }.max
     end
 
     def count_words(text)
@@ -44,12 +60,36 @@ class Telephony::CallTranscriptValidator
 
     private
 
-    def inspected_analysis(audio_analysis)
+    def inspected_hash(audio_analysis)
       audio_analysis if audio_analysis.is_a?(Hash) && audio_analysis['inspected']
     end
 
-    def resolved_duration(analysis, duration_seconds)
-      (analysis&.dig('duration_seconds') || duration_seconds).to_f
+    def evaluate_physical_rules(items, text, duration, analysis, channel_roles)
+      stats = base_stats(analysis, duration, items, text)
+      return violation('no_speech_activity', stats) if analysis && !analysis['speech_detected']
+
+      check_duration_and_density(items, duration, analysis, stats) ||
+        check_silent_channel(items, duration, analysis, channel_roles, stats)
+    end
+
+    def valid_channel_map(recording_metadata)
+      map = recording_metadata.to_h['channel_map']
+      map if map.is_a?(Hash) && map.present? && !(map_has_key?(map, '0') && map_has_key?(map, '2'))
+    end
+
+    def channel_aliases(map)
+      map_has_key?(map, '0') ? [%w[0 channel_1 left FL c0], %w[1 channel_2 right FR c1]] : [%w[1 channel_1 left FL c0], %w[2 channel_2 right FR c1]]
+    end
+
+    def map_has_key?(map, key)
+      map.key?(key) || map.key?(key.to_sym) || (key.match?(/\A\d+\z/) && map.key?(key.to_i))
+    end
+
+    def mapped_role(map, aliases)
+      role = aliases.filter_map { |key| map[key] || map[key.to_sym] || (map[key.to_i] if key.match?(/\A\d+\z/)) }.first.to_s
+      return 'operator' if OPERATOR_ROLES.include?(role)
+
+      'client' if CLIENT_ROLES.include?(role)
     end
 
     def normalized_content(parsed)
@@ -62,17 +102,13 @@ class Telephony::CallTranscriptValidator
 
     def base_stats(analysis, duration, items, text)
       spoken = items.any? ? items.map { |i| i['text'].to_s }.join(' ') : text
-      {
-        'duration_seconds' => (duration.round(2) if duration.positive?),
-        'speech_seconds' => analysis&.dig('speech_seconds'),
+      { 'duration_seconds' => (duration.round(2) if duration.positive?), 'speech_seconds' => analysis&.dig('speech_seconds'),
         'items_count' => items.size, 'words_count' => count_words(spoken),
-        'max_start_sec' => items.filter_map { |i| i['start_sec']&.to_f }.max
-      }.compact
+        'max_start_sec' => items.filter_map { |i| i['start_sec']&.to_f }.max }.compact
     end
 
     def check_duration_and_density(items, duration, analysis, stats)
       return unless duration.positive?
-
       return violation('timestamp_out_of_bounds', stats) if timestamps_out_of_bounds?(items, duration)
       return violation('impossible_turn_density', stats) if turn_density_exceeded?(items.size, duration, analysis)
 
@@ -80,80 +116,85 @@ class Telephony::CallTranscriptValidator
     end
 
     def timestamps_out_of_bounds?(items, duration)
-      items.any? { |item| item_timestamp_out_of_bounds?(item, duration) }
+      tol = [START_TIMESTAMP_TOLERANCE_SECONDS, duration * 0.02].max
+      end_tol = [END_TIMESTAMP_TOLERANCE_SECONDS, duration * 0.02].max
+      items.any? { |i| bound_exceeded?(i['start_sec'], duration, tol) || bound_exceeded?(i['end_sec'], duration, end_tol) }
     end
 
-    def item_timestamp_out_of_bounds?(item, duration)
-      start_out_of_bounds?(item['start_sec'], duration) || end_out_of_bounds?(item['end_sec'], duration)
+    def bound_exceeded?(raw_sec, duration, tol)
+      !raw_sec.nil? && (raw_sec.to_f.negative? || raw_sec.to_f > duration + tol)
     end
 
-    def start_out_of_bounds?(raw_start, duration)
-      return false if raw_start.nil?
+    def effective_speech_seconds(duration, analysis)
+      return unless analysis
 
-      sec = raw_start.to_f
-      sec.negative? || sec > duration + START_TIMESTAMP_TOLERANCE_SECONDS
+      raw = analysis['channel_speech_seconds'].to_f
+      return if quiet_continuous_mic?(analysis, raw, duration)
+
+      (raw + (analysis['speech_intervals_count'].to_i * INTERVAL_CONSONANT_PADDING_SECONDS)).clamp(0.2, [duration, 0.2].max)
     end
 
-    def end_out_of_bounds?(raw_end, duration)
-      !raw_end.nil? && raw_end.to_f > duration + END_TIMESTAMP_TOLERANCE_SECONDS
+    def quiet_continuous_mic?(analysis, raw_speech, duration)
+      raw_speech < duration * 0.25 && Array(analysis['channel_stats']&.values).any? { |c| c['active'] && c['rms_db'].to_f >= -50.0 }
     end
 
     def turn_density_exceeded?(turns_count, duration, analysis)
       return false if turns_count <= 1
       return true if turns_count > (duration * MAX_TURNS_PER_SECOND).ceil + 2
-      return false unless analysis
 
-      turns_count > ([analysis['channel_speech_seconds'].to_f, 0.1].max * MAX_SPEECH_TURNS_PER_SECOND).ceil + 3
+      eff = effective_speech_seconds(duration, analysis)
+      eff ? turns_count > [(eff * MAX_SPEECH_TURNS_PER_SECOND).ceil, analysis['speech_intervals_count'].to_i].max + 3 : false
     end
 
     def word_density_exceeded?(words_count, duration, analysis)
       return true if words_count > (duration * MAX_WORDS_PER_SECOND).ceil + 6
-      return false unless analysis
 
-      words_count > ([analysis['channel_speech_seconds'].to_f, 0.1].max * MAX_SPEECH_WORDS_PER_SECOND).ceil + 8
+      eff = effective_speech_seconds(duration, analysis)
+      eff ? words_count > (eff * MAX_SPEECH_WORDS_PER_SECOND).ceil + 8 : false
     end
 
-    def check_silent_channel(items, analysis, channel_roles, stats)
-      silent_index = single_silent_stereo_channel_index(analysis, items)
-      return if silent_index.nil?
-      return violation('silent_speaker_channel', stats) if fabricated_two_party_dialogue?(items)
+    def check_silent_channel(items, duration, analysis, channel_roles, stats)
+      return unless stereo_two_role_dialogue?(items, analysis)
 
-      silent_role = Array(channel_roles)[silent_index]
-      violation('silent_speaker_channel', stats) if silent_role.present? && silent_role_spoken?(items, silent_role)
+      channels = [analysis.dig('channel_stats', '0'), analysis.dig('channel_stats', '1')]
+      return violation('silent_speaker_channel', stats) if one_sided_dialogue_fabricated?(items, channels, duration)
+
+      violation('silent_speaker_channel', stats) if dead_mapped_channel_spoken?(items, channels, channel_roles)
     end
 
-    def single_silent_stereo_channel_index(analysis, items)
-      return unless analysis && analysis['channels'].to_i == 2 && items.any?
-
-      c0_active = analysis.dig('channel_stats', '0', 'active') == true
-      c1_active = analysis.dig('channel_stats', '1', 'active') == true
-      return if c0_active == c1_active
-
-      c0_active ? 1 : 0
+    def stereo_two_role_dialogue?(items, analysis)
+      analysis && analysis['channels'].to_i == 2 &&
+        items.any? { |i| i['speaker'] == 'operator' } && items.any? { |i| i['speaker'] == 'client' }
     end
 
-    def fabricated_two_party_dialogue?(items)
-      op_items = items.select { |i| i['speaker'] == 'operator' }
-      cl_items = items.select { |i| i['speaker'] == 'client' }
-      return false unless op_items.any? && cl_items.any?
-
-      items.size >= 3 || (items_word_count(op_items) >= 4 && items_word_count(cl_items) >= 4)
+    def one_sided_dialogue_fabricated?(items, channels, duration)
+      channels.any? { |stat| speech_free_channel?(stat, duration) } &&
+        substantial_role_speech?(items, 'operator') && substantial_role_speech?(items, 'client')
     end
 
-    def silent_role_spoken?(items, silent_role)
-      role_items = items.select { |i| i['speaker'] == silent_role }
-      role_items.size >= 2 || items_word_count(role_items) >= 6
+    def speech_free_channel?(stat, duration)
+      return false unless stat.is_a?(Hash)
+      return true unless stat['active']
+
+      duration >= SILENT_CHANNEL_MIN_CALL_SECONDS &&
+        stat['speech_seconds'].to_f < SILENT_CHANNEL_SPEECH_MAX_SECONDS &&
+        stat['rms_db'].to_f < SILENT_CHANNEL_RMS_MAX_DB
     end
 
-    def items_word_count(items)
-      count_words(items.map { |i| i['text'].to_s }.join(' '))
+    def dead_mapped_channel_spoken?(items, channels, channel_roles)
+      channels.each_with_index.any? do |stat, idx|
+        role = Array(channel_roles)[idx]
+        role.present? && physically_dead_channel?(stat) && substantial_role_speech?(items, role)
+      end
     end
 
-    def mapped_role(map, aliases)
-      role = aliases.filter_map { |key| map[key] || map[key.to_sym] }.first.to_s
-      return 'operator' if role.in?(%w[user_audio operator agent])
+    def physically_dead_channel?(stat)
+      stat.is_a?(Hash) && stat['speech_seconds'].to_f <= DEAD_CHANNEL_SPEECH_MAX_SECONDS && stat['rms_db'].to_f <= DEAD_CHANNEL_RMS_MAX_DB
+    end
 
-      'client' if role.in?(%w[peer_audio caller customer client])
+    def substantial_role_speech?(items, role)
+      role_items = items.select { |i| i['speaker'] == role }
+      role_items.size >= MIN_DIALOGUE_TURNS_PER_PARTY && count_words(role_items.map { |i| i['text'].to_s }.join(' ')) >= MIN_DIALOGUE_WORDS_PER_PARTY
     end
 
     def violation(reason, stats)
