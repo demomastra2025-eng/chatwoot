@@ -8,7 +8,7 @@ RSpec.describe Captain::PatientLanguageDetector do
   let(:assistant) { create(:captain_assistant, account: account) }
   let(:detector) { described_class.new(conversation: conversation, assistant: assistant) }
   let(:model) { 'openai/gpt-6-luna-decisions' }
-  let(:decision) { Struct.new(:choice) }
+  let(:decision) { Struct.new(:choice, :confidence) }
   let(:message_id_key) { described_class::MESSAGE_ID_ATTRIBUTE }
 
   before do
@@ -19,8 +19,8 @@ RSpec.describe Captain::PatientLanguageDetector do
     create(:message, account: account, conversation: conversation, inbox: conversation.inbox, content: text)
   end
 
-  def choose(value)
-    allow(Llm::Runtime).to receive(:decide).and_return(decision.new(value))
+  def choose(value, confidence: nil)
+    allow(Llm::Runtime).to receive(:decide).and_return(decision.new(value, confidence))
   end
 
   def saved(key = described_class::ATTRIBUTE)
@@ -194,6 +194,27 @@ RSpec.describe Captain::PatientLanguageDetector do
       expect(detector.call).to eq('kk')
       expect(saved(message_id_key)).to eq(last.id)
     end
+
+    it 'resolves #977 turn ("Кеш жарық" + "Лор врачтын приемы кашан") as kk without calling the model' do
+      clinic_says('Диалог автоматически закрыт / Сұхбат автоматты түрде жабылды.')
+      patient_says('Кеш жарық')
+      last = patient_says('Лор врачтын приемы кашан')
+
+      expect(detector.call).to eq('kk')
+      expect(Llm::Runtime).not_to have_received(:decide)
+      expect(saved).to eq('kk')
+      expect(saved(message_id_key)).to eq(last.id)
+    end
+
+    it 'returns ru when the patient explicitly switches to Russian after a Kazakh greeting' do
+      patient_says('Кеш жарық')
+      patient_says('Здравствуйте, давайте на русском, когда принимает лор врач?')
+      choose('ru', confidence: 0.94)
+
+      expect(detector.call).to eq('ru')
+      expect(Llm::Runtime).to have_received(:decide).once
+      expect(saved).to eq('ru')
+    end
   end
 
   describe 'the saved decision' do
@@ -342,6 +363,92 @@ RSpec.describe Captain::PatientLanguageDetector do
 
       expect(described_class.new(conversation: conversation).call).to eq('kk')
       expect(conversation.contact.reload.client_language).to eq('kk')
+    end
+  end
+
+  describe 'confidence threshold and contact client_language integration' do
+    def set_contact_language(code, source: 'ai')
+      conversation.contact.update!(
+        additional_attributes: conversation.contact.additional_attributes.to_h.merge(
+          'client_language' => code,
+          'client_language_source' => source,
+          'client_language_confidence' => 100
+        )
+      )
+    end
+
+    it 'treats low-confidence classifier output (< 0.55) as unknown and preserves contact client_language' do
+      patient_says('Прием лора?')
+      set_contact_language('kk', source: 'ai')
+      choose('ru', confidence: 0.35)
+
+      expect(detector.call).to eq('kk')
+      expect(Llm::Runtime).to have_received(:decide).with(
+        hash_including(input: { messages: ['Прием лора?'], previous_language: 'kk' })
+      )
+      expect(saved).to be_nil
+      expect(conversation.contact.reload.client_language).to eq('kk')
+    end
+
+    it 'passes current_turn separately when older messages precede the clinic reply' do
+      patient_says('Сәлеметсіз бе, ертеңге дәрігерге жазылғым келеді')
+      create(:message, account: account, conversation: conversation, inbox: conversation.inbox, message_type: :outgoing, content: 'Ответ')
+      patient_says('Прием лора?')
+      choose('ru', confidence: 0.88)
+
+      expect(detector.call).to eq('ru')
+      expect(Llm::Runtime).to have_received(:decide).with(
+        hash_including(
+          input: {
+            messages: ['Сәлеметсіз бе, ертеңге дәрігерге жазылғым келеді', 'Прием лора?'],
+            current_turn: ['Прием лора?'],
+            previous_language: 'kk'
+          }
+        )
+      )
+    end
+
+    it 'respects manual operator client_language and invalidates stale cached conversation language' do
+      patient_says('Здравствуйте, подскажите цену')
+      choose('ru', confidence: 0.95)
+      expect(detector.call).to eq('ru')
+
+      set_contact_language('kk', source: 'manual')
+      expect(described_class.new(conversation: conversation).call).to eq('kk')
+      expect(saved).to eq('kk')
+
+      patient_says('Прием когда?')
+      set_contact_language('kk', source: 'manual')
+      choose('ru', confidence: 0.62)
+      expect(described_class.new(conversation: conversation).call).to eq('kk')
+      expect(conversation.contact.reload.client_language_source).to eq('manual')
+    end
+
+    it 'allows switching away from manual contact language when patient explicitly switches with high confidence' do
+      patient_says('Здравствуйте, давайте на русском, когда принимает лор врач?')
+      set_contact_language('kk', source: 'manual')
+      choose('ru', confidence: 0.92)
+
+      expect(detector.call).to eq('ru')
+      expect(conversation.contact.reload.client_language).to eq('kk')
+      expect(conversation.contact.client_language_source).to eq('manual')
+    end
+
+    it 'recomputes cached language when call transcript arrives on the same incoming call message' do
+      call_msg = conversation.messages.create!(
+        account: account, inbox: conversation.inbox, sender: conversation.contact,
+        message_type: :incoming, content: 'Входящий звонок', content_attributes: { 'data' => {} }
+      )
+      choose('ru', confidence: 0.9)
+      expect(detector.call).to eq('ru')
+
+      call_msg.update!(
+        content_attributes: {
+          'data' => { 'transcript_items' => [{ 'speaker' => 'caller', 'text' => 'Сәлеметсіз бе, ертеңге дәрігерге жазылғым келеді' }] }
+        }
+      )
+
+      expect(described_class.new(conversation: conversation).call).to eq('kk')
     end
   end
 end

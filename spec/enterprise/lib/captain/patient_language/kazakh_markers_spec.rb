@@ -28,7 +28,24 @@ RSpec.describe Captain::PatientLanguage::KazakhMarkers do
     end
 
     it 'is read when typed without the special letters, by words that are Kazakh whichever way they are written' do
-      ['Ертен кешке канша болады', 'Кешке 7-8 ге бола ма', 'Рахмет, жок, керек емес'].each { |text| expect(kazakh?(text)).to be(true), text }
+      [
+        'Ертен кешке канша болады',
+        'Кешке 7-8 ге бола ма',
+        'Рахмет, жок, керек емес',
+        'Кайырлы тан, даригер кабылдайды ма',
+        'Кайырлы кун, узи багасы каншадан',
+        'Кеш жарык, ертен лорга жазылуга болама'
+      ].each { |text| expect(kazakh?(text)).to be(true), text }
+    end
+
+    it 'recognizes medical loanwords with Kazakh suffixes and skips mixed-case medical abbreviations (#977)' do
+      [
+        "Кеш жарық\nЛор врачтын приемы кашан",
+        'Лор врачтын приемы кашан',
+        'Педиатр врачтин приемы канша',
+        'Ертен узиге жазылуга болама',
+        'Мрт анализге багасы каншадан'
+      ].each { |text| expect(kazakh?(text)).to be(true), text }
     end
   end
 
@@ -40,15 +57,19 @@ RSpec.describe Captain::PatientLanguage::KazakhMarkers do
       ].each { |text| expect(kazakh?(text)).to be(false), text }
     end
 
-    it 'is a Russian sentence with one Kazakh word, or one thanks in Kazakh' do
+    it 'is a Russian sentence with one Kazakh word, thanks, homonyms out of context, or Russian -тин/-нин medical terms' do
       [
         'Спасибо, рахмет', 'Хочу записаться на приём к врачу, қанша стоит', 'Подскажите цену, рахмет большое', 'Рақмет', 'Сәлеметсіз бе',
-        'Спасибо большое, жақсы'
+        'Спасибо большое, жақсы', 'Ребёнок пьёт тан каждый день, рақмет', 'У нас мейн-кун дома, жақсы',
+        'Здравствуйте, сдал ферритин и креатинин, мелатонин принимаю один раз',
+        'Сәлеметсіз бе, давайте на русском, когда принимает лор врач?'
       ].each { |text| expect(kazakh?(text)).to be(false), text }
     end
 
-    it 'is a text with no words: digits, an IIN, an emoji, abbreviations, or nothing' do
-      ['900101300123', '👍', 'УЗИ и ЭКГ', 'ИИН 900101300123', '?', '', nil].each { |text| expect(kazakh?(text)).to be(false), text.inspect }
+    it 'is a text with no words: digits, an IIN, an emoji, mixed-case abbreviations, or nothing' do
+      ['900101300123', '👍', 'УЗИ и ЭКГ', 'Лор и Узи', 'жсн 900101300123 осмс', '?', '', nil].each do |text|
+        expect(kazakh?(text)).to be(false), text.inspect
+      end
     end
 
     it 'is an English text' do
@@ -56,9 +77,22 @@ RSpec.describe Captain::PatientLanguage::KazakhMarkers do
     end
   end
 
+  describe '.kazakh_turn?' do
+    it 'keeps the turn Kazakh after an unambiguous Kazakh greeting followed by loanword-heavy question' do
+      expect(described_class.kazakh_turn?(['Кеш жарық', 'Лор врачтын приемы кашан'])).to be(true)
+      expect(described_class.kazakh_turn?(['Кеш жарық', 'Детский невропатолог первичный прием кашан'])).to be(true)
+    end
+
+    it 'yields to the model when the patient switches to Russian within the same turn' do
+      expect(described_class.kazakh_turn?(['Кеш жарық', 'Здравствуйте, давайте на русском, когда принимает лор врач?'])).to be(false)
+      expect(described_class.kazakh_turn?(['Сәлеметсіз бе, маған дәрігер керек еді', 'Здравствуйте, сколько стоит приём врача?'])).to be(false)
+    end
+  end
+
   describe '.count' do
-    it 'does not count a name in the middle of a sentence or an abbreviation, and counts a capitalized opening word as weak' do
+    it 'does not count a name in the middle of a sentence or mixed-case abbreviations, and counts a capitalized opening word as weak' do
       expect(described_class.count('Әлия: Нұрлан УЗИ рақмет')).to eq(strong: 1, weak: 1, total: 2)
+      expect(described_class.count('Лор Узи Жсн Осмс рақмет')).to eq(strong: 1, weak: 0, total: 1)
       expect(described_class.count('Маған врач керек')).to eq(strong: 0, weak: 2, total: 3)
     end
 
