@@ -174,7 +174,7 @@ class Telephony::HallucinatedTranscriptCleanupService
 
   def merged_audio_probe(existing, probe, analysis)
     (existing.is_a?(Hash) ? existing : {}).merge(probe).merge(
-      analysis.slice('channels', 'duration_seconds', 'speech_detected', 'speech_seconds', 'peak_db', 'rms_db', 'rms_peak_db')
+      analysis.slice('channels', 'duration_seconds', 'speech_detected', 'speech_seconds', 'peak_db', 'rms_db', 'rms_peak_db', 'intervals_truncated')
     )
   end
 

@@ -231,21 +231,6 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     with_staged_remote_recording_file(&)
   end
 
-  def resolve_recording_file!
-    local_path = local_recording_file_path
-    return [local_path, false] if local_path.present?
-
-    remote_path = stage_remote_recording_file
-    return [remote_path, true] if remote_path.present?
-
-    raise RecordingNotFound, 'Recording file could not be found'
-  end
-
-  def recording_file_path!
-    path, = resolve_recording_file!
-    path
-  end
-
   def local_recording_file_path
     storage_key = validated_recording_storage_key!
     storage_root = Rails.root.join('storage').realpath
@@ -291,24 +276,6 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     end
 
     raise RecordingNotFound, 'Recording file could not be found'
-  end
-
-  def stage_remote_recording_file
-    storage_key = recording_storage_key
-    return if storage_key.blank? || !storage_key.start_with?('voice-recordings/')
-
-    candidate_storage_keys(storage_key).each do |candidate_key|
-      bytes = Storage::VoiceRecordingRemoteStorage.download(candidate_key)
-      next if bytes.blank?
-
-      @staged_remote_tempfile&.close!
-      @staged_remote_tempfile = Tempfile.new(['call-recording-remote-', File.extname(candidate_key).presence || '.mp3'], binmode: true)
-      @staged_remote_tempfile.write(bytes)
-      @staged_remote_tempfile.close
-      return @staged_remote_tempfile.path
-    end
-
-    nil
   end
 
   def candidate_storage_keys(storage_key)
@@ -605,7 +572,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     @audio_probe['channels'] ||= @audio_analysis['channels']
     best_duration = Telephony::CallTranscriptValidator.max_positive(@audio_probe['duration_seconds'], @audio_analysis['duration_seconds'])
     @audio_probe['duration_seconds'] = best_duration if best_duration
-    @audio_probe.merge!(@audio_analysis.slice('speech_detected', 'speech_seconds', 'peak_db', 'rms_db', 'rms_peak_db'))
+    @audio_probe.merge!(@audio_analysis.slice('speech_detected', 'speech_seconds', 'peak_db', 'rms_db', 'rms_peak_db', 'intervals_truncated'))
     @channel_activity = @audio_analysis['channel_activity'] if @audio_probe['channels'] == 2
   end
 

@@ -13,6 +13,8 @@ namespace :telephony do
     raw_limit = args[:limit].presence || ENV.fetch('LIMIT', nil).presence
     limit = raw_limit&.to_i
 
+    abort 'CALL_SESSION_IDS cannot be empty when set' if ENV.key?('CALL_SESSION_IDS') && ENV['CALL_SESSION_IDS'].to_s.strip.empty?
+
     raw_ids = [args[:call_session_ids], *args.extras, ENV.fetch('CALL_SESSION_IDS', nil)].filter_map(&:presence).join(',')
     ids = if raw_ids.present?
             parsed_ids = raw_ids.split(/[,\s;]+/).map(&:to_i).select(&:positive?).uniq

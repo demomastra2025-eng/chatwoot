@@ -31,6 +31,33 @@ RSpec.describe Telephony::HallucinatedTranscriptCleanupService, type: :service d
     key
   end
 
+  def write_43min_48khz_mid_speech_wav(account_id, name)
+    key = "voice-recordings/browser/#{account_id}/#{name}.wav"
+    full_path = Rails.root.join('storage', key)
+    FileUtils.mkdir_p(full_path.dirname)
+    created_paths << full_path
+    write_pcm48k_long_fixture(full_path, 2600)
+    key
+  end
+
+  def write_pcm48k_long_fixture(full_path, dur)
+    data_bytes = 48_000 * dur * 4
+    ch0_sec = pcm48k_burst_second(3277, left: true)
+    mid_sec = pcm48k_burst_second(1843, left: false)
+    File.open(full_path, 'wb') do |f|
+      f.write(['RIFF', 36 + data_bytes, 'WAVEfmt ', 16, 1, 2, 48_000, 192_000, 4, 16, 'data', data_bytes].pack('A4VA8VvvVVvvA4V'))
+      dur.times { |sec| f.write(sec.between?(1295, 1302) ? mid_sec : ch0_sec) }
+    end
+  end
+
+  def pcm48k_burst_second(amp, left:)
+    Array.new(48_000) do |i|
+      active = left ? (i % 8000) < 1500 : i < 36_000
+      sample = active ? (amp * Math.sin(2 * Math::PI * 290.0 * i / 48_000)).round : 0
+      left ? [sample, 0] : [0, sample]
+    end.flatten.pack('s<*')
+  end
+
   def build_call_with_transcript(target_account:, target_conv:, **opts)
     formatted = Telephony::CallTranscript.format(opts[:items])
     msg = create_voice_msg(target_account, target_conv, opts[:ref], formatted, opts)
@@ -214,5 +241,62 @@ RSpec.describe Telephony::HallucinatedTranscriptCleanupService, type: :service d
     ensure
       %w[APPLY CALL_SESSION_IDS LIMIT].each { |k| prev_env&.key?(k) ? ENV[k] = prev_env[k] : ENV.delete(k) }
     end
+  end
+
+  it 'analyzes a 43-min (2600s) 48kHz stereo call with >2MB silencedetect and mid-call speech (-25 dBFS) in <10s and preserves 100%' do
+    long_key = write_43min_48khz_mid_speech_wav(account.id, 'long_2600_48k')
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    analysis = Telephony::AudioActivityAnalyzer.analyze(Rails.root.join('storage', long_key).to_s)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+
+    expect(elapsed).to be < 10.0
+    expect(analysis).to include('inspected' => true, 'duration_seconds' => 2600.0, 'intervals_truncated' => true)
+    expect(analysis.dig('channel_stats', '1', 'peak_db')).to be_within(0.5).of(-25.0)
+
+    mid_raw = [
+      [5, 'operator', 'Здравствуйте клиника проверяю расписание подождите пожалуйста на линии'],
+      [1296, 'client', 'Алло да хорошо запишите меня пожалуйста на четверг к терапевту'],
+      [1300, 'client', 'Утром в десять часов мне отлично подходит спасибо'],
+      [1310, 'operator', 'Записала вас на четверг в десять утра ждём вас']
+    ]
+    long_sess, long_msg = build_call_with_transcript(
+      target_account: account, target_conv: conversation, ref: 'real-2600-48k', storage_key: long_key,
+      duration_sec: 2600.0, items: norm_items(mid_raw), summary: 'Запись на четверг.', top_summary: 'Запись на четверг.'
+    )
+
+    report = described_class.new(account_id: account.id, apply: true).perform
+    expect(report).to include(scanned_count: 1, flagged_count: 0, cleaned_count: 0, kept_count: 1)
+    expect([long_sess.reload.summary, long_msg.reload.content_attributes.dig('data', 'transcript_summary')])
+      .to eq(['Запись на четверг.', 'Запись на четверг.'])
+  end
+
+  it 'aborts rake task on empty ENV["CALL_SESSION_IDS"] without touching account rows and cleans 4-turn dead mapped ringback calls' do
+    ring_key = write_ffmpeg_account_wav(account.id, 'ring_dead_4turn', expr: '0.18*sin(2*PI*425*t)*lt(mod(t,5),1)|0', duration: 47.1)
+    four_raw = [
+      [2, 'operator', 'Здравствуйте клиника слушаю вас чем помочь'],
+      [7, 'client', 'Добрый день запишите меня пожалуйста завтра утром'],
+      [13, 'operator', 'Записала вас на завтра в десять часов'],
+      [18, 'client', 'Спасибо большое обязательно подойду вовремя']
+    ]
+    dead_sess, = build_call_with_transcript(
+      target_account: account, target_conv: conversation, ref: 'ring-4turn', storage_key: ring_key,
+      channel_map: { '0' => 'operator', '1' => 'client' }, duration_sec: 47.1, items: norm_items(four_raw),
+      summary: 'Фейк 4 реплики', top_summary: 'Фейк 4 реплики'
+    )
+
+    prev_env = ENV.to_hash.slice('APPLY', 'CALL_SESSION_IDS')
+    ENV['APPLY'] = 'true'
+    ENV['CALL_SESSION_IDS'] = '   '
+    task = Rake::Task['telephony:cleanup_hallucinated_transcripts']
+    task.reenable
+    expect { task.invoke(account.id.to_s) }.to output(/CALL_SESSION_IDS/).to_stderr.and raise_error(SystemExit)
+    expect(dead_sess.reload.summary).to eq('Фейк 4 реплики')
+
+    report = described_class.new(account_id: account.id, apply: true, call_session_ids: [dead_sess.id]).perform
+    expect(report).to include(cleaned_count: 1, kept_count: 0)
+    expect([dead_sess.reload.summary, dead_sess.metadata.dig('recording', 'transcription', 'cleaned_reason')])
+      .to eq([nil, 'silent_speaker_channel'])
+  ensure
+    %w[APPLY CALL_SESSION_IDS].each { |k| prev_env&.key?(k) ? ENV[k] = prev_env[k] : ENV.delete(k) }
   end
 end

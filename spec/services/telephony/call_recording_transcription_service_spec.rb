@@ -629,6 +629,30 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
       expect(call_session.summary).to be_nil
     end
 
+    it 'blocks a 4-turn (2+2) fabricated booking dialogue on a 47.1s 425Hz ringback call with a dead mapped channel' do
+      generate_ffmpeg_wav(recording_path, expr: '0.18*sin(2*PI*425*t)*lt(mod(t,5),1)|0', duration: 47.1)
+      call_session.update!(
+        summary: 'Ложная запись',
+        metadata: call_session.metadata.deep_merge('recording' => { 'channel_map' => { '0' => 'operator', '1' => 'client' } })
+      )
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      fake_4 = [
+        [2, 'op', 'Здравствуйте клиника слушаю вас чем помочь'],
+        [6, 'cl', 'Добрый день запишите меня пожалуйста к врачу'],
+        [12, 'op', 'Хорошо записала вас на завтра в десять'],
+        [17, 'cl', 'Отлично большое спасибо буду вовремя']
+      ]
+      allow(Llm::Runtime).to receive(:chat).and_return(
+        instance_double(RubyLLM::Message, content: { items: fake_4, outcome: 'booked', summary: 'Фейк 4 реплики.', topics: ['запись'] }.to_json)
+      )
+
+      expect(service.perform).to eq(success: true, transcript: '')
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include('text' => '', 'outcome' => 'no_answer', 'rejected_reason' => 'silent_speaker_channel')
+      expect(call_session.summary).to be_nil
+    end
+
     it 'retains staged S3 tempfile across GC.start before ffprobe/ffmpeg inspection' do
       Tempfile.create(['s3-source', '.wav']) do |src_wav|
         generate_ffmpeg_wav(src_wav.path, expr: '0.22*sin(2*PI*260*t)|0', duration: 2.5)

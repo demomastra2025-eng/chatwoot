@@ -65,15 +65,15 @@ class Llm::OpenRouterAudioInput
       channels = Telephony::CallTranscript.probe(source_file_path)['channels']
       channel_options = channels == 2 ? ['-ac', '2'] : []
 
-      stdout, stderr, status = Open3.capture3(
+      stdout, stderr, status = Telephony::SafeMediaSubprocess.run(
         ffmpeg,
         '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
-        '-i', source_file_path,
+        '-i', "file:#{File.expand_path(source_file_path.to_s)}",
         '-vn', '-ar', '16000', *channel_options, '-c:a', 'pcm_s16le',
-        destination_file_path
+        destination_file_path, timeout_seconds: 30.0
       )
 
-      if status.success? && File.size?(destination_file_path)
+      if status&.success? && File.size?(destination_file_path)
         Rails.logger.info("OpenRouter audio input normalized #{formatted_context(logger_context)} output_format=wav")
         return destination_file_path
       end

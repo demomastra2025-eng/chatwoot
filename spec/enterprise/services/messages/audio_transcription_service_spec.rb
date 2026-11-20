@@ -298,7 +298,7 @@ RSpec.describe Messages::AudioTranscriptionService, type: :service do
 
       expect(Llm::ApiClient).not_to receive(:transcribe)
       expect(Llm::ChatClient).not_to receive(:ask)
-      expect(Open3).not_to receive(:capture3)
+      expect(Telephony::SafeMediaSubprocess).not_to receive(:run)
       expect(Llm::Runtime).to receive(:chat) do |**kwargs|
         expect(kwargs).to include(
           feature: :audio_transcription,
@@ -334,9 +334,10 @@ RSpec.describe Messages::AudioTranscriptionService, type: :service do
       allow(Llm::OpenRouterAudioInput).to receive(:ffmpeg_path).and_return('/usr/bin/ffmpeg')
 
       expect(Telephony::CallTranscript).to receive(:probe).with(a_string_ending_with('.ogg')).and_return({})
-      expect(Open3).to receive(:capture3) do |*args|
+      expect(Telephony::SafeMediaSubprocess).to receive(:run) do |*args, **kwargs|
         destination_file_path = args.last
         expect(args).to include('/usr/bin/ffmpeg', '-i')
+        expect(kwargs).to eq(timeout_seconds: 30.0)
         expect(destination_file_path).to end_with('.openrouter.wav')
         File.binwrite(destination_file_path, 'RIFFfake-wav-data')
         ['', '', instance_double(Process::Status, success?: true)]

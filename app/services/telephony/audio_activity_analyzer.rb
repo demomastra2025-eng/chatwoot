@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 class Telephony::AudioActivityAnalyzer
+  ANALYSIS_SAMPLE_RATE = 8000
+  WAV_MAX_PACKET_BYTES = 4_194_304
+  ASTATS_MEASURES = 'measure_perchannel=Peak_level+RMS_level+RMS_peak:measure_overall=Peak_level+RMS_level+RMS_peak+Number_of_samples'
   SPEECH_NOISE_THRESHOLD_DB = -46.0
   SILENCE_MIN_DURATION_SECONDS = 0.12
   MIN_SPEECH_SECONDS = 0.12
@@ -18,26 +21,44 @@ class Telephony::AudioActivityAnalyzer
       ffmpeg = Llm::OpenRouterAudioInput.ffmpeg_path
       return {} if ffmpeg.blank? || !File.file?(path.to_s)
 
-      filter = "silencedetect=noise=#{SPEECH_NOISE_THRESHOLD_DB.to_i}dB:d=#{SILENCE_MIN_DURATION_SECONDS}:mono=1,astats=reset=0"
-      # ffmpeg -i takes a URL spec rather than --; file: blocks both leading-dash flags and network protocols.
       _stdout, stderr, status = Telephony::SafeMediaSubprocess.run(
         ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info',
-        '-i', "file:#{File.expand_path(path.to_s)}", '-af', filter, '-f', 'null', '-', timeout_seconds: timeout_seconds
+        *demuxer_input_args(path.to_s), '-af', analysis_filter, '-f', 'null', '-', timeout_seconds: timeout_seconds
       )
-      status&.success? ? build_analysis(stderr.to_s, duration_seconds) : {}
+      status&.success? ? build_analysis(stderr.to_s, duration_seconds, truncated: Telephony::SafeMediaSubprocess.truncated?(stderr)) : {}
     end
 
     private
 
-    def build_analysis(stderr, fallback_duration)
+    def analysis_filter
+      "aresample=#{ANALYSIS_SAMPLE_RATE}:filter_size=4,silencedetect=noise=#{SPEECH_NOISE_THRESHOLD_DB.to_i}dB:" \
+        "d=#{SILENCE_MIN_DURATION_SECONDS}:mono=1,astats=reset=0:#{ASTATS_MEASURES}"
+    end
+
+    # ffmpeg -i takes a URL spec rather than --; file: blocks both leading-dash flags and network protocols.
+    # Raising WAV packet size from 4 KB to 4 MB avoids 100k+ frame wakes on 30-60 min 48 kHz WAVs.
+    def demuxer_input_args(path)
+      expanded = File.expand_path(path)
+      prefix = riff_wave_file?(expanded) ? ['-f', 'wav', '-max_size', WAV_MAX_PACKET_BYTES.to_s] : []
+      [*prefix, '-i', "file:#{expanded}"]
+    end
+
+    def riff_wave_file?(path)
+      header = File.binread(path, 12)
+      header&.bytesize == 12 && header.byteslice(0, 4) == 'RIFF'.b && header.byteslice(8, 4) == 'WAVE'.b
+    rescue SystemCallError
+      false
+    end
+
+    def build_analysis(stderr, fallback_duration, truncated: false)
       astats = parse_astats(stderr)
       duration = resolve_decoded_duration(astats, stderr, fallback_duration)
       channels_count = [astats['channels_count'].to_i, 1].max
       bundle = build_channels(stderr, astats['channels'], channels_count, duration)
-      assemble_payload(astats['overall'] || {}, channels_count, duration, bundle)
+      assemble_payload(astats['overall'] || {}, channels_count, duration, bundle, truncated: truncated)
     end
 
-    def assemble_payload(overall, channels_count, duration, bundle)
+    def assemble_payload(overall, channels_count, duration, bundle, truncated: false)
       channel_stats = bundle[:stats]
       max_rms_peak = channel_stats.values.filter_map { |c| c['rms_peak_db'] }.max || overall.fetch('rms_peak_db', SILENCE_FALLBACK_DB)
       {
@@ -46,8 +67,9 @@ class Telephony::AudioActivityAnalyzer
         'channel_speech_seconds' => channel_stats.values.sum { |c| c['speech_seconds'].to_f }.round(2),
         'speech_intervals_count' => channel_stats.values.sum { |c| c['intervals_count'].to_i },
         'peak_db' => overall.fetch('peak_db', SILENCE_FALLBACK_DB), 'rms_db' => overall.fetch('rms_db', SILENCE_FALLBACK_DB),
-        'rms_peak_db' => max_rms_peak, 'channel_stats' => channel_stats, 'channel_activity' => bundle[:activity]
-      }
+        'rms_peak_db' => max_rms_peak, 'channel_stats' => channel_stats, 'channel_activity' => bundle[:activity],
+        'intervals_truncated' => (true if truncated)
+      }.compact
     end
 
     def build_channels(stderr, raw_channels, channels_count, duration)
@@ -91,7 +113,6 @@ class Telephony::AudioActivityAnalyzer
         current = next_astats_section(line, meta, current)
         record_metric(line, current, meta)
       end
-      meta['sample_rate'] = stderr[/Audio:\s*[^,\n]+,\s*(\d+)\s*Hz/, 1]&.to_i
       meta
     end
 
@@ -132,8 +153,7 @@ class Telephony::AudioActivityAnalyzer
 
     def sample_duration(astats)
       samples = astats['samples']
-      rate = astats['sample_rate'].to_i
-      (samples.to_f / rate).round(3) if samples.is_a?(Integer) && rate.positive?
+      (samples.to_f / ANALYSIS_SAMPLE_RATE).round(3) if samples.is_a?(Integer) && samples.positive?
     end
 
     def positive_duration(value)

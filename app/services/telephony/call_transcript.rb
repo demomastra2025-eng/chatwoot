@@ -56,21 +56,6 @@ class Telephony::CallTranscript
     o1 > o0 ? roles.last : roles.first
   end
 
-  def self.active_intervals(output, duration)
-    cursor = 0.0
-    intervals = []
-    output.scan(/silence_(start|end):\s*([\d.]+)/).each do |kind, raw_time|
-      time = raw_time.to_f
-      if kind == 'start'
-        intervals << [cursor.round(1), time.round(1)] if time - cursor >= 0.3
-      else
-        cursor = time
-      end
-    end
-    intervals << [cursor.round(1), duration.round(1)] if duration - cursor >= 0.3
-    intervals.first(40)
-  end
-
   def self.parse(raw)
     data = decode(raw)
     items = Array(data['transcript_items']).filter_map { |item| normalize_item(item) }

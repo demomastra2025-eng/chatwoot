@@ -134,6 +134,35 @@ RSpec.describe Telephony::CallTranscript do
       expect(noisy_err).to end_with("TAIL_MARKER\n")
     end
 
+    it 'kills and reaps child process groups on unexpected exceptions with zero orphans or zombies and preserves 1MB+100KB seams' do
+      spawned_pid = nil
+      allow(Process).to(receive(:spawn).and_wrap_original { |orig, *a, **kw| spawned_pid = orig.call(*a, **kw) })
+      allow(IO).to receive(:select).and_raise(Interrupt, 'simulated shutdown')
+
+      expect { Telephony::SafeMediaSubprocess.run(RbConfig.ruby, '-e', 'sleep 30', timeout_seconds: 5.0) }
+        .to raise_error(Interrupt, 'simulated shutdown')
+      expect { Process.kill(0, spawned_pid) }.to raise_error(Errno::ESRCH)
+      expect(File.exist?("/proc/#{spawned_pid}/stat")).to be(false)
+
+      allow(Process).to receive(:spawn).and_call_original
+      allow(IO).to receive(:select).and_call_original
+      seam_script = <<~'RUBY_CHILD'
+        seam_line = "[silencedetect @ 0x1] channel: 0 | silence_start: 12.345\n"
+        prefix = "A" * (1_048_576 - 20)
+        suffix = "B" * (102_400 - (seam_line.bytesize - 20))
+        $stderr.write(prefix + seam_line + suffix)
+      RUBY_CHILD
+      _out, seam_err, seam_st = Telephony::SafeMediaSubprocess.run(RbConfig.ruby, '-e', seam_script, timeout_seconds: 5.0)
+      expect(seam_st).to be_success
+      expect(Telephony::SafeMediaSubprocess.truncated?(seam_err)).to be(false)
+      expect([seam_err.bytesize, seam_err.include?("[silencedetect @ 0x1] channel: 0 | silence_start: 12.345\n")]).to eq([1_150_976, true])
+
+      trunc_script = '$stderr.write(([("[silencedetect @ 0x1] silence_end: 1.0 | silence_duration: 0.2\n")] * 40_000).join)'
+      _o3, trunc_err, trunc_st = Telephony::SafeMediaSubprocess.run(RbConfig.ruby, '-e', trunc_script, timeout_seconds: 5.0)
+      expect([trunc_st.success?, Telephony::SafeMediaSubprocess.truncated?(trunc_err),
+              trunc_err.lines.all? { |l| l.start_with?('[silencedetect') && l.end_with?("\n") }]).to eq([true, true, true])
+    end
+
     it 'flags out-of-bounds timestamps, impossible turn density and impossible speech density' do
       hallucinated_items = Array.new(15) { |i| [i * 3, i.even? ? 'op' : 'cl', 'Здравствуйте клиника слушаю вас запись'] }
       parsed = described_class.parse({ items: hallucinated_items }.to_json)

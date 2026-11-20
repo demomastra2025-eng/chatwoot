@@ -11,8 +11,14 @@ class Telephony::CallTranscriptValidator
   SILENT_CHANNEL_MIN_CALL_SECONDS = 10.0
   SILENT_CHANNEL_SPEECH_MAX_SECONDS = 0.5
   SILENT_CHANNEL_RMS_MAX_DB = -52.0
+  SILENT_CHANNEL_VOCAL_PEAK_MIN_DB = -38.0
+  SILENT_CHANNEL_VOCAL_RMS_PEAK_MIN_DB = -42.0
+  SINGLE_CLICK_CALL_MAX_SECONDS = 180.0
   DEAD_CHANNEL_SPEECH_MAX_SECONDS = 0.05
   DEAD_CHANNEL_RMS_MAX_DB = -55.0
+  DEAD_CHANNEL_PEAK_MAX_DB = -50.0
+  DEAD_CHANNEL_MIN_TURNS = 2
+  DEAD_CHANNEL_MIN_WORDS = 8
   MIN_DIALOGUE_TURNS_PER_PARTY = 3
   MIN_DIALOGUE_WORDS_PER_PARTY = 12
   OPERATOR_ROLES = %w[user_audio operator agent].freeze
@@ -29,10 +35,8 @@ class Telephony::CallTranscriptValidator
     end
 
     def empty_result(reason:, stats: nil, rejected: false)
-      payload = { 'text' => '', 'transcript_items' => [], 'summary' => '', 'outcome' => 'no_answer', 'topics' => [], 'guard_reason' => reason }
-      payload['rejected_reason'] = reason if rejected
-      payload['rejected_stats'] = stats if rejected && stats.present?
-      payload
+      { 'text' => '', 'transcript_items' => [], 'summary' => '', 'outcome' => 'no_answer', 'topics' => [], 'guard_reason' => reason,
+        'rejected_reason' => (reason if rejected), 'rejected_stats' => (stats if rejected && stats.present?) }.compact
     end
 
     def explicit_channel_roles(recording_metadata)
@@ -126,7 +130,7 @@ class Telephony::CallTranscriptValidator
     end
 
     def effective_speech_seconds(duration, analysis)
-      return unless analysis
+      return if !analysis || analysis['intervals_truncated'] == true
 
       raw = analysis['channel_speech_seconds'].to_f
       return if quiet_continuous_mic?(analysis, raw, duration)
@@ -157,7 +161,7 @@ class Telephony::CallTranscriptValidator
       return unless stereo_two_role_dialogue?(items, analysis)
 
       channels = [analysis.dig('channel_stats', '0'), analysis.dig('channel_stats', '1')]
-      return violation('silent_speaker_channel', stats) if one_sided_dialogue_fabricated?(items, channels, duration)
+      return violation('silent_speaker_channel', stats) if one_sided_dialogue_fabricated?(items, channels, duration, analysis)
 
       violation('silent_speaker_channel', stats) if dead_mapped_channel_spoken?(items, channels, channel_roles)
     end
@@ -167,34 +171,45 @@ class Telephony::CallTranscriptValidator
         items.any? { |i| i['speaker'] == 'operator' } && items.any? { |i| i['speaker'] == 'client' }
     end
 
-    def one_sided_dialogue_fabricated?(items, channels, duration)
-      channels.any? { |stat| speech_free_channel?(stat, duration) } &&
+    def one_sided_dialogue_fabricated?(items, channels, duration, analysis)
+      channels.any? { |stat| speech_free_channel?(stat, duration, analysis) } &&
         substantial_role_speech?(items, 'operator') && substantial_role_speech?(items, 'client')
     end
 
-    def speech_free_channel?(stat, duration)
-      return false unless stat.is_a?(Hash)
+    def speech_free_channel?(stat, duration, analysis = nil)
+      return false if !stat.is_a?(Hash) || analysis&.dig('intervals_truncated') == true
       return true unless stat['active']
 
+      !sustained_vocal_peaks?(stat, duration) && low_energy_channel?(stat, duration)
+    end
+
+    def low_energy_channel?(stat, duration)
       duration >= SILENT_CHANNEL_MIN_CALL_SECONDS &&
-        stat['speech_seconds'].to_f < SILENT_CHANNEL_SPEECH_MAX_SECONDS &&
-        stat['rms_db'].to_f < SILENT_CHANNEL_RMS_MAX_DB
+        stat['speech_seconds'].to_f < SILENT_CHANNEL_SPEECH_MAX_SECONDS && stat['rms_db'].to_f < SILENT_CHANNEL_RMS_MAX_DB
+    end
+
+    def sustained_vocal_peaks?(stat, duration)
+      peaks = stat.fetch('rms_peak_db', -300.0).to_f >= SILENT_CHANNEL_VOCAL_RMS_PEAK_MIN_DB ||
+              stat.fetch('peak_db', -300.0).to_f >= SILENT_CHANNEL_VOCAL_PEAK_MIN_DB
+      peaks && !(duration < SINGLE_CLICK_CALL_MAX_SECONDS && stat['intervals_count'].to_i == 1 && stat['rms_db'].to_f < DEAD_CHANNEL_RMS_MAX_DB)
     end
 
     def dead_mapped_channel_spoken?(items, channels, channel_roles)
       channels.each_with_index.any? do |stat, idx|
         role = Array(channel_roles)[idx]
-        role.present? && physically_dead_channel?(stat) && substantial_role_speech?(items, role)
+        role.present? && physically_dead_channel?(stat) &&
+          substantial_role_speech?(items, role, min_turns: DEAD_CHANNEL_MIN_TURNS, min_words: DEAD_CHANNEL_MIN_WORDS)
       end
     end
 
     def physically_dead_channel?(stat)
-      stat.is_a?(Hash) && stat['speech_seconds'].to_f <= DEAD_CHANNEL_SPEECH_MAX_SECONDS && stat['rms_db'].to_f <= DEAD_CHANNEL_RMS_MAX_DB
+      stat.is_a?(Hash) && stat.fetch('peak_db', -300.0).to_f <= DEAD_CHANNEL_PEAK_MAX_DB &&
+        stat['rms_db'].to_f <= DEAD_CHANNEL_RMS_MAX_DB && stat['speech_seconds'].to_f <= DEAD_CHANNEL_SPEECH_MAX_SECONDS
     end
 
-    def substantial_role_speech?(items, role)
+    def substantial_role_speech?(items, role, min_turns: MIN_DIALOGUE_TURNS_PER_PARTY, min_words: MIN_DIALOGUE_WORDS_PER_PARTY)
       role_items = items.select { |i| i['speaker'] == role }
-      role_items.size >= MIN_DIALOGUE_TURNS_PER_PARTY && count_words(role_items.map { |i| i['text'].to_s }.join(' ')) >= MIN_DIALOGUE_WORDS_PER_PARTY
+      role_items.size >= min_turns && count_words(role_items.map { |i| i['text'].to_s }.join(' ')) >= min_words
     end
 
     def violation(reason, stats)

@@ -7,15 +7,25 @@ module Telephony::SafeMediaSubprocess
   module_function
 
   def run(*cmd, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
+    pid = nil
+    reaped = false
     out_r, out_w = IO.pipe(binmode: true)
     err_r, err_w = IO.pipe(binmode: true)
     pid = Process.spawn(*cmd, in: File::NULL, out: out_w, err: err_w, pgroup: true)
     close_ios(out_w, err_w)
-    collect_output(pid, out_r, err_r, timeout_seconds)
+    result = collect_output(pid, out_r, err_r, timeout_seconds)
+    reaped = true
+    result
   rescue SystemCallError
     [nil, nil, nil]
   ensure
     close_ios(out_r, out_w, err_r, err_w)
+    kill_group(pid) if pid && !reaped
+  end
+
+  def truncated?(stream)
+    stream.instance_variable_defined?(:@safe_media_truncated) &&
+      stream.instance_variable_get(:@safe_media_truncated) == true
   end
 
   def collect_output(pid, out_r, err_r, timeout_seconds)
@@ -47,25 +57,44 @@ module Telephony::SafeMediaSubprocess
   end
 
   def new_buffer
-    { head: +'', tail: +'', truncated: false }
+    { head: +''.b, tail: +''.b, truncated: false }
   end
 
   def append_chunk(buf, chunk)
-    if buf[:head].bytesize < MAX_STREAM_HALF_BYTES
-      room = MAX_STREAM_HALF_BYTES - buf[:head].bytesize
-      buf[:head] << chunk.byteslice(0, room)
-      chunk = chunk.byteslice(room, chunk.bytesize - room)
-    end
-    return if chunk.blank?
+    rest = fill_head(buf[:head], chunk)
+    return if rest.empty?
+
+    tail = (buf[:tail] << rest)
+    return unless tail.bytesize > MAX_STREAM_HALF_BYTES
 
     buf[:truncated] = true
-    combined = buf[:tail] + chunk
-    buf[:tail] = combined.bytesize > MAX_STREAM_HALF_BYTES ? combined.byteslice(-MAX_STREAM_HALF_BYTES, MAX_STREAM_HALF_BYTES) : combined
+    tail.slice!(0, tail.bytesize - MAX_STREAM_HALF_BYTES) if tail.bytesize >= MAX_STREAM_HALF_BYTES * 2
+  end
+
+  def fill_head(head, chunk)
+    return chunk if head.bytesize >= MAX_STREAM_HALF_BYTES
+
+    room = [MAX_STREAM_HALF_BYTES - head.bytesize, chunk.bytesize].min
+    head << chunk.byteslice(0, room)
+    chunk.byteslice(room, chunk.bytesize - room)
   end
 
   def finalize_buffer(buf)
-    raw = buf[:truncated] ? "#{buf[:head]}\n#{buf[:tail]}" : buf[:head]
-    raw.force_encoding(Encoding::UTF_8).scrub
+    tail = buf[:tail].bytesize > MAX_STREAM_HALF_BYTES ? buf[:tail].byteslice(-MAX_STREAM_HALF_BYTES, MAX_STREAM_HALF_BYTES) : buf[:tail]
+    raw = buf[:truncated] ? join_truncated(buf[:head], tail) : "#{buf[:head]}#{tail}"
+    out = raw.force_encoding(Encoding::UTF_8).scrub
+    out.instance_variable_set(:@safe_media_truncated, true) if buf[:truncated]
+    out
+  end
+
+  def join_truncated(head, tail)
+    h_idx = head.rindex("\n".b)
+    t_idx = tail.index("\n".b)
+    clean_head = h_idx ? head.byteslice(0, h_idx + 1) : head
+    clean_tail = t_idx ? tail.byteslice(t_idx + 1, tail.bytesize - t_idx - 1) : tail
+    return "#{clean_head}#{clean_tail}" if clean_head.empty? || clean_head.end_with?("\n".b) || clean_tail.empty?
+
+    "#{clean_head}\n#{clean_tail}"
   end
 
   def reap_before_deadline(pid, buffers, out_r, err_r, deadline)
@@ -79,10 +108,14 @@ module Telephony::SafeMediaSubprocess
   end
 
   def kill_group(pid)
-    Process.kill('KILL', -pid)
+    begin
+      Process.kill('KILL', -pid)
+    rescue Errno::ESRCH
+      nil
+    end
     Process.waitpid(pid)
     [nil, nil, nil]
-  rescue Errno::ESRCH, Errno::ECHILD
+  rescue Errno::ECHILD, Errno::ESRCH
     [nil, nil, nil]
   end
 
