@@ -78,14 +78,37 @@ RSpec.describe Captain::PatientLanguage::KazakhMarkers do
   end
 
   describe '.kazakh_turn?' do
-    it 'keeps the turn Kazakh after an unambiguous Kazakh greeting followed by loanword-heavy question' do
-      expect(described_class.kazakh_turn?(['Кеш жарық', 'Лор врачтын приемы кашан'])).to be(true)
-      expect(described_class.kazakh_turn?(['Кеш жарық', 'Детский невропатолог первичный прием кашан'])).to be(true)
+    it 'keeps the turn Kazakh after a Kazakh greeting followed by loanword-heavy question or short neutral follow-up' do
+      [
+        ['Кеш жарық', 'Лор врачтын приемы кашан'],
+        ['Кеш жарық', 'Детский невропатолог первичный прием кашан'],
+        ['Кеш жарық', 'Педиатр'],
+        ['Кеш жарық', 'Детский невропатолог'],
+        ['Кеш жарық', 'Лор'],
+        ['Кеш жарық', '15:00'],
+        ['Кеш жарық', 'Лор врачтын приемы кашан', 'Завтра?']
+      ].each { |turn| expect(described_class.kazakh_turn?(turn)).to be(true), turn.inspect }
     end
 
-    it 'yields to the model when the patient switches to Russian within the same turn' do
-      expect(described_class.kazakh_turn?(['Кеш жарық', 'Здравствуйте, давайте на русском, когда принимает лор врач?'])).to be(false)
-      expect(described_class.kazakh_turn?(['Сәлеметсіз бе, маған дәрігер керек еді', 'Здравствуйте, сколько стоит приём врача?'])).to be(false)
+    it 'yields to the model when the patient switches from a Kazakh greeting to a Russian question within the same turn' do
+      russian_questions = [
+        'Здравствуйте, давайте на русском, когда принимает лор врач?',
+        'Здравствуйте, сколько стоит приём врача?',
+        'У ребёнка с утра высокая температура и болит ухо, есть свободное окно к педиатру?',
+        'Какая цена на общий анализ крови и биохимию для взрослого?',
+        'Когда прием у терапевта?',
+        'Мне делали операцию на прошлой неделе, пришли результаты гистологии?',
+        'Я не понимаю казахский, расскажите про подготовку к колоноскопии',
+        'У ребёнка сильный отёк после укуса осы на руке'
+      ]
+
+      russian_questions.each do |question|
+        expect(described_class.kazakh_turn?(['Кеш жарық', question])).to be(false), question
+        expect(described_class.kazakh_turn?(['Сәлеметсіз бе, маған дәрігер керек еді', question])).to be(false), question
+      end
+      expect(
+        described_class.kazakh_turn?(['Здравствуйте, запишите пожалуйста ребёнка завтра утром к педиатру на осмотр', 'рақмет'])
+      ).to be(false)
     end
   end
 

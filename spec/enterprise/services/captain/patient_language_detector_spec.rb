@@ -10,6 +10,7 @@ RSpec.describe Captain::PatientLanguageDetector do
   let(:model) { 'openai/gpt-6-luna-decisions' }
   let(:decision) { Struct.new(:choice, :confidence) }
   let(:message_id_key) { described_class::MESSAGE_ID_ATTRIBUTE }
+  let(:signature_key) { described_class::SIGNATURE_ATTRIBUTE }
 
   before do
     allow(Llm::Config).to receive(:model_for).with(feature: :language_detection, account: account, fallback: nil).and_return(model)
@@ -19,7 +20,7 @@ RSpec.describe Captain::PatientLanguageDetector do
     create(:message, account: account, conversation: conversation, inbox: conversation.inbox, content: text)
   end
 
-  def choose(value, confidence: nil)
+  def choose(value, confidence: 0.9)
     allow(Llm::Runtime).to receive(:decide).and_return(decision.new(value, confidence))
   end
 
@@ -215,6 +216,24 @@ RSpec.describe Captain::PatientLanguageDetector do
       expect(Llm::Runtime).to have_received(:decide).once
       expect(saved).to eq('ru')
     end
+
+    it 'delegates to Llm::Runtime.decide instead of forcing kk when a Kazakh greeting is followed by a Russian clinical question' do
+      [
+        'У ребёнка с утра высокая температура и болит ухо, есть свободное окно к педиатру?',
+        'Какая цена на общий анализ крови и биохимию для взрослого?',
+        'Когда прием у терапевта?',
+        'Мне делали операцию на прошлой неделе, пришли результаты гистологии?',
+        'Я не понимаю казахский, расскажите про подготовку к колоноскопии'
+      ].each do |russian_question|
+        conv = create(:conversation, account: account)
+        create(:message, account: account, conversation: conv, inbox: conv.inbox, content: 'Кеш жарық')
+        create(:message, account: account, conversation: conv, inbox: conv.inbox, content: russian_question)
+        expect(Llm::Runtime).to receive(:decide).and_return(decision.new('ru', 0.91)).ordered
+
+        expect(described_class.new(conversation: conv, assistant: assistant).call).to eq('ru'), russian_question
+        expect(conv.reload.additional_attributes[described_class::ATTRIBUTE]).to eq('ru'), russian_question
+      end
+    end
   end
 
   describe 'the saved decision' do
@@ -367,9 +386,9 @@ RSpec.describe Captain::PatientLanguageDetector do
   end
 
   describe 'confidence threshold and contact client_language integration' do
-    def set_contact_language(code, source: 'ai')
-      conversation.contact.update!(
-        additional_attributes: conversation.contact.additional_attributes.to_h.merge(
+    def set_contact_language(code, source: 'ai', target_conversation: conversation)
+      target_conversation.contact.update!(
+        additional_attributes: target_conversation.contact.additional_attributes.to_h.merge(
           'client_language' => code,
           'client_language_source' => source,
           'client_language_confidence' => 100
@@ -377,17 +396,22 @@ RSpec.describe Captain::PatientLanguageDetector do
       )
     end
 
-    it 'treats low-confidence classifier output (< 0.55) as unknown and preserves contact client_language' do
-      patient_says('Прием лора?')
-      set_contact_language('kk', source: 'ai')
-      choose('ru', confidence: 0.35)
+    it 'treats low (< 0.55), nil, string "0.35", and non-numeric confidence as unknown and persists kept language' do
+      [0.35, '0.35', nil, 'invalid', Float::NAN, Float::INFINITY, true, {}].each do |raw_conf|
+        conv = create(:conversation, account: account)
+        create(:message, account: account, conversation: conv, inbox: conv.inbox, content: 'Прием лора?')
+        set_contact_language('kk', source: 'ai', target_conversation: conv)
+        allow(Llm::Runtime).to receive(:decide).and_return(decision.new('ru', raw_conf))
 
-      expect(detector.call).to eq('kk')
-      expect(Llm::Runtime).to have_received(:decide).with(
-        hash_including(input: { messages: ['Прием лора?'], previous_language: 'kk' })
-      )
-      expect(saved).to be_nil
-      expect(conversation.contact.reload.client_language).to eq('kk')
+        first = described_class.new(conversation: conv, assistant: assistant).call
+        second = described_class.new(conversation: conv, assistant: assistant).call
+
+        expect(first).to eq('kk'), "raw_conf=#{raw_conf.inspect}"
+        expect(second).to eq('kk'), "raw_conf=#{raw_conf.inspect}"
+        expect(conv.reload.additional_attributes[described_class::ATTRIBUTE]).to eq('kk')
+        expect(conv.additional_attributes[signature_key]).to match(/\A[0-9a-f]{12}\z/)
+        expect(conv.contact.reload.client_language).to eq('kk')
+      end
     end
 
     it 'passes current_turn separately when older messages precede the clinic reply' do
@@ -408,30 +432,90 @@ RSpec.describe Captain::PatientLanguageDetector do
       )
     end
 
-    it 'respects manual operator client_language and invalidates stale cached conversation language' do
-      patient_says('Здравствуйте, подскажите цену')
-      choose('ru', confidence: 0.95)
-      expect(detector.call).to eq('ru')
-
+    it 'returns identical kk on call #1 and call #2 without flip-flop for manual contact language on unknown' do
+      msg = patient_says('15:00')
+      save_language('ru', message_id: msg.id)
       set_contact_language('kk', source: 'manual')
-      expect(described_class.new(conversation: conversation).call).to eq('kk')
+      choose('ru', confidence: 0.35)
+
+      first = described_class.new(conversation: conversation).call
+      second = described_class.new(conversation: conversation).call
+
+      expect(first).to eq('kk')
+      expect(second).to eq('kk')
       expect(saved).to eq('kk')
-
-      patient_says('Прием когда?')
-      set_contact_language('kk', source: 'manual')
-      choose('ru', confidence: 0.62)
-      expect(described_class.new(conversation: conversation).call).to eq('kk')
+      expect(Llm::Runtime).to have_received(:decide).once
       expect(conversation.contact.reload.client_language_source).to eq('manual')
     end
 
-    it 'allows switching away from manual contact language when patient explicitly switches with high confidence' do
-      patient_says('Здравствуйте, давайте на русском, когда принимает лор врач?')
+    it 'allows switching away from manual contact language at normal confidence (0.68) or explicit switch without confidence' do
+      patient_says('Кеш жарық')
+      patient_says('Давайте лучше на русском, когда принимает лор врач?')
       set_contact_language('kk', source: 'manual')
-      choose('ru', confidence: 0.92)
+      choose('ru', confidence: 0.68)
 
       expect(detector.call).to eq('ru')
+      expect(described_class.new(conversation: conversation).call).to eq('ru')
+      expect(saved).to eq('ru')
       expect(conversation.contact.reload.client_language).to eq('kk')
       expect(conversation.contact.client_language_source).to eq('manual')
+
+      conv2 = create(:conversation, account: account)
+      create(:message, account: account, conversation: conv2, inbox: conv2.inbox, content: 'По-русски пожалуйста')
+      set_contact_language('kk', source: 'ai', target_conversation: conv2)
+      allow(Llm::Runtime).to receive(:decide).and_return(decision.new('ru', nil))
+
+      expect(described_class.new(conversation: conv2).call).to eq('ru')
+    end
+
+    it 'heals pre-fix unsigned poisoned ru conversations to contact client_language kk on short low-confidence turns' do
+      last = patient_says('Врач кашан?')
+      save_language('ru', message_id: last.id)
+      set_contact_language('kk', source: 'ai')
+      choose('ru', confidence: 0.35)
+
+      expect(saved(signature_key)).to be_nil
+      expect(detector.call).to eq('kk')
+      expect(Llm::Runtime).to have_received(:decide).once.with(
+        hash_including(input: { messages: ['Врач кашан?'], previous_language: 'kk' })
+      )
+      expect(saved).to eq('kk')
+      expect(saved(signature_key)).to match(/\A[0-9a-f]{12}\z/)
+      expect(described_class.new(conversation: conversation).call).to eq('kk')
+      expect(Llm::Runtime).to have_received(:decide).once
+    end
+
+    it 'auto-heals case #977 unsigned poisoned ru conversation to kk even after an outgoing reply' do
+      patient_says('Кеш жарық')
+      last = patient_says('Лор врачтын приемы кашан')
+      create(:message, account: account, conversation: conversation, inbox: conversation.inbox, message_type: :outgoing, content: 'Ответ')
+      save_language('ru', message_id: last.id)
+      set_contact_language('kk', source: 'ai')
+      allow(Llm::Runtime).to receive(:decide)
+
+      expect(detector.call).to eq('kk')
+      expect(Llm::Runtime).not_to have_received(:decide)
+      expect(saved).to eq('kk')
+      expect(saved(signature_key)).to match(/\A[0-9a-f]{12}\z/)
+    end
+
+    it 'accepts nil confidence when no prior language is being flipped and does not lock initial unknown as other' do
+      conv_new = create(:conversation, account: account)
+      create(:message, account: account, conversation: conv_new, inbox: conv_new.inbox, content: 'Здравствуйте, подскажите цену')
+      conv_new.contact.update!(additional_attributes: {})
+      allow(Llm::Runtime).to receive(:decide).and_return(decision.new('ru', nil))
+      expect(described_class.new(conversation: conv_new).call).to eq('ru')
+
+      conv_unknown = create(:conversation, account: account)
+      create(:message, account: account, conversation: conv_unknown, inbox: conv_unknown.inbox, content: '15:00')
+      conv_unknown.contact.update!(additional_attributes: {})
+      allow(Llm::Runtime).to receive(:decide).and_return(decision.new('unknown', 0.9))
+      expect(described_class.new(conversation: conv_unknown).call).to be_nil
+      expect(conv_unknown.reload.additional_attributes).not_to have_key(described_class::ATTRIBUTE)
+
+      set_contact_language('kk', source: 'ai', target_conversation: conv_unknown)
+      create(:message, account: account, conversation: conv_unknown, inbox: conv_unknown.inbox, content: '16:00')
+      expect(described_class.new(conversation: conv_unknown).call).to eq('kk')
     end
 
     it 'recomputes cached language when call transcript arrives on the same incoming call message' do

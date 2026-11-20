@@ -30,8 +30,8 @@ module Captain::PatientLanguage::KazakhMarkers
   EXPLICIT_RUSSIAN_SWITCH = /(?<![[:alpha:]])(?:по[-\s]?русски|на\s+русском)(?![[:alpha:]])/i
   RUSSIAN_SWITCH_WORDS = %w[
     здравствуйте здравствуй привет добрый подскажите скажите пожалуйста спасибо можно нужно надо хочу хотела хотел
-    запишите записаться сколько стоит стоимость когда принимает работает сегодня завтра меня мне врачу врача приём
-    давайте говорите пишите удобно
+    запишите записаться сколько стоит стоимость цена когда где какой какая какие есть нет принимает работает сегодня
+    завтра меня мне врачу врача приём прием давайте говорите пишите удобно
   ].to_set.freeze
   GREETING_PREFIXES = %w[кайырлы қайырлы].to_set.freeze
   GREETING_HOMONYMS = %w[тан кун].to_set.freeze
@@ -55,10 +55,10 @@ module Captain::PatientLanguage::KazakhMarkers
 
   def kazakh_turn?(texts)
     list = Array(texts).compact_blank
-    return false if list.empty? || russian_switch?(list.last)
+    return false if list.empty? || russian_switch?(list.last) || !kazakh?(list.join("\n"))
 
     last_kk = list.rindex { |text| kazakh?(text) }
-    last_kk ? list[(last_kk + 1)..].none? { |text| russian_switch?(text) } : kazakh?(list.join("\n"))
+    last_kk ? list[(last_kk + 1)..].none? { |text| russian_switch?(text) } : true
   end
 
   def russian_switch?(text)
@@ -66,10 +66,13 @@ module Captain::PatientLanguage::KazakhMarkers
     return true if str.match?(EXPLICIT_RUSSIAN_SWITCH)
 
     counts = count(str)
-    return false unless (counts[:strong] + counts[:weak]).zero? && counts[:total] >= 2
+    marked = counts[:strong] + counts[:weak]
+    return counts[:strong].zero? && counts[:total] >= 6 if marked == 1
 
-    str.downcase.scan(/[[:alpha:]]{2,}/).count { |word| RUSSIAN_SWITCH_WORDS.include?(word) } >= 2
+    marked.zero? && (counts[:total] >= 3 || (counts[:total] == 2 && russian_pair?(str)))
   end
+
+  def russian_pair?(str) = str.downcase.scan(/[[:alpha:]]{2,}/).count { |word| RUSSIAN_SWITCH_WORDS.include?(word) } >= 2
 
   # { strong:, weak:, total: } of the words of the text.
   def count(text)
@@ -118,9 +121,7 @@ module Captain::PatientLanguage::KazakhMarkers
     POSSESSIVE_LOANWORDS.include?(lower) && (marked_kind?(prev_kind) || marked_kind?(next_kind))
   end
 
-  def marked_kind?(kind)
-    kind == :strong || kind == :weak
-  end
+  def marked_kind?(kind) = kind == :strong || kind == :weak
 
   def sentence_start?(text, index)
     text[0...index].match?(/(?:\A|[.!?…\n])[[:space:]«"'(\[—–-]*\z/)
