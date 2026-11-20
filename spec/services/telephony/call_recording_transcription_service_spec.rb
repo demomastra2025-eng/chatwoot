@@ -478,4 +478,128 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
       expect(adapter).not_to have_received(:perform)
     end
   end
+
+  describe 'acoustic silence gate and physical hallucination guard' do
+    def write_pcm_wav(path, duration_seconds:, channel_amplitudes:)
+      data = synthesized_pcm(duration_seconds, channel_amplitudes, 8000)
+      ch = channel_amplitudes.size
+      fields = ['RIFF', 36 + data.bytesize, 'WAVE', 'fmt ', 16, 1, ch, 8000, 8000 * ch * 2, ch * 2, 16, 'data', data.bytesize]
+      header = fields.pack('A4VA4A4VvvVVvvA4V')
+      File.binwrite(path, header + data)
+    end
+
+    def synthesized_pcm(duration_seconds, channel_amplitudes, rate)
+      total = (duration_seconds * rate).round
+      unit = Array.new([rate, total].min) do |i|
+        wave = Math.sin((2.0 * Math::PI * 400.0 * i) / rate)
+        channel_amplitudes.map { |amp| (amp * wave).round }
+      end.flatten.pack('s<*')
+      (unit * ((total / rate) + 2)).byteslice(0, total * channel_amplitudes.size * 2)
+    end
+
+    def configure_gemini_chat!(service)
+      allow(service).to receive(:model).and_return('google/gemini-3.8-flash')
+      allow(Llm::Config).to receive(:provider_for_model).with('google/gemini-3.8-flash', account: account).and_return('openrouter')
+      allow(Llm::Models).to receive(:type_for).with('google/gemini-3.8-flash', account: account).and_return('chat')
+      allow(Llm::Models).to receive(:supports_audio_input?).with('google/gemini-3.8-flash', account: account).and_return(true)
+    end
+
+    it 'skips Gemini chat completely on a 3.66s stereo near-silent recording (-60 dBFS / -300 dBFS) and persists empty result' do
+      write_pcm_wav(recording_path, duration_seconds: 3.66, channel_amplitudes: [45, 0])
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      allow(Llm::Runtime).to receive(:chat)
+
+      expect(service.perform).to eq(success: true, transcript: '')
+      expect(Llm::Runtime).not_to have_received(:chat)
+      expect(Llm::Runtime).not_to have_received(:transcribe)
+      expect(Accounts::AiUsageEvent.count).to eq(0)
+
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include('status' => 'completed', 'text' => '', 'transcript_items' => [],
+                            'summary' => '', 'outcome' => 'no_answer', 'topics' => [], 'guard_reason' => 'no_speech_activity')
+      expect(voice_message.reload.content_attributes['data']).to include(
+        'transcript' => '', 'transcript_items' => [], 'transcript_summary' => '', 'transcript_outcome' => 'no_answer', 'transcript_topics' => []
+      )
+    end
+
+    it 'skips Gemini chat completely on a 3.66s mono near-silent recording and persists empty result' do
+      write_pcm_wav(recording_path, duration_seconds: 3.66, channel_amplitudes: [45])
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      allow(Llm::Runtime).to receive(:chat)
+
+      expect(service.perform).to eq(success: true, transcript: '')
+      expect(Llm::Runtime).not_to have_received(:chat)
+      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
+        'text' => '', 'outcome' => 'no_answer', 'guard_reason' => 'no_speech_activity'
+      )
+    end
+
+    it 'passes a real 2.5s spoken utterance with normal RMS to Gemini chat and saves the transcript' do
+      write_pcm_wav(recording_path, duration_seconds: 2.5, channel_amplitudes: [6000, 0])
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      payload = {
+        items: [[0, 'cl', 'Алло, перезвоните пожалуйста']],
+        summary: 'Клиент попросил перезвонить.', outcome: 'callback_requested', topics: ['перезвон']
+      }.to_json
+      expect(Llm::Runtime).to receive(:chat) do |args|
+        expect(args[:messages].first[:content].text).to include('Strictly forbidden to invent example dialogues')
+        instance_double(RubyLLM::Message, content: payload)
+      end
+
+      expect(service.perform).to eq(success: true, transcript: '[00:00] Клиент: Алло, перезвоните пожалуйста')
+      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
+        'outcome' => 'callback_requested', 'summary' => 'Клиент попросил перезвонить.'
+      )
+      expect(voice_message.reload.content_attributes['data']).to include(
+        'transcript' => '[00:00] Клиент: Алло, перезвоните пожалуйста', 'transcript_outcome' => 'callback_requested'
+      )
+    end
+
+    it 'rejects a hallucinated 15-turn dialogue with start_sec=42 on a 3.66s recording without leaking fake text' do
+      write_pcm_wav(recording_path, duration_seconds: 3.66, channel_amplitudes: [6000, 6000])
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      fake_items = Array.new(15) { |i| [i * 3, i.even? ? 'op' : 'cl', "Вымышленная реплика клиники номер #{i + 1}"] }
+      hallucinated = {
+        items: fake_items, outcome: 'booked',
+        summary: 'Запись к травматологу на 17:30.', topics: ['запись на прием', 'травматолог']
+      }.to_json
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: hallucinated))
+
+      expect(service.perform).to eq(success: true, transcript: '')
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include('status' => 'completed', 'text' => '', 'transcript_items' => [], 'summary' => '',
+                            'outcome' => 'no_answer', 'topics' => [], 'rejected_reason' => 'timestamp_out_of_bounds')
+      expect(tr['rejected_stats']).to include('items_count' => 15, 'max_start_sec' => 42.0)
+      expect(voice_message.reload.content_attributes['data']).to include(
+        'transcript' => '', 'transcript_items' => [], 'transcript_summary' => '', 'transcript_outcome' => 'no_answer', 'transcript_topics' => []
+      )
+    end
+
+    it 'preserves a legitimate 45-second stereo clinic conversation with valid timestamps' do
+      write_pcm_wav(recording_path, duration_seconds: 45.0, channel_amplitudes: [6000, 5500])
+      service = described_class.new(call_session)
+      configure_gemini_chat!(service)
+      valid_payload = {
+        items: [[1, 'op', 'Добрый день, слушаю вас'], [6, 'cl', 'Здравствуйте, нужно УЗИ брюшной полости'],
+                [18, 'op', 'Могу записать вас сегодня на семнадцать тридцать'], [32, 'cl', 'Да, подходит, запишите пожалуйста'],
+                [42, 'op', 'Записала вас, ждём']],
+        outcome: 'booked', summary: 'Пациент записался на УЗИ на 17:30.', topics: ['запись на прием', 'УЗИ']
+      }.to_json
+      allow(Llm::Runtime).to receive(:chat).and_return(instance_double(RubyLLM::Message, content: valid_payload))
+
+      result = service.perform
+      expect(result[:success]).to be(true)
+      expect(result[:transcript]).to include('[00:42] Сотрудник: Записала вас, ждём')
+      expect(call_session.reload.metadata.dig('recording', 'transcription')).to include(
+        'outcome' => 'booked', 'summary' => 'Пациент записался на УЗИ на 17:30.'
+      )
+      expect(voice_message.reload.content_attributes['data']).to include(
+        'transcript_outcome' => 'booked', 'transcript_summary' => 'Пациент записался на УЗИ на 17:30.'
+      )
+    end
+  end
 end

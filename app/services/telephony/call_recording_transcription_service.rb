@@ -111,15 +111,11 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     return transcribe_with_voicecore if Telephony::VoiceCoreClient.selected_for?(account)
 
     file_path, staged_remote_file = resolve_recording_file!
-    provider_file_path = audio_file_path_for_provider(file_path)
-    probe_audio!(file_path, provider_path: provider_file_path)
-    response = if openrouter_chat_transcription?
-                 transcribe_with_openrouter_chat(provider_file_path)
-               else
-                 transcribe_with_transcription_endpoint(provider_file_path)
-               end
+    provider_file_path = prepare_provider_audio!(file_path)
+    return silent_recording_response if silent_recording?
 
-    format_transcription_response(response)
+    response = transcribe_provider_audio(provider_file_path)
+    guard_transcription_output(format_transcription_response(response))
   ensure
     FileUtils.rm_f(provider_file_path) if provider_file_path.present? && provider_file_path != file_path
     FileUtils.rm_f(file_path) if staged_remote_file && file_path.present?
@@ -128,7 +124,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   def transcribe_with_voicecore
     @voicecore_result = Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
     @audio_probe = @voicecore_result.delete('audio_probe')
-    @voicecore_result.to_json
+    guard_transcription_output(@voicecore_result.to_json)
   end
 
   def probe_audio!(file_path, provider_path: file_path)
@@ -136,9 +132,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     if provider_path != file_path && @audio_probe['duration_seconds'].blank?
       @audio_probe = @audio_probe.merge(Telephony::CallTranscript.probe(provider_path))
     end
-    return unless @audio_probe['channels'] == 2 && !openrouter_chat_transcription?
-
-    @channel_activity = Telephony::CallTranscript.channel_activity(provider_path, duration_seconds: @audio_probe['duration_seconds'])
+    @audio_analysis = Telephony::CallTranscript.analyze_audio(provider_path, duration_seconds: @audio_probe['duration_seconds'])
+    merge_audio_analysis_into_probe!
   end
 
   def format_transcription_response(response)
@@ -150,6 +145,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
       channel_role_label('channel_2', default: 'Client').downcase
     ]
     items = Telephony::CallTranscript.from_segments(segments, channel_activity: @channel_activity.to_h, roles: roles)
+    return { 'transcript_items' => items }.to_json if transcription_violation?({ 'transcript_items' => items })
+
     enrich_segmented_transcript(items, response.text.to_s)
   end
 
@@ -452,6 +449,9 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   def transcription_prompt
     [
       'Transcribe the attached clinic call recording accurately in the languages spoken (Russian, Kazakh, or mixed). ' \
+      'On silence, ringback tones (КПВ), carrier voicemail/auto-attendant, or unintelligible noise with no human speech, ' \
+      'return strictly empty items: [] (and transcript_items: []), outcome: "no_answer", summary: "", and topics: []. ' \
+      'Strictly forbidden to invent example dialogues, fictitious patient or doctor names, clinic names, or timestamps beyond audio duration. ' \
       'Preserve code switching; do not translate. Ignore carrier IVR pre-roll ' \
       '("Сервисті жақсарту үшін жазамыз / Ведётся запись для улучшения сервиса"). ' \
       'If the recording has only carrier IVR pre-roll, ringback, or silence with no human conversation, return items: [], ' \
@@ -560,6 +560,73 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   def llm_model_account
     account
+  end
+
+  def merge_audio_analysis_into_probe!
+    return unless @audio_analysis&.dig('inspected')
+
+    @audio_probe['channels'] ||= @audio_analysis['channels']
+    @audio_probe['duration_seconds'] ||= @audio_analysis['duration_seconds']
+    @audio_probe.merge!(@audio_analysis.slice('speech_detected', 'speech_seconds', 'peak_db', 'rms_db', 'rms_peak_db'))
+    @channel_activity = @audio_analysis['channel_activity'] if @audio_probe['channels'] == 2
+  end
+
+  def silent_recording?
+    @audio_analysis&.dig('inspected') == true && !@audio_analysis['speech_detected']
+  end
+
+  def silent_recording_response
+    Rails.logger.info(
+      "[TELEPHONY] Skipping LLM transcription: no speech activity account_id=#{account.id} " \
+      "call_session_id=#{call_session.id} duration_seconds=#{@audio_analysis&.dig('duration_seconds')} peak_db=#{@audio_analysis&.dig('peak_db')}"
+    )
+    Telephony::CallTranscriptValidator.empty_result(reason: 'no_speech_activity').to_json
+  end
+
+  def guard_transcription_output(raw)
+    violation = transcription_violation?(Telephony::CallTranscript.parse(raw))
+    return raw unless violation
+
+    Rails.logger.warn(
+      "[TELEPHONY] Rejecting hallucinated call transcript account_id=#{account.id} " \
+      "call_session_id=#{call_session.id} reason=#{violation['reason']} stats=#{violation['stats'].to_json}"
+    )
+    Telephony::CallTranscriptValidator.empty_result(reason: violation['reason'], stats: violation['stats'], rejected: true).to_json
+  end
+
+  def transcription_violation?(parsed)
+    Telephony::CallTranscript.physical_violation(
+      parsed,
+      duration_seconds: probed_audio_duration_seconds,
+      audio_analysis: @audio_analysis,
+      channel_roles: Telephony::CallTranscriptValidator.explicit_channel_roles(recording_metadata)
+    )
+  end
+
+  def prepare_provider_audio!(file_path)
+    probe_audio!(file_path)
+    return file_path if silent_recording?
+
+    provider_path = audio_file_path_for_provider(file_path)
+    probe_audio!(file_path, provider_path: provider_path) if provider_path != file_path && !@audio_analysis&.dig('inspected')
+    provider_path
+  end
+
+  def transcribe_provider_audio(provider_file_path)
+    return transcribe_with_openrouter_chat(provider_file_path) if openrouter_chat_transcription?
+
+    transcribe_with_transcription_endpoint(provider_file_path)
+  end
+
+  def probed_audio_duration_seconds
+    @audio_analysis&.dig('duration_seconds') || @audio_probe&.dig('duration_seconds') || metadata_audio_duration_seconds
+  end
+
+  def metadata_audio_duration_seconds
+    ms = recording_metadata['duration_ms'].to_f
+    return ms / 1000.0 if ms.positive?
+
+    recording_metadata['duration_seconds']&.to_f
   end
   # rubocop:enable Metrics/ClassLength
 end

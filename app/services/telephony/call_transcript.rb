@@ -5,38 +5,35 @@ require 'open3'
 class Telephony::CallTranscript
   LINE = /\A(?:\[(?<time>\d{1,2}:\d{2}(?::\d{2})?)\]\s*)?(?<role>Сотрудник|Оператор|Клиент|Говорящий|Operator|Client):\s*(?<text>.+)\z/i
   LABELS = { 'operator' => 'Сотрудник', 'client' => 'Клиент', 'unknown' => 'Говорящий' }.freeze
+  GUARD_METADATA_KEYS = %w[guard_reason rejected_reason rejected_stats].freeze
 
   def self.probe(path)
     stdout, _stderr, status = Open3.capture3(
       'ffprobe', '-v', 'error', '-select_streams', 'a:0',
-      '-show_entries', 'stream=channels,channel_layout:format=duration', '-of', 'json', path.to_s
+      '-show_entries', 'stream=channels,channel_layout,duration:format=duration', '-of', 'json', path.to_s
     )
-    return {} unless status.success?
-
-    result = JSON.parse(stdout)
-    stream = result.fetch('streams', []).first || {}
-    {
-      'channels' => stream['channels']&.to_i,
-      'channel_layout' => stream['channel_layout'],
-      'duration_seconds' => result.dig('format', 'duration')&.to_f
-    }.compact
+    status.success? ? extract_probe_fields(JSON.parse(stdout)) : {}
   rescue Errno::ENOENT, JSON::ParserError
     {}
   end
 
-  def self.channel_activity(path, duration_seconds:)
-    return {} if Llm::OpenRouterAudioInput.ffmpeg_path.blank?
+  def self.extract_probe_fields(result)
+    stream = result.fetch('streams', []).first || {}
+    duration = (result.dig('format', 'duration') || stream['duration'])&.to_f
+    { 'channels' => stream['channels']&.to_i, 'channel_layout' => stream['channel_layout'],
+      'duration_seconds' => (duration if duration&.positive?) }.compact
+  end
 
-    limit = duration_seconds.to_f.positive? ? [duration_seconds.to_f, 300.0].min : 300.0
-    %w[0 1].to_h do |channel|
-      _stdout, stderr, status = Open3.capture3(
-        Llm::OpenRouterAudioInput.ffmpeg_path, '-nostdin', '-hide_banner', '-t', '300', '-i', path.to_s,
-        '-af', "pan=mono|c0=c#{channel},silencedetect=noise=-35dB:d=0.3", '-f', 'null', '-'
-      )
-      [channel, status.success? ? active_intervals(stderr, limit) : []]
-    end
-  rescue Errno::ENOENT
-    {}
+  def self.analyze_audio(path, duration_seconds: nil)
+    Telephony::AudioActivityAnalyzer.analyze(path, duration_seconds: duration_seconds)
+  end
+
+  def self.channel_activity(path, duration_seconds:)
+    analyze_audio(path, duration_seconds: duration_seconds).fetch('channel_activity', {})
+  end
+
+  def self.physical_violation(parsed, **)
+    Telephony::CallTranscriptValidator.physical_violation(parsed, **)
   end
 
   def self.from_segments(segments, channel_activity: {}, roles: %w[operator client])
@@ -78,9 +75,17 @@ class Telephony::CallTranscript
     data = decode(raw)
     items = Array(data['transcript_items']).filter_map { |item| normalize_item(item) }
     items = parse_lines(data['text'].to_s) if items.empty?
+    merge_guard_metadata(parsed_payload(data, items), data)
+  end
+
+  def self.parsed_payload(data, items)
     { 'text' => items.any? ? format(items) : data['text'].to_s.strip, 'transcript_items' => items,
       'summary' => data['summary'].to_s.strip, 'outcome' => data['outcome'].to_s.strip,
       'topics' => Array(data['topics']).first(5).map(&:to_s).reject(&:blank?) }
+  end
+
+  def self.merge_guard_metadata(payload, data)
+    data.is_a?(Hash) ? payload.merge(data.slice(*GUARD_METADATA_KEYS).compact) : payload
   end
 
   def self.decode(raw)
