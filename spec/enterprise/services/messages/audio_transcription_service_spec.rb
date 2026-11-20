@@ -335,9 +335,9 @@ RSpec.describe Messages::AudioTranscriptionService, type: :service do
 
       expect(Telephony::CallTranscript).to receive(:probe).with(a_string_ending_with('.ogg')).and_return({})
       expect(Telephony::SafeMediaSubprocess).to receive(:run) do |*args, **kwargs|
-        destination_file_path = args.last
-        expect(args).to include('/usr/bin/ffmpeg', '-i')
-        expect(kwargs).to eq(timeout_seconds: 30.0)
+        destination_file_path = args.last.delete_prefix('file:')
+        expect(args).to include('/usr/bin/ffmpeg', '-i', '-f', 'wav')
+        expect(kwargs).to eq(timeout_seconds: 120.0)
         expect(destination_file_path).to end_with('.openrouter.wav')
         File.binwrite(destination_file_path, 'RIFFfake-wav-data')
         ['', '', instance_double(Process::Status, success?: true)]

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'etc'
+
 module Telephony::SafeMediaSubprocess
   DEFAULT_TIMEOUT_SECONDS = 15.0
   MAX_STREAM_HALF_BYTES = 1_048_576
@@ -7,8 +9,12 @@ module Telephony::SafeMediaSubprocess
   module_function
 
   def run(*cmd, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
-    pid = nil
-    reaped = false
+    pinned = Llm::OpenRouterAudioInput.pin_ffmpeg_args(cmd)
+    out, err, status = spawn_and_collect(pinned, timeout_seconds)
+    pinned != cmd && !status&.success? && err.to_s.start_with?('taskset:') ? spawn_and_collect(cmd, timeout_seconds) : [out, err, status]
+  end
+
+  def spawn_and_collect(cmd, timeout_seconds)
     out_r, out_w = IO.pipe(binmode: true)
     err_r, err_w = IO.pipe(binmode: true)
     pid = Process.spawn(*cmd, in: File::NULL, out: out_w, err: err_w, pgroup: true)
@@ -24,16 +30,13 @@ module Telephony::SafeMediaSubprocess
   end
 
   def truncated?(stream)
-    stream.instance_variable_defined?(:@safe_media_truncated) &&
-      stream.instance_variable_get(:@safe_media_truncated) == true
+    stream.instance_variable_defined?(:@safe_media_truncated) && stream.instance_variable_get(:@safe_media_truncated) == true
   end
 
   def collect_output(pid, out_r, err_r, timeout_seconds)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout_seconds.to_f
-    buffers = { out_r => new_buffer, err_r => new_buffer }
-    return kill_group(pid) unless drain_until_eof(buffers, deadline)
-
-    reap_before_deadline(pid, buffers, out_r, err_r, deadline)
+    buffers = { out_r => { head: +''.b, tail: +''.b, truncated: false }, err_r => { head: +''.b, tail: +''.b, truncated: false } }
+    drain_until_eof(buffers, deadline) ? reap_before_deadline(pid, buffers, out_r, err_r, deadline) : kill_group(pid)
   end
 
   def drain_until_eof(buffers, deadline)
@@ -54,10 +57,6 @@ module Telephony::SafeMediaSubprocess
     nil
   rescue IOError, SystemCallError
     open_ios.delete(io)
-  end
-
-  def new_buffer
-    { head: +''.b, tail: +''.b, truncated: false }
   end
 
   def append_chunk(buf, chunk)
@@ -81,8 +80,7 @@ module Telephony::SafeMediaSubprocess
 
   def finalize_buffer(buf)
     tail = buf[:tail].bytesize > MAX_STREAM_HALF_BYTES ? buf[:tail].byteslice(-MAX_STREAM_HALF_BYTES, MAX_STREAM_HALF_BYTES) : buf[:tail]
-    raw = buf[:truncated] ? join_truncated(buf[:head], tail) : "#{buf[:head]}#{tail}"
-    out = raw.force_encoding(Encoding::UTF_8).scrub
+    out = (buf[:truncated] ? join_truncated(buf[:head], tail) : "#{buf[:head]}#{tail}").force_encoding(Encoding::UTF_8).scrub
     out.instance_variable_set(:@safe_media_truncated, true) if buf[:truncated]
     out
   end
@@ -92,9 +90,7 @@ module Telephony::SafeMediaSubprocess
     t_idx = tail.index("\n".b)
     clean_head = h_idx ? head.byteslice(0, h_idx + 1) : head
     clean_tail = t_idx ? tail.byteslice(t_idx + 1, tail.bytesize - t_idx - 1) : tail
-    return "#{clean_head}#{clean_tail}" if clean_head.empty? || clean_head.end_with?("\n".b) || clean_tail.empty?
-
-    "#{clean_head}\n#{clean_tail}"
+    clean_head.empty? || clean_head.end_with?("\n".b) || clean_tail.empty? ? "#{clean_head}#{clean_tail}" : "#{clean_head}\n#{clean_tail}"
   end
 
   def reap_before_deadline(pid, buffers, out_r, err_r, deadline)

@@ -17,29 +17,40 @@ class Telephony::AudioActivityAnalyzer
   PROMPT_INTERVALS_LIMIT = 40
 
   class << self
-    def analyze(path, duration_seconds: nil, timeout_seconds: Telephony::SafeMediaSubprocess::DEFAULT_TIMEOUT_SECONDS)
+    def analyze(path, duration_seconds: nil, timeout_seconds: nil)
       ffmpeg = Llm::OpenRouterAudioInput.ffmpeg_path
       return {} if ffmpeg.blank? || !File.file?(path.to_s)
 
+      expanded = File.expand_path(path.to_s)
+      wav = riff_wave_file?(expanded)
+      deadline = effective_timeout(expanded, duration_seconds, timeout_seconds, wav: wav)
       _stdout, stderr, status = Telephony::SafeMediaSubprocess.run(
         ffmpeg, '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info',
-        *demuxer_input_args(path.to_s), '-af', analysis_filter, '-f', 'null', '-', timeout_seconds: timeout_seconds
+        *demuxer_input_args(expanded, wav: wav), '-af', analysis_filter, '-f', 'null', '-', timeout_seconds: deadline
       )
       status&.success? ? build_analysis(stderr.to_s, duration_seconds, truncated: Telephony::SafeMediaSubprocess.truncated?(stderr)) : {}
     end
 
     private
 
+    def effective_timeout(expanded, duration_seconds, timeout_seconds, wav:)
+      return timeout_seconds if timeout_seconds
+
+      duration = positive_duration(duration_seconds) || (positive_duration(Telephony::CallTranscript.probe(expanded)['duration_seconds']) unless wav)
+      return ((duration * 0.04) + 15.0).clamp(15.0, 90.0) if duration
+
+      wav ? Telephony::SafeMediaSubprocess::DEFAULT_TIMEOUT_SECONDS : 60.0
+    end
+
     def analysis_filter
-      "aresample=#{ANALYSIS_SAMPLE_RATE}:filter_size=4,silencedetect=noise=#{SPEECH_NOISE_THRESHOLD_DB.to_i}dB:" \
-        "d=#{SILENCE_MIN_DURATION_SECONDS}:mono=1,astats=reset=0:#{ASTATS_MEASURES}"
+      "aresample=#{ANALYSIS_SAMPLE_RATE}:filter_size=4,asetnsamples=n=32768:p=0," \
+        "silencedetect=noise=#{SPEECH_NOISE_THRESHOLD_DB.to_i}dB:d=#{SILENCE_MIN_DURATION_SECONDS}:mono=1,astats=reset=0:#{ASTATS_MEASURES}"
     end
 
     # ffmpeg -i takes a URL spec rather than --; file: blocks both leading-dash flags and network protocols.
     # Raising WAV packet size from 4 KB to 4 MB avoids 100k+ frame wakes on 30-60 min 48 kHz WAVs.
-    def demuxer_input_args(path)
-      expanded = File.expand_path(path)
-      prefix = riff_wave_file?(expanded) ? ['-f', 'wav', '-max_size', WAV_MAX_PACKET_BYTES.to_s] : []
+    def demuxer_input_args(expanded, wav:)
+      prefix = wav ? ['-f', 'wav', '-max_size', WAV_MAX_PACKET_BYTES.to_s] : []
       [*prefix, '-i', "file:#{expanded}"]
     end
 
@@ -61,15 +72,13 @@ class Telephony::AudioActivityAnalyzer
     def assemble_payload(overall, channels_count, duration, bundle, truncated: false)
       channel_stats = bundle[:stats]
       max_rms_peak = channel_stats.values.filter_map { |c| c['rms_peak_db'] }.max || overall.fetch('rms_peak_db', SILENCE_FALLBACK_DB)
-      {
-        'inspected' => true, 'channels' => channels_count, 'duration_seconds' => duration,
+      { 'inspected' => true, 'channels' => channels_count, 'duration_seconds' => duration,
         'speech_detected' => channel_stats.values.any? { |c| c['active'] }, 'speech_seconds' => bundle[:speech_seconds],
         'channel_speech_seconds' => channel_stats.values.sum { |c| c['speech_seconds'].to_f }.round(2),
         'speech_intervals_count' => channel_stats.values.sum { |c| c['intervals_count'].to_i },
         'peak_db' => overall.fetch('peak_db', SILENCE_FALLBACK_DB), 'rms_db' => overall.fetch('rms_db', SILENCE_FALLBACK_DB),
         'rms_peak_db' => max_rms_peak, 'channel_stats' => channel_stats, 'channel_activity' => bundle[:activity],
-        'intervals_truncated' => (true if truncated)
-      }.compact
+        'intervals_truncated' => (true if truncated) }.compact
     end
 
     def build_channels(stderr, raw_channels, channels_count, duration)
@@ -90,20 +99,17 @@ class Telephony::AudioActivityAnalyzer
     end
 
     def channel_stat_entry(ch_data, speech_seconds, intervals_count, active)
-      {
-        'peak_db' => ch_data.fetch('peak_db', SILENCE_FALLBACK_DB), 'rms_db' => ch_data.fetch('rms_db', SILENCE_FALLBACK_DB),
+      { 'peak_db' => ch_data.fetch('peak_db', SILENCE_FALLBACK_DB), 'rms_db' => ch_data.fetch('rms_db', SILENCE_FALLBACK_DB),
         'rms_peak_db' => ch_data.fetch('rms_peak_db', SILENCE_FALLBACK_DB),
-        'speech_seconds' => speech_seconds, 'intervals_count' => intervals_count, 'active' => active
-      }
+        'speech_seconds' => speech_seconds, 'intervals_count' => intervals_count, 'active' => active }
     end
 
     def channel_speech_active?(ch_data, duration, raw_speech)
       return false if duration < MIN_CALL_DURATION_SECONDS
 
-      peak_db = ch_data.fetch('peak_db', SILENCE_FALLBACK_DB)
-      rms_peak_db = ch_data.fetch('rms_peak_db', SILENCE_FALLBACK_DB)
-      rms_db = ch_data.fetch('rms_db', SILENCE_FALLBACK_DB)
-      (raw_speech >= MIN_SPEECH_SECONDS && peak_db >= MIN_PEAK_DB) || rms_peak_db >= MIN_RMS_PEAK_DB || rms_db >= MIN_RMS_DB
+      (raw_speech >= MIN_SPEECH_SECONDS && ch_data.fetch('peak_db', SILENCE_FALLBACK_DB) >= MIN_PEAK_DB) ||
+        ch_data.fetch('rms_peak_db', SILENCE_FALLBACK_DB) >= MIN_RMS_PEAK_DB ||
+        ch_data.fetch('rms_db', SILENCE_FALLBACK_DB) >= MIN_RMS_DB
     end
 
     def parse_astats(stderr)
@@ -170,8 +176,7 @@ class Telephony::AudioActivityAnalyzer
     end
 
     def active_intervals_for_channel(stderr, channel, duration)
-      spans = raw_voiced_spans(stderr, channel, duration)
-      merge_adjacent_spans(spans, INTER_SYLLABLE_GAP_SECONDS).filter_map do |s, e|
+      merge_adjacent_spans(raw_voiced_spans(stderr, channel, duration), INTER_SYLLABLE_GAP_SECONDS).filter_map do |s, e|
         [s.round(2), e.round(2)] if e - s >= MIN_SPEECH_SECONDS
       end
     end

@@ -59,28 +59,50 @@ class Llm::OpenRouterAudioInput
 
     def transcode_to_wav(source_file_path, logger_context:)
       destination_file_path = "#{source_file_path}.openrouter.wav"
-      ffmpeg = ffmpeg_path
-      raise NormalizationError, 'Audio transcription converter ffmpeg is not available for OpenRouter audio input' if ffmpeg.blank?
-
-      channels = Telephony::CallTranscript.probe(source_file_path)['channels']
-      channel_options = channels == 2 ? ['-ac', '2'] : []
-
-      stdout, stderr, status = Telephony::SafeMediaSubprocess.run(
-        ffmpeg,
-        '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
-        '-i', "file:#{File.expand_path(source_file_path.to_s)}",
-        '-vn', '-ar', '16000', *channel_options, '-c:a', 'pcm_s16le',
-        destination_file_path, timeout_seconds: 30.0
-      )
-
+      succeeded = false
+      ffmpeg = require_ffmpeg!
+      probe = Telephony::CallTranscript.probe(source_file_path)
+      stdout, stderr, status = run_wav_transcode(ffmpeg, source_file_path, destination_file_path, probe)
       if status&.success? && File.size?(destination_file_path)
+        succeeded = true
         Rails.logger.info("OpenRouter audio input normalized #{formatted_context(logger_context)} output_format=wav")
         return destination_file_path
       end
 
-      FileUtils.rm_f(destination_file_path)
       Rails.logger.warn("OpenRouter audio input normalization failed #{formatted_context(logger_context)} stderr=#{stderr.presence || stdout}")
       raise NormalizationError, 'Audio transcription normalization failed'
+    ensure
+      FileUtils.rm_f(destination_file_path) unless succeeded
+    end
+
+    def require_ffmpeg!
+      ffmpeg_path.presence || raise(NormalizationError, 'Audio transcription converter ffmpeg is not available for OpenRouter audio input')
+    end
+
+    def run_wav_transcode(ffmpeg, source_file_path, destination_file_path, probe)
+      channel_options = probe['channels'] == 2 ? ['-ac', '2'] : []
+      known_duration = probe['duration_seconds'].to_f
+      effective_timeout = known_duration.positive? ? ((known_duration * 0.05) + 30.0).clamp(30.0, 180.0) : 120.0
+      Telephony::SafeMediaSubprocess.run(
+        ffmpeg, '-y', '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-i', "file:#{File.expand_path(source_file_path.to_s)}",
+        '-vn', '-ar', '16000', *channel_options, '-c:a', 'pcm_s16le',
+        '-f', 'wav', "file:#{File.expand_path(destination_file_path)}",
+        timeout_seconds: effective_timeout
+      )
+    end
+
+    def allowed_cpus
+      raw = File.readable?('/proc/self/status') ? File.read('/proc/self/status')[/^Cpus_allowed_list:\s*(\S+)/, 1] : nil
+      cpus = raw.to_s.split(',').flat_map { |range| expand_cpu_range(range) }
+      cpus.empty? ? (0...[Etc.nprocessors, 1].max).to_a : cpus
+    rescue SystemCallError
+      (0...[Etc.nprocessors, 1].max).to_a
+    end
+
+    def expand_cpu_range(range)
+      first, last = range.split('-').map(&:to_i)
+      last ? (first..last).to_a : [first]
     end
 
     def system_ffmpeg_path
@@ -90,5 +112,13 @@ class Llm::OpenRouterAudioInput
     def formatted_context(context)
       context.to_h.compact.map { |key, value| "#{key}=#{value}" }.join(' ')
     end
+  end
+
+  # Pinning ffmpeg 6.1 to one allowed vCPU eliminates KVM cross-core futex ping-pong on 20-24 ms Opus/MP3 packets.
+  def self.pin_ffmpeg_args(cmd)
+    return cmd unless File.basename(cmd.first.to_s) == 'ffmpeg' && File.executable?('/usr/bin/taskset')
+
+    cpus = allowed_cpus
+    ['/usr/bin/taskset', '-c', cpus[(Process.pid + Thread.current.object_id) % cpus.size].to_s, *cmd]
   end
 end
