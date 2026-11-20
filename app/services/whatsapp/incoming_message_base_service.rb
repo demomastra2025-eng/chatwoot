@@ -95,8 +95,8 @@ class Whatsapp::IncomingMessageBaseService
     Rails.logger.error "Error while processing whatsapp status update #{e.message}"
   end
 
-  def update_message_with_status(message, status, &)
-    Messages::StatusUpdateService.new(message, status[:status], status_error(status)).perform(&)
+  def update_message_with_status(message, status)
+    Messages::StatusUpdateService.new(message, status[:status], status_error(status)).perform { yield if block_given? }
   end
 
   def update_campaign_delivery_with_status(status)

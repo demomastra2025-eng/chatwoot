@@ -862,6 +862,32 @@ describe Whatsapp::IncomingMessageWhatsappCloudService do
         expect(message.reload).to have_attributes(status: 'read', external_error: nil)
         expect(WhatsappUsageDelivery.where(provider_message_id: message.source_id).count).to eq(1)
       end
+
+      it 'records usage only after the transaction holding delivery locks commits' do
+        usage = WhatsappUsageDelivery.where(provider_message_id: message.source_id)
+
+        Reminder.transaction(requires_new: true) do
+          receive_status('delivered')
+
+          expect(message.reload).to be_delivered
+          expect(reminder.reload.delivery_stage).to eq('delivered')
+          expect(usage).not_to exist
+        end
+
+        expect(usage.count).to eq(1)
+      end
+
+      it 'fills in the first concrete error on both records after a failure without details' do
+        receive_status('failed')
+        expect(reminder.reload.last_error).to eq('Provider delivery failed')
+        expect(message.reload.external_error).to be_blank
+
+        receive_status('failed', errors: [{ code: 131_026, title: 'Message undeliverable' }])
+        receive_status('failed', errors: [{ code: 131_049, title: 'Delivery limit' }])
+
+        expect(message.reload).to have_attributes(status: 'failed', external_error: '131026: Message undeliverable')
+        expect(reminder.reload).to have_attributes(status: 'failed', delivery_stage: 'failed', last_error: message.external_error)
+      end
     end
 
     context 'when incoming WhatsApp replies answer a pending confirmation request' do

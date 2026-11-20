@@ -104,6 +104,7 @@ class Reminder < ApplicationRecord
     'template_rejected' => 4
   }.freeze
   DELIVERY_TERMINAL_STAGES = %w[read failed template_rejected].freeze
+  DEFAULT_DELIVERY_ERROR = 'Provider delivery failed'.freeze
   POST_DELIVERY_ACTION_MESSAGE_ID_KEY = 'post_delivery_action_message_id'.freeze
   POST_DELIVERY_ACTION_EXECUTED_AT_KEY = 'post_delivery_action_executed_at'.freeze
   POST_DELIVERY_ACTION_RESOLVE_CONVERSATION = 'resolve_conversation'.freeze
@@ -481,14 +482,22 @@ class Reminder < ApplicationRecord
 
     with_lock do
       reload
-      next unless current_delivery_status_update?(message_id, stage)
+      next unless delivery_materialized_for?(message_id)
 
-      persist_delivery_status!(stage, error)
+      if delivery_stage_transition_allowed?(delivery_stage, stage)
+        persist_delivery_status!(stage, error)
+      else
+        refine_delivery_error!(stage, error)
+      end
     end
   end
 
-  def current_delivery_status_update?(message_id, stage)
-    delivery_materialized_for?(message_id) && delivery_stage_transition_allowed?(delivery_stage, stage)
+  def refine_delivery_error!(stage, error)
+    return unless delivery_stage.in?(%w[failed template_rejected]) && stage.in?(%w[failed template_rejected])
+    return unless last_error.blank? || last_error == DEFAULT_DELIVERY_ERROR
+    return if error.blank? || error == DEFAULT_DELIVERY_ERROR
+
+    update!(last_error: error)
   end
 
   def persist_delivery_status!(stage, error)
@@ -500,7 +509,7 @@ class Reminder < ApplicationRecord
     attributes[DELIVERY_FAILURE_CATEGORY_KEY] = stage if failure_stage
     update_attributes = { metadata: attributes }
     update_attributes[:status] = :failed if failure_stage
-    update_attributes[:last_error] = error.presence || 'Provider delivery failed' if failure_stage
+    update_attributes[:last_error] = error.presence || DEFAULT_DELIVERY_ERROR if failure_stage
     with_internal_metadata_write { update!(update_attributes) }
   end
 

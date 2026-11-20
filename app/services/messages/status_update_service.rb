@@ -7,7 +7,7 @@ class Messages::StatusUpdateService
     @external_error = external_error
   end
 
-  # Provider callbacks can prepare metadata and check their transition under the delivery locks.
+  # Provider callbacks pass metadata preparation to run under the delivery locks.
   def perform(&prepare_callback)
     return false unless Message.statuses.key?(status)
 
@@ -15,7 +15,10 @@ class Messages::StatusUpdateService
     updated = prepare_callback ? apply_provider_callback(reminder, &prepare_callback) : update_message_status(reminder)
     return false unless updated
 
-    schedule_confirmed_captain_follow_up(reminder) if reminder
+    return unless reminder
+    return schedule_confirmed_captain_follow_up(reminder) unless prepare_callback
+
+    ActiveRecord.after_all_transactions_commit { schedule_confirmed_captain_follow_up(reminder) }
   end
 
   private
@@ -24,11 +27,21 @@ class Messages::StatusUpdateService
     # Post-delivery actions also lock the reminder before the message.
     (reminder || message).with_lock(requires_new: true) do
       message.lock! if reminder
-      next false unless yield
+      yield
+      if provider_status_regression?
+        message.save! if message.changed?
+        next false
+      end
 
-      @external_error = message.external_error.presence || external_error if message.failed? && status == 'failed'
+      @external_error = message.external_error.presence || external_error if message.failed?
       update_message_status(reminder)
     end
+  end
+
+  def provider_status_regression?
+    return status != message.status if message.read? || message.failed?
+
+    message.delivered? && status.in?(%w[sent failed])
   end
 
   def update_message_status(reminder)

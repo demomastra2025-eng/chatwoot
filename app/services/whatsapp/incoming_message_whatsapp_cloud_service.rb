@@ -4,12 +4,6 @@
 class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageBaseService
   class PreparedAttachmentError < StandardError; end
 
-  WHATSAPP_CLOUD_DELIVERY_STATUS_ORDER = {
-    'sent' => 0,
-    'delivered' => 1,
-    'read' => 2
-  }.freeze
-
   attr_reader :prepared_attachment
 
   # rubocop:disable Metrics/ParameterLists
@@ -88,31 +82,22 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
   end
 
   def update_message_with_status(message, status)
-    super { prepare_delivery_status(message, status) }
+    super { assign_delivery_metadata(message, status) }
+    # The usage insert takes an account FK lock. Captain locks the account before the reminder.
+    ActiveRecord.after_all_transactions_commit do
+      Whatsapp::RecordUsageDeliveryService.new(inbox: inbox, message: message, status: status).perform
+    end
   end
 
-  def prepare_delivery_status(message, status)
-    metadata_changed = persist_delivery_metadata(message, status)
-    Whatsapp::RecordUsageDeliveryService.new(inbox: inbox, message: message, status: status).perform
-    return true unless delivery_status_regression?(message.status, status[:status])
-
-    message.save! if metadata_changed
-    false
-  end
-
-  def persist_delivery_metadata(message, status)
+  def assign_delivery_metadata(message, status)
     status = status.to_h.with_indifferent_access
     delivery_metadata = normalized_delivery_metadata(status)
-    return false if delivery_metadata.empty?
+    return if delivery_metadata.empty?
 
     content_attributes = message.content_attributes.to_h.deep_stringify_keys
     existing_delivery_metadata = content_attributes['whatsapp_delivery'].to_h.deep_stringify_keys
     updated_delivery_metadata = existing_delivery_metadata.merge(delivery_metadata)
-    updated_attributes = content_attributes.merge('whatsapp_delivery' => updated_delivery_metadata)
-    return false if updated_attributes == content_attributes
-
-    message.content_attributes = updated_attributes
-    true
+    message.content_attributes = content_attributes.merge('whatsapp_delivery' => updated_delivery_metadata)
   end
 
   def normalized_delivery_metadata(status)
@@ -126,16 +111,6 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     origin_type = status.dig(:conversation, :origin, :type)
     metadata['conversation_origin_type'] = origin_type if origin_type.present?
     metadata
-  end
-
-  def delivery_status_regression?(current_status, incoming_status)
-    return incoming_status != 'failed' if current_status == 'failed'
-    return current_status.in?(%w[delivered read]) if incoming_status == 'failed'
-
-    current_status_order = WHATSAPP_CLOUD_DELIVERY_STATUS_ORDER[current_status.to_s]
-    incoming_status_order = WHATSAPP_CLOUD_DELIVERY_STATUS_ORDER[incoming_status.to_s]
-
-    current_status_order.present? && incoming_status_order.present? && incoming_status_order < current_status_order
   end
 
   def download_attachment_file(attachment_payload)

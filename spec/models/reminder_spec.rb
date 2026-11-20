@@ -1084,6 +1084,17 @@ RSpec.describe Reminder do
       expect(reminder).not_to be_failed
       expect(reminder.last_error).to be_blank
     end
+
+    it 'only refines a blank terminal error for the materialized message' do
+      reminder.record_delivery_status!(message_id: message_id, stage: 'failed')
+      reminder.update!(last_error: nil)
+
+      reminder.record_delivery_status!(message_id: message_id + 1, stage: 'failed', error: 'unrelated failure')
+      expect(reminder.reload.last_error).to be_nil
+
+      reminder.record_delivery_status!(message_id: message_id, stage: 'template_rejected', error: 'template rejected')
+      expect(reminder.reload).to have_attributes(delivery_stage: 'failed', last_error: 'template rejected')
+    end
   end
 
   describe 'repeat validation' do
