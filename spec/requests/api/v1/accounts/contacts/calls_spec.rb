@@ -43,5 +43,44 @@ RSpec.describe 'Contact call API', type: :request do
       expect(response).to have_http_status(:unprocessable_content)
       expect([Conversation.count, CommunicationThread.count, Message.count]).to eq(counts)
     end
+
+    it 'starts an outbound call cleanly when the contact has historical CRM tasks without outcome_note', :aggregate_failures do
+      prior_agent = create(:user, account: account, role: :agent)
+      prior_conversation = create(:conversation, account: account, contact: contact, assignee: nil)
+      call_type = create(:crm_task_type, account: account, code: 'call', name: 'Call')
+      answered_outcome = create(
+        :crm_task_outcome,
+        account: account,
+        task_type: call_type,
+        code: 'answered',
+        name: 'Answered',
+        requires_note: false
+      )
+      done_status = create(:crm_task_status, account: account, code: 'done', name: 'Done', category: 'done')
+      historical_task = create(
+        :crm_task,
+        account: account,
+        originating_conversation: prior_conversation,
+        task_type: call_type,
+        activity_type: 'call',
+        task_outcome: answered_outcome,
+        outcome: 'answered',
+        outcome_note: nil,
+        status: done_status,
+        completed_at: 3.days.ago,
+        assignee: prior_agent
+      )
+      answered_outcome.update!(requires_note: true)
+
+      post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+           params: { inbox_id: voice_inbox.id },
+           headers: headers,
+           as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(response.parsed_body['call_sid']).to eq(call_sid)
+      expect(contact.reload.owner).to eq(agent)
+      expect(historical_task.reload.assignee).to eq(agent)
+    end
   end
 end

@@ -92,5 +92,50 @@ RSpec.describe Contacts::OwnerSyncService do
 
       expect(non_primary_deal.reload.owner).to eq(other_agent)
     end
+
+    it 'syncs historical CRM tasks whose catalog outcome later enabled requires_note without outcome_note' do
+      conversation = create(:conversation, account: account, contact: contact, assignee: other_agent)
+      call_type = create(:crm_task_type, account: account, code: 'call', name: 'Call')
+      answered_outcome = create(
+        :crm_task_outcome,
+        account: account,
+        task_type: call_type,
+        code: 'answered',
+        name: 'Answered',
+        requires_note: false
+      )
+      done_status = create(:crm_task_status, account: account, code: 'done', name: 'Done', category: 'done')
+      historical_task = create(
+        :crm_task,
+        account: account,
+        originating_conversation: conversation,
+        task_type: call_type,
+        activity_type: 'call',
+        task_outcome: answered_outcome,
+        outcome: 'answered',
+        outcome_note: nil,
+        status: done_status,
+        completed_at: 2.days.ago,
+        assignee: other_agent
+      )
+      answered_outcome.update!(requires_note: true)
+
+      expect { contact.update!(owner: owner) }.not_to raise_error
+      expect(historical_task.reload.assignee).to eq(owner)
+    end
+
+    it 'isolates corrupted historical CRM tasks via savepoint without aborting owner sync' do
+      conversation = create(:conversation, account: account, contact: contact, assignee: other_agent)
+      valid_task = create(:crm_task, account: account, originating_conversation: conversation, assignee: other_agent)
+      corrupted_task = create(:crm_task, account: account, originating_conversation: conversation, assignee: other_agent)
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted historical row failing unrelated validation.
+      corrupted_task.update_columns(title: '')
+      # rubocop:enable Rails/SkipsModelValidations
+
+      expect { contact.update!(owner: owner) }.not_to raise_error
+      expect(contact.reload.owner).to eq(owner)
+      expect(valid_task.reload.assignee).to eq(owner)
+      expect(corrupted_task.reload.assignee).to eq(other_agent)
+    end
   end
 end

@@ -216,4 +216,96 @@ RSpec.describe Crm::Task do
       expect(contact.reload.owner).to eq(owner)
     end
   end
+
+  describe 'outcome_note validation on historical vs active outcome changes' do
+    let(:account) { create(:account) }
+    let(:agent) { create(:user, account: account, role: :agent) }
+    let(:new_agent) { create(:user, account: account, role: :agent) }
+    let(:call_type) { create(:crm_task_type, account: account, code: 'call', name: 'Call') }
+    let(:answered_outcome) do
+      create(:crm_task_outcome, account: account, task_type: call_type, code: 'answered', name: 'Answered', requires_note: false)
+    end
+    let(:done_status) { create(:crm_task_status, account: account, code: 'done', name: 'Done', category: 'done') }
+
+    it 'allows assignee and metadata updates on a persisted task after requires_note is enabled in catalog' do
+      task = create(
+        :crm_task,
+        account: account,
+        task_type: call_type,
+        activity_type: 'call',
+        task_outcome: answered_outcome,
+        outcome: 'answered',
+        outcome_note: nil,
+        status: done_status,
+        completed_at: 1.day.ago,
+        assignee: agent
+      )
+      answered_outcome.update!(requires_note: true)
+
+      expect(task.reload.update(assignee: new_agent, title: 'Updated call follow-up')).to be(true)
+      expect(task.reload.assignee).to eq(new_agent)
+    end
+
+    it 'allows legacy task_outcome_id hydration when outcome code matches the historical snapshot' do
+      task = create(
+        :crm_task,
+        account: account,
+        task_type: call_type,
+        activity_type: 'call',
+        task_outcome: answered_outcome,
+        outcome: 'answered',
+        outcome_note: nil,
+        status: done_status,
+        completed_at: 1.day.ago,
+        assignee: agent
+      )
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates pre-catalog historical row with NULL task_outcome_id.
+      task.update_columns(task_outcome_id: nil)
+      # rubocop:enable Rails/SkipsModelValidations
+      answered_outcome.update!(requires_note: true)
+
+      reloaded = task.reload
+      reloaded.task_outcome = answered_outcome
+      reloaded.assignee = new_agent
+
+      expect(reloaded.save).to be(true)
+      expect(reloaded.reload.assignee).to eq(new_agent)
+      expect(reloaded.task_outcome).to eq(answered_outcome)
+    end
+
+    it 'enforces outcome_note when creating or selecting a note-required outcome' do
+      answered_outcome.update!(requires_note: true)
+
+      new_task = build(:crm_task, account: account, task_type: call_type, task_outcome: answered_outcome, outcome_note: nil)
+      expect(new_task).not_to be_valid
+      expect(new_task.errors[:outcome_note]).to be_present
+
+      open_task = create(:crm_task, account: account, task_type: call_type, activity_type: 'call', assignee: agent)
+      expect(open_task.update(task_outcome: answered_outcome, outcome_note: '')).to be(false)
+      expect(open_task.errors[:outcome_note]).to be_present
+    end
+
+    it 'enforces outcome_note when clearing an existing note or completing an open task' do
+      answered_outcome.update!(requires_note: true)
+      noted_task = create(
+        :crm_task,
+        account: account,
+        task_type: call_type,
+        activity_type: 'call',
+        task_outcome: answered_outcome,
+        outcome_note: 'Confirmed appointment',
+        status: done_status,
+        completed_at: Time.current
+      )
+      expect(noted_task.update(outcome_note: '   ')).to be(false)
+      expect(noted_task.errors[:outcome_note]).to be_present
+
+      historical_open = create(:crm_task, account: account, task_type: call_type, activity_type: 'call')
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates open row carrying historical outcome without note.
+      historical_open.update_columns(task_outcome_id: answered_outcome.id, outcome: 'answered', outcome_note: nil)
+      # rubocop:enable Rails/SkipsModelValidations
+      expect(historical_open.reload.update(status: done_status, completed_at: Time.current)).to be(false)
+      expect(historical_open.errors[:outcome_note]).to be_present
+    end
+  end
 end

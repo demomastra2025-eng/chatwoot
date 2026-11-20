@@ -343,6 +343,37 @@ export class JanusSipVoiceClient extends EventTarget {
     return `sip:${username}@${host}`;
   }
 
+  static normalizeJanusErrorText(error) {
+    const raw =
+      error?.message ||
+      error?.error ||
+      (typeof error === 'string' ? error : String(error ?? ''));
+    return String(raw)
+      .toLowerCase()
+      .replace(/[()[\]_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  static isStaleJanusHandleOrSessionError(error) {
+    const normalized = JanusSipVoiceClient.normalizeJanusErrorText(error);
+    if (!normalized) return false;
+
+    return [
+      'no such handle',
+      'missing handle',
+      'handle not found',
+      'invalid handle',
+      'plugin detached',
+      'janus plugin detached',
+      'session not found',
+      'no such session',
+      'no session',
+      'no nua',
+      'wrong state not registered',
+    ].some(reason => normalized.includes(reason));
+  }
+
   // Sent with the offline presence so the server can keep the SIP code and
   // reason of a failed REGISTER (or a REGISTER timeout) for diagnostics.
   static registrationFailureContext(reason, extra = {}) {
@@ -692,6 +723,14 @@ export class JanusSipVoiceClient extends EventTarget {
       });
       return Promise.resolve(false);
     }
+    if (JanusSipVoiceClient.isStaleJanusHandleOrSessionError(error)) {
+      this.handleJanusDestroyed({
+        reason: 'janus_handle_lost',
+        error: error instanceof Error ? error : new Error(String(error)),
+        destroyTransport: true,
+      });
+      return Promise.resolve(false);
+    }
 
     const reconnectAttempt = async (
       attemptIndex,
@@ -737,6 +776,19 @@ export class JanusSipVoiceClient extends EventTarget {
         this.refreshPresenceRegistration();
         return true;
       } catch (reconnectError) {
+        if (
+          JanusSipVoiceClient.isStaleJanusHandleOrSessionError(reconnectError)
+        ) {
+          this.handleJanusDestroyed({
+            reason: 'janus_session_lost',
+            error:
+              reconnectError instanceof Error
+                ? reconnectError
+                : new Error(String(reconnectError)),
+            destroyTransport: true,
+          });
+          return false;
+        }
         return reconnectAttempt(attemptIndex + 1, reconnectError);
       }
     };
@@ -783,6 +835,13 @@ export class JanusSipVoiceClient extends EventTarget {
           this.handleRemoteTrack(track, mid, on)
         ),
         oncleanup: ifCurrent(() => this.handlePeerCleanup()),
+        ondetached: ifCurrent(() =>
+          this.handleJanusDestroyed({
+            reason: 'janus_handle_detached',
+            error: new Error('janus_handle_detached'),
+            destroyTransport: true,
+          })
+        ),
         mediaState: ifCurrent((medium, on) =>
           this.handleMediaState(medium, on)
         ),
@@ -828,8 +887,33 @@ export class JanusSipVoiceClient extends EventTarget {
       }, WEBPHONE_REGISTRATION_TIMEOUT_MS);
 
       try {
-        this.sipHandle.send({ message: register });
+        this.sipHandle.send({
+          message: register,
+          error: sendError => {
+            const failure =
+              sendError instanceof Error
+                ? sendError
+                : new Error(String(sendError || 'sip_register_send_failed'));
+            if (
+              JanusSipVoiceClient.isStaleJanusHandleOrSessionError(sendError)
+            ) {
+              this.handleJanusDestroyed({
+                reason: 'janus_handle_lost',
+                error: failure,
+                destroyTransport: true,
+              });
+            }
+            reject(failure);
+          },
+        });
       } catch (error) {
+        if (JanusSipVoiceClient.isStaleJanusHandleOrSessionError(error)) {
+          this.handleJanusDestroyed({
+            reason: 'janus_handle_lost',
+            error,
+            destroyTransport: true,
+          });
+        }
         reject(error);
       }
     });
@@ -941,6 +1025,17 @@ export class JanusSipVoiceClient extends EventTarget {
   handleSipMessage(msg = {}, jsep = null) {
     const error = msg.error;
     if (error) {
+      if (
+        !this.janusServerRecordingStarting &&
+        JanusSipVoiceClient.isStaleJanusHandleOrSessionError(error)
+      ) {
+        this.handleJanusDestroyed({
+          reason: 'janus_session_lost',
+          error: new Error(String(error)),
+          destroyTransport: true,
+        });
+        return;
+      }
       if (this.janusServerRecordingStarting) {
         this.markJanusServerRecordingStartFailed();
         return;
@@ -1394,10 +1489,16 @@ export class JanusSipVoiceClient extends EventTarget {
     this.stopLocalTracks();
   }
 
-  handleJanusDestroyed({ reason = 'janus_destroyed', error = null } = {}) {
+  handleJanusDestroyed({
+    reason = 'janus_destroyed',
+    error = null,
+    destroyTransport = false,
+  } = {}) {
     const failedGeneration = this.janusGeneration;
     if (this.handledJanusFailureGeneration === failedGeneration) return;
 
+    const currentHandle = this.sipHandle;
+    const currentJanus = this.janus;
     this.handledJanusFailureGeneration = failedGeneration;
     this.janusGeneration += 1;
     const hadCall =
@@ -1422,6 +1523,18 @@ export class JanusSipVoiceClient extends EventTarget {
     this.sipHandleGeneration += 1;
     this.sipHandle = null;
     this.janus = null;
+    if (destroyTransport) {
+      try {
+        currentHandle?.detach?.();
+      } catch {
+        // Generation fencing already retired callbacks from this SIP handle.
+      }
+      try {
+        currentJanus?.destroy?.();
+      } catch {
+        // Generation fencing makes delayed callbacks from this session stale.
+      }
+    }
     this.stopRecordings({ reason });
     this.stopAiMediaBridge();
     this.pendingIncomingCall = null;

@@ -69,6 +69,7 @@ class Crm::Task < ApplicationRecord
   self.table_name = 'crm_tasks'
 
   include LlmFormattable
+  include Crm::TaskOutcomeNoteValidation
 
   ACTIVITY_TYPES = %w[task call meeting message touch].freeze
   OUTCOMES = %w[
@@ -214,10 +215,6 @@ class Crm::Task < ApplicationRecord
   def sync_catalog_snapshots
     self.activity_type = task_type.code if task_type.present?
     self.outcome = task_outcome.code if task_outcome.present?
-  end
-
-  def outcome_note_required?
-    outcome == 'not_done' || task_outcome&.requires_note?
   end
 
   def normalize_description

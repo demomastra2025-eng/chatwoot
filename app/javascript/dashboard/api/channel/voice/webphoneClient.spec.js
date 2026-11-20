@@ -2410,5 +2410,67 @@ describe('webphoneClient', () => {
 
       expect(line.releaseTakenOverLine).not.toHaveBeenCalled();
     });
+
+    it('marks session unregistered and debounces reconnect when Janus emits stale-handle call:unregistered', async () => {
+      vi.useFakeTimers();
+      try {
+        getNativeWebphoneTokenMock.mockResolvedValue({
+          provider: 'beeline',
+          calling_supported: true,
+          sip_profile_id: 145,
+          inbox_id: 5245,
+          session_key: 'sip_profile:145',
+          janusServer: 'wss://janus-beeline.example.test/janus-beeline',
+          sip: {
+            username: 'ext-1',
+            password: 'sip-secret',
+            host: 'VPBX-COMPANY-TEST.CLOUDPBX.BEELINE.KZ',
+          },
+        });
+        janusInitializeMock.mockResolvedValue({
+          provider: 'beeline',
+          callingSupported: true,
+          registered: true,
+        });
+
+        await WebphoneClient.initializeDevice(5245, {
+          native: true,
+          claimOwnership: true,
+        });
+        expect(WebphoneClient.sessions['sip_profile:145'].registered).toBe(
+          true
+        );
+
+        const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+        const clientInstance = janusClientInstances.at(-1);
+        const [, onUnregistered] =
+          clientInstance.addEventListener.mock.calls.find(
+            ([eventName]) => eventName === 'call:unregistered'
+          );
+        const unregisteredEvent = new CustomEvent('call:unregistered', {
+          detail: {
+            provider: 'beeline',
+            sessionKey: 'sip_profile:145',
+            inboxId: 5245,
+            sipProfileId: 145,
+            reason: 'janus_handle_lost',
+          },
+        });
+        onUnregistered(unregisteredEvent);
+        onUnregistered(unregisteredEvent);
+
+        expect(WebphoneClient.sessions['sip_profile:145']).toMatchObject({
+          registered: false,
+          reason: 'janus_handle_lost',
+        });
+        expect(
+          WebphoneClient.nativeSessionRetryTimers['sip_profile:145']
+        ).toBeTruthy();
+        expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+        setTimeoutSpy.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

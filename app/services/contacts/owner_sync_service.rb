@@ -105,7 +105,14 @@ class Contacts::OwnerSyncService
 
   def sync_crm_tasks!
     crm_tasks_requiring_owner_sync.find_each do |task|
-      task.update!(assignee_id: owner_id)
+      ApplicationRecord.transaction(requires_new: true) do
+        task.update!(assignee_id: owner_id)
+      end
+    rescue ActiveRecord::RecordInvalid => e
+      Rails.logger.warn(
+        "[Contacts::OwnerSyncService] Skipped invalid historical Crm::Task id=#{task.id} " \
+        "contact_id=#{contact.id} account_id=#{contact.account_id}: #{e.record.errors.attribute_names.join(',')}"
+      )
     end
   end
 

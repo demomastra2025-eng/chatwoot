@@ -1655,6 +1655,17 @@ class WebphoneClient extends EventTarget {
         isNative &&
         this.isNativeSessionOwner(sessionKey, operationGeneration, client)
       ) {
+        if (WebphoneClient.isPermanentNativeSipFailure(error)) {
+          this.nativeSessionRetryState[sessionKey] = {
+            ...(this.nativeSessionConfigs[sessionKey] || {}),
+            blocked: false,
+            credentialFailure: true,
+            reason: 'sip_provider_credentials_failed',
+          };
+        }
+        if (!isLineOpenElsewhere(error)) {
+          this.scheduleNativeSessionRetry(sessionKey);
+        }
         this.unsupportedSessionFromResponse(response, {
           inboxId: resolvedInboxId,
           reason: WebphoneClient.isPermanentNativeSipFailure(error)

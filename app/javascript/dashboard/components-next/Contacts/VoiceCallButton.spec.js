@@ -8,6 +8,7 @@ import enConversation from 'dashboard/i18n/locale/en/conversation.json';
 import kkConversation from 'dashboard/i18n/locale/kk/conversation.json';
 import ruConversation from 'dashboard/i18n/locale/ru/conversation.json';
 import { useWhatsappCallsStore } from 'dashboard/stores/whatsappCalls';
+import { ExceptionWithMessage } from 'shared/helpers/CustomErrors';
 import VoiceCallButton from './VoiceCallButton.vue';
 
 const {
@@ -1081,5 +1082,116 @@ describe('VoiceCallButton', () => {
       contactId: 2179,
       inboxId: 4593,
     });
+  });
+
+  it('displays the human-readable server message from ExceptionWithMessage instead of ERROR_WITH_MESSAGE', async () => {
+    const { dispatchMock, wrapper } = mountComponent();
+    dispatchMock.mockRejectedValueOnce(
+      new ExceptionWithMessage('Не удалось запустить звонок: проверьте номер')
+    );
+
+    await wrapper.find('button').trigger('click');
+    await flushPromises();
+
+    expect(alertMock).toHaveBeenCalledWith(
+      'Не удалось запустить звонок: проверьте номер'
+    );
+    expect(alertMock).not.toHaveBeenCalledWith('ERROR_WITH_MESSAGE');
+  });
+
+  it('falls back to CONTACT_PANEL.CALL_FAILED when ExceptionWithMessage carries empty data', async () => {
+    const { dispatchMock, wrapper } = mountComponent();
+    dispatchMock.mockRejectedValueOnce(new ExceptionWithMessage('   '));
+
+    await wrapper.find('button').trigger('click');
+    await flushPromises();
+
+    expect(alertMock).toHaveBeenCalledWith('CONTACT_PANEL.CALL_FAILED');
+    expect(alertMock).not.toHaveBeenCalledWith('ERROR_WITH_MESSAGE');
+  });
+
+  it('transparently reconnects once on a stale Janus handle error and continues the call', async () => {
+    const { dispatchMock, wrapper } = mountComponent({
+      inboxes: [
+        voiceInbox({
+          id: 4593,
+          name: 'Beeline CloudPBX',
+          provider: 'beeline',
+          phone_number: '+77010000001',
+        }),
+      ],
+    });
+    initializeDeviceMock
+      .mockRejectedValueOnce(
+        new Error(
+          '458 No such handle 3022274941122026 in session 8500181207185086'
+        )
+      )
+      .mockResolvedValueOnce({
+        provider: 'beeline',
+        callingSupported: true,
+        registered: false,
+        sessionKey: 'sip_profile:145',
+      });
+    waitForRegistrationMock.mockResolvedValueOnce({
+      provider: 'beeline',
+      callingSupported: true,
+      registered: true,
+      sessionKey: 'sip_profile:145',
+    });
+
+    await wrapper.find('button').trigger('click');
+    await flushPromises();
+
+    expect(initializeDeviceMock).toHaveBeenCalledTimes(2);
+    expect(initializeDeviceMock).toHaveBeenNthCalledWith(1, 4593, {
+      native: true,
+      claimOwnership: true,
+      takeover: true,
+    });
+    expect(initializeDeviceMock).toHaveBeenNthCalledWith(2, 4593, {
+      native: true,
+      claimOwnership: true,
+      takeover: true,
+    });
+    expect(waitForRegistrationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'beeline',
+        inboxId: 4593,
+        sessionKey: 'sip_profile:145',
+      })
+    );
+    expect(dispatchMock).toHaveBeenCalledWith('contacts/initiateCall', {
+      contactId: 2179,
+      inboxId: 4593,
+    });
+    expect(alertMock).not.toHaveBeenCalledWith(
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE'
+    );
+  });
+
+  it('stops after exactly one transparent reconnect attempt when Janus remains unavailable', async () => {
+    const { dispatchMock, wrapper } = mountComponent({
+      inboxes: [
+        voiceInbox({
+          id: 4593,
+          name: 'Beeline CloudPBX',
+          provider: 'beeline',
+          phone_number: '+77010000001',
+        }),
+      ],
+    });
+    initializeDeviceMock
+      .mockRejectedValueOnce(new Error('458 No such handle'))
+      .mockRejectedValueOnce(new Error('458 No such handle'));
+
+    await wrapper.find('button').trigger('click');
+    await flushPromises();
+
+    expect(initializeDeviceMock).toHaveBeenCalledTimes(2);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(alertMock).toHaveBeenCalledWith(
+      'CONVERSATION.VOICE_WIDGET.BROWSER_CALLING_UNAVAILABLE'
+    );
   });
 });

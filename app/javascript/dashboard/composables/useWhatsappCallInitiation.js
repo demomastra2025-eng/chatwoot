@@ -292,7 +292,9 @@ export const useWhatsappCallInitiation = (options = {}) => {
     }
 
     const errorMessage =
-      err.response?.data?.error || t('WHATSAPP_CALL.CALL_FAILED');
+      err.response?.data?.message ||
+      err.response?.data?.error ||
+      t('WHATSAPP_CALL.CALL_FAILED');
     emitter.emit(BUS_EVENTS.SHOW_ALERT, {
       message: errorMessage,
       type: 'error',
