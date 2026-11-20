@@ -116,7 +116,7 @@ class TelegramPersonal::GatewayClient
   end
 
   def voice_note_attachment?(message, attachment)
-    attachment.file_type.to_s == 'audio' && ActiveModel::Type::Boolean.new.cast(message.content_attributes.to_h['voice_note'])
+    attachment.file_type.to_s == 'audio' && ActiveModel::Type::Boolean.new.cast(message.content_attributes.to_h['voice_note']) == true
   end
 
   def provider_message_id_for(message)

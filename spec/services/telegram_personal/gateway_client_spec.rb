@@ -132,6 +132,38 @@ RSpec.describe TelegramPersonal::GatewayClient do
   end
 
   describe '#send_message!' do
+    let(:audio_filenames) { %w[first.mp3 second.mp3] }
+
+    [
+      [{}, false],
+      [{ 'voice_note' => nil }, false],
+      [{ 'voice_note' => false }, false],
+      [{ 'voice_note' => true }, true],
+      [{ 'voice_note' => 'true' }, true],
+      [{ 'voice_note' => 'false' }, false],
+      [{ 'voice_note' => '' }, false]
+    ].each do |attributes, expected_voice_note|
+      it "serializes both audio flags as #{expected_voice_note} for #{attributes.inspect}" do
+        conversation = instance_double(
+          Conversation, contact_inbox: instance_double(ContactInbox, source_id: '77'), additional_attributes: {}
+        )
+        attachments = audio_filenames.map do |filename|
+          file = instance_double(ActiveStorage::Blob, filename: filename, content_type: 'audio/mpeg')
+          instance_double(Attachment, file_type: 'audio', download_url: "https://example.invalid/#{filename}", file: file)
+        end
+        message = instance_double(Message, conversation: conversation, outgoing_content: nil,
+                                           content_attributes: attributes, attachments: attachments)
+        response = instance_double(HTTParty::Response, success?: true, parsed_response: { message_id: '123' })
+
+        expect(HTTParty).to receive(:post) do |url, options|
+          expect(url).to eq("#{ENV.fetch('TELEGRAM_PERSONAL_GATEWAY_URL')}/internal/channels/42/messages")
+          expect(JSON.parse(options[:body])['attachments'].pluck('voice_note')).to eq([expected_voice_note, expected_voice_note])
+        end.and_return(response)
+
+        client.send_message!(message)
+      end
+    end
+
     it 'keeps the original document name alongside the formatted caption' do
       conversation = instance_double(
         Conversation, contact_inbox: instance_double(ContactInbox, source_id: '77'), additional_attributes: {}
@@ -141,7 +173,7 @@ RSpec.describe TelegramPersonal::GatewayClient do
       message = instance_double(
         Message,
         conversation: conversation, outgoing_content: '<strong>Отчёт</strong>',
-        content_attributes: {}, attachments: [attachment]
+        content_attributes: { 'voice_note' => true }, attachments: [attachment]
       )
       expect(client).to receive(:post_with_runtime_retry).with(
         '/internal/channels/42/messages',

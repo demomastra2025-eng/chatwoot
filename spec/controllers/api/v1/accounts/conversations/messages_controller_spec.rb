@@ -560,6 +560,44 @@ RSpec.describe 'Conversation Messages API', type: :request do
         expect(message.reload.content_attributes['template_params']).to eq('name' => 'approved_template')
       end
 
+      context 'when the Telegram Personal gateway rejected two audio files' do
+        let(:channel) { create(:channel_telegram_personal, account: account) }
+        let(:conversation) { create(:conversation, account: account, inbox: channel.inbox) }
+        let(:message) do
+          create(:message, conversation: conversation, message_type: :outgoing, status: :failed, content: nil,
+                           content_attributes: { external_error: 'voice_note: bool_type' })
+        end
+
+        it 'resends the same attachments as regular audio and clears the previous error', :aggregate_failures do
+          %w[first.mp3 second.mp3].each do |filename|
+            attachment = message.attachments.build(account: account, file_type: :audio)
+            Rails.public_path.join('audio/widget/ding.mp3').open do |audio|
+              attachment.file.attach(io: audio, filename: filename, content_type: 'audio/mpeg')
+              attachment.save!
+            end
+          end
+          gateway_url = 'https://telegram-personal-gateway.test'
+          gateway_response = instance_double(HTTParty::Response, success?: true, parsed_response: { message_id: '123', message_ids: %w[123 124] })
+          expect(HTTParty).to receive(:post) do |url, options|
+            expect(url).to eq("#{gateway_url}/internal/channels/#{channel.id}/messages")
+            attachments = JSON.parse(options[:body]).fetch('attachments')
+            expect(attachments.map { |attachment| attachment.values_at('filename', 'voice_note') })
+              .to contain_exactly(['first.mp3', false], ['second.mp3', false])
+          end.and_return(gateway_response)
+
+          with_modified_env('TELEGRAM_PERSONAL_GATEWAY_URL' => gateway_url, 'TELEGRAM_PERSONAL_GATEWAY_TOKEN' => 'test-gateway-token') do
+            perform_enqueued_jobs(only: SendReplyJob) do
+              post "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages/#{message.id}/retry",
+                   headers: agent.create_new_auth_token, as: :json
+            end
+          end
+
+          expect(response).to have_http_status(:success)
+          expect(message.reload).to have_attributes(status: 'sent', source_id: '123', external_error: nil)
+          expect(message.content_attributes).not_to have_key('external_error')
+        end
+      end
+
       context 'when a failed WhatsApp message already has a provider id' do
         let(:whatsapp_channel) { create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false) }
         let(:conversation) { create(:conversation, account: account, inbox: whatsapp_channel.inbox) }
