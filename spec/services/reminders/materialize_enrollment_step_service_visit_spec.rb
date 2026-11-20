@@ -1,6 +1,24 @@
 require 'rails_helper'
 
 RSpec.describe Reminders::MaterializeEnrollmentStepService do
+  it 'skips a due booking confirmation when the visit has started since enrollment' do
+    account = create(:account).tap { |record| record.enable_features!('scheduling', 'deferred_touch_materialization') }
+    appointment = create(:scheduling_appointment, account: account, starts_at: 2.days.from_now, ends_at: 2.days.from_now + 30.minutes)
+    rule = create(:automation_rule, account: account, event_name: 'appointment_created', conditions: [],
+                                    actions: [{ action_name: 'create_touch', action_params: [{
+                                      body: 'Запись на приём', target_inbox_id: create(:inbox, account: account).id,
+                                      timing_mode: 'relative', relative_anchor: 'appointment.created_at', relative_offset_seconds: 60
+                                    }] }])
+    AutomationRules::AppointmentActionService.new(rule, account, appointment).perform
+    enrollment = account.touch_plan_enrollments.find_by!(remindable: appointment, automation_rule: rule)
+    appointment.update!(starts_at: 1.hour.ago, ends_at: 30.minutes.ago)
+
+    claim = described_class.new(enrollment: enrollment.reload, now: appointment.created_at + 1.minute).perform
+
+    expect(claim).to have_attributes(status: 'skipped', last_error: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
+    expect(account.reminders.where(remindable: appointment)).to be_empty
+  end
+
   it 'skips a deferred step after the visit moves earlier beyond the shared grace window' do
     account = create(:account).tap { |record| record.enable_features!('deferred_touch_materialization') }
     starts_at = 2.days.from_now

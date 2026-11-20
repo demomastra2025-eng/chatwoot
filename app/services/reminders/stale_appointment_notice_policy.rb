@@ -3,12 +3,11 @@
 # An appointment notice made by an automation rule on «запись создана» or «запись перенесена» is cancelled instead of
 # sent when it can only confuse the patient:
 #   - an appointment-created confirmation has less than 60 minutes between booking and visit, or less than 60 minutes remain;
-#   - the visit has already started (a MedElement sync miss imported the reception late, or the notice waited too long);
+#   - the visit has already started, including when the message was delayed or the appointment was imported late;
 #   - the action opted in with metadata.skip_if_imported_late and the MedElement reception reached OneLink more than an
 #     hour after it was created there (appointment_created only).
-# Only a text message sent once and soon after the event is a notice. Touches timed from the visit itself
-# (appointment.starts_at / ends_at, e.g. «за 2 часа»), absolute follow-ups planned later than an hour after the event,
-# repeating series and AI wake-ups are not; a late visit-timed touch is handled by Reminders::MissedAutomationTouchPolicy.
+# The start cutoff applies to pre-visit messages. The lead-time and import-lag rules below apply to booking notices;
+# Reminders::MissedAutomationTouchPolicy also checks the specific due time of visit-timed touches.
 class Reminders::StaleAppointmentNoticePolicy
   NOTICE_EVENT_NAMES = %w[appointment_created appointment_rescheduled appointment_updated].freeze
   VISIT_ANCHORS = Reminders::MissedAutomationTouchPolicy::APPOINTMENT_ANCHORS
@@ -20,6 +19,25 @@ class Reminders::StaleAppointmentNoticePolicy
   SHORT_LEAD_REASON = 'appointment_notice_short_lead_time'
   CANCELLED_VIA = 'stale_appointment_notice'
   UNSCOPED_PROCESSING_CLAIM = Object.new.freeze
+
+  def self.after_start?(appointment, event_name:, definition:, now:)
+    return false unless NOTICE_EVENT_NAMES.include?(event_name.to_s)
+    return false unless appointment&.starts_at && appointment.starts_at <= now
+
+    pre_visit_message?(definition.with_indifferent_access)
+  end
+
+  def self.pre_visit_message?(params)
+    return false unless (params[:action_type].presence || 'send_message') == 'send_message'
+    return true unless params[:timing_mode] == 'relative'
+
+    case params[:relative_anchor]
+    when 'appointment.ends_at' then params[:relative_offset_seconds].to_i.negative?
+    when 'appointment.starts_at' then params[:relative_offset_seconds].to_i <= 0
+    else true
+    end
+  end
+  private_class_method :pre_visit_message?
 
   attr_reader :now, :processing_claim, :reminder
 
@@ -46,11 +64,23 @@ class Reminders::StaleAppointmentNoticePolicy
   end
 
   def stale_reason
+    return unless cancellable_state?
+    return STARTED_REASON if after_start?
     return unless notice?
-    return STARTED_REASON if appointment.starts_at.present? && appointment.starts_at <= now && prompt_notice?
     return SHORT_LEAD_REASON if short_lead_time?
 
     LATE_IMPORT_REASON if late_import?
+  end
+
+  def after_start?
+    return false unless automation_touch? && appointment.present?
+
+    self.class.after_start?(
+      appointment,
+      event_name: metadata[Reminder::AUTOMATION_EVENT_NAME_KEY],
+      now: now,
+      definition: reminder.slice(:action_type, :timing_mode, :relative_anchor, :relative_offset_seconds)
+    )
   end
 
   private
@@ -112,7 +142,7 @@ class Reminders::StaleAppointmentNoticePolicy
   end
 
   def notice?
-    cancellable_state? && automation_notice? && appointment.present? && !visit_timed?
+    automation_notice? && appointment.present? && !visit_timed?
   end
 
   def cancellable_state?

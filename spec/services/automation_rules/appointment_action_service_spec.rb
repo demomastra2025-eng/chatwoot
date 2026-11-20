@@ -55,6 +55,29 @@ RSpec.describe AutomationRules::AppointmentActionService do
     expect { described_class.new(rule, account, appointment.reload).perform }.to have_enqueued_job(WebhookJob)
   end
 
+  it 'does not plan pre-visit messages for a historical import even when an explicit condition disables default lead time' do
+    account.enable_features!('deferred_touch_materialization')
+    historical = create(:scheduling_appointment, account: account, source: 'medelement',
+                                                 starts_at: 2.days.ago, ends_at: 2.days.ago + 30.minutes)
+    before_visit_rule = create(
+      :automation_rule,
+      account: account,
+      event_name: 'appointment_created',
+      conditions: [{ attribute_key: 'lead_time_minutes', filter_operator: 'is_less_than', values: ['10'] }],
+      actions: %w[appointment.created_at appointment.starts_at].map do |anchor|
+        { action_name: 'create_touch', action_params: [{
+          body: 'Запись на приём', target_inbox_id: create(:inbox, account: account).id,
+          timing_mode: 'relative', relative_anchor: anchor,
+          relative_offset_seconds: anchor.end_with?('created_at') ? 60 : -1.day.to_i
+        }] }
+      end
+    )
+
+    expect do
+      described_class.new(before_visit_rule, account, historical).perform(raise_errors: true)
+    end.not_to(change { account.reminders.where(remindable: historical).count + account.touch_plan_enrollments.where(remindable: historical).count })
+  end
+
   it 'updates appointment status through the native upsert path' do
     status_rule = create(
       :automation_rule,

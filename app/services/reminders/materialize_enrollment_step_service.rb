@@ -43,8 +43,18 @@ class Reminders::MaterializeEnrollmentStepService
     return complete_enrollment! if step.blank?
     return reschedule_enrollment!(step) if step.due_at > now
     return skip_missed!(step, schedule) if missed_step?(step)
+    return skip_missed!(step, schedule, reason: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON) if step_after_start?(step)
 
     materialize!(step, schedule)
+  end
+
+  def step_after_start?(step)
+    rule = enrollment.automation_rule
+    return false unless rule && enrollment.remindable.is_a?(Scheduling::Appointment)
+
+    Reminders::StaleAppointmentNoticePolicy.after_start?(
+      enrollment.remindable, event_name: rule.event_name, definition: step.definition, now: now
+    )
   end
 
   def missed_step?(step)
@@ -102,8 +112,8 @@ class Reminders::MaterializeEnrollmentStepService
     nil
   end
 
-  def skip_missed!(step, schedule)
-    claim = create_claim!(step, status: 'skipped', last_error: 'missed_due_to_reschedule')
+  def skip_missed!(step, schedule, reason: 'missed_due_to_reschedule')
+    claim = create_claim!(step, status: 'skipped', last_error: reason)
     schedule.refresh_next_due!
     claim
   end

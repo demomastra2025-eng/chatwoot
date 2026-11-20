@@ -106,6 +106,8 @@ class AutomationRules::AppointmentNotificationLeadTime
   def short?
     return false unless @appointment&.starts_at
 
+    return true if touch_after_start?
+
     configured = self.class.configured_minutes(@rule, action: @action)
     return configured_short?(configured) if configured.present?
 
@@ -113,6 +115,13 @@ class AutomationRules::AppointmentNotificationLeadTime
   end
 
   private
+
+  def touch_after_start?
+    return false unless @action.to_h.with_indifferent_access[:action_name] == 'create_touch'
+
+    definition = Array.wrap(@action.with_indifferent_access[:action_params]).first.to_h
+    Reminders::StaleAppointmentNoticePolicy.after_start?(@appointment, event_name: @event_name, definition: definition, now: @now)
+  end
 
   def configured_short?(minutes)
     return true if @appointment.starts_at <= @now

@@ -762,6 +762,29 @@ RSpec.describe Reminders::ExecuteService do
       expect(touch.metadata).to include('cancelled_via' => Reminders::StaleAppointmentNoticePolicy::CANCELLED_VIA)
     end
 
+    it 'cancels a booking confirmation when the linked visit moves to the past before the execution lock' do
+      conversation = create(:conversation)
+      appointment = create(:scheduling_appointment, account: conversation.account, contact: conversation.contact,
+                                                    conversation: conversation, starts_at: 2.days.from_now, ends_at: 2.days.from_now + 30.minutes)
+      rule = build(:automation_rule, account: conversation.account, event_name: 'appointment_created', conditions: [], actions: [])
+      rule.save!(validate: false)
+      touch = create(:reminder, account: conversation.account, touch_conversation: conversation,
+                                remindable: appointment, status: :processing, body: 'Запись создана')
+      touch.mark_automation_provenance!(rule)
+
+      allow(Reminders::ExecutionLockService).to receive(:new).and_wrap_original do |original, **args|
+        # Simulate a committed provider update immediately before the execution takes the row lock.
+        appointment.update_columns(starts_at: 2.hours.ago, ends_at: 1.hour.ago) # rubocop:disable Rails/SkipsModelValidations
+        original.call(**args)
+      end
+
+      expect do
+        described_class.new(reminder: touch).perform
+      end.not_to(change { conversation.messages.outgoing.count })
+
+      expect(touch.reload).to have_attributes(status: 'cancelled', last_error: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
+    end
+
     it 'materializes a touch into a normal outgoing message' do
       conversation = create(:conversation)
       touch = create(
@@ -1549,6 +1572,23 @@ RSpec.describe Reminders::ExecuteService do
           message: message
         ).call
         expect(meta_components.dig(0, :parameters).pluck(:text)).to eq(['13.07.2026', '09:05', '14:00'])
+      end
+
+      it 'renders both date and time from the linked visit after a concurrent move' do
+        create(:scheduling_appointment, account: account, contact: contact, conversation: conversation,
+                                        starts_at: Time.utc(2026, 7, 15, 8, 30), ends_at: Time.utc(2026, 7, 15, 9))
+        allow(Reminders::ExecutionLockService).to receive(:new).and_wrap_original do |original, **args|
+          appointment.update_columns(starts_at: Time.utc(2026, 7, 14, 7, 30), # rubocop:disable Rails/SkipsModelValidations
+                                     ends_at: Time.utc(2026, 7, 14, 8))
+          original.call(**args)
+        end
+
+        described_class.new(reminder: appointment_reminder).perform
+
+        message = conversation.messages.outgoing.sole
+        expect(message.additional_attributes.dig('template_params', 'processed_params', 'body')).to eq(
+          '1' => '14.07.2026', '2' => '12:30', '3' => '14:00'
+        )
       end
 
       it 'materializes an exact confirmation token and confirms the linked appointment idempotently' do

@@ -2,6 +2,7 @@
 # rubocop:disable Metrics/ClassLength
 class Reminders::ExecuteService
   PROVIDER_GUARD_BLOCKED = Object.new.freeze
+  STALE_APPOINTMENT_NOTICE_CANCELLED = Object.new.freeze
   SUPPRESSED_CONTACT_CANCELLED = Object.new.freeze
   NOTIFICATION_ROUTE_CHANGED = Object.new.freeze
   ROUTE_CHANGE_FAILED = 'Touch could not be moved to the current notification contact'.freeze
@@ -66,9 +67,13 @@ class Reminders::ExecuteService
   # contact its rule now excludes, is cancelled instead of sent.
   def automation_touch_cancelled?
     Reminders::MissedAutomationTouchPolicy.new(reminder: reminder).cancel_if_missed! ||
-      Reminders::StaleAppointmentNoticePolicy.new(reminder: reminder, processing_claim: @processing_claim).cancel_if_stale! ||
+      stale_appointment_notice_cancelled? ||
       excluded_contact_cancelled? ||
       suppressed_contact_cancelled?
+  end
+
+  def stale_appointment_notice_cancelled?
+    Reminders::StaleAppointmentNoticePolicy.new(reminder: reminder, processing_claim: @processing_claim).cancel_if_stale!
   end
 
   # An automation touch goes only to contacts its rule still lets through: the "Contact is not" list is read again here
@@ -139,9 +144,8 @@ class Reminders::ExecuteService
     conversation = Reminders::ConversationResolver.new(reminder: reminder).perform
     return reminder if execution_blocked?(conversation)
 
-    payload = send_message_payload(conversation)
-    delivery_policy = send_message_delivery_policy(conversation, template_params: payload[:template_params])
-    message = finalize_send_message(conversation, payload, delivery_policy)
+    generated_payload = reminder.agent? ? generate_captain_message(conversation, mode: :touch) : {}
+    message = finalize_send_message(conversation, generated_payload)
     return reminder if execution_sentinel?(message)
 
     finish_execution(message)
@@ -156,39 +160,29 @@ class Reminders::ExecuteService
     )
   end
 
-  def send_message_payload(conversation)
-    generated_payload = reminder.agent? ? generate_captain_message(conversation, mode: :touch) : {}
+  def materialize_send_message(conversation, generated_payload)
     sender = generated_payload[:assistant].presence || reminder.message_sender
     confirmation_request = Reminders::ConfirmationRequestService.new(reminder: reminder, conversation: conversation).perform
     template_params = rendered_template_params(conversation, sender, confirmation_request)
     base_content = generated_payload[:content].presence || reminder.renderable_body(conversation: conversation, sender: sender)
     content = reminder.channel_template? ? base_content : same_day_batcher.decorate_content(base_content)
+    delivery_policy = send_message_delivery_policy(conversation, template_params: template_params)
 
-    {
-      sender: sender,
-      content: content,
-      captain_trace: generated_payload[:captain_trace],
-      template_params: template_params,
-      confirmation_request: confirmation_request
-    }
+    Reminders::MessageMaterializer.new(
+      reminder: reminder, template_params: template_params, confirmation_request: confirmation_request
+    ).perform(
+      conversation: conversation, sender: sender, content: content,
+      captain_trace: generated_payload[:captain_trace], delivery_policy: delivery_policy
+    )
   end
 
-  def finalize_send_message(conversation, payload, delivery_policy)
+  def finalize_send_message(conversation, generated_payload)
     with_execution_lock do
       next requeue_moved_conversation!(conversation) if conversation_owner_changed?(conversation)
       next requeue_changed_notification_route! if notification_route_changed?(conversation)
+      next STALE_APPOINTMENT_NOTICE_CANCELLED if stale_appointment_notice_cancelled?
 
-      message = Reminders::MessageMaterializer.new(
-        reminder: reminder,
-        template_params: payload[:template_params],
-        confirmation_request: payload[:confirmation_request]
-      ).perform(
-        conversation: conversation,
-        sender: payload[:sender],
-        content: payload[:content],
-        captain_trace: payload[:captain_trace],
-        delivery_policy: delivery_policy
-      )
+      message = materialize_send_message(conversation, generated_payload)
       update_resolved_targets!(conversation)
       same_day_batcher.coalesce!(message: message)
       @execution_updated_at = reminder.updated_at
@@ -441,6 +435,7 @@ class Reminders::ExecuteService
 
   def execution_sentinel?(value)
     value.equal?(PROVIDER_GUARD_BLOCKED) ||
+      value.equal?(STALE_APPOINTMENT_NOTICE_CANCELLED) ||
       value.equal?(SUPPRESSED_CONTACT_CANCELLED) ||
       value.equal?(NOTIFICATION_ROUTE_CHANGED)
   end

@@ -46,13 +46,16 @@ class Reminders::AppointmentProviderGuard
 
   def create_command_result(appointment)
     return unless reminder.metadata.to_h[Reminder::AUTOMATION_EVENT_NAME_KEY] == 'appointment_created'
+
     status = Integrations::Medelement::AppointmentProviderStatus
     return if appointment.custom_attributes.to_h[status::ATTRIBUTE_KEY].blank?
 
     command_id = appointment.custom_attributes.to_h[status::COMMAND_ID_KEY]
-    command = Integrations::Medelement::ProviderCommand.find_by(
-      id: command_id, account_id: appointment.account_id, appointment_id: appointment.id, operation: 'create_reception'
-    ) if command_id.present?
+    if command_id.present?
+      command = Integrations::Medelement::ProviderCommand.find_by(
+        id: command_id, account_id: appointment.account_id, appointment_id: appointment.id, operation: 'create_reception'
+      )
+    end
     return if command&.succeeded?
 
     terminal = command&.status.in?(%w[failed declined cancelled])
@@ -191,7 +194,10 @@ class Reminders::AppointmentProviderGuard
     return if materialized_message.blank?
 
     reason = Reminders::MissedAutomationTouchPolicy.new(reminder: reminder).delivery_retry_skip_reason
-    cancellation_result('cancelled', reason) if reason
+    return cancellation_result('cancelled', reason) if reason
+    return unless Reminders::StaleAppointmentNoticePolicy.new(reminder: reminder).after_start?
+
+    cancellation_result('cancelled', Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
   end
 
   def materialized_message

@@ -342,6 +342,27 @@ RSpec.describe Reminders::DeliverMaterializedMessageJob do
     expect(touch.last_error).to eq('local_appointment_cancelled')
   end
 
+  it 'does not dispatch a materialized booking confirmation after the visit starts' do
+    conversation = create(:conversation)
+    appointment = create(:scheduling_appointment, account: conversation.account, conversation: conversation,
+                                                  starts_at: 1.hour.from_now, ends_at: 90.minutes.from_now)
+    rule = build(:automation_rule, account: conversation.account, event_name: 'appointment_created')
+    rule.save!(validate: false)
+    touch = create(:reminder, account: conversation.account, conversation: conversation, remindable: appointment,
+                              status: :pending, body: 'Запись создана')
+    touch.mark_automation_provenance!(rule)
+    active_claim = touch.mark_processing!
+    message = create(:message, conversation: conversation, inbox: conversation.inbox, account: conversation.account,
+                               message_type: :outgoing, skip_send_reply: true, additional_attributes: { 'touch_id' => touch.id })
+    touch.mark_delivery_materialized!(message.id)
+    allow(SendReplyJob).to receive(:perform_now)
+
+    travel_to(appointment.starts_at + 1.second) { described_class.perform_now(touch.id, message.id, active_claim) }
+
+    expect(SendReplyJob).not_to have_received(:perform_now)
+    expect(touch.reload).to have_attributes(status: 'cancelled', last_error: Reminders::StaleAppointmentNoticePolicy::STARTED_REASON)
+  end
+
   it 're-enqueues delivery when another worker owns the delivery mutex' do
     conversation = create(:conversation)
     touch = create(:reminder, account: conversation.account, conversation: conversation, remindable: conversation, status: :completed)

@@ -99,10 +99,13 @@ RSpec.describe Reminders::StaleAppointmentNoticePolicy do
     expect(stale_reason).to be_nil
   end
 
-  it 'leaves visit-timed reminders, other events, manual touches and materialized deliveries alone' do
+  it 'cancels pre-visit reminders and keeps post-visit reminders, manual touches and materialized deliveries' do
     appointment.starts_at = now - 1.minute
 
-    reminder.relative_anchor = 'appointment.starts_at'
+    reminder.assign_attributes(relative_anchor: 'appointment.starts_at', relative_offset_seconds: -1.hour.to_i)
+    expect(stale_reason).to eq(described_class::STARTED_REASON)
+
+    reminder.assign_attributes(relative_anchor: 'appointment.ends_at', relative_offset_seconds: 1.hour.to_i)
     expect(stale_reason).to be_nil
 
     reminder.relative_anchor = 'appointment.created_at'
@@ -129,25 +132,25 @@ RSpec.describe Reminders::StaleAppointmentNoticePolicy do
       expect(stale_reason).to eq(described_class::STARTED_REASON)
 
       reminder.assign_attributes(relative_offset_seconds: 3.days.to_i, scheduled_at: now + 3.days)
-      expect(stale_reason).to eq(described_class::SHORT_LEAD_REASON)
+      expect(stale_reason).to eq(described_class::STARTED_REASON)
 
       reminder.assign_attributes(timing_mode: 'absolute', relative_anchor: nil, relative_offset_seconds: 0, scheduled_at: now + 30.minutes)
       expect(stale_reason).to eq(described_class::STARTED_REASON)
     end
 
-    it 'keeps a touch counted from the touch itself when it was planned days ahead' do
+    it 'cancels an absolute pre-visit touch even if it was planned days ahead' do
       reminder.assign_attributes(timing_mode: 'absolute', relative_anchor: nil, created_at: now, scheduled_at: now + 2.days)
 
-      expect(stale_reason).to be_nil
+      expect(stale_reason).to eq(described_class::STARTED_REASON)
     end
 
-    it 'keeps AI wake-ups and repeating series' do
+    it 'keeps AI wake-ups and cancels pre-visit messages that repeat' do
       reminder.action_type = 'ai_agent_wakeup'
       expect(stale_reason).to be_nil
 
       reminder.action_type = 'send_message'
       reminder.repeat_mode = 'daily'
-      expect(stale_reason).to be_nil
+      expect(stale_reason).to eq(described_class::STARTED_REASON)
     end
   end
 
