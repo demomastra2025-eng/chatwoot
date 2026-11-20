@@ -88,14 +88,16 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
   end
 
   def update_message_with_status(message, status)
+    super { prepare_delivery_status(message, status) }
+  end
+
+  def prepare_delivery_status(message, status)
     metadata_changed = persist_delivery_metadata(message, status)
     Whatsapp::RecordUsageDeliveryService.new(inbox: inbox, message: message, status: status).perform
-    if lower_delivery_status?(message.status, status[:status])
-      message.save! if metadata_changed
-      return
-    end
+    return true unless delivery_status_regression?(message.status, status[:status])
 
-    super
+    message.save! if metadata_changed
+    false
   end
 
   def persist_delivery_metadata(message, status)
@@ -126,7 +128,10 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     metadata
   end
 
-  def lower_delivery_status?(current_status, incoming_status)
+  def delivery_status_regression?(current_status, incoming_status)
+    return incoming_status != 'failed' if current_status == 'failed'
+    return current_status.in?(%w[delivered read]) if incoming_status == 'failed'
+
     current_status_order = WHATSAPP_CLOUD_DELIVERY_STATUS_ORDER[current_status.to_s]
     incoming_status_order = WHATSAPP_CLOUD_DELIVERY_STATUS_ORDER[incoming_status.to_s]
 

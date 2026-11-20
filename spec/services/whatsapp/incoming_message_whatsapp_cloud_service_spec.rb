@@ -791,6 +791,79 @@ describe Whatsapp::IncomingMessageWhatsappCloudService do
       end
     end
 
+    context 'when a status webhook belongs to a dispatched reminder' do
+      let(:inbox) { whatsapp_channel.inbox }
+      let(:contact) { create(:contact, :with_phone_number, account: inbox.account) }
+      let(:contact_inbox) { create(:contact_inbox, inbox: inbox, contact: contact, source_id: contact.phone_number.delete('+')) }
+      let(:conversation) { create(:conversation, inbox: inbox, contact: contact, contact_inbox: contact_inbox) }
+      let(:reminder) do
+        create(
+          :reminder,
+          touch_conversation: conversation,
+          account: inbox.account,
+          content_kind: :channel_template,
+          body: nil,
+          template_params: { name: 'customer_yes_no', language: 'ar' }
+        )
+      end
+      let(:message) do
+        create(
+          :message,
+          message_type: :outgoing,
+          conversation: conversation,
+          source_id: 'wamid.reminder-delivery',
+          skip_send_reply: true,
+          additional_attributes: { touch_id: reminder.id }
+        )
+      end
+
+      before do
+        reminder.mark_delivery_materialized!(message.id)
+        reminder.complete!
+        reminder.mark_delivery_dispatched!(message.id)
+      end
+
+      def receive_status(status, **delivery_metadata)
+        webhook = status_update_params(source_id: message.source_id, status: status, delivery_metadata: delivery_metadata)
+        described_class.new(inbox: whatsapp_channel.inbox, params: webhook).perform
+      end
+
+      it 'records an asynchronous undeliverable error without resending or changing a terminal failure' do
+        failure = { code: 131_026, title: 'Message undeliverable' }
+        expect { receive_status('failed', errors: [failure]) }.not_to have_enqueued_job(SendReplyJob)
+
+        expect(message.reload).to have_attributes(status: 'failed', external_error: '131026: Message undeliverable')
+        expect(reminder.reload).to have_attributes(status: 'failed', delivery_stage: 'failed', last_error: message.external_error)
+        expect(message.content_attributes.dig('whatsapp_delivery', 'status')).to eq('failed')
+
+        expect do
+          receive_status('failed', errors: [failure])
+          receive_status('failed', errors: [{ code: 131_049, title: 'Delivery limit' }])
+          receive_status('sent')
+          receive_status('delivered')
+        end.not_to(change { reminder.reload.attributes })
+        expect(message.reload).to have_attributes(status: 'failed', external_error: '131026: Message undeliverable')
+      end
+
+      it 'advances the reminder through delivery and read and ignores stale or repeated statuses' do
+        receive_status('delivered')
+        expect(message.reload).to be_delivered
+        expect(reminder.reload).to have_attributes(status: 'completed', delivery_stage: 'delivered', last_error: nil)
+
+        receive_status('read')
+        expect(reminder.reload.delivery_stage).to eq('read')
+
+        expect do
+          receive_status('read')
+          receive_status('delivered')
+          receive_status('sent')
+          receive_status('failed', errors: [{ code: 131_026, title: 'Message undeliverable' }])
+        end.not_to(change { reminder.reload.attributes })
+        expect(message.reload).to have_attributes(status: 'read', external_error: nil)
+        expect(WhatsappUsageDelivery.where(provider_message_id: message.source_id).count).to eq(1)
+      end
+    end
+
     context 'when incoming WhatsApp replies answer a pending confirmation request' do
       let(:confirmation_source_id) { '77010000000' }
       let(:contact) { create(:contact, phone_number: "+#{confirmation_source_id}", account: whatsapp_channel.account) }

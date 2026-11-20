@@ -95,25 +95,20 @@ class Whatsapp::IncomingMessageBaseService
     Rails.logger.error "Error while processing whatsapp status update #{e.message}"
   end
 
-  def update_message_with_status(message, status)
-    message.status = status[:status]
-    if status[:status] == 'failed' && status[:errors].present?
-      error = status[:errors]&.first
-      message.external_error = "#{error[:code]}: #{error[:title]}"
-    end
-    message.save!
+  def update_message_with_status(message, status, &)
+    Messages::StatusUpdateService.new(message, status[:status], status_error(status)).perform(&)
   end
 
   def update_campaign_delivery_with_status(status)
     delivery = CampaignDelivery.find_by(provider_message_id: status[:id], inbox_id: inbox.id)
     return if delivery.blank?
 
-    error_message = if status[:status] == 'failed' && status[:errors].present?
-                      error = status[:errors].first
-                      "#{error[:code]}: #{error[:title]}"
-                    end
+    delivery.mark_status!(status: status[:status], error_message: status_error(status))
+  end
 
-    delivery.mark_status!(status: status[:status], error_message: error_message)
+  def status_error(status)
+    error = status[:errors]&.first if status[:status] == 'failed'
+    "#{error[:code]}: #{error[:title]}" if error.present?
   end
 
   def create_messages

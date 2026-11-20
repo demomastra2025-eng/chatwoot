@@ -7,36 +7,50 @@ class Messages::StatusUpdateService
     @external_error = external_error
   end
 
-  def perform
-    return false unless valid_status_transition?
+  # Provider callbacks can prepare metadata and check their transition under the delivery locks.
+  def perform(&prepare_callback)
+    return false unless Message.statuses.key?(status)
 
-    update_message_status
+    reminder = touch_delivery_reminder
+    updated = prepare_callback ? apply_provider_callback(reminder, &prepare_callback) : update_message_status(reminder)
+    return false unless updated
+
+    schedule_confirmed_captain_follow_up(reminder) if reminder
   end
 
   private
 
-  def update_message_status
-    # Update status and set external_error only when failed
+  def apply_provider_callback(reminder)
+    # Post-delivery actions also lock the reminder before the message.
+    (reminder || message).with_lock(requires_new: true) do
+      message.lock! if reminder
+      next false unless yield
+
+      @external_error = message.external_error.presence || external_error if message.failed? && status == 'failed'
+      update_message_status(reminder)
+    end
+  end
+
+  def update_message_status(reminder)
+    return false unless valid_status_transition?
+
     message.update!(
       status: status,
       external_error: (status == 'failed' ? external_error : nil)
     )
-    update_touch_delivery_status
-  end
-
-  def update_touch_delivery_status
-    touch_id = message.additional_attributes.to_h['touch_id']
-    return if touch_id.blank?
-
-    reminder = Reminder.find_by(id: touch_id, account_id: message.account_id)
-    return if reminder.blank?
-
-    reminder.record_delivery_status!(
+    reminder&.record_delivery_status!(
       message_id: message.id,
       stage: touch_delivery_stage,
       error: external_error
     )
-    schedule_confirmed_captain_follow_up(reminder)
+    true
+  end
+
+  def touch_delivery_reminder
+    touch_id = message.additional_attributes.to_h['touch_id']
+    return if touch_id.blank?
+
+    Reminder.find_by(id: touch_id, account_id: message.account_id)
   end
 
   def schedule_confirmed_captain_follow_up(reminder)
@@ -59,11 +73,6 @@ class Messages::StatusUpdateService
   end
 
   def valid_status_transition?
-    return false unless Message.statuses.key?(status)
-
-    # Don't allow changing from 'read' to 'delivered'
-    return false if message.read? && status == 'delivered'
-
-    true
+    !(message.read? && status == 'delivered')
   end
 end
