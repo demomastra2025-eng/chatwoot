@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { getLastMessage } from 'dashboard/helper/conversationHelper';
+import { getLastNonActivityMessage } from '../helpers';
 import { mutations } from '../index';
 import types from '../../../mutation-types';
 import { BUS_EVENTS } from '../../../../../shared/constants/busEvents';
@@ -1219,6 +1221,88 @@ describe('#mutations', () => {
       );
     });
 
+    it('deletes/moves the sole public message (created_at = AT_1146) when UPDATE_CONVERSATION arrives with last_non_activity_message: null and last_activity_at / timestamp = AT_0956 (< AT_1146)', () => {
+      const soleMessage = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        content: 'Sole public message',
+      };
+      const activityMessage = {
+        id: 101,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 2,
+        content: 'Conversation created',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            last_activity_at: AT_1146,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: soleMessage,
+            lastNonActivityMessage: soleMessage,
+            messages: [activityMessage, soleMessage],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        last_activity_at: AT_0956,
+        timestamp: AT_0956,
+        last_non_activity_message: null,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      const updatedChat = state.allConversations[0];
+      expect(updatedChat.last_non_activity_message).toBeNull();
+      expect(updatedChat.lastNonActivityMessage).toBeNull();
+      expect(updatedChat.messages).toEqual([activityMessage]);
+      expect(getLastNonActivityMessage(updatedChat)).toBeUndefined();
+      expect(getLastMessage(updatedChat)).toBeNull();
+
+      // When a private note also exists, deleted public message is pruned while private note is retained as non-deleted
+      const privateNote = {
+        id: 102,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        private: true,
+        content: 'Private note',
+      };
+      updatedChat.last_non_activity_message = soleMessage;
+      updatedChat.lastNonActivityMessage = soleMessage;
+      updatedChat.messages = [activityMessage, soleMessage, privateNote];
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 110,
+        last_activity_at: AT_0956,
+        timestamp: AT_0956,
+        last_non_activity_message: null,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      const secondUpdatedChat = state.allConversations[0];
+      expect(secondUpdatedChat.last_non_activity_message).toBeNull();
+      expect(secondUpdatedChat.lastNonActivityMessage).toBeNull();
+      expect(secondUpdatedChat.messages).toEqual([
+        activityMessage,
+        privateNote,
+      ]);
+      expect(getLastNonActivityMessage(secondUpdatedChat)).toBeUndefined();
+      expect(getLastMessage(secondUpdatedChat)).toEqual(privateNote);
+    });
+
     it('accepts a same-second newer message id (501 over 500) and never reverts 501 back to 500 on UPDATE_CONVERSATION', () => {
       const msg500 = {
         id: 500,
@@ -1436,6 +1520,222 @@ describe('#mutations', () => {
       expect(state.allConversations[1].lastNonActivityMessage).toEqual(
         serverMsg
       );
+    });
+  });
+
+  describe('#SET_ALL_CONVERSATION selected chat pruning', () => {
+    it('prunes stale public messages when refreshing a selected conversation with last_non_activity_message: null', () => {
+      const AT_1146 = 1732185960;
+      const AT_0956 = 1732179360;
+      const soleMessage = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        content: 'Public message',
+      };
+      const activityMessage = {
+        id: 102,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 2,
+        content: 'Created',
+      };
+      const state = {
+        selectedChatId: 7,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            allMessagesLoaded: true,
+            dataFetched: true,
+            last_non_activity_message: soleMessage,
+            messages: [activityMessage, soleMessage],
+          },
+        ],
+      };
+
+      mutations[types.SET_ALL_CONVERSATION](state, [
+        {
+          id: 7,
+          is_communication_thread: true,
+          last_non_activity_message: null,
+        },
+      ]);
+
+      const updated = state.allConversations[0];
+      expect(updated.last_non_activity_message).toBeNull();
+      expect(updated.messages).toEqual([activityMessage]);
+      expect(getLastNonActivityMessage(updated)).toBeUndefined();
+      expect(getLastMessage(updated)).toBeNull();
+
+      // When private note exists, public is pruned while private note is returned by getLastMessage
+      const privateNote = {
+        id: 101,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        private: true,
+        content: 'Private note',
+      };
+      state.allConversations[0].messages = [
+        activityMessage,
+        soleMessage,
+        privateNote,
+      ];
+      state.allConversations[0].last_non_activity_message = soleMessage;
+
+      mutations[types.SET_ALL_CONVERSATION](state, [
+        {
+          id: 7,
+          is_communication_thread: true,
+          last_non_activity_message: null,
+        },
+      ]);
+
+      expect(state.allConversations[0].messages).toEqual([
+        activityMessage,
+        privateNote,
+      ]);
+      expect(getLastMessage(state.allConversations[0])).toEqual(privateNote);
+    });
+
+    it('prunes messages from revoked channels and pre-session_started_at on selected thread', () => {
+      const AT_1146 = 1732185960;
+      const AT_0956 = 1732179360;
+      const oldMsg = {
+        id: 99,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 0,
+      };
+      const activeMsg = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+      };
+      const revokedMsg = {
+        id: 101,
+        conversation_id: 12,
+        created_at: AT_1146 + 10,
+        message_type: 0,
+      };
+      const state = {
+        selectedChatId: 7,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            conversation_ids: [11, 12],
+            channels: [{ conversation_id: 11 }, { conversation_id: 12 }],
+            messages: [oldMsg, activeMsg, revokedMsg],
+          },
+        ],
+      };
+
+      mutations[types.SET_ALL_CONVERSATION](state, [
+        {
+          id: 7,
+          is_communication_thread: true,
+          conversation_ids: [11],
+          channels: [{ conversation_id: 11 }],
+          session_started_at: AT_1146,
+          last_non_activity_message: activeMsg,
+        },
+      ]);
+
+      const updated = state.allConversations[0];
+      expect(updated.messages).toEqual([activeMsg]);
+      expect(getLastNonActivityMessage(updated)).toEqual(activeMsg);
+    });
+  });
+
+  describe('#REPLACE_ALL_CONVERSATION selected chat pruning', () => {
+    it('prunes stale public messages when refreshing selected conversation with last_non_activity_message: null', () => {
+      const AT_1146 = 1732185960;
+      const soleMessage = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+      };
+      const activityMessage = {
+        id: 101,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 2,
+      };
+      const state = {
+        selectedChatId: 7,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            allMessagesLoaded: true,
+            dataFetched: true,
+            last_non_activity_message: soleMessage,
+            messages: [activityMessage, soleMessage],
+          },
+        ],
+      };
+
+      mutations[types.REPLACE_ALL_CONVERSATION](state, [
+        {
+          id: 7,
+          is_communication_thread: true,
+          last_non_activity_message: null,
+        },
+      ]);
+
+      const updated = state.allConversations[0];
+      expect(updated.last_non_activity_message).toBeNull();
+      expect(updated.messages).toEqual([activityMessage]);
+    });
+
+    it('prunes messages from revoked channels on selected thread', () => {
+      const AT_1146 = 1732185960;
+      const activeMsg = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+      };
+      const revokedMsg = {
+        id: 101,
+        conversation_id: 12,
+        created_at: AT_1146 + 10,
+        message_type: 0,
+      };
+      const state = {
+        selectedChatId: 7,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            conversation_ids: [11, 12],
+            channels: [{ conversation_id: 11 }, { conversation_id: 12 }],
+            messages: [activeMsg, revokedMsg],
+          },
+        ],
+      };
+
+      mutations[types.REPLACE_ALL_CONVERSATION](state, [
+        {
+          id: 7,
+          is_communication_thread: true,
+          conversation_ids: [11],
+          channels: [{ conversation_id: 11 }],
+          last_non_activity_message: activeMsg,
+        },
+      ]);
+
+      const updated = state.allConversations[0];
+      expect(updated.messages).toEqual([activeMsg]);
     });
   });
 });

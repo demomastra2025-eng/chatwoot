@@ -451,9 +451,7 @@ const isMessagePermittedInConversation = (
 const assignLastNonActivityMessage = (chat, message) => {
   if (!chat) return;
   chat.last_non_activity_message = message;
-  if (hasOwnKey(chat, 'lastNonActivityMessage')) {
-    chat.lastNonActivityMessage = message;
-  }
+  chat.lastNonActivityMessage = message;
 };
 
 const isOptimisticPendingMessage = message =>
@@ -582,39 +580,19 @@ const reconcileUpdatedLastNonActivityMessage = (
   }
 
   if (!incoming || !isPublicNonActivityMessage(incoming)) {
-    const snapshotActivityTs = Math.max(
-      normalizedTimelineTimestamp(
-        normalizedUpdates?.last_activity_at ?? normalizedUpdates?.lastActivityAt
-      ),
-      normalizedTimelineTimestamp(normalizedUpdates?.timestamp)
-    );
-    const storedTs = normalizedTimelineTimestamp(
-      stored?.created_at ?? stored?.createdAt
-    );
     const keepStoredOverNull =
-      storedEligible &&
-      (isOptimisticPendingMessage(stored) ||
-        (snapshotActivityTs > 0 && storedTs > snapshotActivityTs));
+      storedEligible && isOptimisticPendingMessage(stored);
 
-    if (keepStoredOverNull) {
-      assignLastNonActivityMessage(nextConversation, stored);
-      return;
-    }
+    assignLastNonActivityMessage(
+      nextConversation,
+      keepStoredOverNull ? stored : null
+    );
 
-    assignLastNonActivityMessage(nextConversation, null);
     if (Array.isArray(nextConversation.messages)) {
       nextConversation.messages = nextConversation.messages.filter(msg => {
         if (!isPublicNonActivityMessage(msg)) return true;
         if (isOptimisticPendingMessage(msg)) return true;
-        const msgTs = timestampInSeconds(msg?.created_at ?? msg?.createdAt);
-        if (
-          nextSessionStartedAt &&
-          msgTs !== null &&
-          msgTs < nextSessionStartedAt
-        ) {
-          return true;
-        }
-        return snapshotActivityTs > 0 && (msgTs ?? 0) > snapshotActivityTs;
+        return false;
       });
     }
     return;
@@ -643,6 +621,89 @@ const reconcileUpdatedLastNonActivityMessage = (
       nextConversation.messages = updatedMessages;
     }
   }
+};
+
+const prunePreservedMessages = (messages, conversation) => {
+  if (!Array.isArray(messages)) return messages;
+
+  const isThread = isCommunicationThread(conversation);
+  const conversationIds = Array.isArray(conversation?.conversation_ids)
+    ? conversation.conversation_ids
+    : null;
+  const sessionStartedAt = timestampInSeconds(
+    conversation?.session_started_at ?? conversation?.sessionStartedAt
+  );
+  const hasNullLastNonActivity =
+    (hasOwnKey(conversation, 'last_non_activity_message') &&
+      conversation.last_non_activity_message === null) ||
+    (hasOwnKey(conversation, 'lastNonActivityMessage') &&
+      conversation.lastNonActivityMessage === null);
+
+  return messages.filter(msg => {
+    if (
+      isThread &&
+      conversationIds &&
+      msg?.conversation_id !== undefined &&
+      msg?.conversation_id !== null &&
+      !conversationIds.some(id => String(id) === String(msg.conversation_id))
+    ) {
+      return false;
+    }
+
+    if (sessionStartedAt !== null) {
+      const msgTs = timestampInSeconds(msg?.created_at ?? msg?.createdAt);
+      if (msgTs === null || msgTs < sessionStartedAt) {
+        return false;
+      }
+    }
+
+    if (
+      hasNullLastNonActivity &&
+      isPublicNonActivityMessage(msg) &&
+      !isOptimisticPendingMessage(msg)
+    ) {
+      return false;
+    }
+
+    return true;
+  });
+};
+
+const reconcilePreservedConversation = (
+  incomingConversation,
+  existingConversation
+) => {
+  const prunedMessages = prunePreservedMessages(
+    existingConversation?.messages,
+    incomingConversation
+  );
+  const nextConversation = {
+    ...incomingConversation,
+    allMessagesLoaded: existingConversation?.allMessagesLoaded,
+    messages: prunedMessages,
+    dataFetched: existingConversation?.dataFetched,
+  };
+
+  const storedLast =
+    existingConversation?.last_non_activity_message ??
+    existingConversation?.lastNonActivityMessage;
+  const hasNullLastNonActivity =
+    (hasOwnKey(incomingConversation, 'last_non_activity_message') &&
+      incomingConversation.last_non_activity_message === null) ||
+    (hasOwnKey(incomingConversation, 'lastNonActivityMessage') &&
+      incomingConversation.lastNonActivityMessage === null);
+
+  if (
+    hasNullLastNonActivity &&
+    isOptimisticPendingMessage(storedLast) &&
+    isMessagePermittedInConversation(incomingConversation, storedLast)
+  ) {
+    assignLastNonActivityMessage(nextConversation, storedLast);
+  } else if (hasNullLastNonActivity) {
+    assignLastNonActivityMessage(nextConversation, null);
+  }
+
+  return nextConversation;
 };
 
 const updateLastActivityTimestamp = (chat, message) => {
@@ -834,12 +895,8 @@ export const mutations = {
         // If the conversation is already in the list and selectedChatId is the same,
         // replace all data except the messages array, attachments, dataFetched, allMessagesLoaded
         const existingConversation = newAllConversations[indexInCurrentList];
-        newAllConversations[indexInCurrentList] = {
-          ...conversation,
-          allMessagesLoaded: existingConversation.allMessagesLoaded,
-          messages: existingConversation.messages,
-          dataFetched: existingConversation.dataFetched,
-        };
+        newAllConversations[indexInCurrentList] =
+          reconcilePreservedConversation(conversation, existingConversation);
       }
     });
     _state.allConversations = newAllConversations;
@@ -861,12 +918,7 @@ export const mutations = {
     _state.allConversations = conversationList.map(conversation => {
       if (!isSelectedConversation(_state, conversation)) return conversation;
 
-      return {
-        ...conversation,
-        allMessagesLoaded: selectedConversation?.allMessagesLoaded,
-        messages: selectedConversation?.messages,
-        dataFetched: selectedConversation?.dataFetched,
-      };
+      return reconcilePreservedConversation(conversation, selectedConversation);
     });
 
     if (

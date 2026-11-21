@@ -203,5 +203,50 @@ describe('conversationHelper', () => {
         })
       ).toEqual(msg501);
     });
+
+    it('ignores messages from a conversation_id absent from thread.conversation_ids', () => {
+      const thread = {
+        id: 7,
+        communication_thread_id: 7,
+        is_communication_thread: true,
+        conversation_ids: [11],
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+        last_non_activity_message: {
+          id: 99,
+          conversation_id: 12,
+          created_at: lastMessageData.created_at + 20,
+          message_type: 0,
+        },
+        messages: [
+          {
+            id: 100,
+            conversation_id: 12,
+            created_at: lastMessageData.created_at + 10,
+            message_type: 0,
+          },
+          {
+            id: 101,
+            conversation_id: 11,
+            created_at: lastMessageData.created_at,
+            message_type: 0,
+          },
+        ],
+      };
+
+      expect(getLastMessage(thread)?.id).toBe(101);
+
+      const threadWithoutPermittedMessages = {
+        ...thread,
+        messages: [
+          {
+            id: 100,
+            conversation_id: 12,
+            created_at: lastMessageData.created_at + 10,
+            message_type: 0,
+          },
+        ],
+      };
+      expect(getLastMessage(threadWithoutPermittedMessages)).toBeUndefined();
+    });
   });
 });

@@ -80,6 +80,22 @@ export const getLastMessage = m => {
   const sessionStartedAt = timestampInSeconds(
     m?.session_started_at ?? m?.sessionStartedAt
   );
+  const isThread = Boolean(
+    m?.communication_thread_id || Array.isArray(m?.channels)
+  );
+  const conversationIds = Array.isArray(m?.conversation_ids)
+    ? m.conversation_ids
+    : null;
+
+  const isPermittedInThread = message => {
+    if (!isThread || !conversationIds || message?.conversation_id == null) {
+      return true;
+    }
+    return conversationIds.some(
+      id => String(id) === String(message.conversation_id)
+    );
+  };
+
   const isWithinCurrentSession = message => {
     if (!sessionStartedAt) return true;
     const createdAt = timestampInSeconds(
@@ -88,7 +104,10 @@ export const getLastMessage = m => {
     return createdAt !== null && createdAt >= sessionStartedAt;
   };
   const nonActivityMessages = messages.filter(
-    message => !isActivityMessage(message) && isWithinCurrentSession(message)
+    message =>
+      !isActivityMessage(message) &&
+      isWithinCurrentSession(message) &&
+      isPermittedInThread(message)
   );
   const lastNonActivityMessageInStore =
     nonActivityMessages[nonActivityMessages.length - 1];
@@ -96,7 +115,8 @@ export const getLastMessage = m => {
   const apiMessage = m?.last_non_activity_message;
   const lastNonActivityMessageFromAPI =
     isActivityMessage(apiMessage) ||
-    (apiMessage && !isWithinCurrentSession(apiMessage))
+    (apiMessage && !isWithinCurrentSession(apiMessage)) ||
+    (apiMessage && !isPermittedInThread(apiMessage))
       ? undefined
       : apiMessage;
 

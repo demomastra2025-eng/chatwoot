@@ -314,6 +314,14 @@ export const getLastNonActivityMessage = (
   const sessionStartedAt = timestampInSeconds(
     conversation.session_started_at ?? conversation.sessionStartedAt
   );
+  const isThread = Boolean(
+    conversation?.communication_thread_id ||
+      Array.isArray(conversation?.channels)
+  );
+  const conversationIds = Array.isArray(conversation?.conversation_ids)
+    ? conversation.conversation_ids
+    : null;
+
   const messageList = Array.isArray(messages) ? messages : [];
   const candidates = [
     conversation.lastNonActivityMessage,
@@ -321,6 +329,16 @@ export const getLastNonActivityMessage = (
     ...messageList,
   ].filter(candidate => {
     if (!isSortEligibleMessage(candidate)) return false;
+    if (
+      isThread &&
+      conversationIds &&
+      candidate?.conversation_id != null &&
+      !conversationIds.some(
+        id => String(id) === String(candidate.conversation_id)
+      )
+    ) {
+      return false;
+    }
     if (!sessionStartedAt) return true;
     const candidateTimestamp = timestampInSeconds(
       candidate.created_at ?? candidate.createdAt

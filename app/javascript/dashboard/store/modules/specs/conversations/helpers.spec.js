@@ -551,4 +551,51 @@ describe('#getLastNonActivityMessage and #sortComparator', () => {
     );
     expect(sorted.map(chat => chat.id)).toEqual([11, 10]);
   });
+
+  it('ignores messages from a conversation_id absent from thread.conversation_ids', () => {
+    const thread = {
+      id: 7,
+      communication_thread_id: 7,
+      is_communication_thread: true,
+      conversation_ids: [11],
+      channels: [{ conversation_id: 11, inbox_id: 101 }],
+      last_non_activity_message: {
+        id: 99,
+        conversation_id: 12,
+        created_at: AT_1146 + 20,
+        message_type: MESSAGE_TYPE.INCOMING,
+      },
+      messages: [
+        {
+          id: 100,
+          conversation_id: 12,
+          created_at: AT_1146 + 10,
+          message_type: MESSAGE_TYPE.OUTGOING,
+        },
+        {
+          id: 101,
+          conversation_id: 11,
+          created_at: AT_1146,
+          message_type: MESSAGE_TYPE.INCOMING,
+        },
+      ],
+    };
+
+    expect(getLastNonActivityMessage(thread)?.id).toBe(101);
+
+    const threadWithoutPermittedMessages = {
+      ...thread,
+      messages: [
+        {
+          id: 100,
+          conversation_id: 12,
+          created_at: AT_1146 + 10,
+          message_type: MESSAGE_TYPE.OUTGOING,
+        },
+      ],
+    };
+    expect(
+      getLastNonActivityMessage(threadWithoutPermittedMessages)
+    ).toBeUndefined();
+  });
 });
