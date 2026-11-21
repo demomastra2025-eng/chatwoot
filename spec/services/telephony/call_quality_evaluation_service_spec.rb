@@ -121,4 +121,90 @@ RSpec.describe Telephony::CallQualityEvaluationService, type: :service do
 
     expect(described_class.new(call_session: call_session, result: dialogue_result).perform).to be_nil
   end
+
+  it 'preserves all 12 rubric IDs, blocks, weights (100 total), allow_na flags, and decision client question bounds' do
+    expected_layout = [
+      ['greeting_and_clinic', 'contact_discovery', 5, false],
+      ['patient_identity_and_age', 'contact_discovery', 5, true],
+      ['need_discovery', 'contact_discovery', 10, false],
+      ['service_and_doctor_presentation', 'presentation_value', 10, true],
+      ['price_clarity', 'presentation_value', 8, true],
+      ['preparation_and_address', 'presentation_value', 7, true],
+      ['choice_without_choice_offer', 'conversion_closing', 15, true],
+      ['objection_handling', 'conversion_closing', 15, true],
+      ['next_step_fixation', 'conversion_closing', 10, true],
+      ['polite_confident_tone', 'service_courtesy', 10, false],
+      ['closing_courtesy', 'service_courtesy', 5, false],
+      ['critical_red_flag', 'safety_red_flag', 0, false]
+    ]
+
+    actual_layout = described_class::RUBRIC.map { |i| [i['id'], i['block'], i['weight'], i['allow_na']] }
+    expect(actual_layout).to eq(expected_layout)
+    expect(described_class::RUBRIC.sum { |i| i['weight'] }).to eq(100)
+    expect { Llm::OpenRouterDecisionClient.send(:validate_questions!, described_class::QUESTIONS) }.not_to raise_error
+  end
+
+  it 'encodes explicit not_applicable and single-slot lock-in rules for price_clarity, choice_without_choice_offer, and objection_handling' do
+    qs = described_class::QUESTIONS
+
+    expect(qs.dig('price_clarity', :instructions)).to include('MUST choose not_applicable', 'ALREADY-created booking', 'lab/test results')
+    expect(qs.dig('price_clarity', :criteria, 'not_applicable')).to include('payment/invoice confirmation', 'lab/test results')
+
+    expect(qs.dig('choice_without_choice_offer', :instructions)).to include('MUST choose not_applicable', 'only one slot exists')
+    expect(qs.dig('choice_without_choice_offer', :criteria, 'yes')).to include('single-slot', 'caller-proposed day/time')
+
+    expect(qs.dig('objection_handling', :instructions)).to include('DEFAULT = not_applicable', 'Ordinary clarifying questions')
+    expect(qs.dig('objection_handling', :criteria, 'not_applicable')).to include('DEFAULT', 'ordinary clarifying questions')
+  end
+
+  it 'excludes price_clarity, choice_without_choice_offer, and objection_handling from denominator on service/existing-booking calls' do
+    service_answers = build_answers(
+      'service_and_doctor_presentation' => 'not_applicable',
+      'price_clarity' => 'not_applicable',
+      'preparation_and_address' => 'not_applicable',
+      'choice_without_choice_offer' => 'not_applicable',
+      'objection_handling' => 'not_applicable',
+      'next_step_fixation' => 'yes'
+    )
+    decision = Llm::OpenRouterDecisionClient::Result.new(
+      choice: 'summary', confidence: 0.96, probabilities: {}, answers: service_answers, model: 'onelink/flash-v1.3'
+    )
+    allow(Llm::Runtime).to receive(:decide).and_return(decision)
+
+    evaluation = described_class.new(call_session: call_session, result: dialogue_result).perform
+
+    # 100 - 10 (presentation) - 8 (price) - 7 (prep) - 15 (choice_offer) - 15 (objection) = 45 applicable points, all earned
+    expect(evaluation).to include(
+      'score_pct' => 100,
+      'raw_score_pct' => 100.0,
+      'grade' => 'excellent',
+      'earned_points' => 45,
+      'applicable_points' => 45,
+      'applicable_count' => 6,
+      'missed_keys' => []
+    )
+  end
+
+  it 'scores explicit objections across the full 100-point denominator when handled constructively vs surrendered' do
+    handled = Llm::OpenRouterDecisionClient::Result.new(
+      choice: 'summary', confidence: 0.95, probabilities: {},
+      answers: build_answers('objection_handling' => 'yes', 'next_step_fixation' => 'yes'), model: 'onelink/flash-v1.3'
+    )
+    surrendered = Llm::OpenRouterDecisionClient::Result.new(
+      choice: 'summary', confidence: 0.95, probabilities: {},
+      answers: build_answers('choice_without_choice_offer' => 'no', 'objection_handling' => 'no', 'next_step_fixation' => 'no'),
+      model: 'onelink/flash-v1.3'
+    )
+    allow(Llm::Runtime).to receive(:decide).and_return(handled, surrendered)
+
+    eval_handled = described_class.new(call_session: call_session, result: dialogue_result).perform
+    eval_surrendered = described_class.new(call_session: call_session, result: dialogue_result).perform
+
+    expect(eval_handled).to include('score_pct' => 100, 'applicable_points' => 100, 'missed_keys' => [])
+    expect(eval_surrendered).to include(
+      'score_pct' => 60,
+      'applicable_points' => 100,
+      'missed_keys' => %w[choice_without_choice_offer objection_handling next_step_fixation]
+    )
+  end
 end

@@ -53,12 +53,15 @@ items:
     weight: 8
     allow_na: true
     instructions: >-
-      When booking or discussing a paid service/product/consultation, did the operator state the exact price or clear tariff range?
-      Choose not_applicable if the call is about pre-paid/free/OSMS/DMS coverage already confirmed, status check, cancellation, or an acute 103 redirect.
+      Evaluate ONLY when a NEW paid service, consultation, or booking is discussed, OR when the caller asks for the price of a service.
+      MUST choose not_applicable for service/administrative calls regarding an ALREADY-created booking/visit, payment/invoice confirmation or settlement for an existing booking,
+      lab/test results or document readiness/issuance, rescheduling/cancellation, pre-paid/free/OSMS/DMS coverage already confirmed,
+      general reference questions (address/hours/status) where no paid service quote is discussed, and acute 103 emergency redirects.
+      When a new paid service/consultation/booking IS discussed or the caller asks about price, did the operator state the exact price or clear tariff range?
     criteria:
-      'yes': The operator clearly stated the price or exact tariff options.
-      'no': A paid service/visit was discussed or booked, or the caller asked about price, and the operator evaded or forgot to state the cost.
-      not_applicable: Call did not involve a paid service quote (e.g. cancellation, status check, pure address check, or acute 103 redirect).
+      'yes': A new paid service/consultation/booking was discussed or the caller asked about price, and the operator clearly stated the exact price or tariff options.
+      'no': A new paid service/consultation/booking was discussed or the caller asked about price, and the operator evaded or forgot to state the cost.
+      not_applicable: MUST choose when no new paid service quote applies — ALREADY-created booking/visit, payment/invoice confirmation or settlement for an existing booking, lab/test results or document readiness/issuance, rescheduling/cancellation, confirmed pre-paid/free/OSMS/DMS, general reference (address/hours/status), or acute 103 redirect.
 
   - id: preparation_and_address
     block: presentation_value
@@ -78,27 +81,33 @@ items:
     weight: 15
     allow_na: true
     instructions: >-
-      Evaluate how the operator moved the caller toward booking or a concrete next step. STRONG PASS (yes): the operator proactively
-      offered specific dates/time slots or options (e.g. 'Вам удобнее завтра в 10:30 или в 14:00?'). FAIL (no): the operator answered
-      the price/question and passively waited or used a lead-leaking phrase like 'Звоните, когда надумаете'. Choose not_applicable ONLY if
-      no slots exist and waitlist/callback was offered, or the call is not booking/sales-related (e.g. cancellation, status check, or 103 redirect).
+      FIRST CHECK: If the caller was ALREADY booked BEFORE this call (e.g. 'я уже записан', 'алдын ала жазылып қойған едім', calling to pay/settle an invoice or verify/confirm an already-existing booking)
+      OR no new booking is needed (readiness/issuance of lab/test results or documents, cancellation, complaint, pure status/reference check, waitlist when zero slots exist, or urgent 103 redirect),
+      MUST choose not_applicable — NEVER choose yes merely because the operator restated or confirmed an already-existing appointment time.
+      ONLY when the caller was NOT yet booked and a NEW booking/inquiry applies: offering a concrete available date/slot window OR locking in/confirming a specific date/time for the new booking
+      (including when only one slot exists or the caller proposed a specific day/time and the operator actively locked it in without passive lead leakage) counts as yes — NOT exclusively offering two clock hours in one sentence.
+      Choose no for passive answers where a bookable inquiry was left open ('звоните, когда надумаете') without offering or locking in a concrete slot, date, or next step.
     criteria:
-      'yes': The operator proactively offered concrete times or options ('выбор без выбора') to lock in the booking or next step.
-      'no': The operator passively answered the question without offering concrete slots/options, or said 'call us back if you decide'.
-      not_applicable: Call was not about a bookable service or sale (e.g. cancellation, complaint, status check, or urgent 103 redirect).
+      'yes': Caller was NOT previously booked; for a new booking/inquiry, the operator offered a concrete available date/slot window OR actively locked in/confirmed a specific new date/time (including single-slot or caller-proposed day/time) without passive lead leakage.
+      'no': Caller inquired about a bookable service, and the operator left it open passively ('звоните, когда надумаете') without offering or locking in a concrete slot, date, or step.
+      not_applicable: MUST choose when a new booking is NOT needed — payment/confirmation of an ALREADY-existing prior booking ('я уже записан' / 'жазылып қойған едім'), readiness/issuance of lab/test results or documents, cancellation, complaint, pure status/reference check, waitlist when zero slots exist, or urgent 103 redirect.
 
   - id: objection_handling
     block: conversion_closing
     weight: 15
     allow_na: true
     instructions: >-
-      Check if the caller expressed hesitation or objection ('дорого', 'я подумаю', 'перезвоню позже', 'посоветуюсь', 'неудобное время').
-      If YES: did the operator handle it constructively (clarify concern, explain value, offer tentative slot hold, alternative option,
-      or exact callback time) instead of surrendering with 'Хорошо, подумайте, до свидания'? If the caller had NO objections/hesitation, MUST choose not_applicable.
+      DEFAULT = not_applicable — in the majority of routine booking and service calls there are NO objections.
+      Choose yes or no STRICTLY ONLY when the caller explicitly voiced a doubt, pushback, refusal, or hesitation about price, timing, or necessity
+      (e.g. 'дорого', 'я подумаю', 'перезвоню позже, надо посоветоваться', 'не подходит время, ладно тогда не надо').
+      Ordinary clarifying questions from the caller (about preparation, fasting, address, how to pay, appointment details, schedule check)
+      are NOT objections -> MUST choose not_applicable.
+      ONLY when an explicit objection/hesitation WAS voiced: choose yes if the operator handled it constructively (clarify concern, explain value, offer tentative slot hold,
+      alternative option, or exact callback time) instead of surrendering; choose no if the operator immediately surrendered ('хорошо, подумайте, до свидания') and lost the lead.
     criteria:
-      'yes': Caller expressed hesitation/objection and the operator constructively addressed it or offered a concrete next step / slot hold.
-      'no': Caller said 'я подумаю' / 'дорого' / hesitated, and the operator immediately gave up ('хорошо, думайте') losing the lead.
-      not_applicable: Caller did not express any price, timing, or 'let me think' objection during the call.
+      'yes': Caller explicitly voiced a doubt, pushback, refusal, or hesitation ('дорого', 'я подумаю', 'перезвоню позже, надо посоветоваться', timing/price refusal) AND the operator constructively addressed it or offered a concrete alternative / slot hold / callback.
+      'no': Caller explicitly voiced an objection/hesitation ('дорого', 'я подумаю', timing/price pushback) AND the operator immediately surrendered ('хорошо, думайте, до свидания') losing the lead.
+      not_applicable: DEFAULT — caller voiced NO explicit objection, doubt, pushback, or hesitation (ordinary clarifying questions about preparation, fasting, address, how to pay, appointment details, or schedule check MUST choose not_applicable).
 
   - id: next_step_fixation
     block: conversion_closing
