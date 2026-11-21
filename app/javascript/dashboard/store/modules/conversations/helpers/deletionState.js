@@ -181,6 +181,11 @@ export const projectDeletedConversation = (conversation, blocked) => {
     )
       ? { last_non_activity_message: null }
       : {}),
+    ...(blocked.has(
+      String(conversation.lastNonActivityMessage?.conversation_id)
+    )
+      ? { lastNonActivityMessage: null }
+      : {}),
     ...(blocked.has(String(conversation.last_message?.conversation_id))
       ? { last_message: null }
       : {}),

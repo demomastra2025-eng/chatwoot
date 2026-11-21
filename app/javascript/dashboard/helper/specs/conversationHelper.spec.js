@@ -184,5 +184,24 @@ describe('conversationHelper', () => {
         })
       ).toBeUndefined();
     });
+
+    it('ignores pre-session_started_at messages and prefers higher numeric id on same-second timestamps', () => {
+      expect(
+        getLastMessage({
+          session_started_at: lastMessageData.created_at + 120,
+          messages: [lastMessageData],
+          last_non_activity_message: null,
+        })
+      ).toBeNull();
+
+      const msg500 = { ...lastMessageData, id: 500, content: 'Older id' };
+      const msg501 = { ...lastMessageData, id: 501, content: 'Newer id' };
+      expect(
+        getLastMessage({
+          messages: [msg500],
+          last_non_activity_message: msg501,
+        })
+      ).toEqual(msg501);
+    });
   });
 });

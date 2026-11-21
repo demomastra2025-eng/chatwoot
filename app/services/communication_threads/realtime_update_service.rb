@@ -22,7 +22,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
 
     links = load_links(communication_thread)
     source_conversation = find_source_conversation(communication_thread, links)
-    message = source_message(source_conversation)
+    message = source_message(source_conversation, communication_thread.account)
     broadcast_dashboard_updates(communication_thread, links, source_conversation, message)
   rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => e
     Rails.logger.warn(
@@ -57,8 +57,12 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
       communication_thread.conversations.find(source_conversation_id)
   end
 
-  def source_message(source_conversation)
-    source_conversation.messages.find(message_id) if message_id.present?
+  def source_message(source_conversation, account)
+    return if message_id.blank?
+
+    source_conversation.messages.find(message_id).tap do |record|
+      record.association(:account).target = account
+    end
   end
 
   def broadcast_dashboard_updates(communication_thread, links, source_conversation, message)
@@ -152,7 +156,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     {
       last_activity_at: communication_thread.last_activity_at.to_i, last_incoming_message_at: timestamps[:incoming]&.to_i,
       last_outgoing_message_at: timestamps[:outgoing]&.to_i, timestamp: communication_thread.last_activity_at.to_i,
-      updated_at: communication_thread.updated_at.to_f
+      session_started_at: communication_thread.session_started_at&.to_i, updated_at: communication_thread.updated_at.to_f
     }
   end
 
@@ -222,6 +226,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
                     .reorder(Arel.sql('messages.conversation_id, messages.created_at DESC, messages.id DESC'))
                     .preload(:sender, :attachments, inbox: :channel, conversation: [:contact_inbox, :communication_thread, :campaign])
                     .to_a
+    messages.each { |record| record.association(:account).target = communication_thread.account }
     @last_non_activity_messages_by_conversation_id = messages.index_by(&:conversation_id)
   end
 

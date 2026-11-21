@@ -92,6 +92,7 @@ json.created_at communication_thread.created_at.to_i
 json.updated_at communication_thread.updated_at.to_f
 json.timestamp communication_thread.last_activity_at.to_i
 json.last_activity_at communication_thread.last_activity_at.to_i
+json.session_started_at communication_thread.session_started_at&.to_i
 json.waiting_since communication_thread[:thread_waiting_since_sort_at]&.to_i if communication_thread.has_attribute?(:thread_waiting_since_sort_at)
 json.last_incoming_message_at directional_message_timestamps[:incoming]&.to_i
 json.last_outgoing_message_at directional_message_timestamps[:outgoing]&.to_i

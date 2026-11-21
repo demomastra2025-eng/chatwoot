@@ -1100,5 +1100,342 @@ describe('#mutations', () => {
         freshMessage
       );
     });
+
+    it('updates last_non_activity_message, lastNonActivityMessage, and messages on soft-delete or content edit with the same id in UPDATE_CONVERSATION', () => {
+      const originalMessage = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 1,
+        content: 'Original message',
+        content_attributes: {},
+      };
+      const softDeletedMessage = {
+        ...originalMessage,
+        content: 'This message was deleted',
+        content_attributes: { deleted: true },
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: originalMessage,
+            lastNonActivityMessage: originalMessage,
+            messages: [originalMessage],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        last_non_activity_message: softDeletedMessage,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        softDeletedMessage
+      );
+      expect(state.allConversations[0].lastNonActivityMessage).toEqual(
+        softDeletedMessage
+      );
+      expect(state.allConversations[0].messages).toEqual([softDeletedMessage]);
+    });
+
+    it('clears last_non_activity_message and stale persisted public messages when deleting the sole public message, while preserving optimistic progress messages', () => {
+      const soleMessage = {
+        id: 100,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        status: 'sent',
+        content: 'Sole public message',
+      };
+      const activityMessage = {
+        id: 101,
+        conversation_id: 11,
+        created_at: AT_1146 + 5,
+        message_type: 2,
+        content: 'Conversation reopened',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            last_activity_at: AT_1146,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: soleMessage,
+            lastNonActivityMessage: soleMessage,
+            messages: [soleMessage, activityMessage],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        last_activity_at: AT_1146 + 5,
+        timestamp: AT_1146 + 5,
+        last_non_activity_message: null,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toBeNull();
+      expect(state.allConversations[0].lastNonActivityMessage).toBeNull();
+      expect(state.allConversations[0].messages).toEqual([activityMessage]);
+
+      const optimisticMessage = {
+        id: 'temp-1',
+        echo_id: 'temp-1',
+        conversation_id: 11,
+        created_at: AT_1146 + 10,
+        message_type: 1,
+        status: 'progress',
+        content: 'Sending...',
+      };
+      state.allConversations[0].last_non_activity_message = optimisticMessage;
+      state.allConversations[0].messages = [optimisticMessage];
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 110,
+        last_activity_at: AT_1146 + 5,
+        last_non_activity_message: null,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        optimisticMessage
+      );
+    });
+
+    it('accepts a same-second newer message id (501 over 500) and never reverts 501 back to 500 on UPDATE_CONVERSATION', () => {
+      const msg500 = {
+        id: 500,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        content: 'First in second',
+      };
+      const msg501 = {
+        id: 501,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+        content: 'Second in second',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: msg500,
+            messages: [msg500],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        last_non_activity_message: msg501,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        msg501
+      );
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 110,
+        last_non_activity_message: msg500,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        msg501
+      );
+    });
+
+    it('does not resurrect a revoked channel message in UPDATE_CONVERSATION and clears camelCase lastNonActivityMessage on channel deletion', () => {
+      const visibleMsg = {
+        id: 10,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 0,
+        content: 'Visible channel',
+      };
+      const revokedMsg = {
+        id: 20,
+        conversation_id: 12,
+        created_at: AT_1146,
+        message_type: 0,
+        content: 'Revoked channel',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            conversation_ids: [11, 12],
+            channels: [
+              { conversation_id: 11, inbox_id: 101 },
+              { conversation_id: 12, inbox_id: 102 },
+            ],
+            last_non_activity_message: revokedMsg,
+            lastNonActivityMessage: revokedMsg,
+            messages: [visibleMsg, revokedMsg],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        conversation_ids: [11],
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+        last_non_activity_message: visibleMsg,
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        visibleMsg
+      );
+      expect(state.allConversations[0].lastNonActivityMessage).toEqual(
+        visibleMsg
+      );
+      expect(state.allConversations[0].messages).toEqual([visibleMsg]);
+
+      state.allConversations[0].channels.push({
+        conversation_id: 13,
+        inbox_id: 103,
+      });
+      state.allConversations[0].conversation_ids = [11, 13];
+      mutations[types.DELETE_COMMUNICATION_THREAD_CONVERSATIONS](state, {
+        threadId: 7,
+        conversationIds: [11],
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toBeNull();
+      expect(state.allConversations[0].lastNonActivityMessage).toBeNull();
+    });
+
+    it('prunes pre-reset messages and clears pre-reset last_non_activity_message when session_started_at advances', () => {
+      const preResetMessage = {
+        id: 40,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 0,
+        content: 'Previous session message',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            session_started_at: null,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: preResetMessage,
+            lastNonActivityMessage: preResetMessage,
+            messages: [preResetMessage],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        session_started_at: AT_1146,
+        last_non_activity_message: null,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      expect(state.allConversations[0].session_started_at).toBe(AT_1146);
+      expect(state.allConversations[0].last_non_activity_message).toBeNull();
+      expect(state.allConversations[0].lastNonActivityMessage).toBeNull();
+      expect(state.allConversations[0].messages).toEqual([]);
+    });
+
+    it('replaces a heuristic-matched pending message in last_non_activity_message even when client clock is ahead of server', () => {
+      const pendingMsg = {
+        id: 'local-pending-1',
+        conversation_id: 11,
+        communication_thread_id: 7,
+        inbox_id: 101,
+        created_at: AT_1146 + 5,
+        message_type: 1,
+        status: 'progress',
+        content: 'Clock skewed outgoing text',
+      };
+      const serverMsg = {
+        id: 700,
+        conversation_id: 11,
+        communication_thread_id: 7,
+        inbox_id: 101,
+        created_at: AT_1146,
+        message_type: 1,
+        status: 'sent',
+        content: 'Clock skewed outgoing text',
+      };
+      const state = {
+        selectedChatId: null,
+        selectedChatType: null,
+        attachments: {},
+        allConversations: [
+          {
+            id: 11,
+            last_non_activity_message: pendingMsg,
+            lastNonActivityMessage: pendingMsg,
+            messages: [pendingMsg],
+          },
+          {
+            id: 7,
+            is_communication_thread: true,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: pendingMsg,
+            lastNonActivityMessage: pendingMsg,
+            messages: [{ ...pendingMsg }],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE](state, serverMsg);
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 7,
+        message: serverMsg,
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        serverMsg
+      );
+      expect(state.allConversations[0].lastNonActivityMessage).toEqual(
+        serverMsg
+      );
+      expect(state.allConversations[1].last_non_activity_message).toEqual(
+        serverMsg
+      );
+      expect(state.allConversations[1].lastNonActivityMessage).toEqual(
+        serverMsg
+      );
+    });
   });
 });

@@ -511,4 +511,44 @@ describe('#getLastNonActivityMessage and #sortComparator', () => {
 
     expect(getLastNonActivityMessage(conversation)?.id).toBe(12);
   });
+
+  it('ignores messages older than session_started_at when sorting reset communication threads', () => {
+    const resetThreadWithPreSessionHistory = {
+      id: 10,
+      is_communication_thread: true,
+      created_at: AT_0850,
+      session_started_at: AT_1146,
+      last_non_activity_message: null,
+      messages: [
+        {
+          id: 88,
+          created_at: AT_1030,
+          message_type: MESSAGE_TYPE.INCOMING,
+          private: false,
+        },
+      ],
+    };
+    const activeThreadAt0956 = {
+      id: 11,
+      is_communication_thread: true,
+      created_at: AT_0850,
+      session_started_at: null,
+      last_non_activity_message: {
+        id: 89,
+        created_at: AT_0956,
+        message_type: MESSAGE_TYPE.INCOMING,
+        private: false,
+      },
+      messages: [],
+    };
+
+    expect(
+      getLastNonActivityMessage(resetThreadWithPreSessionHistory)
+    ).toBeUndefined();
+
+    const sorted = [resetThreadWithPreSessionHistory, activeThreadAt0956].sort(
+      (a, b) => sortComparator(a, b, 'last_activity_at_desc')
+    );
+    expect(sorted.map(chat => chat.id)).toEqual([11, 10]);
+  });
 });

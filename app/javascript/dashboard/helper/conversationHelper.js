@@ -1,3 +1,5 @@
+import { timestampInSeconds } from 'dashboard/helper/timestampHelper';
+
 /**
  * Determines the last non-activity message between store and API messages.
  * @param {Object} messageInStore - The last non-activity message from the store.
@@ -8,9 +10,31 @@ const getLastNonActivityMessage = (messageInStore, messageFromAPI) => {
   // If both API value and store value for last non activity message
   // are available, then return the latest one.
   if (messageInStore && messageFromAPI) {
-    return messageInStore.created_at >= messageFromAPI.created_at
-      ? messageInStore
-      : messageFromAPI;
+    const storeTimestamp =
+      timestampInSeconds(
+        messageInStore.created_at ?? messageInStore.createdAt
+      ) ?? 0;
+    const apiTimestamp =
+      timestampInSeconds(
+        messageFromAPI.created_at ?? messageFromAPI.createdAt
+      ) ?? 0;
+    if (storeTimestamp !== apiTimestamp) {
+      return storeTimestamp > apiTimestamp ? messageInStore : messageFromAPI;
+    }
+    const storeId = Number(messageInStore.id);
+    const apiId = Number(messageFromAPI.id);
+    if (
+      messageInStore.id !== undefined &&
+      messageInStore.id !== null &&
+      messageFromAPI.id !== undefined &&
+      messageFromAPI.id !== null &&
+      Number.isFinite(storeId) &&
+      Number.isFinite(apiId) &&
+      storeId !== apiId
+    ) {
+      return storeId > apiId ? messageInStore : messageFromAPI;
+    }
+    return messageInStore;
   }
   // Otherwise, return whichever is available
   return messageInStore || messageFromAPI;
@@ -53,17 +77,28 @@ const isActivityMessage = message =>
  */
 export const getLastMessage = m => {
   const messages = Array.isArray(m?.messages) ? m.messages : [];
+  const sessionStartedAt = timestampInSeconds(
+    m?.session_started_at ?? m?.sessionStartedAt
+  );
+  const isWithinCurrentSession = message => {
+    if (!sessionStartedAt) return true;
+    const createdAt = timestampInSeconds(
+      message?.created_at ?? message?.createdAt
+    );
+    return createdAt !== null && createdAt >= sessionStartedAt;
+  };
   const nonActivityMessages = messages.filter(
-    message => !isActivityMessage(message)
+    message => !isActivityMessage(message) && isWithinCurrentSession(message)
   );
   const lastNonActivityMessageInStore =
     nonActivityMessages[nonActivityMessages.length - 1];
 
-  const lastNonActivityMessageFromAPI = isActivityMessage(
-    m?.last_non_activity_message
-  )
-    ? undefined
-    : m?.last_non_activity_message;
+  const apiMessage = m?.last_non_activity_message;
+  const lastNonActivityMessageFromAPI =
+    isActivityMessage(apiMessage) ||
+    (apiMessage && !isWithinCurrentSession(apiMessage))
+      ? undefined
+      : apiMessage;
 
   return getLastNonActivityMessage(
     lastNonActivityMessageInStore,

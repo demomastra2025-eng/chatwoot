@@ -311,12 +311,24 @@ export const getLastNonActivityMessage = (
 ) => {
   if (!conversation) return undefined;
 
+  const sessionStartedAt = timestampInSeconds(
+    conversation.session_started_at ?? conversation.sessionStartedAt
+  );
   const messageList = Array.isArray(messages) ? messages : [];
   const candidates = [
     conversation.lastNonActivityMessage,
     conversation.last_non_activity_message,
     ...messageList,
-  ].filter(isSortEligibleMessage);
+  ].filter(candidate => {
+    if (!isSortEligibleMessage(candidate)) return false;
+    if (!sessionStartedAt) return true;
+    const candidateTimestamp = timestampInSeconds(
+      candidate.created_at ?? candidate.createdAt
+    );
+    return (
+      candidateTimestamp !== null && candidateTimestamp >= sessionStartedAt
+    );
+  });
 
   let latestMessage;
   let latestTimestamp = -Infinity;

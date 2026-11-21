@@ -411,5 +411,42 @@ describe('ChatList real-time sorting without F5 reload', () => {
     });
     await flushPromises();
     expect(renderedIds(wrapper)).toEqual([201, 202]);
+
+    // Soft-delete on the same message id via communication_thread.updated updates preview state without reverting
+    await store.dispatch('updateCommunicationThreadRealtime', {
+      id: 201,
+      communication_thread_id: 201,
+      updated_at: AT_1146 + 20,
+      last_activity_at: AT_1146 + 10,
+      channels: [{ conversation_id: 501, inbox_id: 5, status: 'open' }],
+      last_non_activity_message: {
+        id: 21,
+        conversation_id: 501,
+        communication_thread_id: 201,
+        created_at: AT_1146 + 10,
+        message_type: MESSAGE_TYPE.TEMPLATE,
+        private: false,
+        content: 'This message was deleted',
+        content_attributes: { deleted: true },
+      },
+    });
+    await flushPromises();
+    expect(
+      store.state.conversations.allConversations.find(c => c.id === 201)
+        .last_non_activity_message.content
+    ).toBe('This message was deleted');
+
+    // Advancing session_started_at with null last_non_activity_message clears pre-reset messages and drops 201 below 202
+    await store.dispatch('updateCommunicationThreadRealtime', {
+      id: 201,
+      communication_thread_id: 201,
+      updated_at: AT_1146 + 30,
+      last_activity_at: AT_1146 + 30,
+      session_started_at: AT_1146 + 30,
+      channels: [{ conversation_id: 501, inbox_id: 5, status: 'open' }],
+      last_non_activity_message: null,
+    });
+    await flushPromises();
+    expect(renderedIds(wrapper)).toEqual([202, 201]);
   });
 });

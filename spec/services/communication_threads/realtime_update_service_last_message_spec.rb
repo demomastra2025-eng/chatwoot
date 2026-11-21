@@ -72,10 +72,53 @@ RSpec.describe CommunicationThreads::RealtimeUpdateService do
 
       expect(agent_payload.dig(:last_non_activity_message, :id)).to eq(visible_msg.id)
       expect(admin_payload.dig(:last_non_activity_message, :id)).to eq(hidden_msg.id)
+      expect(agent_payload[:session_started_at]).to eq(thread.session_started_at.to_i)
 
-      thread.update!(session_started_at: 1.minute.ago)
+      reset_at = 1.minute.ago.change(usec: 0)
+      thread.update!(session_started_at: reset_at)
       post_reset_events = thread_events_for(thread, visible_conv)
       expect(post_reset_events.last.last[:last_non_activity_message]).to be_nil
+      expect(post_reset_events.last.last[:session_started_at]).to eq(reset_at.to_i)
+    end
+
+    it 'serializes nil session_started_at before reset, reflects soft-deleted messages, and avoids N+1 account queries',
+       :aggregate_failures do
+      account = create(:account).tap { |record| record.enable_features!('communication_threads') }
+      contact = create(:contact, :with_email, account: account)
+      agent = create(:user, account: account, role: :agent)
+      conversations = create_list(:inbox, 3, account: account, greeting_enabled: false).map do |inbox|
+        create(:inbox_member, inbox: inbox, user: agent)
+        create(:conversation, account: account, contact: contact, inbox: inbox,
+                              contact_inbox: create(:contact_inbox, contact: contact, inbox: inbox))
+      end
+
+      latest_msg = nil
+      conversations.each_with_index do |conv, idx|
+        latest_msg = create(:message, account: account, conversation: conv, message_type: :outgoing,
+                                      content: "Message #{idx}", created_at: (10 - idx).minutes.ago)
+      end
+      thread = conversations.first.reload.communication_thread
+
+      account_queries = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        next if payload[:cached] || payload[:name] == 'SCHEMA'
+
+        account_queries << payload[:sql] if payload[:sql].include?('FROM "accounts"')
+      end
+
+      events = ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+        thread_events_for(thread, conversations.last, source_event: 'message.updated', message_id: latest_msg.id)
+      end
+
+      payload = events.last.last
+      expect(payload[:session_started_at]).to be_nil
+      expect(payload.dig(:last_non_activity_message, :id)).to eq(latest_msg.id)
+      expect(account_queries.size).to eq(1)
+
+      latest_msg.update!(content: 'This message was deleted', content_attributes: { deleted: true })
+      deleted_payload = thread_events_for(thread, conversations.last, source_event: 'message.updated').last.last
+      expect(deleted_payload.dig(:last_non_activity_message, :content)).to eq('This message was deleted')
+      expect(deleted_payload.dig(:last_non_activity_message, :content_attributes, 'deleted')).to be(true)
     end
   end
 end

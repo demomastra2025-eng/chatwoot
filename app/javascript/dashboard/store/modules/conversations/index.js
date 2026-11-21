@@ -366,41 +366,282 @@ const sameMessageIdentity = (leftMessage, rightMessage) => {
   return leftKeys.some(key => rightKeySet.has(key));
 };
 
-const updateLastNonActivityMessage = (chat, message) => {
+const hasOwnKey = (object, key) =>
+  Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
+
+const hasFiniteNumericId = message =>
+  message?.id !== undefined &&
+  message?.id !== null &&
+  message?.id !== '' &&
+  Number.isFinite(Number(message.id));
+
+const isStrictlyNewerMessage = (candidate, reference) => {
+  const candidateTs = timestampInSeconds(
+    candidate?.created_at ?? candidate?.createdAt
+  );
+  const referenceTs = timestampInSeconds(
+    reference?.created_at ?? reference?.createdAt
+  );
+  if (candidateTs === null) return false;
+  if (referenceTs === null) return true;
+  if (candidateTs !== referenceTs) return candidateTs > referenceTs;
+
+  if (hasFiniteNumericId(candidate) && hasFiniteNumericId(reference)) {
+    return Number(candidate.id) > Number(reference.id);
+  }
+  return false;
+};
+
+const isNewerOrEqualMessage = (candidate, reference) => {
+  const candidateTs = timestampInSeconds(
+    candidate?.created_at ?? candidate?.createdAt
+  );
+  const referenceTs = timestampInSeconds(
+    reference?.created_at ?? reference?.createdAt
+  );
+  if (candidateTs === null) return false;
+  if (referenceTs === null) return true;
+  if (candidateTs !== referenceTs) return candidateTs > referenceTs;
+
+  if (
+    hasFiniteNumericId(candidate) &&
+    hasFiniteNumericId(reference) &&
+    Number(candidate.id) !== Number(reference.id)
+  ) {
+    return Number(candidate.id) > Number(reference.id);
+  }
+  return true;
+};
+
+const isMessagePermittedInConversation = (
+  conversation,
+  message,
+  sessionStartedAt = undefined
+) => {
+  if (!message) return false;
+  if (
+    isCommunicationThread(conversation) &&
+    Array.isArray(conversation.conversation_ids) &&
+    message.conversation_id !== undefined &&
+    message.conversation_id !== null &&
+    !conversation.conversation_ids.some(
+      id => String(id) === String(message.conversation_id)
+    )
+  ) {
+    return false;
+  }
+
+  const effectiveSessionStartedAt =
+    sessionStartedAt === undefined
+      ? timestampInSeconds(
+          conversation?.session_started_at ?? conversation?.sessionStartedAt
+        )
+      : sessionStartedAt;
+  if (effectiveSessionStartedAt) {
+    const messageTs = timestampInSeconds(
+      message.created_at ?? message.createdAt
+    );
+    if (messageTs === null || messageTs < effectiveSessionStartedAt) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const assignLastNonActivityMessage = (chat, message) => {
+  if (!chat) return;
+  chat.last_non_activity_message = message;
+  if (hasOwnKey(chat, 'lastNonActivityMessage')) {
+    chat.lastNonActivityMessage = message;
+  }
+};
+
+const isOptimisticPendingMessage = message =>
+  message?.status === MESSAGE_STATUS.PROGRESS;
+
+const updateLastNonActivityMessage = (
+  chat,
+  message,
+  replacedMessage = null
+) => {
   if (!chat || !isPublicNonActivityMessage(message)) return;
 
   const incomingTimestamp = normalizedTimelineTimestamp(
     message.created_at ?? message.createdAt
   );
   if (!incomingTimestamp) return;
+  if (!isMessagePermittedInConversation(chat, message)) return;
 
   const hasExplicitMessageType =
     (message.message_type ?? message.messageType) !== undefined;
-  const hasSnakeKey = Object.prototype.hasOwnProperty.call(
-    chat,
-    'last_non_activity_message'
-  );
-  const hasCamelKey = Object.prototype.hasOwnProperty.call(
-    chat,
-    'lastNonActivityMessage'
-  );
+  const hasSnakeKey = hasOwnKey(chat, 'last_non_activity_message');
+  const hasCamelKey = hasOwnKey(chat, 'lastNonActivityMessage');
   if (!hasExplicitMessageType && !hasSnakeKey && !hasCamelKey) return;
 
-  const current = chat.last_non_activity_message || chat.lastNonActivityMessage;
-  const currentTimestamp = normalizedTimelineTimestamp(
-    current?.created_at ?? current?.createdAt
-  );
+  const current = chat.last_non_activity_message ?? chat.lastNonActivityMessage;
+  const replacedCurrent =
+    Boolean(replacedMessage) &&
+    (current === replacedMessage ||
+      sameMessageIdentity(current, replacedMessage));
   const shouldReplace =
     !current ||
     !isPublicNonActivityMessage(current) ||
+    !isMessagePermittedInConversation(chat, current) ||
+    replacedCurrent ||
     sameMessageIdentity(current, message) ||
-    incomingTimestamp >= currentTimestamp;
+    isNewerOrEqualMessage(message, current);
 
   if (!shouldReplace) return;
 
-  chat.last_non_activity_message = message;
-  if (hasCamelKey) {
-    chat.lastNonActivityMessage = message;
+  assignLastNonActivityMessage(chat, message);
+};
+
+const reconcileUpdatedLastNonActivityMessage = (
+  nextConversation,
+  storedConversation,
+  normalizedUpdates,
+  rawUpdates = normalizedUpdates
+) => {
+  const prevSessionStartedAt = timestampInSeconds(
+    storedConversation?.session_started_at ??
+      storedConversation?.sessionStartedAt
+  );
+  const nextSessionStartedAt = timestampInSeconds(
+    nextConversation?.session_started_at ?? nextConversation?.sessionStartedAt
+  );
+  const sessionAdvanced =
+    nextSessionStartedAt !== null &&
+    (prevSessionStartedAt === null ||
+      nextSessionStartedAt > prevSessionStartedAt);
+
+  const hasExplicitChannels =
+    isCommunicationThread(nextConversation) &&
+    (Array.isArray(rawUpdates?.channels) ||
+      Array.isArray(rawUpdates?.conversation_ids)) &&
+    Array.isArray(nextConversation.conversation_ids);
+
+  if (
+    Array.isArray(nextConversation.messages) &&
+    (sessionAdvanced || hasExplicitChannels)
+  ) {
+    nextConversation.messages = nextConversation.messages.filter(msg => {
+      if (
+        hasExplicitChannels &&
+        msg?.conversation_id !== undefined &&
+        msg?.conversation_id !== null &&
+        !nextConversation.conversation_ids.some(
+          id => String(id) === String(msg.conversation_id)
+        )
+      ) {
+        return false;
+      }
+      if (sessionAdvanced) {
+        const msgTs = timestampInSeconds(msg?.created_at ?? msg?.createdAt);
+        if (msgTs === null || msgTs < nextSessionStartedAt) return false;
+      }
+      return true;
+    });
+  }
+
+  const hasExplicitSnake = hasOwnKey(
+    normalizedUpdates,
+    'last_non_activity_message'
+  );
+  const hasExplicitCamel = hasOwnKey(
+    normalizedUpdates,
+    'lastNonActivityMessage'
+  );
+  const hasExplicitIncoming = hasExplicitSnake || hasExplicitCamel;
+  const incoming = hasExplicitSnake
+    ? normalizedUpdates.last_non_activity_message
+    : normalizedUpdates.lastNonActivityMessage;
+
+  const hasStoredKey =
+    hasOwnKey(storedConversation, 'last_non_activity_message') ||
+    hasOwnKey(storedConversation, 'lastNonActivityMessage');
+  const stored =
+    storedConversation?.last_non_activity_message ??
+    storedConversation?.lastNonActivityMessage ??
+    null;
+  const storedEligible =
+    !sessionAdvanced &&
+    isPublicNonActivityMessage(stored) &&
+    isMessagePermittedInConversation(
+      nextConversation,
+      stored,
+      nextSessionStartedAt
+    );
+
+  if (!hasExplicitIncoming) {
+    if (!hasStoredKey && !sessionAdvanced && !hasExplicitChannels) return;
+    assignLastNonActivityMessage(
+      nextConversation,
+      storedEligible ? stored : null
+    );
+    return;
+  }
+
+  if (!incoming || !isPublicNonActivityMessage(incoming)) {
+    const snapshotActivityTs = Math.max(
+      normalizedTimelineTimestamp(
+        normalizedUpdates?.last_activity_at ?? normalizedUpdates?.lastActivityAt
+      ),
+      normalizedTimelineTimestamp(normalizedUpdates?.timestamp)
+    );
+    const storedTs = normalizedTimelineTimestamp(
+      stored?.created_at ?? stored?.createdAt
+    );
+    const keepStoredOverNull =
+      storedEligible &&
+      (isOptimisticPendingMessage(stored) ||
+        (snapshotActivityTs > 0 && storedTs > snapshotActivityTs));
+
+    if (keepStoredOverNull) {
+      assignLastNonActivityMessage(nextConversation, stored);
+      return;
+    }
+
+    assignLastNonActivityMessage(nextConversation, null);
+    if (Array.isArray(nextConversation.messages)) {
+      nextConversation.messages = nextConversation.messages.filter(msg => {
+        if (!isPublicNonActivityMessage(msg)) return true;
+        if (isOptimisticPendingMessage(msg)) return true;
+        const msgTs = timestampInSeconds(msg?.created_at ?? msg?.createdAt);
+        if (
+          nextSessionStartedAt &&
+          msgTs !== null &&
+          msgTs < nextSessionStartedAt
+        ) {
+          return true;
+        }
+        return snapshotActivityTs > 0 && (msgTs ?? 0) > snapshotActivityTs;
+      });
+    }
+    return;
+  }
+
+  const keepStoredOverIncoming =
+    storedEligible &&
+    !sameMessageIdentity(stored, incoming) &&
+    isStrictlyNewerMessage(stored, incoming);
+
+  assignLastNonActivityMessage(
+    nextConversation,
+    keepStoredOverIncoming ? stored : incoming
+  );
+
+  if (!keepStoredOverIncoming && Array.isArray(nextConversation.messages)) {
+    const matchingIndex = nextConversation.messages.findIndex(existing =>
+      sameMessageIdentity(existing, incoming)
+    );
+    if (matchingIndex !== -1) {
+      const updatedMessages = [...nextConversation.messages];
+      updatedMessages[matchingIndex] = preserveProviderConfirmation(
+        updatedMessages[matchingIndex],
+        incoming
+      );
+      nextConversation.messages = updatedMessages;
+    }
   }
 };
 
@@ -868,11 +1109,13 @@ export const mutations = {
     if (!chat) return;
 
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
+    const matchedPendingMessage =
+      pendingMessageIndex !== -1 ? chat.messages[pendingMessageIndex] : null;
     updateDirectionalMessageTimestamp(chat, message);
     let resolvedMessage = message;
     if (pendingMessageIndex !== -1) {
       resolvedMessage = preserveProviderConfirmation(
-        chat.messages[pendingMessageIndex],
+        matchedPendingMessage,
         message
       );
       chat.messages[pendingMessageIndex] = resolvedMessage;
@@ -887,7 +1130,7 @@ export const mutations = {
         emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE);
       }
     }
-    updateLastNonActivityMessage(chat, resolvedMessage);
+    updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage);
     updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
     chat.timestamp = Math.max(
@@ -912,11 +1155,13 @@ export const mutations = {
 
     chat.messages ||= [];
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
+    const matchedPendingMessage =
+      pendingMessageIndex !== -1 ? chat.messages[pendingMessageIndex] : null;
     updateDirectionalMessageTimestamp(chat, message);
     let resolvedMessage = message;
     if (pendingMessageIndex !== -1) {
       resolvedMessage = preserveProviderConfirmation(
-        chat.messages[pendingMessageIndex],
+        matchedPendingMessage,
         message
       );
       chat.messages[pendingMessageIndex] = resolvedMessage;
@@ -924,7 +1169,7 @@ export const mutations = {
       chat.messages.push(message);
     }
 
-    updateLastNonActivityMessage(chat, resolvedMessage);
+    updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage);
     updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
     chat.timestamp = Math.max(
@@ -1050,13 +1295,21 @@ export const mutations = {
           return null;
         }
 
+        const shouldClearSnakeLastMessage = deletedIdSet.has(
+          String(conversation.last_non_activity_message?.conversation_id)
+        );
+        const shouldClearCamelLastMessage = deletedIdSet.has(
+          String(conversation.lastNonActivityMessage?.conversation_id)
+        );
         const updatedConversation = {
           ...conversation,
           channels,
-          ...(deletedIdSet.has(
-            String(conversation.last_non_activity_message?.conversation_id)
-          )
+          ...(shouldClearSnakeLastMessage
             ? { last_non_activity_message: null }
+            : {}),
+          ...(hasOwnKey(conversation, 'lastNonActivityMessage') &&
+          (shouldClearCamelLastMessage || shouldClearSnakeLastMessage)
+            ? { lastNonActivityMessage: null }
             : {}),
           conversation_ids: (conversation.conversation_ids || []).filter(
             conversationId => !deletedIdSet.has(String(conversationId))
@@ -1102,15 +1355,12 @@ export const mutations = {
         ...selectedConversation,
         ...normalizedUpdates,
       };
-      if (
-        normalizedUpdates.last_non_activity_message &&
-        selectedConversation.last_non_activity_message
-      ) {
-        updateLastNonActivityMessage(
-          nextConversation,
-          selectedConversation.last_non_activity_message
-        );
-      }
+      reconcileUpdatedLastNonActivityMessage(
+        nextConversation,
+        selectedConversation,
+        normalizedUpdates,
+        updates
+      );
       allConversations[index] = nextConversation;
       refreshCommunicationThreadReplyState(allConversations[index]);
     } else {
