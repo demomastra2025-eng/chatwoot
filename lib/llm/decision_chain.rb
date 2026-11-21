@@ -91,8 +91,9 @@ class Llm::DecisionChain
     @request = options.except(:observability, :timeout, :total_timeout, :feature, :account, :model, :input, :options, :models)
     @observability = options[:observability].to_h
     @models = options[:models].present? ? self.class.supported(Array(options[:models])) : self.class.models(feature)
-    @timeout = (options[:timeout] || Llm::FeatureProfile.for(feature, account: account).timeout_seconds).to_f
-    @total_timeout = (options[:total_timeout] || (@timeout * @models.size)).to_f
+    @explicit_timeout = options[:timeout]
+    @timeout = (@explicit_timeout || Llm::FeatureProfile.for(feature, account: account).timeout_seconds).to_f
+    @total_timeout = (options[:total_timeout] || default_total_timeout).to_f
   end
 
   def call
@@ -102,7 +103,7 @@ class Llm::DecisionChain
       remaining = deadline - monotonic_now
       break if remaining < MIN_ATTEMPT_SECONDS
 
-      return attempt(model, index + 1, [@timeout, remaining].min)
+      return attempt(model, index + 1, [model_timeout(model), remaining].min)
     rescue StandardError => e
       attempts << { model: model, error_class: e.class.name }
       Rails.logger.warn("[LLM][DecisionChain] model failed feature=#{@feature} model=#{model} position=#{index + 1} error_class=#{e.class.name}")
@@ -128,6 +129,16 @@ class Llm::DecisionChain
     return { decision_questions: @question[:questions] } if @question[:questions].present?
 
     { decision_criteria: @question[:criteria], decision_instructions: @question[:instructions] }
+  end
+
+  def model_timeout(model)
+    return @timeout if @explicit_timeout || !Llm::OnelinkSelfHostedDecider.self_hosted?(model)
+
+    Llm::OnelinkSelfHostedDecider.chain_attempt_timeout(@timeout)
+  end
+
+  def default_total_timeout
+    @models.sum { |model| model_timeout(model) }
   end
 
   def monotonic_now

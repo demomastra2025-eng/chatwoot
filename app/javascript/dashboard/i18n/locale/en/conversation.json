@@ -133,7 +133,29 @@
       "TOOLS_USED": "AI tools",
       "TOOL_RUNNING": "running",
       "TOOL_COMPLETED": "done",
-      "TOOL_FAILED": "failed"
+      "TOOL_FAILED": "failed",
+      "QUALITY": {
+        "BADGE": "Score: {score}%",
+        "TITLE_WITH_SCORE": "Call quality: {score}%",
+        "PASSED_SUMMARY": "({passed} of {total})",
+        "RED_FLAG_ALERT": "Critical call violation — manager review required",
+        "STATUS_YES": "Yes",
+        "STATUS_NO": "No",
+        "STATUS_NA": "Not needed",
+        "CRITERIA": {
+          "GREETING_AND_CLINIC": "Greeting and introduction",
+          "PATIENT_IDENTITY_AND_AGE": "Client name check",
+          "NEED_DISCOVERY": "Need discovery",
+          "SERVICE_AND_DOCTOR_PRESENTATION": "Service or specialist match",
+          "PRICE_CLARITY": "Clear price quote",
+          "PREPARATION_AND_ADDRESS": "Preparation rules and address",
+          "CHOICE_WITHOUT_CHOICE_OFFER": "Concrete time options offered",
+          "OBJECTION_HANDLING": "Objection handling",
+          "NEXT_STEP_FIXATION": "Confirmed booking or next step",
+          "POLITE_CONFIDENT_TONE": "Polite and confident tone",
+          "CLOSING_COURTESY": "Polite closing"
+        }
+      }
     },
     "HEADER": {
       "BACK": "Back",

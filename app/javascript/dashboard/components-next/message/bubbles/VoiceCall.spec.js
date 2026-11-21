@@ -105,6 +105,13 @@ const buildWrapper = contextOverrides => {
       mocks: {
         $t: (key, params = {}) => {
           if (params.name) return `${key} ${params.name}`;
+          if (Number.isInteger(params.score)) return `${key} ${params.score}%`;
+          if (
+            Number.isInteger(params.passed) &&
+            Number.isInteger(params.total)
+          ) {
+            return `${key} ${params.passed}/${params.total}`;
+          }
           return Number.isInteger(params.channel)
             ? `${key} ${params.channel}`
             : key;
@@ -897,5 +904,65 @@ describe('VoiceCall bubble', () => {
     expect(wrapper.text()).toContain('Answer: 1000 тг');
     expect(wrapper.findAll('[data-voice-tool-trace-panel]')).toHaveLength(2);
     expect(wrapper.text()).not.toContain('lookup_customer');
+  });
+
+  it('renders call quality score badge, checklist statuses, and red-flag alert inside the recording accordion', () => {
+    const wrapper = buildWrapper({
+      contentAttributes: ref({
+        data: {
+          status: 'completed',
+          recordingUrl:
+            '/api/v1/accounts/1/telephony/calls/call-1/recording.wav',
+          transcript: 'Сотрудник: Здравствуйте\nКлиент: Хочу записаться',
+          callQuality: {
+            scorePct: 35,
+            redFlag: true,
+            passedCount: 2,
+            applicableCount: 3,
+            items: [
+              { key: 'greeting_and_clinic', choice: 'yes' },
+              { key: 'price_clarity', choice: 'no' },
+              { key: 'objection_handling', choice: 'not_applicable' },
+              { key: 'critical_red_flag', choice: 'violation' },
+            ],
+          },
+        },
+      }),
+    });
+
+    expect(
+      wrapper.find('[data-testid="voice-call-quality-badge"]').text()
+    ).toContain('35%');
+    expect(
+      wrapper.find('[data-testid="voice-call-quality-red-flag"]').exists()
+    ).toBe(true);
+    expect(
+      wrapper.findAll('[data-testid="voice-call-quality-item"]')
+    ).toHaveLength(3);
+  });
+
+  it('hides call quality badge and details when transcript is blank', () => {
+    const wrapper = buildWrapper({
+      contentAttributes: ref({
+        data: {
+          status: 'completed',
+          recordingUrl:
+            '/api/v1/accounts/1/telephony/calls/call-1/recording.wav',
+          transcript: '   ',
+          callQuality: {
+            scorePct: 92,
+            redFlag: false,
+            items: [{ key: 'greeting_and_clinic', choice: 'yes' }],
+          },
+        },
+      }),
+    });
+
+    expect(
+      wrapper.find('[data-testid="voice-call-quality-badge"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.find('[data-testid="voice-call-quality-details"]').exists()
+    ).toBe(false);
   });
 });

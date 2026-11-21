@@ -29,8 +29,10 @@ RSpec.describe Llm::OpenRouterDecisionClient do
     result = choose(provider: { zdr: true, allow_fallbacks: false })
 
     expect(stub).to have_been_requested.once
-    expect(result).to have_attributes(choice: 'solved', confidence: 0.9, model: "#{model}-20261009", provider: 'Azure')
-    expect(result.usage).to eq('input_tokens' => 100, 'output_tokens' => 1, 'cost' => 0.0000042)
+    expect(result).to have_attributes(
+      choice: 'solved', confidence: 0.9, model: "#{model}-20261009", provider: 'Azure',
+      usage: { 'input_tokens' => 100, 'output_tokens' => 1, 'cost' => 0.0000042 }
+    )
     expect(result).not_to respond_to(:raw)
   end
 
@@ -148,7 +150,7 @@ RSpec.describe Llm::OpenRouterDecisionClient do
       'inception/mercury-decide', 'microsoft/microsoft-decision-1', 'microsoft/microsoft-decision-1-20261009', 'openai/gpt-6-luna-decisions',
       'perplexity/pplx-decider-v1.2', 'perplexity/pplx-decider-flash-v1.2', 'typesafe/jev-1.14', 'liquid/d1', 'liquid/d1-ultra',
       'cloudflare/clef', 'respan/span-02',
-      'nace-ai/drex-max'
+      'nace-ai/drex-max', 'onelink/flash-v1.3'
     )
     described_class::SUPPORTED_MODELS.each do |name|
       expect(Llm::Models.model_config(name)).to include('type' => 'decision', 'provider' => 'openrouter')

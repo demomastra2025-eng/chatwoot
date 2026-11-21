@@ -218,7 +218,7 @@ class Llm::OpenRouterRuntime
       Llm::OpenRouterDecisionClient.choose(
         state: request.input, **decision_question_arguments(request),
         model: model, api_key: api_key!(request), api_base: api_base(request),
-        provider: profile.provider_preferences, headers: headers.headers, timeout: decision_timeout_seconds(request),
+        provider: profile.provider_preferences, headers: headers.headers, timeout: decision_timeout_seconds(request, model),
         max_request_bytes: request.profile.max_request_bytes
       )
     end
@@ -229,7 +229,8 @@ class Llm::OpenRouterRuntime
     return [model] if request.options[:decision_fallback] == false
 
     fallbacks = request.profile.decision_fallback_models.map { |name| Llm::Models.canonical_model_name(name) }
-    ([model] + fallbacks.select { |name| Llm::OpenRouterDecisionClient.supported_model?(name) }).uniq
+    seed = model == Llm::OpenRouterDecisionClient::SELF_HOSTED_MODEL ? [model, 'perplexity/pplx-decider-v1.2'] : [model]
+    (seed + fallbacks.select { |name| Llm::OpenRouterDecisionClient.supported_model?(name) }).uniq.first(3)
   end
 
   def decision_question_arguments(request)
@@ -245,9 +246,12 @@ class Llm::OpenRouterRuntime
 
   # The bound of one Decisions call: what the caller asks for (a fallback chain gives each model its share), else the short
   # timeout of a feature that decides inside a patient turn, else the transport default of the client.
-  def decision_timeout_seconds(request)
+  def decision_timeout_seconds(request, model = nil)
     explicit = request.options[:decision_timeout_seconds]
     return explicit if explicit.is_a?(Numeric) && explicit.positive?
+    if model == Llm::OpenRouterDecisionClient::SELF_HOSTED_MODEL && request.feature_key == 'language_detection'
+      return Llm::OnelinkSelfHostedDecider::LANGUAGE_DETECTION_TIMEOUT_SECONDS
+    end
 
     request.profile.timeout_seconds if request.profile.strict_timeout?
   end

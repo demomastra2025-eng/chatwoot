@@ -294,8 +294,9 @@ RSpec.describe Telephony::HallucinatedTranscriptCleanupService, type: :service d
 
     report = described_class.new(account_id: account.id, apply: true, call_session_ids: [dead_sess.id]).perform
     expect(report).to include(cleaned_count: 1, kept_count: 0)
-    expect([dead_sess.reload.summary, dead_sess.metadata.dig('recording', 'transcription', 'cleaned_reason')])
-      .to eq([nil, 'silent_speaker_channel'])
+    expect([dead_sess.reload.summary, dead_sess.metadata.dig('recording', 'transcription', 'cleaned_reason'),
+            dead_sess.metadata.dig('recording', 'transcription', 'call_quality')])
+      .to eq([nil, 'silent_speaker_channel', nil])
   ensure
     %w[APPLY CALL_SESSION_IDS].each { |k| prev_env&.key?(k) ? ENV[k] = prev_env[k] : ENV.delete(k) }
   end

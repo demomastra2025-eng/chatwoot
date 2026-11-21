@@ -81,7 +81,9 @@ class Llm::OpenRouterCapabilityResolver
         end
       end
 
-      zdr_reason = zdr_required_reason(endpoint_metadata, account: account, runtime_preferences: runtime_preferences)
+      zdr_reason = unless canonical_model == Llm::OpenRouterDecisionClient::SELF_HOSTED_MODEL
+                     zdr_required_reason(endpoint_metadata, account: account, runtime_preferences: runtime_preferences)
+                   end
       reasons << zdr_reason if zdr_reason.present?
 
       if embedding_feature?(feature_key)

@@ -136,7 +136,29 @@
       "TOOLS_USED": "Инструменты AI-агента",
       "TOOL_RUNNING": "выполняется",
       "TOOL_COMPLETED": "готово",
-      "TOOL_FAILED": "ошибка"
+      "TOOL_FAILED": "ошибка",
+      "QUALITY": {
+        "BADGE": "Оценка: {score}%",
+        "TITLE_WITH_SCORE": "Оценка звонка: {score}%",
+        "PASSED_SUMMARY": "({passed} из {total})",
+        "RED_FLAG_ALERT": "Критическое нарушение в разговоре — нужна проверка руководителя",
+        "STATUS_YES": "Да",
+        "STATUS_NO": "Нет",
+        "STATUS_NA": "Не требовалось",
+        "CRITERIA": {
+          "GREETING_AND_CLINIC": "Приветствие и представление",
+          "PATIENT_IDENTITY_AND_AGE": "Уточнение имени клиента",
+          "NEED_DISCOVERY": "Выявление сути обращения",
+          "SERVICE_AND_DOCTOR_PRESENTATION": "Подбор услуги или специалиста",
+          "PRICE_CLARITY": "Озвучивание точной стоимости",
+          "PREPARATION_AND_ADDRESS": "Условия, подготовка и адрес",
+          "CHOICE_WITHOUT_CHOICE_OFFER": "Предложение конкретных окон времени",
+          "OBJECTION_HANDLING": "Отработка сомнений и возражений",
+          "NEXT_STEP_FIXATION": "Фиксация записи или следующего шага",
+          "POLITE_CONFIDENT_TONE": "Доброжелательный и уверенный тон",
+          "CLOSING_COURTESY": "Вежливое завершение разговора"
+        }
+      }
     },
     "HEADER": {
       "BACK": "Назад",

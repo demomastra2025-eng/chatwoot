@@ -117,7 +117,29 @@
       "CALL_ENDED": "Call ended",
       "NOT_ANSWERED_YET": "Not answered yet",
       "THEY_ANSWERED": "They answered",
-      "YOU_ANSWERED": "You answered"
+      "YOU_ANSWERED": "You answered",
+      "QUALITY": {
+        "BADGE": "Бағасы: {score}%",
+        "TITLE_WITH_SCORE": "Қоңырау сапасы: {score}%",
+        "PASSED_SUMMARY": "({total} ішінен {passed})",
+        "RED_FLAG_ALERT": "Сөйлесуде өрескел бұзушылық бар — басшы тексеруі қажет",
+        "STATUS_YES": "Иә",
+        "STATUS_NO": "Жоқ",
+        "STATUS_NA": "Қажет емес",
+        "CRITERIA": {
+          "GREETING_AND_CLINIC": "Амандасу және таныстыру",
+          "PATIENT_IDENTITY_AND_AGE": "Клиенттің атын нақтылау",
+          "NEED_DISCOVERY": "Өтініш мәнін анықтау",
+          "SERVICE_AND_DOCTOR_PRESENTATION": "Қызметті немесе маманды таңдау",
+          "PRICE_CLARITY": "Нақты бағаны айту",
+          "PREPARATION_AND_ADDRESS": "Шарттар, дайындық және мекенжай",
+          "CHOICE_WITHOUT_CHOICE_OFFER": "Нақты уақыт терезелерін ұсыну",
+          "OBJECTION_HANDLING": "Күмән мен қарсылықты пысықтау",
+          "NEXT_STEP_FIXATION": "Жазылуды немесе келесі қадамды бекіту",
+          "POLITE_CONFIDENT_TONE": "Ізгі ниетті және сенімді үн",
+          "CLOSING_COURTESY": "Сыпайы қоштасу"
+        }
+      }
     },
     "HEADER": {
       "BACK": "Артқа",

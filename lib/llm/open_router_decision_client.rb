@@ -5,13 +5,16 @@ require 'net/http'
 require 'uri'
 require 'timeout'
 require_relative 'egress_guard'
+require_relative 'onelink_self_hosted_decider'
 
 # The native OpenRouter Decisions endpoint (/alpha/decisions). One call asks one question (criteria:, instructions:, sent as the
 # question "reason") or several questions at once (questions: { name => { criteria:, instructions: } }), and the model answers
 # every question with one of its criteria. Only bounded metadata comes back: the chosen keys, their confidence and probabilities,
 # the served model, the provider, the generation id and the usage; never prose, never the request.
 class Llm::OpenRouterDecisionClient
+  SELF_HOSTED_MODEL = Llm::OnelinkSelfHostedDecider::MODEL_ID
   SUPPORTED_MODELS = %w[
+    onelink/flash-v1.3
     perplexity/pplx-decider-v1.2 liquid/d1 liquid/d1-ultra typesafe/jev-1.14 cloudflare/clef
     respan/span-02 perplexity/pplx-decider-flash-v1.2 openai/gpt-6-luna-decisions
     inception/mercury-decide microsoft/microsoft-decision-1 microsoft/microsoft-decision-1-20261009
@@ -49,6 +52,7 @@ class Llm::OpenRouterDecisionClient
     # One question: criteria: + instructions:. Several questions: questions: { name => { criteria:, instructions: } }.
     def choose(state:, criteria: nil, instructions: nil, questions: nil, **options)
       questions = normalized_questions(criteria, instructions, questions)
+      options = Llm::OnelinkSelfHostedDecider.resolve_options(options)
       validate_request!(state, questions, options)
       uri = decision_uri(options[:api_base])
       request = build_request(uri, state, questions, options)
@@ -233,7 +237,7 @@ class Llm::OpenRouterDecisionClient
 
       base_path = uri.path.chomp('/').delete_suffix('/chat/completions').delete_suffix('/models')
       uri.path = case base_path
-                 when %r{/alpha/decisions\z} then base_path
+                 when Llm::OnelinkSelfHostedDecider::SELF_HOSTED_PATH then base_path
                  when %r{/v1\z} then "#{base_path.delete_suffix('/v1')}/alpha/decisions"
                  when %r{/api\z} then "#{base_path}/alpha/decisions"
                  else raise ArgumentError, 'Unsupported OpenRouter decision endpoint.'

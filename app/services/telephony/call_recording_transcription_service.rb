@@ -295,6 +295,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def update_call_and_message!(result, source:)
+    attach_call_quality!(result) if result['text'].present?
     transcript_ref = "call_recording_transcript:#{call_session.external_call_ref}"
     persist_call_transcript!(result, source, transcript_ref)
 
@@ -411,10 +412,21 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     message
   end
 
+  def attach_call_quality!(result)
+    existing = recording_metadata.dig('transcription', 'call_quality')
+    return result['call_quality'] = existing if existing.present? && !@force
+
+    quality = Telephony::CallQualityEvaluationService.new(
+      call_session: call_session, result: result, unanswered: unanswered_call?(result, call_session.metadata.to_h)
+    ).perform
+    result['call_quality'] = quality if quality.present?
+  end
+
   def voice_transcript_data(result, transcript_ref)
     { 'transcript_ref' => transcript_ref, 'transcript' => result['text'],
       'transcript_items' => result['transcript_items'], 'transcript_summary' => result['summary'],
-      'transcript_outcome' => result['outcome'], 'transcript_topics' => result['topics'] }
+      'transcript_outcome' => result['outcome'], 'transcript_topics' => result['topics'],
+      'call_quality' => result['call_quality'] }
   end
 
   def voice_message

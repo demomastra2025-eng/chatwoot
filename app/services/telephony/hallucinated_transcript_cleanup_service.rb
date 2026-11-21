@@ -180,7 +180,7 @@ class Telephony::HallucinatedTranscriptCleanupService
 
   def cleaned_transcription_fields(violation)
     { 'text' => '', 'transcript_items' => [], 'summary' => '', 'outcome' => 'no_answer', 'topics' => [],
-      'guard_reason' => violation['reason'], 'cleaned_at' => Time.current.iso8601,
+      'call_quality' => nil, 'guard_reason' => violation['reason'], 'cleaned_at' => Time.current.iso8601,
       'cleaned_reason' => violation['reason'], 'cleaned_stats' => violation['stats'] }
   end
 
@@ -191,7 +191,7 @@ class Telephony::HallucinatedTranscriptCleanupService
     message.with_lock do
       attrs = normalized_message_attrs(message.reload.content_attributes)
       (attrs['data'] ||= {}).merge!('transcript' => '', 'transcript_items' => [], 'transcript_summary' => '',
-                                    'transcript_outcome' => 'no_answer', 'transcript_topics' => [])
+                                    'transcript_outcome' => 'no_answer', 'transcript_topics' => [], 'call_quality' => nil)
       attrs['data']['recording'] = session.metadata['recording'] if session.metadata.is_a?(Hash) && session.metadata['recording'].present?
       message.update!(content_attributes: attrs)
     end

@@ -2107,6 +2107,7 @@ class Telephony::EventsIngestionService
       data['data']['transcript_summary'] = transcription['summary'] if transcription['summary'].present?
       data['data']['transcript_outcome'] = transcription['outcome'] if transcription['outcome'].present?
       data['data']['transcript_topics'] = transcription['topics'] if transcription['topics'].present?
+      data['data']['call_quality'] = transcription['call_quality'] if transcription['call_quality'].present?
     end
     data['data']['summary'] = call_session.summary if call_session.summary.present?
     data['data']['duration'] = call_session.duration_seconds if call_session.duration_seconds.present?

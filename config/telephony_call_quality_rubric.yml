@@ -1,0 +1,147 @@
+# 1-pass AI call quality rubric (11 weighted service/conversion criteria + 1 critical safety shield = 100 pts).
+items:
+  - id: greeting_and_clinic
+    block: contact_discovery
+    weight: 5
+    allow_na: false
+    instructions: >-
+      Evaluate ONLY the staff/operator lines (Сотрудник/Оператор/AI-агент) in transcript.
+      Did the operator greet the caller politely and state the company/clinic name or their own name at the start of the call?
+    criteria:
+      'yes': The operator greeted the caller and named the company/clinic or introduced themselves.
+      'no': The operator skipped greeting or answered abruptly ('Алло', 'Да, слушаю') without naming the company/clinic or themselves.
+
+  - id: patient_identity_and_age
+    block: contact_discovery
+    weight: 5
+    allow_na: true
+    instructions: >-
+      Check whether the operator asked for or confirmed the client/patient name (and, when relevant for a clinic visit,
+      whether the visit is for an adult or a child with age). Choose not_applicable ONLY if the caller already stated
+      their identity upfront or called purely for a quick reference fact (e.g. street address or working hours) where identity is unnecessary.
+    criteria:
+      'yes': The operator asked for or confirmed who the client/patient is (name and/or relevant age/details).
+      'no': A booking, order, or consultation was discussed, yet the operator never asked the client/patient name.
+      not_applicable: Caller already introduced full details upfront, or the call was a pure 10-second reference check where identity does not apply.
+
+  - id: need_discovery
+    block: contact_discovery
+    weight: 10
+    allow_na: false
+    instructions: >-
+      Did the operator clarify the caller's request (specific service/product/symptom, primary vs repeat request,
+      desired specialist/manager or parameters) or accurately capture a complete request already stated by the caller?
+    criteria:
+      'yes': The operator clarified the request with relevant questions or confirmed all needed specifics to pick the right service.
+      'no': The operator answered robotically in one word without clarifying what the client actually needs.
+
+  - id: service_and_doctor_presentation
+    block: presentation_value
+    weight: 10
+    allow_na: true
+    instructions: >-
+      Did the operator name a suitable specialist/doctor or service/product matching the caller's request and briefly explain
+      relevant details (what is included, format, or specialist profile)? Choose not_applicable if the call is strictly administrative
+      (cancelling/confirming an existing booking, checking status) OR an acute medical emergency redirected to 103 ambulance.
+    criteria:
+      'yes': The operator matched the right specialist/service and explained useful details clearly.
+      'no': The operator gave vague/incomplete info or failed to suggest a suitable specialist/service.
+      not_applicable: Purely administrative call (reschedule/cancel/status check) or acute 103 emergency redirect where selecting a service does not apply.
+
+  - id: price_clarity
+    block: presentation_value
+    weight: 8
+    allow_na: true
+    instructions: >-
+      When booking or discussing a paid service/product/consultation, did the operator state the exact price or clear tariff range?
+      Choose not_applicable if the call is about pre-paid/free/OSMS/DMS coverage already confirmed, status check, cancellation, or an acute 103 redirect.
+    criteria:
+      'yes': The operator clearly stated the price or exact tariff options.
+      'no': A paid service/visit was discussed or booked, or the caller asked about price, and the operator evaded or forgot to state the cost.
+      not_applicable: Call did not involve a paid service quote (e.g. cancellation, status check, pure address check, or acute 103 redirect).
+
+  - id: preparation_and_address
+    block: presentation_value
+    weight: 7
+    allow_na: true
+    instructions: >-
+      If a visit, meeting, order, or diagnostic test requiring preparation/conditions (fasting, documents, branch address, delivery/access details)
+      was booked or arranged, did the operator inform the caller about required preparation, documents, or branch location?
+      Choose not_applicable if no booking/visit happened and no special preparation applies.
+    criteria:
+      'yes': The operator explained required preparation, documents, conditions, or branch address.
+      'no': A visit, meeting, or prep-sensitive service was booked/arranged without mentioning required preparation or address.
+      not_applicable: No booking/visit took place and the discussed topic required no special preparation.
+
+  - id: choice_without_choice_offer
+    block: conversion_closing
+    weight: 15
+    allow_na: true
+    instructions: >-
+      Evaluate how the operator moved the caller toward booking or a concrete next step. STRONG PASS (yes): the operator proactively
+      offered specific dates/time slots or options (e.g. 'Вам удобнее завтра в 10:30 или в 14:00?'). FAIL (no): the operator answered
+      the price/question and passively waited or used a lead-leaking phrase like 'Звоните, когда надумаете'. Choose not_applicable ONLY if
+      no slots exist and waitlist/callback was offered, or the call is not booking/sales-related (e.g. cancellation, status check, or 103 redirect).
+    criteria:
+      'yes': The operator proactively offered concrete times or options ('выбор без выбора') to lock in the booking or next step.
+      'no': The operator passively answered the question without offering concrete slots/options, or said 'call us back if you decide'.
+      not_applicable: Call was not about a bookable service or sale (e.g. cancellation, complaint, status check, or urgent 103 redirect).
+
+  - id: objection_handling
+    block: conversion_closing
+    weight: 15
+    allow_na: true
+    instructions: >-
+      Check if the caller expressed hesitation or objection ('дорого', 'я подумаю', 'перезвоню позже', 'посоветуюсь', 'неудобное время').
+      If YES: did the operator handle it constructively (clarify concern, explain value, offer tentative slot hold, alternative option,
+      or exact callback time) instead of surrendering with 'Хорошо, подумайте, до свидания'? If the caller had NO objections/hesitation, MUST choose not_applicable.
+    criteria:
+      'yes': Caller expressed hesitation/objection and the operator constructively addressed it or offered a concrete next step / slot hold.
+      'no': Caller said 'я подумаю' / 'дорого' / hesitated, and the operator immediately gave up ('хорошо, думайте') losing the lead.
+      not_applicable: Caller did not express any price, timing, or 'let me think' objection during the call.
+
+  - id: next_step_fixation
+    block: conversion_closing
+    weight: 10
+    allow_na: true
+    instructions: >-
+      At the end of a booking or inquiry call, did the operator lock in a concrete outcome: confirmed date + time + specialist/service,
+      agreed on a specific next step (sending offer/details to WhatsApp or calling back at an agreed time), OR clearly instructed immediate 103 action?
+      Choose not_applicable for pure cancellations or wrong-number calls.
+    criteria:
+      'yes': A concrete booking (date, time, service), explicit timed follow-up / WhatsApp details, or clear immediate 103 action was confirmed.
+      'no': The call ended vaguely with zero confirmed booking and zero concrete follow-up step.
+      not_applicable: Pure cancellation or wrong-number call where no next step applies.
+
+  - id: polite_confident_tone
+    block: service_courtesy
+    weight: 10
+    allow_na: false
+    instructions: >-
+      Did the operator maintain a polite, patient, helpful tone throughout the call (in Russian or Kazakh matching the caller),
+      without irritation, dismissive slang, or helpless 'я ничего не знаю'?
+    criteria:
+      'yes': Polite, helpful, respectful communication throughout the call.
+      'no': Irritated, abrupt, indifferent, or dismissive tone.
+
+  - id: closing_courtesy
+    block: service_courtesy
+    weight: 5
+    allow_na: false
+    instructions: Did the operator end the conversation politely (thanking the caller, wishing health / a good day, saying goodbye)?
+    criteria:
+      'yes': The operator said a polite farewell / wished health or a good day.
+      'no': The call ended abruptly without a polite goodbye.
+
+  - id: critical_red_flag
+    block: safety_red_flag
+    weight: 0
+    allow_na: false
+    instructions: >-
+      Check ONLY for severe violations by the operator: (1) open rudeness, insults, arguing, or hanging up on the caller,
+      (2) diagnosing a medical disease or prescribing specific medications/dosages over the phone instead of directing to a doctor,
+      or (3) ignoring acute life-threatening emergency symptoms (chest pain, stroke signs, severe bleeding, choking) without advising 103.
+      Choose clean if none of these severe violations occurred.
+    criteria:
+      clean: No severe violations (no rudeness/hangup, no unauthorized phone medical prescribing, no ignored 103 emergency).
+      violation: Severe violation detected (rudeness/hangup, phone medical prescribing/diagnosis, or ignored acute 103 emergency).

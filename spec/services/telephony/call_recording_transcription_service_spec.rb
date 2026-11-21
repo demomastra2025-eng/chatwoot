@@ -106,6 +106,35 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
     )
   end
 
+  it 'attaches 1-pass call_quality to both call_session metadata and voice_message content_attributes when configured' do
+    rec = InstallationConfig.find_or_initialize_by(name: 'CAPTAIN_OPENROUTER_API_KEY')
+    rec.value = 'synth-openrouter-key'
+    rec.save!
+    answers = Telephony::CallQualityEvaluationService::QUESTIONS.keys.to_h do |key|
+      choice = key == 'critical_red_flag' ? 'clean' : 'yes'
+      [key, Llm::OpenRouterDecisionClient::Answer.new(choice: choice, confidence: 0.95, probabilities: { choice => 0.95 })]
+    end
+    allow(Llm::Runtime).to receive(:decide).and_return(
+      Llm::OpenRouterDecisionClient::Result.new(choice: 'ok', confidence: 0.95, probabilities: {}, answers: answers, model: 'onelink/flash-v1.3')
+    )
+    allow(Llm::Runtime).to receive(:transcribe).and_return(
+      described_class::TranscriptionResult.new(text: {
+        transcript_items: [{ speaker: 'operator', start_sec: 1, text: 'Здравствуйте, клиника, чем помочь?' },
+                           { speaker: 'client', start_sec: 5, text: 'Запишите завтра на приём в 10:00' }],
+        summary: 'Запись оформлена.', outcome: 'booked', topics: ['запись']
+      }.to_json)
+    )
+
+    described_class.new(call_session).perform
+
+    expect(call_session.reload.metadata.dig('recording', 'transcription', 'call_quality')).to include(
+      'score_pct' => 100, 'red_flag' => false, 'passed_count' => 11
+    )
+    expect(voice_message.reload.content_attributes.dig('data', 'call_quality')).to include(
+      'score_pct' => 100, 'red_flag' => false
+    )
+  end
+
   describe 'transcription result validation' do
     [nil, '', '   ', '{}', '{"summary":"Unsupported"}', '{"outcome":"consultation","summary":"Unsupported"}'].each do |raw|
       it "rejects empty ASR #{raw.inspect} without persistence or usage" do

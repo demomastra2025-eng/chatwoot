@@ -168,6 +168,20 @@ const transcriptSummary = computed(() =>
     ? data.value?.transcriptSummary || recordingTranscription.value?.summary
     : ''
 );
+const CALL_QUALITY_KEYS = new Set([
+  'GREETING_AND_CLINIC',
+  'PATIENT_IDENTITY_AND_AGE',
+  'NEED_DISCOVERY',
+  'SERVICE_AND_DOCTOR_PRESENTATION',
+  'PRICE_CLARITY',
+  'PREPARATION_AND_ADDRESS',
+  'CHOICE_WITHOUT_CHOICE_OFFER',
+  'OBJECTION_HANDLING',
+  'NEXT_STEP_FIXATION',
+  'POLITE_CONFIDENT_TONE',
+  'CLOSING_COURTESY',
+]);
+
 const transcriptTopics = computed(() =>
   hasSpeechAnalysis.value
     ? data.value?.transcriptTopics || recordingTranscription.value?.topics || []
@@ -408,6 +422,67 @@ const aiVoiceState = computed(() => aiVoice.value?.state?.toString());
 const timelineMessagesEnabled = computed(
   () => isAiVoice.value && Boolean(aiVoice.value?.timelineMessagesEnabled)
 );
+
+const callQuality = computed(() => {
+  if (!hasSpeechAnalysis.value || timelineMessagesEnabled.value) return null;
+  const raw =
+    data.value?.callQuality ||
+    data.value?.call_quality ||
+    recordingTranscription.value?.callQuality ||
+    recordingTranscription.value?.call_quality;
+  if (!raw || typeof raw !== 'object') return null;
+
+  const rawScore = Number(raw.scorePct ?? raw.score_pct);
+  if (!Number.isFinite(rawScore)) return null;
+
+  const scorePct = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const redFlag = Boolean(raw.redFlag ?? raw.red_flag);
+  const rawItems = Array.isArray(raw.items) ? raw.items : [];
+  const items = rawItems.flatMap(entry => {
+    const i18nKey = entry?.key?.toString?.()?.toUpperCase?.() || '';
+    if (!CALL_QUALITY_KEYS.has(i18nKey)) return [];
+    return [
+      { key: entry.key, i18nKey, choice: entry.choice?.toString?.() || 'no' },
+    ];
+  });
+  const passedCount = Number(raw.passedCount ?? raw.passed_count ?? 0);
+  const applicableCount = Number(
+    raw.applicableCount ?? raw.applicable_count ?? 0
+  );
+
+  return {
+    scorePct,
+    redFlag,
+    items,
+    passedCount: Number.isFinite(passedCount) ? passedCount : 0,
+    applicableCount: Number.isFinite(applicableCount) ? applicableCount : 0,
+  };
+});
+
+const callQualityBadgeClass = computed(() => {
+  if (!callQuality.value) return '';
+  if (callQuality.value.redFlag || callQuality.value.scorePct < 55) {
+    return 'bg-n-ruby-3 text-n-ruby-11';
+  }
+  if (callQuality.value.scorePct < 80) {
+    return 'bg-n-amber-3 text-n-amber-11';
+  }
+  return 'bg-n-teal-3 text-n-teal-11';
+});
+
+const callQualityStatusKey = choice => {
+  if (choice === 'yes') return 'CONVERSATION.VOICE_CALL.QUALITY.STATUS_YES';
+  if (choice === 'not_applicable') {
+    return 'CONVERSATION.VOICE_CALL.QUALITY.STATUS_NA';
+  }
+  return 'CONVERSATION.VOICE_CALL.QUALITY.STATUS_NO';
+};
+
+const callQualityStatusClass = choice => {
+  if (choice === 'yes') return 'text-n-teal-11';
+  if (choice === 'not_applicable') return 'text-n-slate-10';
+  return 'text-n-ruby-11';
+};
 const showTools = computed(
   () => !timelineMessagesEnabled.value && tools.value.length > 0
 );
@@ -880,9 +955,27 @@ const handleJoinCall = async () => {
             <i class="i-ph-waveform text-sm" />
             {{ $t('CONVERSATION.VOICE_CALL.TRANSCRIPT') }}
           </span>
-          <i
-            class="voice-call-recording-accordion__chevron i-ph-caret-down text-sm text-n-slate-10 transition-transform"
-          />
+          <span class="flex items-center gap-2">
+            <span
+              v-if="callQuality"
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium tabular-nums"
+              :class="callQualityBadgeClass"
+              data-testid="voice-call-quality-badge"
+            >
+              <i
+                v-if="callQuality.redFlag"
+                class="i-ph-warning-circle text-xs"
+              />
+              {{
+                $t('CONVERSATION.VOICE_CALL.QUALITY.BADGE', {
+                  score: callQuality.scorePct,
+                })
+              }}
+            </span>
+            <i
+              class="voice-call-recording-accordion__chevron i-ph-caret-down text-sm text-n-slate-10 transition-transform"
+            />
+          </span>
         </summary>
         <div class="px-2 pb-2">
           <AudioChip
@@ -913,6 +1006,72 @@ const handleJoinCall = async () => {
               >
             </div>
           </div>
+          <details
+            v-if="callQuality"
+            class="group mx-2 mb-2 overflow-hidden rounded-lg bg-n-alpha-2"
+            data-testid="voice-call-quality-details"
+          >
+            <summary
+              class="flex cursor-pointer select-none items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium text-n-slate-12"
+            >
+              <span class="flex min-w-0 items-center gap-1.5 tabular-nums">
+                <span class="truncate">
+                  {{
+                    $t('CONVERSATION.VOICE_CALL.QUALITY.TITLE_WITH_SCORE', {
+                      score: callQuality.scorePct,
+                    })
+                  }}
+                </span>
+                <span
+                  v-if="callQuality.applicableCount > 0"
+                  class="shrink-0 font-normal text-n-slate-11"
+                >
+                  {{
+                    $t('CONVERSATION.VOICE_CALL.QUALITY.PASSED_SUMMARY', {
+                      passed: callQuality.passedCount,
+                      total: callQuality.applicableCount,
+                    })
+                  }}
+                </span>
+              </span>
+              <Icon
+                icon="i-lucide-chevron-down"
+                class="h-3.5 w-3.5 shrink-0 text-n-slate-9 transition-transform group-open:rotate-180"
+              />
+            </summary>
+            <div
+              v-if="callQuality.redFlag || callQuality.items.length"
+              class="space-y-1 border-t border-n-weak px-2.5 py-2 text-xs"
+            >
+              <div
+                v-if="callQuality.redFlag"
+                class="mb-1.5 rounded bg-n-ruby-3 px-2 py-1 font-medium text-n-ruby-11"
+                data-testid="voice-call-quality-red-flag"
+              >
+                {{ $t('CONVERSATION.VOICE_CALL.QUALITY.RED_FLAG_ALERT') }}
+              </div>
+              <div
+                v-for="item in callQuality.items"
+                :key="item.key"
+                class="flex items-start justify-between gap-3 py-0.5"
+                data-testid="voice-call-quality-item"
+              >
+                <span class="text-n-slate-12">
+                  {{
+                    $t(
+                      `CONVERSATION.VOICE_CALL.QUALITY.CRITERIA.${item.i18nKey}`
+                    )
+                  }}
+                </span>
+                <span
+                  class="shrink-0 font-medium tabular-nums"
+                  :class="callQualityStatusClass(item.choice)"
+                >
+                  {{ $t(callQualityStatusKey(item.choice)) }}
+                </span>
+              </div>
+            </div>
+          </details>
           <div
             v-if="!timelineMessagesEnabled && dialogueTurns.length"
             class="space-y-2 px-2 pb-2"
@@ -1029,6 +1188,14 @@ const handleJoinCall = async () => {
 }
 
 [data-voice-tool-trace-panel] > summary::marker {
+  content: '';
+}
+
+[data-testid='voice-call-quality-details'] > summary::-webkit-details-marker {
+  display: none;
+}
+
+[data-testid='voice-call-quality-details'] > summary::marker {
   content: '';
 }
 
