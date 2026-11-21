@@ -293,31 +293,70 @@ const SORT_OPTIONS = {
 const sortAscending = (valueA, valueB) => valueA - valueB;
 const sortDescending = (valueA, valueB) => valueB - valueA;
 
-const getLastNonActivityMessage = conversation => {
-  const apiMessage =
-    conversation.last_non_activity_message ||
-    conversation.lastNonActivityMessage;
+const isActivityMessage = message =>
+  message?.message_type === MESSAGE_TYPE.ACTIVITY ||
+  message?.message_type === 'activity' ||
+  message?.messageType === MESSAGE_TYPE.ACTIVITY ||
+  message?.messageType === 'activity';
 
-  if (apiMessage?.created_at) {
-    return apiMessage;
-  }
+const isSortEligibleMessage = message =>
+  Boolean(message) &&
+  !message.private &&
+  !isActivityMessage(message) &&
+  (timestampInSeconds(message.created_at ?? message.createdAt) ?? 0) > 0;
 
-  const messages = Array.isArray(conversation.messages)
-    ? conversation.messages
-    : [];
+export const getLastNonActivityMessage = (
+  conversation,
+  messages = conversation?.messages
+) => {
+  if (!conversation) return undefined;
 
-  return [...messages]
-    .reverse()
-    .find(
-      message =>
-        message.message_type !== MESSAGE_TYPE.ACTIVITY && !message.private
+  const messageList = Array.isArray(messages) ? messages : [];
+  const candidates = [
+    conversation.lastNonActivityMessage,
+    conversation.last_non_activity_message,
+    ...messageList,
+  ].filter(isSortEligibleMessage);
+
+  let latestMessage;
+  let latestTimestamp = -Infinity;
+
+  candidates.forEach(candidate => {
+    const candidateTimestamp = timestampInSeconds(
+      candidate.created_at ?? candidate.createdAt
     );
+    if (candidateTimestamp > latestTimestamp) {
+      latestMessage = candidate;
+      latestTimestamp = candidateTimestamp;
+      return;
+    }
+    if (candidateTimestamp === latestTimestamp && latestMessage) {
+      const candidateId = Number(candidate.id);
+      const latestId = Number(latestMessage.id);
+      const canCompareNumericIds =
+        candidate.id !== undefined &&
+        candidate.id !== null &&
+        latestMessage.id !== undefined &&
+        latestMessage.id !== null &&
+        Number.isFinite(candidateId) &&
+        Number.isFinite(latestId) &&
+        candidateId !== latestId;
+
+      if (canCompareNumericIds ? candidateId > latestId : true) {
+        latestMessage = candidate;
+      }
+    }
+  });
+
+  return latestMessage;
 };
 
 const lastMessageAt = conversation => {
+  const lastMessage = getLastNonActivityMessage(conversation);
   return (
-    getLastNonActivityMessage(conversation)?.created_at ||
-    conversation.created_at
+    timestampInSeconds(lastMessage?.created_at ?? lastMessage?.createdAt) ||
+    timestampInSeconds(conversation?.created_at ?? conversation?.createdAt) ||
+    0
   );
 };
 
@@ -329,7 +368,10 @@ const sortConfig = {
     getSortOrderFunction(sortDirection)(lastMessageAt(a), lastMessageAt(b)),
 
   sortOnLastActivityAt: (a, b, sortDirection) =>
-    getSortOrderFunction(sortDirection)(a.last_activity_at, b.last_activity_at),
+    getSortOrderFunction(sortDirection)(
+      timestampInSeconds(a?.last_activity_at ?? a?.lastActivityAt) ?? 0,
+      timestampInSeconds(b?.last_activity_at ?? b?.lastActivityAt) ?? 0
+    ),
 
   sortOnCreatedAt: (a, b, sortDirection) =>
     getSortOrderFunction(sortDirection)(a.created_at, b.created_at),

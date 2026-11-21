@@ -891,4 +891,214 @@ describe('#mutations', () => {
       expect(state.allConversations[0].messages).toEqual([]);
     });
   });
+
+  describe('realtime last_non_activity_message synchronization', () => {
+    const AT_0956 = 1732179360;
+    const AT_1146 = 1732185960;
+
+    it.each([
+      ['incoming', 0],
+      ['outgoing', 1],
+      ['template', 3],
+    ])(
+      'updates last_non_activity_message, lastNonActivityMessage, and last_activity_at on ADD_MESSAGE for %s (%s)',
+      (_label, messageType) => {
+        const oldMessage = {
+          id: 10,
+          conversation_id: 11,
+          created_at: AT_0956,
+          message_type: 0,
+        };
+        const state = {
+          selectedChatId: null,
+          allConversations: [
+            {
+              id: 11,
+              last_activity_at: AT_0956,
+              last_non_activity_message: oldMessage,
+              lastNonActivityMessage: oldMessage,
+              messages: [oldMessage],
+            },
+          ],
+        };
+        const freshMessage = {
+          id: 25,
+          conversation_id: 11,
+          created_at: AT_1146,
+          message_type: messageType,
+          private: false,
+          content: 'Realtime update',
+        };
+
+        mutations[types.ADD_MESSAGE](state, freshMessage);
+
+        expect(state.allConversations[0].last_non_activity_message).toEqual(
+          freshMessage
+        );
+        expect(state.allConversations[0].lastNonActivityMessage).toEqual(
+          freshMessage
+        );
+        expect(state.allConversations[0].last_activity_at).toBe(AT_1146);
+      }
+    );
+
+    it('does not overwrite last_non_activity_message on private notes or activity messages in ADD_MESSAGE', () => {
+      const publicMessage = {
+        id: 10,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 0,
+      };
+      const state = {
+        selectedChatId: null,
+        allConversations: [
+          {
+            id: 11,
+            last_activity_at: AT_0956,
+            last_non_activity_message: publicMessage,
+            messages: [publicMessage],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE](state, {
+        id: 26,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 1,
+        private: true,
+        content: 'Internal note',
+      });
+      mutations[types.ADD_MESSAGE](state, {
+        id: 27,
+        conversation_id: 11,
+        created_at: AT_1146 + 10,
+        message_type: 2,
+        private: false,
+        content: 'Conversation assigned',
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        publicMessage
+      );
+      expect(state.allConversations[0].last_activity_at).toBe(AT_1146 + 10);
+    });
+
+    it.each([
+      ['incoming', 0],
+      ['outgoing', 1],
+      ['template', 3],
+    ])(
+      'updates communication_thread last_non_activity_message on ADD_MESSAGE_TO_CHAT for %s (%s) while ignoring private/activity',
+      (_label, messageType) => {
+        const oldMessage = {
+          id: 10,
+          conversation_id: 11,
+          communication_thread_id: 7,
+          inbox_id: 101,
+          created_at: AT_0956,
+          message_type: 0,
+        };
+        const state = {
+          selectedChatId: null,
+          selectedChatType: null,
+          attachments: {},
+          allConversations: [
+            {
+              id: 7,
+              is_communication_thread: true,
+              conversation_ids: [11],
+              channels: [{ conversation_id: 11, inbox_id: 101 }],
+              last_activity_at: AT_0956,
+              last_non_activity_message: oldMessage,
+              messages: [oldMessage],
+            },
+          ],
+        };
+        const freshMessage = {
+          id: 30,
+          conversation_id: 11,
+          communication_thread_id: 7,
+          inbox_id: 101,
+          created_at: AT_1146,
+          message_type: messageType,
+          private: false,
+          content: 'Thread message',
+        };
+
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 7,
+          message: freshMessage,
+        });
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 7,
+          message: {
+            id: 31,
+            conversation_id: 11,
+            communication_thread_id: 7,
+            inbox_id: 101,
+            created_at: AT_1146 + 20,
+            message_type: 1,
+            private: true,
+          },
+        });
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 7,
+          message: {
+            id: 32,
+            conversation_id: 11,
+            communication_thread_id: 7,
+            inbox_id: 101,
+            created_at: AT_1146 + 30,
+            message_type: 2,
+          },
+        });
+
+        expect(state.allConversations[0].last_non_activity_message).toEqual(
+          freshMessage
+        );
+        expect(state.allConversations[0].last_activity_at).toBe(AT_1146 + 30);
+      }
+    );
+
+    it('keeps a newer in-store last_non_activity_message when UPDATE_CONVERSATION carries a stale one', () => {
+      const freshMessage = {
+        id: 55,
+        conversation_id: 11,
+        created_at: AT_1146,
+        message_type: 0,
+      };
+      const staleMessage = {
+        id: 10,
+        conversation_id: 11,
+        created_at: AT_0956,
+        message_type: 0,
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 100,
+            conversation_ids: [11],
+            channels: [{ conversation_id: 11, inbox_id: 101 }],
+            last_non_activity_message: freshMessage,
+            messages: [freshMessage],
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 7,
+        is_communication_thread: true,
+        updated_at: 105,
+        last_non_activity_message: staleMessage,
+        channels: [{ conversation_id: 11, inbox_id: 101 }],
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toEqual(
+        freshMessage
+      );
+    });
+  });
 });

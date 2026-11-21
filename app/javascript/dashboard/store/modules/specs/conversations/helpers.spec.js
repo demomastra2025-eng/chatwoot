@@ -1,3 +1,4 @@
+import { MESSAGE_TYPE } from 'shared/constants/messages';
 import {
   findPendingMessageIndex,
   applyPageFilters,
@@ -7,6 +8,8 @@ import {
   filterByUnread,
   filterByUnattended,
   applyRoleFilter,
+  getLastNonActivityMessage,
+  sortComparator,
 } from '../../conversations/helpers';
 
 const conversationList = [
@@ -388,5 +391,124 @@ describe('#applyRoleFilter', () => {
         1
       )
     ).toBe(true);
+  });
+});
+
+describe('#getLastNonActivityMessage and #sortComparator', () => {
+  const AT_0850 = 1732175400;
+  const AT_0956 = 1732179360;
+  const AT_1030 = 1732181400;
+  const AT_1146 = 1732185960;
+
+  it('selects a newer WebSocket message in messages (11:46) over stale apiMessage (09:56) and sorts it above an older chat', () => {
+    const staleApiChatWithFreshWsMessage = {
+      id: 1,
+      created_at: AT_0850,
+      last_non_activity_message: {
+        id: 101,
+        created_at: AT_0956,
+        message_type: MESSAGE_TYPE.INCOMING,
+        private: false,
+      },
+      messages: [
+        {
+          id: 101,
+          created_at: AT_0956,
+          message_type: MESSAGE_TYPE.INCOMING,
+          private: false,
+        },
+        {
+          id: 205,
+          created_at: AT_1146,
+          message_type: MESSAGE_TYPE.INCOMING,
+          private: false,
+        },
+      ],
+    };
+    const otherChatAt1030 = {
+      id: 2,
+      created_at: AT_0850,
+      last_non_activity_message: {
+        id: 150,
+        created_at: AT_1030,
+        message_type: MESSAGE_TYPE.INCOMING,
+        private: false,
+      },
+      messages: [],
+    };
+
+    expect(getLastNonActivityMessage(staleApiChatWithFreshWsMessage)?.id).toBe(
+      205
+    );
+
+    const sorted = [otherChatAt1030, staleApiChatWithFreshWsMessage].sort(
+      (a, b) => sortComparator(a, b, 'last_activity_at_desc')
+    );
+    expect(sorted.map(chat => chat.id)).toEqual([1, 2]);
+
+    const sortedLatest = [otherChatAt1030, staleApiChatWithFreshWsMessage].sort(
+      (a, b) => sortComparator(a, b, 'latest')
+    );
+    expect(sortedLatest.map(chat => chat.id)).toEqual([1, 2]);
+  });
+
+  it('ignores private notes and activity messages in both apiMessage and messages', () => {
+    const conversation = {
+      id: 3,
+      created_at: AT_0850,
+      last_non_activity_message: {
+        id: 99,
+        created_at: AT_1146,
+        message_type: MESSAGE_TYPE.ACTIVITY,
+      },
+      messages: [
+        {
+          id: 50,
+          created_at: AT_0956,
+          message_type: MESSAGE_TYPE.OUTGOING,
+          private: false,
+        },
+        {
+          id: 51,
+          created_at: AT_1146,
+          message_type: MESSAGE_TYPE.OUTGOING,
+          private: true,
+        },
+        {
+          id: 52,
+          created_at: AT_1146,
+          message_type: 'activity',
+          private: false,
+        },
+      ],
+    };
+
+    expect(getLastNonActivityMessage(conversation)?.id).toBe(50);
+  });
+
+  it('normalizes millisecond and ISO timestamps against unix seconds and tie-breaks deterministically', () => {
+    const conversation = {
+      id: 4,
+      created_at: AT_0850,
+      lastNonActivityMessage: {
+        id: 10,
+        created_at: AT_0956 * 1000,
+        message_type: MESSAGE_TYPE.INCOMING,
+      },
+      messages: [
+        {
+          id: 11,
+          created_at: new Date(AT_1146 * 1000).toISOString(),
+          message_type: MESSAGE_TYPE.TEMPLATE,
+        },
+        {
+          id: 12,
+          created_at: AT_1146,
+          message_type: MESSAGE_TYPE.OUTGOING,
+        },
+      ],
+    };
+
+    expect(getLastNonActivityMessage(conversation)?.id).toBe(12);
   });
 });

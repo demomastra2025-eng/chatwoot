@@ -122,6 +122,47 @@ describe('#getters', () => {
       ).toEqual([eventFirstThread, messageFirstThread]);
     });
 
+    it('reorders conversations and communication_threads immediately when a newer WS message arrives without mutating apiMessage first', () => {
+      const chatAt1030 = {
+        id: 1,
+        created_at: 1732170000,
+        last_activity_at: 1732181400,
+        last_non_activity_message: {
+          id: 10,
+          created_at: 1732181400,
+          message_type: MESSAGE_TYPE.INCOMING,
+        },
+        messages: [],
+      };
+      const chatWithWsMessageAt1146 = {
+        id: 2,
+        created_at: 1732170000,
+        last_activity_at: 1732185960,
+        last_non_activity_message: {
+          id: 9,
+          created_at: 1732179360,
+          message_type: MESSAGE_TYPE.INCOMING,
+        },
+        messages: [
+          {
+            id: 20,
+            created_at: 1732185960,
+            message_type: MESSAGE_TYPE.INCOMING,
+            private: false,
+          },
+        ],
+      };
+
+      expect(
+        getters
+          .getAllConversations({
+            allConversations: [chatAt1030, chatWithWsMessageAt1146],
+            chatSortFilter: 'last_activity_at_desc',
+          })
+          .map(chat => chat.id)
+      ).toEqual([2, 1]);
+    });
+
     it('returns conversations ordered by createdAt in descending order if chatStatusFilter = created_at_desc', () => {
       const state = {
         allConversations: [...conversations],

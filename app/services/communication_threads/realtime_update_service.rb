@@ -67,10 +67,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     groups = recipient_groups(account, links, source_conversation)
     return if groups.empty?
 
-    read_states = batch_read_states(account, links)
-    preload_conversation_directional_timestamps(account, links)
-    preload_meta_ad_referrals(account, links)
-    preload_call_conversation_ids(account, links)
+    read_states = preload_broadcast_context(communication_thread, links)
     groups.each_value do |group|
       payload = recipient_payload(communication_thread, group[:links], source_conversation, message, read_states)
       group[:users].each { |user| members_by_payload[payload] << user.pubsub_token }
@@ -91,6 +88,15 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     CommunicationThreads::RealtimeRecipientGroups.new(account: account, links: links, source_conversation: source_conversation).perform
   end
 
+  def preload_broadcast_context(communication_thread, links)
+    account = communication_thread.account
+    preload_conversation_directional_timestamps(account, links)
+    preload_last_non_activity_messages(communication_thread, links)
+    preload_meta_ad_referrals(account, links)
+    preload_call_conversation_ids(account, links)
+    batch_read_states(account, links)
+  end
+
   def batch_read_states(account, links)
     Conversations::SharedUnreadStateBatchPreloader.new(account: account, conversation_ids: links.map(&:conversation_id)).perform
   end
@@ -106,7 +112,10 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
 
   def realtime_payload(communication_thread, links, shared_payload, read_states)
     channels = channel_payloads(communication_thread, links, read_states)
-    shared_payload.merge(user_thread_state_payload(channels))
+    shared_payload.merge(
+      user_thread_state_payload(channels),
+      last_non_activity_message: last_non_activity_message_payload(communication_thread, links, read_states)
+    )
   end
 
   def thread_identity_payload(communication_thread, links, source_conversation)
@@ -202,6 +211,35 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
       unread_counts: read_states.unread_counts, last_incoming_message_timestamps: @last_incoming_message_timestamps,
       last_seen_timestamps: read_states.last_seen_timestamps
     ).perform
+  end
+
+  def preload_last_non_activity_messages(communication_thread, links)
+    conversation_ids = links.filter_map(&:conversation_id).uniq
+    return @last_non_activity_messages_by_conversation_id = {} if conversation_ids.empty?
+
+    scope = non_activity_public_messages_scope(communication_thread, conversation_ids)
+    messages = scope.select('DISTINCT ON (messages.conversation_id) messages.*')
+                    .reorder(Arel.sql('messages.conversation_id, messages.created_at DESC, messages.id DESC'))
+                    .preload(:sender, :attachments, inbox: :channel, conversation: [:contact_inbox, :communication_thread, :campaign])
+                    .to_a
+    @last_non_activity_messages_by_conversation_id = messages.index_by(&:conversation_id)
+  end
+
+  def non_activity_public_messages_scope(communication_thread, conversation_ids)
+    scope = Message.where(account_id: communication_thread.account_id, conversation_id: conversation_ids, private: false)
+                   .where.not(message_type: Message.message_types[:activity])
+    return scope unless communication_thread.session_started_at?
+
+    scope.where('messages.created_at >= ?', communication_thread.session_started_at)
+  end
+
+  def last_non_activity_message_payload(communication_thread, links, read_states)
+    messages = links.filter_map { |link| (@last_non_activity_messages_by_conversation_id || {})[link.conversation_id] }
+    latest = messages.max_by { |candidate| [candidate.created_at, candidate.id] }
+    return if latest.blank?
+
+    unread_count = read_states.unread_counts.fetch(latest.conversation_id, 0)
+    latest.push_event_data(conversation_unread_count: unread_count).merge(communication_thread_id: communication_thread.display_id)
   end
 
   def preload_conversation_directional_timestamps(account, links)

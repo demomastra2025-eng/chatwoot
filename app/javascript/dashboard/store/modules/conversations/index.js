@@ -334,6 +334,93 @@ const messageLookupKeys = message => {
   return keys;
 };
 
+const PUBLIC_NON_ACTIVITY_MESSAGE_TYPES = new Set([
+  MESSAGE_TYPE.INCOMING,
+  MESSAGE_TYPE.OUTGOING,
+  MESSAGE_TYPE.TEMPLATE,
+  'incoming',
+  'outgoing',
+  'template',
+]);
+
+const isActivityMessage = message =>
+  message?.message_type === MESSAGE_TYPE.ACTIVITY ||
+  message?.message_type === 'activity' ||
+  message?.messageType === MESSAGE_TYPE.ACTIVITY ||
+  message?.messageType === 'activity';
+
+const isPublicNonActivityMessage = message => {
+  if (!message || message.private || isActivityMessage(message)) return false;
+  const messageType = message.message_type ?? message.messageType;
+  return (
+    messageType === undefined ||
+    PUBLIC_NON_ACTIVITY_MESSAGE_TYPES.has(messageType)
+  );
+};
+
+const sameMessageIdentity = (leftMessage, rightMessage) => {
+  if (!leftMessage || !rightMessage) return false;
+  const leftKeys = messageLookupKeys(leftMessage);
+  if (!leftKeys.length) return false;
+  const rightKeySet = new Set(messageLookupKeys(rightMessage));
+  return leftKeys.some(key => rightKeySet.has(key));
+};
+
+const updateLastNonActivityMessage = (chat, message) => {
+  if (!chat || !isPublicNonActivityMessage(message)) return;
+
+  const incomingTimestamp = normalizedTimelineTimestamp(
+    message.created_at ?? message.createdAt
+  );
+  if (!incomingTimestamp) return;
+
+  const hasExplicitMessageType =
+    (message.message_type ?? message.messageType) !== undefined;
+  const hasSnakeKey = Object.prototype.hasOwnProperty.call(
+    chat,
+    'last_non_activity_message'
+  );
+  const hasCamelKey = Object.prototype.hasOwnProperty.call(
+    chat,
+    'lastNonActivityMessage'
+  );
+  if (!hasExplicitMessageType && !hasSnakeKey && !hasCamelKey) return;
+
+  const current = chat.last_non_activity_message || chat.lastNonActivityMessage;
+  const currentTimestamp = normalizedTimelineTimestamp(
+    current?.created_at ?? current?.createdAt
+  );
+  const shouldReplace =
+    !current ||
+    !isPublicNonActivityMessage(current) ||
+    sameMessageIdentity(current, message) ||
+    incomingTimestamp >= currentTimestamp;
+
+  if (!shouldReplace) return;
+
+  chat.last_non_activity_message = message;
+  if (hasCamelKey) {
+    chat.lastNonActivityMessage = message;
+  }
+};
+
+const updateLastActivityTimestamp = (chat, message) => {
+  if (!chat) return;
+
+  const nextActivityAt = Math.max(
+    normalizedTimelineTimestamp(chat.last_activity_at),
+    normalizedTimelineTimestamp(message?.conversation?.last_activity_at),
+    messageTimestamp(message)
+  );
+  if (
+    nextActivityAt > 0 &&
+    (Object.prototype.hasOwnProperty.call(chat, 'last_activity_at') ||
+      message?.conversation?.last_activity_at)
+  ) {
+    chat.last_activity_at = nextActivityAt;
+  }
+};
+
 const registerMessageIdentity = (indexByIdentity, message, index) => {
   messageIdentityKeys(message).forEach(key => {
     indexByIdentity.set(key, index);
@@ -782,11 +869,13 @@ export const mutations = {
 
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
     updateDirectionalMessageTimestamp(chat, message);
+    let resolvedMessage = message;
     if (pendingMessageIndex !== -1) {
-      chat.messages[pendingMessageIndex] = preserveProviderConfirmation(
+      resolvedMessage = preserveProviderConfirmation(
         chat.messages[pendingMessageIndex],
         message
       );
+      chat.messages[pendingMessageIndex] = resolvedMessage;
     } else {
       chat.messages.push(message);
       const { conversation: { unread_count: unreadCount = 0 } = {} } = message;
@@ -798,10 +887,12 @@ export const mutations = {
         emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE);
       }
     }
+    updateLastNonActivityMessage(chat, resolvedMessage);
+    updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
     chat.timestamp = Math.max(
       normalizedTimelineTimestamp(chat.timestamp),
-      messageTimestamp(message)
+      messageTimestamp(resolvedMessage)
     );
   },
 
@@ -822,19 +913,23 @@ export const mutations = {
     chat.messages ||= [];
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
     updateDirectionalMessageTimestamp(chat, message);
+    let resolvedMessage = message;
     if (pendingMessageIndex !== -1) {
-      chat.messages[pendingMessageIndex] = preserveProviderConfirmation(
+      resolvedMessage = preserveProviderConfirmation(
         chat.messages[pendingMessageIndex],
         message
       );
+      chat.messages[pendingMessageIndex] = resolvedMessage;
     } else if (!chat.messages.some(item => item.id === message.id)) {
       chat.messages.push(message);
     }
 
+    updateLastNonActivityMessage(chat, resolvedMessage);
+    updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
     chat.timestamp = Math.max(
       normalizedTimelineTimestamp(chat.timestamp),
-      messageTimestamp(message)
+      messageTimestamp(resolvedMessage)
     );
 
     let channel = (chat.channels || []).find(
@@ -958,6 +1053,11 @@ export const mutations = {
         const updatedConversation = {
           ...conversation,
           channels,
+          ...(deletedIdSet.has(
+            String(conversation.last_non_activity_message?.conversation_id)
+          )
+            ? { last_non_activity_message: null }
+            : {}),
           conversation_ids: (conversation.conversation_ids || []).filter(
             conversationId => !deletedIdSet.has(String(conversationId))
           ),
@@ -998,10 +1098,20 @@ export const mutations = {
         selectedConversation,
         updates
       );
-      allConversations[index] = {
+      const nextConversation = {
         ...selectedConversation,
         ...normalizedUpdates,
       };
+      if (
+        normalizedUpdates.last_non_activity_message &&
+        selectedConversation.last_non_activity_message
+      ) {
+        updateLastNonActivityMessage(
+          nextConversation,
+          selectedConversation.last_non_activity_message
+        );
+      }
+      allConversations[index] = nextConversation;
       refreshCommunicationThreadReplyState(allConversations[index]);
     } else {
       const hasSameIdDifferentType = allConversations.some(
