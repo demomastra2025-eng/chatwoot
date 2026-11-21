@@ -1008,11 +1008,11 @@ const handleJoinCall = async () => {
           </div>
           <details
             v-if="callQuality"
-            class="group mx-2 mb-2 overflow-hidden rounded-lg bg-n-alpha-2"
+            class="group mx-2 mb-2 border-t border-n-weak pt-2"
             data-testid="voice-call-quality-details"
           >
             <summary
-              class="flex cursor-pointer select-none items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium text-n-slate-12"
+              class="flex cursor-pointer select-none items-center justify-between gap-2 py-0.5 text-xs font-medium text-n-slate-12"
             >
               <span class="flex min-w-0 items-center gap-1.5 tabular-nums">
                 <span class="truncate">
@@ -1041,11 +1041,11 @@ const handleJoinCall = async () => {
             </summary>
             <div
               v-if="callQuality.redFlag || callQuality.items.length"
-              class="space-y-1 border-t border-n-weak px-2.5 py-2 text-xs"
+              class="space-y-1 pt-1.5 text-xs"
             >
               <div
                 v-if="callQuality.redFlag"
-                class="mb-1.5 rounded bg-n-ruby-3 px-2 py-1 font-medium text-n-ruby-11"
+                class="mb-1 py-0.5 font-medium text-n-ruby-11"
                 data-testid="voice-call-quality-red-flag"
               >
                 {{ $t('CONVERSATION.VOICE_CALL.QUALITY.RED_FLAG_ALERT') }}
