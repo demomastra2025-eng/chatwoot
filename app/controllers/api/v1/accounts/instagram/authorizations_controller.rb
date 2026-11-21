@@ -19,13 +19,21 @@ class Api::V1::Accounts::Instagram::AuthorizationsController < Api::V1::Accounts
       }
     )
     if redirect_url
-      render json: { success: true, url: redirect_url }
+      render json: { success: true, url: append_weblink_fragment(redirect_url) }
     else
       render json: { success: false }, status: :unprocessable_content
     end
   end
 
   private
+
+  def append_weblink_fragment(url)
+    uri = URI.parse(url)
+    uri.fragment = 'weblink'
+    uri.to_s
+  rescue URI::InvalidURIError
+    url.include?('#weblink') ? url : "#{url}#weblink"
+  end
 
   def instagram_reauthorization_inbox_id
     return if params[:inbox_id].blank?
