@@ -162,13 +162,8 @@ class Llm::OpenRouterRuntime
     model = resolve_model(request)
     raise ArgumentError, 'Unsupported decision model.' unless Llm::OpenRouterDecisionClient.supported_model?(model)
 
-    models = decision_attempt_models(request, model)
-    models.each_with_index do |attempt_model, index|
-      return decide_with(request, attempt_model, position: (index + 1 if models.size > 1), total: models.size)
-    rescue Llm::OpenRouterDecisionClient::Error => e
-      raise if index == models.size - 1
-
-      Rails.logger.warn("[LLM][Decisions] fallback feature=#{request.feature_key} model=#{attempt_model} error_class=#{e.class.name}")
+    Llm::OnelinkSelfHostedDecider.run_attempts(request, decision_attempt_models(request, model)) do |attempt_model, pos, total, bound|
+      decide_with(request, attempt_model, timeout: bound || decision_timeout_seconds(request, attempt_model), position: pos, total: total)
     end
   end
 
@@ -204,7 +199,7 @@ class Llm::OpenRouterRuntime
     Llm::FeatureProfile.decision_feature?(feature_key) || feature_key.to_s == 'label_suggestion'
   end
 
-  def decide_with(request, model, position:, total:)
+  def decide_with(request, model, position:, total:, timeout: nil)
     enforce_budget!(request, model)
     profile = routing_profile(request, model)
     headers = Llm::OpenRouterHeaders.build(include_cache: false)
@@ -217,11 +212,15 @@ class Llm::OpenRouterRuntime
     observe_native_request(request, model, 'decision.complete', routing_metadata: metadata) do
       Llm::OpenRouterDecisionClient.choose(
         state: request.input, **decision_question_arguments(request),
-        model: model, api_key: api_key!(request), api_base: api_base(request),
-        provider: profile.provider_preferences, headers: headers.headers, timeout: decision_timeout_seconds(request, model),
+        model: model, api_key: decision_api_key(request, model), api_base: api_base(request),
+        provider: profile.provider_preferences, headers: headers.headers, timeout: timeout,
         max_request_bytes: request.profile.max_request_bytes
       )
     end
+  end
+
+  def decision_api_key(request, model)
+    Llm::OnelinkSelfHostedDecider.self_hosted?(model) ? 'self-hosted' : api_key!(request)
   end
 
   # The model the caller resolved, then the fallback decision models of the feature (supported ones, each once).

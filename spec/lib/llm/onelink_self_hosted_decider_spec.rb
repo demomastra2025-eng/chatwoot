@@ -140,4 +140,119 @@ RSpec.describe Llm::OnelinkSelfHostedDecider do
     )
     expect(diag).to be_allowed
   end
+
+  it 'bounds cold OAuth token exchange within the attempt deadline and subtracts auth time from transport timeout' do
+    allow(described_class).to receive(:post_form) do
+      sleep 0.25
+      [200, { id_token: 'eyJ.slow.oidc' }.to_json]
+    end
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    expect { described_class.resolve_options(model: 'onelink/flash-v1.3', timeout: 0.05) }
+      .to raise_error(Llm::OpenRouterDecisionClient::Error, /unavailable|timeout/)
+    expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0).to be < 0.16
+    expect(described_class.instance_variable_get(:@token_mutex)).not_to be_locked
+
+    allow(described_class).to receive(:post_form) do
+      sleep 0.10
+      [200, { id_token: 'eyJ.warm.oidc' }.to_json]
+    end
+    resolved = described_class.resolve_options(model: 'onelink/flash-v1.3', timeout: 0.50)
+    expect(resolved[:api_key]).to eq('eyJ.warm.oidc')
+    expect(resolved[:timeout]).to be_between(0.20, 0.42)
+  end
+
+  it 'serializes concurrent cold token refreshes safely and releases mutex when a short-timeout waiter aborts' do
+    calls = Queue.new
+    allow(described_class).to receive(:post_form) do
+      calls << 1
+      sleep 0.08
+      [200, { id_token: 'eyJ.concurrent.oidc' }.to_json]
+    end
+
+    threads = Array.new(4) { Thread.new { described_class.resolve_options(model: 'onelink/flash-v1.3', timeout: 0.60) } }
+    short = Thread.new do
+      sleep 0.01
+      described_class.resolve_options(model: 'onelink/flash-v1.3', timeout: 0.02)
+    rescue Llm::OpenRouterDecisionClient::Error => e
+      e
+    end
+
+    expect(threads.map(&:value).map { |r| r[:api_key] }.uniq).to eq(['eyJ.concurrent.oidc'])
+    expect(short.value).to be_a(Llm::OpenRouterDecisionClient::Error)
+    expect(calls.size).to eq(1)
+    expect(described_class.instance_variable_get(:@token_mutex)).not_to be_locked
+  end
+
+  it 'lets real CustomRulesDecisionEngine fall back to OpenRouter within a 2s caller deadline when primary or cold OIDC stalls' do
+    profile = Llm::FeatureProfile.for(:custom_guardrail, account: account)
+    allow(profile).to receive(:timeout_seconds).and_return(2)
+    allow(Llm::FeatureProfile).to receive(:for).and_call_original
+    allow(Llm::FeatureProfile).to receive(:for).with(/\Acustom_guardrail\z/, anything).and_return(profile)
+
+    allow(described_class).to receive(:post_form) do
+      sleep 2.2
+      [200, { id_token: 'eyJ.never' }.to_json]
+    end
+    or_body = { id: 'dec-gr-1', model: 'perplexity/pplx-decider-v1.2', provider: 'Perplexity',
+                answers: { reason: { choice: 'r2', confidence: 0.93 } } }.to_json
+    or_stub = stub_request(:post, openrouter_endpoint).to_return(status: 200, body: or_body)
+
+    rules = [{ 'id' => 'r1', 'instruction' => 'No guarantees.' }, { 'id' => 'r2', 'instruction' => 'No diagnosis.' }]
+    out = Captain::Safety::CustomRulesDecisionEngine.new(account: account).select(
+      model: 'onelink/flash-v1.3', rules: rules, direction: 'input', text: 'Diagnose me', context: { 'locale' => 'ru' }
+    )
+
+    expect(out).to eq('rule_id' => 'r2')
+    expect(or_stub).to have_been_requested.once
+  end
+
+  it 'lets real PatientLanguageDetector fall back to OpenRouter within its 2s caller timeout when self-hosted stalls' do
+    inbox = create(:inbox, account: account)
+    contact = create(:contact, account: account)
+    conversation = create(:conversation, account: account, inbox: inbox, contact: contact)
+    create(:message, account: account, inbox: inbox, conversation: conversation, sender: contact,
+                     message_type: :incoming, content: 'Здравствуйте подскажите цену консультации терапевта пожалуйста')
+
+    stub_request(:post, token_endpoint).to_return(status: 200, body: { id_token: 'eyJ.synth.oidc' }.to_json)
+    allow(Llm::OpenRouterDecisionClient).to receive(:perform_request).and_wrap_original do |orig, uri, req, timeout|
+      if uri.host.include?('run.app')
+        Timeout.timeout(timeout) { sleep 2.2 }
+      else
+        orig.call(uri, req, timeout)
+      end
+    end
+    or_body = { id: 'dec-lang-1', model: 'perplexity/pplx-decider-v1.2', provider: 'Perplexity',
+                answers: { reason: { choice: 'ru', confidence: 0.95 } } }.to_json
+    or_stub = stub_request(:post, openrouter_endpoint).to_return(status: 200, body: or_body)
+
+    expect(Captain::PatientLanguageDetector.new(conversation: conversation).call).to eq('ru')
+    expect(or_stub).to have_been_requested.once
+  end
+
+  it 'lets real CustomRulesDecisionEngine fall back on slow self-hosted endpoint and HTTP 503 within a 2s caller deadline' do
+    profile = Llm::FeatureProfile.for(:custom_guardrail, account: account)
+    allow(profile).to receive(:timeout_seconds).and_return(2)
+    allow(Llm::FeatureProfile).to receive(:for).and_call_original
+    allow(Llm::FeatureProfile).to receive(:for).with(/\Acustom_guardrail\z/, anything).and_return(profile)
+
+    stub_request(:post, token_endpoint).to_return(status: 200, body: { id_token: 'eyJ.synth.oidc' }.to_json)
+    calls = 0
+    allow(Llm::OpenRouterDecisionClient).to receive(:perform_request).and_wrap_original do |orig, uri, req, timeout|
+      if uri.host.include?('run.app')
+        calls += 1
+        calls == 1 ? Timeout.timeout(timeout) { sleep 2.2 } : [503, 'unavailable']
+      else
+        orig.call(uri, req, timeout)
+      end
+    end
+    or_body = { id: 'dec-gr-2', model: 'perplexity/pplx-decider-v1.2', provider: 'Perplexity',
+                answers: { reason: { choice: 'none', confidence: 0.97 } } }.to_json
+    or_stub = stub_request(:post, openrouter_endpoint).to_return(status: 200, body: or_body)
+    rules = [{ 'id' => 'r1', 'instruction' => 'No guarantees.' }]
+    engine = Captain::Safety::CustomRulesDecisionEngine.new(account: account)
+
+    expect(engine.select(model: 'onelink/flash-v1.3', rules: rules, direction: 'input', text: 'Hello', context: {})).to eq('rule_id' => 'none')
+    expect(engine.select(model: 'onelink/flash-v1.3', rules: rules, direction: 'input', text: 'Hello', context: {})).to eq('rule_id' => 'none')
+    expect(or_stub).to have_been_requested.twice
+  end
 end
