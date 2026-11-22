@@ -483,4 +483,12 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(wire).to have_been_requested.once
     expect(Llm::PiiSessionPseudonymizer).not_to be_active
   end
+
+  it 'preserves live non-shadow outbound pass-through outside ShadowTraining::DataScope' do
+    sample = 'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН 950412400123.'
+    expect(Captain::ShadowTraining::DataScope).not_to be_active
+    expect(Llm::OutboundIinRedactor.redact_text(sample)).to eq(sample)
+    expect(Llm::OutboundIinRedactor.redact_payload({ text: sample })).to eq({ text: sample })
+    expect(Scheduling::IinValidator.tokenize_or_redact_text(sample)).to eq(sample)
+  end
 end

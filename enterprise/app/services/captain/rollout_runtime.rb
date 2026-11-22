@@ -41,11 +41,13 @@ module Captain::RolloutRuntime
 
     ids = message_actor_ids(message)
     actors = Captain::Assistant.where(account_id: message.account_id, id: ids).to_a
-    with_execution_boundary(message.conversation, actors) do
-      next false if block_message?(message)
-
-      yield
+    # Pre-flight DB fence only; release row locks and close transaction before external provider HTTP I/O.
+    blocked = with_execution_boundary(message.conversation, actors) do
+      block_message?(message)
     end
+    return false if blocked
+
+    yield
   end
 
   def self.with_tool_boundary(context)
@@ -54,10 +56,11 @@ module Captain::RolloutRuntime
 
     conversation = ::Conversation.find_by!(account_id: state[:account_id], id: state.dig(:conversation, :id))
     assistant = Captain::Assistant.find_by(id: state[:assistant_id], account_id: state[:account_id])
+    # Pre-flight DB fence only; release row locks and close transaction before external mutating tool I/O.
     with_execution_boundary(conversation, Array(assistant)) do
       Captain::Conversation::RunFenceService.new(assistant: assistant, state: state).ensure_current!
-      yield
     end
+    yield
   end
 
   def self.with_execution_boundary(conversation, actors, &)

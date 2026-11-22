@@ -41,23 +41,51 @@ RSpec.describe Captain::RolloutRuntime, type: :service do
       .to raise_error(Captain::Conversation::ControlGenerationStaleError, 'rollout_not_live')
   end
 
-  it 'holds the rollout lock throughout mutation so pause cannot complete first' do
+  it 'releases DB locks and closes transactions before executing external mutating tool I/O' do
+    tx_during_io = nil
+    concurrent_result = nil
     described_class.with_tool_boundary(context) do
-      error = Thread.new do
+      tx_during_io = ActiveRecord::Base.connection.open_transactions
+      concurrent_result = Thread.new do
         ActiveRecord::Base.connection_pool.with_connection do |connection|
-          connection.execute("SET lock_timeout = '100ms'")
+          connection.execute("SET lock_timeout = '500ms'")
           begin
+            account.with_lock { :account_lock_acquired }
             Captain::RolloutService.new(assistant).pause!(reason: 'manager_pause')
-          rescue ActiveRecord::LockWaitTimeout => e
-            e
+            :ok
           ensure
             connection.execute("SET lock_timeout = '0'")
           end
         end
       end.value
-      expect(error).to be_a(ActiveRecord::LockWaitTimeout)
     end
-    Captain::RolloutService.new(assistant).pause!(reason: 'manager_pause')
+    expect(tx_during_io).to eq(0)
+    expect(concurrent_result).to eq(:ok)
+    expect(Captain::Rollout.for(assistant).percentage).to eq(0)
+  end
+
+  it 'releases DB locks and closes transactions before executing external provider dispatch I/O' do
+    message = create(:message, account: account, inbox: conversation.inbox, conversation: conversation,
+                               sender: assistant, private: false, message_type: :outgoing)
+    tx_during_io = nil
+    concurrent_result = nil
+    described_class.with_message_boundary(message) do
+      tx_during_io = ActiveRecord::Base.connection.open_transactions
+      concurrent_result = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          connection.execute("SET lock_timeout = '500ms'")
+          begin
+            account.with_lock { :account_lock_acquired }
+            Captain::RolloutService.new(assistant).pause!(reason: 'manager_pause')
+            :ok
+          ensure
+            connection.execute("SET lock_timeout = '0'")
+          end
+        end
+      end.value
+    end
+    expect(tx_during_io).to eq(0)
+    expect(concurrent_result).to eq(:ok)
     expect(Captain::Rollout.for(assistant).percentage).to eq(0)
   end
 end

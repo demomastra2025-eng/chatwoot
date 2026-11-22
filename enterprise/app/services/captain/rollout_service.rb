@@ -2,9 +2,43 @@
 
 class Captain::RolloutService
   STEPS = [0, 10, 30, 60, 100].freeze
-  GOOD = %w[exemplar equivalent success].freeze
-  BAD = %w[error critical discrepancy takeover].freeze
+  GOOD = %w[exemplar equivalent booking].freeze
+  BAD = %w[error discrepancy critical takeover].freeze
+
+  READY_FOR_ACCOUNT_SQL = <<~SQL.squish.freeze
+    WITH per_conv AS (
+      SELECT assistant_id,
+             conversation_id,
+             BOOL_OR(kind IN ('exemplar', 'equivalent', 'booking')) AS has_good,
+             BOOL_OR(kind IN ('error', 'discrepancy', 'critical', 'takeover')) AS has_bad,
+             COUNT(*) FILTER (WHERE kind = 'critical' AND resolved_at IS NULL) AS open_critical
+      FROM captain_rollout_evidence
+      WHERE account_id = ? AND assistant_id IN (?)
+      GROUP BY assistant_id, conversation_id
+    )
+    SELECT assistant_id,
+           COUNT(*) FILTER (WHERE has_good OR has_bad) AS evaluated,
+           COUNT(*) FILTER (WHERE has_good AND NOT has_bad) AS clean,
+           COALESCE(SUM(open_critical), 0) AS open_critical
+    FROM per_conv
+    GROUP BY assistant_id
+  SQL
+
   class NotReady < StandardError; end
+
+  def self.ready_for_account?(account_id)
+    assistant_ids = Captain::Assistant.where(account_id: account_id).entry_eligible.pluck(:id)
+    return false if assistant_ids.empty?
+
+    sql = ActiveRecord::Base.sanitize_sql_array([READY_FOR_ACCOUNT_SQL, account_id, assistant_ids])
+    rows = ActiveRecord::Base.connection.select_all(sql).to_a
+    return false if rows.size < assistant_ids.size
+
+    rows.all? do |row|
+      evaluated = row['evaluated'].to_i
+      evaluated >= 50 && (100.0 * row['clean'].to_i / evaluated) >= 85 && row['open_critical'].to_i.zero?
+    end
+  end
 
   def initialize(assistant)
     @assistant = assistant
@@ -30,17 +64,11 @@ class Captain::RolloutService
   end
 
   def pause!(reason:, actor: nil, conversation_id: nil)
+    enqueued_generation = nil
     @rollout.with_lock do
-      previous = @rollout.pause
-      same_actor = previous['user_id'] == actor&.id && previous['conversation_id'] == conversation_id
-      return summary if @rollout.percentage.zero? && previous['reason'] == reason && same_actor
-
-      audit = pause_history
-      @rollout.update!(percentage: 0, generation: @rollout.generation + 1, stage_started_at: Time.current,
-                       pause: { generation: @rollout.generation + 1, history: audit, reason: reason, user_id: actor&.id, actor_name: actor&.name,
-                                at: Time.current.iso8601, conversation_id: conversation_id })
+      enqueued_generation = apply_pause!(reason: reason, actor: actor, conversation_id: conversation_id)
     end
-    Captain::RolloutSupportJob.perform_later(@rollout.id, @rollout.generation)
+    Captain::RolloutSupportJob.perform_later(@rollout.id, enqueued_generation) if enqueued_generation
     summary
   end
 
@@ -58,21 +86,37 @@ class Captain::RolloutService
   def record!(conversation:, kind:, source_key:, message: nil, actor: nil, category: nil, correction: nil)
     raise ArgumentError, 'cross_account_evidence' unless conversation.account_id == @assistant.account_id
 
-    @rollout.with_lock do
-      row = evidence.find_or_initialize_by(source_key: source_key)
-      return row if row.persisted?
+    enqueued_generation = nil
+    row = @rollout.with_lock do
+      entry = evidence.find_or_initialize_by(source_key: source_key)
+      break entry if entry.persisted?
 
-      row.assign_attributes(conversation_id: conversation.id, message_id: message&.id, user_id: actor&.id, kind: kind,
-                            category: category, correction: correction, generation: @rollout.generation)
-      row.save!
-      circuit_breaker!(conversation.id)
-      row
+      entry.assign_attributes(conversation_id: conversation.id, message_id: message&.id, user_id: actor&.id, kind: kind,
+                              category: category, correction: correction, generation: @rollout.generation)
+      entry.save!
+      enqueued_generation = circuit_breaker!(conversation.id)
+      entry
     end
+    Captain::RolloutSupportJob.perform_later(@rollout.id, enqueued_generation) if enqueued_generation
+    row
   end
 
   # rubocop:enable Metrics/ParameterLists
 
   private
+
+  def apply_pause!(reason:, actor: nil, conversation_id: nil)
+    previous = @rollout.pause
+    same_actor = previous['user_id'] == actor&.id && previous['conversation_id'] == conversation_id
+    return nil if @rollout.percentage.zero? && previous['reason'] == reason && same_actor
+
+    audit = pause_history
+    next_generation = @rollout.generation + 1
+    @rollout.update!(percentage: 0, generation: next_generation, stage_started_at: Time.current,
+                     pause: { generation: next_generation, history: audit, reason: reason, user_id: actor&.id, actor_name: actor&.name,
+                              at: Time.current.iso8601, conversation_id: conversation_id })
+    next_generation
+  end
 
   def readiness_counts
     bad_dialogs = evidence.where(kind: BAD).select(:conversation_id)
@@ -126,9 +170,9 @@ class Captain::RolloutService
     recent = evidence.where(created_at: 60.minutes.ago..)
     critical = recent.where(kind: 'critical').count >= 2
     takeovers = recent.where(kind: 'takeover').distinct.count(:conversation_id) >= 5
-    return unless critical || takeovers
-    return if @rollout.percentage.zero? && @rollout.pause.present?
+    return nil unless critical || takeovers
+    return nil if @rollout.percentage.zero? && @rollout.pause.present?
 
-    pause!(reason: critical ? 'critical_errors' : 'takeover_series', conversation_id: conversation_id)
+    apply_pause!(reason: critical ? 'critical_errors' : 'takeover_series', conversation_id: conversation_id)
   end
 end

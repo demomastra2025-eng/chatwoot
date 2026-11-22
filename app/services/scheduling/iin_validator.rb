@@ -63,7 +63,10 @@ module Scheduling::IinValidator
   end
 
   def tokenize_or_redact_text(text)
-    text
+    return text unless defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
+
+    vault_active = defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?
+    transform_iin_text(text, tokenize: vault_active)
   end
 
   def redact_customer_text(text)

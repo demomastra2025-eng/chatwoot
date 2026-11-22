@@ -37,4 +37,11 @@ RSpec.describe Captain::RolloutEnrollment do
     row = described_class.for(conversation)
     expect(row.live?(create(:captain_assistant, :legacy))).to be false
   end
+
+  it 'enrolls a pre-existing open conversation as live when rollout is at 100 percent and not paused' do
+    old_conversation = create(:conversation, account: account, created_at: 3.days.ago)
+    rollout.update!(percentage: 100, stage_started_at: 1.hour.ago, pause: {})
+    row = described_class.for(old_conversation)
+    expect(row.live?(assistant)).to be true
+  end
 end

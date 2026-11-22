@@ -7,7 +7,13 @@ RSpec.describe 'Captain rollout API', type: :request do
   let(:url) { "/api/v1/accounts/#{account.id}/captain/rollout" }
   let(:headers) { agent.create_new_auth_token }
 
-  it 'lets an ordinary account agent pause AI, with an audit record' do
+  it 'forbids an agent without inbox membership from pausing AI globally' do
+    post "#{url}/pause", params: { assistant_id: assistant.id }, headers: headers
+    expect(response).to have_http_status(:unauthorized)
+  end
+
+  it 'lets an inbox-member agent or administrator pause AI globally, with an audit record' do
+    create(:inbox_member, inbox: create(:inbox, account: account), user: agent)
     post "#{url}/pause", params: { assistant_id: assistant.id }, headers: headers
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body['pause']).to include('user_id' => agent.id, 'reason' => 'manager_pause')

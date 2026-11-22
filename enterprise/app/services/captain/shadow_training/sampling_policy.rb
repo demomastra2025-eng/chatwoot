@@ -13,9 +13,10 @@ class Captain::ShadowTraining::SamplingPolicy
   end
 
   def mode
-    requested = @settings.fetch('mode', 'auto')
-    requested = ai_plan? ? 'ramp_up' : 'off' if requested == 'auto'
-    requested == 'ramp_up' && auto_transition? && ramp_up_complete? ? 'maintenance' : requested
+    @mode ||= begin
+      requested = requested_mode
+      requested == 'ramp_up' && auto_transition? && ramp_up_complete? ? 'maintenance' : requested
+    end
   end
 
   def rate
@@ -23,7 +24,11 @@ class Captain::ShadowTraining::SamplingPolicy
   end
 
   def active?
-    rate.positive?
+    case requested_mode
+    when 'ramp_up', 'maintenance' then true
+    when 'custom' then @settings.fetch('percentage', 0).to_i.positive?
+    else false
+    end
   end
 
   def sampled?(inbound, forced: false)
@@ -48,6 +53,13 @@ class Captain::ShadowTraining::SamplingPolicy
 
   private
 
+  def requested_mode
+    requested = @settings.fetch('mode', 'auto')
+    return requested unless requested == 'auto'
+
+    ai_plan? ? 'ramp_up' : 'off'
+  end
+
   def ai_plan?
     AI_TARIFFS.include?(@account.custom_attributes.to_h['plan_tariff'])
   end
@@ -63,9 +75,10 @@ class Captain::ShadowTraining::SamplingPolicy
 
   def ready?
     return false unless defined?(Captain::RolloutService)
+    return Captain::RolloutService.ready_for_account?(@account.id) if Captain::RolloutService.respond_to?(:ready_for_account?)
 
-    assistants = Captain::Assistant.where(account_id: @account.id).entry_eligible
-    return false unless assistants.exists?
+    assistants = Captain::Assistant.where(account_id: @account.id).entry_eligible.to_a
+    return false if assistants.empty?
 
     assistants.all? do |assistant|
       summary = Captain::RolloutService.new(assistant).summary

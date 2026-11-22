@@ -23,7 +23,11 @@ class Captain::ShadowTraining::ForcedCapture
     # An internal evidence marker must not trigger message delivery callbacks.
     inbound.update_column(:shadow_training_capture_reason, @reason) # rubocop:disable Rails/SkipsModelValidations
     human = first_human_after(inbound)
-    Captain::ShadowTraining::CaptureService.call(human) if human
+    if human
+      human.account = @conversation.account
+      human.conversation = @conversation
+      Captain::ShadowTraining::CaptureService.call(human, refreshed: true)
+    end
   rescue StandardError => e
     # Optional evidence collection must never roll back a handoff or operator feedback.
     Rails.logger.warn("[CAPTAIN][ShadowTraining] forced capture skipped: #{e.class}")
@@ -35,10 +39,11 @@ class Captain::ShadowTraining::ForcedCapture
   def eligible?
     return false unless REASONS.include?(@reason)
 
-    @conversation.account.reload
-    @conversation.contact&.reload
-    Captain::ShadowTraining::Eligibility.allowed?(@conversation.account) &&
-      !Compliance::ExplicitAiConsentGate.blocked?(@conversation)
+    account = @conversation.association(:account).loaded? ? @conversation.account.reload : @conversation.account
+    return false unless Captain::ShadowTraining::Eligibility.allowed?(account)
+
+    @conversation.contact.reload if @conversation.association(:contact).loaded? && @conversation.contact
+    !Compliance::ExplicitAiConsentGate.blocked?(@conversation)
   end
 
   def messages

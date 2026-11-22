@@ -36,16 +36,37 @@ module Llm::OutboundIinRedactor
 
   module_function
 
+  def redaction_enabled?
+    defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
+  end
+
   def redact_text(text)
-    text
+    return text unless redaction_enabled?
+
+    after_iin = Scheduling::IinValidator.tokenize_or_redact_text(text)
+    Llm::PiiSessionPseudonymizer.active? ? Llm::PiiSessionPseudonymizer.mask_text(after_iin) : after_iin
   end
 
   def redact_iin_only(value)
-    value
+    return value unless redaction_enabled?
+
+    case value
+    when String then Scheduling::IinValidator.tokenize_or_redact_text(value)
+    when Array then value.map { |item| redact_iin_only(item) }
+    when Hash then value.transform_values { |item| redact_iin_only(item) }
+    else value
+    end
   end
 
   def redact_payload(value)
-    value
+    return value unless redaction_enabled?
+
+    case value
+    when String then redact_text(value)
+    when Array then value.map { |item| redact_payload(item) }
+    when Hash then redact_hash(value)
+    else value
+    end
   end
 
   def redact_hash(hash)

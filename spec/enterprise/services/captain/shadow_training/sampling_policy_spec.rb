@@ -37,9 +37,13 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
   it 'uses the readiness service evidence threshold without treating missing evidence as ready' do
     account.update!(shadow_training_settings: { mode: 'ramp_up' })
     assistant = create(:captain_assistant, account: account)
-    service_class = Class.new { def initialize(_assistant); end }
+    service_class = Class.new do
+      def initialize(_assistant); end
+
+      def summary; end
+    end
     stub_const('Captain::RolloutService', service_class)
-    service = double('rollout service')
+    service = instance_double(Captain::RolloutService)
     allow(service_class).to receive(:new).with(assistant).and_return(service)
     allow(service).to receive(:summary).and_return(evaluated: 50, accuracy: 85, open_critical: 0)
     expect(described_class.new(account).rate).to eq(20)
@@ -74,6 +78,31 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
     expect(described_class.new(account).selected?(inbound.reload)).to be(false)
   end
 
+  it 'short-circuits active? for ramp_up, maintenance, and off without querying rollout readiness' do
+    account.update!(shadow_training_settings: { mode: 'ramp_up' })
+    policy = described_class.new(account)
+    expect(policy).not_to receive(:ready?)
+    expect(Captain::RolloutService).not_to receive(:ready_for_account?)
+    expect(policy.active?).to be(true)
+
+    account.update!(shadow_training_settings: { mode: 'maintenance' })
+    expect(described_class.new(account).active?).to be(true)
+
+    account.update!(shadow_training_settings: { mode: 'off' })
+    expect(described_class.new(account).active?).to be(false)
+  end
+
+  it 'evaluates real RolloutService.ready_for_account? in a single evidence aggregation' do
+    account.update!(shadow_training_settings: { mode: 'ramp_up' })
+    assistant = create(:captain_assistant, :legacy, account: account, active: true, usage_mode: 'external_agent')
+    expect(described_class.new(account).rate).to eq(100)
+    50.times do |i|
+      Captain::RolloutEvidence.create!(account_id: account.id, assistant_id: assistant.id,
+                                       conversation_id: i + 1, source_key: "ready:#{i}", kind: 'equivalent')
+    end
+    expect(described_class.new(account).rate).to eq(20)
+  end
+
   it 'bypasses sampling for negative feedback and handoff while preserving explicit zero percent' do
     account.update!(shadow_training_settings: { mode: 'custom', percentage: 1 })
     turn = instance_double(Message, id: 1, conversation_id: 73)
@@ -84,42 +113,42 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
     account.update!(shadow_training_settings: { mode: 'off' })
     expect(described_class.new(account).sampled?(turn, forced: true)).to be(false)
   end
-end
 
-RSpec.describe 'Shadow prefetch/capture sampling parity' do
-  it 'routes exactly the same 1000 inbound turn keys through both call sites' do
-    account = create(:account, shadow_training_settings: { mode: 'maintenance' })
-    user = create(:user, account: account)
-    conversation = create(:conversation, account: account, assignee: user)
-    inbound = create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена?')
-    human = create(:message, conversation: conversation, sender: user, message_type: :outgoing, content: '1000')
-    prefetch = Captain::ReplySuggestion::PrefetchJob.new
-    capture = Captain::ShadowTraining::CaptureService.new(human)
-    allow(Message).to receive(:find_by).and_return(inbound)
-    allow(inbound).to receive(:reload).and_return(inbound)
-    allow(prefetch).to receive(:eligible?).and_return(true)
-    allow(capture).to receive_messages(matching_inbound: inbound, first_reply?: true)
-    allow(account.users).to receive(:exists?).and_return(true)
-    allow(Captain::ShadowTraining::Run).to receive(:find_by).and_return(nil)
-    allow_any_instance_of(Captain::ShadowTraining::SamplingPolicy).to receive(:selected?) do |policy, turn|
-      policy.sampled?(turn)
+  describe 'prefetch/capture sampling parity' do
+    it 'routes exactly the same 1000 inbound turn keys through both call sites' do
+      account = create(:account, shadow_training_settings: { mode: 'maintenance' })
+      user = create(:user, account: account)
+      conversation = create(:conversation, account: account, assignee: user)
+      inbound = create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена?')
+      human = create(:message, conversation: conversation, sender: user, message_type: :outgoing, content: '1000')
+      prefetch = Captain::ReplySuggestion::PrefetchJob.new
+      capture = Captain::ShadowTraining::CaptureService.new(human)
+      allow(Message).to receive(:find_by).and_return(inbound)
+      allow(inbound).to receive(:reload).and_return(inbound)
+      allow(prefetch).to receive(:eligible?).and_return(true)
+      allow(capture).to receive_messages(matching_inbound: inbound, first_reply?: true)
+      allow(account.users).to receive(:exists?).and_return(true)
+      allow(Captain::ShadowTraining::Run).to receive(:find_by).and_return(nil)
+      policy = described_class.new(account)
+      allow(described_class).to receive(:new).and_return(policy)
+      allow(policy).to receive(:selected?) { |turn, **| policy.sampled?(turn) }
+      prefetched = []
+      captured = []
+      allow(Redis::Alfred).to receive(:set) {
+        prefetched << inbound.id
+        false
+      }
+      allow(capture).to receive(:create_run) {
+        captured << inbound.id
+        nil
+      }
+      (1..1000).each do |id|
+        allow(inbound).to receive(:id).and_return(id)
+        prefetch.perform(id)
+        capture.send(:capture)
+      end
+      expect(prefetched).to eq(captured)
+      expect(captured.size).to be_between(160, 240)
     end
-    prefetched = []
-    captured = []
-    allow(Redis::Alfred).to receive(:set) {
-      prefetched << inbound.id
-      false
-    }
-    allow(capture).to receive(:create_run) {
-      captured << inbound.id
-      nil
-    }
-    (1..1000).each do |id|
-      allow(inbound).to receive(:id).and_return(id)
-      prefetch.perform(id)
-      capture.send(:capture)
-    end
-    expect(prefetched).to eq(captured)
-    expect(captured.size).to be_between(160, 240)
   end
 end

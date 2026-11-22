@@ -25,7 +25,11 @@ class Api::V1::Accounts::Captain::RolloutsController < Api::V1::Accounts::BaseCo
 
   def pause
     conversation = Current.account.conversations.find_by!(display_id: params[:conversation_id]) if params[:conversation_id].present?
-    authorize conversation, :show? if conversation
+    if conversation
+      authorize conversation, :show?
+    else
+      authorize_global_pause!
+    end
     render json: service.pause!(reason: conversation ? 'critical_feedback' : 'manager_pause', actor: Current.user, conversation_id: conversation&.id)
   end
 
@@ -58,6 +62,13 @@ class Api::V1::Accounts::Captain::RolloutsController < Api::V1::Accounts::BaseCo
 
   def set_assistant
     @assistant = Current.account.captain_assistants.find(params[:assistant_id])
+  end
+
+  def authorize_global_pause!
+    return if Current.account_user&.administrator?
+    return if Current.user.inbox_members.joins(:inbox).exists?(inboxes: { account_id: Current.account.id })
+
+    raise Pundit::NotAuthorizedError
   end
 
   def service

@@ -134,4 +134,15 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
     setting.update!(value: 'New global rules')
     expect(described_class.fresh(conversation, user.id)).to be_nil
   end
+
+  it 'computes stamp using a consolidated UNION ALL query instead of per-table round trips' do
+    queries = []
+    callback = lambda { |_name, _start, _finish, _id, payload|
+      queries << payload[:sql] unless payload[:name] == 'SCHEMA' || payload[:sql].start_with?('BEGIN', 'COMMIT', 'SAVEPOINT', 'RELEASE')
+    }
+    ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+      described_class.stamp(conversation)
+    end
+    expect(queries.size).to be <= 2
+  end
 end

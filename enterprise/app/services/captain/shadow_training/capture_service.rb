@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 class Captain::ShadowTraining::CaptureService
-  def self.call(message)
-    new(message).call
+  def self.call(message, refreshed: false)
+    new(message, refreshed: refreshed).call
   end
 
   def self.draft_assistant(record, agents)
@@ -12,35 +12,52 @@ class Captain::ShadowTraining::CaptureService
     agents.first if record.nil? && agents.one?
   end
 
-  def initialize(message)
+  def initialize(message, refreshed: false)
     @message = message
+    @refreshed = refreshed
   end
 
   def call
-    return unless Captain::ShadowTraining::Eligibility.human_reply?(@message)
+    return unless Captain::ShadowTraining::Eligibility.human_message_candidate?(@message)
 
-    # Message callbacks may have loaded the account or contact before sampling or consent policy changed.
-    @message.account.reload
-    return unless Captain::ShadowTraining::Eligibility.allowed?(@message.account)
+    account = refreshed_account
+    return unless eligible_turn?(account)
 
-    @message.conversation.account.reload
-    @message.conversation.contact&.reload
-    return if Compliance::ExplicitAiConsentGate.blocked?(@message.conversation)
-
-    run = capture
+    run = capture(Captain::ShadowTraining::SamplingPolicy.new(account))
     Captain::ShadowTraining::RunJob.perform_later(run.id) if run&.status == 'queued'
     run
   end
 
   private
 
-  def capture
+  def eligible_turn?(account)
+    return false unless Captain::ShadowTraining::Eligibility.allowed?(account)
+    return false unless Captain::ShadowTraining::Eligibility.human_reply?(@message)
+
+    conversation = refreshed_conversation(account)
+    !Compliance::ExplicitAiConsentGate.blocked?(conversation)
+  end
+
+  def refreshed_account
+    return @message.account if @refreshed || !@message.association(:account).loaded?
+
+    @message.account.reload
+  end
+
+  def refreshed_conversation(account)
+    conversation = @message.conversation
+    conversation.account = account
+    conversation.contact.reload if !@refreshed && conversation.association(:contact).loaded? && conversation.contact
+    conversation
+  end
+
+  def capture(policy = Captain::ShadowTraining::SamplingPolicy.new(@message.account))
+    policy.rate
     @message.conversation.with_lock do
+      @message.conversation.account = @message.account
       inbound = matching_inbound
       return unless inbound && first_reply?(inbound)
-      return unless Captain::ShadowTraining::SamplingPolicy.new(@message.account).selected?(
-        inbound, forced: inbound.shadow_training_capture_reason.present?
-      )
+      return unless policy.selected?(inbound, forced: inbound.shadow_training_capture_reason.present?)
 
       existing = Captain::ShadowTraining::Run.find_by(account_id: @message.account_id, inbound_message_id: inbound.id)
       return upgrade_forced(existing, inbound) if existing

@@ -96,4 +96,19 @@ RSpec.describe Captain::RolloutService do
     service.pause!(reason: 'manager_pause')
     expect(Captain::Rollout.for(assistant).generation).to eq(1)
   end
+
+  it 'enqueues RolloutSupportJob only after the outer rollout lock transaction closes' do
+    Captain::Rollout.for(assistant).update!(percentage: 30)
+    other = create(:conversation, account: account)
+    service.record!(conversation: conversation, kind: 'critical', source_key: 'tx-first')
+
+    baseline_tx = ActiveRecord::Base.connection.open_transactions
+    tx_at_enqueue = nil
+    allow(Captain::RolloutSupportJob).to receive(:perform_later) do |_rollout_id, _generation|
+      tx_at_enqueue = ActiveRecord::Base.connection.open_transactions
+    end
+
+    service.record!(conversation: other, kind: 'critical', source_key: 'tx-second')
+    expect(tx_at_enqueue).to eq(baseline_tx)
+  end
 end

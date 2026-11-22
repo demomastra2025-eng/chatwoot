@@ -18,14 +18,32 @@ class Captain::ReplySuggestion::BackgroundDraft
     Captain::Conversation::ControlService.messages_scope(conversation)
   end
 
+  STAMP_TIME_EXPR = "to_char(MAX(updated_at), 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS max_updated_at"
+
   def self.stamp(conversation)
-    sources = CALENDAR.map do |model|
-      scope = model.where(account_id: conversation.account_id)
-      [scope.count, scope.maximum(:updated_at)&.utc&.iso8601(6)]
+    rows = calendar_stamp_rows(conversation.account_id)
+    sources = CALENDAR.each_index.map do |idx|
+      row = rows[idx] || {}
+      [row['cnt'].to_i, row['max_updated_at']]
     end
-    sources + [Account.where(id: conversation.account_id).pick(:updated_at)&.utc&.iso8601(6),
-               Digest::SHA256.hexdigest(InstallationConfig.where("name LIKE 'CAPTAIN_%'").order(:name).pluck(:name, :serialized_value).to_json)]
+    config_digest = Digest::SHA256.hexdigest(
+      InstallationConfig.where("name LIKE 'CAPTAIN_%'").order(:name).pluck(:name, :serialized_value).to_json
+    )
+    sources + [rows.dig(-1, 'max_updated_at'), config_digest]
   end
+
+  def self.calendar_stamp_rows(account_id)
+    conn = ActiveRecord::Base.connection
+    quoted_id = conn.quote(account_id)
+    unions = CALENDAR.each_with_index.map do |model, idx|
+      "SELECT #{idx} AS idx, COUNT(*)::bigint AS cnt, #{STAMP_TIME_EXPR} FROM #{conn.quote_table_name(model.table_name)} " \
+        "WHERE account_id = #{quoted_id}"
+    end
+    unions << "SELECT -1 AS idx, COUNT(*)::bigint AS cnt, #{STAMP_TIME_EXPR} FROM #{conn.quote_table_name(Account.table_name)} " \
+              "WHERE id = #{quoted_id}"
+    conn.select_all(unions.join(' UNION ALL ')).index_by { |row| row['idx'].to_i }
+  end
+  private_class_method :calendar_stamp_rows
 
   def self.store(record, calendar:, last_message_id:)
     return unless record['status'] == 'draft'
