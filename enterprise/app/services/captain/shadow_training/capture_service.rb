@@ -17,11 +17,14 @@ class Captain::ShadowTraining::CaptureService
   end
 
   def call
-    return unless Captain::ShadowTraining::Eligibility.allowed?(@message.account)
     return unless Captain::ShadowTraining::Eligibility.human_reply?(@message)
 
-    # Message callbacks may have loaded the account before its consent policy changed.
+    # Message callbacks may have loaded the account or contact before sampling or consent policy changed.
+    @message.account.reload
+    return unless Captain::ShadowTraining::Eligibility.allowed?(@message.account)
+
     @message.conversation.account.reload
+    @message.conversation.contact&.reload
     return if Compliance::ExplicitAiConsentGate.blocked?(@message.conversation)
 
     run = capture

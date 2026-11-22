@@ -33,7 +33,11 @@ class Captain::ShadowTraining::ForcedCapture
   private
 
   def eligible?
-    REASONS.include?(@reason) && Captain::ShadowTraining::Eligibility.allowed?(@conversation.account) &&
+    return false unless REASONS.include?(@reason)
+
+    @conversation.account.reload
+    @conversation.contact&.reload
+    Captain::ShadowTraining::Eligibility.allowed?(@conversation.account) &&
       !Compliance::ExplicitAiConsentGate.blocked?(@conversation)
   end
 

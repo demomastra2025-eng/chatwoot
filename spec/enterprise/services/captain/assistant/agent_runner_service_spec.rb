@@ -2798,10 +2798,11 @@ RSpec.describe Captain::Assistant::AgentRunnerService, :captain_live_rollout do
       service = described_class.new(scope: scope, conversation: conversation)
       runner = instance_double(Captain::Runtime::AgentRunner)
       tool_complete_callback = nil
-      assistant.update!(config: assistant.config.merge(
+      base_config = Captain::Capabilities.initialize_config(assistant.config)
+      assistant.update!(config: base_config.merge(
         'handoff_requires_explicit_consent' => true,
         'handoff_consent_reason' => 'Customer requested a human.',
-        'capabilities' => assistant.config.fetch('capabilities').deep_merge(
+        'capabilities' => base_config.fetch('capabilities').deep_merge(
           'scopes' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['handoff'] } }
         )
       ))

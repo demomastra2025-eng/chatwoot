@@ -422,6 +422,12 @@ RSpec.describe Captain::ReplySuggestion::GenerateJob do
     let(:legacy_prompt_calls) { [] }
 
     before do
+      safe_answers = {
+        'completed_action' => Struct.new(:probabilities).new({ 'done' => 0.0 }),
+        'no_appointment' => Struct.new(:probabilities).new({ 'no_appointment' => 0.0 })
+      }
+      safe_claims = Struct.new(:answers).new(safe_answers)
+      allow(Llm::DecisionChain).to receive(:decide).with(hash_including(feature: :reply_claim_check)).and_return(safe_claims)
       on_service do |service|
         allow(service).to receive(:make_api_call) do |**arguments|
           legacy_prompt_calls << arguments
@@ -488,11 +494,11 @@ RSpec.describe Captain::ReplySuggestion::GenerateJob do
         expect(legacy_prompt_calls).to be_empty
       end
 
-      it 'fails with agent_unavailable when the agent was deleted after the request started, and does not run the old prompt' do
+      it 'fails with no_active_agent when the agent was deleted after the request started, and does not run the old prompt' do
         id = start_request
         assistant.destroy!
 
-        expect(run_job(id)).to include('status' => 'failed', 'reason_code' => 'agent_unavailable')
+        expect(run_job(id)).to include('status' => 'failed', 'reason_code' => 'no_active_agent')
         expect(legacy_prompt_calls).to be_empty
         expect(Captain::Assistant::AgentRunnerService).not_to have_received(:new)
       end
@@ -505,8 +511,10 @@ RSpec.describe Captain::ReplySuggestion::GenerateJob do
         agent_answers('response' => 'conversation_handoff', 'moderation_blocked' => true, 'safety_reason' => 'prompt_injection')
         blocked = run_job(start_request)
 
-        expect(no_reply).to include('status' => 'no_reply')
-        expect(no_reply['result']['reason']).to eq('Только благодарность.')
+        expect(no_reply).to include('status' => 'human_needed')
+        expect(no_reply['result']).to include(
+          'reason' => I18n.t('captain.reply_suggestion.reasons.swallowed_request', locale: :ru), 'reason_source' => 'agent'
+        )
         expect(blocked).to include('status' => 'human_needed')
         expect(blocked['result']).to include(
           'reason' => 'Проверка безопасности остановила ответ ИИ — ответьте клиенту сами.', 'reason_source' => 'safety'

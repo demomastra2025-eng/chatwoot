@@ -76,9 +76,11 @@ RSpec.describe Captain::ReplySuggestion::StartService do
 
   describe 'the message it is based on' do
     it 'is the latest public customer message of the whole person, also when it came to another channel of the thread' do
-      thread = create(:communication_thread, account: account, contact: conversation.contact)
+      thread = CommunicationThread.find_by(account: account, contact: conversation.contact) ||
+               create(:communication_thread, account: account, contact: conversation.contact)
       other_channel = create(:conversation, account: account, contact: conversation.contact, inbox: create(:inbox, account: account))
       [conversation, other_channel].each do |linked|
+        CommunicationThreadConversation.where(account_id: account.id, conversation_id: linked.id).delete_all
         create(:communication_thread_conversation, communication_thread: thread, conversation: linked)
         linked.association(:communication_thread_conversation).reset
         linked.association(:communication_thread).reset

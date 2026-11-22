@@ -162,9 +162,11 @@ RSpec.describe Captain::Conversation::RunFenceService, :captain_live_rollout do
   end
 
   it 'does not fence an independent channel when a sibling receives a newer message' do
-    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    thread = CommunicationThread.find_by(account: account, contact: conversation.contact) ||
+             create(:communication_thread, account: account, contact: conversation.contact)
     sibling = create(:conversation, account: account, contact: conversation.contact, status: :pending)
     [conversation, sibling].each do |candidate|
+      CommunicationThreadConversation.where(account_id: account.id, conversation_id: candidate.id).delete_all
       create(:communication_thread_conversation, communication_thread: thread, conversation: candidate)
       candidate.association(:communication_thread_conversation).reset
       candidate.association(:communication_thread).reset

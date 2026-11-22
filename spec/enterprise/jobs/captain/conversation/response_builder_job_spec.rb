@@ -408,11 +408,12 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
     end
 
     it 'passes linked-channel history from the communication thread' do
-      thread = create(:communication_thread, account: account, contact: conversation.contact)
+      thread = CommunicationThread.find_by(account: account, contact: conversation.contact) ||
+               create(:communication_thread, account: account, contact: conversation.contact)
       sibling = create(:conversation, account: account, contact: conversation.contact, status: :pending)
-      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
-      create(:communication_thread_conversation, communication_thread: thread, conversation: sibling)
       [conversation, sibling].each do |linked_conversation|
+        CommunicationThreadConversation.where(account_id: account.id, conversation_id: linked_conversation.id).delete_all
+        create(:communication_thread_conversation, communication_thread: thread, conversation: linked_conversation)
         linked_conversation.association(:communication_thread_conversation).reset
         linked_conversation.association(:communication_thread).reset
       end
@@ -447,13 +448,15 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
     end
 
     it 'answers all three independent channels of a contact without sibling requests cancelling their replies' do
-      thread = create(:communication_thread, account: account, contact: conversation.contact)
+      thread = CommunicationThread.find_by(account: account, contact: conversation.contact) ||
+               create(:communication_thread, account: account, contact: conversation.contact)
       channels = [conversation] + Array.new(2) do
         sibling_inbox = create(:inbox, account: account)
         create(:captain_inbox, inbox: sibling_inbox)
         create(:conversation, account: account, inbox: sibling_inbox, contact: conversation.contact, status: :pending)
       end
       channels.each do |candidate|
+        CommunicationThreadConversation.where(account_id: account.id, conversation_id: candidate.id).delete_all
         create(:communication_thread_conversation, communication_thread: thread, conversation: candidate)
         candidate.association(:communication_thread_conversation).reset
         candidate.association(:communication_thread).reset

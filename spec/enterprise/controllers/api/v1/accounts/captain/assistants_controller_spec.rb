@@ -508,12 +508,11 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
           selected: true,
           title: 'FAQ Lookup'
         ),
-        # Handoff is always available to customer-facing agents (account-level settings), even when
-        # the saved per-agent tool list does not name it.
+        # Canonical bindings grant only explicitly selected tools.
         hash_including(
           id: 'handoff',
           scope_name: 'agent',
-          selected: true,
+          selected: false,
           title: 'Handoff to Human'
         ),
         hash_including(
@@ -650,7 +649,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
         expect(json_response).to include(error: 'separate_rules_removed', fields: %w[response_guidelines guardrails])
       end
 
-      it 'creates assistants with the standard humanlike voice defaults' do
+      it 'resolves managed voice defaults without storing platform policy in the agent' do
         expect do
           post "/api/v1/accounts/#{account.id}/captain/assistants",
                params: valid_attributes,
@@ -658,26 +657,13 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
                as: :json
         end.to change(Captain::Assistant, :count).by(1)
 
-        voice_settings = Captain::Assistant.order(:id).last.config['voice_settings']
-        expect(voice_settings).to include(
-          'humanlike_defaults_profile' => 'standard_v1',
-          'provider' => 'gemini-live',
-          'model' => 'gemini-3.1-flash-live-preview',
-          'voice_activity_profile' => 'balanced',
-          'interruptions_enabled' => true,
-          'interruption_mode' => 'transcript_confirmed',
-          'clear_audio_on_interrupt' => true,
-          'finish_current_word_on_interrupt' => true,
-          'turn_coverage' => 'TURN_INCLUDES_ONLY_ACTIVITY',
-          'silence_prompt_enabled' => true,
-          'tool_start_phrases' => ['Секунду, проверю.'],
-          'tool_start_after_ms' => 600,
-          'tool_foreground_wait_ms' => 1500,
-          'emotional_style' => 'warm_professional',
-          'nonverbal_cues_enabled' => true,
-          'ambient_noise_enabled' => false
+        expect(Captain::Assistant.order(:id).last.config['voice_settings']).to eq({})
+        expect(json_response.dig(:config, :voice_settings)).to include(
+          voice_activity_profile: 'balanced', interruptions_enabled: true, interruption_mode: 'transcript_confirmed'
         )
-        expect(json_response.dig(:config, :voice_settings, :humanlike_defaults_profile)).to eq('standard_v1')
+        expect(json_response.dig(:config, :voice_settings)).to include(
+          model: Telephony::AiVoice::VoiceSettingsDefaults::DEFAULTS.fetch('model'), provider: 'gemini-live'
+        )
       end
 
       it 'rejects the retired feature_citation flag on creation' do
@@ -718,7 +704,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
         expect(json_response.dig(:config, :context_access)).to eq({})
       end
 
-      it 'stores tool_access when provided on create' do
+      it 'converts explicit tool selections to canonical bindings on create' do
         attributes_with_tool_access = valid_attributes.deep_dup
         attributes_with_tool_access[:assistant][:config][:tool_access] = {
           agent: {
@@ -740,7 +726,8 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
 
         created_assistant = Captain::Assistant.order(:id).last
 
-        expect(created_assistant.config['tool_access']).to eq(
+        expect(created_assistant.config).not_to have_key('tool_access')
+        expect(created_assistant.config.dig('capabilities', 'scopes')).to eq(
           'agent' => {
             'enabled' => true,
             'tool_ids' => ['faq_lookup']
@@ -752,7 +739,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
         )
       end
 
-      it 'stores voice settings when provided on create' do
+      it 'rejects retired platform voice fields on create' do
         attributes_with_voice_settings = valid_attributes.deep_dup
         attributes_with_voice_settings[:assistant][:config][:voice_settings] = {
           provider: 'gemini-live',
@@ -772,30 +759,10 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
                params: attributes_with_voice_settings,
                headers: admin.create_new_auth_token,
                as: :json
-        end.to change(Captain::Assistant, :count).by(1)
-
-        created_assistant = Captain::Assistant.order(:id).last
-
-        expect(created_assistant.config['voice_settings']).to include(
-          'provider' => 'gemini-live',
-          'model' => 'gemini-3.1-flash-live-preview',
-          'voice' => 'sulafat',
-          'language' => 'ru-KZ',
-          'voice_character_prompt' => 'Тембр: тёплый эксперт-наставник, паузы короткие.',
-          'first_message' => 'Сәлеметсіз бе!',
-          'interruptions_enabled' => false,
-          'voice_activity_profile' => 'noisy',
-          'speech_start_sensitivity' => 'START_SENSITIVITY_LOW',
-          'speech_end_sensitivity' => 'END_SENSITIVITY_LOW',
-          'vad_confidence' => 0.85,
-          'vad_min_volume' => 0.7,
-          'transfer_message' => 'Қазір операторға қосамын.'
-        )
-        expect(json_response.dig(:config, :voice_settings)).to include(
-          provider: 'gemini-live',
-          model: 'gemini-3.1-flash-live-preview',
-          voice: 'sulafat'
-        )
+        end.not_to change(Captain::Assistant, :count)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(json_response[:error]).to eq('platform_managed_voice_policy')
+        expect(json_response[:fields]).to include('config.voice_settings.provider', 'config.voice_settings.model')
       end
     end
   end
@@ -903,7 +870,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
         expect(json_response[:fields]).to include('config.use_audio_transcriptions')
       end
 
-      it 'updates voice settings without replacing unrelated config sections' do
+      it 'rejects retired voice policy without changing unrelated config' do
         assistant.update!(
           config: {
             'feature_faq' => true,
@@ -916,6 +883,8 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
             }
           }
         )
+
+        original_config = assistant.reload.config.deep_dup
 
         patch "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}",
               params: {
@@ -938,27 +907,14 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
               headers: admin.create_new_auth_token,
               as: :json
 
-        expect(response).to have_http_status(:success)
-        expect(assistant.reload.config).to include(
-          'feature_faq' => true,
-          'tool_access' => {
-            'agent' => { 'enabled' => true, 'tool_ids' => ['faq_lookup'] }
-          }
-        )
-        expect(assistant.config['voice_settings']).to include(
-          'provider' => 'gemini-live',
-          'model' => 'gemini-3.1-flash-live-preview',
-          'voice' => 'sulafat',
-          'language' => 'ru-KZ',
-          'voice_character_prompt' => 'Тембр: тёплый эксперт-наставник, паузы короткие.',
-          'first_message' => 'Сәлеметсіз бе!',
-          'interruptions_enabled' => false,
-          'transfer_message' => 'Қазір операторға қосамын.'
-        )
-        expect(json_response.dig(:config, :voice_settings, :voice)).to eq('sulafat')
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(json_response[:error]).to eq('platform_managed_voice_policy')
+        expect(assistant.reload.config).to eq(original_config)
       end
 
-      it 'discards unsupported voice settings keys' do
+      it 'rejects unknown voice keys without changing saved config' do
+        original_config = assistant.reload.config.deep_dup
+
         patch "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}",
               params: {
                 assistant: {
@@ -974,10 +930,9 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
               headers: admin.create_new_auth_token,
               as: :json
 
-        expect(response).to have_http_status(:success)
-        expect(assistant.reload.config['voice_settings']['voice']).to eq('sulafat')
-        expect(assistant.config['voice_settings']['tool_start_phrases']).to eq(['Секунду, проверю.'])
-        expect(assistant.config['voice_settings']).not_to have_key('unsupported_runtime_option')
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(json_response[:error]).to eq('unsupported_assistant_settings')
+        expect(assistant.reload.config).to eq(original_config)
       end
 
       it 'merges partial voice settings updates with existing settings and standard defaults' do
@@ -1007,16 +962,12 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
 
         expect(response).to have_http_status(:success)
         expect(assistant.reload.config['voice_settings']).to include(
-          'humanlike_defaults_profile' => 'standard_v1',
           'voice' => 'sulafat',
           'language' => 'ru-KZ',
           'interruptions_enabled' => false,
-          'first_message' => 'Здравствуйте! Я голосовой помощник OneLink. Чем могу помочь?',
-          'clear_audio_on_interrupt' => true,
-          'interruption_mode' => 'transcript_confirmed',
-          'tool_foreground_wait_ms' => 1500,
-          'turn_coverage' => 'TURN_INCLUDES_ONLY_ACTIVITY'
+          'first_message' => 'Здравствуйте! Я голосовой помощник OneLink. Чем могу помочь?'
         )
+        expect(assistant.config['voice_settings']).not_to include('model', 'provider', 'humanlike_defaults_profile')
       end
 
       it 'preserves unrelated config sections when updating only feature flags' do
