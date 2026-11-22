@@ -62,6 +62,11 @@ class Llm::Monitoring::RetentionEnforcer
     purgeable_scope = scope.where.not(event_name: REPORT_CRITICAL_EVENT_NAMES)
                            .where("project_case_id IS DISTINCT FROM 'shadow_training' OR created_at < ?", month_start)
 
+    # Legacy schemas cannot detach ledger rows; retain their events until the maintenance migration.
+    unless LlmUsageEvent.columns_hash.fetch('llm_event_id').null
+      purgeable_scope = purgeable_scope.where.not(id: LlmUsageEvent.where.not(llm_event_id: nil).select(:llm_event_id))
+    end
+
     purgeable_scope.in_batches(of: EVENT_BATCH_SIZE) do |relation|
       ids = relation.pluck(:id)
       next if ids.blank?
