@@ -123,10 +123,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
     t.jsonb "feature_flags_overflow", default: [], null: false
     t.bigint "billing_organization_id"
     t.bigint "organization_id"
+    t.jsonb "shadow_training_settings", default: {}, null: false
     t.index ["billing_organization_id"], name: "index_accounts_on_billing_organization_id"
     t.index ["organization_id"], name: "index_accounts_on_organization_id"
     t.index ["status"], name: "index_accounts_on_status"
-    t.jsonb "shadow_training_settings", default: {}, null: false
   end
 
   create_table "action_mailbox_inbound_emails", force: :cascade do |t|
@@ -1265,15 +1265,15 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
     t.datetime "phase_started_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.datetime "completed_at"
     t.index ["account_id", "inbound_message_id"], name: "idx_shadow_training_inbound_once", unique: true
+    t.index ["account_id", "status", "completed_at"], name: "idx_shadow_training_monthly_completed"
     t.index ["account_id"], name: "index_captain_shadow_training_runs_on_account_id"
     t.index ["assistant_id"], name: "index_captain_shadow_training_runs_on_assistant_id"
     t.index ["conversation_id"], name: "index_captain_shadow_training_runs_on_conversation_id"
     t.index ["human_message_id"], name: "index_captain_shadow_training_runs_on_human_message_id"
     t.index ["inbound_message_id"], name: "index_captain_shadow_training_runs_on_inbound_message_id"
     t.index ["user_id"], name: "index_captain_shadow_training_runs_on_user_id"
-    t.datetime "completed_at"
-    t.index ["account_id", "status", "completed_at"], name: "idx_shadow_training_monthly_completed"
   end
 
   create_table "captain_skills", force: :cascade do |t|
@@ -3068,6 +3068,9 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
     t.integer "ai_usage_version"
     t.datetime "ai_usage_retry_at"
     t.boolean "ai_usage_pending", default: false, null: false
+    t.string "shadow_training_capture_reason"
+    t.boolean "shadow_training_sampled"
+    t.string "shadow_training_prefetch_request_id"
     t.index "(((((((((((COALESCE(processed_message_content, ''::text) || '\n'::text) || COALESCE((\nCASE json_typeof(content_attributes)\n    WHEN 'object'::text THEN content_attributes\n    WHEN 'string'::text THEN\n    CASE\n        WHEN ((content_attributes #>> '{}'::text[]) IS JSON OBJECT) THEN ((content_attributes #>> '{}'::text[]))::json\n        ELSE '{}'::json\n    END\n    ELSE '{}'::json\nEND ->> 'text'::text), ''::text)) || '\n'::text) || COALESCE((\nCASE json_typeof(content_attributes)\n    WHEN 'object'::text THEN content_attributes\n    WHEN 'string'::text THEN\n    CASE\n        WHEN ((content_attributes #>> '{}'::text[]) IS JSON OBJECT) THEN ((content_attributes #>> '{}'::text[]))::json\n        ELSE '{}'::json\n    END\n    ELSE '{}'::json\nEND ->> 'text_content'::text), ''::text)) || '\n'::text) || COALESCE((\nCASE json_typeof(content_attributes)\n    WHEN 'object'::text THEN content_attributes\n    WHEN 'string'::text THEN\n    CASE\n        WHEN ((content_attributes #>> '{}'::text[]) IS JSON OBJECT) THEN ((content_attributes #>> '{}'::text[]))::json\n        ELSE '{}'::json\n    END\n    ELSE '{}'::json\nEND ->> 'transcribed_text'::text), ''::text)) || '\n'::text) || COALESCE(((\nCASE json_typeof(content_attributes)\n    WHEN 'object'::text THEN content_attributes\n    WHEN 'string'::text THEN\n    CASE\n        WHEN ((content_attributes #>> '{}'::text[]) IS JSON OBJECT) THEN ((content_attributes #>> '{}'::text[]))::json\n        ELSE '{}'::json\n    END\n    ELSE '{}'::json\nEND -> 'email'::text) ->> 'subject'::text), ''::text)) || '\n'::text) || COALESCE(((\nCASE json_typeof(content_attributes)\n    WHEN 'object'::text THEN content_attributes\n    WHEN 'string'::text THEN\n    CASE\n        WHEN ((content_attributes #>> '{}'::text[]) IS JSON OBJECT) THEN ((content_attributes #>> '{}'::text[]))::json\n        ELSE '{}'::json\n    END\n    ELSE '{}'::json\nEND -> 'email'::text) ->> 'text_content'::text), ''::text))) gin_trgm_ops", name: "index_messages_on_transcription_search_text", using: :gin
     t.index "((additional_attributes -> 'campaign_id'::text))", name: "index_messages_on_additional_attributes_campaign_id", using: :gin
     t.index "to_tsvector('english'::regconfig, COALESCE(content, ''::text))", name: "index_messages_on_english_search_vector", using: :gin
@@ -3088,9 +3091,6 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
     t.index ["inbox_id"], name: "index_messages_on_inbox_id"
     t.index ["sender_type", "sender_id"], name: "index_messages_on_sender_type_and_sender_id"
     t.index ["source_id"], name: "index_messages_on_source_id"
-    t.string "shadow_training_capture_reason"
-    t.boolean "shadow_training_sampled"
-    t.string "shadow_training_prefetch_request_id"
   end
 
   create_table "meta_ad_referrals", force: :cascade do |t|
