@@ -56,8 +56,8 @@ class Captain::ShadowTraining::ForcedCapture
   end
 
   def first_human_after(inbound)
-    messages.where(message_type: :outgoing, sender_type: 'User', private: false).where.not(status: :failed)
-            .where('(created_at, id) > (?, ?)', inbound.created_at, inbound.id)
-            .where(Message.person_activity_sql).reorder(:created_at, :id).first
+    Captain::ShadowTraining::Eligibility.human_replies_scope(messages)
+                                        .where('(created_at, id) > (?, ?)', inbound.created_at, inbound.id)
+                                        .reorder(:created_at, :id).first
   end
 end

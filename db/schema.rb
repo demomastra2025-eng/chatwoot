@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
+ActiveRecord::Schema[7.2].define(version: 2026_11_22_180000) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -1252,7 +1252,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_11_064500) do
     t.bigint "account_id", null: false
     t.bigint "conversation_id", null: false
     t.bigint "assistant_id"
-    t.bigint "user_id", null: false
+    t.bigint "user_id"
     t.bigint "inbound_message_id", null: false
     t.bigint "human_message_id", null: false
     t.string "status", default: "queued", null: false

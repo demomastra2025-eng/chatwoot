@@ -8,7 +8,7 @@ class Captain::ShadowTraining::Run < ApplicationRecord
   belongs_to :account, class_name: '::Account'
   belongs_to :conversation, class_name: '::Conversation'
   belongs_to :assistant, class_name: '::Captain::Assistant', optional: true
-  belongs_to :user, class_name: '::User'
+  belongs_to :user, class_name: '::User', optional: true
   belongs_to :inbound_message, class_name: '::Message'
   belongs_to :human_message, class_name: '::Message'
   has_many :candidates, class_name: 'Captain::ShadowTraining::Candidate', dependent: :destroy
@@ -49,7 +49,13 @@ class Captain::ShadowTraining::Run < ApplicationRecord
   end
 
   def operator_owned?
-    human_message.sender_type == 'User' && human_message.sender_id == user_id && account.users.exists?(id: user_id)
+    if human_message.sender_type == 'User'
+      user_id.present? && human_message.sender_id == user_id && account.users.exists?(id: user_id)
+    elsif Captain::ShadowTraining::Eligibility.external_echo?(human_message)
+      user_id.nil? && human_message.sender_type.nil? && human_message.sender_id.nil?
+    else
+      false
+    end
   end
 
   def same_account

@@ -84,8 +84,7 @@ class Captain::ShadowTraining::CaptureService
 
   # Async events can arrive out of order: choose by persisted send order, never event delivery order.
   def first_reply?(inbound)
-    human = after(inbound).where(message_type: :outgoing, sender_type: 'User', private: false).where.not(status: :failed)
-                          .where(Message.person_activity_sql).reorder(:created_at, :id).first
+    human = Captain::ShadowTraining::Eligibility.human_replies_scope(after(inbound)).reorder(:created_at, :id).first
     human&.id == @message.id
   end
 
@@ -95,7 +94,7 @@ class Captain::ShadowTraining::CaptureService
     holder = Captain::Conversation::AgentOwnership.new(conversation: @message.conversation).current_assistant
     record = actual_draft(inbound)
     Captain::ShadowTraining::Run.create!(
-      account: @message.account, conversation: @message.conversation, user: @message.sender,
+      account: @message.account, conversation: @message.conversation, user: @message.sender_type == 'User' ? @message.sender : nil,
       assistant: self.class.draft_assistant(record, agents), inbound_message: inbound, human_message: @message,
       human_reply: @message.content, shadow_reply: record&.dig('result', 'message'),
       comparison: comparison_source(inbound, record),
@@ -112,6 +111,32 @@ class Captain::ShadowTraining::CaptureService
   end
 
   def actual_draft(inbound)
+    latest = nil
+    if @message.sender_id.present?
+      latest = latest_user_draft(inbound)
+      draft = matching_user_draft(inbound, latest)
+      return draft if draft
+    end
+
+    prefetch_draft(inbound, skip_id: latest&.fetch('id', nil))
+  end
+
+  def matching_user_draft(inbound, latest)
+    return latest if draft_matches?(latest, inbound)
+
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@message.conversation, @message.sender_id)&.fetch('record', nil)
+    cached if draft_matches?(cached, inbound)
+  end
+
+  def prefetch_draft(inbound, skip_id:)
+    prefetch_id = inbound.shadow_training_prefetch_request_id
+    return if prefetch_id.blank? || prefetch_id == skip_id
+
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(prefetch_id)
+    record if draft_matches?(record, inbound)
+  end
+
+  def latest_user_draft(inbound)
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(
       Captain::ReplySuggestion::RequestStore.latest_id(@message.account_id, @message.sender_id, @message.conversation_id)
     )
@@ -119,15 +144,14 @@ class Captain::ShadowTraining::CaptureService
       # Interactive requests also own the turn while generation is in flight.
       inbound.update_column(:shadow_training_prefetch_request_id, record['id']) # rubocop:disable Rails/SkipsModelValidations
     end
-    return record if draft_matches?(record, inbound)
-
-    cached = Captain::ReplySuggestion::BackgroundDraft.read(@message.conversation, @message.sender_id)
-    record = cached&.fetch('record', nil)
-    record if draft_matches?(record, inbound)
+    record
   end
 
   def draft_matches?(record, inbound)
-    record && record['status'] == 'draft' && record['based_on_message_id'] == inbound.id &&
+    record && record['status'] == 'draft' &&
+      record['account_id'] == @message.account_id &&
+      record['conversation_id'] == @message.conversation_id &&
+      record['based_on_message_id'] == inbound.id &&
       Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @message)
   end
 

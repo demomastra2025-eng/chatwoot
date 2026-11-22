@@ -61,8 +61,14 @@ class Captain::ShadowTraining::Snapshot
   def public_sender?(message)
     return message.sender_type == 'Contact' && message.sender_id == @inbound.sender_id if message.incoming?
     return account.users.exists?(id: message.sender_id) if message.sender_type == 'User'
+    return true if external_echo_turn?(message)
 
     message.sender_type == 'Captain::Assistant' && message.sender&.account_id == account.id
+  end
+
+  def external_echo_turn?(message)
+    Captain::ShadowTraining::Eligibility.external_echo_reply?(message) &&
+      Captain::ShadowTraining::Eligibility.human_message_candidate?(message)
   end
 
   def facts
