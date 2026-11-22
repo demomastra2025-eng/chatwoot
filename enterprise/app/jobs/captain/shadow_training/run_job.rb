@@ -93,9 +93,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
     return update_owned!(status: 'skipped', error_code: 'non_substantive') unless semantic_substantive?
 
-    if @run.shadow_reply.present? && @run.assistant.nil?
-      return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown')
-    end
+    return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') if unattributed_draft?
 
     if @run.shadow_reply.blank?
       return unless select_agent
@@ -105,6 +103,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
   rescue Llm::DecisionChain::ExhaustedError
     update_owned!(status: 'awaiting_comparison', error_code: 'semantic_gate_unavailable')
+  end
+
+  def unattributed_draft?
+    @run.shadow_reply.present? && @run.assistant.nil?
   end
 
   def semantic_substantive?
