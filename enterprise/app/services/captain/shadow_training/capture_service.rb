@@ -84,8 +84,14 @@ class Captain::ShadowTraining::CaptureService
 
   # Async events can arrive out of order: choose by persisted send order, never event delivery order.
   def first_reply?(inbound)
-    human = Captain::ShadowTraining::Eligibility.human_replies_scope(after(inbound)).reorder(:created_at, :id).first
-    human&.id == @message.id
+    preceding = Captain::ShadowTraining::Eligibility.human_replies_scope(after(inbound))
+                                                    .where('(created_at, id) < (?, ?)', @message.created_at, @message.id)
+                                                    .reorder(:created_at, :id)
+                                                    .limit(10)
+    preceding.none? do |candidate|
+      candidate.conversation = @message.conversation
+      Captain::ShadowTraining::Eligibility.human_message_candidate?(candidate)
+    end
   end
 
   def create_run(inbound)
@@ -148,10 +154,10 @@ class Captain::ShadowTraining::CaptureService
   end
 
   def draft_matches?(record, inbound)
-    record && record['status'] == 'draft' &&
-      record['account_id'] == @message.account_id &&
-      record['conversation_id'] == @message.conversation_id &&
-      record['based_on_message_id'] == inbound.id &&
+    return false unless record && record['status'] == 'draft'
+
+    record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@message.account_id, @message.conversation_id, inbound.id] &&
+      record.dig('result', 'message').present? &&
       Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @message)
   end
 

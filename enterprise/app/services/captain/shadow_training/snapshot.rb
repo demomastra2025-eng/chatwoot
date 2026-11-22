@@ -67,8 +67,10 @@ class Captain::ShadowTraining::Snapshot
   end
 
   def external_echo_turn?(message)
-    Captain::ShadowTraining::Eligibility.external_echo_reply?(message) &&
-      Captain::ShadowTraining::Eligibility.human_message_candidate?(message)
+    return false unless message.sender_type.nil? && message.sender_id.nil?
+
+    message.conversation = @inbound.conversation
+    Captain::ShadowTraining::Eligibility.human_message_candidate?(message)
   end
 
   def facts

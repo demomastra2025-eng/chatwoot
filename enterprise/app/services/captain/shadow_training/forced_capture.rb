@@ -58,6 +58,12 @@ class Captain::ShadowTraining::ForcedCapture
   def first_human_after(inbound)
     Captain::ShadowTraining::Eligibility.human_replies_scope(messages)
                                         .where('(created_at, id) > (?, ?)', inbound.created_at, inbound.id)
-                                        .reorder(:created_at, :id).first
+                                        .reorder(:created_at, :id)
+                                        .limit(10)
+                                        .find do |candidate|
+      candidate.account = @conversation.account
+      candidate.conversation = @conversation
+      Captain::ShadowTraining::Eligibility.human_reply?(candidate)
+    end
   end
 end
