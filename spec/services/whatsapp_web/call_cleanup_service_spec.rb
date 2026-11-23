@@ -93,4 +93,37 @@ RSpec.describe WhatsappWeb::CallCleanupService do
     expect(applied[:conversations_transitioned]).to eq(1)
     expect(second).to include(conversations_transitioned: 0, messages_transitioned: 0)
   end
+
+  it 'orders header ownership by call timestamps rather than local message insertion id' do
+    conv = build_call_conversation(call_id: 'newer-active', status: 'in-progress', created_at: now - 30.seconds, started_at: now - 25.seconds)
+    late_old_msg = create_voice_call_message(
+      conv, call_id: 'older-late-insert', status: 'completed',
+            created_at: now - 15.minutes, timings: { ended_at: now - 14.minutes }
+    )
+    expect(late_old_msg.id).to be > conv.messages.voice_calls.find_by!(source_id: 'newer-active').id
+
+    summary = described_class.new(apply: true, now: now).perform
+
+    expect(summary[:conversations_transitioned]).to eq(0)
+    expect(conv.reload.additional_attributes).to include('call_source_id' => 'newer-active', 'call_status' => 'in-progress')
+  end
+
+  it 'filters whatsapp_web active voice calls in SQL without touching non-whatsapp_web providers' do
+    wazo_conv = create(
+      :conversation, account: channel.account, inbox: channel.inbox,
+                     additional_attributes: { 'call_provider' => 'wazo', 'call_status' => 'ringing', 'call_source_id' => 'wazo-1' }
+    )
+    wazo_msg = create(
+      :message, account: channel.account, inbox: channel.inbox, conversation: wazo_conv,
+                message_type: :incoming, content: 'Wazo Call', content_type: :voice_call, source_id: 'wazo-1',
+                created_at: now - 20.minutes,
+                content_attributes: { data: { 'call_sid' => 'wazo-1', 'status' => 'ringing', 'provider' => 'wazo' } }
+    )
+
+    summary = described_class.new(apply: true, now: now).perform
+
+    expect(summary).to include(conversations_scanned: 0, conversations_transitioned: 0, messages_transitioned: 0)
+    expect(wazo_conv.reload.additional_attributes['call_status']).to eq('ringing')
+    expect(wazo_msg.reload.content_attributes.dig('data', 'status')).to eq('ringing')
+  end
 end

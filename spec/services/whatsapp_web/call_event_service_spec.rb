@@ -284,5 +284,52 @@ RSpec.describe WhatsappWeb::CallEventService do
 
       expect(conversation.reload.additional_attributes['call_status']).to eq('no-answer')
     end
+
+    it 'normalizes every legacy and extended call status mapping without dropping supported values' do
+      expected_mappings = {
+        'ringing' => %w[offer offer_notice ringing],
+        'in-progress' => %w[accept accepted connected active ongoing in-progress in_progress],
+        'no-answer' => %w[reject rejected decline declined timeout timed_out timedout missed no-answer no_answer unanswered busy],
+        'completed' => %w[terminate terminated completed complete ended end hangup hungup close closed leave left],
+        'failed' => %w[failed fail error cancelled canceled cancel aborted abort dropped unreachable unavailable]
+      }
+
+      expected_mappings.each do |normalized, raw_statuses|
+        raw_statuses.each do |raw_status|
+          expect(WhatsappWeb::CallStatusNormalizer.normalize(status: raw_status)).to eq(normalized), "failed for #{raw_status}"
+        end
+      end
+      expect(WhatsappWeb::CallStatusNormalizer.normalize(status: 'complete', terminationReason: 'decline')).to eq('no-answer')
+      expect(WhatsappWeb::CallStatusNormalizer.normalize(status: 'ended', callEndReason: 'cancelled')).to eq('failed')
+    end
+
+    it 'transitions offer -> active to in-progress without regressing or timing out as ringing' do
+      now_ts = Time.current.to_i
+      jid = '15550007777@s.whatsapp.net'
+      perform_call_event(id: 'active-probe', from: jid, status: 'offer', timestamp: now_ts)
+      conversation = perform_call_event(id: 'active-probe', from: jid, status: 'active', timestamp: now_ts + 2)
+      perform_call_event(id: 'active-probe', from: jid, status: 'offer', timestamp: now_ts + 3)
+
+      WhatsappWeb::CallCleanupService.new(apply: true, now: Time.zone.at(now_ts + 300)).perform
+
+      attrs = conversation.reload.additional_attributes
+      expect(attrs).to include('call_source_id' => 'active-probe', 'call_status' => 'in-progress', 'call_started_at' => now_ts + 2)
+      expect(sole_voice_call_data(conversation)['status']).to eq('in-progress')
+    end
+
+    it 'keeps newer active call as conversation owner when an older unseen call arrives late and cleanup runs' do
+      now_ts = Time.current.to_i
+      jid = '15550008888@s.whatsapp.net'
+      perform_call_event(id: 'current-call', from: jid, status: 'offer', timestamp: now_ts)
+      conversation = perform_call_event(id: 'current-call', from: jid, status: 'accept', timestamp: now_ts + 1)
+      perform_call_event(id: 'older-unseen-call', from: jid, status: 'terminate', timestamp: now_ts - 600)
+
+      WhatsappWeb::CallCleanupService.new(apply: true, now: Time.zone.at(now_ts + 5)).perform
+
+      attrs = conversation.reload.additional_attributes
+      expect(attrs).to include('call_source_id' => 'current-call', 'call_status' => 'in-progress', 'call_started_at' => now_ts + 1)
+      older_msg = conversation.messages.voice_calls.find_by!(source_id: 'older-unseen-call')
+      expect(older_msg.content_attributes.dig('data', 'status')).to eq('completed')
+    end
   end
 end

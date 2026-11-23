@@ -176,5 +176,56 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       expect(message.content_attributes['deleted']).to be(true)
       expect(message.content_attributes['edited']).to be_nil
     end
+
+    it 'does not lose revoke when OutgoingEchoJob commits right before PendingMessageRevokeCache write' do
+      persisted = nil
+      echo_injected = false
+      allow(WhatsappWeb::PendingMessageRevokeCache).to receive(:new).and_wrap_original do |new_orig, **kwargs|
+        new_orig.call(**kwargs).tap do |cache|
+          allow(cache).to receive(:write).and_wrap_original do |write_orig, *args|
+            unless echo_injected
+              echo_injected = true
+              Channels::WhatsappWeb::OutgoingEchoJob.perform_now(
+                channel.id,
+                { 'key' => { 'id' => '3EB0RACEREVOKE01', 'remoteJid' => '15550009999@s.whatsapp.net', 'fromMe' => true },
+                  'message' => { 'conversation' => 'Committed right before tombstone write' } }
+              )
+              persisted = channel.inbox.messages.find_by!(source_id: '3EB0RACEREVOKE01')
+            end
+            write_orig.call(*args)
+          end
+        end
+      end
+
+      WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: '3EB0RACEREVOKE01')
+
+      expect(persisted.reload.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes['deleted']).to be(true)
+      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RACEREVOKE01').peek).to be_nil
+    end
+
+    it 'preserves pending revoke tombstone if soft_delete! deadlocks so retry still deletes the message' do
+      perform_event('messages.delete', { id: '3EB0RETRYREVOKE02', status: 'DELETED' })
+      cache = WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RETRYREVOKE02')
+      allow(WhatsappWeb::MessageSoftDeleteService).to receive(:soft_delete!).and_raise(ActiveRecord::Deadlocked, 'simulated lock error')
+
+      Channels::WhatsappWeb::OutgoingEchoJob.perform_now(
+        channel.id,
+        { 'key' => { 'id' => '3EB0RETRYREVOKE02', 'remoteJid' => '15550009999@s.whatsapp.net', 'fromMe' => true },
+          'message' => { 'conversation' => 'Will retry after deadlock' } }
+      )
+      expect(cache.peek).to eq('1')
+
+      allow(WhatsappWeb::MessageSoftDeleteService).to receive(:soft_delete!).and_call_original
+      Channels::WhatsappWeb::OutgoingEchoJob.perform_now(
+        channel.id,
+        { 'key' => { 'id' => '3EB0RETRYREVOKE02', 'remoteJid' => '15550009999@s.whatsapp.net', 'fromMe' => true },
+          'message' => { 'conversation' => 'Will retry after deadlock' } }
+      )
+
+      persisted = channel.inbox.messages.find_by!(source_id: '3EB0RETRYREVOKE02')
+      expect(persisted.content_attributes['deleted']).to be(true)
+      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RETRYREVOKE02').peek).to be_nil
+    end
   end
 end

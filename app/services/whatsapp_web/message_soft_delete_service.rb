@@ -3,14 +3,25 @@ class WhatsappWeb::MessageSoftDeleteService
     normalized_source_id = source_id.to_s.strip
     return if inbox.blank? || normalized_source_id.blank?
 
-    message = Message.find_by(source_id: normalized_source_id, inbox_id: inbox.id)
-    if message.blank?
-      WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: inbox.id, source_id: normalized_source_id).write
-      return nil
-    end
+    # Write tombstone before DB lookup so concurrent OutgoingEchoJob cannot commit an undeleted message unobserved.
+    cache = WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: inbox.id, source_id: normalized_source_id)
+    cache.write
 
-    WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: inbox.id, source_id: normalized_source_id).consume
+    message = Message.find_by(source_id: normalized_source_id, inbox_id: inbox.id)
+    return nil if message.blank?
+
+    soft_delete!(message).tap { cache.consume }
+  end
+
+  def self.apply_pending_revoke!(message, consume: false)
+    return false if message.blank? || message.inbox_id.blank? || message.source_id.blank?
+
+    cache = WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: message.inbox_id, source_id: message.source_id)
+    return false if cache.peek.blank?
+
     soft_delete!(message)
+    cache.consume if consume
+    true
   end
 
   def self.soft_delete!(message)

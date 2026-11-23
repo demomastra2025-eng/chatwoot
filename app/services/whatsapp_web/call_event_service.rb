@@ -78,10 +78,14 @@ class WhatsappWeb::CallEventService
   end
 
   def newer_call_owns_conversation?(conversation, active_source_id, message)
-    return false if active_source_id.blank? || active_source_id == call_id || message.blank?
+    return false if active_source_id.blank? || active_source_id == call_id
 
-    newer_call = conversation.messages.voice_calls.find_by(source_id: active_source_id)
-    newer_call.present? && newer_call.id > message.id
+    header_message = conversation.messages.voice_calls.find_by(source_id: active_source_id)
+    header_key = WhatsappWeb::CallStatusNormalizer.header_call_order_key(conversation.additional_attributes.to_h, header_message)
+    incoming_key = WhatsappWeb::CallStatusNormalizer.event_call_order_key(
+      event_timestamp: event_timestamp, status: normalized_status, message: message
+    )
+    (header_key <=> incoming_key).positive?
   end
 
   def reset_conversation_call_attrs!(attrs)

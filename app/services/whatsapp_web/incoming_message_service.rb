@@ -23,7 +23,9 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
       return
     end
 
+    @persisted_messages = []
     super
+    Array(@persisted_messages).each { |msg| WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(msg, consume: true) if msg&.persisted? }
   end
 
   private
@@ -33,10 +35,8 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
     return if message.blank? || message.source_id.blank?
 
-    if WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: inbox.id, source_id: message.source_id).consume.present?
-      WhatsappWeb::MessageSoftDeleteService.soft_delete!(message)
-      return
-    end
+    (@persisted_messages ||= []) << message
+    return if WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: false)
 
     pending_status = WhatsappWeb::PendingMessageStatusCache.new(
       inbox_id: inbox.id,

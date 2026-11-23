@@ -2,7 +2,8 @@ class WhatsappWeb::CallCleanupService
   DEFAULT_RINGING_TIMEOUT = 150.seconds
   DEFAULT_IN_PROGRESS_TIMEOUT = 2.hours
   RECENT_MESSAGE_LOOKBACK = 24.hours
-  ACTIVE_STATUSES = %w[ringing in-progress].freeze
+  RECONCILE_MESSAGE_LIMIT = 20
+  ACTIVE_STATUSES = WhatsappWeb::CallStatusNormalizer::ACTIVE_STATUSES
 
   def self.ringing_timeout = env_duration('WHATSAPP_WEB_CALL_RINGING_TIMEOUT_SECONDS', DEFAULT_RINGING_TIMEOUT)
   def self.in_progress_timeout = env_duration('WHATSAPP_WEB_CALL_IN_PROGRESS_TIMEOUT_SECONDS', DEFAULT_IN_PROGRESS_TIMEOUT)
@@ -30,18 +31,17 @@ class WhatsappWeb::CallCleanupService
   attr_reader :apply, :conversation_ids, :call_id, :include_historical_messages, :ringing_timeout, :in_progress_timeout, :now
 
   def initial_summary
-    { mode: apply ? 'apply' : 'dry_run', evaluated_at: now.utc.iso8601,
-      ringing_timeout_seconds: ringing_timeout.to_i, in_progress_timeout_seconds: in_progress_timeout.to_i,
-      conversations_scanned: 0, conversations_transitioned: 0, messages_transitioned: 0,
-      conversation_transitions_by_reason: Hash.new(0), message_transitions_by_reason: Hash.new(0),
+    { mode: apply ? 'apply' : 'dry_run', evaluated_at: now.utc.iso8601, ringing_timeout_seconds: ringing_timeout.to_i,
+      in_progress_timeout_seconds: in_progress_timeout.to_i, conversations_scanned: 0, conversations_transitioned: 0,
+      messages_transitioned: 0, conversation_transitions_by_reason: Hash.new(0), message_transitions_by_reason: Hash.new(0),
       conversation_ids: [], message_ids: [] }
   end
 
   def candidate_conversations
     return Conversation.where(id: conversation_ids) if conversation_ids.present?
 
-    inbox_ids = Inbox.where(channel_type: 'Channel::WhatsappWeb').select(:id)
-    Conversation.where(id: active_call_conversation_ids(inbox_ids) | active_voice_message_conversation_ids(inbox_ids))
+    inboxes = Inbox.where(channel_type: 'Channel::WhatsappWeb').select(:id)
+    Conversation.where(id: active_call_conversation_ids(inboxes) | active_voice_message_conversation_ids(inboxes))
   end
 
   def active_call_conversation_ids(inbox_ids)
@@ -52,12 +52,10 @@ class WhatsappWeb::CallCleanupService
   end
 
   def active_voice_message_conversation_ids(inbox_ids)
-    scope = Message.voice_calls.where(inbox_id: inbox_ids)
+    scope = active_voice_calls(Message.where(inbox_id: inbox_ids))
     scope = scope.where(source_id: call_id) if call_id.present?
-    scope = scope.where('created_at >= ?', now - RECENT_MESSAGE_LOOKBACK) unless include_historical_messages || call_id.present?
-    ids = []
-    scope.find_each { |msg| ids << msg.conversation_id if whatsapp_web_active_message?(msg) }
-    ids.uniq
+    scope = scope.where('messages.created_at >= ?', now - RECENT_MESSAGE_LOOKBACK) unless include_historical_messages || call_id.present?
+    scope.reorder(nil).distinct.pluck(:conversation_id)
   end
 
   def reconcile_conversation(conversation, summary)
@@ -68,35 +66,30 @@ class WhatsappWeb::CallCleanupService
   end
 
   def reconcile_conversation_dry_run(conversation, summary)
-    virtual_plans = {}
-    whatsapp_web_voice_messages(conversation).each do |msg|
-      next unless (plan = message_resolution_plan(msg))
-
-      virtual_plans[msg.id] = plan
-      record_summary(summary, :messages, msg.id, plan[:reason])
-    end
-    conv_plan = conversation_resolution_plan(conversation, virtual_plans)
+    conv_plan = conversation_resolution_plan(conversation, collect_message_plans(conversation, summary))
     record_summary(summary, :conversations, conversation.id, conv_plan[:reason]) if conv_plan.present?
   end
 
   def reconcile_locked_conversation!(conversation, summary)
-    whatsapp_web_voice_messages(conversation).each do |msg|
-      next unless (plan = message_resolution_plan(msg))
-
-      apply_message_plan!(msg, plan)
-      record_summary(summary, :messages, msg.id, plan[:reason])
-    end
-    conv_plan = conversation_resolution_plan(conversation.reload, {})
-    return if conv_plan.blank?
+    collect_message_plans(conversation, summary) { |msg, plan| apply_message_plan!(msg, plan) }
+    return if (conv_plan = conversation_resolution_plan(conversation.reload, {})).blank?
 
     conversation.update!(additional_attributes: conv_plan[:attrs])
     record_summary(summary, :conversations, conversation.id, conv_plan[:reason])
   end
 
-  def message_resolution_plan(message)
-    return if (call_id.present? && message.source_id != call_id) || !whatsapp_web_active_message?(message)
+  def collect_message_plans(conversation, summary)
+    active_conversation_voice_messages(conversation).each_with_object({}) do |msg, plans|
+      next unless (plan = message_resolution_plan(msg))
 
-    resolve_state(message_state_context(message))
+      yield(msg, plan) if block_given?
+      plans[msg.id] = plan
+      record_summary(summary, :messages, msg.id, plan[:reason])
+    end
+  end
+
+  def message_resolution_plan(message)
+    resolve_state(message_state_context(message)) if (call_id.blank? || message.source_id == call_id) && whatsapp_web_active_message?(message)
   end
 
   def message_state_context(message)
@@ -109,10 +102,8 @@ class WhatsappWeb::CallCleanupService
 
   def apply_message_plan!(message, plan)
     attrs = (message.content_attributes || {}).deep_dup
-    data = (attrs['data'] || {}).deep_dup
-    meta = (data['meta'] || {}).deep_dup.merge(stale_closure_meta(plan))
-    meta['duration'] = plan[:duration] if plan[:duration].present?
-    attrs['data'] = data.merge('status' => plan[:status], 'meta' => meta)
+    meta = attrs.dig('data', 'meta').to_h.deep_dup.merge(stale_closure_meta(plan)).merge({ 'duration' => plan[:duration] }.compact)
+    attrs['data'] = attrs['data'].to_h.deep_dup.merge('status' => plan[:status], 'meta' => meta)
     message.update!(content_attributes: attrs)
   end
 
@@ -120,21 +111,43 @@ class WhatsappWeb::CallCleanupService
     attrs = (conversation.additional_attributes || {}).deep_dup
     return unless active_whatsapp_web_conversation?(attrs)
 
-    latest_msg = whatsapp_web_voice_messages(conversation).last
-    return unless matching_target_call?(attrs, latest_msg)
+    owner_msg = resolve_header_owner_message(conversation, attrs, virtual_plans)
+    return unless matching_target_call?(attrs, owner_msg)
+    return plan_from_conversation_attrs(conversation, attrs) if owner_msg.blank?
 
-    latest_msg ? plan_from_latest_message(attrs, latest_msg, virtual_plans[latest_msg.id]) : plan_from_conversation_attrs(conversation, attrs)
+    plan_from_owner_message(conversation, attrs, owner_msg, virtual_plans[owner_msg.id])
+  end
+
+  def resolve_header_owner_message(conversation, attrs, virtual_plans)
+    latest_msg = candidate_header_messages(conversation, attrs).max_by do |msg|
+      [*WhatsappWeb::CallStatusNormalizer.message_call_order_key(msg, status_override: virtual_plans.dig(msg.id, :status)), msg.id]
+    end
+    return if latest_msg.blank?
+    return latest_msg if attrs['call_source_id'].blank? || attrs['call_source_id'] == latest_msg.source_id
+
+    msg_key = WhatsappWeb::CallStatusNormalizer.message_call_order_key(latest_msg, status_override: virtual_plans.dig(latest_msg.id, :status))
+    (WhatsappWeb::CallStatusNormalizer.header_call_order_key(attrs) <=> msg_key).positive? ? nil : latest_msg
+  end
+
+  def candidate_header_messages(conversation, attrs)
+    recent = whatsapp_web_voice_calls(conversation.messages).reorder(created_at: :desc, id: :desc).limit(RECONCILE_MESSAGE_LIMIT).to_a
+    pinned_ids = [attrs['call_source_id'], call_id].compact_blank - recent.filter_map(&:source_id)
+    return recent if pinned_ids.empty?
+
+    recent | whatsapp_web_voice_calls(conversation.messages).where(source_id: pinned_ids).to_a
   end
 
   def active_whatsapp_web_conversation?(attrs) = attrs['call_provider'] == 'whatsapp_web' && ACTIVE_STATUSES.include?(attrs['call_status'])
-  def matching_target_call?(attrs, latest_msg) = call_id.blank? || attrs['call_source_id'] == call_id || latest_msg&.source_id == call_id
+  def matching_target_call?(attrs, owner_msg) = call_id.blank? || attrs['call_source_id'] == call_id || owner_msg&.source_id == call_id
 
-  def plan_from_latest_message(attrs, latest_msg, virtual_plan)
-    data = latest_msg.content_attributes.to_h['data'].to_h
+  def plan_from_owner_message(conversation, attrs, owner_msg, virtual_plan)
+    data = owner_msg.content_attributes.to_h['data'].to_h
     resolved = effective_message_outcome(data, virtual_plan)
-    return unless WhatsappWeb::CallStatusNormalizer.terminal?(resolved[:status])
+    if WhatsappWeb::CallStatusNormalizer.terminal?(resolved[:status])
+      return { attrs: build_aligned_conv_attrs(attrs, owner_msg.source_id, data, resolved), reason: resolved[:reason] }
+    end
 
-    { attrs: build_aligned_conv_attrs(attrs, latest_msg.source_id, data, resolved), reason: resolved[:reason] }
+    plan_from_conversation_attrs(conversation, attrs) if attrs['call_source_id'] == owner_msg.source_id && attrs['call_ended_at'].present?
   end
 
   def effective_message_outcome(data, virtual_plan)
@@ -160,20 +173,15 @@ class WhatsappWeb::CallCleanupService
   end
 
   def merged_conversation_meta(existing_meta, msg_meta, resolved)
-    existing_meta.to_h.except('started_at').merge(
-      { 'initiated_at' => msg_meta['created_at'] || existing_meta.to_h['initiated_at'],
-        'started_at' => msg_meta['started_at'] }.compact
-    ).merge(stale_closure_meta(resolved))
+    base = { 'initiated_at' => msg_meta['created_at'] || existing_meta.to_h['initiated_at'], 'started_at' => msg_meta['started_at'] }.compact
+    existing_meta.to_h.except('started_at').merge(base).merge(stale_closure_meta(resolved))
   end
 
   def plan_from_conversation_attrs(conversation, attrs)
-    plan = resolve_state(conversation_state_context(conversation, attrs))
-    return if plan.blank?
+    return if (plan = resolve_state(conversation_state_context(conversation, attrs))).blank?
 
-    attrs['call_status'] = plan[:status]
-    attrs['call_ended_at'] = plan[:ended_at]
+    attrs.merge!('call_status' => plan[:status], 'call_ended_at' => plan[:ended_at], 'meta' => attrs['meta'].to_h.merge(stale_closure_meta(plan)))
     attrs['call_duration'] = plan[:duration] if plan[:duration].present?
-    attrs['meta'] = attrs['meta'].to_h.merge(stale_closure_meta(plan))
     { attrs: attrs, reason: plan[:reason] }
   end
 
@@ -185,9 +193,19 @@ class WhatsappWeb::CallCleanupService
   end
 
   def stale_closure_meta(plan) = { 'ended_at' => plan[:ended_at], 'stale_closed_at' => now.to_i, 'stale_closed_reason' => plan[:reason] }
-  def call_data(msg) = msg.content_attributes.to_h['data'].to_h
-  def whatsapp_web_voice_messages(conv) = conv.messages.voice_calls.order(:id).select { |m| call_data(m)['provider'] == 'whatsapp_web' }
-  def whatsapp_web_active_message?(msg) = (d = call_data(msg))['provider'] == 'whatsapp_web' && ACTIVE_STATUSES.include?(d['status'])
+  def parse_epoch(value) = WhatsappWeb::CallStatusNormalizer.parse_epoch(value)
+  def content_json_sql = Message.attributes_object_sql('content_attributes', Message.table_name)
+  def whatsapp_web_voice_calls(scope) = scope.voice_calls.where("#{content_json_sql} -> 'data' ->> 'provider' = ?", 'whatsapp_web')
+  def active_voice_calls(scope) = whatsapp_web_voice_calls(scope).where("#{content_json_sql} -> 'data' ->> 'status' IN (?)", ACTIVE_STATUSES)
+  def parse_ids(raw) = Array(raw).flat_map { |e| e.to_s.split(',') }.filter_map { |v| v.strip.to_i if v.strip.match?(/\A\d+\z/) }.uniq
+
+  def whatsapp_web_active_message?(msg)
+    msg.content_attributes.to_h['data'].to_h.values_at('provider', 'status').then { |pr, st| pr == 'whatsapp_web' && ACTIVE_STATUSES.include?(st) }
+  end
+
+  def active_conversation_voice_messages(conv)
+    (call_id.present? ? active_voice_calls(conv.messages).where(source_id: call_id) : active_voice_calls(conv.messages)).reorder(:id).to_a
+  end
 
   def resolve_state(ctx)
     WhatsappWeb::CallStatusNormalizer.resolve_stale_state(ctx, now: now, ringing_timeout: ringing_timeout, in_progress_timeout: in_progress_timeout)
@@ -198,16 +216,5 @@ class WhatsappWeb::CallCleanupService
     summary[:"#{prefix}s_transitioned"] += 1
     summary[:"#{prefix}_transitions_by_reason"][reason] += 1
     summary[:"#{prefix}_ids"] << record_id
-  end
-
-  def parse_epoch(value)
-    return if value.blank?
-
-    number = WhatsappWeb::CallStatusNormalizer.normalize_epoch(value.to_i)
-    Time.zone.at(number) if number.positive?
-  end
-
-  def parse_ids(raw)
-    Array(raw).flat_map { |entry| entry.to_s.split(',') }.filter_map { |val| val.strip.to_i if val.strip.match?(/\A\d+\z/) }.uniq
   end
 end
