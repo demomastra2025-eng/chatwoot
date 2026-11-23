@@ -520,8 +520,9 @@ RSpec.describe Captain::PatientLanguageDetector do
 
     it 'overrides a hallucinated kk choice or timeout fallback to ru on a clear Cyrillic Russian turn' do
       save_language('kk')
-      patient_says('Здравствуйте, подскажите пожалуйста стоимость КТ пазух носа?')
-      choose('kk', confidence: 0.91)
+      patient_says('Здравствуйте хотели записаться')
+      probs_decision = Struct.new(:choice, :confidence, :probabilities).new('kk', nil, { 'kk' => 0.91, 'ru' => 0.05 })
+      allow(Llm::Runtime).to receive(:decide).and_return(probs_decision)
 
       expect(detector.call).to eq('ru')
       expect(saved).to eq('ru')
@@ -530,6 +531,26 @@ RSpec.describe Captain::PatientLanguageDetector do
       allow(Llm::Runtime).to receive(:decide).and_raise(Llm::OpenRouterDecisionClient::Error, 'timeout')
 
       expect(described_class.new(conversation: conversation, assistant: assistant).call).to eq('ru')
+    end
+
+    it 'preserves kk on Russian-keyboard Kazakh and mixed turns for both model decisions and timeout fallbacks' do
+      [
+        'Тексеруге келгенде ашкарын келу шарт',
+        'Озим тексерилип коргим келип отыр',
+        'Здравствуйте, озим тексерилип коргим келип отыр'
+      ].each do |text|
+        conv = create(:conversation, account: account)
+        set_contact_language('kk', source: 'ai', target_conversation: conv)
+        create(:message, account: account, conversation: conv, inbox: conv.inbox, content: text)
+        allow(Llm::Runtime).to receive(:decide).and_return(decision.new('kk', 0.99))
+
+        expect(described_class.new(conversation: conv, assistant: assistant).call).to eq('kk'), text
+
+        create(:message, account: account, conversation: conv, inbox: conv.inbox, content: text)
+        allow(Llm::Runtime).to receive(:decide).and_raise(Llm::OpenRouterDecisionClient::Error, 'timeout')
+
+        expect(described_class.new(conversation: conv, assistant: assistant).call).to eq('kk'), text
+      end
     end
 
     it 'recomputes cached language when call transcript arrives on the same incoming call message' do

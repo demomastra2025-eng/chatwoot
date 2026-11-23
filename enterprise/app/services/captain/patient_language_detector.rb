@@ -98,10 +98,10 @@ class Captain::PatientLanguageDetector
   end
 
   def normalize_decision(result, turn_texts, previous)
-    choice = result.choice == 'kk' && clear_russian_turn?(turn_texts) ? 'ru' : result.choice
-    return choice if choice == 'unknown' || explicit_language_switch?(turn_texts, choice)
+    return 'ru' if result.choice == 'kk' && clear_russian_turn?(turn_texts)
+    return result.choice if result.choice == 'unknown' || explicit_language_switch?(turn_texts, result.choice)
 
-    confidence_adjusted_choice(result, choice, previous)
+    confidence_adjusted_choice(result, result.choice, previous)
   end
 
   def confidence_adjusted_choice(result, choice, previous)
