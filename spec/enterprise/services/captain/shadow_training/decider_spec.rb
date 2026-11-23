@@ -28,8 +28,11 @@ RSpec.describe Captain::ShadowTraining::Decider do
     expect(described_class.substantive?(message)).to be(true)
   end
 
-  ['Уточнили?', 'А цена?', 'Сколько стоит?', 'А сколько стоит?', 'Когда можно?',
-   'Можно записаться?', 'К какому врачу?', 'Анализы готовы?', 'А завтра можно?'].each do |followup|
+  ['Уточнили?', 'Вы уточнили?', 'Готово?', 'Когда результаты?', 'А цена?', 'Цена?', 'Какая цена?', 'А стоимость?',
+   'Сколько стоит?', 'А сколько стоит?', 'Почем?', 'Қанша тұрады?', 'Бағасы қанша?', 'Когда можно?', 'Қашан болады?',
+   'Во сколько можно прийти?', 'До скольки работаете?', 'Можно записаться?', 'Как записаться?', 'Запись есть?',
+   'Есть запись?', 'Есть свободные окошки?', 'Жазылуға бола ма?', 'К какому врачу?', 'Анализы готовы?',
+   'А завтра можно?', 'А завтра в 10:30?'].each do |followup|
     it "rescues short clinical or booking follow-up #{followup.inspect} when the decider falsely returns skip" do
       account = create(:account)
       conversation = create(:conversation, account: account)
@@ -49,6 +52,11 @@ RSpec.describe Captain::ShadowTraining::Decider do
     ['Когда выйдет фильм?', 'skip'],
     ['Вам нужны клиенты?', 'skip'],
     ['Завтра выйдет фильм?', 'skip'],
+    ['Какая цена автомобиля?', 'skip'],
+    ['Есть свободные квартиры?', 'skip'],
+    ['Как записать видео?', 'skip'],
+    ['Можно сдать квартиру?', 'skip'],
+    ['Есть места в кино?', 'skip'],
     ['Ого, ничего себе?', 'skip']
   ].each do |text, choice|
     it "keeps #{choice} on commercial, off-topic, or reaction questions (#{text})" do
