@@ -2,7 +2,8 @@ require 'rails_helper'
 
 RSpec.describe Captain::ShadowTraining::Decider do
   ['спасибо', 'спасибо большое', 'рахмет', 'рақмет', 'ок', '👍', '😊',
-   'Отреагировал(а) ❤️ на ваше сообщение «Уточнили?»', 'Reacted 👍 to your message', 'Ахаха?'].each do |text|
+   'Отреагировал(а) ❤️ на ваше сообщение «Уточнили?»', 'Отреагировал на сообщение «Когда можно?»',
+   'Reacted 👍 to your message', 'Ахаха?'].each do |text|
     it "filters #{text} without model tokens" do
       expect(Llm::DecisionChain).not_to receive(:decide)
       expect(described_class.substantive?(instance_double(Message, content: text))).to be(false)
@@ -27,8 +28,9 @@ RSpec.describe Captain::ShadowTraining::Decider do
     expect(described_class.substantive?(message)).to be(true)
   end
 
-  ['Уточнили?', 'Сколько стоит?', 'Когда можно?'].each do |followup|
-    it "rescues short client follow-up #{followup.inspect} when the decider falsely returns skip" do
+  ['Уточнили?', 'А цена?', 'Сколько стоит?', 'А сколько стоит?', 'Когда можно?',
+   'Можно записаться?', 'К какому врачу?', 'Анализы готовы?', 'А завтра можно?'].each do |followup|
+    it "rescues short clinical or booking follow-up #{followup.inspect} when the decider falsely returns skip" do
       account = create(:account)
       conversation = create(:conversation, account: account)
       message = create(:message, conversation: conversation, content: followup)
@@ -42,15 +44,44 @@ RSpec.describe Captain::ShadowTraining::Decider do
     ['Хотите заработать миллион? https://spam.example', 'veto'],
     ['Интересует продвижение в Instagram и рост продаж?', 'skip'],
     ['Можно предложить вам рекламу?', 'skip'],
+    ['Можно предложить услуги?', 'skip'],
+    ['Когда начнем зарабатывать?', 'skip'],
+    ['Когда выйдет фильм?', 'skip'],
+    ['Вам нужны клиенты?', 'skip'],
+    ['Завтра выйдет фильм?', 'skip'],
     ['Ого, ничего себе?', 'skip']
   ].each do |text, choice|
-    it "keeps #{choice} veto on spam, ads, or reactions with a question mark (#{text})" do
+    it "keeps #{choice} on commercial, off-topic, or reaction questions (#{text})" do
       account = create(:account)
       conversation = create(:conversation, account: account)
       message = create(:message, conversation: conversation, content: text)
       expect(Llm::DecisionChain).to receive(:decide).and_return(Llm::DecisionChain::Result.new(choice: choice))
       expect(described_class.substantive?(message)).to be(false)
     end
+  end
+
+  it 'rescues contextual status follow-up only after a clinical operator turn, not on empty or neutral context' do
+    account = create(:account)
+    empty_conv = create(:conversation, account: account)
+    empty_ping = create(:message, conversation: empty_conv, content: 'Ну что?')
+
+    neutral_conv = create(:conversation, account: account)
+    create(:message, conversation: neutral_conv, message_type: :outgoing, content: 'Здравствуйте! Чем могу помочь?')
+    neutral_ping = create(:message, conversation: neutral_conv, content: 'Ну что?')
+    neutral_offtopic = create(:message, conversation: neutral_conv, content: 'Можно предложить услуги?')
+
+    clinical_conv = create(:conversation, account: account)
+    create(:message, conversation: clinical_conv, message_type: :outgoing, content: 'Сейчас уточню у врача расписание приёма.')
+    clinical_ping = create(:message, conversation: clinical_conv, content: 'Ну что?')
+    clinical_offtopic = create(:message, conversation: clinical_conv, content: 'Когда выйдет фильм?')
+
+    allow(Llm::DecisionChain).to receive(:decide).and_return(Llm::DecisionChain::Result.new(choice: 'skip'))
+
+    expect(described_class.substantive?(empty_ping)).to be(false)
+    expect(described_class.substantive?(neutral_ping)).to be(false)
+    expect(described_class.substantive?(neutral_offtopic)).to be(false)
+    expect(described_class.substantive?(clinical_ping)).to be(true)
+    expect(described_class.substantive?(clinical_offtopic)).to be(false)
   end
 
   { 'critical_rules' => %w[discrepancy rules critical],
