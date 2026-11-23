@@ -1419,7 +1419,7 @@ describe('#mutations', () => {
       expect(state.allConversations[0].lastNonActivityMessage).toBeNull();
     });
 
-    it('prunes pre-reset messages and clears pre-reset last_non_activity_message when session_started_at advances', () => {
+    it('preserves historical timeline messages while clearing pre-reset last_non_activity_message when session_started_at advances', () => {
       const preResetMessage = {
         id: 40,
         conversation_id: 11,
@@ -1455,7 +1455,7 @@ describe('#mutations', () => {
       expect(state.allConversations[0].session_started_at).toBe(AT_1146);
       expect(state.allConversations[0].last_non_activity_message).toBeNull();
       expect(state.allConversations[0].lastNonActivityMessage).toBeNull();
-      expect(state.allConversations[0].messages).toEqual([]);
+      expect(state.allConversations[0].messages).toEqual([preResetMessage]);
     });
 
     it('replaces a heuristic-matched pending message in last_non_activity_message even when client clock is ahead of server', () => {
@@ -1601,7 +1601,7 @@ describe('#mutations', () => {
       expect(getLastMessage(state.allConversations[0])).toEqual(privateNote);
     });
 
-    it('prunes messages from revoked channels and pre-session_started_at on selected thread', () => {
+    it('prunes messages from revoked channels while keeping pre-session_started_at history on selected thread', () => {
       const AT_1146 = 1732185960;
       const AT_0956 = 1732179360;
       const oldMsg = {
@@ -1648,7 +1648,7 @@ describe('#mutations', () => {
       ]);
 
       const updated = state.allConversations[0];
-      expect(updated.messages).toEqual([activeMsg]);
+      expect(updated.messages).toEqual([oldMsg, activeMsg]);
       expect(getLastNonActivityMessage(updated)).toEqual(activeMsg);
     });
   });

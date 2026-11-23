@@ -436,7 +436,7 @@ describe('ChatList real-time sorting without F5 reload', () => {
         .last_non_activity_message.content
     ).toBe('This message was deleted');
 
-    // Advancing session_started_at with null last_non_activity_message clears pre-reset messages and drops 201 below 202
+    // Advancing session_started_at with null last_non_activity_message drops 201 below 202 while keeping historical messages in timeline
     await store.dispatch('updateCommunicationThreadRealtime', {
       id: 201,
       communication_thread_id: 201,
@@ -448,15 +448,21 @@ describe('ChatList real-time sorting without F5 reload', () => {
     });
     await flushPromises();
     expect(renderedIds(wrapper)).toEqual([202, 201]);
+    expect(
+      store.state.conversations.allConversations
+        .find(c => c.id === 201)
+        .messages.some(m => m.id === 21 && !m.private)
+    ).toBe(true);
 
-    // Deleting/moving the sole public message when last_activity_at reverts backward to AT_0956 (< AT_1146)
-    // with last_non_activity_message: null prunes the deleted message and keeps 201 below 202
+    // Deleting/moving the sole public message when session_started_at is cleared and last_non_activity_message is null
+    // prunes the deleted current-session message and keeps 201 below 202
     await store.dispatch('updateCommunicationThreadRealtime', {
       id: 201,
       communication_thread_id: 201,
       updated_at: AT_1146 + 40,
       last_activity_at: AT_0956,
       timestamp: AT_0956,
+      session_started_at: null,
       channels: [{ conversation_id: 501, inbox_id: 5, status: 'open' }],
       last_non_activity_message: null,
     });

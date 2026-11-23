@@ -141,7 +141,7 @@ class Captain::Runtime::RoutingSnapshot
     # [the public messages before the patient's unanswered ones, the patient's unanswered messages (they belong to this turn)]
     def split_history(history)
       public = Array(history).map { |raw| raw.to_h.with_indifferent_access }.select { |message| public_message?(message) }
-      unanswered = public.reverse.take_while { |message| message[:role].to_s == 'user' }.reverse
+      unanswered = public.reverse.take_while { |message| message[:role].to_s == 'user' && !voice_call_message?(message) }.reverse
       [public.first(public.size - unanswered.size), unanswered]
     end
 
@@ -151,18 +151,20 @@ class Captain::Runtime::RoutingSnapshot
     def from_fixture(candidates:, scenario:, clinic: nil)
       scenario = scenario.to_h.with_indifferent_access
       messages = Array(scenario[:history]).map { |entry| fixture_message(entry.to_h.with_indifferent_access) }
-      new(agents: agents_for(candidates), clinic: clinic, patient_language: scenario[:language],
-          current_agent_id: scenario[:current].presence || scenario[:sticky], recent_messages: messages,
-          latest_message: scenario[:message].to_s, open_questions: Array(scenario[:open_questions]).map(&:symbolize_keys),
-          visited_agent_ids: messages.filter_map { |message| message[:agent_id] }.reverse.uniq.reverse, trail: Array(scenario[:trail]),
-          human_available: scenario.fetch(:human_available, true) != false, source: 'benchmark',
-          suggestion: scenario.key?(:sticky) || scenario[:suggestion] == true,
-          visit: Captain::Runtime::AgreedVisit.new(times: scenario[:visit_times], pending: scenario[:visit_pending]))
+      new(agents: agents_for(candidates), clinic: clinic, recent_messages: messages, **fixture_options(scenario, messages))
     end
 
-    def public_message?(message)
-      %w[user assistant].include?(message[:role].to_s) && message[:tool_calls].blank?
+    def fixture_options(scenario, messages)
+      { patient_language: scenario[:language], current_agent_id: scenario[:current].presence || scenario[:sticky],
+        latest_message: scenario[:message].to_s, open_questions: Array(scenario[:open_questions]).map(&:symbolize_keys),
+        visited_agent_ids: messages.filter_map { |m| m[:agent_id] }.reverse.uniq.reverse, trail: Array(scenario[:trail]),
+        human_available: scenario.fetch(:human_available, true) != false, source: 'benchmark',
+        suggestion: scenario.key?(:sticky) || scenario[:suggestion] == true,
+        visit: Captain::Runtime::AgreedVisit.new(times: scenario[:visit_times], pending: scenario[:visit_pending]) }
     end
+
+    def public_message?(msg) = %w[user assistant].include?(msg[:role].to_s) && msg[:tool_calls].blank?
+    def voice_call_message?(msg) = msg[:voice_call] == true || msg[:content].to_s.start_with?('Phone call transcript (')
 
     # The text of a stored message for the state: an assistant JSON reply is reduced to its response, an attachment to a marker.
     def text_of(content)

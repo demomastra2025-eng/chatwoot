@@ -565,4 +565,17 @@ RSpec.describe Captain::ReplySuggestion::GenerateJob do
     expect(broadcasts).to be_empty
     expect(feedback_events(id, 'generated')).to be_empty
   end
+
+  it 'broadcasts terminal non-draft outcomes when an in-flight background request was promoted by an operator click' do
+    script_run do
+      { outcome: 'human_needed', reason: 'Требуется уточнение у старшего специалиста', reason_source: 'agent', usage: {} }
+    end
+    id = start_request(background: true)
+    store.promote!(store.fetch_raw(id))
+
+    record = run_job(id)
+
+    expect(record).to include('status' => 'human_needed', 'background' => false)
+    expect(broadcasts.last.last).to include(event: 'captain.reply_suggestion.result')
+  end
 end

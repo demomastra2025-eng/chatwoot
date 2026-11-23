@@ -49,10 +49,15 @@ class Llm::CouncilModelChain
     # must never select another provider/model; only malformed output and classified upstream availability failures may do so.
     return false if TERMINAL_ERRORS.any? { |type| error.is_a?(type) }
     return true if error.is_a?(Llm::StructuredOutputPolicy::InvalidStructuredOutputError)
-    return false unless TRANSPORT_ERRORS.any? { |type| error.is_a?(type) }
 
+    TRANSPORT_ERRORS.any? { |type| error.is_a?(type) } && recoverable_transport_error?(error)
+  end
+
+  def recoverable_transport_error?(error)
     classification = Llm::OpenRouterErrorClassifier.classify(error)
-    classification.retryable == true || unclassified_availability_error?(error, classification)
+    classification.retryable == true ||
+      classification.category == 'routing_requirements_unsatisfied' ||
+      unclassified_availability_error?(error, classification)
   end
 
   def unclassified_availability_error?(error, classification)

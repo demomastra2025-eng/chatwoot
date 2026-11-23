@@ -152,7 +152,7 @@ describe CommunicationThreadMessageFinder do
     expect(result).not_to include(early_message, hidden_cursor)
   end
 
-  it 'hides messages from a resolved session while preserving explicit history access' do
+  it 'keeps messages from previous sessions visible in the unified dialog timeline after session_started_at advances' do
     previous_message = create(
       :message,
       created_at: 2.days.ago,
@@ -169,14 +169,13 @@ describe CommunicationThreadMessageFinder do
       inbox: first_conversation.inbox
     )
 
-    expect(finder.perform).to include(current_message)
-    expect(finder.perform).not_to include(previous_message)
+    expect(finder.perform).to include(previous_message, current_message)
 
-    history = described_class.new(
+    after_previous = described_class.new(
       communication_thread: communication_thread,
       current_user: user,
-      params: { include_history: true }
+      params: { after: previous_message.id }
     ).perform
-    expect(history).to include(previous_message, current_message)
+    expect(after_previous).to include(current_message)
   end
 end

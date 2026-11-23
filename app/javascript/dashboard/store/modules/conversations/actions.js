@@ -1094,6 +1094,7 @@ const actions = {
         selectedChat.is_communication_thread
           ? CommunicationThreadApi.messages(conversationId, {
               after: lastMessageId,
+              include_history: true,
             })
           : MessageApi.getPreviousMessages({
               conversationId,

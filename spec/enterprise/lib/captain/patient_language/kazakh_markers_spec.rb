@@ -124,4 +124,24 @@ RSpec.describe Captain::PatientLanguage::KazakhMarkers do
       expect(described_class.count('Да, Қайрат пришёл')).to eq(strong: 0, weak: 0, total: 2)
     end
   end
+
+  describe '.clear_russian_turn?' do
+    it 'requires positive Russian evidence and never treats unmarked Cyrillic Kazakh or mixed text as clear Russian' do
+      [
+        ['Тексеруге келгенде ашкарын келу шарт'],
+        ['Озим тексерилип коргим келип отыр'],
+        ['Здравствуйте, озим тексерилип коргим келип отыр'],
+        ['Тексеруге келу шарт натощак утром завтра'],
+        ['Детский невропатолог первичный прием']
+      ].each { |turn| expect(described_class.clear_russian_turn?(turn)).to be(false), turn.inspect }
+    end
+
+    it 'recognizes genuinely clear Cyrillic Russian clinical turns' do
+      [
+        ['Здравствуйте хотели записаться'],
+        ['Здравствуйте, подскажите пожалуйста стоимость КТ пазух носа?'],
+        ['А сегодня вечером можно подойти без записи?']
+      ].each { |turn| expect(described_class.clear_russian_turn?(turn)).to be(true), turn.inspect }
+    end
+  end
 end

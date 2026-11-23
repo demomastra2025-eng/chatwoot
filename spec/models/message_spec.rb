@@ -508,8 +508,7 @@ RSpec.describe Message do
         communication_thread: communication_thread,
         current_user: administrator
       ).perform
-      expect(visible_messages).to include(message)
-      expect(visible_messages).not_to include(previous_message)
+      expect(visible_messages).to include(previous_message, message)
     end
 
     it 'locks the conversation before its resolved communication thread' do

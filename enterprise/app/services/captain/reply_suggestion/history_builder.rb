@@ -57,10 +57,17 @@ class Captain::ReplySuggestion::HistoryBuilder
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)
     return scope unless record && record['history_cutoff']
 
-    anchor = scope.find_by(id: record['last_message_id'])
-    return scope.none unless anchor
+    boundary = history_boundary(scope, record)
+    boundary ? scope.where('(messages.created_at, messages.id) <= (?, ?)', *boundary) : scope.none
+  end
 
-    scope.where('(messages.created_at, messages.id) <= (?, ?)', record['history_anchor_created_at'] || anchor.created_at, anchor.id)
+  def history_boundary(scope, record)
+    last_id = record['last_message_id']
+    return if last_id.blank?
+
+    anchor = scope.find_by(id: last_id)
+    time = record['history_anchor_created_at'] || anchor&.created_at
+    [time, anchor ? anchor.id : last_id] if time.present?
   end
 
   def describe_images(messages)
@@ -82,6 +89,7 @@ class Captain::ReplySuggestion::HistoryBuilder
       role: message.message_type == 'incoming' ? 'user' : 'assistant',
       sent_at: message.created_at
     }
+    entry[:voice_call] = true if message.voice_call?
     agent_name = message.additional_attributes.to_h['agent_name'].presence
     entry[:agent_name] = agent_name if agent_name.present?
     entry

@@ -49,9 +49,7 @@ class Captain::PatientLanguageDetector
                  'punctuation, emoji, names, IIN, medical abbreviations or a bare one-word confirmation (yes/ok/good).'
   }.freeze
 
-  def initialize(conversation:, **_unused)
-    @conversation = conversation
-  end
+  def initialize(conversation:, **_unused) = (@conversation = conversation)
 
   def call
     saved = saved_attributes
@@ -62,16 +60,12 @@ class Captain::PatientLanguageDetector
     evaluate_turn(messages, saved, ctx)
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][PatientLanguage] unavailable error_class=#{e.class.name}")
-    safe_saved_language
+    fallback_language_on_error(messages)
   end
 
   def saved_language = base_language(saved_attributes, contact_language_context)
 
-  def safe_saved_language
-    saved_language
-  rescue StandardError
-    nil
-  end
+  def safe_saved_language = (saved_language rescue nil) # rubocop:disable Style/RescueModifier
 
   private
 
@@ -90,7 +84,7 @@ class Captain::PatientLanguageDetector
   end
 
   def reuse_saved_decision?(saved, messages)
-    messages.empty? || (saved[MESSAGE_ID_ATTRIBUTE].to_i == messages.last.first && saved[SIGNATURE_ATTRIBUTE] == cache_signature(messages))
+    messages.empty? || [saved[MESSAGE_ID_ATTRIBUTE].to_i, saved[SIGNATURE_ATTRIBUTE]] == [messages.last.first, cache_signature(messages)]
   end
 
   def decide(input, model)
@@ -104,13 +98,27 @@ class Captain::PatientLanguageDetector
   end
 
   def normalize_decision(result, turn_texts, previous)
-    choice = result.choice
-    return choice if choice == 'unknown' || explicit_language_switch?(turn_texts, choice)
+    return 'ru' if result.choice == 'kk' && clear_russian_turn?(turn_texts)
+    return result.choice if result.choice == 'unknown' || explicit_language_switch?(turn_texts, result.choice)
 
+    confidence_adjusted_choice(result, result.choice, previous)
+  end
+
+  def confidence_adjusted_choice(result, choice, previous)
     raw = raw_confidence(result, choice)
     return (previous.blank? || choice == previous ? choice : 'unknown') if raw.nil?
 
     confident?(raw) ? choice : 'unknown'
+  end
+
+  def clear_russian_turn?(texts)
+    !Array(texts).join("\n").match?(Regexp.union(EXPLICIT_KAZAKH_SWITCH, NEGATED_SWITCH)) &&
+      Captain::PatientLanguage::KazakhMarkers.clear_russian_turn?(texts)
+  end
+
+  def fallback_language_on_error(messages)
+    clear_russian_turn?((current_turn(Array(messages)).presence || Array(messages).last(1)).map(&:last)) ? 'ru' : safe_saved_language
+  rescue StandardError then safe_saved_language
   end
 
   def raw_confidence(result, choice)
@@ -133,10 +141,8 @@ class Captain::PatientLanguageDetector
   end
 
   def decision_input(messages, turn, previous)
-    input = { messages: messages.map(&:last) }
-    input[:current_turn] = turn.map(&:last) if turn.present? && turn.size < messages.size
-    input[:previous_language] = previous if previous.present?
-    input
+    { messages: messages.map(&:last), current_turn: (turn.map(&:last) if turn.present? && turn.size < messages.size),
+      previous_language: previous.presence }.compact
   end
 
   def resolve_choice(choice, message_id, saved, ctx, signature)
@@ -151,9 +157,7 @@ class Captain::PatientLanguageDetector
     language
   end
 
-  def base_language(saved, ctx)
-    saved[SIGNATURE_ATTRIBUTE].present? && saved.key?(ATTRIBUTE) ? language_of(saved) : (ctx[:fallback] || language_of(saved))
-  end
+  def base_language(sav, ctx) = sav[SIGNATURE_ATTRIBUTE].present? && sav.key?(ATTRIBUTE) ? language_of(sav) : ctx[:fallback] || language_of(sav)
 
   def language_of(attributes) = Captain::PatientLanguage::NAMES.key?(attributes[ATTRIBUTE]) ? attributes[ATTRIBUTE] : nil
 
@@ -171,8 +175,8 @@ class Captain::PatientLanguageDetector
   end
 
   def current_turn(messages)
-    last_reply_id = message_scope.where(message_type: :outgoing, private: false).reorder(id: :desc).limit(1).pick(:id)
-    last_reply_id ? messages.select { |id, _text| id > last_reply_id } : messages
+    last_id = message_scope.where(message_type: :outgoing, private: false).reorder(id: :desc).limit(1).pick(:id)
+    last_id ? messages.select { |id, _text| id > last_id } : messages
   end
 
   def cache_signature(messages) = Digest::SHA256.hexdigest(JSON.generate(messages))[0, 12]

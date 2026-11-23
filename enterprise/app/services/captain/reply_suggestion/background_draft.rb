@@ -16,6 +16,7 @@ class Captain::ReplySuggestion::BackgroundDraft
 
   def self.messages(conversation)
     Captain::Conversation::ControlService.messages_scope(conversation)
+                                         .where(message_type: %i[incoming outgoing], private: false)
   end
 
   STAMP_TIME_EXPR = "to_char(MAX(updated_at), 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS max_updated_at"

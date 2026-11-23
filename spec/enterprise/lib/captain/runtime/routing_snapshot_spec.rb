@@ -151,4 +151,21 @@ RSpec.describe Captain::Runtime::RoutingSnapshot do
     expect(state).to include(current_agent_id: 119, patient_language: 'ru', latest_message: 'Давайте на 16:30', visited_agent_ids: [119])
     expect(state[:recent_messages]).to eq([{ role: 'patient', text: 'Хочу криотерапию' }, { role: 'clinic', agent_id: 119, text: 'Свободно 16:30' }])
   end
+
+  it 'keeps historical voice call transcripts in recent_messages instead of unanswered latest_message' do
+    call_text = "Phone call transcript (Оператор = clinic manager, Клиент = patient):\nОператор: Здравствуйте!\nКлиент: Спасибо"
+    context = {
+      conversation_history: [
+        { role: 'user', content: call_text, voice_call: true },
+        { role: 'user', content: 'Здравствуйте, можно записаться на УЗИ органов брюшной полости?' }
+      ],
+      state: { source: 'reply_suggestion' }
+    }
+
+    snapshot = described_class.from_context(context, candidates: candidates)
+
+    expect(snapshot.latest_message).to eq('Здравствуйте, можно записаться на УЗИ органов брюшной полости?')
+    expect(Captain::PatientIntent.human_request?(snapshot.latest_message)).to be(false)
+    expect(snapshot.to_state[:recent_messages].last[:text]).to include('Phone call transcript')
+  end
 end
