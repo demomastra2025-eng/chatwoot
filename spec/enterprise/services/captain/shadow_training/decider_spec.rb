@@ -17,12 +17,21 @@ RSpec.describe Captain::ShadowTraining::Decider do
     expect(described_class.substantive?(message)).to be(true)
   end
 
-  { 'critical_rules' => ['discrepancy', 'rules', 'critical'],
-    'price' => ['discrepancy', 'price', 'normal'],
-    'uncertain' => ['uncertain', 'uncertain', 'normal'],
-    'equivalent' => ['equivalent', 'equivalent', 'normal'] }.each do |choice, expected|
+  it 'does not swallow a short follow-up question when the decider falsely returns skip' do
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    message = create(:message, conversation: conversation, content: 'Уточнили?')
+    expect(Llm::DecisionChain).to receive(:decide).and_return(Llm::DecisionChain::Result.new(choice: 'skip'))
+    expect(described_class.substantive?(message)).to be(true)
+  end
+
+  { 'critical_rules' => %w[discrepancy rules critical],
+    'price' => %w[discrepancy price normal],
+    'uncertain' => %w[uncertain uncertain normal],
+    'equivalent' => %w[equivalent equivalent normal] }.each do |choice, expected|
     it "preserves rollout severity for #{choice}" do
-      run = instance_double(Captain::ShadowTraining::Run, snapshot: { 'history' => ['Question'] },
+      run = instance_double(Captain::ShadowTraining::Run,
+                            snapshot: { 'history' => ['Question'] },
                             shadow_reply: 'AI reply', human_reply: 'Human reply', conversation: nil)
       allow(Captain::ShadowTraining::DataScope).to receive(:with).with(run).and_yield
       allow(described_class).to receive(:decide).and_return(choice)

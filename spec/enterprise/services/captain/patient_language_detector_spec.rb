@@ -518,6 +518,20 @@ RSpec.describe Captain::PatientLanguageDetector do
       expect(described_class.new(conversation: conv_unknown).call).to eq('kk')
     end
 
+    it 'overrides a hallucinated kk choice or timeout fallback to ru on a clear Cyrillic Russian turn' do
+      save_language('kk')
+      patient_says('Здравствуйте, подскажите пожалуйста стоимость КТ пазух носа?')
+      choose('kk', confidence: 0.91)
+
+      expect(detector.call).to eq('ru')
+      expect(saved).to eq('ru')
+
+      patient_says('А сегодня вечером можно подойти без записи?')
+      allow(Llm::Runtime).to receive(:decide).and_raise(Llm::OpenRouterDecisionClient::Error, 'timeout')
+
+      expect(described_class.new(conversation: conversation, assistant: assistant).call).to eq('ru')
+    end
+
     it 'recomputes cached language when call transcript arrives on the same incoming call message' do
       call_msg = conversation.messages.create!(
         account: account, inbox: conversation.inbox, sender: conversation.contact,

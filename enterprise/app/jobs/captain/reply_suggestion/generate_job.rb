@@ -138,20 +138,22 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
       ensure
         discard_run_actions unless saved
       end
-      publish_promoted(record, outcome) if saved && RequestStore.promoted?(record['id'])
+      publish_promoted(record, outcome, saved: saved) if RequestStore.promoted?(record['id'])
     else
       apply_side_effects(outcome)
       broadcaster.result(record)
     end
   end
 
-  def publish_promoted(record, outcome)
-    activated = Captain::ReplySuggestion::ActionApprovalService.activate_for_request!(
-      account_id: account.id, conversation_id: conversation.id, request_id: record['id']
-    )
-    result = record.fetch('result')
-    result['pending_actions'] = activated['pending_actions']
-    result['suggestion_meta'] = result['suggestion_meta'].to_h.merge(activated)
+  def publish_promoted(record, outcome, saved: false)
+    if saved && outcome[:outcome] == 'draft'
+      activated = Captain::ReplySuggestion::ActionApprovalService.activate_for_request!(
+        account_id: account.id, conversation_id: conversation.id, request_id: record['id']
+      )
+      result = record.fetch('result')
+      result['pending_actions'] = activated['pending_actions']
+      result['suggestion_meta'] = result['suggestion_meta'].to_h.merge(activated)
+    end
     record = RequestStore.create!(record.merge('background' => false))
     @state = record
     apply_side_effects(outcome)

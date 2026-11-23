@@ -44,4 +44,24 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
     expect(run.reload.status).to eq('skipped')
     expect(run.shadow_reply).to be_nil
   end
+
+  it 'keeps conversation history intact and background drafts reusable when activity or private notes follow the customer message' do
+    create(:message, conversation: conversation, message_type: :activity, content: 'Conversation assigned to staff')
+    create(:message, conversation: conversation, sender: user, message_type: :outgoing, private: true, content: 'Internal staff note')
+
+    task = instance_double(Captain::ReplySuggestionService, start_error_code: nil, suggestion_engine: { engine: 'legacy' })
+    service = Captain::ReplySuggestion::StartService.new(account: account, user: user, conversation: conversation,
+                                                         conversation_display_id: conversation.display_id)
+    allow(service).to receive(:task_service).and_return(task)
+    result = service.perform
+    request_id = result.body[:suggestion_request_id]
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)
+
+    expect(record['last_message_id']).to eq(inbound.id)
+    history = Captain::ReplySuggestion::RunControl.with(request_id: request_id,
+                                                        deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5) do
+      Captain::ReplySuggestion::HistoryBuilder.new(account: account, conversation: conversation).perform
+    end
+    expect(history.pluck(:content)).to eq(['Synthetic question'])
+  end
 end

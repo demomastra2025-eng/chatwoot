@@ -494,6 +494,12 @@ const updateLastNonActivityMessage = (
   assignLastNonActivityMessage(chat, message);
 };
 
+const isMessageInCurrentSession = (message, sessionStartedAt) => {
+  if (sessionStartedAt === null) return true;
+  const msgTs = timestampInSeconds(message?.created_at ?? message?.createdAt);
+  return msgTs !== null && msgTs >= sessionStartedAt;
+};
+
 const reconcileUpdatedLastNonActivityMessage = (
   nextConversation,
   storedConversation,
@@ -518,13 +524,9 @@ const reconcileUpdatedLastNonActivityMessage = (
       Array.isArray(rawUpdates?.conversation_ids)) &&
     Array.isArray(nextConversation.conversation_ids);
 
-  if (
-    Array.isArray(nextConversation.messages) &&
-    (sessionAdvanced || hasExplicitChannels)
-  ) {
+  if (Array.isArray(nextConversation.messages) && hasExplicitChannels) {
     nextConversation.messages = nextConversation.messages.filter(msg => {
       if (
-        hasExplicitChannels &&
         msg?.conversation_id !== undefined &&
         msg?.conversation_id !== null &&
         !nextConversation.conversation_ids.some(
@@ -532,10 +534,6 @@ const reconcileUpdatedLastNonActivityMessage = (
         )
       ) {
         return false;
-      }
-      if (sessionAdvanced) {
-        const msgTs = timestampInSeconds(msg?.created_at ?? msg?.createdAt);
-        if (msgTs === null || msgTs < nextSessionStartedAt) return false;
       }
       return true;
     });
@@ -592,7 +590,7 @@ const reconcileUpdatedLastNonActivityMessage = (
       nextConversation.messages = nextConversation.messages.filter(msg => {
         if (!isPublicNonActivityMessage(msg)) return true;
         if (isOptimisticPendingMessage(msg)) return true;
-        return false;
+        return !isMessageInCurrentSession(msg, nextSessionStartedAt);
       });
     }
     return;
@@ -650,17 +648,11 @@ const prunePreservedMessages = (messages, conversation) => {
       return false;
     }
 
-    if (sessionStartedAt !== null) {
-      const msgTs = timestampInSeconds(msg?.created_at ?? msg?.createdAt);
-      if (msgTs === null || msgTs < sessionStartedAt) {
-        return false;
-      }
-    }
-
     if (
       hasNullLastNonActivity &&
       isPublicNonActivityMessage(msg) &&
-      !isOptimisticPendingMessage(msg)
+      !isOptimisticPendingMessage(msg) &&
+      isMessageInCurrentSession(msg, sessionStartedAt)
     ) {
       return false;
     }

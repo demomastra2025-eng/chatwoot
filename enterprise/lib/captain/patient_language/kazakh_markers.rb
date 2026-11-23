@@ -74,6 +74,11 @@ module Captain::PatientLanguage::KazakhMarkers
 
   def russian_pair?(str) = str.downcase.scan(/[[:alpha:]]{2,}/).count { |word| RUSSIAN_SWITCH_WORDS.include?(word) } >= 2
 
+  def clear_russian_turn?(texts)
+    joined = Array(texts).compact_blank.join("\n")
+    joined.match?(/[а-яё]{2,}/i) && !joined.match?(/[a-z]{2,}/i) && russian_switch?(joined) && count(joined).values_at(:strong, :weak).sum.zero?
+  end
+
   # { strong:, weak:, total: } of the words of the text.
   def count(text)
     str = text.to_s
@@ -95,13 +100,8 @@ module Captain::PatientLanguage::KazakhMarkers
     plain_kazakh_word?(lower) ? :weak : :plain
   end
 
-  def skipped_word?(word, lower, capital, sentence_start)
-    word == word.upcase || SHARED_ABBREVIATIONS.include?(lower) || (capital && !sentence_start)
-  end
-
-  def plain_kazakh_word?(lower)
-    CLEAR_WORDS.include?(lower) || lower.match?(PLAIN_SUFFIXES) || lower.match?(LOANWORD_FORMS)
-  end
+  def skipped_word?(word, lower, capital, start) = word == word.upcase || SHARED_ABBREVIATIONS.include?(lower) || (capital && !start)
+  def plain_kazakh_word?(lower) = CLEAR_WORDS.include?(lower) || lower.match?(PLAIN_SUFFIXES) || lower.match?(LOANWORD_FORMS)
 
   def tally_meaningful(meaningful)
     counts = { strong: 0, weak: 0, total: meaningful.size }

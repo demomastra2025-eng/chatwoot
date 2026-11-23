@@ -41,6 +41,18 @@ RSpec.describe Llm::CouncilModelChain do
     expect(visited).to eq(split_models.first(2))
   end
 
+  it 'cascades to the next model when OpenRouter reports no ZDR endpoints for the primary council editor model' do
+    visited = []
+    result = chain(feature: :council_edit).call do |model|
+      visited << model
+      raise RubyLLM::Error.new(nil, 'No endpoints found matching your data policy (Zero data retention)') if model == edit_models.first
+
+      :valid
+    end
+    expect(result).to eq(:valid)
+    expect(visited).to eq(edit_models.first(2))
+  end
+
   it 'does not cascade consent, permission, privacy, budget, refusal or overall deadline failures' do
     errors = [ArgumentError.new('privacy denied'), RubyLLM::ForbiddenError.new('upstream timeout'),
               RubyLLM::UnauthorizedError.new('network error'), RubyLLM::PaymentRequiredError.new('provider unavailable'),

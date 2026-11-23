@@ -21,10 +21,12 @@ class Captain::ShadowTraining::Decider
     return false if text.blank? || text.match?(CLOSING) || !text.match?(/[\p{L}\p{N}]/)
 
     clinic = message.conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).order(id: :desc).first
-    decide(message.conversation, { message: text.first(2000), last_clinic: clinic&.content.to_s.first(800) }, {
-             'prepare' => 'A substantive request, question, booking, correction, or answer to an open clinic question.',
-             'skip' => 'Only closes the conversation; no substantive request.'
-           }) == 'prepare'
+    choice = decide(message.conversation, { message: text.first(2000), last_clinic: clinic&.content.to_s.first(800) }, {
+                      'prepare' => 'A substantive request, question, follow-up check (e.g. asking whether staff clarified), ' \
+                                   'booking, correction, or answer to an open clinic question.',
+                      'skip' => 'Purely a closing acknowledgement (thanks, ok, bye, emoji) with no question or request.'
+                    })
+    choice == 'prepare' || Captain::PatientIntent.actionable_request?(text)
   end
 
   def self.compare(run)
