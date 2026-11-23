@@ -227,5 +227,40 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       expect(persisted.content_attributes['deleted']).to be(true)
       expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RETRYREVOKE02').peek).to be_nil
     end
+
+    it 'applies pending revoke on OutgoingEchoJob retry when postcommit soft_delete! deadlocks after echo commit' do
+      source_id = '3EB0POSTCOMMITDEADLOCK03'
+      cache = WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: source_id)
+      echo_payload = {
+        'key' => { 'id' => source_id, 'remoteJid' => '15550009999@s.whatsapp.net', 'fromMe' => true },
+        'message' => { 'conversation' => 'Committed before postcommit deadlock' }
+      }
+      deadlocks_remaining = 2
+      allow(WhatsappWeb::MessageSoftDeleteService).to receive(:apply_pending_revoke!).and_wrap_original do |orig, msg, consume: false|
+        result = orig.call(msg, consume: consume)
+        cache.write unless consume
+        result
+      end
+      allow(WhatsappWeb::MessageSoftDeleteService).to receive(:soft_delete!).and_wrap_original do |orig, msg|
+        if deadlocks_remaining.positive?
+          deadlocks_remaining -= 1
+          raise ActiveRecord::Deadlocked, 'simulated postcommit deadlock'
+        end
+        orig.call(msg)
+      end
+
+      Channels::WhatsappWeb::OutgoingEchoJob.perform_now(channel.id, echo_payload)
+      persisted = channel.inbox.messages.find_by!(source_id: source_id)
+      expect(persisted.content_attributes['deleted']).to be_nil
+      expect(cache.peek).to eq('1')
+
+      Channels::WhatsappWeb::OutgoingEchoJob.perform_now(channel.id, echo_payload)
+      expect(cache.peek).to eq('1')
+
+      Channels::WhatsappWeb::OutgoingEchoJob.perform_now(channel.id, echo_payload)
+      expect(persisted.reload.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes['deleted']).to be(true)
+      expect(cache.peek).to be_nil
+    end
   end
 end

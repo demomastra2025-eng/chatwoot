@@ -35,7 +35,7 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
     return if message.blank? || message.source_id.blank?
 
-    (@persisted_messages ||= []) << message
+    track_message_for_pending_revoke(message)
     return if WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: false)
 
     pending_status = WhatsappWeb::PendingMessageStatusCache.new(
@@ -44,6 +44,18 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     ).consume
     WhatsappWeb::ProviderPayloadNormalizer.apply_message_status!(message, pending_status) if pending_status.present?
     enqueue_media_attachment_backfill(message)
+  end
+
+  def replay_pending_message_mutations(message)
+    super
+    track_message_for_pending_revoke(message)
+  end
+
+  def track_message_for_pending_revoke(message)
+    return if message.blank? || message.source_id.blank?
+
+    @persisted_messages ||= []
+    @persisted_messages << message unless @persisted_messages.include?(message)
   end
 
   def create_message(message, source_id: nil)
