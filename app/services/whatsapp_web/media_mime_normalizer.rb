@@ -1,7 +1,7 @@
 module WhatsappWeb::MediaMimeNormalizer
   MEDIA_NODE_KINDS = { imageMessage: 'image', stickerMessage: 'sticker', videoMessage: 'video', ptvMessage: 'ptv',
                        audioMessage: 'audio', documentMessage: 'document' }.freeze
-  WRAPPER_KEYS = %i[associatedChildMessage ephemeralMessage viewOnceMessage viewOnceMessageV2
+  WRAPPER_KEYS = %i[associatedChildMessage deviceSentMessage ephemeralMessage viewOnceMessage viewOnceMessageV2
                     viewOnceMessageV2Extension editedMessage documentWithCaptionMessage].freeze
   CANONICAL_KIND_MAP = {
     'image' => 'image', 'imagemessage' => 'image', 'sticker' => 'sticker', 'stickermessage' => 'sticker', 'video' => 'video',

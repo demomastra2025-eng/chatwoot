@@ -368,6 +368,29 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
       )
     end
 
+    it 'destroys attachments before dispatching MESSAGE_UPDATED and accepts smb_message_echoes revokes' do
+      attachment = target_message.attachments.new(account_id: channel.account_id, file_type: :image)
+      attachment.file.attach(io: StringIO.new('cloud-bytes'), filename: 'img.jpg', content_type: 'image/jpeg')
+      attachment.save!
+      dispatched = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, name, *args|
+        dispatched << args.last[:message].push_event_data if name == Events::Types::MESSAGE_UPDATED
+        orig.call(name, *args)
+      end
+
+      smb_params = {
+        entry: [{ changes: [{ field: 'smb_message_echoes', value: {
+          metadata: { phone_number_id: channel.provider_config['phone_number_id'] },
+          smb_message_echoes: [event.merge(from: channel.phone_number.delete('+'), to: '15551234567')]
+        } }] }]
+      }.with_indifferent_access
+      described_class.new(inbox: channel.inbox, params: smb_params, outgoing_echo: true).perform
+
+      expect(target_message.reload.attachments).to be_empty
+      expect(dispatched.last[:attachments]).to be_nil
+      expect(target_message.content_attributes['deleted']).to be(true)
+    end
+
     it 'does not let an older revoke remove a newer edit' do
       target_message.update!(
         content: 'Более новый текст',

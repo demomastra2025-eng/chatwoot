@@ -29,6 +29,26 @@ RSpec.context 'with valid schedule.yml' do
     expect(schedule.dig('whatsapp_call_cleanup_job', 'queue')).to eq('whatsapp_calls')
   end
 
+  it 'schedules WhatsApp Web call cleanup every 2 minutes on odd minutes staggered off :00' do
+    schedule = YAML.safe_load(file.read)
+    entry = schedule.fetch('whatsapp_web_call_cleanup_job')
+
+    expect(entry).to eq(
+      'cron' => '1-59/2 * * * *',
+      'class' => 'Channels::WhatsappWeb::CallCleanupJob',
+      'queue' => 'scheduled_jobs',
+      'active_job' => true
+    )
+    expect(Sidekiq::Cron::Job.new(entry.merge('name' => 'whatsapp_web_call_cleanup_job')).valid?).to be(true)
+
+    cursor = Time.utc(2026, 11, 23, 0, 0, 0)
+    next_minutes = Array.new(3) do
+      cursor = Fugit.parse_cron(entry['cron']).next_time(cursor).to_t
+      cursor.utc.min
+    end
+    expect(next_minutes).to eq([1, 3, 5])
+  end
+
   it 'dispatches MedElement provider commands from the isolated commands queue' do
     schedule = YAML.safe_load(file.read)
 

@@ -8,9 +8,12 @@ class Whatsapp::WebhookBatchNormalizer
 
   private
 
+  ECHO_KEYS = %i[message_echoes smb_message_echoes].freeze
+  EVENT_KEYS = %i[messages statuses message_echoes smb_message_echoes calls].freeze
+
   def atomic_message_payloads(payload)
     value = change_value(payload)
-    message_keys = %i[messages statuses message_echoes calls].select { |key| value[key].present? }
+    message_keys = EVENT_KEYS.select { |key| value[key].present? }
     return [payload] if message_keys.empty?
 
     message_keys.flat_map do |key|
@@ -19,8 +22,8 @@ class Whatsapp::WebhookBatchNormalizer
   end
 
   def payload_for_message_event(payload, value, key, event)
-    atomic_value = value.except(:messages, :statuses, :message_echoes, :calls).merge(key => [event])
-    atomic_value[:contacts] = contacts_for_event(value[:contacts], event, key) if value.key?(:contacts) && key != :message_echoes
+    atomic_value = value.except(*EVENT_KEYS).merge(key => [event])
+    atomic_value[:contacts] = contacts_for_event(value[:contacts], event, key) if value.key?(:contacts) && ECHO_KEYS.exclude?(key)
 
     change = payload.dig(:entry, 0, :changes, 0).to_h.with_indifferent_access
     payload.merge(entry: [payload[:entry].first.merge(changes: [change.merge(value: atomic_value)])])

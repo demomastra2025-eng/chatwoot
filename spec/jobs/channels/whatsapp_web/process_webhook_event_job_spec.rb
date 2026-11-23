@@ -138,4 +138,27 @@ RSpec.describe Channels::WhatsappWeb::ProcessWebhookEventJob do
       )
     end.to raise_error(MutexApplicationJob::LockAcquisitionError)
   end
+
+  it 'serializes flat messages.delete and call events on dedicated per-item mutex keys' do
+    channel = create(:channel_whatsapp_web)
+    service = instance_double(WhatsappWeb::IncomingEventService, perform: true)
+    allow(WhatsappWeb::IncomingEventService).to receive(:new).and_return(service)
+
+    delete_job = described_class.new
+    allow(delete_job).to receive(:with_lock).and_yield
+    delete_job.perform(channel.id, { 'event' => 'messages.delete', 'data' => { 'id' => '3EB0LOCKDEL1', 'status' => 'DELETED' } })
+
+    call_job = described_class.new
+    allow(call_job).to receive(:with_lock).and_yield
+    call_job.perform(channel.id, { 'event' => 'call', 'data' => { 'id' => 'CALL99', 'status' => 'offer' } })
+
+    expect(delete_job).to have_received(:with_lock).with(
+      format(Redis::Alfred::WHATSAPP_WEB_MESSAGE_EVENT_MUTEX, channel_id: channel.id, source_id: '3EB0LOCKDEL1'),
+      described_class::LOCK_TIMEOUT
+    )
+    expect(call_job).to have_received(:with_lock).with(
+      format(Redis::Alfred::WHATSAPP_WEB_MESSAGE_EVENT_MUTEX, channel_id: channel.id, source_id: 'call:CALL99'),
+      described_class::LOCK_TIMEOUT
+    )
+  end
 end
