@@ -46,11 +46,49 @@ class Captain::ReplySuggestion::BackgroundDraft
   end
   private_class_method :calendar_stamp_rows
 
-  def self.store(record, calendar:, last_message_id:)
+  def self.history_stamp(conversation)
+    history_snapshot(conversation)[:stamp]
+  end
+
+  def self.history_snapshot(conversation)
+    scoped_sql = messages(conversation).reorder(nil).select(history_entry_projection).to_sql
+    row = ActiveRecord::Base.connection.select_one(history_snapshot_query(scoped_sql)) || {}
+    stamp = Digest::SHA256.hexdigest("#{row['cnt']}:#{row['max_id']}:#{row['entries_md5']}:#{row['attachments_sig']}")
+    { max_id: row['max_id']&.to_i, mutated_count: row['mutated_cnt'].to_i, stamp: stamp }
+  end
+  private_class_method :history_snapshot
+
+  def self.history_entry_projection
+    attrs = Message.attributes_object_sql('content_attributes', Message.table_name)
+    vc = Message.content_types.fetch('voice_call')
+    entry = "CASE WHEN messages.content_type = #{vc} THEN messages.id::text || ':vc' " \
+            "ELSE CONCAT_WS(':', messages.id::text, messages.content_type::text, md5(COALESCE(messages.content, '')), " \
+            "COALESCE(#{attrs} ->> 'deleted', ''), COALESCE(#{attrs} ->> 'edited', '')) END"
+    mutated = "messages.content_type <> #{vc} AND (COALESCE(#{attrs} ->> 'deleted', '') = 'true' OR COALESCE(#{attrs} ->> 'edited', '') = 'true')"
+    "messages.id AS id, (#{entry}) AS entry, (#{mutated}) AS mutated"
+  end
+  private_class_method :history_entry_projection
+
+  def self.history_snapshot_query(scoped_sql)
+    <<~SQL.squish
+      WITH scoped AS (#{scoped_sql})
+      SELECT COUNT(*)::bigint AS cnt, MAX(scoped.id) AS max_id,
+             COUNT(*) FILTER (WHERE scoped.mutated)::bigint AS mutated_cnt,
+             COALESCE(md5(string_agg(scoped.entry, '|' ORDER BY scoped.id)), 'empty') AS entries_md5,
+             (SELECT CONCAT_WS(':', COUNT(*)::text, COALESCE(MAX(a.id)::text, ''),
+                     COALESCE(to_char(MAX(a.updated_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), ''))
+              FROM attachments a WHERE a.message_id IN (SELECT id FROM scoped)) AS attachments_sig
+      FROM scoped
+    SQL
+  end
+  private_class_method :history_snapshot_query
+
+  def self.store(record, calendar:, last_message_id:, history_stamp: nil)
     return unless record['status'] == 'draft'
 
     conversation = Conversation.find(record['conversation_id'])
-    payload = { 'record' => record, 'calendar' => calendar, 'last_message_id' => last_message_id }
+    stamp_value = history_stamp || self.history_stamp(conversation)
+    payload = { 'record' => record, 'calendar' => calendar, 'last_message_id' => last_message_id, 'history_stamp' => stamp_value }
     saved = Redis::Alfred.set(key(conversation, record['user_id']), JSON.generate(payload), ex: MAX_AGE.to_i)
     discard_unused_actions(record) if saved
     saved
@@ -92,8 +130,17 @@ class Captain::ReplySuggestion::BackgroundDraft
   def self.reusable?(cached, conversation)
     record = cached.fetch('record')
     cards_fresh?(record, conversation) && !Captain::ReplySuggestion::RequestStore.consumed?(record['id']) &&
-      messages(conversation).maximum(:id) == cached['last_message_id'] && context_fresh?(cached, conversation)
+      history_fresh?(cached, conversation) && context_fresh?(cached, conversation)
   end
+
+  def self.history_fresh?(cached, conversation)
+    snapshot = history_snapshot(conversation)
+    return false unless snapshot[:max_id] == cached['last_message_id']
+    return snapshot[:mutated_count].zero? unless cached.key?('history_stamp')
+
+    cached['history_stamp'].present? && snapshot[:stamp] == cached['history_stamp']
+  end
+  private_class_method :history_fresh?
 
   def self.cards_fresh?(record, conversation)
     cards = Array(record.dig('result', 'pending_actions')) + Array(record.dig('result', 'suggestion_meta', 'pending_actions'))

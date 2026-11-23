@@ -133,8 +133,9 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     discard_run_actions unless outcome[:outcome] == 'draft'
     if @state['background']
       begin
-        saved = Captain::ReplySuggestion::BackgroundDraft.store(record, calendar: @state['calendar_stamp'],
-                                                                        last_message_id: @state['last_message_id'])
+        saved = Captain::ReplySuggestion::BackgroundDraft.store(
+          record, calendar: @state['calendar_stamp'], last_message_id: @state['last_message_id'], history_stamp: @state['history_stamp']
+        )
       ensure
         discard_run_actions unless saved
       end

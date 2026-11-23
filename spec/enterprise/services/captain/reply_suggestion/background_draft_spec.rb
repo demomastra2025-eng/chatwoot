@@ -145,4 +145,50 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
     end
     expect(queries.size).to be <= 2
   end
+
+  it 'invalidates reusable? when the latest message is soft-deleted via MessageSoftDeleteService' do
+    cache
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(true)
+
+    WhatsappWeb::MessageSoftDeleteService.soft_delete!(incoming)
+
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'invalidates reusable? when an earlier message in the conversation is soft-deleted via MessageSoftDeleteService' do
+    create(:message, conversation: conversation, message_type: :outgoing, content: 'Уточните удобное время')
+    latest = create(:message, conversation: conversation, message_type: :incoming, content: 'Давайте на 15:00')
+    described_class.store(record, calendar: described_class.stamp(conversation), last_message_id: latest.id)
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(true)
+
+    WhatsappWeb::MessageSoftDeleteService.soft_delete!(incoming)
+
+    expect(described_class.messages(conversation).maximum(:id)).to eq(latest.id)
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'keeps reusable? true when a voice_call message transitions from ringing to completed' do
+    call = create(:message, conversation: conversation, message_type: :incoming, content_type: :voice_call, content: 'WhatsApp Call',
+                            content_attributes: { 'data' => { 'provider' => 'whatsapp_web', 'status' => 'ringing' } })
+    follow_up = create(:message, conversation: conversation, message_type: :incoming, content: 'Перезвоните, пожалуйста')
+    described_class.store(record, calendar: described_class.stamp(conversation), last_message_id: follow_up.id)
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(true)
+
+    call.update!(content_attributes: { 'data' => { 'provider' => 'whatsapp_web', 'status' => 'completed', 'duration' => 42 } })
+
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(true)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+  end
+
+  it 'preserves backward compatibility for legacy cached entries without history_stamp until a message is soft-deleted' do
+    legacy_cached = { 'record' => record, 'calendar' => described_class.stamp(conversation), 'last_message_id' => incoming.id }
+    Redis::Alfred.set(described_class.key(conversation, user.id), JSON.generate(legacy_cached), ex: 3600)
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(true)
+
+    WhatsappWeb::MessageSoftDeleteService.soft_delete!(incoming)
+
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
+  end
 end

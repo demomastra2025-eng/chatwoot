@@ -155,6 +155,7 @@ class Captain::ReplySuggestion::StartService
         'conversation_display_id' => conversation_display_id.to_i, 'engine' => engine[:engine], 'background' => @background,
         'history_cutoff' => true,
         'calendar_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.stamp(conversation) : nil),
+        'history_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.history_stamp(conversation) : nil),
         'last_message_id' => anchor&.id, 'history_anchor_created_at' => anchor&.created_at&.utc&.iso8601(6),
         'based_on_message_id' => based_on_message_id,
         'budget_seconds' => Captain::ReplySuggestion.budget_seconds(router: routed?(engine))
