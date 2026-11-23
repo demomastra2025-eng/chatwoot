@@ -89,6 +89,13 @@ whatsapp_web_reconcile_history_job:
   queue: scheduled_jobs
   active_job: true
 
+# Auto-close stale WhatsApp Web ringing/in-progress calls and reconcile regressed call states.
+whatsapp_web_call_cleanup_job:
+  cron: '1-59/2 * * * *'
+  class: 'Channels::WhatsappWeb::CallCleanupJob'
+  queue: scheduled_jobs
+  active_job: true
+
 # executed At every minute..
 trigger_imap_email_inboxes_job:
   cron: '*/1 * * * *'

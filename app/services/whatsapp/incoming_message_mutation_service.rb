@@ -150,12 +150,15 @@ class Whatsapp::IncomingMessageMutationService
       next :stale unless newer_event?(content_attributes, 'whatsapp_revoke_event_id', 'whatsapp_revoked_at')
       next :stale if older_than?(content_attributes['whatsapp_edited_at'])
 
+      if target.attachments.any?
+        target.attachments.destroy_all
+        target.attachments.reset
+      end
       target.update!(
         content: I18n.t('conversations.messages.deleted'),
         content_type: :text,
         content_attributes: content_attributes.merge(revoke_attributes).compact
       )
-      target.attachments.destroy_all
       :applied
     end
   end

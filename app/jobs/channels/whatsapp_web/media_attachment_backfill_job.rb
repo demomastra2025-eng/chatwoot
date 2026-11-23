@@ -158,7 +158,7 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     message = context[:message]
     message.with_lock do
       return unless context[:identity].current?(message)
-      return if message.attachments.reload.any?
+      return if message.content_attributes.to_h['deleted'].present? || message.attachments.reload.any?
 
       attachment = message.attachments.new(
         account_id: message.account_id,

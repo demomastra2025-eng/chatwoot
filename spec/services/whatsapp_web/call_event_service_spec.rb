@@ -207,5 +207,82 @@ RSpec.describe WhatsappWeb::CallEventService do
         ).perform
       end.not_to(change { channel.inbox.messages.count })
     end
+
+    it 'ignores @call chatId in favor of @lid caller JID and schedules ringing TTL cleanup' do
+      contact = create(:contact, account: channel.account, additional_attributes: { 'whatsapp_web_lid' => '9988776655@lid' })
+      create(:contact_inbox, contact: contact, inbox: channel.inbox, source_id: '9988776655@lid')
+      expect(Channels::WhatsappWeb::CallCleanupJob).to receive(:set).with(wait: 150.seconds).and_call_original
+
+      conversation = perform_call_event(
+        id: '001ACALLID99', from: '9988776655@lid', status: 'offer', timestamp: 1_717_172_000
+      )
+      perform_call_event(
+        id: '001ACALLID99', from: '9988776655@lid', chatId: '001ACALLID99@call', status: 'timeout', timestamp: 1_717_172_060
+      )
+
+      expect(conversation.reload.additional_attributes['call_status']).to eq('no-answer')
+      expect(sole_voice_call_data(conversation)['status']).to eq('no-answer')
+    end
+
+    it 'applies terminal events with isGroup=true for an already-open 1:1 call while ignoring brand-new group calls' do
+      perform_call_event(id: 'call-1to1-group-end', from: '15550003333@s.whatsapp.net', status: 'offer', timestamp: 1_717_172_100)
+      conversation = channel.inbox.conversations.last
+
+      perform_call_event(
+        id: 'call-1to1-group-end', from: '120363000000@g.us', chatId: 'call-1to1-group-end@call',
+        isGroup: true, status: 'terminate', reason: 'timeout', timestamp: 1_717_172_145
+      )
+      brand_new_group = perform_call_event(
+        id: 'call-new-group-only', from: '120363000000@g.us', isGroup: true, status: 'offer', timestamp: 1_717_172_150
+      )
+
+      expect(brand_new_group).to be_nil
+      expect(conversation.reload.additional_attributes['call_status']).to eq('no-answer')
+      expect(sole_voice_call_data(conversation)).to include('status' => 'no-answer', 'remote_jid' => '15550003333@s.whatsapp.net')
+    end
+
+    it 'does not regress in-progress or terminal calls when trailing Baileys ringing stanzas arrive' do
+      call_id = 'call-no-regress'
+      jid = '15550004444@s.whatsapp.net'
+      perform_call_event(id: call_id, from: jid, status: 'offer', timestamp: 1_717_172_200)
+      conversation = channel.inbox.conversations.last
+
+      perform_call_event(id: call_id, from: jid, status: 'accept', timestamp: 1_717_172_205)
+      perform_call_event(id: call_id, from: jid, status: 'ringing', timestamp: 1_717_172_206)
+      expect(conversation.reload.additional_attributes['call_status']).to eq('in-progress')
+
+      perform_call_event(id: call_id, from: jid, status: 'terminated', timestamp: 1_717_172_235)
+      perform_call_event(id: call_id, from: jid, status: 'ringing', timestamp: 1_717_172_236)
+
+      expect(conversation.reload.additional_attributes['call_status']).to eq('completed')
+      expect(sole_voice_call_data(conversation)['status']).to eq('completed')
+    end
+
+    it 'rotates call_source_id and resets per-call timestamps on subsequent calls in the same conversation' do
+      jid = '15550005555@s.whatsapp.net'
+      perform_call_event(id: 'call-seq-1', from: jid, status: 'offer', timestamp: 1_717_170_000)
+      perform_call_event(id: 'call-seq-1', from: jid, status: 'accept', timestamp: 1_717_170_010)
+      perform_call_event(id: 'call-seq-1', from: jid, status: 'terminated', timestamp: 1_717_170_040)
+
+      conversation = perform_call_event(id: 'call-seq-2', from: jid, status: 'offer', timestamp: 1_717_175_000)
+      attrs = conversation.reload.additional_attributes
+
+      expect(attrs['call_source_id']).to eq('call-seq-2')
+      expect(attrs['call_status']).to eq('ringing')
+      expect(attrs).not_to have_key('call_started_at')
+      expect(attrs).not_to have_key('call_ended_at')
+      expect(attrs).not_to have_key('call_duration')
+    end
+
+    it 'maps extended Baileys/Evolution terminal statuses and safely ignores unknown statuses' do
+      jid = '15550006666@s.whatsapp.net'
+      ignored = perform_call_event(id: 'call-unknown', from: jid, status: 'preaccept_vendor_probe', timestamp: 1_717_176_000)
+      expect(ignored).to be_nil
+
+      perform_call_event(id: 'call-declined', from: jid, status: 'offer_notice', timestamp: 1_717_176_010)
+      conversation = perform_call_event(id: 'call-declined', from: jid, status: 'declined', timestamp: 1_717_176_020)
+
+      expect(conversation.reload.additional_attributes['call_status']).to eq('no-answer')
+    end
   end
 end

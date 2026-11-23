@@ -7,6 +7,11 @@ module WhatsappWeb::ProviderPayloadNormalizer
     'read' => 3
   }.freeze
 
+  delegate :extract_delete_source_ids, :extract_delete_remote_jids,
+           :extract_protocol_revoke_source_id, :delete_message_update?,
+           :revoke_protocol_type?, :revoke_stub_type?,
+           to: WhatsappWeb::MessageDeleteNormalizer
+
   def normalize_message_update(record)
     payload = record.to_h.deep_symbolize_keys
     return nil if payload.blank?
@@ -19,48 +24,21 @@ module WhatsappWeb::ProviderPayloadNormalizer
       return payload.merge(key: key, update: update)
     end
 
-    key_id = payload[:keyId].presence || payload[:id].presence
-    return nil if key_id.blank?
-
-    {
-      key: {
-        id: key_id,
-        remoteJid: canonical_remote_jid(payload[:remoteJid], payload[:remoteJidAlt], payload[:remoteLid]),
-        fromMe: ActiveModel::Type::Boolean.new.cast(payload[:fromMe]),
-        participant: payload[:participant]
-      }.compact,
-      update: {
-        status: payload[:status]
-      }.compact,
-      messageId: payload[:messageId],
-      instanceId: payload[:instanceId]
-    }.compact
+    build_flat_message_update(payload)
   end
 
   def canonical_remote_jid(*candidates)
     values = candidates.filter_map { |candidate| candidate.to_s.presence }
+                       .reject { |jid| jid.end_with?('@call') }
     values.find { |jid| !jid.end_with?('@lid') } || values.first
   end
 
   def map_message_status(status_code)
     case status_code.to_s.upcase
-    when 'PENDING', 'SERVER_ACK'
-      :sent
-    when 'DELIVERY_ACK'
-      :delivered
-    when 'READ', 'PLAYED'
-      :read
-    else
-      case status_code.to_i
-      when 1
-        :sent
-      when 2, 3
-        :delivered
-      when 4
-        :read
-      else
-        nil
-      end
+    when 'PENDING', 'SERVER_ACK' then :sent
+    when 'DELIVERY_ACK' then :delivered
+    when 'READ', 'PLAYED' then :read
+    else map_numeric_status(status_code)
     end
   end
 
@@ -76,12 +54,39 @@ module WhatsappWeb::ProviderPayloadNormalizer
 
   def provider_lookup_remote_jid(remote_jid)
     value = remote_jid.to_s.strip
-    return nil if value.blank? || value.end_with?('@lid')
+    return nil if value.blank? || value.end_with?('@lid', '@call')
 
     value
   end
 
   def status_rank(status)
     STATUS_ORDER.fetch(status.to_s, 0)
+  end
+
+  private
+
+  def map_numeric_status(status_code)
+    case status_code.to_i
+    when 1 then :sent
+    when 2, 3 then :delivered
+    when 4 then :read
+    end
+  end
+
+  def build_flat_message_update(payload)
+    key_id = payload[:keyId].presence || payload[:id].presence
+    return nil if key_id.blank?
+
+    update = { status: payload[:status], messageStubType: payload[:messageStubType] }.compact
+    update[:message] = nil if payload.key?(:message) && payload[:message].nil?
+    {
+      key: {
+        id: key_id,
+        remoteJid: canonical_remote_jid(payload[:remoteJid], payload[:remoteJidAlt], payload[:remoteLid]),
+        fromMe: ActiveModel::Type::Boolean.new.cast(payload[:fromMe]),
+        participant: payload[:participant]
+      }.compact,
+      update: update, messageId: payload[:messageId], instanceId: payload[:instanceId]
+    }.compact
   end
 end

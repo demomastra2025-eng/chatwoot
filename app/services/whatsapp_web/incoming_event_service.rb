@@ -297,6 +297,12 @@ class WhatsappWeb::IncomingEventService
     return if group_message? && !channel.sync_groups?
     return if ignored_remote_jid?
 
+    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(event_data)
+    if revoke_source_id.present?
+      soft_delete_message_by_source_id!(revoke_source_id)
+      return
+    end
+
     if outgoing_echo_event?
       # Delay phone-originated echoes slightly so locally-sent messages have time
       # to persist their provider source_id before the echo webhook arrives.
@@ -319,36 +325,40 @@ class WhatsappWeb::IncomingEventService
   end
 
   def process_message_delete
-    source_id = event_data.dig(:key, :id).to_s
-    return if source_id.blank?
-
-    message = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
-    return if message.blank?
-
-    ActiveRecord::Base.transaction do
-      message.update!(
-        content: I18n.t('conversations.messages.deleted'),
-        content_type: :text,
-        content_attributes: (message.content_attributes || {}).merge(deleted: true)
-      )
-      message.attachments.destroy_all
+    WhatsappWeb::ProviderPayloadNormalizer.extract_delete_source_ids(payload[:data]).each do |source_id|
+      soft_delete_message_by_source_id!(source_id)
     end
   end
 
   def process_message_edit
+    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(event_data)
+    return soft_delete_message_by_source_id!(revoke_source_id) if revoke_source_id.present?
+
     key = event_data[:key].to_h
     source_id = key[:id].to_s
+    message = find_editable_message(source_id)
+    return if message.blank?
+
+    apply_message_edit!(key, message, source_id)
+  end
+
+  def find_editable_message(source_id)
     return if source_id.blank?
 
     message = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
-    return if message.blank?
+    message if message&.content_attributes.to_h['deleted'].blank?
+  end
 
+  def apply_message_edit!(key, message, source_id)
     updated_content = extract_edited_text_from_event
     return if updated_content.blank?
-
     return mark_message_edited!(message) if self_authored_edit_echo?(key, message, source_id, updated_content)
 
     message.update!(content: updated_content, content_attributes: edited_content_attributes(message))
+  end
+
+  def soft_delete_message_by_source_id!(source_id)
+    WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: source_id)
   end
 
   def edited_content_attributes(message)
@@ -386,6 +396,12 @@ class WhatsappWeb::IncomingEventService
   def process_message_update
     message_update_records.each do |update|
       next if ignored_message_update?(update)
+
+      if WhatsappWeb::ProviderPayloadNormalizer.delete_message_update?(update)
+        target_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(update) || update.dig(:key, :id)
+        soft_delete_message_by_source_id!(target_id)
+        next
+      end
 
       mapped_status = WhatsappWeb::ProviderPayloadNormalizer.map_message_status(update.dig(:update, :status))
       next if mapped_status.blank?

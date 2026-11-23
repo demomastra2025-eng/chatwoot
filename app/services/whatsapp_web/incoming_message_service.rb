@@ -16,12 +16,27 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     extendedTextMessage imageMessage videoMessage ptvMessage audioMessage documentMessage stickerMessage
   ].freeze
 
+  def perform
+    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(params)
+    if revoke_source_id.present?
+      WhatsappWeb::MessageSoftDeleteService.call(inbox: inbox, source_id: revoke_source_id)
+      return
+    end
+
+    super
+  end
+
   private
 
   def after_message_persisted(message)
     super
 
     return if message.blank? || message.source_id.blank?
+
+    if WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: inbox.id, source_id: message.source_id).consume.present?
+      WhatsappWeb::MessageSoftDeleteService.soft_delete!(message)
+      return
+    end
 
     pending_status = WhatsappWeb::PendingMessageStatusCache.new(
       inbox_id: inbox.id,

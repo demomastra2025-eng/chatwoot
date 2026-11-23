@@ -136,6 +136,8 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
     case payload[:event].to_s
     when 'messages.update'
       update_remote_jids(payload[:data])
+    when 'messages.delete'
+      WhatsappWeb::ProviderPayloadNormalizer.extract_delete_remote_jids(payload[:data])
     when 'call'
       call_remote_jids(payload[:data])
     else
@@ -147,8 +149,10 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
     case payload[:event].to_s
     when 'messages.update'
       update_source_ids(payload[:data])
+    when 'messages.delete'
+      WhatsappWeb::ProviderPayloadNormalizer.extract_delete_source_ids(payload[:data])
     when 'call'
-      []
+      call_source_ids(payload[:data])
     else
       key_source_ids(payload[:data])
     end
@@ -190,7 +194,15 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
     ].compact
   end
 
+  def call_source_ids(data)
+    call_id = data.to_h[:id].to_s.presence
+    call_id ? ["call:#{call_id}"] : []
+  end
+
   def key_source_ids(data)
+    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(data)
+    return [revoke_source_id] if revoke_source_id.present?
+
     key = data.to_h[:key].to_h.deep_symbolize_keys
 
     [key[:id].presence].compact
