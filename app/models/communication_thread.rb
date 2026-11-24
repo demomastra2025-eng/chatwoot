@@ -70,15 +70,15 @@ class CommunicationThread < ApplicationRecord
   end
 
   def self.last_reaction_for(conversations, session_started_at: nil, last_message: :unset)
-    candidates = thread_reaction_candidates(conversations, session_started_at)
-    winner = candidates.max_by { |item| [item['reacted_at'].to_i, item['message_id'].to_i] }
-    Conversations::LastReactionSyncService.active_payload(winner, last_message: last_message)
+    candidates = thread_reaction_candidates(conversations, session_started_at, last_message)
+    candidates.max_by { |item| [item['reacted_at'].to_i, item['after_message_id'].to_i, item['message_id'].to_i] }
   end
 
-  def self.thread_reaction_candidates(conversations, session_started_at)
+  def self.thread_reaction_candidates(conversations, session_started_at, last_message)
     min_ts = session_started_at ? session_started_at.to_i : 0
     Array(conversations).filter_map do |conv|
-      payload = conv.last_reaction_payload if conv
+      raw = conv&.last_reaction_payload
+      payload = Conversations::LastReactionSyncService.active_payload(raw, last_message: last_message)
       payload if payload && payload['reacted_at'].to_i >= min_ts
     end
   end

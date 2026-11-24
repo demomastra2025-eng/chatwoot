@@ -255,10 +255,12 @@ class Message < ApplicationRecord
   end
 
   def external_push_event_data(**)
-    push_event_data(**).merge(
+    data = push_event_data(**).merge(
       additional_attributes: external_additional_attributes,
       content_attributes: external_content_attributes
     )
+    data[:conversation] = external_conversation_push_event_data(data[:conversation]) if data[:conversation].is_a?(Hash)
+    data
   end
 
   def external_additional_attributes
@@ -367,7 +369,16 @@ class Message < ApplicationRecord
   def external_attributes(value)
     return value unless value.is_a?(Hash)
 
-    value.except(*INTERNAL_AI_ATTRIBUTE_KEYS, *INTERNAL_AI_ATTRIBUTE_KEYS.map(&:to_sym))
+    excluded = INTERNAL_AI_ATTRIBUTE_KEYS + Conversations::EventDataPresenter::INTERNAL_CACHE_ATTRIBUTE_KEYS
+    value.except(*excluded, *excluded.map(&:to_sym))
+  end
+
+  def external_conversation_push_event_data(conv_data)
+    cleaned = conv_data.except(:last_reaction, 'last_reaction')
+    [:additional_attributes, 'additional_attributes'].each do |key|
+      cleaned[key] = Conversations::EventDataPresenter.external_additional_attributes(cleaned[key]) if cleaned[key].is_a?(Hash)
+    end
+    cleaned
   end
 
   def email_notifiable_message?

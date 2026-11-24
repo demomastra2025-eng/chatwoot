@@ -1,4 +1,6 @@
 module Conversations::LastReactionClassMethods
+  REACTION_MAP_KEYS = %w[reaction_actors whatsapp_reactions agent_reactions meta_reactions].freeze
+
   def record_actor_reaction!(content_attributes, actor_key:, emoji:, is_outgoing:, reacted_at: nil)
     actors = content_attributes['reaction_actors'].to_h.deep_stringify_keys
     normalized = emoji.to_s.strip
@@ -52,9 +54,25 @@ module Conversations::LastReactionClassMethods
   def max_public_message_id(message)
     return message.id.to_i unless message.conversation
 
-    conv_max = message.conversation.messages.where(account_id: message.account_id, private: false)
-                      .where.not(message_type: Message.message_types[:activity]).maximum(:id).to_i
-    [conv_max, message.id.to_i].max
+    [max_public_message_id_for_conversation(message.conversation), message.id.to_i].max
+  end
+
+  def max_public_message_id_for_conversation(conversation)
+    conv_ids = watermark_conversation_ids(conversation)
+    Message.where(account_id: conversation.account_id, conversation_id: conv_ids, private: false)
+           .where.not(message_type: Message.message_types[:activity]).maximum(:id).to_i
+  end
+
+  def watermark_conversation_ids(conversation)
+    thread_id = CommunicationThreadConversation.where(
+      account_id: conversation.account_id, conversation_id: conversation.id
+    ).pick(:communication_thread_id)
+    return [conversation.id] if thread_id.blank?
+
+    ids = CommunicationThreadConversation.where(
+      account_id: conversation.account_id, communication_thread_id: thread_id
+    ).pluck(:conversation_id)
+    ids.presence || [conversation.id]
   end
 
   def active_payload(raw, last_message: :unset)
@@ -69,18 +87,25 @@ module Conversations::LastReactionClassMethods
 
   def superseded_by_message?(data, last_message)
     return true if last_message.blank?
-    return true if data['reacted_at'].to_i < last_message.created_at.to_i
 
-    data['after_message_id'].present? && last_message.id.to_i > data['after_message_id'].to_i
+    reaction_superseded?(
+      reacted_at: data['reacted_at'].to_i,
+      after_message_id: data['after_message_id'],
+      last_message: last_message
+    )
+  end
+
+  def reaction_superseded?(reacted_at:, after_message_id:, last_message:)
+    msg_ts = last_message.created_at.to_i
+    return true if reacted_at < msg_ts
+    return false if reacted_at > msg_ts
+
+    after_message_id.present? && last_message.id.to_i > after_message_id.to_i
   end
 end
 
-class Conversations::LastReactionSyncService
-  extend Conversations::LastReactionClassMethods
-
+module Conversations::LastReactionTargetSummary
   MAX_PREVIEW_LENGTH = 80
-  CANDIDATE_LIMIT = 30
-  REACTION_SQL_KEYS = "ARRAY['reaction_actors','whatsapp_reactions','agent_reactions','telegram_reactions','meta_reactions']".freeze
   VOICE_EXT_REGEX = /\.(ogg|oga|opus)\z/i
   MEDIA_KIND_MAP = {
     'image' => 'photo', 'photo' => 'photo', 'video' => 'video', 'audio' => 'audio', 'voice' => 'voice',
@@ -88,16 +113,74 @@ class Conversations::LastReactionSyncService
     'contact' => 'contact', 'ig_reel' => 'ig_reel', 'story_mention' => 'story', 'ig_story' => 'story'
   }.freeze
 
+  private
+
+  def extract_target_summary(msg)
+    return [nil, 'sticker'] if msg.sticker?
+
+    attrs = msg.content_attributes.to_h.deep_stringify_keys
+    text = normalized_target_text(msg, attrs)
+    return [text.truncate(MAX_PREVIEW_LENGTH, omission: '…'), nil] if text.present?
+
+    [nil, resolve_media_type(msg, attrs)]
+  end
+
+  def normalized_target_text(msg, attrs)
+    raw = attrs.dig('email', 'subject').presence || msg.content_for_display.to_s
+    return '' if raw.blank?
+
+    plain = ChatwootMarkdownRenderer.new(raw).render_markdown_to_plain_text.gsub(/\s+/, ' ').strip
+    plain == '[Attachment]' && media_present?(msg, attrs) ? '' : plain
+  end
+
+  def media_present?(msg, attrs)
+    msg.attachments.any? || attrs['history_attachment'].present? || attrs['telegram_unavailable_attachments'].present?
+  end
+
+  def resolve_media_type(msg, attrs)
+    return 'voice' if voice_note?(msg, attrs)
+
+    kind = msg.attachments.first&.file_type.to_s.presence ||
+           attrs.dig('history_attachment', 'kind').to_s.presence ||
+           Array(attrs['telegram_unavailable_attachments']).first.to_h['kind'].to_s
+    MEDIA_KIND_MAP[kind] || (attrs['story_id'].present? ? 'story' : 'message')
+  end
+
+  def voice_note?(msg, attrs)
+    return true if ActiveModel::Type::Boolean.new.cast(attrs['voice_note'] || attrs['voiceNote'])
+    return true if attrs.dig('history_attachment', 'kind').to_s == 'voice'
+
+    voice_audio_attachment?(msg.attachments.first)
+  end
+
+  def voice_audio_attachment?(att)
+    return false unless att&.file_type.to_s == 'audio'
+    return true if ActiveModel::Type::Boolean.new.cast(att.meta.to_h['is_recorded_audio'])
+    return true unless att.file.attached?
+
+    att.file.content_type.to_s.match?(/ogg|opus/) || att.file.filename.to_s.match?(VOICE_EXT_REGEX)
+  end
+end
+
+class Conversations::LastReactionSyncService
+  extend Conversations::LastReactionClassMethods
+  include Conversations::LastReactionTargetSummary
+
   def initialize(conversation)
     @conversation = conversation
   end
 
   def perform
-    return if conversation.blank?
+    return if conversation.blank? || conversation.id.blank?
 
-    latest_message = latest_public_message
-    payload = latest_message.present? ? build_winning_payload(latest_message) : nil
-    persist_payload(payload)
+    Conversation.transaction do
+      locked = Conversation.lock.find_by(id: conversation.id)
+      return if locked.blank?
+
+      latest_message = latest_public_message
+      payload = latest_message.present? ? build_winning_payload(latest_message, locked) : nil
+      persist_payload(payload, locked: locked)
+    end
   end
 
   private
@@ -112,9 +195,9 @@ class Conversations::LastReactionSyncService
     conversation.messages.where(account_id: conversation.account_id, private: false).where.not(message_type: Message.message_types[:activity])
   end
 
-  def build_winning_payload(latest_message)
+  def build_winning_payload(latest_message, locked = conversation)
     eligible = active_reaction_entries.reject { |entry| entry_superseded?(entry, latest_message) }
-    winner = eligible.max_by { |entry| [entry[:reacted_at], entry[:message].id, entry[:is_outgoing] ? 1 : 0] }
+    winner = eligible.max_by { |entry| [entry[:reacted_at], entry[:after_message_id].to_i, entry[:message].id, entry[:is_outgoing] ? 1 : 0] }
     return if winner.blank?
 
     target_preview, target_media_type = extract_target_summary(winner[:message])
@@ -123,21 +206,29 @@ class Conversations::LastReactionSyncService
       'is_outgoing' => winner[:is_outgoing],
       'reacted_at' => winner[:reacted_at],
       'message_id' => winner[:message].id,
-      'after_message_id' => winner[:after_message_id] || preserved_watermark(winner) || latest_message.id,
-      'conversation_display_id' => conversation.display_id,
+      'after_message_id' => resolve_winner_watermark(winner, locked, latest_message),
+      'conversation_display_id' => locked.display_id,
       'target_preview' => target_preview,
       'target_media_type' => target_media_type
     }.compact
   end
 
   def entry_superseded?(entry, latest_message)
-    return true if entry[:reacted_at] < latest_message.created_at.to_i
-
-    entry[:after_message_id].present? && latest_message.id > entry[:after_message_id]
+    self.class.reaction_superseded?(
+      reacted_at: entry[:reacted_at],
+      after_message_id: entry[:after_message_id],
+      last_message: latest_message
+    )
   end
 
-  def preserved_watermark(winner)
-    cached = conversation.additional_attributes.to_h.stringify_keys['last_reaction'].to_h.stringify_keys
+  def resolve_winner_watermark(winner, locked, latest_message)
+    winner[:after_message_id] ||
+      preserved_watermark(winner, locked) ||
+      [self.class.max_public_message_id_for_conversation(locked), latest_message.id].max
+  end
+
+  def preserved_watermark(winner, locked)
+    cached = locked.additional_attributes.to_h.stringify_keys['last_reaction'].to_h.stringify_keys
     return unless cached['message_id'].to_i == winner[:message].id && cached['reacted_at'].to_i == winner[:reacted_at]
 
     cached['after_message_id']&.to_i
@@ -149,8 +240,18 @@ class Conversations::LastReactionSyncService
 
   def candidate_messages
     sql = Message.attributes_object_sql('content_attributes', 'messages')
-    public_messages_scope.where("(#{sql} ?| #{REACTION_SQL_KEYS}) AND COALESCE(#{sql} ->> 'deleted', 'false') != 'true'")
-                         .preload(attachments: { file_attachment: :blob }).reorder(created_at: :desc, id: :desc).limit(CANDIDATE_LIMIT).to_a
+    public_messages_scope.where.not(content_type: Message.content_types[:voice_call])
+                         .where(reaction_candidates_sql(sql))
+                         .reorder(updated_at: :desc, id: :desc).to_a
+  end
+
+  def reaction_candidates_sql(sql)
+    non_empty_maps = Conversations::LastReactionClassMethods::REACTION_MAP_KEYS.map do |key|
+      "(#{sql} ? '#{key}' AND #{sql} -> '#{key}' NOT IN ('{}'::jsonb, 'null'::jsonb))"
+    end.join(' OR ')
+    tg_results = "COALESCE(#{sql} #> '{telegram_reactions,results}', '[]'::jsonb)"
+    non_empty_tg = "NOT (#{sql} ? 'telegram_reactions' AND #{tg_results} IN ('[]'::jsonb, 'null'::jsonb))"
+    "(#{non_empty_maps}) AND #{non_empty_tg} AND COALESCE(#{sql} ->> 'deleted', 'false') != 'true'"
   end
 
   def entries_for_message(msg)
@@ -234,59 +335,43 @@ class Conversations::LastReactionSyncService
     value.to_s.delete("\uFE0F")
   end
 
-  def extract_target_summary(msg)
-    return [nil, 'sticker'] if msg.sticker?
+  def persist_payload(payload, locked: nil)
+    return persist_locked_payload(locked, payload) if locked
+    return if conversation.blank? || conversation.id.blank?
 
-    attrs = msg.content_attributes.to_h.deep_stringify_keys
-    text = normalized_target_text(msg, attrs)
-    return [text.truncate(MAX_PREVIEW_LENGTH, omission: '…'), nil] if text.present?
+    Conversation.transaction do
+      fresh = Conversation.lock.find_by(id: conversation.id)
+      return if fresh.blank?
 
-    [nil, resolve_media_type(msg, attrs)]
+      persist_locked_payload(fresh, payload)
+    end
   end
 
-  def normalized_target_text(msg, attrs)
-    raw = attrs.dig('email', 'subject').presence || msg.content_for_display.to_s
-    return '' if raw.blank?
-
-    plain = ChatwootMarkdownRenderer.new(raw).render_markdown_to_plain_text.gsub(/\s+/, ' ').strip
-    plain == '[Attachment]' && media_present?(msg, attrs) ? '' : plain
+  def persist_locked_payload(locked, payload)
+    attrs = (locked.additional_attributes || {}).to_h.deep_stringify_keys
+    normalized = payload.present? ? payload.to_h.deep_stringify_keys : nil
+    if attrs['last_reaction'] != normalized
+      update_last_reaction_jsonb!(locked.id, normalized)
+      normalized.present? ? attrs['last_reaction'] = normalized : attrs.delete('last_reaction')
+    end
+    sync_in_memory_attributes!(locked, attrs)
+    normalized
   end
 
-  def media_present?(msg, attrs)
-    msg.attachments.any? || attrs['history_attachment'].present? || attrs['telegram_unavailable_attachments'].present?
+  def update_last_reaction_jsonb!(conversation_id, normalized)
+    sql = if normalized.present?
+            expr = "additional_attributes = jsonb_set(COALESCE(additional_attributes, '{}'::jsonb), '{last_reaction}', ?::jsonb, true)"
+            ActiveRecord::Base.sanitize_sql_array([expr, normalized.to_json])
+          else
+            "additional_attributes = COALESCE(additional_attributes, '{}'::jsonb) - 'last_reaction'"
+          end
+    Conversation.where(id: conversation_id).update_all(sql) # rubocop:disable Rails/SkipsModelValidations
   end
 
-  def resolve_media_type(msg, attrs)
-    return 'voice' if voice_note?(msg, attrs)
-
-    kind = msg.attachments.first&.file_type.to_s.presence ||
-           attrs.dig('history_attachment', 'kind').to_s.presence ||
-           Array(attrs['telegram_unavailable_attachments']).first.to_h['kind'].to_s
-    MEDIA_KIND_MAP[kind] || (attrs['story_id'].present? ? 'story' : 'message')
-  end
-
-  def voice_note?(msg, attrs)
-    return true if ActiveModel::Type::Boolean.new.cast(attrs['voice_note'] || attrs['voiceNote'])
-    return true if attrs.dig('history_attachment', 'kind').to_s == 'voice'
-
-    voice_audio_attachment?(msg.attachments.first)
-  end
-
-  def voice_audio_attachment?(att)
-    return false unless att&.file_type.to_s == 'audio'
-    return true if ActiveModel::Type::Boolean.new.cast(att.meta.to_h['is_recorded_audio'])
-    return true unless att.file.attached?
-
-    att.file.content_type.to_s.match?(/ogg|opus/) || att.file.filename.to_s.match?(VOICE_EXT_REGEX)
-  end
-
-  def persist_payload(payload)
-    attrs = (conversation.additional_attributes || {}).to_h.deep_stringify_keys
-    return payload if attrs['last_reaction'] == payload
-
-    payload.present? ? attrs['last_reaction'] = payload : attrs.delete('last_reaction')
-    conversation.update_columns(additional_attributes: attrs) # rubocop:disable Rails/SkipsModelValidations
-    conversation.additional_attributes = attrs
-    payload
+  def sync_in_memory_attributes!(locked, attrs)
+    [locked, conversation].uniq(&:object_id).each do |record|
+      record.write_attribute(:additional_attributes, attrs)
+      record.clear_attribute_changes([:additional_attributes])
+    end
   end
 end

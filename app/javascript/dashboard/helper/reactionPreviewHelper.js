@@ -91,7 +91,7 @@ export const getActiveLastReaction = (chat, lastMessage) => {
     if (lastMsgTs && reactedAt < lastMsgTs) return null;
     if (
       lastMessage.status === MESSAGE_STATUS.PROGRESS &&
-      lastMsgTs >= reactedAt
+      (!lastMsgTs || lastMsgTs >= reactedAt)
     ) {
       return null;
     }
@@ -101,6 +101,7 @@ export const getActiveLastReaction = (chat, lastMessage) => {
     );
     const lastMsgId = Number(lastMessage.id);
     if (
+      lastMsgTs === reactedAt &&
       afterMessageId > 0 &&
       Number.isFinite(lastMsgId) &&
       lastMsgId > afterMessageId

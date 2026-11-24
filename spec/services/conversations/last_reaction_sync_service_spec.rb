@@ -363,9 +363,87 @@ RSpec.describe Conversations::LastReactionSyncService do
       expect(HookJob).not_to have_been_enqueued
       expect(conv.reload.last_activity_at.to_i).to eq(original_activity)
       expect(conv.unread_incoming_messages_count).to eq(0)
-      expect(conv.webhook_data.key?(:last_reaction) || conv.webhook_data[:additional_attributes].key?('last_reaction')).to be(false)
       expect(conv.push_event_data[:last_reaction]).to include('emoji' => '👍', 'target_preview' => 'Hello safe')
       expect(msg.push_event_data.dig(:conversation, :last_reaction)).to include('emoji' => '👍')
+    end
+
+    it 'recursively strips last_reaction across all external and webhook message/conversation payloads', :aggregate_failures do
+      Whatsapp::IncomingMessageMutationService.new(
+        inbox: channel.inbox,
+        message: {
+          id: 'wamid.safe.ext', from: '15557778888', timestamp: '1700000050',
+          type: 'reaction', reaction: { message_id: msg.source_id, emoji: '👍' }
+        },
+        outgoing_echo: false
+      ).perform
+
+      fresh_conv = conv.reload
+      fresh_msg = msg.reload
+      presenter = Conversations::EventDataPresenter.new(fresh_conv)
+
+      has_last_reaction = lambda do |node|
+        case node
+        when Hash
+          node.any? { |k, v| k.to_s == 'last_reaction' || has_last_reaction.call(v) }
+        when Array
+          node.any? { |item| has_last_reaction.call(item) }
+        else
+          false
+        end
+      end
+
+      expect(has_last_reaction.call(fresh_msg.external_push_event_data)).to be(false)
+      expect(has_last_reaction.call(fresh_msg.webhook_push_event_data)).to be(false)
+      expect(has_last_reaction.call(presenter.webhook_data)).to be(false)
+      expect(has_last_reaction.call(presenter.external_push_data)).to be(false)
+    end
+  end
+
+  describe 'concurrency safety and unbounded active reaction fallback' do
+    let(:conv) { create(:conversation, account: account, additional_attributes: { 'initial_key' => 'keep' }) }
+
+    it 'preserves competing additional_attributes writes and newer reactions when called on a stale conversation', :aggregate_failures do
+      m1 = create(:message, account: account, inbox: conv.inbox, conversation: conv, content: 'First', created_at: Time.zone.at(1_700_000_010))
+      m2 = create(:message, account: account, inbox: conv.inbox, conversation: conv, content: 'Second', created_at: Time.zone.at(1_700_000_020))
+      m1.update!(
+        content_attributes: { 'reaction_actors' => { 'in:1' => { 'emoji' => '👍', 'is_outgoing' => false, 'reacted_at' => 1_700_000_050 } } }
+      )
+
+      stale_conv = Conversation.find(conv.id)
+      competing_writer = Conversation.find(conv.id)
+      competing_writer.update!(additional_attributes: competing_writer.additional_attributes.merge('concurrent_key' => 'must_survive'))
+      m2.update!(
+        content_attributes: { 'reaction_actors' => { 'in:1' => { 'emoji' => '🔥', 'is_outgoing' => false, 'reacted_at' => 1_700_000_090 } } }
+      )
+
+      described_class.new(stale_conv).perform
+
+      reloaded = conv.reload
+      expect(reloaded.additional_attributes).to include('initial_key' => 'keep', 'concurrent_key' => 'must_survive')
+      expect(reloaded.last_reaction_payload).to include('emoji' => '🔥', 'message_id' => m2.id)
+      expect(stale_conv.additional_attributes).to include('concurrent_key' => 'must_survive')
+      expect(stale_conv.changed?).to be(false)
+    end
+
+    it 'resolves reactions and unreact fallbacks on old messages past >30 newer messages and empty snapshots', :aggregate_failures do
+      oldest = create(:message, account: account, inbox: conv.inbox, conversation: conv, content: 'Oldest', created_at: 3.hours.ago)
+      fallback = create(:message, account: account, inbox: conv.inbox, conversation: conv, content: 'Fallback', created_at: 2.hours.ago)
+      fallback.update!(
+        content_attributes: { 'reaction_actors' => { 'in:1' => { 'emoji' => '❤️', 'is_outgoing' => false, 'reacted_at' => 30.minutes.ago.to_i } } }
+      )
+      35.times do |idx|
+        create(:message, account: account, inbox: conv.inbox, conversation: conv, content: "Msg #{idx}",
+                         created_at: 1.hour.ago + idx.seconds,
+                         content_attributes: { 'telegram_reactions' => { 'results' => [] } })
+      end
+
+      oldest.update!(
+        content_attributes: { 'reaction_actors' => { 'in:1' => { 'emoji' => '👍', 'is_outgoing' => false, 'reacted_at' => Time.current.to_i } } }
+      )
+      expect(conv.reload.last_reaction_payload).to include('emoji' => '👍', 'target_preview' => 'Oldest')
+
+      oldest.update!(content_attributes: {})
+      expect(conv.reload.last_reaction_payload).to include('emoji' => '❤️', 'target_preview' => 'Fallback')
     end
   end
 end

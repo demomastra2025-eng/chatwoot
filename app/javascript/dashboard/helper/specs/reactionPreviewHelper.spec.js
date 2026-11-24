@@ -192,6 +192,53 @@ describe('reactionPreviewHelper', () => {
       });
     });
 
+    it('preserves reaction across channels when lastMessage is older despite having a higher id, and tie-breaks same-second by after_message_id', () => {
+      const crossChannelChat = {
+        last_reaction: {
+          emoji: '🔥',
+          is_outgoing: false,
+          reacted_at: 1700000200,
+          message_id: 10,
+          after_message_id: 10,
+          target_preview: 'WA offer',
+        },
+      };
+
+      // Older sibling-channel message (t=150, id=20 > after_message_id=10) does NOT suppress newer reaction (t=200)
+      expect(
+        getActiveLastReaction(crossChannelChat, {
+          id: 20,
+          created_at: 1700000150,
+        })
+      ).toMatchObject({
+        emoji: '🔥',
+        reactedAt: 1700000200,
+        targetPreview: 'WA offer',
+      });
+
+      // Same-second sibling-channel message BEFORE reaction (stamped thread-wide after_message_id=20) keeps reaction
+      const sameSecReactionWins = {
+        last_reaction: {
+          ...crossChannelChat.last_reaction,
+          after_message_id: 20,
+        },
+      };
+      expect(
+        getActiveLastReaction(sameSecReactionWins, {
+          id: 20,
+          created_at: 1700000200,
+        })
+      ).toMatchObject({ emoji: '🔥' });
+
+      // Same-second sibling-channel message AFTER reaction (id=21 > after_message_id=20) suppresses reaction
+      expect(
+        getActiveLastReaction(sameSecReactionWins, {
+          id: 21,
+          created_at: 1700000200,
+        })
+      ).toBeNull();
+    });
+
     it('returns null when a newer message arrives afterwards (later timestamp or higher id in same second)', () => {
       const chat = {
         last_reaction: {
