@@ -789,4 +789,52 @@ RSpec.describe WhatsappWeb::IncomingMessageService do
       expect(carrier.reload).to be_resolved
     end
   end
+
+  describe 'provider messageTimestamp preservation' do
+    let(:channel) { create(:channel_whatsapp_web, conversation_pending: false) }
+    let(:inbox) { channel.inbox }
+
+    it 'persists real message created_at, external_created_at, and new conversation timestamps from messageTimestamp' do
+      provider_epoch = 3.minutes.ago.to_i
+
+      described_class.new(
+        inbox: inbox,
+        params: {
+          key: { id: 'ECHO_TS_1', remoteJid: '15558887777@s.whatsapp.net', fromMe: true },
+          messageTimestamp: { low: provider_epoch, high: 0 },
+          message: { conversation: 'Phone echo with timestamp' }
+        }.with_indifferent_access,
+        outgoing_echo: true
+      ).perform
+
+      message = inbox.messages.find_by!(source_id: 'ECHO_TS_1')
+      created_conv = message.conversation.reload
+      expect(message.created_at.to_i).to eq(provider_epoch)
+      expect(message.content_attributes['external_created_at']).to eq(Time.zone.at(provider_epoch).iso8601)
+      expect(created_conv.created_at.to_i).to eq(provider_epoch)
+      expect(created_conv.last_activity_at.to_i).to eq(provider_epoch)
+    end
+
+    it 'falls back safely to Time.current without crashing when messageTimestamp is missing, invalid, or far-future' do
+      freeze_time do
+        [
+          ['TS_MISSING', nil],
+          ['TS_INVALID', 'not-a-timestamp'],
+          ['TS_FUTURE', 5.days.from_now.to_i]
+        ].each_with_index do |(msg_id, raw_ts), idx|
+          payload = {
+            key: { id: msg_id, remoteJid: "1555000111#{idx}@s.whatsapp.net" },
+            message: { conversation: "Fallback #{msg_id}" }
+          }
+          payload[:messageTimestamp] = raw_ts unless raw_ts.nil?
+
+          described_class.new(inbox: inbox, params: payload.with_indifferent_access).perform
+
+          persisted = inbox.messages.find_by!(source_id: msg_id)
+          expect(persisted.created_at).to be_within(1.second).of(Time.current)
+          expect(persisted.content_attributes).not_to have_key('external_created_at')
+        end
+      end
+    end
+  end
 end

@@ -4,8 +4,8 @@ class Whatsapp::ProviderTimestamp
 
   class << self
     def normalize(value, now: Time.current)
-      raw_value = value.to_s
-      return unless raw_value.match?(/\A\d+\z/)
+      raw_value = extract_raw_value(value)
+      return unless raw_value&.match?(/\A\d+\z/)
 
       timestamp = raw_value.to_i
       timestamp /= 1000 if timestamp >= MILLISECOND_THRESHOLD
@@ -23,6 +23,26 @@ class Whatsapp::ProviderTimestamp
 
     def invalid_supplied?(value, now: Time.current)
       !value.nil? && value != '' && normalize(value, now: now).nil?
+    end
+
+    private
+
+    def extract_raw_value(value)
+      return extract_long_hash_value(value) if value.is_a?(Hash)
+
+      value.to_s
+    end
+
+    def extract_long_hash_value(hash)
+      low = unsigned_int32(hash[:low] || hash['low'])
+      high = unsigned_int32(hash[:high] || hash['high'] || 0)
+      return unless low && high
+
+      ((high << 32) | low).to_s
+    end
+
+    def unsigned_int32(value)
+      value.to_i & 0xffffffff if value.is_a?(Integer) || value.to_s.match?(/\A-?\d+\z/)
     end
   end
 end

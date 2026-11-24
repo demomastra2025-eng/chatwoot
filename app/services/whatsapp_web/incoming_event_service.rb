@@ -1,6 +1,8 @@
 class WhatsappWeb::IncomingEventService
   OUTGOING_ECHO_DELAY = 2.seconds
   MESSAGE_UPDATE_BACKFILL_DELAY = 3.seconds
+  LIVE_BACKFILL_MAX_AGE = Channels::WhatsappWeb::MessageUpdateBackfillJob::LIVE_BACKFILL_MAX_AGE
+  LIVE_ECHO_MAX_AGE = 10.minutes
   PROVIDER_HISTORY_SETTLE_DELAY = 15.seconds
   NON_RECOVERABLE_DISCONNECTION_CODES = [401, 402, 403, 406, 428].freeze
   DISCONNECTED_STATUS_VALUES = %w[closed close logout logged_out disconnected].freeze
@@ -294,30 +296,44 @@ class WhatsappWeb::IncomingEventService
   end
 
   def process_message_upsert
-    return if group_message? && !channel.sync_groups?
-    return if ignored_remote_jid?
+    return if (group_message? && !channel.sync_groups?) || ignored_remote_jid?
 
     revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(event_data)
-    if revoke_source_id.present?
-      soft_delete_message_by_source_id!(revoke_source_id)
-      return
-    end
+    return soft_delete_message_by_source_id!(revoke_source_id) if revoke_source_id.present?
 
-    if outgoing_echo_event?
-      # Delay phone-originated echoes slightly so locally-sent messages have time
-      # to persist their provider source_id before the echo webhook arrives.
-      Channels::WhatsappWeb::OutgoingEchoJob.set(wait: OUTGOING_ECHO_DELAY).perform_later(
-        channel.id,
-        event_data.deep_stringify_keys
-      )
-      return
-    end
+    dispatch_message_upsert
+  end
 
-    WhatsappWeb::IncomingMessageService.new(
-      inbox: channel.inbox,
-      params: event_data,
-      outgoing_echo: false
-    ).perform
+  def dispatch_message_upsert
+    append_sync = append_upsert_sync?
+    msg_time = upsert_message_time
+    historical_upsert = append_sync || stale_upsert_message_time?(msg_time)
+    return if outside_history_lookback?(msg_time, historical_upsert: historical_upsert)
+    return dispatch_outgoing_echo_upsert(historical_upsert: historical_upsert) if outgoing_echo_event?
+    return import_historical_upsert_record! if append_sync && pre_channel_message_time?(msg_time)
+
+    WhatsappWeb::IncomingMessageService.new(inbox: channel.inbox, params: event_data, outgoing_echo: false).perform
+  end
+
+  def append_upsert_sync?
+    (event_data[:upsertType] || payload[:upsertType]).to_s == 'append'
+  end
+
+  def upsert_message_time
+    Whatsapp::ProviderTimestamp.time(event_data[:messageTimestamp] || event_data.dig(:message, :messageTimestamp))
+  end
+
+  def stale_upsert_message_time?(msg_time)
+    msg_time.present? && msg_time < LIVE_ECHO_MAX_AGE.ago
+  end
+
+  def dispatch_outgoing_echo_upsert(historical_upsert:)
+    return import_historical_upsert_record! if historical_upsert
+
+    Channels::WhatsappWeb::OutgoingEchoJob.set(wait: OUTGOING_ECHO_DELAY).perform_later(
+      channel.id,
+      event_data.deep_stringify_keys
+    )
   end
 
   def process_history_batch
@@ -682,6 +698,8 @@ class WhatsappWeb::IncomingEventService
 
     message = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
     if message.blank?
+      return if stale_message_update?(update)
+
       channel.record_echo_status_miss!(source_id: source_id)
       cache_pending_message_status!(update)
       log_pending_message_update_backfill(update)
@@ -752,6 +770,32 @@ class WhatsappWeb::IncomingEventService
       inbox_id: channel.inbox.id,
       source_id: source_id
     ).write(status)
+  end
+
+  def stale_message_update?(update)
+    raw_timestamp = update[:messageTimestamp] || update.dig(:update, :messageTimestamp)
+    return false if raw_timestamp.blank?
+
+    update_time = Whatsapp::ProviderTimestamp.time(raw_timestamp)
+    return true if update_time.blank?
+
+    update_time < LIVE_BACKFILL_MAX_AGE.ago || pre_channel_message_time?(update_time)
+  end
+
+  def outside_history_lookback?(msg_time, historical_upsert:)
+    return false unless historical_upsert && msg_time.present?
+    return pre_channel_message_time?(msg_time) if channel.history_lookback_days.to_i.zero?
+
+    cutoff = ((channel.created_at || Time.current) - channel.history_lookback_days.days).change(usec: 0)
+    msg_time < cutoff
+  end
+
+  def pre_channel_message_time?(timestamp)
+    timestamp.present? && channel.created_at.present? && timestamp < channel.created_at.change(usec: 0)
+  end
+
+  def import_historical_upsert_record!
+    WhatsappWeb::HistoryImportService.new(channel: channel, records: [event_data]).perform
   end
 
   def touch_last_synced_at!

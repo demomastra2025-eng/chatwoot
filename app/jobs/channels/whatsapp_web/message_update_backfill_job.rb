@@ -1,6 +1,7 @@
 class Channels::WhatsappWeb::MessageUpdateBackfillJob < ApplicationJob
   MAX_ATTEMPTS = 3
   RETRY_DELAY = 3.seconds
+  LIVE_BACKFILL_MAX_AGE = 10.minutes
 
   queue_as :whatsappweb_echo
 
@@ -46,7 +47,11 @@ class Channels::WhatsappWeb::MessageUpdateBackfillJob < ApplicationJob
     provider_message = fetch_provider_message(channel, payload, attempt_number)
     return if provider_message == :stopped
 
-    import_provider_message!(channel, provider_message) if provider_message.present?
+    if provider_message.present?
+      return unless fresh_provider_message?(channel, provider_message)
+
+      import_provider_message!(channel, provider_message)
+    end
 
     message = existing_message(channel, payload)
     return apply_status!(message, payload) if message.present?
@@ -70,6 +75,18 @@ class Channels::WhatsappWeb::MessageUpdateBackfillJob < ApplicationJob
     )
   rescue WhatsappWeb::Providers::EvolutionService::RequestError => e
     handle_provider_request_error(channel, payload, attempt_number, e)
+  end
+
+  def fresh_provider_message?(channel, provider_message)
+    provider_time = Whatsapp::ProviderTimestamp.time(extract_provider_timestamp(provider_message))
+    return false if provider_time.blank? || provider_time < LIVE_BACKFILL_MAX_AGE.ago
+
+    channel.created_at.blank? || provider_time >= channel.created_at.change(usec: 0)
+  end
+
+  def extract_provider_timestamp(provider_message)
+    msg = provider_message.to_h.with_indifferent_access
+    msg[:messageTimestamp] || msg.dig(:message, :messageTimestamp)
   end
 
   def import_provider_message!(channel, provider_message)

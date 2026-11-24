@@ -1366,4 +1366,123 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       expect(channel.reload.last_provider_activity_at).to be_nil
     end
   end
+
+  describe 'stale external_echo & historical upsert guards' do
+    let(:channel) { create(:channel_whatsapp_web, history_lookback_days: 0) }
+
+    before do
+      channel.update!(created_at: 30.days.ago)
+    end
+
+    it 'skips MessageUpdateBackfillJob and echo_status_miss_count when messages.update has a stale messageTimestamp' do
+      expect(Channels::WhatsappWeb::MessageUpdateBackfillJob).not_to receive(:set)
+
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.update',
+          data: {
+            keyId: 'stale-flat-update-1',
+            remoteJid: '15551234567@s.whatsapp.net',
+            fromMe: true,
+            status: 'SERVER_ACK',
+            messageTimestamp: 2.hours.ago.to_i
+          }
+        }.with_indifferent_access
+      ).perform
+
+      expect(channel.reload.sync_state_payload['echo_status_miss_count']).to eq(0)
+      expect(
+        WhatsappWeb::PendingMessageStatusCache.new(
+          inbox_id: channel.inbox.id,
+          source_id: 'stale-flat-update-1'
+        ).peek
+      ).to be_nil
+    end
+
+    it 'routes upsertType=append and stale outgoing echoes via HistoryImportService in resolved status without reopening resolved conversations' do
+      expect(Channels::WhatsappWeb::OutgoingEchoJob).not_to receive(:set)
+
+      stale_ts = 3.hours.ago.to_i
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            upsertType: 'append',
+            key: { id: 'append-echo-new-conv', remoteJid: '15554443333@s.whatsapp.net', fromMe: true },
+            messageTimestamp: stale_ts,
+            message: { conversation: 'Historical phone echo' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      imported_msg = channel.inbox.messages.find_by!(source_id: 'append-echo-new-conv')
+      expect(imported_msg.content_attributes).to include('imported_history' => true, 'external_echo' => true)
+      expect(imported_msg.created_at.to_i).to eq(stale_ts)
+      expect(imported_msg.conversation.reload).to be_resolved
+
+      contact = create(:contact, account: channel.account, phone_number: '+15556667777')
+      contact_inbox = create(:contact_inbox, contact: contact, inbox: channel.inbox, source_id: '15556667777')
+      resolved_conv = create(
+        :conversation,
+        account: channel.account,
+        inbox: channel.inbox,
+        contact: contact,
+        contact_inbox: contact_inbox,
+        status: :resolved
+      )
+
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            key: { id: 'stale-echo-resolved-conv', remoteJid: '15556667777@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 45.minutes.ago.to_i,
+            message: { conversation: 'Delayed echo without upsertType' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      expect(resolved_conv.reload).to be_resolved
+      expect(resolved_conv.messages.find_by!(source_id: 'stale-echo-resolved-conv').content_attributes['imported_history']).to be(true)
+    end
+
+    it 'drops pre-channel history when history_lookback_days is 0 and imports within lookback when positive' do
+      channel.update!(created_at: 2.days.ago, history_lookback_days: 0)
+
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            upsertType: 'append',
+            key: { id: 'pre-channel-dropped', remoteJid: '15552221111@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 5.days.ago.to_i,
+            message: { conversation: 'Pre-channel echo' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      expect(channel.inbox.messages.find_by(source_id: 'pre-channel-dropped')).to be_nil
+
+      channel.update!(history_lookback_days: 7)
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            upsertType: 'append',
+            key: { id: 'pre-channel-within-lookback', remoteJid: '15552221111@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 5.days.ago.to_i,
+            message: { conversation: 'Allowed lookback echo' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      imported = channel.inbox.messages.find_by!(source_id: 'pre-channel-within-lookback')
+      expect(imported.conversation.reload).to be_resolved
+    end
+  end
 end

@@ -86,7 +86,8 @@ module WhatsappWeb::ProviderPayloadNormalizer
         fromMe: ActiveModel::Type::Boolean.new.cast(payload[:fromMe]),
         participant: payload[:participant]
       }.compact,
-      update: update, messageId: payload[:messageId], instanceId: payload[:instanceId]
+      update: update, messageId: payload[:messageId], instanceId: payload[:instanceId],
+      messageTimestamp: payload[:messageTimestamp]
     }.compact
   end
 end

@@ -35,7 +35,7 @@ class WhatsappWeb::HistoryImportService
   def normalized_records
     Array.wrap(records)
          .map { |record| record.to_h.deep_symbolize_keys }
-         .sort_by { |record| record[:messageTimestamp].to_i }
+         .sort_by { |record| Whatsapp::ProviderTimestamp.normalize(record[:messageTimestamp] || record.dig(:message, :messageTimestamp)).to_i }
   end
 
   def import_record(record)
@@ -70,7 +70,7 @@ class WhatsappWeb::HistoryImportService
     ).perform
     return if contact_inbox.blank?
 
-    conversation = find_or_create_conversation(contact_inbox, message_time_for(record))
+    conversation = find_or_create_conversation(contact_inbox, message_time_for(record), outgoing: from_me)
     message = build_message(
       conversation,
       contact_inbox,
@@ -160,11 +160,12 @@ class WhatsappWeb::HistoryImportService
     }.compact
   end
 
-  def find_or_create_conversation(contact_inbox, message_time)
+  def find_or_create_conversation(contact_inbox, message_time, outgoing: false)
     WhatsappWeb::ConversationSyncService.new(
       channel: channel,
       contact_inbox: contact_inbox,
-      activity_at: message_time
+      activity_at: message_time,
+      historical_outgoing: outgoing
     ).perform
   end
 
@@ -577,7 +578,7 @@ class WhatsappWeb::HistoryImportService
   end
 
   def message_time_for(record)
-    Time.zone.at(record[:messageTimestamp].to_i)
+    Whatsapp::ProviderTimestamp.time(record[:messageTimestamp] || record.dig(:message, :messageTimestamp)) || Time.current
   end
 
   def ignored_remote_jid?(remote_jid)

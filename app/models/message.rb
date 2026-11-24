@@ -101,6 +101,7 @@ class Message < ApplicationRecord
   include MessageFilterHelpers
   include Liquidable
   NUMBER_OF_PERMITTED_ATTACHMENTS = 15
+  LIVE_ECHO_MAX_AGE = 10.minutes
 
   TEMPLATE_PARAMS_SCHEMA = {
     'type': 'object',
@@ -396,14 +397,18 @@ class Message < ApplicationRecord
   end
 
   def valid_first_reply?
-    return false unless human_response? && !private?
-    return false if conversation.first_reply_created_at.present?
+    return false unless first_reply_eligible_message?
+    return false if conversation.first_reply_created_at.present? || !clear_waiting_since_allowed?
     return false if conversation.messages.outgoing
                                 .where.not(sender_type: 'Captain::Assistant')
                                 .where.not(private: true)
                                 .where("(additional_attributes->'campaign_id') is null").count > 1
 
     true
+  end
+
+  def first_reply_eligible_message?
+    human_response? && !private? && !stale_external_echo?
   end
 
   def save_story_info(story_info)
@@ -694,6 +699,8 @@ class Message < ApplicationRecord
   end
 
   def clear_waiting_since_on_outgoing_response
+    return unless clear_waiting_since_allowed?
+
     if human_response?
       Rails.configuration.dispatcher.dispatch(
         REPLY_CREATED, Time.zone.now, waiting_since: conversation.waiting_since, message: self
@@ -704,6 +711,12 @@ class Message < ApplicationRecord
 
     # Bot responses also clear waiting_since (simpler than checking on next customer message)
     conversation.update(waiting_since: nil) if bot_response? && !preserve_waiting_since
+  end
+
+  def clear_waiting_since_allowed?
+    return false if stale_external_echo?
+
+    created_at.blank? || conversation.waiting_since.blank? || created_at >= conversation.waiting_since
   end
 
   def set_waiting_since_on_incoming_message
@@ -842,8 +855,29 @@ class Message < ApplicationRecord
 
   def live_external_echo_reply?
     return false if message_attributes_hash(content_attributes)['external_echo'].blank?
+    return false if stale_external_echo?
 
     !recent_in_flight_unsourced_outgoing?
+  end
+
+  def stale_external_echo?
+    attrs = message_attributes_hash(content_attributes)
+    return false if attrs['external_echo'].blank?
+
+    external_time = parse_message_attribute_time(attrs['external_created_at'])
+    return false if external_time.blank?
+
+    ingested_time = parse_message_attribute_time(attrs['whatsapp_ingested_at']) || Time.current
+    external_time < (ingested_time - LIVE_ECHO_MAX_AGE)
+  end
+
+  def parse_message_attribute_time(value)
+    return if value.blank?
+    return Whatsapp::ProviderTimestamp.time(value) if value.is_a?(Numeric) || value.is_a?(Hash) || value.to_s.match?(/\A\d+\z/)
+
+    Time.zone.parse(value.to_s)
+  rescue ArgumentError, TypeError
+    nil
   end
 
   def recent_in_flight_unsourced_outgoing?
@@ -872,13 +906,13 @@ class Message < ApplicationRecord
   end
 
   def mark_pending_conversation_as_open_for_human_response(runtime_events: true)
-    return unless runtime_events
-    return unless captain_pending_conversation?
-    return unless human_response?
-    return if private?
-    return if scheduled_touch_message?
+    return unless runtime_events && captain_pending_conversation? && pending_openable_human_response?
 
     transition_conversation_status!('open', source: 'system')
+  end
+
+  def pending_openable_human_response?
+    human_response? && !private? && !scheduled_touch_message? && !imported_history_message? && !stale_external_echo?
   end
 
   def assign_conversation_to_responding_agent

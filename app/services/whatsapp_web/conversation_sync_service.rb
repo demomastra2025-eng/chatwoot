@@ -1,5 +1,7 @@
 class WhatsappWeb::ConversationSyncService
-  pattr_initialize [:channel!, :contact_inbox!, { activity_at: nil }]
+  LIVE_ECHO_MAX_AGE = 10.minutes
+
+  pattr_initialize [:channel!, :contact_inbox!, { activity_at: nil, historical_outgoing: false }]
 
   def perform
     existing_conversation = latest_contact_conversation
@@ -59,6 +61,7 @@ class WhatsappWeb::ConversationSyncService
       inbox_id: channel.inbox.id,
       contact_id: contact_inbox.contact_id,
       contact_inbox_id: contact_inbox.id,
+      status: initial_conversation_status(timestamp),
       additional_attributes: additional_attrs,
       created_at: timestamp,
       updated_at: timestamp,
@@ -69,6 +72,12 @@ class WhatsappWeb::ConversationSyncService
       conversation.skip_runtime_events = true
       conversation.save!
     end
+  end
+
+  def initial_conversation_status(timestamp)
+    return :resolved if historical_outgoing || timestamp < LIVE_ECHO_MAX_AGE.ago
+
+    :open
   end
 
   def group_contact_inbox?

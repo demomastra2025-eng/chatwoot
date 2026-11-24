@@ -1638,4 +1638,90 @@ RSpec.describe Message do
       expect(message.content_for_llm).to include('Итог звонка: Пациент записался.', 'Темы: запись', '[00:02] Сотрудник: Добрый день')
     end
   end
+
+  describe 'stale external_echo defense-in-depth' do
+    let(:account) { create(:account) }
+    let(:inbox) { create(:inbox, account: account) }
+    let(:contact) { create(:contact, account: account) }
+    let(:contact_inbox) { create(:contact_inbox, contact: contact, inbox: inbox) }
+
+    def create_echo(conversation, external_created_at:, ingested_at: Time.current, created_at: external_created_at)
+      create(
+        :message,
+        account: account,
+        inbox: inbox,
+        conversation: conversation,
+        message_type: :outgoing,
+        status: :delivered,
+        sender: nil,
+        source_id: "echo-#{SecureRandom.hex(4)}",
+        created_at: created_at,
+        content_attributes: {
+          'external_echo' => true,
+          'external_created_at' => external_created_at.iso8601,
+          'whatsapp_ingested_at' => ingested_at.iso8601(6)
+        }
+      )
+    end
+
+    it 'does not reopen a resolved conversation or open a pending conversation when external_echo is stale' do
+      resolved_conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, status: :resolved)
+      create_echo(resolved_conv, external_created_at: 25.minutes.ago)
+      expect(resolved_conv.reload).to be_resolved
+
+      pending_conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, status: :pending)
+      create_echo(pending_conv, external_created_at: 25.minutes.ago)
+      expect(pending_conv.reload).to be_pending
+
+      captain_inbox = create(:inbox, account: account)
+      create(:captain_assistant, account: account)
+      create(:captain_inbox, inbox: captain_inbox)
+      captain_ci = create(:contact_inbox, contact: contact, inbox: captain_inbox)
+      captain_pending = create(:conversation, account: account, inbox: captain_inbox, contact: contact, contact_inbox: captain_ci, status: :pending)
+      create(
+        :message,
+        account: account,
+        inbox: captain_inbox,
+        conversation: captain_pending,
+        message_type: :outgoing,
+        status: :delivered,
+        sender: nil,
+        source_id: 'echo-captain-stale',
+        created_at: 25.minutes.ago,
+        content_attributes: {
+          'external_echo' => true,
+          'external_created_at' => 25.minutes.ago.iso8601,
+          'whatsapp_ingested_at' => Time.current.iso8601(6)
+        }
+      )
+      expect(captain_pending.reload).to be_pending
+    end
+
+    it 'still reopens a resolved conversation for a fresh (< 10m) external_echo' do
+      resolved_conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, status: :resolved)
+      create_echo(resolved_conv, external_created_at: 2.minutes.ago)
+      expect(resolved_conv.reload).to be_open
+    end
+
+    it 'does not clear a newer waiting_since when an older/stale outgoing echo arrives, even if first_reply_created_at is nil' do
+      newer_waiting = 1.hour.ago.change(usec: 0)
+      open_conv = create(
+        :conversation,
+        account: account,
+        inbox: inbox,
+        contact: contact,
+        contact_inbox: contact_inbox,
+        status: :open,
+        created_at: newer_waiting,
+        first_reply_created_at: nil
+      )
+
+      create_echo(open_conv, external_created_at: 3.days.ago)
+      expect(open_conv.reload.waiting_since).to be_within(1.second).of(newer_waiting)
+      expect(open_conv.first_reply_created_at).to be_nil
+
+      create_echo(open_conv, external_created_at: 1.minute.ago)
+      expect(open_conv.reload.waiting_since).to be_nil
+    end
+  end
 end

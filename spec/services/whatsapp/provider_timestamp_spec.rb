@@ -9,9 +9,18 @@ RSpec.describe Whatsapp::ProviderTimestamp do
       end
     end
 
+    it 'normalizes protobuf Long hashes with symbol or string keys' do
+      travel_to(Time.zone.at(1_800_000_000)) do
+        expect(described_class.normalize({ low: 1_700_000_100, high: 0, unsigned: true })).to eq(1_700_000_100)
+        expect(described_class.normalize({ 'low' => -806_949_216, 'high' => 395 })).to eq(1_700_000_100)
+      end
+    end
+
     it 'rejects malformed, implausibly old, and future timestamps' do
       travel_to(Time.zone.at(1_800_000_000)) do
         expect(described_class.normalize('invalid')).to be_nil
+        expect(described_class.normalize({})).to be_nil
+        expect(described_class.normalize({ low: 'bad' })).to be_nil
         expect(described_class.normalize('1')).to be_nil
         expect(described_class.normalize('999999999999999999')).to be_nil
       end

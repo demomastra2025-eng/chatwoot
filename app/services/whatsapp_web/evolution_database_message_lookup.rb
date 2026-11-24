@@ -26,8 +26,9 @@ class WhatsappWeb::EvolutionDatabaseMessageLookup
     conn = PG.connect(clean_url)
     conn.exec('SET default_transaction_read_only = on')
     return unless pg_table_exists?(conn, schema, 'Message')
+    return if instance_name.present? && !pg_table_exists?(conn, schema, 'Instance')
 
-    has_instance = instance_name.present? && pg_table_exists?(conn, schema, 'Instance')
+    has_instance = instance_name.present?
     sql, binds = build_lookup_query(schema, source_id, instance_name, has_instance: has_instance)
     result = conn.exec_params(sql, binds)
     hydrate_row(result.first)
@@ -38,8 +39,9 @@ class WhatsappWeb::EvolutionDatabaseMessageLookup
   def lookup_via_same_postgres(source_id, instance_name)
     ar_conn = ActiveRecord::Base.connection
     return unless ar_table_exists?(ar_conn, DEFAULT_SAME_DB_SCHEMA, 'Message')
+    return if instance_name.present? && !ar_table_exists?(ar_conn, DEFAULT_SAME_DB_SCHEMA, 'Instance')
 
-    has_instance = instance_name.present? && ar_table_exists?(ar_conn, DEFAULT_SAME_DB_SCHEMA, 'Instance')
+    has_instance = instance_name.present?
     sql, binds = build_lookup_query(DEFAULT_SAME_DB_SCHEMA, source_id, instance_name, has_instance: has_instance)
     result = ar_conn.exec_query(sql, 'EvolutionMessageLookup', binds)
     hydrate_row(result.first)
@@ -88,9 +90,9 @@ class WhatsappWeb::EvolutionDatabaseMessageLookup
     sql = <<~SQL.squish
       SELECT m."key", m."message", m."messageType", m."messageTimestamp"
       FROM #{quoted_schema}."Message" m
-      LEFT JOIN #{quoted_schema}."Instance" i ON i."id" = m."instanceId"
-      WHERE m."key"->>'id' = $1
-      ORDER BY CASE WHEN i."name" = $2 THEN 0 ELSE 1 END, m."messageTimestamp" DESC NULLS LAST
+      INNER JOIN #{quoted_schema}."Instance" i ON i."id" = m."instanceId"
+      WHERE m."key"->>'id' = $1 AND i."name" = $2
+      ORDER BY m."messageTimestamp" DESC NULLS LAST
       LIMIT 1
     SQL
     [sql, [source_id, instance_name]]

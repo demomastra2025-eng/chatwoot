@@ -72,7 +72,7 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
   def conversation_params
     pending = inbox.channel.conversation_pending? && !group_message?
     @preserve_initial_pending_status = pending && !outgoing_echo
-    base_params = super.merge(status: pending ? :pending : :open)
+    base_params = super.merge(status: pending ? :pending : :open).merge(provider_conversation_timestamps)
     return base_params unless group_message?
 
     base_params.merge(
@@ -82,6 +82,11 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
         'chat_title' => group_subject
       ).compact
     )
+  end
+
+  def provider_conversation_timestamps
+    provider_created_at = provider_message_time(messages_data&.first || {})
+    provider_created_at ? { created_at: provider_created_at, last_activity_at: provider_created_at } : {}
   end
 
   def processed_params
@@ -108,8 +113,9 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
       message: {
         id: params.dig(:key, :id).to_s,
         type: message_type,
+        timestamp: raw_message_timestamp,
         context: reply_context
-      }.merge(direction_payload(remote_identity))
+      }.compact.merge(direction_payload(remote_identity))
         .merge(message_payload_for(message_type))
     }
   end
@@ -340,12 +346,22 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     matched_key ? INCOMING_MESSAGE_TYPE_BY_KEY.fetch(matched_key) : 'unsupported'
   end
 
+  def raw_message_timestamp
+    normalize_raw_timestamp(params[:messageTimestamp] || params.dig(:message, :messageTimestamp))
+  end
+
+  def normalize_raw_timestamp(raw_value)
+    return if raw_value.blank?
+
+    Whatsapp::ProviderTimestamp.normalize(raw_value)&.to_s || raw_value.to_s
+  end
+
   def reaction_payload
     payload = unwrapped_message[:reactionMessage].to_h.deep_symbolize_keys
     raw_timestamp = payload[:senderTimestampMs] || params[:messageTimestamp]
 
     {
-      timestamp: raw_timestamp&.to_s,
+      timestamp: normalize_raw_timestamp(raw_timestamp),
       reaction: {
         message_id: payload.dig(:key, :id).to_s,
         emoji: payload[:text].to_s
