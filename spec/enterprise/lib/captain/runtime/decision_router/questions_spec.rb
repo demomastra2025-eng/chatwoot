@@ -9,8 +9,13 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
   def booked = Captain::Runtime::AgreedVisit.new(times: ['10:00'])
 
   def snapshot(count, **options)
-    agents = (1..count).map do |id|
-      Captain::Runtime::RoutingSnapshot::Agent.new(id: id * 10, label: "Agent #{id}", card: options.fetch(:card, 'Услуги агента'))
+    cards = options.fetch(:cards, {})
+    labels = options.fetch(:labels, {})
+    agents = options[:agents] || (1..count).map do |id|
+      agent_id = id * 10
+      Captain::Runtime::RoutingSnapshot::Agent.new(
+        id: agent_id, label: labels.fetch(agent_id, "Agent #{id}"), card: cards.fetch(agent_id, options.fetch(:card, 'Услуги агента'))
+      )
     end
     Captain::Runtime::RoutingSnapshot.new(agents: agents, latest_message: options.fetch(:message, 'Спасибо!'),
                                           current_agent_id: options[:current], human_available: options.fetch(:human, true),
@@ -213,6 +218,150 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
         resolved = build(3, current: 20, message: text).resolve(answered('human_handoff', yes: [10]))
 
         expect(resolved).to have_attributes(kind: 'human', key: 'human_handoff'), text
+      end
+    end
+
+    describe 'complaint specialist gating and human_handoff fallback' do
+      let(:specialist_cards) do
+        { 10 => 'Запись к врачу', 20 => 'Консультация по услугам', 30 => 'Отдел контроля качества: жалобы, претензии и возвраты' }
+      end
+
+      it 'routes complaints only to qualifying complaint specialists across route, council and stay modes' do
+        complaint = build(3, current: 20, cards: specialist_cards, message: 'Хочу пожаловаться на вчерашний приём у врача')
+        expect(complaint.resolve(answered('route_agent', yes: [30]))).to have_attributes(kind: 'agent', agent_ids: [30], key: 'route_agent_30')
+        expect(complaint.resolve(answered('council', yes: [10, 30], include_probabilities: { 10 => 0.99, 20 => 0.1, 30 => 0.99 })))
+          .to have_attributes(kind: 'agent', agent_ids: [30], key: 'route_agent_30')
+        expect(complaint.resolve(answered('route_agent'))).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+        expect(complaint.resolve(answered('no_reply_needed'))).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+
+        on_specialist = build(3, current: 30, cards: specialist_cards, message: 'Хочу пожаловаться на вчерашний приём у врача')
+        expect(on_specialist.resolve(answered('stay_current', yes: [30]))).to have_attributes(kind: 'stay', agent_ids: [30], key: 'stay_current')
+        expect(on_specialist.resolve(answered('council', yes: [10, 30], include_probabilities: { 10 => 0.99, 20 => 0.1, 30 => 0.99 })))
+          .to have_attributes(kind: 'stay', agent_ids: [30], key: 'stay_current')
+      end
+
+      it 'strips non-complaint agents from a mixed complaint council while allowing a council of two complaint specialists' do
+        mixed = build(2, current: 10, cards: { 10 => 'Запись к врачу', 20 => 'Отдел жалоб' }, message: 'I need a refund for my visit')
+        expect(mixed.resolve(answered('council', all: [10, 20], yes: [10, 20], include_probabilities: { 10 => 0.99, 20 => 0.99 })))
+          .to have_attributes(kind: 'agent', agent_ids: [20], key: 'route_agent_20')
+
+        two_specialists = build(3, current: 10,
+                                   cards: { 10 => 'Запись к врачу', 20 => 'Отдел жалоб', 30 => 'Контроль качества' },
+                                   message: 'I need a refund for my visit')
+        expect(two_specialists.resolve(answered('council', yes: [10, 20, 30], include_probabilities: { 10 => 0.99, 20 => 0.99, 30 => 0.99 })))
+          .to have_attributes(kind: 'council', agent_ids: [20, 30], key: 'council_20_30')
+      end
+
+      it 'never lets a booking, generic or negated-capability agent bypass human_handoff at yes=0.5 or yes=0.99 across RU, KK and EN' do
+        adversarial_cards = [
+          'Запись к врачу', 'Услуги агента', 'Консультация по услугам. Не сюда: жалобы, претензии и возвраты.',
+          'Запись к врачу. Не работает с жалобами и возвратами', 'Жазылу. шағымдармен жұмыс істемейді',
+          'Жалобами не занимается', 'Запись к врачу. Не занимается жалобами',
+          'Only handles appointments, no complaints/refunds', 'Appointments. Does not handle complaints',
+          'Appointments. Complaints are not handled here'
+        ]
+        texts = ['Хочу вернуть деньги за приём', 'Шағым айтқым келеді', 'I need a refund for my visit']
+        probabilities = [0.499, 0.5, 0.99]
+        modes = %w[route_agent stay_current council no_reply_needed]
+        adversarial_cards.each do |card|
+          cards = { 10 => card, 20 => 'Запись к врачу', 30 => 'Услуги агента' }
+          texts.each do |text|
+            router = build(3, current: 10, cards: cards, message: text)
+            probabilities.each do |prob|
+              probs = { 10 => prob, 20 => prob, 30 => prob }
+              modes.each do |mode|
+                resolved = router.resolve(answered(mode, yes: [10, 20, 30], include_probabilities: probs))
+                expect(resolved).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff'), "#{card} | #{text} | #{mode} | #{prob}"
+              end
+            end
+          end
+        end
+      end
+
+      it 'blocks parenthetical, colon and dash complaint refusals across all four modes at yes=0.5 and yes=0.99' do
+        refusal_cards = [
+          'Жалобы (не принимаем)', 'Refunds (not handled)', 'Шағымдар (қабылдамайды)', 'Жалобы (не принимаем, не записываем на приём)',
+          'Жалобы: не принимаем', 'Refunds: not handled', 'Шағымдар: қабылдамайды', 'Не принимает: жалобы и возвраты',
+          'Жалобы — не принимаем', 'Жалобы - не работаем', 'Refunds - not handled', 'Refunds — not supported',
+          'Шағымдар — қабылдамайды', 'Запись - жалобы не принимаем', 'Appointments — no refunds', 'Жазылу — қайтарым қабылдамайды',
+          'Жалобы, не принимаем', 'Refunds, not handled', 'Отдел качества — жалобы не принимаем'
+        ]
+        combinations = [0.499, 0.5, 0.99].product(%w[route_agent stay_current council no_reply_needed])
+        refusal_cards.each do |card|
+          router = build(2, current: 10, cards: { 10 => card, 20 => 'Booking' }, message: 'I need a refund for my visit')
+          combinations.each do |prob, mode|
+            resolved = router.resolve(answered(mode, all: [10, 20], yes: [10, 20], include_probabilities: { 10 => prob, 20 => prob }))
+            expect(resolved).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff'), "#{card} | #{mode} | #{prob}"
+          end
+        end
+      end
+
+      it 'keeps affirmative complaint specialists across all four modes when their card negates unrelated booking capabilities' do
+        positive_cards = [
+          'Отдел жалоб — не записывает на приём', 'Complaint handling - no appointments', 'Отдел жалоб. Не записывает на приём',
+          'Обработка жалоб и возвратов, без записи к врачу', 'Шағымдар бөлімі, қабылдауға жазбайды',
+          'Шағымдар бөлімі — қабылдауға жазбайды', 'Обрабатывает жалобы, но не записывает',
+          'Отдел жалоб. Контроль качества. Complaint handling', 'Шағымдар бөлімі. Қайтарым сұрақтары'
+        ]
+        currents = [10, 20]
+        combinations = [0.499, 0.5, 0.99].product(%w[route_agent stay_current council no_reply_needed])
+        positive_cards.each do |card|
+          currents.each do |current|
+            router = build(2, current: current, cards: { 10 => 'Запись к врачу', 20 => card }, message: 'I need a refund for my visit')
+            specialist_key = current == 20 ? 'stay_current' : 'route_agent_20'
+            combinations.each do |prob, mode|
+              resolved = router.resolve(answered(mode, all: [10, 20], yes: [10, 20], include_probabilities: { 10 => prob, 20 => prob }))
+              expected_key = prob < 0.5 ? 'human_handoff' : specialist_key
+              expect(resolved.key).to eq(expected_key), "#{card} | current=#{current} | #{mode} | #{prob}"
+            end
+          end
+        end
+      end
+
+      it 'moves STAY away from a non-complaint booking agent to a qualifying complaint specialist or human_handoff' do
+        on_booking = build(3, current: 10, cards: specialist_cards, message: 'Хочу вернуть деньги за приём')
+        routed = on_booking.resolve(answered('stay_current', yes: [10, 30], include_probabilities: { 10 => 0.99, 20 => 0.1, 30 => 0.5 }))
+        expect(routed).to have_attributes(kind: 'agent', agent_ids: [30], key: 'route_agent_30')
+
+        below = on_booking.resolve(answered('stay_current', yes: [10], include_probabilities: { 10 => 0.99, 20 => 0.1, 30 => 0.49 }))
+        expect(below).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+
+        non_complaint_council = on_booking.resolve(answered('council', yes: [10, 20], include_probabilities: { 10 => 0.9, 20 => 0.85, 30 => 0.49 }))
+        expect(non_complaint_council).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+      end
+
+      it 'recognizes RU, KK and EN complaint/refund/quality/escalation agent metadata without hardcoding agent ids' do
+        custom_struct = Struct.new(:id, :label, :card, :name, :role, :routing_description, keyword_init: true)
+        cases = [
+          custom_struct.new(id: 41, label: 'Отдел качества', card: 'Работа с негативом и конфликтными ситуациями'),
+          custom_struct.new(id: 52, label: 'Сапа бақылау', card: 'Шағымдар, наразы пациенттер және ақша қайтару'),
+          custom_struct.new(id: 63, label: 'Quality Control', card: 'Patient complaints, refunds, disputes, grievances and escalations'),
+          custom_struct.new(id: 74, label: 'Specialist', card: '', role: 'grievance', routing_description: 'Refund & dispute desk')
+        ]
+        cases.each do |specialist|
+          booking = Captain::Runtime::RoutingSnapshot::Agent.new(id: 10, label: 'Booking', card: 'Запись к врачу')
+          router = build(2, agents: [booking, specialist], message: 'I need a refund')
+          resolved = router.resolve(answered('route_agent', all: [10, specialist.id], yes: [specialist.id],
+                                                            include_probabilities: { 10 => 0.95, specialist.id => 0.5 }))
+          expect(resolved).to have_attributes(kind: 'agent', agent_ids: [specialist.id], key: "route_agent_#{specialist.id}")
+        end
+      end
+
+      it 'forces human_handoff on combined complaint + stop/legal/human messages even when a complaint specialist scores 0.99' do
+        combined = [
+          'Хочу пожаловаться, позовите руководителя', 'Жалоба, я подам в суд', 'Жалоба, не пишите больше',
+          'Ужасный врач, позовите живого оператора', 'I need a refund, stop messaging me', 'I need a refund, I will sue',
+          'Шағым, маған жазбаңыз', 'Қайтарым керек, сотқа беремін', 'Тірі оператормен сөйлесейін'
+        ]
+        modes = %w[route_agent stay_current council no_reply_needed]
+        combined.each do |text|
+          router = build(3, current: 30, cards: specialist_cards, message: text)
+          probs = { 10 => 0.1, 20 => 0.1, 30 => 0.99 }
+          modes.each do |mode|
+            resolved = router.resolve(answered(mode, yes: [10, 30], include_probabilities: probs))
+            expect(resolved).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff'), "#{text} (#{mode})"
+          end
+        end
       end
     end
 

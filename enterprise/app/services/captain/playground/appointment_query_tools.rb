@@ -32,8 +32,8 @@ module Captain::Playground::AppointmentQueryTools
     %w[resource_id status].each do |key|
       records = records.select { |record| record[key].to_s == @args[key].to_s } if @args[key]
     end
-    from = parse_time(@args['from']) if @args['from']
-    to = parse_time(@args['to']) if @args['to']
+    from = parse_time(@args['from'], field_name: 'from') if @args['from']
+    to = parse_time(@args['to'], field_name: 'to', end_of_day: true) if @args['to']
     raise ArgumentError, 'Invalid appointment date range' if from && to && from >= to
 
     records.select { |record| within_appointment_range?(parse_time(record['starts_at']), from: from, to: to, exclusive_end: true) }
@@ -47,8 +47,8 @@ module Captain::Playground::AppointmentQueryTools
   def bounded_name_lookup?
     return false if @args['client_name'].blank? || @args['resource_id'].blank? || @args['from'].blank? || @args['to'].blank?
 
-    from = parse_time(@args['from'])
-    to = parse_time(@args['to'])
+    from = parse_time(@args['from'], field_name: 'from')
+    to = parse_time(@args['to'], field_name: 'to', end_of_day: true)
     to > from && to - from <= 1.day
   end
 

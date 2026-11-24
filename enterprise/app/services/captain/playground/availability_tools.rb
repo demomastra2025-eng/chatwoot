@@ -1,12 +1,16 @@
 module Captain::Playground::AvailabilityTools
   private
 
-  def parse_time(value)
-    raise ArgumentError, 'Datetime must include an explicit timezone' unless value.to_s.match?(/(?:Z|[+-]\d{2}:\d{2})\z/)
+  def parse_time(value, field_name: 'datetime', end_of_day: false)
+    parsed = Time.use_zone(scheduling_time_zone) { Scheduling::InputValidation.datetime(value, field_name: field_name) }
+    end_of_day && Scheduling::InputValidation.parse_date(value) ? parsed.end_of_day : parsed
+  end
 
-    Time.iso8601(value.to_s)
-  rescue ArgumentError
-    raise ArgumentError, 'Invalid ISO 8601 datetime with timezone'
+  def parse_from_time = parse_time(@args.fetch('from'), field_name: 'from')
+  def parse_to_time = parse_time(@args.fetch('to'), field_name: 'to', end_of_day: true)
+
+  def scheduling_time_zone
+    Captain::PromptClock.zone_for(@session.try(:routing_inbox)&.timezone, @session.account&.reporting_timezone, @data['timezone'])
   end
 
   def duration_for(resource, service_id, duration_min)
@@ -31,12 +35,12 @@ module Captain::Playground::AvailabilityTools
 
   def availability_service(resource, from:, to:, exclude_id: nil)
     Captain::Playground::AvailabilitySnapshot.build(resource: resource, appointments: @data['appointments'], from: from, to: to,
-                                                   ignore_appointment_id: exclude_id)
+                                                    ignore_appointment_id: exclude_id)
   end
 
   def available_slots
-    raw_from = parse_time(@args.fetch('from'))
-    to = parse_time(@args.fetch('to'))
+    raw_from = parse_from_time
+    to = parse_to_time
     now = Time.current.to_time.localtime(raw_from.utc_offset)
     if to <= now
       return {
@@ -55,7 +59,9 @@ module Captain::Playground::AvailabilityTools
   end
 
   def resource_schedule
-    scheduling_snapshots.schedule(resource_id: @args.fetch('resource_id'), from: parse_time(@args.fetch('from')), to: parse_time(@args.fetch('to')),
+    from = parse_from_time
+    to = parse_to_time
+    scheduling_snapshots.schedule(resource_id: @args.fetch('resource_id'), from: from, to: to,
                                   **@args.slice('include_breaks', 'include_holidays', 'include_time_offs').symbolize_keys).merge(simulated: true)
   end
 
@@ -67,8 +73,9 @@ module Captain::Playground::AvailabilityTools
     if service && !scheduling_snapshots.linked_resource_ids(service.id).include?(resource.id)
       raise ArgumentError, 'No recorded service-price link for this resource; provider eligibility is unverified'
     end
-    raw_from = parse_time(@args.fetch('from'))
-    to = parse_time(@args.fetch('to'))
+
+    raw_from = parse_from_time
+    to = parse_to_time
     now = Time.current.to_time.localtime(raw_from.utc_offset)
     if to <= now
       return {

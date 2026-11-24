@@ -71,6 +71,39 @@ class Captain::Runtime::DecisionRouter::Questions
   NO_REPLY_MAX_WORDS = 6
   # A question mark or a digit: the message asks or names something (a time, a date, an IIN, a price).
   NO_REPLY_BREAKERS = /[?？\d]/
+  COMPLAINT_AGENT_FIELDS = %i[label card name role routing_description].freeze
+  COMPLAINT_AGENT_CLAUSE_SPLIT = Regexp.new(
+    '[.!?\n;]+|,?[[:space:]]+(?<![[:alpha:]])(?:но|однако|зато|but|however|though|although|бирак|алайда)(?![[:alpha:]])[[:space:]]+|' \
+    ',[[:space:]]*(?<![[:alpha:]])а(?![[:alpha:]])[[:space:]]+',
+    Regexp::IGNORECASE
+  )
+  COMPLAINT_AGENT_SUBCLAUSE_SPLIT = /(?:[[:space:]]+[—–-][[:space:]]+|,[[:space:]]+)/
+  COMPLAINT_AGENT_NEGATED_CLAUSE = Regexp.new(
+    '(?<![[:alpha:]])(?:не(?![[:alpha:]])|нет(?![[:alpha:]])|ни(?![[:alpha:]])|без(?![[:alpha:]])|кроме(?![[:alpha:]])|исключ|запрещ|' \
+    'нельзя(?![[:alpha:]])|невозможн|недоступн|емес(?![[:alpha:]])|жок(?![[:alpha:]])|баска(?![[:alpha:]])|истемей|кара(?:л)?май|' \
+    'кабылда(?:май|нбай)|айналыспай|(?:жауап[[:space:]]+)?бер(?:ил)?мей|ондемей|кайтар(?:май|ылмай)|шеш(?:пей|илмей)|' \
+    'not(?![[:alpha:]])|no(?![[:alpha:]])|never(?![[:alpha:]])|none(?![[:alpha:]])|unavailable(?![[:alpha:]])|disabled(?![[:alpha:]])|' \
+    'unsupported(?![[:alpha:]])|unhandled(?![[:alpha:]])|without(?![[:alpha:]])|except(?![[:alpha:]])|exclud|' \
+    "(?:do|does|is|are|can|wo)n['’]?t(?![[:alpha:]])|cannot(?![[:alpha:]]))",
+    Regexp::IGNORECASE
+  )
+  COMPLAINT_AGENT_UNRELATED_SCOPE = Regexp.new(
+    '(?<![[:alpha:]])(?:запис|на[[:space:]]+прием|прием\p{L}*[[:space:]]+(?:врач|доктор|пациент)|к[[:space:]]+врач|расписан|график|прайс|' \
+    'анализ|узи(?![[:alpha:]])|диагностик|обследован|лечен|рецепт|кабылдау(?:га|ына|мен)|даригер|жаз(?:у|ылу)(?![[:alpha:]])|жазбай|' \
+    'кесте|талдау|емдеу|appointment|book(?:ing|s)?(?![[:alpha:]])|reschedul|schedul|prescript|lab(?![[:alpha:]])|diagnost|treatment)',
+    Regexp::IGNORECASE
+  )
+  COMPLAINT_AGENT_CAPABILITY = Regexp.new(
+    '(?<![[:alpha:]])(?:' \
+    'жалоб|пожалов|претенз|возврат|возмещ|компенсац|негатив|недовол|конфликт|эскалац|' \
+    '(?:контрол|отдел|служб|менеджер)\p{L}*[[:space:]]+(?:по[[:space:]]+)?качеств|качеств\p{L}*[[:space:]]+(?:обслужив|сервис)|' \
+    'спорн\p{L}*[[:space:]]+(?:ситуац|вопрос|случа)|урегулирован\p{L}*[[:space:]]+спор|' \
+    'шагым|наразы|кайтар|жанжал|даулы[[:space:]]+жагдай|сапа[[:space:]]+(?:бакылау|болим|кызмет)|' \
+    'complain|refund|reimburse|escalat|disput|grievanc|' \
+    'quality[[:space:]]+(?:control|assurance|department|management)|service[[:space:]]+quality|patient[[:space:]]+(?:relations|advocacy)' \
+    ')',
+    Regexp::IGNORECASE
+  )
   INCLUDE_INSTRUCTIONS = <<~TEXT.squish
     Does the latest patient message ask NOW for a service of this agent (what it handles is written in the yes criterion and in the
     agents of the state)? Answer yes when the message asks for, books, reschedules or cancels a service this agent handles, or asks
@@ -158,9 +191,17 @@ class Captain::Runtime::DecisionRouter::Questions
   private
 
   def resolve_mode(mode, resolver, answers)
-    return human_outcome({}) if @mode == :full && @snapshot.human_available && human_requested?
+    return unless resolver && mode_criteria.key?(mode)
+    return human_outcome({}) if full_human_available? && human_requested?
 
-    send(resolver, include_probabilities(answers)) if resolver && mode_criteria.key?(mode)
+    yes = include_probabilities(answers)
+    return complaint_outcome(mode, yes) if full_human_available? && complaint_requested?
+
+    send(resolver, yes)
+  end
+
+  def full_human_available?
+    @mode == :full && @snapshot.human_available
   end
 
   def current_id
@@ -176,10 +217,13 @@ class Captain::Runtime::DecisionRouter::Questions
   # council part keeps the model's word unless the topic is explicitly nonclinical.
   def human_outcome(yes)
     return nonclinical_outcome(yes) if @clinical_topic == false
-
-    return Outcome.new(kind: 'human', agent_ids: [], key: HUMAN) if @mode != :full || human_requested? || agent_ids.empty?
+    return Outcome.new(kind: 'human', agent_ids: [], key: HUMAN) if direct_human_outcome?
 
     agent_outcome(likeliest_agent(yes))
+  end
+
+  def direct_human_outcome?
+    @mode != :full || human_requested? || complaint_requested? || agent_ids.empty?
   end
 
   def nonclinical_outcome(yes)
@@ -192,6 +236,71 @@ class Captain::Runtime::DecisionRouter::Questions
 
   def human_requested?
     @clinical_topic != false && Captain::PatientIntent.human_request?(@snapshot.latest_message)
+  end
+
+  def complaint_requested?
+    @clinical_topic != false && Captain::PatientIntent.complaint?(@snapshot.latest_message)
+  end
+
+  def complaint_outcome(mode, yes)
+    complaint_target_outcome(mode, yes) || human_outcome(yes)
+  end
+
+  def complaint_target_outcome(mode, yes)
+    case mode
+    when ROUTE, NO_REPLY then agent_outcome(complaint_route_target(yes))
+    when STAY then complaint_stay_outcome(yes)
+    when COUNCIL then complaint_council_outcome(yes)
+    end
+  end
+
+  def complaint_route_target(yes)
+    top_complaint_agent(yes, except: current_id) || (current_id if qualifying_complaint_agent?(current_id, yes))
+  end
+
+  def complaint_stay_outcome(yes)
+    return stay if qualifying_complaint_agent?(current_id, yes)
+
+    agent_outcome(top_complaint_agent(yes, except: current_id))
+  end
+
+  def complaint_council_outcome(yes)
+    members = council_members(yes, candidates: agent_ids.select { |id| complaint_agent?(id) })
+    return Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}") if members.size >= 2 && council_allowed?
+
+    agent_outcome(top_complaint_agent(yes))
+  end
+
+  def qualifying_complaint_agent?(agent_id, yes)
+    agent_id.present? && complaint_agent?(agent_id) && yes[agent_id].to_f >= YES_PROBABILITY
+  end
+
+  def top_complaint_agent(yes, except: nil)
+    (agent_ids - [except]).select { |id| qualifying_complaint_agent?(id, yes) }.min_by { |id| [-yes[id], id] }
+  end
+
+  def complaint_agent?(agent_id)
+    agent = @snapshot.agent(agent_id)
+    return false unless agent
+
+    positive_agent_metadata(agent).match?(COMPLAINT_AGENT_CAPABILITY)
+  end
+
+  def positive_agent_metadata(agent)
+    raw = COMPLAINT_AGENT_FIELDS.filter_map { |field| agent.public_send(field).to_s.presence if agent.respond_to?(field) }.join("\n")
+    folded = raw.downcase.gsub(Captain::PatientIntent::FOLD_PATTERN, Captain::PatientIntent::FOLDS)
+    folded.split(COMPLAINT_AGENT_CLAUSE_SPLIT).map { |clause| strip_unrelated_negations(clause) }.grep_v(COMPLAINT_AGENT_NEGATED_CLAUSE)
+          .join(' ').squish
+  end
+
+  def strip_unrelated_negations(clause)
+    head, *tail = clause.split(COMPLAINT_AGENT_SUBCLAUSE_SPLIT)
+    [head, *tail.reject { |part| unrelated_negated_subclause?(part) }].join(' ')
+  end
+
+  def unrelated_negated_subclause?(part)
+    part.match?(COMPLAINT_AGENT_NEGATED_CLAUSE) && part.match?(COMPLAINT_AGENT_UNRELATED_SCOPE) &&
+      !part.match?(COMPLAINT_AGENT_CAPABILITY) && !part.match?(/[():]/)
   end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live
@@ -227,8 +336,12 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   def short_plain_message?(text, clinic)
-    !clinic&.match?(/[?？]/) && !text.match?(NO_REPLY_BREAKERS) && text.split.size <= NO_REPLY_MAX_WORDS &&
-      !Captain::PatientIntent.booking_change?(text) && !Captain::PatientIntent.question?(text) && !Captain::PatientIntent.greeting?(text)
+    !clinic&.match?(/[?？]/) && !text.match?(NO_REPLY_BREAKERS) && text.split.size <= NO_REPLY_MAX_WORDS && plain_intent?(text)
+  end
+
+  def plain_intent?(text)
+    !Captain::PatientIntent.booking_change?(text) && !Captain::PatientIntent.question?(text) &&
+      !Captain::PatientIntent.greeting?(text) && !Captain::PatientIntent.complaint?(text)
   end
 
   # The current agent; with no current agent, the agent with the highest include probability.
@@ -244,10 +357,14 @@ class Captain::Runtime::DecisionRouter::Questions
   # The agents whose include probability is 0.5 or more (the most probable MAX_COUNCIL_AGENTS); fewer than two: the agent with the
   # highest include probability.
   def council_outcome(yes)
-    members = agent_ids.select { |id| yes[id] >= YES_PROBABILITY }.min_by(MAX_COUNCIL_AGENTS) { |id| [-yes[id], id] }.sort
+    members = council_members(yes)
     return agent_outcome(top_agent(yes)) if members.size < 2 || !council_allowed?
 
     Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}")
+  end
+
+  def council_members(yes, candidates: agent_ids)
+    candidates.select { |id| yes[id] >= YES_PROBABILITY }.min_by(MAX_COUNCIL_AGENTS) { |id| [-yes[id], id] }.sort
   end
 
   # A route to one agent; a route to the current agent is a stay.

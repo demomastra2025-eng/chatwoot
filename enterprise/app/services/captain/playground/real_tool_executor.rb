@@ -204,6 +204,11 @@ class Captain::Playground::RealToolExecutor
 
   def explicit_target?(arguments)
     arguments.to_h.any? do |key, value|
+      if key.to_s == 'resource_ids'
+        items = value.is_a?(String) ? value.split(',') : Array(value)
+        next items.any? { |item| item.to_i.positive? }
+      end
+
       (REFERENCES.key?(key.to_s) || %w[conversation_id originating_conversation_id].include?(key.to_s)) && value.to_i.positive?
     end
   end

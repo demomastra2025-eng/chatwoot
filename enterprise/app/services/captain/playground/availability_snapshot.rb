@@ -5,7 +5,9 @@ class Captain::Playground::AvailabilitySnapshot
   class Rules < Array
     def active = self
   end
-  Resource = Struct.new(:id, :timezone, :work_rules, :break_rules, :account, :slot_duration_min, keyword_init: true)
+  Resource = Struct.new(:id, :timezone, :work_rules, :break_rules, :account, :slot_duration_min, keyword_init: true) do
+    def inherit_working_hours_from_account? = account.present?
+  end
   Rule = Struct.new(:weekday, :start_minute, :end_minute, :title, keyword_init: true)
   Override = Struct.new(:date, :start_minute, :end_minute, :break_start_minute, :break_end_minute, :break_title, keyword_init: true)
   Interval = Struct.new(:id, :starts_at, :ends_at, :status, :title, :kind, :source, :custom_attributes, :external_ref, keyword_init: true)
@@ -19,7 +21,8 @@ class Captain::Playground::AvailabilitySnapshot
   end
 
   def initialize(resource, appointments)
-    @resource, @appointments = resource, appointments
+    @resource = resource
+    @appointments = appointments
   end
 
   def build(from:, to:, ignore_appointment_id: nil)
@@ -34,14 +37,14 @@ class Captain::Playground::AvailabilitySnapshot
     )
   end
 
-  def schedule(from:, to:, **options)
+  def schedule(from:, to:, **)
     Scheduling::ResourceScheduleService.new(
       resource: adapted_resource, from: from, to: to, resource_payload: @resource.deep_dup,
       snapshots: {
         holidays: Array(@resource['holidays']).map { |item| Holiday.new(**dated(item).slice(*Holiday.members)) },
         workday_overrides: Array(@resource['workday_overrides']).map { |item| Override.new(**dated(item).slice(*Override.members)) },
         time_offs: Array(@resource['time_offs']).map { |item| Interval.new(**timed(item)) }
-      }, **options
+      }, **
     ).perform
   end
 
@@ -63,6 +66,9 @@ class Captain::Playground::AvailabilitySnapshot
 
   def timed(item)
     item.symbolize_keys.slice(:id, :status, :title, :kind, :source, :external_ref).merge(
-      starts_at: Time.iso8601(item.fetch('starts_at')), ends_at: Time.iso8601(item.fetch('ends_at')), custom_attributes: item.fetch('custom_attributes', {}))
+      starts_at: Time.iso8601(item.fetch('starts_at')), ends_at: Time.iso8601(item.fetch('ends_at')), custom_attributes: item.fetch(
+        'custom_attributes', {}
+      )
+    )
   end
 end
