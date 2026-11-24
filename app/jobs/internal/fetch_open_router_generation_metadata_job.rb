@@ -5,6 +5,7 @@ class Internal::FetchOpenRouterGenerationMetadataJob < ApplicationJob
 
   MAX_NOT_FOUND_RETRIES = 2
   NOT_FOUND_RETRY_BASE_SECONDS = 3
+  NOT_FOUND_PATTERN = /404|generation\b.*\bnot found|not_found/i
 
   def perform(llm_event_id, generation_id = nil, attempt = 1)
     @attempt = attempt.to_i
@@ -29,6 +30,7 @@ class Internal::FetchOpenRouterGenerationMetadataJob < ApplicationJob
 
   def handle_fetch_failure(event, generation_id, error)
     return retry_not_found(event, generation_id) if transient_not_found?(error)
+    return nil if not_found_error?(error)
 
     record_error(event, generation_id, error) if event.present? && generation_id.present?
     nil
@@ -61,14 +63,21 @@ class Internal::FetchOpenRouterGenerationMetadataJob < ApplicationJob
       event_payload['status'] = 'retrying'
       event_payload['error'] = false
       event_payload['reason'] = 'generation_not_indexed_yet'
+    elsif not_found_error?(error)
+      event_payload['status'] = 'not_found'
+      event_payload['error'] = false
+      event_payload['reason'] = 'generation_not_found'
     else
       Llm::ObservabilityPayload.attach_error!(event_payload, error)
     end
   end
 
   def transient_not_found?(error)
-    @attempt.to_i <= MAX_NOT_FOUND_RETRIES &&
-      error.message.to_s.match?(/404|generation not found|not_found/i)
+    @attempt.to_i <= MAX_NOT_FOUND_RETRIES && not_found_error?(error)
+  end
+
+  def not_found_error?(error)
+    error.message.to_s.match?(NOT_FOUND_PATTERN)
   end
 
   def retry_not_found(event, generation_id)

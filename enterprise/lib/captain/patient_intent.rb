@@ -87,34 +87,44 @@ module Captain::PatientIntent
     'жазылд', 'ауыстырд', 'ауыстырг', 'коширд', 'коширг', 'коширил'
   ].freeze
 
-  # A person, an operator, an administrator, a call-back, a complaint, a refund or a legal matter (the stems are folded). A message that
-  # carries one of them asks for staff whatever the include answers of the router say; a message that carries none goes to an agent,
-  # which can still end with human_needed, so the list leans to the words patients really use.
+  # Explicit requests for a live person, operator, administrator, call-back, demand to stop writing, or legal/regulatory escalation
+  # (the stems are folded). These always hand over to staff regardless of which agents exist.
   HUMAN_STEMS = [
     # Russian: a person, an operator, an administrator, the front desk, a manager
-    'оператор', 'админ', 'менеджер', 'сотрудник', 'консультант', 'регистратур', 'ресепш', 'руководител', 'директор', 'главврач',
-    'главн\p{L}* врач', 'начальник', 'живо\p{L}* человек', 'живо\p{L}* оператор', '(?:с|к) человек', 'не бот', 'не робот',
+    'оператор', 'админ', 'менеджер', 'сотрудник', 'консультант', 'регистратур', 'ресепш', 'руководител', 'руководств', 'директор', 'главврач',
+    'главн\p{L}* врач', 'начальник', 'начальств', 'живо\p{L}* человек', 'живо\p{L}* оператор', '(?:с|к) человек', 'не бот', 'не робот',
     'бот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])', 'робот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])',
     # Russian: a call, a call-back, to get in touch or to talk («позвоночник», «позвонок» and «позвоню» are no call)
     'позвон(?!о[кч]|к|ю)', 'перезвон', 'звон(?:и|ок|к)', 'набери(?:те)?(?![[:alpha:]])', 'свяж', 'связат', 'соедин', 'переключ',
     'переведит', 'позов', 'позвать', 'зовите', 'поговор', 'пообщ',
-    # Russian: anybody alive there, the doctor in person
+    # Russian: anybody alive there, the doctor in person, a demand to stop writing
     'кто живо\p{L}*', '(?:с|со) (?:врач|доктор)\p{L}* лично', 'лично (?:с|со) (?:врач|доктор)', 'обсуд\p{L}* лично',
-    # Russian: a complaint, dissatisfaction, a demand to stop writing («добро пожаловать» is no complaint)
-    'жалов', 'пожаловат\p{L}*с', 'пожаловалс', 'жалоб', 'жалуюсь', 'пожалуюсь', 'претензи', 'недовол', 'не довол', 'возмущ', 'возмути', 'безобраз',
-    'хамств', 'нахамил', 'нагруб', 'плох\p{L}* обслужив', 'ужасн\p{L}* обслужив', 'перестань', 'прекратите', 'прекрати(?![[:alpha:]])',
-    'хватит писать', 'не пиши', 'отстан', 'не беспокой',
-    # Russian: a refund, a legal matter
-    'возврат', 'верните', 'вернуть деньги', 'мои деньги', 'свои деньги', 'деньги назад', 'деньги обратно', 'отда\p{L}*(?: \p{L}+)? деньг',
-    'возмест', 'компенсац', 'обман', 'мошенн', 'судебн', 'суд', 'иск', 'прокуратур', 'юрист', 'адвокат', 'полици', 'роспотреб', 'минздрав',
+    'перестань', 'прекратите', 'прекрати(?![[:alpha:]])', 'хватит писать', 'не пиши', 'отстан', 'не беспокой',
+    # Russian: a legal or regulatory matter
+    'судебн', 'суд', 'иск', 'прокуратур', 'юрист', 'адвокат', 'полици', 'роспотреб', 'минздрав',
     'министерств', 'защит\p{L}* прав',
-    # Kazakh: a person or an operator, a call-back, a complaint, a refund, a legal matter
-    'тири адам', 'адаммен', 'акимши', 'кызметкер', 'басшы', 'бас даригер', 'байланыстыр', 'хабарлас', 'конырау', 'звонда', 'шагым', 'арыз',
-    'наразы', 'акшамды кайтар', 'кайтарыныз', 'кайтарым', 'сот', 'зангер', 'прокуратура',
+    # Kazakh: a person or an operator, a call-back, a legal matter
+    'тири адам', 'адаммен', 'акимши', 'кызметкер', 'басшы', 'бас даригер', 'байланыстыр', 'хабарлас', 'конырау', 'звонда',
+    'сот', 'зангер', 'прокуратура',
     # English
     'operator', 'admin', 'manager', 'human', 'real person', 'live person', 'staff', 'reception', 'call me', 'call back', 'callback',
-    'phone me', 'talk to', 'talk with', 'speak to', 'speak with', 'complain', 'refund', 'lawyer', 'bot(?:s)?(?![[:alpha:]])',
+    'phone me', 'talk to', 'talk with', 'speak to', 'speak with', 'lawyer', 'bot(?:s)?(?![[:alpha:]])',
     'a person(?![[:alpha:]])', '(?:anyone|anybody|somebody) (?:there|alive)'
+  ].freeze
+
+  # Complaints, dissatisfaction and refund demands (without an explicit demand for a live person, call or legal escalation). Clinics
+  # with a dedicated patient-care / complaints agent can route these to that agent; clinics without one keep human_handoff.
+  COMPLAINT_STEMS = [
+    # Russian: a complaint, dissatisfaction, rude service («добро пожаловать» is no complaint)
+    'жалов', 'пожаловат\p{L}*с', 'пожаловалс', 'жалоб', 'жалуюсь', 'пожалуюсь', 'претензи', 'недовол', 'не довол', 'возмущ', 'возмути', 'безобраз',
+    'хамств', 'нахамил', 'нагруб', 'плох\p{L}* обслужив', 'ужасн\p{L}* обслужив',
+    # Russian: a refund or compensation demand
+    'возврат', 'верните', 'вернуть деньги', 'мои деньги', 'свои деньги', 'деньги назад', 'деньги обратно', 'отда\p{L}*(?: \p{L}+)? деньг',
+    'возмест', 'компенсац', 'обман', 'мошенн',
+    # Kazakh: a complaint, dissatisfaction, a refund
+    'шагым', 'арыз', 'наразы', 'акшамды кайтар', 'кайтарыныз', 'кайтарым',
+    # English: a complaint, a refund
+    'complain', 'refund'
   ].freeze
 
   # \p{L} in a stem is a letter of the same word; spaces are any run of spaces. whole_word: the match takes the rest of the word too.
@@ -131,6 +141,7 @@ module Captain::PatientIntent
   # «суд» and «иск» are whole words (not «судороги», «искать»), the others stems.
   HUMAN = pattern(HUMAN_STEMS - %w[суд иск сот])
   WHOLE_WORD_HUMAN = /(?<![[:alpha:]])(?:суд|иск|сот)(?:у|а|е|ы|ом|ка|ке|ты|ти|тан|тен|пен)?(?![[:alpha:]])/
+  COMPLAINT = pattern(COMPLAINT_STEMS)
   ACCEPT = pattern(ACCEPT_STEMS)
   COMING = pattern(COMING_STEMS)
   CLINIC_INQUIRY_STEMS = [
@@ -164,10 +175,15 @@ module Captain::PatientIntent
     folded.gsub(DONE, ' ').match?(BOOKING_CHANGE)
   end
 
-  # The patient asks for a person, an operator or a call-back, or complains, asks for a refund or raises a legal matter.
+  # The patient explicitly asks for a live person, operator, call-back, stop-writing, or raises a legal/regulatory matter.
   def human_request?(text)
     folded = folded(text)
     folded.match?(HUMAN) || folded.match?(WHOLE_WORD_HUMAN)
+  end
+
+  # The patient complains, expresses dissatisfaction or asks for a refund/compensation.
+  def complaint?(text)
+    folded(text).match?(COMPLAINT)
   end
 
   def thanks?(text)
@@ -205,7 +221,7 @@ module Captain::PatientIntent
   def actionable_request?(text)
     return false if text.to_s.squish.blank?
 
-    booking_change?(text) || human_request?(text) || question?(text) || text.to_s.match?(/[?？]/) ||
+    booking_change?(text) || human_request?(text) || complaint?(text) || question?(text) || text.to_s.match?(/[?？]/) ||
       greeting?(text) || clinic_inquiry?(text) || (names_time?(text) && !thanks?(text) && !confirms_visit?(text))
   end
 

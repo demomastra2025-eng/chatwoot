@@ -187,4 +187,52 @@ RSpec.describe Internal::FetchOpenRouterGenerationMetadataJob do
     described_class.perform_now(-1, 'gen-missing-event')
     described_class.perform_now(no_generation_event.id)
   end
+
+  it 'retries OpenRouter Generation <id> not found responses without marking error events' do
+    gen_id = 'gen-1795504561-iV62sCpvZr5JE6eEM02S'
+    allow(Llm::OpenRouterGenerationClient)
+      .to receive(:fetch)
+      .and_raise(RubyLLM::Error, "OpenRouter generation metadata failed: Generation #{gen_id} not found")
+    events = []
+    subscriber = ActiveSupport::Notifications.subscribe('llm.metadata.fetch') do |*args|
+      events << ActiveSupport::Notifications::Event.new(*args)
+    end
+
+    expect do
+      described_class.perform_now(event.id, gen_id, 1)
+    end.to have_enqueued_job(described_class).with(event.id, gen_id, 2)
+
+    expect(events.sole.payload).to include(
+      'status' => 'retrying',
+      'error' => false,
+      'reason' => 'generation_not_indexed_yet'
+    )
+    expect(event.reload.payload).not_to have_key('openrouter_generation_error')
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+  end
+
+  it 'stops retrying terminal not_found responses after MAX_NOT_FOUND_RETRIES without recording an error' do
+    gen_id = 'gen-1795504561-iV62sCpvZr5JE6eEM02S'
+    allow(Llm::OpenRouterGenerationClient)
+      .to receive(:fetch)
+      .and_raise(RubyLLM::Error, "OpenRouter generation metadata failed: Generation #{gen_id} not found")
+    events = []
+    subscriber = ActiveSupport::Notifications.subscribe('llm.metadata.fetch') do |*args|
+      events << ActiveSupport::Notifications::Event.new(*args)
+    end
+
+    expect do
+      described_class.perform_now(event.id, gen_id, described_class::MAX_NOT_FOUND_RETRIES + 1)
+    end.not_to have_enqueued_job(described_class)
+
+    expect(events.sole.payload).to include(
+      'status' => 'not_found',
+      'error' => false,
+      'reason' => 'generation_not_found'
+    )
+    expect(event.reload.payload).not_to have_key('openrouter_generation_error')
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
+  end
 end

@@ -10,7 +10,9 @@ RSpec.describe Captain::Playground::ExecutionBoundary, 'workspace through the pr
     account.enable_features!('scheduling', 'crm_deals', 'crm_tasks')
     allow(Captain::ToolSafety).to receive(:check_arguments!)
     allow(Captain::ToolSafety).to receive(:check_result!)
-    allow(assistant).to receive(:allowed_agent_tool_ids).and_return(%w[get_contact get_deal update_deal create_deal create_appointment get_appointment])
+    allow(assistant).to receive(:allowed_agent_tool_ids).and_return(
+      %w[get_contact get_deal update_deal create_deal create_appointment get_appointment search_available_slots]
+    )
   end
 
   after { Current.reset }
@@ -93,10 +95,14 @@ RSpec.describe Captain::Playground::ExecutionBoundary, 'workspace through the pr
 
   it 'blocks real reads by default and delegates them with the current account actor only after read is on' do
     contact = create(:contact, account: account, name: 'Real allowed card')
+    resource = create(:scheduling_resource, account: account, active: true)
     foreign = create(:contact)
+    day = (Time.current.to_date + 2.days).iso8601
     session.with_lock do |workspace|
       workspace.activate_agent!(assistant)
       expect(wrapper(workspace, 'get_contact').call(contact_id: contact.id)).to include('Reading real data is disabled')
+      expect(wrapper(workspace, 'search_available_slots').call(resource_ids: [resource.id.to_s], from: day, to: day))
+        .to include('Reading real data is disabled')
       workspace.set_permissions!(read: true, write: false)
       before_counts = counts
       expect(JSON.parse(wrapper(workspace, 'get_contact').call(contact_id: contact.id)).dig('contact', 'name')).to eq('Real allowed card')

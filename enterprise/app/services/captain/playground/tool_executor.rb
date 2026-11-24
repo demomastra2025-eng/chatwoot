@@ -85,10 +85,50 @@ class Captain::Playground::ToolExecutor
       return JSON.generate(success: false, reason: e.message == 'Record is not available' ? 'not_found' : 'validation_error')
     end
 
-    Captain::ToolResult.failure(error: e.message, retryable: false)
+    Captain::ToolResult.failure(error: e.message, retryable: false, audit: { failure_metadata: failure_metadata_for(e) })
   end
 
   private
+
+  def failure_metadata_for(error)
+    return domain_exception_metadata(error) if error.is_a?(Captain::ToolResult::InputFailure) || error.is_a?(Scheduling::Error)
+    return key_error_metadata(error) if error.is_a?(KeyError)
+
+    Captain::ToolResult.failure_metadata(code: failure_code_for(error))
+  end
+
+  def domain_exception_metadata(error)
+    metadata = Captain::ToolResult.exception_metadata(error)
+    metadata[:error_code] == 'unclassified_failure' ? Captain::ToolResult.failure_metadata(code: 'invalid_tool_arguments') : metadata
+  end
+
+  def key_error_metadata(error)
+    missing = error.respond_to?(:key) && error.key ? [error.key.to_s] : []
+    Captain::ToolResult.failure_metadata(code: 'invalid_tool_arguments', missing_arg_keys: missing)
+  end
+
+  def failure_code_for(error)
+    return record_not_found_code(error.message) if error.is_a?(ActiveRecord::RecordNotFound)
+    return error.status == :not_found ? 'record_not_found' : 'invalid_tool_arguments' if error.is_a?(Crm::Error)
+
+    argument_error_code(error.message)
+  end
+
+  def record_not_found_code(message)
+    return 'resource_not_found' if message.include?('Specialist')
+    return 'unknown_service' if message.include?('Service')
+
+    'record_not_found'
+  end
+
+  def argument_error_code(message)
+    return 'record_not_found' if message == 'Record is not available'
+    return 'tool_policy_denied' if message.start_with?('Tool is unavailable', 'Tool is not available')
+    return 'invalid_date_range' if message.include?('Date range must be') || message.include?('to must be greater than from')
+    return 'service_resource_mismatch' if message.include?('service-price link')
+
+    'invalid_tool_arguments'
+  end
 
   def decoded_arguments(arguments)
     if %w[create_appointment update_appointment].include?(@tool_id)

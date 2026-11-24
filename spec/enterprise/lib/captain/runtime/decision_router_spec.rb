@@ -92,6 +92,45 @@ RSpec.describe Captain::Runtime::DecisionRouter do
       expect(staff_router.decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: [], confidence: 0.4)
     end
 
+    it 'lets a dedicated patient-care agent receive complaints while keeping human_handoff when no complaint agent exists' do
+      care_agents = agents + [
+        Captain::Runtime::RoutingSnapshot::Agent.new(id: 114, label: 'Служба заботы о пациентах', card: 'Жалобы, претензии и возвраты')
+      ]
+      care_choices = {
+        'route_mode' => Llm::OpenRouterDecisionClient::Answer.new(
+          choice: 'route_agent', confidence: 0.9945, probabilities: { 'route_agent' => 0.9945, 'human_handoff' => 0.0055 }
+        ),
+        'include_agent_84' => Llm::OpenRouterDecisionClient::Answer.new(choice: 'no', confidence: 0.99,
+                                                                        probabilities: { 'yes' => 0.01, 'no' => 0.99 }),
+        'include_agent_119' => Llm::OpenRouterDecisionClient::Answer.new(choice: 'no', confidence: 0.99,
+                                                                         probabilities: { 'yes' => 0.01, 'no' => 0.99 }),
+        'include_agent_120' => Llm::OpenRouterDecisionClient::Answer.new(choice: 'no', confidence: 0.99,
+                                                                         probabilities: { 'yes' => 0.01, 'no' => 0.99 }),
+        'include_agent_114' => Llm::OpenRouterDecisionClient::Answer.new(choice: 'yes', confidence: 0.9945,
+                                                                         probabilities: { 'yes' => 0.9945, 'no' => 0.0055 })
+      }
+      care_result = Llm::DecisionChain::Result.new(
+        choice: 'summary', confidence: 0.9945, probabilities: {}, answers: care_choices,
+        model: 'perplexity/pplx-decider-v1.2', served_model: 'perplexity/pplx-decider-v1.2', position: 1
+      )
+      no_care_result = chain_answer('human_handoff', confidence: 0.91, probabilities: includes(84 => 0.25, 119 => 0.1, 120 => 0.05))
+      answer_chain(care_result, no_care_result)
+
+      with_care = Captain::Runtime::RoutingSnapshot.new(
+        agents: care_agents, latest_message: 'Хочу оставить жалобу на врача и вернуть деньги за приём', human_available: true
+      )
+      without_care = Captain::Runtime::RoutingSnapshot.new(
+        agents: agents, latest_message: 'Хочу оставить жалобу на врача и вернуть деньги за приём', human_available: true
+      )
+
+      expect(described_class.new(with_care, account: account).decide).to have_attributes(
+        key: 'route_agent_114', kind: 'agent', agent_ids: [114], confidence: 0.9945
+      )
+      expect(described_class.new(without_care, account: account).decide).to have_attributes(
+        key: 'human_handoff', kind: 'human', agent_ids: []
+      )
+    end
+
     # Suggestion eval 26.10 (c78-1250261): the first message of a dialog, a question about free times for a child, got human_handoff
     # (0.71) from the decision model, and the dialog never reached an agent.
     it 'routes a human_handoff of the model for a question about free times to the most probable agent, which can still hand over' do

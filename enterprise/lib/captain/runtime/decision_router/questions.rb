@@ -158,9 +158,20 @@ class Captain::Runtime::DecisionRouter::Questions
   private
 
   def resolve_mode(mode, resolver, answers)
-    return human_outcome({}) if @mode == :full && @snapshot.human_available && human_requested?
+    return human_outcome({}) if full_human_available? && human_requested?
 
-    send(resolver, include_probabilities(answers)) if resolver && mode_criteria.key?(mode)
+    yes = include_probabilities(answers)
+    return human_outcome(yes) if full_complaint_handoff?(mode, yes)
+
+    send(resolver, yes) if resolver && mode_criteria.key?(mode)
+  end
+
+  def full_human_available?
+    @mode == :full && @snapshot.human_available
+  end
+
+  def full_complaint_handoff?(mode, yes)
+    full_human_available? && complaint_requested? && !complaint_agent_selected?(mode, yes)
   end
 
   def current_id
@@ -176,10 +187,13 @@ class Captain::Runtime::DecisionRouter::Questions
   # council part keeps the model's word unless the topic is explicitly nonclinical.
   def human_outcome(yes)
     return nonclinical_outcome(yes) if @clinical_topic == false
-
-    return Outcome.new(kind: 'human', agent_ids: [], key: HUMAN) if @mode != :full || human_requested? || agent_ids.empty?
+    return Outcome.new(kind: 'human', agent_ids: [], key: HUMAN) if direct_human_outcome?
 
     agent_outcome(likeliest_agent(yes))
+  end
+
+  def direct_human_outcome?
+    @mode != :full || human_requested? || complaint_requested? || agent_ids.empty?
   end
 
   def nonclinical_outcome(yes)
@@ -192,6 +206,25 @@ class Captain::Runtime::DecisionRouter::Questions
 
   def human_requested?
     @clinical_topic != false && Captain::PatientIntent.human_request?(@snapshot.latest_message)
+  end
+
+  def complaint_requested?
+    @clinical_topic != false && Captain::PatientIntent.complaint?(@snapshot.latest_message)
+  end
+
+  def complaint_agent_selected?(mode, yes)
+    target = complaint_target(mode, yes)
+    return yes[target] >= YES_PROBABILITY if target
+
+    mode == COUNCIL && yes.values.any? { |prob| prob >= YES_PROBABILITY }
+  end
+
+  def complaint_target(mode, yes)
+    case mode
+    when ROUTE then top_agent(yes, except: current_id) || current_id
+    when STAY then current_id || top_agent(yes)
+    when NO_REPLY then top_agent(yes, except: current_id)
+    end
   end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live
@@ -227,8 +260,12 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   def short_plain_message?(text, clinic)
-    !clinic&.match?(/[?？]/) && !text.match?(NO_REPLY_BREAKERS) && text.split.size <= NO_REPLY_MAX_WORDS &&
-      !Captain::PatientIntent.booking_change?(text) && !Captain::PatientIntent.question?(text) && !Captain::PatientIntent.greeting?(text)
+    !clinic&.match?(/[?？]/) && !text.match?(NO_REPLY_BREAKERS) && text.split.size <= NO_REPLY_MAX_WORDS && plain_intent?(text)
+  end
+
+  def plain_intent?(text)
+    !Captain::PatientIntent.booking_change?(text) && !Captain::PatientIntent.question?(text) &&
+      !Captain::PatientIntent.greeting?(text) && !Captain::PatientIntent.complaint?(text)
   end
 
   # The current agent; with no current agent, the agent with the highest include probability.

@@ -216,6 +216,18 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
       end
     end
 
+    it 'routes complaints to a dedicated complaint agent while keeping explicit staff demands on human_handoff' do
+      complaint = build(3, current: 20, message: 'Хочу пожаловаться на вчерашний приём у врача')
+      expect(complaint.resolve(answered('route_agent', yes: [30]))).to have_attributes(kind: 'agent', agent_ids: [30], key: 'route_agent_30')
+      expect(complaint.resolve(answered('council', yes: [10, 30]))).to have_attributes(kind: 'council', agent_ids: [10, 30], key: 'council_10_30')
+      expect(complaint.resolve(answered('stay_current', yes: [20]))).to have_attributes(kind: 'stay', agent_ids: [20], key: 'stay_current')
+      expect(complaint.resolve(answered('route_agent'))).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+      expect(complaint.resolve(answered('no_reply_needed'))).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+
+      explicit = build(3, current: 20, message: 'Хочу пожаловаться, позовите руководителя')
+      expect(explicit.resolve(answered('route_agent', yes: [30]))).to have_attributes(kind: 'human', agent_ids: [], key: 'human_handoff')
+    end
+
     # The review of the human_handoff gate (26.10) kept staff for a human_handoff that no agent fits (every include probability below
     # 0.5). Suggestion eval 27.10 (c78-1250261): a human_handoff is asked with every include answer no, so those probabilities say
     # nothing about whether an agent fits, and a plain question about a children's ENT, the first message of a dialog, went to staff in

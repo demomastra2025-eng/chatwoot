@@ -92,35 +92,40 @@ RSpec.describe Captain::PatientIntent do
       ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
     end
 
-    it 'sees a complaint, dissatisfaction and a demand for the money back in Russian in any form' do
+    it 'sees a legal or regulatory escalation in Russian and Kazakh' do
       [
-        'Хочу пожаловаться', 'Буду жаловаться', 'Я пожаловался', 'Хочу пожаловаться на врача', 'Я недоволен обслуживанием',
-        'Мы очень недовольны', 'Возмутительное отношение', 'Безобразие какое-то', 'Мне нахамили в регистратуре', 'Отдайте мои деньги',
-        'Отдайте деньги за приём', 'Где мои деньги?', 'Хочу свои деньги назад', 'Верните деньги', 'Подам в Минздрав'
+        'Подам в Минздрав', 'Обратимся в суд', 'Напишу в прокуратуру', 'Передам дело юристу', 'Нужен адвокат',
+        'Я иду в полицию', 'Сотқа беремін', 'Заңгерге барамын'
       ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
     end
 
-    it 'sees a request for a person in English and for an administrator by its slang name in Kazakh' do
+    it 'sees a request for a person or a call in English and Kazakh, with or without the Kazakh letters' do
       [
         'operator', 'administrator', 'Please call me', 'I want to talk to a manager', 'Can I speak to a human?', 'Is this a bot?',
-        'Give me a real person', 'I want to complain', 'I need a refund', 'Call me back',
-        'Админге қосыңыз', 'Админмен сөйлесейін', 'Звондаңызшы', 'Қоңырау шалыңыз', 'Қоңыраулаңыз', 'Мен наразымын', 'Бас дәрігермен сөйлесейін'
-      ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
-    end
-
-    it 'sees a complaint, a refund or a legal matter in Russian' do
-      [
-        'Это жалоба на врача', 'Подам жалобу', 'У меня претензия', 'Верните деньги за приём', 'Мне так и не вернули деньги, нужен возврат',
-        'Обратимся в суд', 'Напишу в прокуратуру', 'Передам дело юристу', 'Нужен адвокат', 'Я иду в полицию', 'Жду компенсацию'
-      ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
-    end
-
-    it 'sees a request for a person, a complaint, a refund or a legal matter in Kazakh, with or without the Kazakh letters' do
-      [
+        'Give me a real person', 'Call me back',
+        'Админге қосыңыз', 'Админмен сөйлесейін', 'Звондаңызшы', 'Қоңырау шалыңыз', 'Қоңыраулаңыз', 'Бас дәрігермен сөйлесейін',
         'Оператормен байланыстырыңыз', 'Операторды шақырыңыз', 'Тірі адаммен сөйлескім келеді', 'Әкімшіні шақырыңызшы', 'Менеджермен сөйлесейін',
-        'Қызметкермен байланыстырыңыз', 'Басшымен сөйлесемін', 'Маған қоңырау шалыңыз', 'Маған хабарласыңыз', 'Шағым айтқым келеді',
-        'ақшамды қайтарыңыз', 'Сотқа беремін', 'Заңгерге барамын', 'Ботпен емес, адаммен сөйлескім келеді', 'шагым жазам', 'акшамды кайтарыныз'
+        'Қызметкермен байланыстырыңыз', 'Басшымен сөйлесемін', 'Маған қоңырау шалыңыз', 'Маған хабарласыңыз',
+        'Ботпен емес, адаммен сөйлескім келеді'
       ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
+    end
+
+    it 'separates complaints, dissatisfaction and refund requests into .complaint? without forcing .human_request?' do
+      pure_complaints = [
+        'Хочу пожаловаться', 'Буду жаловаться', 'Я пожаловался', 'Хочу пожаловаться на врача', 'Я недоволен обслуживанием',
+        'Мы очень недовольны', 'Возмутительное отношение', 'Безобразие какое-то', 'Мне нахамили на приёме', 'Отдайте мои деньги',
+        'Отдайте деньги за приём', 'Где мои деньги?', 'Хочу свои деньги назад', 'Верните деньги',
+        'Это жалоба на врача', 'Подам жалобу', 'У меня претензия', 'Верните деньги за приём', 'Мне так и не вернули деньги, нужен возврат',
+        'Жду компенсацию', 'I want to complain', 'I need a refund', 'Мен наразымын',
+        'Шағым айтқым келеді', 'ақшамды қайтарыңыз', 'шагым жазам', 'акшамды кайтарыныз'
+      ]
+      pure_complaints.each do |text|
+        expect(described_class.complaint?(text)).to be(true), text
+        expect(described_class.human_request?(text)).to be(false), text
+        expect(described_class.actionable_request?(text)).to be(true), text
+      end
+      expect(described_class.complaint?('Мне нахамили в регистратуре')).to be(true)
+      expect(described_class.complaint?('Добро пожаловать')).to be(false)
     end
 
     # The eval of 26.10: the decision model sent this to staff, and the dialog never reached an agent.

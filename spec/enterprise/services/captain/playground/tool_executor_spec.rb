@@ -47,9 +47,10 @@ RSpec.describe Captain::Playground::ToolExecutor do
       start = (Time.iso8601(trial.scenario.data['appointments'].first['starts_at']) + 1.hour).iso8601
       result = invoke(trial, 'create_appointment', resource_id: 701, service_id: 801, starts_at: start)
       expect(result).to include(success: true, status: 'created', simulated: true)
-      expect(invoke(trial, 'create_appointment', resource_id: 701, service_id: 801, starts_at: start)).to include(success: false, reason: 'time_taken')
+      expect(invoke(trial, 'create_appointment', resource_id: 701, service_id: 801,
+                                                 starts_at: start)).to include(success: false, reason: 'time_taken')
       slots = invoke(trial, 'search_available_slots', resource_ids: [701], service_id: 801, from: start,
-                                                    to: (Time.iso8601(start) + 2.hours).iso8601)
+                                                      to: (Time.iso8601(start) + 2.hours).iso8601)
       expect(slots[:slots].map { |slot| slot[:starts_at] }).not_to include(start)
     end
     expect([Scheduling::Appointment.count, Contact.count, Message.count]).to eq(before_counts)
@@ -65,12 +66,13 @@ RSpec.describe Captain::Playground::ToolExecutor do
       denied = invoke(trial, 'update_appointment', appointment_id: 601, starts_at: start, appointment_access_token: found[:appointment_access_token])
       expect(denied[:success]).to be(false)
       changed = invoke(trial, 'update_appointment', appointment_id: 601, starts_at: start,
-                                                  appointment_access_token: found[:appointment_access_token], patient_confirmed: true)
+                                                    appointment_access_token: found[:appointment_access_token], patient_confirmed: true)
       expect(changed).to include(success: true, status: 'updated')
       expect(trial.scenario.contact['id']).to eq(101)
       expect(trial.scenario.data['appointments'].first).to include('contact_id' => 102, 'patient_contact_id' => 102, 'starts_at' => start)
       fresh = invoke(trial, 'search_appointments', client_identifier: '150101500011')[:appointments].first
-      expect(invoke(trial, 'cancel_appointment', appointment_id: 601, appointment_access_token: fresh[:appointment_access_token], patient_confirmed: true))
+      expect(invoke(trial, 'cancel_appointment', appointment_id: 601, appointment_access_token: fresh[:appointment_access_token],
+                                                 patient_confirmed: true))
         .to include(success: true, status: 'cancelled')
       expect(invoke(trial, 'list_my_appointments')[:appointments]).to eq([])
     end
@@ -126,7 +128,7 @@ RSpec.describe Captain::Playground::ToolExecutor do
       expect(card).to include('phone_number' => nil, 'name' => 'Тимур Садыков')
       expect(card['custom_attributes']).to include('secondary_phones' => ['+77010000001'], 'medelement_shared_phone_owner_contact_id' => 101)
       again = invoke(trial, 'create_appointment', resource_id: 701, service_id: 801,
-                                                 starts_at: (Time.iso8601(start) + 1.hour).iso8601, patient: patient)
+                                                  starts_at: (Time.iso8601(start) + 1.hour).iso8601, patient: patient)
       second = trial.scenario.data['appointments'].find { |record| record['id'] == again[:appointment_id] }
       expect(second).to include('patient_contact_id' => card['id'], 'contact_id' => 101, 'client_phone' => '+77010000001')
       expect(trial.scenario.contact['id']).to eq(101)
@@ -217,7 +219,7 @@ RSpec.describe Captain::Playground::ToolExecutor do
       expect(Captain::ToolExecutionAuditService).not_to receive(:record)
       state = trial.state.merge(source: 'playground', account_id: account.id, assistant_id: assistant.id)
       context = Captain::Runtime::RunContext.new({ state: state, playground_session: trial,
-                                                 captain_v2_bound_tool_gate: true, captain_v2_bound_tool_ids: ['update_contact'] })
+                                                   captain_v2_bound_tool_gate: true, captain_v2_bound_tool_ids: ['update_contact'] })
       result = JSON.parse(Captain::Runtime::ToolWrapper.new(tool, context).call(name: 'Isolated caller'))
       expect(result.to_json).to include('Isolated caller')
       expect(trial.scenario.contact['name']).to eq('Isolated caller')
@@ -231,10 +233,48 @@ RSpec.describe Captain::Playground::ToolExecutor do
       trial.activate_agent!(assistant)
       state = trial.state.merge(source: 'playground', account_id: account.id, assistant_id: assistant.id)
       unbound = Captain::Runtime::RunContext.new({ state: state, playground_session: trial,
-                                                 captain_v2_bound_tool_gate: true, captain_v2_bound_tool_ids: [] })
+                                                   captain_v2_bound_tool_gate: true, captain_v2_bound_tool_ids: [] })
       expect(Captain::Runtime::ToolWrapper.new(tool, unbound).call(name: 'Forbidden')).to include('Tool is not available')
       missing = Captain::Runtime::RunContext.new({ state: state })
       expect(Captain::Runtime::ToolWrapper.new(tool, missing).call(name: 'Forbidden')).to include('Playground')
+    end
+  end
+
+  it 'parses date-only and offset-less scheduling ranges in the account timezone' do
+    account.update!(reporting_timezone: 'Asia/Almaty')
+    session.with_lock do |trial|
+      trial.activate_agent!(assistant)
+      day = (Time.current.in_time_zone('Asia/Almaty').to_date + 2.days).iso8601
+      date_only = invoke(trial, 'search_available_slots', resource_ids: [701], service_id: 801, from: day, to: day)
+      expect(date_only[:slots]).to be_present
+      expect(date_only[:range]).to eq(from: "#{day}T00:00:00+05:00", to: "#{day}T23:59:59+05:00")
+
+      offsetless = invoke(
+        trial, 'search_available_slots',
+        resource_ids: [701], service_id: 801, from: "#{day}T09:00:00", to: "#{day}T12:00:00"
+      )
+      expect(offsetless[:range]).to eq(from: "#{day}T09:00:00+05:00", to: "#{day}T12:00:00+05:00")
+      expect(invoke(trial, 'get_scheduling_resource_schedule', resource_id: 701, from: day, to: day)[:simulated]).to be(true)
+    end
+  end
+
+  it 'attaches structured failure_metadata from CODE_CATALOG instead of unclassified_failure' do
+    session.with_lock do |trial|
+      trial.activate_agent!(assistant)
+      day = (Time.current.to_date + 2.days).iso8601
+      bad_date = invoke(trial, 'search_available_slots', resource_ids: [701], from: '2026-02-30', to: '2026-02-30')
+      expect(bad_date.dig(:audit, :failure_metadata)).to include(error_code: 'invalid_date', error_category: 'input')
+
+      missing_specialist = invoke(trial, 'search_available_slots', resource_ids: [999], from: day, to: day)
+      expect(missing_specialist.dig(:audit, :failure_metadata)).to include(error_code: 'resource_not_found', error_category: 'catalog')
+
+      missing_from = invoke(trial, 'search_available_slots', resource_ids: [701], to: day)
+      expect(missing_from.dig(:audit, :failure_metadata)).to include(
+        error_code: 'invalid_tool_arguments', error_category: 'input', missing_arg_keys: ['from']
+      )
+
+      unavailable_record = invoke(trial, 'get_contact', contact_id: 999)
+      expect(unavailable_record.dig(:audit, :failure_metadata)).to include(error_code: 'record_not_found', error_category: 'catalog')
     end
   end
 end
