@@ -74,12 +74,13 @@ class Whatsapp::IncomingMessageMutationService
   end
 
   def persist_reactions(target, content_attributes, reactions, reaction_events)
-    if reactions.present?
-      content_attributes['whatsapp_reactions'] = reactions
-    else
-      content_attributes.delete('whatsapp_reactions')
-    end
+    reactions.present? ? content_attributes['whatsapp_reactions'] = reactions : content_attributes.delete('whatsapp_reactions')
     content_attributes['whatsapp_reaction_events'] = reaction_events
+    Conversations::LastReactionSyncService.record_whatsapp_reaction!(
+      target, content_attributes,
+      actor_id: actor_id, outgoing_echo: outgoing_echo,
+      emoji: message.dig(:reaction, :emoji), timestamp: normalized_event_timestamp_seconds
+    )
     target.update!(content_attributes: content_attributes)
   end
 

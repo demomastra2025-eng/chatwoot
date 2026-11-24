@@ -2,8 +2,7 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
   queue_as :default
   retry_on LockAcquisitionError, wait: 1.second, attempts: 8
 
-  # @return [Array] We will support further events like reaction or seen in future
-  SUPPORTED_EVENTS = [:message, :read].freeze
+  SUPPORTED_EVENTS = [:message, :read, :reaction].freeze
 
   def perform(entries)
     @entries = entries
@@ -36,8 +35,7 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
     messages(entry).each do |messaging|
       Rails.logger.info("Instagram Events Job Messaging: #{messaging}")
 
-      instagram_id = instagram_id(messaging)
-      channel = find_channel(instagram_id)
+      channel = resolve_channel(messaging)
 
       next if channel.blank?
 
@@ -109,8 +107,15 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
     channel
   end
 
+  def resolve_channel(messaging)
+    channel = find_channel(instagram_id(messaging))
+    return channel if channel.present? || messaging[:reaction].blank?
+
+    find_channel(messaging.dig(:sender, :id))
+  end
+
   def event_name(messaging)
-    @event_name ||= SUPPORTED_EVENTS.find { |key| messaging.key?(key) }
+    SUPPORTED_EVENTS.find { |key| messaging.key?(key) }
   end
 
   def message(messaging, channel)
@@ -124,6 +129,14 @@ class Webhooks::InstagramEventsJob < MutexApplicationJob
   def read(messaging, channel)
     # Use a single service to handle read status for both channel types since the params are same
     ::Instagram::ReadStatusService.new(params: messaging, channel: channel).perform
+  end
+
+  def reaction(messaging, channel)
+    ::Meta::MessageReactionService.new(
+      inbox: channel.inbox,
+      messaging: messaging,
+      channel_identifier: channel.instagram_id
+    ).perform
   end
 
   def messages(entry)

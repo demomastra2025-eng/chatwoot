@@ -5,6 +5,11 @@ import { useStore, useMapGetter } from 'dashboard/composables/store';
 import { useAlert } from 'dashboard/composables';
 import { getLastMessage } from 'dashboard/helper/conversationHelper';
 import {
+  getActiveLastReaction,
+  formatReactionPreviewText,
+  formatReactionPreviewHtml,
+} from 'dashboard/helper/reactionPreviewHelper';
+import {
   CONTENT_TYPES,
   MESSAGE_STATUS,
   MESSAGE_TYPES,
@@ -232,6 +237,22 @@ const unreadBadgeClass = computed(() => {
 
 const lastMessageInChat = computed(() => getLastMessage(props.chat));
 
+const activeLastReaction = computed(() =>
+  getActiveLastReaction(props.chat, lastMessageInChat.value)
+);
+
+const reactionPreviewText = computed(() =>
+  activeLastReaction.value
+    ? formatReactionPreviewText(activeLastReaction.value, t)
+    : ''
+);
+
+const reactionPreviewHtml = computed(() =>
+  activeLastReaction.value
+    ? formatReactionPreviewHtml(activeLastReaction.value, t)
+    : ''
+);
+
 const lastMessageTimestamp = computed(() => {
   const timestamp = Number(
     lastMessageInChat.value?.created_at ??
@@ -368,6 +389,9 @@ const voiceCallData = computed(() => {
       direction: additionalAttributes.call_direction,
     };
   }
+  if (activeLastReaction.value) {
+    return { status: '', direction: '' };
+  }
 
   return voiceCallDataFromLastMessage.value;
 });
@@ -424,12 +448,13 @@ const lastMessageChannelType = computed(() => {
   return inbox.value?.channel_type || message.channel || '';
 });
 
-const outgoingMessageStatus = computed(() =>
-  resolveOutgoingDeliveryStatus(
+const outgoingMessageStatus = computed(() => {
+  if (activeLastReaction.value) return '';
+  return resolveOutgoingDeliveryStatus(
     lastMessageInChat.value,
     lastMessageChannelType.value
-  )
-);
+  );
+});
 
 const hasSlaPolicyId = computed(() => props.chat?.sla_policy_id);
 
@@ -439,7 +464,9 @@ const showLabelsSection = computed(() => {
 
 const messagePreviewClass = computed(() => {
   return [
-    lastMessageInChat.value ? 'text-n-slate-12' : 'text-n-slate-11',
+    lastMessageInChat.value || activeLastReaction.value
+      ? 'text-n-slate-12'
+      : 'text-n-slate-11',
     hasUnread.value ? 'font-semibold' : '',
     !props.compact && hasUnread.value ? 'ltr:pr-4 rtl:pl-4' : '',
     props.compact && hasUnread.value ? 'ltr:pr-6 rtl:pl-6' : '',
@@ -898,8 +925,17 @@ const togglePinnedConversation = async nextPinnedState => {
           class="shrink-0"
           :class="messageStatusClass"
         />
+        <p
+          v-if="activeLastReaction"
+          key="reaction-preview"
+          data-test-id="conversation-reaction-preview"
+          class="my-0 leading-6 min-w-0 flex-1 text-xs overflow-hidden text-ellipsis whitespace-nowrap"
+          :class="messagePreviewClass"
+          :title="reactionPreviewText"
+          v-html="reactionPreviewHtml"
+        />
         <MessagePreview
-          v-if="lastMessageInChat"
+          v-else-if="lastMessageInChat"
           key="message-preview"
           :message="lastMessageInChat"
           :show-direction-icon="false"

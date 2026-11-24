@@ -42,6 +42,10 @@ class Integrations::Facebook::MessageParser
     @messaging['read']
   end
 
+  def reaction
+    @messaging['reaction']
+  end
+
   def read_watermark
     read&.dig('watermark')
   end

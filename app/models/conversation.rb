@@ -338,6 +338,11 @@ class Conversation < ApplicationRecord
       contact_inbox&.source_id.to_s.end_with?('@g.us')
   end
 
+  def last_reaction_payload(last_message: :unset)
+    raw = additional_attributes['last_reaction'] || additional_attributes[:last_reaction] if additional_attributes.is_a?(Hash)
+    Conversations::LastReactionSyncService.active_payload(raw, last_message: last_message)
+  end
+
   private
 
   def group_attributes_hash?(attrs)

@@ -69,6 +69,21 @@ class CommunicationThread < ApplicationRecord
     Array(conversations).filter_map { |conversation| conversation.snoozed_until if conversation&.snoozed? }.min
   end
 
+  def self.last_reaction_for(conversations, session_started_at: nil, last_message: :unset)
+    candidates = thread_reaction_candidates(conversations, session_started_at)
+    winner = candidates.max_by { |item| [item['reacted_at'].to_i, item['message_id'].to_i] }
+    Conversations::LastReactionSyncService.active_payload(winner, last_message: last_message)
+  end
+
+  def self.thread_reaction_candidates(conversations, session_started_at)
+    min_ts = session_started_at ? session_started_at.to_i : 0
+    Array(conversations).filter_map do |conv|
+      payload = conv.last_reaction_payload if conv
+      payload if payload && payload['reacted_at'].to_i >= min_ts
+    end
+  end
+  private_class_method :thread_reaction_candidates
+
   def self.with_label_tag_ids(tag_ids = nil, accessible_conversations: nil)
     return none if tag_ids&.empty?
 

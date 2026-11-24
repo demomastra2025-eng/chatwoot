@@ -6,6 +6,7 @@ export function extractNormalizedReactions({
   const attrs = contentAttributes || {};
   const whatsappReactions =
     attrs.whatsappReactions || attrs.whatsapp_reactions || {};
+  const metaReactions = attrs.metaReactions || attrs.meta_reactions || {};
   const telegramReactions =
     attrs.telegramReactions || attrs.telegram_reactions || {};
   const agentReactions = attrs.agentReactions || attrs.agent_reactions || {};
@@ -33,6 +34,10 @@ export function extractNormalizedReactions({
     whatsappReactions &&
     typeof whatsappReactions === 'object' &&
     Object.keys(whatsappReactions).length > 0;
+  const hasMetaReactions =
+    metaReactions &&
+    typeof metaReactions === 'object' &&
+    Object.keys(metaReactions).length > 0;
 
   if (hasTelegramResults) {
     telegramReactions.results.forEach(item => {
@@ -69,8 +74,11 @@ export function extractNormalizedReactions({
         group.interactive = false;
       }
     });
-  } else if (hasWhatsappReactions) {
-    Object.entries(whatsappReactions).forEach(([actorId, data]) => {
+  } else if (hasWhatsappReactions || hasMetaReactions) {
+    const channelReactions = hasWhatsappReactions
+      ? whatsappReactions
+      : metaReactions;
+    Object.entries(channelReactions).forEach(([actorId, data]) => {
       const emoji = data?.emoji;
       if (!emoji) return;
 

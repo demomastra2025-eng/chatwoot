@@ -157,6 +157,38 @@
     "HIDE_QUOTED_TEXT": "Hide Quoted Text",
     "SHOW_QUOTED_TEXT": "Show Quoted Text",
     "MESSAGE_READ": "Read",
-    "SENDING": "Sending"
+    "SENDING": "Sending",
+    "REACTION": {
+      "OUTGOING_TEXT": "Сіз \"{target}\" хабарламасына {emoji} реакция білдірдіңіз",
+      "INCOMING_TEXT": "\"{target}\" хабарламасына {emoji} реакция білдірді",
+      "OUTGOING_MEDIA": "Сіз {media} {emoji} реакция білдірдіңіз",
+      "INCOMING_MEDIA": "{media} {emoji} реакция білдірді",
+      "MEDIA": {
+        "photo": "фотоға",
+        "video": "видеоға",
+        "voice": "дауыстық хабарламаға",
+        "audio": "аудиоға",
+        "file": "файлға",
+        "sticker": "стикерге",
+        "location": "геолокацияға",
+        "contact": "контактіге",
+        "ig_reel": "рилске",
+        "story": "сториске",
+        "message": "хабарламаға"
+      },
+      "INCOMING_MEDIA_TARGETS": {
+        "photo": "Фотоға",
+        "video": "Видеоға",
+        "voice": "Дауыстық хабарламаға",
+        "audio": "Аудиоға",
+        "file": "Файлға",
+        "sticker": "Стикерге",
+        "location": "Геолокацияға",
+        "contact": "Контактіге",
+        "ig_reel": "Рилске",
+        "story": "Сториске",
+        "message": "Хабарламаға"
+      }
+    }
   }
 }

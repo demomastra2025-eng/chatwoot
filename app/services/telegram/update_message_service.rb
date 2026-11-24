@@ -48,27 +48,58 @@ class Telegram::UpdateMessageService
 
   def process_message_reaction
     reaction_event = params[:message_reaction].to_h.with_indifferent_access
-    chat_id = reaction_event.dig(:chat, :id)
-    message_id = reaction_event[:message_id]
-    return if chat_id.blank? || message_id.blank?
-
-    find_contact_inbox(chat_id)
-    find_conversation
-    return if @conversation.blank?
-
-    find_message(message_id)
-    return if @message.blank?
+    return unless locate_reaction_message(reaction_event)
 
     @message.with_lock do
-      content_attributes = (@message.content_attributes || {}).deep_dup.with_indifferent_access
-      telegram_reactions = apply_telegram_reaction_diff(
-        content_attributes[:telegram_reactions],
+      attrs = (@message.content_attributes || {}).to_h.deep_dup.deep_stringify_keys
+      attrs['telegram_reactions'] = apply_telegram_reaction_diff(
+        attrs['telegram_reactions'],
         old_reactions: Array(reaction_event[:old_reaction]),
         new_reactions: Array(reaction_event[:new_reaction])
       )
-      content_attributes[:telegram_reactions] = telegram_reactions
-      @message.update!(content_attributes: content_attributes.to_h)
+      record_telegram_actor_reaction!(attrs, reaction_event)
+      @message.update!(content_attributes: attrs)
     end
+  end
+
+  def locate_reaction_message(reaction_event)
+    chat_id = reaction_event.dig(:chat, :id)
+    message_id = reaction_event[:message_id]
+    return false if chat_id.blank? || message_id.blank?
+
+    find_contact_inbox(chat_id)
+    find_conversation
+    return false if @conversation.blank?
+
+    find_message(message_id).present?
+  end
+
+  def record_telegram_actor_reaction!(content_attributes, reaction_event)
+    is_out = telegram_bot_actor?(reaction_event[:user])
+    actor = reaction_event.dig(:user, :id) || reaction_event.dig(:actor_chat, :id) || 'contact'
+    latest_item = Array(reaction_event[:new_reaction]).filter_map { |raw| normalize_telegram_reaction_item(raw) }.last
+    Conversations::LastReactionSyncService.record_actor_reaction!(
+      content_attributes,
+      actor_key: is_out ? 'outgoing' : "in:#{actor}",
+      emoji: telegram_item_display_emoji(latest_item),
+      is_outgoing: is_out,
+      reacted_at: [reaction_event[:date].to_i.nonzero? || Time.current.to_i, @message.created_at.to_i].max
+    )
+  end
+
+  def telegram_bot_actor?(user_payload)
+    user = user_payload.to_h.with_indifferent_access
+    ActiveModel::Type::Boolean.new.cast(user[:is_bot]) == true &&
+      user[:username].to_s.casecmp?(inbox.channel.try(:bot_name).to_s)
+  end
+
+  def telegram_item_display_emoji(item)
+    return '' if item.blank?
+    return item['emoji'].to_s if item['emoji'].present?
+    return '⭐' if item['type'] == 'paid'
+    return '✨' if item['type'] == 'custom_emoji'
+
+    ''
   end
 
   def apply_telegram_reaction_diff(existing_payload, old_reactions:, new_reactions:)

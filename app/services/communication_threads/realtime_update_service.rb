@@ -116,9 +116,13 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
 
   def realtime_payload(communication_thread, links, shared_payload, read_states)
     channels = channel_payloads(communication_thread, links, read_states)
+    latest_message = latest_non_activity_message(links)
     shared_payload.merge(
       user_thread_state_payload(channels),
-      last_non_activity_message: last_non_activity_message_payload(communication_thread, links, read_states)
+      last_non_activity_message: format_last_non_activity_message(communication_thread, latest_message, read_states),
+      last_reaction: CommunicationThread.last_reaction_for(
+        links.filter_map(&:conversation), session_started_at: communication_thread.session_started_at, last_message: latest_message
+      )
     )
   end
 
@@ -238,9 +242,12 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     scope.where('messages.created_at >= ?', communication_thread.session_started_at)
   end
 
-  def last_non_activity_message_payload(communication_thread, links, read_states)
+  def latest_non_activity_message(links)
     messages = links.filter_map { |link| (@last_non_activity_messages_by_conversation_id || {})[link.conversation_id] }
-    latest = messages.max_by { |candidate| [candidate.created_at, candidate.id] }
+    messages.max_by { |candidate| [candidate.created_at, candidate.id] }
+  end
+
+  def format_last_non_activity_message(communication_thread, latest, read_states)
     return if latest.blank?
 
     unread_count = read_states.unread_counts.fetch(latest.conversation_id, 0)

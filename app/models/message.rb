@@ -209,10 +209,17 @@ class Message < ApplicationRecord
   has_one :csat_survey_response, dependent: :destroy_async
   has_many :notifications, as: :primary_actor, dependent: :destroy_async
 
+  REACTION_CONTENT_ATTRIBUTE_KEYS = %w[
+    reaction_actors whatsapp_reactions whatsapp_reaction_events agent_reactions telegram_reactions meta_reactions
+  ].freeze
+
+  before_save :stamp_reaction_actor_watermarks, if: :will_save_change_to_content_attributes?
   before_create :activate_captain_human_control_for_human_response
   before_create :stamp_playground_delivery_policy
   before_create :mark_ai_usage_version
+  after_destroy :sync_conversation_last_reaction_on_destroy
   after_save :stage_sent_ai_usage
+  after_save :sync_conversation_last_reaction
   after_commit :reconcile_sent_ai_usage, on: [:create, :update]
 
   after_create_commit :execute_after_create_commit_callbacks
@@ -308,6 +315,7 @@ class Message < ApplicationRecord
       campaign: campaign_push_event_data,
       unread_count: unread_count,
       last_activity_at: conversation.last_activity_at.to_i,
+      last_reaction: conversation.last_reaction_payload,
       contact_inbox: { source_id: conversation.contact_inbox.source_id }
     }
   end
@@ -401,6 +409,15 @@ class Message < ApplicationRecord
   def send_update_event
     Rails.configuration.dispatcher.dispatch(MESSAGE_UPDATED, Time.zone.now, message: self, performed_by: Current.executed_by,
                                                                             previous_changes: previous_changes)
+  end
+
+  def reaction_only_update?(changes = previous_changes)
+    normalized = changes.to_h.stringify_keys.except('updated_at')
+    return false unless normalized.keys == ['content_attributes']
+
+    old_attrs, new_attrs = Array(normalized['content_attributes']).map { |v| message_attributes_hash(v) }
+    diff_keys = (old_attrs.keys | new_attrs.keys).reject { |k| old_attrs[k] == new_attrs[k] }
+    diff_keys.present? && (diff_keys - REACTION_CONTENT_ATTRIBUTE_KEYS).empty?
   end
 
   def should_index?
@@ -1010,7 +1027,47 @@ class Message < ApplicationRecord
     )
   end
 
+  def stamp_reaction_actor_watermarks
+    Conversations::LastReactionSyncService.stamp_watermarks!(self)
+  end
+
+  def sync_conversation_last_reaction
+    return if conversation.blank? || !last_reaction_sync_needed?
+
+    Conversations::LastReactionSyncService.new(conversation).perform
+  end
+
+  def sync_conversation_last_reaction_on_destroy
+    return if conversation.blank? || private? || activity?
+    return if conversation.additional_attributes.to_h['last_reaction'].blank?
+
+    Conversations::LastReactionSyncService.new(conversation).perform
+  end
+
+  def last_reaction_sync_needed?
+    return true if reaction_attributes_changed?
+
+    cached = conversation.additional_attributes.to_h['last_reaction']
+    return false if cached.blank?
+    return true if saved_change_to_id? && !private? && !activity?
+
+    cached['message_id'].to_i == id && reaction_target_fields_changed?
+  end
+
+  def reaction_target_fields_changed?
+    saved_change_to_content? || saved_change_to_private? || saved_change_to_message_type? || saved_change_to_content_attributes?
+  end
+
+  def reaction_attributes_changed?
+    return false unless saved_change_to_content_attributes?
+
+    old_attrs, new_attrs = saved_change_to_content_attributes.map { |v| message_attributes_hash(v) }
+    REACTION_CONTENT_ATTRIBUTE_KEYS.any? { |key| old_attrs[key] != new_attrs[key] }
+  end
+
   def reindex_for_search
+    return if reaction_only_update?(previous_changes)
+
     reindex(mode: :async)
   end
 

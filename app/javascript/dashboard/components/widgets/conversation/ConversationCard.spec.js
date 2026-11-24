@@ -931,4 +931,95 @@ describe('ConversationCard', () => {
     expect(voiceCallStatus.exists()).toBe(true);
     expect(voiceCallStatus.props('waitingForCallback')).toBe(true);
   });
+
+  it('renders last reaction preview with single-line ellipsis and hides outgoing delivery status until a newer message arrives', () => {
+    mocks.storeGetters['inboxes/getInbox'] = vi.fn(id => ({
+      id,
+      name: 'WA',
+      channel_type: 'Channel::Whatsapp',
+    }));
+    const outgoingMsg = {
+      id: 10,
+      message_type: 1,
+      status: 'read',
+      source_id: 'wamid.10',
+      content: 'Sent offer',
+      created_at: 1710000000,
+    };
+
+    const wrapperWithReaction = mountComponent({
+      chat: {
+        ...baseChat,
+        messages: [outgoingMsg],
+        last_non_activity_message: outgoingMsg,
+        last_reaction: {
+          emoji: '❤️',
+          is_outgoing: false,
+          reacted_at: 1710000050,
+          message_id: 10,
+          after_message_id: 10,
+          target_preview: 'Sent offer',
+        },
+      },
+    });
+
+    const reactionEl = wrapperWithReaction.find(
+      '[data-test-id="conversation-reaction-preview"]'
+    );
+    expect(reactionEl.exists()).toBe(true);
+    expect(reactionEl.classes()).toEqual(
+      expect.arrayContaining([
+        'overflow-hidden',
+        'text-ellipsis',
+        'whitespace-nowrap',
+      ])
+    );
+    expect(
+      wrapperWithReaction
+        .find('[data-test-id="conversation-message-status"]')
+        .exists()
+    ).toBe(false);
+    expect(
+      wrapperWithReaction.findComponent({ name: 'MessagePreview' }).exists()
+    ).toBe(false);
+
+    // Newer message arrives -> normal MessagePreview and MessageStatus return
+    const newerMsg = {
+      id: 11,
+      message_type: 1,
+      status: 'delivered',
+      source_id: 'wamid.11',
+      content: 'Follow-up',
+      created_at: 1710000100,
+    };
+    const wrapperWithNewerMessage = mountComponent({
+      chat: {
+        ...baseChat,
+        messages: [outgoingMsg, newerMsg],
+        last_non_activity_message: newerMsg,
+        last_reaction: {
+          emoji: '❤️',
+          is_outgoing: false,
+          reacted_at: 1710000050,
+          message_id: 10,
+          after_message_id: 10,
+          target_preview: 'Sent offer',
+        },
+      },
+    });
+
+    expect(
+      wrapperWithNewerMessage
+        .find('[data-test-id="conversation-reaction-preview"]')
+        .exists()
+    ).toBe(false);
+    expect(
+      wrapperWithNewerMessage.findComponent({ name: 'MessagePreview' }).exists()
+    ).toBe(true);
+    expect(
+      wrapperWithNewerMessage
+        .find('[data-test-id="conversation-message-status"]')
+        .exists()
+    ).toBe(true);
+  });
 });

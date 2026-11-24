@@ -75,9 +75,7 @@ class Messages::ReactionService
     agent_emoji = attrs.dig('agent_reactions', actor_key, 'emoji').to_s.presence
     return agent_emoji if agent_emoji.present?
 
-    if whatsapp_like_channel?
-      return attrs.dig('whatsapp_reactions', 'business', 'emoji').to_s.presence
-    end
+    return attrs.dig('whatsapp_reactions', 'business', 'emoji').to_s.presence if whatsapp_like_channel?
 
     if telegram_like_channel?
       chosen_entry = Array(attrs.dig('telegram_reactions', 'results')).find do |item|
@@ -144,10 +142,14 @@ class Messages::ReactionService
   def apply_reaction_attributes!(effective_emoji)
     content_attributes = (message.content_attributes || {}).to_h.deep_dup.deep_stringify_keys
     previous_emoji = current_actor_emoji
+    reacted_at = [Time.current.to_i, message.created_at.to_i].max
 
     update_agent_reactions!(content_attributes, effective_emoji)
     update_whatsapp_reactions!(content_attributes, effective_emoji) if whatsapp_like_channel?
     update_telegram_reactions!(content_attributes, previous_emoji, effective_emoji) if telegram_like_channel?
+    Conversations::LastReactionSyncService.record_actor_reaction!(
+      content_attributes, actor_key: 'outgoing', emoji: effective_emoji, is_outgoing: true, reacted_at: reacted_at
+    )
 
     message.update!(content_attributes: content_attributes)
   end

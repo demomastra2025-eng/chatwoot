@@ -698,6 +698,43 @@ const reconcilePreservedConversation = (
   return nextConversation;
 };
 
+const syncConversationLastReaction = (chat, message) => {
+  if (!chat || !hasOwnKey(message?.conversation, 'last_reaction')) return;
+
+  chat.last_reaction = message.conversation.last_reaction;
+  if (hasOwnKey(chat, 'lastReaction')) {
+    chat.lastReaction = message.conversation.last_reaction;
+  }
+};
+
+const syncCommunicationThreadLastReaction = (chat, message) => {
+  if (!chat || !hasOwnKey(message?.conversation, 'last_reaction')) return;
+
+  const incoming = message.conversation.last_reaction;
+  const current = chat.last_reaction ?? chat.lastReaction ?? null;
+  if (incoming) {
+    const incomingTs = normalizedTimelineTimestamp(incoming.reacted_at);
+    const currentTs = normalizedTimelineTimestamp(current?.reacted_at);
+    const sameSource =
+      String(current?.conversation_display_id ?? '') ===
+        String(message.conversation_id ?? '') ||
+      Number(current?.message_id) === Number(incoming.message_id);
+    if (!current || sameSource || incomingTs >= currentTs) {
+      chat.last_reaction = incoming;
+    }
+    return;
+  }
+
+  if (
+    current &&
+    (String(current.conversation_display_id ?? '') ===
+      String(message.conversation_id ?? '') ||
+      Number(current.message_id) === Number(message.id))
+  ) {
+    chat.last_reaction = null;
+  }
+};
+
 const updateLastActivityTimestamp = (chat, message) => {
   if (!chat) return;
 
@@ -1174,6 +1211,7 @@ export const mutations = {
         emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE);
       }
     }
+    syncConversationLastReaction(chat, resolvedMessage);
     updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage);
     updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
@@ -1213,6 +1251,7 @@ export const mutations = {
       chat.messages.push(message);
     }
 
+    syncCommunicationThreadLastReaction(chat, resolvedMessage);
     updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage);
     updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
@@ -1339,6 +1378,9 @@ export const mutations = {
           return null;
         }
 
+        const shouldClearLastReaction = deletedIdSet.has(
+          String(conversation.last_reaction?.conversation_display_id)
+        );
         const shouldClearSnakeLastMessage = deletedIdSet.has(
           String(conversation.last_non_activity_message?.conversation_id)
         );
@@ -1348,6 +1390,7 @@ export const mutations = {
         const updatedConversation = {
           ...conversation,
           channels,
+          ...(shouldClearLastReaction ? { last_reaction: null } : {}),
           ...(shouldClearSnakeLastMessage
             ? { last_non_activity_message: null }
             : {}),

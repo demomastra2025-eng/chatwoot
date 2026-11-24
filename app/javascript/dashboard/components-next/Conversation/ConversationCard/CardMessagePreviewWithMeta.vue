@@ -2,6 +2,10 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useMessageFormatter } from 'shared/composables/useMessageFormatter';
+import {
+  getActiveLastReaction,
+  formatReactionPreviewText,
+} from 'dashboard/helper/reactionPreviewHelper';
 
 import Avatar from 'dashboard/components-next/avatar/Avatar.vue';
 import CardLabels from 'dashboard/components-next/Conversation/ConversationCard/CardLabels.vue';
@@ -25,8 +29,18 @@ const slaCardLabelRef = ref(null);
 const { getPlainText } = useMessageFormatter();
 
 const lastNonActivityMessageContent = computed(() => {
-  const { lastNonActivityMessage = {}, customAttributes = {} } =
-    props.conversation;
+  const lastNonActivityMessage =
+    props.conversation.lastNonActivityMessage ||
+    props.conversation.last_non_activity_message ||
+    null;
+  const activeReaction = getActiveLastReaction(
+    props.conversation,
+    lastNonActivityMessage
+  );
+  if (activeReaction) {
+    return formatReactionPreviewText(activeReaction, t);
+  }
+  const { customAttributes = {} } = props.conversation;
   const { email: { subject } = {} } = customAttributes;
   return getPlainText(
     subject || lastNonActivityMessage?.content || t('CHAT_LIST.NO_CONTENT')

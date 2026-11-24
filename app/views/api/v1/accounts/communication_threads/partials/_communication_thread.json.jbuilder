@@ -71,6 +71,11 @@ json.contact_id communication_thread.contact_id
 json.inbox_id nil
 json.messages(last_public_message.present? ? [message_push_data.call(last_public_message)] : [])
 json.last_non_activity_message message_push_data.call(last_non_activity_message)
+json.last_reaction CommunicationThread.last_reaction_for(
+  linked_conversations,
+  session_started_at: communication_thread.session_started_at,
+  last_message: last_non_activity_message
+)
 json.conversation_ids(links.map { |link| link.conversation.display_id })
 json.channels do
   json.array! channels do |channel|

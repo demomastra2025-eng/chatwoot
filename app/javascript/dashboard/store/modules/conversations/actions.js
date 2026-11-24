@@ -1573,12 +1573,13 @@ const actions = {
   },
 
   deleteMessage: async function deleteLabels(
-    { commit },
+    { commit, state },
     { conversationId, messageId }
   ) {
     try {
       const { data } = await MessageApi.delete(conversationId, messageId);
       commit(types.ADD_MESSAGE, data);
+      addMessageToCommunicationThreads(commit, state, data);
       commit(types.DELETE_CONVERSATION_ATTACHMENTS, data);
     } catch (error) {
       throw new Error(error);

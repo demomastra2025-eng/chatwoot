@@ -1,10 +1,12 @@
 class Conversations::EventDataPresenter < SimpleDelegator
   INTERNAL_AI_ATTRIBUTE_KEYS = %w[captain_agent_session captain_playground_source].freeze
+  INTERNAL_CACHE_ATTRIBUTE_KEYS = %w[last_reaction].freeze
 
   def self.external_additional_attributes(value)
     return value unless value.is_a?(Hash)
 
-    value.except(*INTERNAL_AI_ATTRIBUTE_KEYS, *INTERNAL_AI_ATTRIBUTE_KEYS.map(&:to_sym))
+    excluded = INTERNAL_AI_ATTRIBUTE_KEYS + INTERNAL_CACHE_ATTRIBUTE_KEYS
+    value.except(*excluded, *excluded.map(&:to_sym))
   end
 
   def push_data
@@ -18,6 +20,7 @@ class Conversations::EventDataPresenter < SimpleDelegator
       id: display_id,
       inbox_id: inbox_id,
       has_calls: calls?,
+      last_reaction: last_reaction_payload,
       messages: push_messages,
       labels: payload_labels,
       meta: push_meta,
@@ -30,12 +33,12 @@ class Conversations::EventDataPresenter < SimpleDelegator
 
   # Like #push_data but with message text normalized for external integrations (webhooks).
   def webhook_data
-    push_data.merge(additional_attributes: external_additional_attributes, messages: webhook_push_messages)
+    push_data.except(:last_reaction).merge(additional_attributes: external_additional_attributes, messages: webhook_push_messages)
   end
 
   def external_push_data
     @customer_facing = true
-    push_data.merge(additional_attributes: external_additional_attributes, messages: external_push_messages)
+    push_data.except(:last_reaction).merge(additional_attributes: external_additional_attributes, messages: external_push_messages)
   end
 
   private

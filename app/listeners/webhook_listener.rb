@@ -36,6 +36,7 @@ class WebhookListener < BaseListener
     message = extract_message_and_account(event)[0]
     inbox = message.inbox
 
+    return if message.reaction_only_update?(event.data[:previous_changes])
     return unless message.webhook_sendable?
 
     payload = message.webhook_data.merge(event: __method__.to_s)

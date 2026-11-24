@@ -86,13 +86,19 @@ json.unread_count(
 )
 json.last_incoming_message_at directional_message_timestamps[:incoming]&.to_i
 json.last_outgoing_message_at directional_message_timestamps[:outgoing]&.to_i
+resolved_last_non_activity_message = if list_preloader
+                                       list_preloader.last_non_activity_message(conversation)
+                                     else
+                                       conversation_public_messages.non_activity_messages.first
+                                     end
 json.last_non_activity_message(
   if list_preloader
-    list_preloader.message_payload(list_preloader.last_non_activity_message(conversation))
+    list_preloader.message_payload(resolved_last_non_activity_message)
   else
-    conversation_public_messages.non_activity_messages.first.try(:push_event_data)
+    resolved_last_non_activity_message.try(:push_event_data)
   end
 )
+json.last_reaction conversation.last_reaction_payload(last_message: resolved_last_non_activity_message)
 json.last_activity_at conversation.last_activity_at.to_i
 json.priority conversation.priority
 json.waiting_since conversation.waiting_since.to_i.to_i

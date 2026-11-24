@@ -8,18 +8,34 @@ class Integrations::Facebook::MessageCreator
   end
 
   def perform
-    # begin
+    if reaction_event?
+      process_reaction
+      return
+    end
+
     if agent_message_via_echo?
       create_agent_message
     else
       create_contact_message
     end
-    # rescue => e
-    # ChatwootExceptionTracker.new(e).capture_exception
-    # end
   end
 
   private
+
+  def reaction_event?
+    response.is_a?(Integrations::Facebook::MessageParser) && response.reaction.present?
+  end
+
+  def process_reaction
+    page_ids = [response.recipient_id, response.sender_id].compact.uniq
+    Channel::FacebookPage.where(page_id: page_ids).find_each do |page|
+      ::Meta::MessageReactionService.new(
+        inbox: page.inbox,
+        messaging: response.raw_messaging,
+        channel_identifier: page.page_id
+      ).perform
+    end
+  end
 
   def agent_message_via_echo?
     # TODO : check and remove send_from_chatwoot_app if not working

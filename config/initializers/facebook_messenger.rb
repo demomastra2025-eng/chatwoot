@@ -61,6 +61,10 @@ Rails.application.reloader.to_prepare do
     Webhooks::FacebookDeliveryJob.perform_later(read.to_json)
   end
 
+  Facebook::Messenger::Bot.on :reaction do |reaction|
+    Webhooks::FacebookEventsJob.perform_later(reaction.to_json)
+  end
+
   Facebook::Messenger::Bot.on :message_echo do |message|
     # Add delay to prevent race condition where echo arrives before send message API completes
     # This avoids duplicate messages when echo comes early during API processing

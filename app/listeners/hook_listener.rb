@@ -7,6 +7,7 @@ class HookListener < BaseListener
 
   def message_updated(event)
     message = extract_message_and_account(event)[0]
+    return if message.reaction_only_update?(event.data[:previous_changes])
 
     execute_hooks(event, message)
   end

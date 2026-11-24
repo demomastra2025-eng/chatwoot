@@ -1738,4 +1738,75 @@ describe('#mutations', () => {
       expect(updated.messages).toEqual([activeMsg]);
     });
   });
+
+  describe('#ADD_MESSAGE and #ADD_MESSAGE_TO_CHAT last_reaction sync', () => {
+    it('updates and clears chat.last_reaction in real time for conversations and communication threads', () => {
+      const msg = {
+        id: 500,
+        conversation_id: 21,
+        created_at: 1700000000,
+        message_type: 1,
+        content: 'Invoice sent',
+      };
+      const state = {
+        selectedChatId: null,
+        selectedChatType: null,
+        allConversations: [
+          {
+            id: 21,
+            messages: [msg],
+            last_non_activity_message: msg,
+            last_reaction: null,
+          },
+          {
+            id: 9,
+            is_communication_thread: true,
+            conversation_ids: [21],
+            channels: [{ conversation_id: 21, inbox_id: 3 }],
+            messages: [msg],
+            last_non_activity_message: msg,
+            last_reaction: null,
+          },
+        ],
+      };
+
+      const reactionPayload = {
+        emoji: '❤️',
+        is_outgoing: false,
+        reacted_at: 1700000040,
+        message_id: 500,
+        after_message_id: 500,
+        conversation_display_id: 21,
+        target_preview: 'Invoice sent',
+      };
+
+      const reactedMessage = {
+        ...msg,
+        conversation: { unread_count: 0, last_reaction: reactionPayload },
+      };
+
+      mutations[types.ADD_MESSAGE](state, reactedMessage);
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 9,
+        message: reactedMessage,
+      });
+
+      expect(state.allConversations[0].last_reaction).toEqual(reactionPayload);
+      expect(state.allConversations[1].last_reaction).toEqual(reactionPayload);
+
+      // Unreact -> clears last_reaction immediately without page reload
+      const unreactedMessage = {
+        ...msg,
+        conversation: { unread_count: 0, last_reaction: null },
+      };
+      mutations[types.ADD_MESSAGE](state, unreactedMessage);
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 9,
+        message: unreactedMessage,
+      });
+
+      expect(state.allConversations[0].last_reaction).toBeNull();
+      expect(state.allConversations[1].last_reaction).toBeNull();
+    });
+  });
 });
