@@ -131,15 +131,58 @@ RSpec.describe Captain::Runtime::DecisionRouter do
       )
     end
 
-    it 'falls back to human_handoff when only booking/procedure agents score yes=0.5 or yes=0.99 on a complaint' do
-      answer_chain(
-        chain_answer('route_agent', yes: [84], probabilities: includes(84 => 0.5, 119 => 0.1, 120 => 0.05)),
-        chain_answer('route_agent', yes: [84], probabilities: includes(84 => 0.99, 119 => 0.1, 120 => 0.05))
-      )
-      booking_only = Captain::Runtime::RoutingSnapshot.new(agents: agents, latest_message: 'I need a refund', human_available: true)
+    it 'falls back to human_handoff when booking or negated-complaint RU/KK/EN agents score yes=0.5 or yes=0.99 across all modes' do
+      negated_cards = [
+        'Запись к врачу', 'Запись к врачу. Не работает с жалобами и возвратами', 'Жазылу. шағымдармен жұмыс істемейді',
+        'Жалобами не занимается', 'Запись к врачу. Не занимается жалобами',
+        'Only handles appointments, no complaints/refunds', 'Appointments. Does not handle complaints',
+        'Appointments. Complaints are not handled here'
+      ]
+      probabilities = [0.5, 0.99]
+      modes = %w[route_agent stay_current council no_reply_needed]
+      negated_cards.each do |card|
+        adversarial = [
+          Captain::Runtime::RoutingSnapshot::Agent.new(id: 84, label: 'Booking', card: card),
+          Captain::Runtime::RoutingSnapshot::Agent.new(id: 119, label: 'Reception', card: 'Запись к врачу')
+        ]
+        probabilities.each do |prob|
+          modes.each do |mode|
+            answer_chain(chain_answer(mode, yes: [84, 119], probabilities: includes(84 => prob, 119 => prob)))
+            turn = Captain::Runtime::RoutingSnapshot.new(agents: adversarial, current_agent_id: 84,
+                                                         latest_message: 'I need a refund for my visit', human_available: true)
+            expect(described_class.new(turn, account: account).decide)
+              .to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: []), "#{card} | #{mode} | #{prob}"
+          end
+        end
+      end
+    end
 
-      expect(described_class.new(booking_only, account: account).decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: [])
-      expect(described_class.new(booking_only, account: account).decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: [])
+    it 'excludes non-complaint agents from a mixed complaint council while allowing a council of two complaint specialists' do
+      mixed_agents = [
+        Captain::Runtime::RoutingSnapshot::Agent.new(id: 10, label: 'Booking', card: 'Запись к врачу'),
+        Captain::Runtime::RoutingSnapshot::Agent.new(id: 20, label: 'Отдел жалоб', card: 'Отдел жалоб')
+      ]
+      two_specialists = mixed_agents + [
+        Captain::Runtime::RoutingSnapshot::Agent.new(id: 30, label: 'Контроль качества', card: 'Контроль качества')
+      ]
+      build_council = lambda do |ids|
+        answers = ids.to_h do |id|
+          ["include_agent_#{id}", Llm::OpenRouterDecisionClient::Answer.new(choice: 'yes', confidence: 0.99, probabilities: { 'yes' => 0.99 })]
+        end
+        answers['route_mode'] = Llm::OpenRouterDecisionClient::Answer.new(choice: 'council', confidence: 0.99, probabilities: { 'council' => 0.99 })
+        Llm::DecisionChain::Result.new(choice: 'summary', confidence: 0.99, probabilities: {}, answers: answers,
+                                       model: 'perplexity/pplx-decider-v1.2', served_model: 'perplexity/pplx-decider-v1.2', position: 1)
+      end
+      answer_chain(build_council.call([10, 20]), build_council.call([10, 20, 30]))
+
+      mixed_turn = Captain::Runtime::RoutingSnapshot.new(agents: mixed_agents, current_agent_id: 10,
+                                                         latest_message: 'I need a refund for my visit', human_available: true)
+      specialist_turn = Captain::Runtime::RoutingSnapshot.new(agents: two_specialists, current_agent_id: 10,
+                                                              latest_message: 'I need a refund for my visit', human_available: true)
+
+      expect(described_class.new(mixed_turn, account: account).decide).to have_attributes(key: 'route_agent_20', kind: 'agent', agent_ids: [20])
+      expect(described_class.new(specialist_turn, account: account).decide)
+        .to have_attributes(key: 'council_20_30', kind: 'council', agent_ids: [20, 30])
     end
 
     it 'forces human_handoff on combined complaint + stop/legal demands even when a complaint agent scores 0.99' do

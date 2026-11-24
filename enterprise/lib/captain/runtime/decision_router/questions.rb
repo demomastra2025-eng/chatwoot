@@ -72,16 +72,21 @@ class Captain::Runtime::DecisionRouter::Questions
   # A question mark or a digit: the message asks or names something (a time, a date, an IIN, a price).
   NO_REPLY_BREAKERS = /[?？\d]/
   COMPLAINT_AGENT_FIELDS = %i[label card name role routing_description].freeze
-  COMPLAINT_AGENT_EXCLUSIONS = Regexp.new(
-    '(?<![[:alpha:]])(?:' \
-    "(?:не сюда|мунда емес|not for|not handled|does not handle|doesn['’]?t handle|do not route)\\s*:?\\s*" \
-    '[^.!?\n;]*?(?=(?:[.!?\n;]|(?<![[:alpha:]])(?:сюда|фразы|handles|includes)\s*:|\z))|' \
-    '(?:кроме|исключая|без|не (?:принима|обрабатыва|рассматрива|разбира|занима|вед)\p{L}*|' \
-    'except|without|exclud\p{L}*|no (?:complaint|refund|dispute|grievance)\p{L}*)\s*[^,;:.!?\n]*' \
-    ')',
+  COMPLAINT_AGENT_CLAUSE_SPLIT = Regexp.new(
+    '[.!?\n;()]+|,?[[:space:]]+(?<![[:alpha:]])(?:но|однако|зато|but|however|though|although|бирак|алайда)(?![[:alpha:]])[[:space:]]+|' \
+    ',[[:space:]]*(?<![[:alpha:]])а(?![[:alpha:]])[[:space:]]+|' \
+    '[[:space:]]+[—–-][[:space:]]+(?=(?:без|кроме|without|except)(?![[:alpha:]])|исключ|exclud)|' \
+    ',[[:space:]]*(?=(?:не|нет|ни|без|кроме|нельзя|not|no|never|without|except|(?:do|does)[[:space:]]+not|' \
+    "don['’]?t|doesn['’]?t|cannot|can['’]?t|won['’]?t)(?![[:alpha:]])|исключ|запрещ|exclud)",
     Regexp::IGNORECASE
   )
-  COMPLAINT_AGENT_NEGATED_CLAUSE = /(?<![[:alpha:]])(?:каралмайды|кабылданбайды|айналыспайды)(?![[:alpha:]])/i
+  COMPLAINT_AGENT_NEGATED_CLAUSE = Regexp.new(
+    '(?<![[:alpha:]])(?:не(?![[:alpha:]])|нет(?![[:alpha:]])|ни(?![[:alpha:]])|без(?![[:alpha:]])|кроме(?![[:alpha:]])|исключ|запрещ|' \
+    'нельзя(?![[:alpha:]])|емес(?![[:alpha:]])|жок(?![[:alpha:]])|баска(?![[:alpha:]])|истемей|кара(?:л)?май|кабылда(?:май|нбай)|' \
+    'айналыспай|(?:жауап[[:space:]]+)?бер(?:ил)?мей|ондемей|кайтармай|шешпей|not(?![[:alpha:]])|no(?![[:alpha:]])|never(?![[:alpha:]])|' \
+    "without(?![[:alpha:]])|except(?![[:alpha:]])|exclud|(?:do|does|is|are|can|wo)n['’]?t(?![[:alpha:]])|cannot(?![[:alpha:]]))",
+    Regexp::IGNORECASE
+  )
   COMPLAINT_AGENT_CAPABILITY = Regexp.new(
     '(?<![[:alpha:]])(?:' \
     'жалоб|пожалов|претенз|возврат|возмещ|компенсац|негатив|недовол|конфликт|эскалац|' \
@@ -235,10 +240,6 @@ class Captain::Runtime::DecisionRouter::Questions
     complaint_target_outcome(mode, yes) || human_outcome(yes)
   end
 
-  def complaint_agent_selected?(mode, yes)
-    !complaint_target_outcome(mode, yes).nil?
-  end
-
   def complaint_target_outcome(mode, yes)
     case mode
     when ROUTE, NO_REPLY then agent_outcome(complaint_route_target(yes))
@@ -258,10 +259,8 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   def complaint_council_outcome(yes)
-    members = council_members(yes)
-    if members.size >= 2 && council_allowed? && members.any? { |id| complaint_agent?(id) }
-      return Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}")
-    end
+    members = council_members(yes, candidates: agent_ids.select { |id| complaint_agent?(id) })
+    return Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}") if members.size >= 2 && council_allowed?
 
     agent_outcome(top_complaint_agent(yes))
   end
@@ -284,8 +283,7 @@ class Captain::Runtime::DecisionRouter::Questions
   def positive_agent_metadata(agent)
     raw = COMPLAINT_AGENT_FIELDS.filter_map { |field| agent.public_send(field).to_s.presence if agent.respond_to?(field) }.join("\n")
     folded = raw.downcase.gsub(Captain::PatientIntent::FOLD_PATTERN, Captain::PatientIntent::FOLDS)
-    clauses = folded.gsub(COMPLAINT_AGENT_EXCLUSIONS, ' ').split(/[.!?\n;]+/)
-    clauses.grep_v(COMPLAINT_AGENT_NEGATED_CLAUSE).join(' ').squish
+    folded.split(COMPLAINT_AGENT_CLAUSE_SPLIT).grep_v(COMPLAINT_AGENT_NEGATED_CLAUSE).join(' ').squish
   end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live
@@ -348,8 +346,8 @@ class Captain::Runtime::DecisionRouter::Questions
     Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}")
   end
 
-  def council_members(yes)
-    agent_ids.select { |id| yes[id] >= YES_PROBABILITY }.min_by(MAX_COUNCIL_AGENTS) { |id| [-yes[id], id] }.sort
+  def council_members(yes, candidates: agent_ids)
+    candidates.select { |id| yes[id] >= YES_PROBABILITY }.min_by(MAX_COUNCIL_AGENTS) { |id| [-yes[id], id] }.sort
   end
 
   # A route to one agent; a route to the current agent is a stay.
