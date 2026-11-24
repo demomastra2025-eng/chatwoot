@@ -128,6 +128,35 @@ RSpec.describe Captain::PatientIntent do
       expect(described_class.complaint?('Добро пожаловать')).to be(false)
     end
 
+    it 'sees explicit stop-contact, legal and live-agent demands across English, Russian and Kazakh' do
+      [
+        'do not contact me', "don't message me anymore", 'stop texting me', 'stop messaging me', 'unsubscribe', 'leave me alone',
+        'take legal action', 'lawsuit', 'lawyer', 'attorney', 'court', 'police', 'prosecutor', 'I will sue',
+        'speak to a human', 'live agent', 'support agent', 'customer service',
+        'Маған жазбаңыз', 'Маган жазбаныз', 'Жазуды тоқтатыңыз', 'Мазаламаңыз', 'Соттасамын', 'Тірі оператормен сөйлесейін'
+      ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
+    end
+
+    it 'keeps human_request? true on combined complaint + stop/legal/human messages in EN, RU and KK' do
+      combined = [
+        'I need a refund, stop messaging me', 'I need a refund, I will sue', 'Terrible service, get me a live agent',
+        'Жалоба, я подам в суд', 'Жалоба, не пишите больше', 'Ужасный врач, позовите живого оператора',
+        'Шағым, маған жазбаңыз', 'Қайтарым керек, сотқа беремін', 'Наразымын, тірі оператормен сөйлесейін'
+      ]
+      combined.each { |text| expect(described_class.human_request?(text)).to be(true), text }
+      expect(described_class.complaint?('I need a refund, stop messaging me')).to be(true)
+      expect(described_class.complaint?('I need a refund, I will sue')).to be(true)
+      expect(described_class.complaint?('Шағым, маған жазбаңыз')).to be(true)
+      expect(described_class.complaint?('Қайтарым керек, сотқа беремін')).to be(true)
+    end
+
+    it 'does not confuse policy, courtesy, tissue/issue or medical stop/do-not phrases with human/stop/legal demands' do
+      [
+        'What is your clinic cancellation policy?', 'Thank you for your courtesy', 'Skin tissue issue after procedure',
+        'Do not cancel my appointment', 'Stop taking vitamins before the blood test?', 'Қайта қабылдауға жазылу'
+      ].each { |text| expect(described_class.human_request?(text)).to be(false), text }
+    end
+
     # The eval of 26.10: the decision model sent this to staff, and the dialog never reached an agent.
     # Review of quality-fixes-1 (L2): the wordings of a request for a person that the first lists did not hold.
     it 'sees a request for a person with no operator word, in Russian and in English' do

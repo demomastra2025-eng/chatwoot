@@ -71,6 +71,28 @@ class Captain::Runtime::DecisionRouter::Questions
   NO_REPLY_MAX_WORDS = 6
   # A question mark or a digit: the message asks or names something (a time, a date, an IIN, a price).
   NO_REPLY_BREAKERS = /[?？\d]/
+  COMPLAINT_AGENT_FIELDS = %i[label card name role routing_description].freeze
+  COMPLAINT_AGENT_EXCLUSIONS = Regexp.new(
+    '(?<![[:alpha:]])(?:' \
+    "(?:не сюда|мунда емес|not for|not handled|does not handle|doesn['’]?t handle|do not route)\\s*:?\\s*" \
+    '[^.!?\n;]*?(?=(?:[.!?\n;]|(?<![[:alpha:]])(?:сюда|фразы|handles|includes)\s*:|\z))|' \
+    '(?:кроме|исключая|без|не (?:принима|обрабатыва|рассматрива|разбира|занима|вед)\p{L}*|' \
+    'except|without|exclud\p{L}*|no (?:complaint|refund|dispute|grievance)\p{L}*)\s*[^,;:.!?\n]*' \
+    ')',
+    Regexp::IGNORECASE
+  )
+  COMPLAINT_AGENT_NEGATED_CLAUSE = /(?<![[:alpha:]])(?:каралмайды|кабылданбайды|айналыспайды)(?![[:alpha:]])/i
+  COMPLAINT_AGENT_CAPABILITY = Regexp.new(
+    '(?<![[:alpha:]])(?:' \
+    'жалоб|пожалов|претенз|возврат|возмещ|компенсац|негатив|недовол|конфликт|эскалац|' \
+    '(?:контрол|отдел|служб|менеджер)\p{L}*[[:space:]]+(?:по[[:space:]]+)?качеств|качеств\p{L}*[[:space:]]+(?:обслужив|сервис)|' \
+    'спорн\p{L}*[[:space:]]+(?:ситуац|вопрос|случа)|урегулирован\p{L}*[[:space:]]+спор|' \
+    'шагым|наразы|кайтар|жанжал|даулы[[:space:]]+жагдай|сапа[[:space:]]+(?:бакылау|болим|кызмет)|' \
+    'complain|refund|reimburse|escalat|disput|grievanc|' \
+    'quality[[:space:]]+(?:control|assurance|department|management)|service[[:space:]]+quality|patient[[:space:]]+(?:relations|advocacy)' \
+    ')',
+    Regexp::IGNORECASE
+  )
   INCLUDE_INSTRUCTIONS = <<~TEXT.squish
     Does the latest patient message ask NOW for a service of this agent (what it handles is written in the yes criterion and in the
     agents of the state)? Answer yes when the message asks for, books, reschedules or cancels a service this agent handles, or asks
@@ -158,20 +180,17 @@ class Captain::Runtime::DecisionRouter::Questions
   private
 
   def resolve_mode(mode, resolver, answers)
+    return unless resolver && mode_criteria.key?(mode)
     return human_outcome({}) if full_human_available? && human_requested?
 
     yes = include_probabilities(answers)
-    return human_outcome(yes) if full_complaint_handoff?(mode, yes)
+    return complaint_outcome(mode, yes) if full_human_available? && complaint_requested?
 
-    send(resolver, yes) if resolver && mode_criteria.key?(mode)
+    send(resolver, yes)
   end
 
   def full_human_available?
     @mode == :full && @snapshot.human_available
-  end
-
-  def full_complaint_handoff?(mode, yes)
-    full_human_available? && complaint_requested? && !complaint_agent_selected?(mode, yes)
   end
 
   def current_id
@@ -212,19 +231,61 @@ class Captain::Runtime::DecisionRouter::Questions
     @clinical_topic != false && Captain::PatientIntent.complaint?(@snapshot.latest_message)
   end
 
-  def complaint_agent_selected?(mode, yes)
-    target = complaint_target(mode, yes)
-    return yes[target] >= YES_PROBABILITY if target
-
-    mode == COUNCIL && yes.values.any? { |prob| prob >= YES_PROBABILITY }
+  def complaint_outcome(mode, yes)
+    complaint_target_outcome(mode, yes) || human_outcome(yes)
   end
 
-  def complaint_target(mode, yes)
+  def complaint_agent_selected?(mode, yes)
+    !complaint_target_outcome(mode, yes).nil?
+  end
+
+  def complaint_target_outcome(mode, yes)
     case mode
-    when ROUTE then top_agent(yes, except: current_id) || current_id
-    when STAY then current_id || top_agent(yes)
-    when NO_REPLY then top_agent(yes, except: current_id)
+    when ROUTE, NO_REPLY then agent_outcome(complaint_route_target(yes))
+    when STAY then complaint_stay_outcome(yes)
+    when COUNCIL then complaint_council_outcome(yes)
     end
+  end
+
+  def complaint_route_target(yes)
+    top_complaint_agent(yes, except: current_id) || (current_id if qualifying_complaint_agent?(current_id, yes))
+  end
+
+  def complaint_stay_outcome(yes)
+    return stay if qualifying_complaint_agent?(current_id, yes)
+
+    agent_outcome(top_complaint_agent(yes, except: current_id))
+  end
+
+  def complaint_council_outcome(yes)
+    members = council_members(yes)
+    if members.size >= 2 && council_allowed? && members.any? { |id| complaint_agent?(id) }
+      return Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}")
+    end
+
+    agent_outcome(top_complaint_agent(yes))
+  end
+
+  def qualifying_complaint_agent?(agent_id, yes)
+    agent_id.present? && complaint_agent?(agent_id) && yes[agent_id].to_f >= YES_PROBABILITY
+  end
+
+  def top_complaint_agent(yes, except: nil)
+    (agent_ids - [except]).select { |id| qualifying_complaint_agent?(id, yes) }.min_by { |id| [-yes[id], id] }
+  end
+
+  def complaint_agent?(agent_id)
+    agent = @snapshot.agent(agent_id)
+    return false unless agent
+
+    positive_agent_metadata(agent).match?(COMPLAINT_AGENT_CAPABILITY)
+  end
+
+  def positive_agent_metadata(agent)
+    raw = COMPLAINT_AGENT_FIELDS.filter_map { |field| agent.public_send(field).to_s.presence if agent.respond_to?(field) }.join("\n")
+    folded = raw.downcase.gsub(Captain::PatientIntent::FOLD_PATTERN, Captain::PatientIntent::FOLDS)
+    clauses = folded.gsub(COMPLAINT_AGENT_EXCLUSIONS, ' ').split(/[.!?\n;]+/)
+    clauses.grep_v(COMPLAINT_AGENT_NEGATED_CLAUSE).join(' ').squish
   end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live
@@ -281,10 +342,14 @@ class Captain::Runtime::DecisionRouter::Questions
   # The agents whose include probability is 0.5 or more (the most probable MAX_COUNCIL_AGENTS); fewer than two: the agent with the
   # highest include probability.
   def council_outcome(yes)
-    members = agent_ids.select { |id| yes[id] >= YES_PROBABILITY }.min_by(MAX_COUNCIL_AGENTS) { |id| [-yes[id], id] }.sort
+    members = council_members(yes)
     return agent_outcome(top_agent(yes)) if members.size < 2 || !council_allowed?
 
     Outcome.new(kind: 'council', agent_ids: members, key: "council_#{members.join('_')}")
+  end
+
+  def council_members(yes)
+    agent_ids.select { |id| yes[id] >= YES_PROBABILITY }.min_by(MAX_COUNCIL_AGENTS) { |id| [-yes[id], id] }.sort
   end
 
   # A route to one agent; a route to the current agent is a stay.

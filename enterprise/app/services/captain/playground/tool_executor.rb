@@ -81,6 +81,8 @@ class Captain::Playground::ToolExecutor
     sanitized
   rescue ArgumentError, KeyError, TypeError, Crm::Error, Scheduling::Error, ActiveRecord::RecordNotFound => e
     restore_data!
+    # Appointment tools keep a raw compact-reason JSON contract (ToolResult.compact_reason_failure? and direct callers expect
+    # top-level { success: false, reason: ... } without envelope/audit keys).
     if APPOINTMENT_TOOLS.include?(tool_id.to_s)
       return JSON.generate(success: false, reason: e.message == 'Record is not available' ? 'not_found' : 'validation_error')
     end

@@ -9,9 +9,12 @@
 #                    classifier turns it into a note for the manager (see Captain::ReplySuggestion::AgentOutcomeClassifier). A thanks that
 #                    only names the action as done («Спасибо, что перенесли», «Благодарю за перенос», «Рахмет, жазылдым») asks for
 #                    nothing: it stays a no_reply.
-#   human_request?   the message asks for a person, an operator, an administrator or a call-back, or is a complaint, a refund, a demand
-#                    to stop writing or a legal matter («соедините с оператором», «можете позвонить?», «хочу пожаловаться», «отдайте мои
-#                    деньги», «перестаньте мне писать», «шағым», «админге қосыңыз», «please call me»). The router takes a human_handoff of
+#   human_request?   the message explicitly asks for a person, an operator, an administrator or a call-back, demands to stop writing,
+#                    or raises a legal/regulatory escalation («соедините с оператором», «можете позвонить?», «перестаньте мне писать»,
+#                    «подам в суд», «маған жазбаңыз», «админге қосыңыз», «stop messaging me», «I will sue»). The router takes human_handoff
+#   complaint?       complaints, dissatisfaction or refund demands without an explicit person/stop/legal demand («хочу пожаловаться»,
+#                    «отдайте мои деньги», «шағым», «I need a refund»): routed to a complaint specialist when one qualifies, else staff.
+#                    The router takes a human_handoff of
 #                    the decision model for such a message whatever the include answers say; for any other message the most probable agent
 #                    answers (see Captain::Runtime::DecisionRouter::Questions): the evals of 26.10 and 27.10 sent a question about free
 #                    times for a child, the first message of a dialog, to staff.
@@ -92,24 +95,31 @@ module Captain::PatientIntent
   HUMAN_STEMS = [
     # Russian: a person, an operator, an administrator, the front desk, a manager
     'оператор', 'админ', 'менеджер', 'сотрудник', 'консультант', 'регистратур', 'ресепш', 'руководител', 'руководств', 'директор', 'главврач',
-    'главн\p{L}* врач', 'начальник', 'начальств', 'живо\p{L}* человек', 'живо\p{L}* оператор', '(?:с|к) человек', 'не бот', 'не робот',
-    'бот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])', 'робот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])',
+    'главн\p{L}* врач', 'начальник', 'начальств', 'живо\p{L}* человек', 'живо\p{L}* оператор', '(?:с|к) человек',
+    'дай\p{L}* (?:живо\p{L}* )?человек', 'не бот', 'не робот', 'бот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])', 'робот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])',
     # Russian: a call, a call-back, to get in touch or to talk («позвоночник», «позвонок» and «позвоню» are no call)
     'позвон(?!о[кч]|к|ю)', 'перезвон', 'звон(?:и|ок|к)', 'набери(?:те)?(?![[:alpha:]])', 'свяж', 'связат', 'соедин', 'переключ',
     'переведит', 'позов', 'позвать', 'зовите', 'поговор', 'пообщ',
     # Russian: anybody alive there, the doctor in person, a demand to stop writing
     'кто живо\p{L}*', '(?:с|со) (?:врач|доктор)\p{L}* лично', 'лично (?:с|со) (?:врач|доктор)', 'обсуд\p{L}* лично',
-    'перестань', 'прекратите', 'прекрати(?![[:alpha:]])', 'хватит писать', 'не пиши', 'отстан', 'не беспокой',
+    'перестань', 'прекратите', 'прекрати(?![[:alpha:]])', 'хватит (?:мне )?(?:писать|слать|присылать)', 'не пиши', 'не надо (?:мне )?писать',
+    'больше не пиш', 'не присылай', 'не шлите', 'отпиш\p{L}* меня', 'отписат\p{L}* от рассылк', 'отстан', 'не беспокой',
     # Russian: a legal or regulatory matter
     'судебн', 'суд', 'иск', 'прокуратур', 'юрист', 'адвокат', 'полици', 'роспотреб', 'минздрав',
     'министерств', 'защит\p{L}* прав',
-    # Kazakh: a person or an operator, a call-back, a legal matter
-    'тири адам', 'адаммен', 'акимши', 'кызметкер', 'басшы', 'бас даригер', 'байланыстыр', 'хабарлас', 'конырау', 'звонда',
-    'сот', 'зангер', 'прокуратура',
-    # English
-    'operator', 'admin', 'manager', 'human', 'real person', 'live person', 'staff', 'reception', 'call me', 'call back', 'callback',
-    'phone me', 'talk to', 'talk with', 'speak to', 'speak with', 'lawyer', 'bot(?:s)?(?![[:alpha:]])',
-    'a person(?![[:alpha:]])', '(?:anyone|anybody|somebody) (?:there|alive)'
+    # Kazakh: a person or an operator, a call-back, a demand to stop writing, a legal matter
+    'тири адам', 'тири оператор', 'адаммен', 'акимши', 'кызметкер', 'басшы', 'бас даригер', 'байланыстыр', 'хабарлас', 'конырау', 'звонда',
+    'жазбаныз', 'маган жазба', 'енди жазба', 'артык жазба', 'жаза берме', 'жазуды токтат', 'хабарлама жиберме', 'мазалама', 'мазамды алма',
+    'сот', 'соттас', 'зангер', 'занды шара', 'прокуратура', 'денсаулык сактау министр', 'кукык коргау',
+    # English: a person, a call-back, a demand to stop writing, or a legal/regulatory matter
+    'operator', 'admin', 'manager', 'supervisor', 'director', 'human', 'real person', 'live person', 'live agent', 'real agent', 'human agent',
+    'support agent', 'customer service', 'representative', 'staff', 'reception', 'call me', 'call back', 'callback', 'phone me',
+    'talk to', 'talk with', 'speak to', 'speak with', 'connect me (?:to|with)', 'transfer me',
+    'bot(?:s)?(?![[:alpha:]])', 'robot(?:s)?(?![[:alpha:]])', 'a person(?![[:alpha:]])', '(?:anyone|anybody|somebody) (?:there|alive)',
+    'stop (?:messaging|texting|writing|contacting|sending|spamming|bothering|harassing)', 'quit (?:messaging|texting|writing|contacting)',
+    "(?:do not|don['’]?t|never) (?:message|text|write|contact|bother)", 'leave me alone', 'unsubscribe', 'opt out', 'opt-out',
+    'lawyer', 'attorney', 'lawsuit', 'legal action', 'su(?:e|es|ed|ing)(?![[:alpha:]])', 'court(?:s)?(?![[:alpha:]])',
+    'police(?![[:alpha:]])', 'prosecut', 'ombudsman', 'ministry of health', 'health ministry', 'consumer protection'
   ].freeze
 
   # Complaints, dissatisfaction and refund demands (without an explicit demand for a live person, call or legal escalation). Clinics
@@ -140,7 +150,7 @@ module Captain::PatientIntent
   DONE = pattern(DONE_STEMS, whole_word: true)
   # «суд» and «иск» are whole words (not «судороги», «искать»), the others stems.
   HUMAN = pattern(HUMAN_STEMS - %w[суд иск сот])
-  WHOLE_WORD_HUMAN = /(?<![[:alpha:]])(?:суд|иск|сот)(?:у|а|е|ы|ом|ка|ке|ты|ти|тан|тен|пен)?(?![[:alpha:]])/
+  WHOLE_WORD_HUMAN = /(?<![[:alpha:]])(?:суд|иск|сот)(?:у|а|е|ы|ом|ка|ке|та|те|ты|ти|тын|тин|тан|тен|пен)?(?![[:alpha:]])/
   COMPLAINT = pattern(COMPLAINT_STEMS)
   ACCEPT = pattern(ACCEPT_STEMS)
   COMING = pattern(COMING_STEMS)

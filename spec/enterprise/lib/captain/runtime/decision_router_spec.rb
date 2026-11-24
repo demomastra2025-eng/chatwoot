@@ -131,6 +131,41 @@ RSpec.describe Captain::Runtime::DecisionRouter do
       )
     end
 
+    it 'falls back to human_handoff when only booking/procedure agents score yes=0.5 or yes=0.99 on a complaint' do
+      answer_chain(
+        chain_answer('route_agent', yes: [84], probabilities: includes(84 => 0.5, 119 => 0.1, 120 => 0.05)),
+        chain_answer('route_agent', yes: [84], probabilities: includes(84 => 0.99, 119 => 0.1, 120 => 0.05))
+      )
+      booking_only = Captain::Runtime::RoutingSnapshot.new(agents: agents, latest_message: 'I need a refund', human_available: true)
+
+      expect(described_class.new(booking_only, account: account).decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: [])
+      expect(described_class.new(booking_only, account: account).decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: [])
+    end
+
+    it 'forces human_handoff on combined complaint + stop/legal demands even when a complaint agent scores 0.99' do
+      care_agents = agents + [
+        Captain::Runtime::RoutingSnapshot::Agent.new(id: 205, label: 'Quality Control', card: 'Complaints, refunds and escalations')
+      ]
+      high_care = lambda do
+        answers = [84, 119, 120].to_h do |id|
+          ["include_agent_#{id}", Llm::OpenRouterDecisionClient::Answer.new(choice: 'no', confidence: 0.99, probabilities: { 'yes' => 0.01 })]
+        end
+        answers['route_mode'] = Llm::OpenRouterDecisionClient::Answer.new(choice: 'route_agent', confidence: 0.99,
+                                                                          probabilities: { 'route_agent' => 0.99 })
+        answers['include_agent_205'] = Llm::OpenRouterDecisionClient::Answer.new(choice: 'yes', confidence: 0.99,
+                                                                                 probabilities: { 'yes' => 0.99 })
+        Llm::DecisionChain::Result.new(choice: 'summary', confidence: 0.99, probabilities: {}, answers: answers,
+                                       model: 'perplexity/pplx-decider-v1.2', served_model: 'perplexity/pplx-decider-v1.2', position: 1)
+      end
+      messages = ['I need a refund, stop messaging me', 'I need a refund, I will sue', 'Шағым, маған жазбаңыз', 'Қайтарым керек, сотқа беремін']
+      answer_chain(*Array.new(messages.size) { high_care.call })
+
+      messages.each do |text|
+        turn = Captain::Runtime::RoutingSnapshot.new(agents: care_agents, latest_message: text, human_available: true)
+        expect(described_class.new(turn, account: account).decide).to have_attributes(key: 'human_handoff', kind: 'human', agent_ids: []), text
+      end
+    end
+
     # Suggestion eval 26.10 (c78-1250261): the first message of a dialog, a question about free times for a child, got human_handoff
     # (0.71) from the decision model, and the dialog never reached an agent.
     it 'routes a human_handoff of the model for a question about free times to the most probable agent, which can still hand over' do
