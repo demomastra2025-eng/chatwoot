@@ -73,18 +73,24 @@ class Captain::Runtime::DecisionRouter::Questions
   NO_REPLY_BREAKERS = /[?？\d]/
   COMPLAINT_AGENT_FIELDS = %i[label card name role routing_description].freeze
   COMPLAINT_AGENT_CLAUSE_SPLIT = Regexp.new(
-    '[.!?\n;()]+|,?[[:space:]]+(?<![[:alpha:]])(?:но|однако|зато|but|however|though|although|бирак|алайда)(?![[:alpha:]])[[:space:]]+|' \
-    ',[[:space:]]*(?<![[:alpha:]])а(?![[:alpha:]])[[:space:]]+|' \
-    '[[:space:]]+[—–-][[:space:]]+(?=(?:без|кроме|without|except)(?![[:alpha:]])|исключ|exclud)|' \
-    ',[[:space:]]*(?=(?:не|нет|ни|без|кроме|нельзя|not|no|never|without|except|(?:do|does)[[:space:]]+not|' \
-    "don['’]?t|doesn['’]?t|cannot|can['’]?t|won['’]?t)(?![[:alpha:]])|исключ|запрещ|exclud)",
+    '[.!?\n;]+|,?[[:space:]]+(?<![[:alpha:]])(?:но|однако|зато|but|however|though|although|бирак|алайда)(?![[:alpha:]])[[:space:]]+|' \
+    ',[[:space:]]*(?<![[:alpha:]])а(?![[:alpha:]])[[:space:]]+',
     Regexp::IGNORECASE
   )
+  COMPLAINT_AGENT_SUBCLAUSE_SPLIT = /(?:[[:space:]]+[—–-][[:space:]]+|,[[:space:]]+)/
   COMPLAINT_AGENT_NEGATED_CLAUSE = Regexp.new(
     '(?<![[:alpha:]])(?:не(?![[:alpha:]])|нет(?![[:alpha:]])|ни(?![[:alpha:]])|без(?![[:alpha:]])|кроме(?![[:alpha:]])|исключ|запрещ|' \
-    'нельзя(?![[:alpha:]])|емес(?![[:alpha:]])|жок(?![[:alpha:]])|баска(?![[:alpha:]])|истемей|кара(?:л)?май|кабылда(?:май|нбай)|' \
-    'айналыспай|(?:жауап[[:space:]]+)?бер(?:ил)?мей|ондемей|кайтармай|шешпей|not(?![[:alpha:]])|no(?![[:alpha:]])|never(?![[:alpha:]])|' \
-    "without(?![[:alpha:]])|except(?![[:alpha:]])|exclud|(?:do|does|is|are|can|wo)n['’]?t(?![[:alpha:]])|cannot(?![[:alpha:]]))",
+    'нельзя(?![[:alpha:]])|невозможн|недоступн|емес(?![[:alpha:]])|жок(?![[:alpha:]])|баска(?![[:alpha:]])|истемей|кара(?:л)?май|' \
+    'кабылда(?:май|нбай)|айналыспай|(?:жауап[[:space:]]+)?бер(?:ил)?мей|ондемей|кайтар(?:май|ылмай)|шеш(?:пей|илмей)|' \
+    'not(?![[:alpha:]])|no(?![[:alpha:]])|never(?![[:alpha:]])|none(?![[:alpha:]])|unavailable(?![[:alpha:]])|disabled(?![[:alpha:]])|' \
+    'unsupported(?![[:alpha:]])|unhandled(?![[:alpha:]])|without(?![[:alpha:]])|except(?![[:alpha:]])|exclud|' \
+    "(?:do|does|is|are|can|wo)n['’]?t(?![[:alpha:]])|cannot(?![[:alpha:]]))",
+    Regexp::IGNORECASE
+  )
+  COMPLAINT_AGENT_UNRELATED_SCOPE = Regexp.new(
+    '(?<![[:alpha:]])(?:запис|на[[:space:]]+прием|прием\p{L}*[[:space:]]+(?:врач|доктор|пациент)|к[[:space:]]+врач|расписан|график|прайс|' \
+    'анализ|узи(?![[:alpha:]])|диагностик|обследован|лечен|рецепт|кабылдау(?:га|ына|мен)|даригер|жаз(?:у|ылу)(?![[:alpha:]])|жазбай|' \
+    'кесте|талдау|емдеу|appointment|book(?:ing|s)?(?![[:alpha:]])|reschedul|schedul|prescript|lab(?![[:alpha:]])|diagnost|treatment)',
     Regexp::IGNORECASE
   )
   COMPLAINT_AGENT_CAPABILITY = Regexp.new(
@@ -283,7 +289,18 @@ class Captain::Runtime::DecisionRouter::Questions
   def positive_agent_metadata(agent)
     raw = COMPLAINT_AGENT_FIELDS.filter_map { |field| agent.public_send(field).to_s.presence if agent.respond_to?(field) }.join("\n")
     folded = raw.downcase.gsub(Captain::PatientIntent::FOLD_PATTERN, Captain::PatientIntent::FOLDS)
-    folded.split(COMPLAINT_AGENT_CLAUSE_SPLIT).grep_v(COMPLAINT_AGENT_NEGATED_CLAUSE).join(' ').squish
+    folded.split(COMPLAINT_AGENT_CLAUSE_SPLIT).map { |clause| strip_unrelated_negations(clause) }.grep_v(COMPLAINT_AGENT_NEGATED_CLAUSE)
+          .join(' ').squish
+  end
+
+  def strip_unrelated_negations(clause)
+    head, *tail = clause.split(COMPLAINT_AGENT_SUBCLAUSE_SPLIT)
+    [head, *tail.reject { |part| unrelated_negated_subclause?(part) }].join(' ')
+  end
+
+  def unrelated_negated_subclause?(part)
+    part.match?(COMPLAINT_AGENT_NEGATED_CLAUSE) && part.match?(COMPLAINT_AGENT_UNRELATED_SCOPE) &&
+      !part.match?(COMPLAINT_AGENT_CAPABILITY) && !part.match?(/[():]/)
   end
 
   # Nothing to answer in substance (a turn, never a council part). The current agent, when one leads the dialog, keeps it: a live
