@@ -237,6 +237,7 @@ class Message < ApplicationRecord
       **attributes.except('shadow_training_sampled', 'shadow_training_capture_reason', 'shadow_training_prefetch_request_id').symbolize_keys,
       content_attributes: public_content_attributes,
       content: content_for_display,
+      processed_message_content: processed_message_content_for_display,
       created_at: created_at.to_i,
       message_type: message_type_before_type_cast,
       conversation_id: conversation&.display_id,
@@ -249,9 +250,14 @@ class Message < ApplicationRecord
   end
 
   def content_for_display
+    return Telephony::CallTranscript.sanitize_ai_voice_turn_text(content, content_attributes) if ai_voice_transcript_turn?
     return content if content.present?
 
     Whatsapp::TemplateMessageDisplayContent.new(self).render.presence || content
+  end
+
+  def processed_message_content_for_display
+    ai_voice_transcript_turn? ? content_for_display : processed_message_content
   end
 
   def external_push_event_data(**)
@@ -272,14 +278,14 @@ class Message < ApplicationRecord
   end
 
   def public_content_attributes
-    Messages::HistoryMediaProjection.call(content_attributes, outgoing? ? 'outbound' : 'inbound')
+    Messages::HistoryMediaProjection.call(content_attributes, outgoing? ? 'outbound' : 'inbound', content)
   end
 
   def public_previous_changes(changes)
     fallback_dir = outgoing? ? 'outbound' : 'inbound'
     changes.to_h.each_with_object({}) do |(key, values), filtered|
       filtered[key] = if key.to_s == 'content_attributes'
-                        Array(values).map { |value| Messages::HistoryMediaProjection.call(value, fallback_dir) }
+                        Array(values).map { |value| Messages::HistoryMediaProjection.call(value, fallback_dir, content) }
                       else
                         values
                       end
@@ -335,8 +341,8 @@ class Message < ApplicationRecord
 
   def webhook_push_event_data
     external_push_event_data.merge(
-      content: Messages::WebhookContentNormalizer.normalize(content),
-      processed_message_content: Messages::WebhookContentNormalizer.normalize(processed_message_content)
+      content: Messages::WebhookContentNormalizer.normalize(ai_voice_transcript_turn? ? content_for_display : content),
+      processed_message_content: Messages::WebhookContentNormalizer.normalize(processed_message_content_for_display)
     )
   end
 
@@ -549,7 +555,8 @@ class Message < ApplicationRecord
   end
 
   def ai_voice_transcript_turn?
-    content_attributes.to_h.dig('data', 'type') == 'ai_voice_transcript_turn'
+    data = message_attributes_hash(message_attributes_hash(content_attributes)[:data])
+    data[:type].to_s == 'ai_voice_transcript_turn'
   end
 
   # A public outgoing message the system sends on its own: a touch (reminder, follow-up), an automation rule action or a

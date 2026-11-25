@@ -220,4 +220,35 @@ describe('callTranscriptGuard', () => {
       hasContent: false,
     });
   });
+
+  it('rejects malformed legacy items with boolean start_sec and preserves startSec=65 parity across items and segments', () => {
+    const malformedItems = JSON.stringify({
+      items: [{ speaker: 'caller', start_sec: true, text: 'Алло' }],
+    });
+    expect(guardCallTranscript({ transcript: malformedItems })).toEqual({
+      dialogueTurns: [],
+      plainTranscript: '',
+      isCorrupted: true,
+      summary: '',
+      topics: [],
+    });
+    expect(guardAudioTranscript(malformedItems)).toEqual({
+      text: '',
+      isCorrupted: true,
+      hasContent: true,
+    });
+
+    const validItems = JSON.stringify({
+      items: [{ speaker: 'caller', startSec: 65, text: 'Алло' }],
+    });
+    const validSegments = JSON.stringify({
+      segments: [{ speaker: 'caller', startSec: 65, text: 'Алло' }],
+    });
+    expect(
+      guardCallTranscript({ transcript: validItems }).dialogueTurns
+    ).toEqual(guardCallTranscript({ transcript: validSegments }).dialogueTurns);
+    expect(
+      guardCallTranscript({ transcript: validItems }).dialogueTurns[0].timestamp
+    ).toBe('01:05');
+  });
 });

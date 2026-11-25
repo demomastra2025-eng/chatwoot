@@ -400,5 +400,52 @@ RSpec.describe Telephony::CallTranscript do
         'recording' => 'yes', 'ai_voice' => 'disabled', 'summary' => ''
       )
     end
+
+    it 'preserves normal AI dialog normalized from Captain JSON while stripping internal raw_text' do
+      caller_turn = { 'speaker' => 'caller', 'text' => 'Алло', 'final' => true }
+      ai_turn = Telephony::AiVoice::TranscriptItemNormalizer.call(
+        'speaker' => 'ai', 'text' => '{"response":"Добрый день"}', 'final' => true
+      )
+      expect(ai_turn).to include('text' => 'Добрый день', 'raw_text' => '{"response":"Добрый день"}')
+
+      cleaned = described_class.sanitize_call_metadata(
+        { 'ai_voice' => { 'enabled' => true, 'transcript' => { 'final_items' => [caller_turn, ai_turn] } } }
+      )
+      final_items = cleaned.dig('ai_voice', 'transcript', 'final_items')
+      expect(final_items.pluck('text')).to eq(['Алло', 'Добрый день'])
+      expect(cleaned.dig('ai_voice', 'transcript', 'transcript_corrupted')).to be_nil
+      expect(final_items.any? { |item| item.key?('raw_text') || item.key?('structured_response') }).to be(false)
+      expect(cleaned.to_json).not_to include('raw_text', '{"response"')
+    end
+
+    it 'marks malformed legacy items with boolean/non-numeric start_sec as corrupted without NoMethodError and preserves startSec=65 parity' do
+      malformed_samples = [
+        '{"items":[{"speaker":"caller","start_sec":true,"text":"Алло"}]}',
+        '{"items":[{"speaker":"caller","start_sec":false,"text":"Алло"}]}',
+        '{"items":[{"speaker":"caller","start_sec":{},"text":"Алло"}]}',
+        '{"items":[{"speaker":"caller","start_sec":-2,"text":"Алло"}]}'
+      ]
+      malformed_samples.each do |sample|
+        msg_data = described_class.sanitize_message_data({ 'transcript' => sample })
+        expect(msg_data).to include('transcript' => '', 'transcript_corrupted' => true)
+        expect(described_class.parse(sample)).to include('text' => '', 'transcript_items' => [], 'invalid_json' => true)
+      end
+
+      items_65 = '{"items":[{"speaker":"caller","startSec":65,"text":"Алло"}]}'
+      segments_65 = '{"segments":[{"speaker":"caller","startSec":65,"text":"Алло"}]}'
+      expect(described_class.sanitize_message_data({ 'transcript' => items_65 })['transcript']).to eq('[01:05] Клиент: Алло')
+      expect(described_class.sanitize_message_data({ 'transcript' => segments_65 })['transcript']).to eq('[01:05] Клиент: Алло')
+      expect(
+        described_class.sanitize_message_data({ 'transcript' => items_65, 'call_direction' => 'outbound' })['transcript']
+      ).to eq('[01:05] Сотрудник: Алло')
+
+      structured_no_answer = { summary: 'Не ответил.', outcome: 'no_answer', topics: [], transcript_items: [] }.to_json
+      expect(described_class.sanitize_transcription_hash({ 'text' => structured_no_answer })).to eq(
+        'text' => '', 'summary' => 'Не ответил.'
+      )
+      expect(described_class.parse(structured_no_answer)).to include(
+        'text' => '', 'summary' => 'Не ответил.', 'outcome' => 'no_answer', 'transcript_items' => []
+      )
+    end
   end
 end

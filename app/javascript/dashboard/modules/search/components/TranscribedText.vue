@@ -9,12 +9,18 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  isCorrupted: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const { t } = useI18n();
 
 const displayTranscript = computed(() => {
-  const guarded = guardAudioTranscript(props.text);
+  const guarded = guardAudioTranscript(props.text, {
+    isCorrupted: props.isCorrupted,
+  });
   return guarded.isCorrupted
     ? t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE')
     : guarded.text;

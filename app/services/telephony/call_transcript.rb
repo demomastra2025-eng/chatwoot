@@ -21,7 +21,8 @@ class Telephony::CallTranscript
     delegate :response_format, :parse_structured, :recover_legacy, to: :'Telephony::CallTranscriptSchema'
     delegate :sanitize_summary, :sanitize_call_metadata, :sanitize_transcription_hash,
              :sanitize_message_data, :sanitize_conversation_attributes, :audio_attachment_fields,
-             :raw_segments_artifact?, to: :'Telephony::CallTranscriptSanitizer'
+             :sanitize_ai_voice_turn, :sanitize_ai_voice_turn_text, :raw_segments_artifact?,
+             to: :'Telephony::CallTranscriptSanitizer'
   end
 
   def self.probe(path)
@@ -140,14 +141,17 @@ class Telephony::CallTranscript
 
     speaker = speaker_for(item['speaker'], direction: direction)
     seconds = seconds_for(item)
-    timestamp = item['timestamp'].presence || timestamp_for(seconds)
+    timestamp = valid_timestamp(item['timestamp']) || timestamp_for(seconds)
+    end_sec = numeric_seconds(item['end_sec'].nil? ? item['endSec'] : item['end_sec'])
     { 'speaker' => speaker, 'speaker_label' => LABELS.fetch(speaker), 'timestamp' => timestamp,
-      'start_sec' => seconds, 'end_sec' => item['end_sec'], 'channel' => item['channel'], 'text' => text }.compact
+      'start_sec' => seconds, 'end_sec' => end_sec, 'channel' => item['channel'], 'text' => text }.compact
   end
 
   def self.normalize_array_item(raw, direction: 'inbound')
-    sec = raw[0].is_a?(Array) ? raw[0].first : raw[0]
-    normalize_item({ 'start_sec' => sec.to_i, 'speaker' => raw[1], 'text' => raw[2] }, direction: direction)
+    sec = numeric_seconds(raw[0].is_a?(Array) ? raw[0].first : raw[0])
+    return unless raw.size >= 3 && !sec.nil?
+
+    normalize_item({ 'start_sec' => sec, 'speaker' => raw[1], 'text' => raw[2] }, direction: direction)
   end
 
   def self.speaker_for(value, direction: 'inbound')
@@ -182,22 +186,25 @@ class Telephony::CallTranscript
   end
 
   def self.seconds_for(item)
-    if item['start_sec'].present?
-      val = item['start_sec']
-      return numeric_seconds(val.is_a?(Array) ? val.first : val)
-    end
+    raw_sec = item.values_at('start_sec', 'startSec', 'start').find { |val| !val.nil? }
+    return numeric_seconds(raw_sec.is_a?(Array) ? raw_sec.first : raw_sec) unless raw_sec.nil?
 
     timestamp_to_seconds(item['timestamp'])
   end
 
-  def self.timestamp_to_seconds(timestamp)
-    return if timestamp.blank?
+  def self.valid_timestamp(timestamp)
+    timestamp.strip if timestamp.is_a?(String) && timestamp.strip.match?(Telephony::CallTranscriptLegacy::TIMESTAMP_PATTERN)
+  end
 
-    timestamp.to_s.split(':').map(&:to_i).reduce(0) { |total, part| (total * 60) + part }
+  def self.timestamp_to_seconds(timestamp)
+    clean = valid_timestamp(timestamp)
+    clean&.split(':')&.map(&:to_i)&.reduce(0) { |total, part| (total * 60) + part }
   end
 
   def self.numeric_seconds(value)
-    value.is_a?(Numeric) && value.finite? ? value : value.to_i
+    return value if value.is_a?(Numeric) && value.finite? && value >= 0
+
+    (value.include?('.') ? value.to_f : value.to_i) if value.is_a?(String) && value.strip.match?(/\A\d+(?:\.\d+)?\z/)
   end
 
   def self.timestamp_for(seconds)

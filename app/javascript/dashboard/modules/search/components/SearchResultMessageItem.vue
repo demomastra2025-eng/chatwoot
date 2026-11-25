@@ -78,15 +78,29 @@ const inboxIcon = computed(() => {
   return getInboxIconByType(channelType, medium);
 });
 
+const attachmentFileType = attachment =>
+  attachment.fileType ?? attachment.file_type;
+
+const hasAttachmentTranscript = attachment =>
+  Boolean(
+    attachment.transcribedText ||
+      attachment.transcribed_text ||
+      attachment.transcriptCorrupted ||
+      attachment.transcript_corrupted
+  );
+
+const isAttachmentTranscriptCorrupted = attachment =>
+  Boolean(attachment.transcriptCorrupted || attachment.transcript_corrupted);
+
 const fileAttachments = computed(() => {
   return props.attachments.filter(
-    attachment => attachment.fileType !== ATTACHMENT_TYPES.AUDIO
+    attachment => attachmentFileType(attachment) !== ATTACHMENT_TYPES.AUDIO
   );
 });
 
 const audioAttachments = computed(() => {
   return props.attachments.filter(
-    attachment => attachment.fileType === ATTACHMENT_TYPES.AUDIO
+    attachment => attachmentFileType(attachment) === ATTACHMENT_TYPES.AUDIO
   );
 });
 </script>
@@ -156,8 +170,13 @@ const audioAttachments = computed(() => {
             :show-transcribed-text="false"
             @click.prevent
           />
-          <div v-if="attachment.transcribedText" class="pt-2">
-            <TranscribedText :text="attachment.transcribedText" />
+          <div v-if="hasAttachmentTranscript(attachment)" class="pt-2">
+            <TranscribedText
+              :text="
+                attachment.transcribedText ?? attachment.transcribed_text ?? ''
+              "
+              :is-corrupted="isAttachmentTranscriptCorrupted(attachment)"
+            />
           </div>
         </div>
       </div>

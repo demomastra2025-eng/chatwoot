@@ -19,7 +19,7 @@ class MessageContentPresenter < SimpleDelegator
       custom_message = inbox.csat_config&.dig('message')
       custom_message.present? ? "#{custom_message} #{survey_link}" : I18n.t('conversations.survey.response', link: survey_link)
     else
-      content
+      ai_voice_transcript_turn? ? content_for_display : content
     end
   end
 

@@ -4,6 +4,7 @@ class Telephony::CallTranscriptSanitizer
   TRANSCRIPTION_KEYS = { text: 'text', items: 'transcript_items', summary: 'summary', topics: 'topics' }.freeze
   MESSAGE_DATA_KEYS = { text: 'transcript', items: 'transcript_items', summary: 'transcript_summary', topics: 'transcript_topics' }.freeze
   PAYLOAD_TRANSCRIPT_KEYS = %w[final_transcript finalTranscript transcript transcript_items transcriptItems items].freeze
+  AI_VOICE_TURN_TYPE = 'ai_voice_transcript_turn'
 
   class << self
     def sanitize_summary(summary)
@@ -11,7 +12,7 @@ class Telephony::CallTranscriptSanitizer
     end
 
     def raw_segments_artifact?(segments)
-      Array(segments).any? { |seg| Telephony::CallTranscriptSchema.raw_json_artifact?(segment_raw_text(seg)) }
+      Array(segments).any? { |seg| string_artifact?(segment_raw_text(seg)) }
     end
 
     def segment_raw_text(seg)
@@ -25,9 +26,8 @@ class Telephony::CallTranscriptSanitizer
     def sanitize_call_metadata(metadata, direction: 'inbound')
       return metadata unless metadata.is_a?(Hash)
 
-      eff_dir = effective_direction(metadata, direction)
       cleaned = metadata.deep_dup
-      sanitize_nested_recording!(cleaned, direction: eff_dir)
+      sanitize_nested_recording!(cleaned, direction: effective_direction(metadata, direction))
       sanitize_ai_voice!(cleaned['ai_voice']) if cleaned['ai_voice'].is_a?(Hash)
       cleaned['summary'] = '' if string_artifact?(cleaned['summary'])
       cleaned
@@ -44,8 +44,9 @@ class Telephony::CallTranscriptSanitizer
       tr
     end
 
-    def sanitize_message_data(raw_data, fallback_direction: 'inbound')
+    def sanitize_message_data(raw_data, fallback_direction: 'inbound', content: nil)
       return raw_data unless relevant_message_data?(raw_data)
+      return sanitize_ai_voice_turn(content: content, data: raw_data)[:data] if ai_voice_turn_data?(raw_data)
 
       data = raw_data.deep_dup
       eff_dir = effective_direction(data, data['call_direction'] || data['callDirection'], fallback: fallback_direction)
@@ -55,12 +56,13 @@ class Telephony::CallTranscriptSanitizer
       data
     end
 
+    delegate :sanitize_ai_voice_turn, :sanitize_ai_voice_turn_text, to: :'Telephony::AiVoice::TranscriptItemNormalizer'
+
     def sanitize_conversation_attributes(raw_attrs)
       return raw_attrs unless relevant_conversation_attributes?(raw_attrs)
 
       attrs = raw_attrs.deep_dup
-      attrs['summary'] = '' if string_artifact?(attrs['summary'])
-      attrs[:summary] = '' if string_artifact?(attrs[:summary])
+      [:summary, 'summary'].each { |k| attrs[k] = '' if string_artifact?(attrs[k]) }
       sanitize_ai_voice!(attrs['ai_voice']) if attrs['ai_voice'].is_a?(Hash)
       sanitize_nested_recording!(attrs, direction: 'inbound')
       attrs
@@ -70,19 +72,26 @@ class Telephony::CallTranscriptSanitizer
       raw = attachment.meta&.[]('transcribed_text').to_s
       return { transcribed_text: raw } unless attachment.audio? && string_artifact?(raw)
 
-      recover_audio_transcript(raw, direction: attachment.message&.outgoing? ? 'outbound' : 'inbound')
+      recovered = Telephony::CallTranscriptLegacy.recover(raw, direction: attachment.message&.outgoing? ? 'outbound' : 'inbound')
+      recovered ? { transcribed_text: recovered['text'] } : { transcribed_text: '', transcript_corrupted: true }
     end
 
     def relevant_message_data?(data)
-      data.is_a?(Hash) && (message_transcript_fields?(data) ||
+      data.is_a?(Hash) && (ai_voice_turn_data?(data) || message_transcript_fields?(data) ||
         hash_dig(data, 'recording', 'transcription').is_a?(Hash) || data['ai_voice'].is_a?(Hash))
+    end
+
+    def item_artifact?(item)
+      return string_artifact?(item) if item.is_a?(String)
+      return string_artifact?(item[2].to_s) if item.is_a?(Array)
+
+      item.is_a?(Hash) && string_artifact?(item['text'] || item[:text])
     end
 
     private
 
-    def recover_audio_transcript(raw, direction:)
-      recovered = Telephony::CallTranscriptLegacy.recover(raw, direction: direction)
-      recovered ? { transcribed_text: recovered['text'] } : { transcribed_text: '', transcript_corrupted: true }
+    def ai_voice_turn_data?(data)
+      data.is_a?(Hash) && (data['type'] || data[:type]).to_s == AI_VOICE_TURN_TYPE
     end
 
     def sanitize_nested_recording!(container, direction:)
@@ -110,19 +119,17 @@ class Telephony::CallTranscriptSanitizer
     end
 
     def sanitize_with_items!(target, items, keys, direction:)
-      return mark_corrupted!(target, keys) if items.any? { |item| item_artifact?(item) }
+      projected = items.map { |item| Telephony::AiVoice::TranscriptItemNormalizer.project_item(item) }
+      return mark_corrupted!(target, keys) if projected.any? { |item| item_artifact?(item) }
 
-      target[keys[:text]] = Telephony::CallTranscript.format(items, direction: direction) if string_artifact?(target[keys[:text]])
+      target[keys[:items]] = projected
+      target[keys[:text]] = Telephony::CallTranscript.format(projected, direction: direction) if string_artifact?(target[keys[:text]])
       scrub_summary_and_topics!(target, keys)
     end
 
     def recover_or_scrub_text!(target, keys, direction:)
-      raw_text = target[keys[:text]]
-      parsed = Telephony::CallTranscript.parse(raw_text, direction: direction)
-      if parsed['invalid_json'] || (parsed['text'].blank? && parsed['transcript_items'].empty?)
-        parsed = Telephony::CallTranscriptLegacy.recover(raw_text, direction: direction)
-      end
-      parsed ? apply_recovered!(target, parsed, keys) : mark_corrupted!(target, keys)
+      recovered = Telephony::CallTranscriptLegacy.recover_or_parse(target[keys[:text]], direction: direction)
+      recovered ? apply_recovered!(target, recovered, keys) : mark_corrupted!(target, keys)
     end
 
     def apply_recovered!(target, parsed, keys)
@@ -181,23 +188,19 @@ class Telephony::CallTranscriptSanitizer
       val = hash[key]
       return hash[key] = '' if string_artifact?(val)
       return hash[key] = scrub_turn_list(val) if val.is_a?(Array)
+      return unless val.is_a?(Hash)
 
-      hash[key] = {} if val.is_a?(Hash) && item_artifact?(val)
+      projected = Telephony::AiVoice::TranscriptItemNormalizer.project_item(val)
+      hash[key] = item_artifact?(projected) ? {} : projected
     end
 
     def scrub_turn_list(list)
-      list.any? { |item| item_artifact?(item) } ? [] : list
+      projected = list.map { |item| Telephony::AiVoice::TranscriptItemNormalizer.project_item(item) }
+      projected.any? { |item| item_artifact?(item) } ? [] : projected
     end
 
     def clean_topics(topics)
       Array(topics).reject { |topic| string_artifact?(topic) }
-    end
-
-    def item_artifact?(item)
-      return string_artifact?(item) if item.is_a?(String)
-      return string_artifact?(item[2].to_s) if item.is_a?(Array)
-
-      item.is_a?(Hash) && (string_artifact?(item['text'] || item[:text]) || string_artifact?(item['raw_text'] || item[:raw_text]))
     end
 
     def string_artifact?(value)

@@ -10,6 +10,7 @@ import TranslationToggle from 'dashboard/components-next/message/TranslationTogg
 import { MESSAGE_TYPES } from '../../constants';
 import { useMessageContext } from '../../provider.js';
 import { useTranslations } from 'dashboard/composables/useTranslations';
+import { isRawJsonTranscript } from '../../helpers/callTranscriptGuard';
 import {
   resolveWhatsappTemplateButtons,
   whatsappTemplateButtonIcon,
@@ -64,7 +65,24 @@ const { hasTranslations, translationContent } =
 
 const renderOriginal = ref(false);
 
+const isAiVoiceTranscriptTurn = computed(
+  () => contentAttributes.value?.data?.type === 'ai_voice_transcript_turn'
+);
+
+const isCorruptedAiVoiceTurn = computed(() => {
+  if (!isAiVoiceTranscriptTurn.value) return false;
+  const data = contentAttributes.value?.data || {};
+  return (
+    Boolean(data.transcriptCorrupted || data.transcript_corrupted) ||
+    isRawJsonTranscript(content.value)
+  );
+});
+
 const renderContent = computed(() => {
+  if (isCorruptedAiVoiceTurn.value) {
+    return '';
+  }
+
   if (renderOriginal.value) {
     return content.value;
   }
@@ -200,6 +218,7 @@ const flowResponseEntries = computed(() => {
 const isEmpty = computed(() => {
   return (
     !content.value &&
+    !isCorruptedAiVoiceTurn.value &&
     !attachments.value?.length &&
     !resolvedTemplateButtons.value.length &&
     !outgoingFlowCta.value &&
@@ -215,6 +234,7 @@ const telegramForwardedFrom = computed(() => {
 const hasBodyContent = computed(() =>
   Boolean(
     renderContent.value ||
+      isCorruptedAiVoiceTurn.value ||
       attachments.value?.length ||
       telegramForwardedFrom.value ||
       flowBooking.value ||
@@ -267,6 +287,13 @@ const handleSeeOriginal = () => {
           })
         }}
       </div>
+      <span
+        v-if="isCorruptedAiVoiceTurn"
+        data-testid="ai-voice-turn-transcript-fallback"
+        class="italic text-n-slate-11"
+      >
+        {{ $t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE') }}
+      </span>
       <span v-if="isEmpty" class="text-n-slate-11">
         {{ $t('CONVERSATION.NO_CONTENT') }}
       </span>

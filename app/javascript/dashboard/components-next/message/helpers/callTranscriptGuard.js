@@ -71,14 +71,47 @@ export const isRawJsonTranscript = value => {
   );
 };
 
+const TIMESTAMP_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
+
+const extractValidSeconds = value => {
+  const candidate = Array.isArray(value) ? value[0] : value;
+  if (
+    typeof candidate === 'number' &&
+    Number.isFinite(candidate) &&
+    candidate >= 0
+  ) {
+    return candidate;
+  }
+  if (
+    typeof candidate === 'string' &&
+    /^\d+(?:\.\d+)?$/.test(candidate.trim())
+  ) {
+    return Number(candidate);
+  }
+  return null;
+};
+
 const formatSeconds = rawSeconds => {
-  const num = Number(rawSeconds);
-  if (!Number.isFinite(num) || num < 0) return '';
+  const num = extractValidSeconds(rawSeconds);
+  if (num === null) return '';
 
   const total = Math.floor(num);
   const mins = String(Math.floor(total / 60)).padStart(2, '0');
   const secs = String(total % 60).padStart(2, '0');
   return `${mins}:${secs}`;
+};
+
+const isRecognizedSpeaker = rawSpeaker => {
+  const token = (rawSpeaker ?? '').toString().trim().toLowerCase();
+  return (
+    token === 'ai' ||
+    token === 'unknown' ||
+    token === 'говорящий' ||
+    CALLER_TOKENS.has(token) ||
+    CALLEE_TOKENS.has(token) ||
+    CLIENT_TOKENS.has(token) ||
+    OPERATOR_TOKENS.has(token)
+  );
 };
 
 const normalizeSpeaker = (
@@ -100,33 +133,66 @@ const normalizeSpeaker = (
   return 'unknown';
 };
 
+const hasValidTurnTiming = rawItem => {
+  const timingValues = [
+    rawItem.start_sec,
+    rawItem.startSec,
+    rawItem.start,
+    rawItem.end_sec,
+    rawItem.endSec,
+  ];
+  const secsValid = timingValues.every(
+    val =>
+      val === undefined || val === null || extractValidSeconds(val) !== null
+  );
+  if (!secsValid) return false;
+  if (rawItem.timestamp === undefined || rawItem.timestamp === null)
+    return true;
+  if (typeof rawItem.timestamp !== 'string') return false;
+  const trimmed = rawItem.timestamp.trim();
+  return !trimmed || TIMESTAMP_RE.test(trimmed);
+};
+
 const normalizeRecoveredTurn = (rawItem, options = {}) => {
+  const strict = Boolean(options.strict);
   if (Array.isArray(rawItem)) {
     if (rawItem.length < 3) return null;
-    const rawSec = Array.isArray(rawItem[0]) ? rawItem[0][0] : rawItem[0];
-    const text = (rawItem[2] ?? '').toString().trim();
+    const sec = extractValidSeconds(rawItem[0]);
+    const text = typeof rawItem[2] === 'string' ? rawItem[2].trim() : '';
     if (
       !text ||
       isRawJsonTranscript(text) ||
-      !Number.isFinite(Number(rawSec))
+      sec === null ||
+      (strict && !isRecognizedSpeaker(rawItem[1]))
     ) {
       return null;
     }
     return {
       speaker: normalizeSpeaker(rawItem[1], options),
-      timestamp: formatSeconds(rawSec),
+      timestamp: formatSeconds(sec),
       text,
     };
   }
 
   if (!rawItem || typeof rawItem !== 'object') return null;
 
-  const text = (rawItem.text ?? '').toString().trim();
+  const text = typeof rawItem.text === 'string' ? rawItem.text.trim() : '';
   if (!text || isRawJsonTranscript(text)) return null;
+  if (
+    strict &&
+    (!isRecognizedSpeaker(rawItem.speaker) || !hasValidTurnTiming(rawItem))
+  ) {
+    return null;
+  }
 
   const rawSec = rawItem.startSec ?? rawItem.start_sec ?? rawItem.start;
+  const cleanTs =
+    typeof rawItem.timestamp === 'string' &&
+    TIMESTAMP_RE.test(rawItem.timestamp.trim())
+      ? rawItem.timestamp.trim()
+      : '';
   const timestamp =
-    rawItem.timestamp?.toString()?.trim() ||
+    cleanTs ||
     (rawSec !== undefined && rawSec !== null ? formatSeconds(rawSec) : '');
 
   const normalized = {
@@ -187,7 +253,7 @@ export const recoverStructuredTranscript = (rawText, options = {}) => {
     if (!Array.isArray(rawTurns) || rawTurns.length === 0) return null;
 
     const turns = rawTurns
-      .map(item => normalizeRecoveredTurn(item, options))
+      .map(item => normalizeRecoveredTurn(item, { ...options, strict: true }))
       .filter(Boolean);
     if (turns.length !== rawTurns.length) return null;
 

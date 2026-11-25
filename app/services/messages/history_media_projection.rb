@@ -4,7 +4,7 @@ class Messages::HistoryMediaProjection
     'telegram_unavailable_attachments' => %w[kind filename content_type fetch_state]
   }.freeze
 
-  def self.call(value, fallback_direction = 'inbound')
+  def self.call(value, fallback_direction = 'inbound', content = nil)
     attributes = value.is_a?(String) ? JSON.parse(value) : value
     return attributes unless attributes.is_a?(Hash)
 
@@ -12,18 +12,22 @@ class Messages::HistoryMediaProjection
       fields = PUBLIC_FIELDS[key.to_s]
       result[key] = fields ? project_entry(entry, fields) : entry
     end
-    sanitize_transcript_data!(projected, fallback_direction: fallback_direction)
+    sanitize_transcript_data!(projected, fallback_direction: fallback_direction, content: content)
   rescue JSON::ParserError
     {}
   end
 
-  def self.sanitize_transcript_data!(projected, fallback_direction:)
+  def self.sanitize_transcript_data!(projected, fallback_direction:, content:)
     if projected['data'].is_a?(Hash)
-      projected['data'] = Telephony::CallTranscript.sanitize_message_data(projected['data'], fallback_direction: fallback_direction)
+      projected['data'] = Telephony::CallTranscript.sanitize_message_data(
+        projected['data'], fallback_direction: fallback_direction, content: content
+      )
     elsif projected[:data].is_a?(Hash)
       stringified = projected[:data].deep_stringify_keys
       if Telephony::CallTranscriptSanitizer.relevant_message_data?(stringified)
-        projected[:data] = Telephony::CallTranscript.sanitize_message_data(stringified, fallback_direction: fallback_direction)
+        projected[:data] = Telephony::CallTranscript.sanitize_message_data(
+          stringified, fallback_direction: fallback_direction, content: content
+        )
       end
     end
     projected

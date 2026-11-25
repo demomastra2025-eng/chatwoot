@@ -168,4 +168,58 @@ RSpec.describe 'Public history media metadata', type: :request do
     expect(doc.push_event_data).to include(file_purged: true, parsed_text: '{"invoice_id":42}', transcribed_text: '["line1"]')
     expect(doc.push_event_data).not_to have_key(:transcript_corrupted)
   end
+
+  it 'scrubs legacy persisted ai_voice_transcript_turn raw JSON across content_for_display, projection, REST, and events' do
+    double_encoded = "Ответ модели: #{JSON.generate(JSON.generate({ 'текст' => 'Здравствуйте' }))}"
+    legacy_turn = create(
+      :message,
+      account: message.account, conversation: message.conversation, inbox: message.inbox,
+      message_type: :incoming, content_type: :text, content: double_encoded,
+      content_attributes: {
+        'data' => {
+          'type' => 'ai_voice_transcript_turn', 'speaker' => 'caller', 'turn_index' => 1, 'final' => true,
+          'items' => [{ 'speaker' => 'caller', 'text' => double_encoded, 'final' => true }]
+        }
+      }
+    )
+
+    expect(legacy_turn.content_for_display).to eq('')
+    expect(Messages::HistoryMediaProjection.call(legacy_turn.content_attributes)['data']).to include('items' => [], 'transcript_corrupted' => true)
+
+    admin = create(:user, account: message.account, role: :administrator)
+    get "/api/v1/accounts/#{message.account_id}/conversations/#{message.conversation.display_id}/messages", headers: admin.create_new_auth_token
+
+    expect(response).to have_http_status(:success)
+    expect(response.body).not_to include('Ответ модели', 'Здравствуйте')
+    turn_json = response.parsed_body['payload'].find { |m| m['id'] == legacy_turn.id }
+    expect(turn_json).to include('content' => '', 'content_attributes' => { 'data' => hash_including('items' => [], 'transcript_corrupted' => true) })
+    events = [legacy_turn.push_event_data, legacy_turn.external_push_event_data, legacy_turn.webhook_push_event_data, legacy_turn.webhook_data]
+    expect(events.to_json).not_to include('Ответ модели', 'Здравствуйте')
+  end
+
+  it 'guards malformed legacy items containers without NoMethodError and preserves startSec=65 in message history' do
+    malformed_msg = create(
+      :message,
+      account: message.account, conversation: message.conversation, inbox: message.inbox,
+      message_type: :incoming, content_type: :voice_call, content: 'Voice Call',
+      content_attributes: { 'data' => { 'transcript' => '{"items":[{"speaker":"caller","start_sec":true,"text":"Алло"}]}' } }
+    )
+    valid_65_msg = create(
+      :message,
+      account: message.account, conversation: message.conversation, inbox: message.inbox,
+      message_type: :incoming, content_type: :voice_call, content: 'Voice Call',
+      content_attributes: { 'data' => { 'transcript' => '{"items":[{"speaker":"caller","startSec":65,"text":"Алло"}]}' } }
+    )
+
+    admin = create(:user, account: message.account, role: :administrator)
+    get "/api/v1/accounts/#{message.account_id}/conversations/#{message.conversation.display_id}/messages", headers: admin.create_new_auth_token
+
+    expect(response).to have_http_status(:success)
+    malformed_data = response.parsed_body['payload'].find { |m| m['id'] == malformed_msg.id }.dig('content_attributes', 'data')
+    expect(malformed_data).to include('transcript' => '', 'transcript_corrupted' => true)
+
+    valid_data = response.parsed_body['payload'].find { |m| m['id'] == valid_65_msg.id }.dig('content_attributes', 'data')
+    expect(valid_data['transcript']).to eq('[01:05] Клиент: Алло')
+    expect(valid_data['transcript_corrupted']).to be_nil
+  end
 end

@@ -109,7 +109,13 @@ class Telephony::CallTranscriptSchema
 
     def segment_artifact_in_hash?(data)
       raw_items = data.values_at('transcript_items', 'items', 'dialogue_turns').compact.flatten(1)
-      raw_items.any? { |item| raw_json_artifact?(extract_raw_item_text(item)) }
+      raw_items.any? { |item| raw_json_artifact?(extract_raw_item_text(item)) || invalid_decoded_item_timing?(item) }
+    end
+
+    def invalid_decoded_item_timing?(item)
+      return Telephony::CallTranscriptLegacy.extract_seconds_value(item[0]).nil? if item.is_a?(Array)
+
+      item.respond_to?(:to_h) && !Telephony::CallTranscriptLegacy.valid_item_timing?(item.to_h.stringify_keys)
     end
 
     def extract_raw_item_text(item)
@@ -214,8 +220,8 @@ class Telephony::CallTranscriptSchema
     end
 
     def valid_structured_timestamp?(item)
-      sec = item['start_sec']
-      sec.nil? ? item['timestamp'].to_s.match?(/\A\d{1,2}:\d{2}(?::\d{2})?\z/) : (sec.is_a?(Numeric) && sec.finite? && sec >= 0)
+      Telephony::CallTranscriptLegacy.valid_item_timing?(item) &&
+        (!item['start_sec'].nil? || item['timestamp'].to_s.strip.match?(Telephony::CallTranscriptLegacy::TIMESTAMP_PATTERN))
     end
   end
 end

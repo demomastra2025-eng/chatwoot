@@ -1149,6 +1149,39 @@ RSpec.describe 'Internal Voice AI Event and Finalize API', type: :request do
     expect(data.dig('ai_voice', 'state')).to eq('completed')
   end
 
+  it 'scrubs double-encoded raw JSON caller turns during finalize timeline sync and marks ai_voice_transcript_turn corrupted' do
+    create_voice_call_message!
+    double_encoded_caller = "Ответ модели: #{JSON.generate(JSON.generate({ 'текст' => 'Здравствуйте' }))}"
+    payload = finalize_payload_for('evt-finalize-corrupted-caller-1').merge(
+      final_transcript: [
+        { speaker: 'assistant', text: '{"response":"Добрый день, слушаю вас"}', at: Time.current.iso8601 },
+        { speaker: 'caller', text: double_encoded_caller, at: 1.second.from_now.iso8601 }
+      ]
+    )
+
+    with_modified_env(ONELINK_AI_VOICE_INTERNAL_TOKEN: 'voice-secret') do
+      post '/internal/voice/ai/finalize',
+           params: payload,
+           headers: { 'Authorization' => 'Bearer voice-secret', 'X-Idempotency-Key' => payload[:event_id] },
+           as: :json
+    end
+    expect(response).to have_http_status(:ok)
+
+    turns = conversation.messages.where('source_id LIKE ?', "ai_voice_turn:#{call_session.external_call_ref}:%").order(:id)
+    expect(turns.map(&:content)).to eq(['Добрый день, слушаю вас', ''])
+    expect(turns.first.content_attributes.dig('data', 'items').pluck('text')).to eq(['Добрый день, слушаю вас'])
+    expect(turns.second.content_attributes['data']).to include('items' => [], 'transcript_corrupted' => true)
+
+    admin = create(:user, account: account, role: :administrator)
+    get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages", headers: admin.create_new_auth_token
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include('Ответ модели', 'Здравствуйте', 'raw_text')
+    corrupted_payload = response.parsed_body['payload'].find { |m| m['id'] == turns.second.id }
+    expect(corrupted_payload).to include(
+      'content' => '', 'content_attributes' => { 'data' => hash_including('items' => [], 'transcript_corrupted' => true) }
+    )
+  end
+
   def enable_workspace_post_call_faq!
     Captain::AccountSettings.new(account).update!('faq' => { 'generate_from_resolved' => true })
   end

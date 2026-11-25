@@ -130,6 +130,34 @@ RSpec.describe 'Telephony Calls API', type: :request do
       expect(response.parsed_body['additional_attributes']).to include('summary' => '', 'telephony_provider' => 'sipuni')
       expect([conv.push_event_data, conv.webhook_data].to_json).not_to include('conv_leak')
     end
+
+    it 'preserves readable AI Voice dialog turns normalized from Captain JSON while omitting internal raw_text' do
+      caller_turn = { 'speaker' => 'caller', 'text' => 'Алло', 'final' => true, 'at' => '2026-10-20T10:00:01Z' }
+      ai_turn = Telephony::AiVoice::TranscriptItemNormalizer.call(
+        'speaker' => 'ai', 'text' => '{"response":"Добрый день"}', 'final' => true, 'at' => '2026-10-20T10:00:02Z'
+      )
+      normal_ai_call = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_inbox,
+        number_binding: voice_inbox.telephony_number_binding,
+        external_call_ref: 'ai-voice-normal-dialog-1',
+        metadata: {
+          'ai_voice' => {
+            'enabled' => true,
+            'final_transcript' => [caller_turn, { 'speaker' => 'ai', 'text' => '{"response":"Добрый день"}' }],
+            'transcript' => { 'final_items' => [caller_turn, ai_turn] }
+          }
+        }
+      )
+
+      get "/api/v1/accounts/#{account.id}/telephony/calls/#{normal_ai_call.external_call_ref}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include('raw_text', 'structured_response', '{"response"')
+      ai_meta = response.parsed_body.dig('payload', 'metadata', 'ai_voice')
+      expect(ai_meta.dig('transcript', 'final_items').pluck('text')).to eq(['Алло', 'Добрый день'])
+      expect(ai_meta['final_transcript'].pluck('text')).to eq(['Алло', 'Добрый день'])
+    end
   end
 
   describe 'GET /api/v1/accounts/:account_id/telephony/calls/operator_activity' do
