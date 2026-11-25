@@ -8,7 +8,10 @@ class Captain::Knowledge::Graph::CatalogSyncService
   def self.resolve_specialist_identity(account, name_parts)
     full_name = name_parts.join(' ')
     default_aliases = [name_parts.first, name_parts.first(2).join(' ')].uniq
-    resource = match_specialist_resource(account.scheduling_resources.to_a, full_name)
+    matched = match_specialist_resource(account.scheduling_resources.to_a, full_name)
+    return :ambiguous if matched == :ambiguous
+
+    resource = matched unless matched == :not_found
     return [full_name, default_aliases, resource&.id, false] unless resource&.public_display_name_overridden?
 
     display_name = resource.public_display_name
@@ -22,7 +25,7 @@ class Captain::Knowledge::Graph::CatalogSyncService
       matches = resources.select(&matcher)
       return unique_or_active_specialist(matches) if matches.any?
     end
-    nil
+    :not_found
   end
 
   def self.specialist_match_tiers(key, tokens)
@@ -38,7 +41,14 @@ class Captain::Knowledge::Graph::CatalogSyncService
     return matches.first if matches.one?
 
     active = matches.select { |res| res.active? && !res.deleted_from_scheduling? }
-    active.one? ? active.first : shared_overridden_specialist(matches)
+    return active.first if active.one? && unambiguous_active_specialist?(matches)
+
+    shared_overridden_specialist(matches) || :ambiguous
+  end
+
+  def self.unambiguous_active_specialist?(matches)
+    matches.map { |res| Captain::Knowledge::Graph::Stemmer.normalize_key(res.name) }.uniq.one? ||
+      matches.none?(&:public_display_name_overridden?)
   end
 
   def self.shared_overridden_specialist(matches)
@@ -54,7 +64,9 @@ class Captain::Knowledge::Graph::CatalogSyncService
 
   def self.partial_internal_tokens_match?(resource, tokens)
     res_tokens = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name).split('_')
-    tokens.size >= 2 && res_tokens.size >= 2 && res_tokens.first(2).sort == tokens.first(2).sort
+    return false unless tokens.size >= 2 && res_tokens.size >= 2
+
+    res_tokens.first(2).sort == tokens.first(2).sort || (tokens.uniq.size >= 2 && (tokens - res_tokens).empty?)
   end
 
   def initialize(account)

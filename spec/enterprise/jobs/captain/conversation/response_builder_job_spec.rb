@@ -3152,6 +3152,37 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         expect(conversation.reload).to be_pending
         expect(conversation.messages.where(private: true)).to be_empty
       end
+
+      it 'P2-1 (R5): aborts fallback transition inside lock when marker is cleared right before entering handoff lock' do
+        trigger_message = conversation.messages.incoming.last
+        expected_gen = conversation.captain_control_generation
+        marker = {
+          'incoming_message_id' => trigger_message.id, 'control_generation' => expected_gen,
+          'handoff_reason' => 'Cleared right before lock', 'handoff_token' => 'tok-r5-p21', 'agent_id' => assistant.id
+        }
+        reply = create(
+          :message, conversation: conversation, account: account, inbox: inbox, sender: assistant,
+                    message_type: :outgoing, content: 'Передаю специалисту.',
+                    additional_attributes: { 'captain_pending_handoff' => marker }
+        )
+        job = described_class.new(conversation, assistant, expected_last_message_id: trigger_message.id, expected_control_generation: expected_gen)
+
+        cleared_before_lock = false
+        allow(job).to receive(:with_response_persistence_lock).and_wrap_original do |method, **kwargs, &block|
+          unless cleared_before_lock
+            cleared_before_lock = true
+            reply.update!(additional_attributes: reply.additional_attributes.except('captain_pending_handoff'))
+          end
+          method.call(**kwargs, &block)
+        end
+
+        expect(conversation.reload).to be_pending
+        expect { job.send(:finalize_exhausted_post_reply_handoff!, described_class::PostReplyHandoffError.new('exhausted')) }.not_to raise_error
+        expect(cleared_before_lock).to be(true)
+        expect(conversation.reload).to be_pending
+        expect(conversation.status_transitions.where(to_status: 'open')).to be_empty
+        expect(conversation.messages.where(private: true)).to be_empty
+      end
     end
   end
 

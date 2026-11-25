@@ -437,5 +437,218 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       expect(sergeevich_node.evidence_response_ids).not_to include(faq.id)
       expect(specialists.flat_map(&:search_stems).join(' ')).not_to include('иванов', 'петрович', 'сергеевич')
     end
+
+    it 'P1 (R5): skips ambiguous partial specialist match without leaking internal name while keeping unknown specialists' do
+      create(
+        :scheduling_resource,
+        account: account, name: 'Иванов Иван Петрович', specialty: 'хирург', active: true,
+        custom_attributes: { 'public_display_name' => 'Алексей' }
+      )
+      create(
+        :scheduling_resource,
+        account: account, name: 'Иванов Иван Сергеевич', specialty: 'уролог', active: true,
+        custom_attributes: { 'public_display_name' => 'Дмитрий' }
+      )
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      expect(Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(account, %w[Иванов Иван])).to eq(:ambiguous)
+      expect(Captain::Knowledge::Graph::CatalogSyncService.match_specialist_resource(account.scheduling_resources.to_a, 'Сидоров Пётр'))
+        .to eq(:not_found)
+
+      ambiguous_faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Кто ведёт приём по субботам?',
+        answer: 'RU: По субботам принимают врач Иванов Иван и невролог Сидоров Пётр в каб. №204.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(ambiguous_faq)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist')
+                           .where('source_id IS NULL OR source_id != ?', crm_resource.id)
+      expect(specialists.pluck(:canonical_name)).to contain_exactly('Алексей', 'Дмитрий', 'Сидоров Пётр')
+      expect(specialists.flat_map(&:aliases)).not_to include('Иванов', 'Иванов Иван')
+      expect(specialists.flat_map(&:search_stems).join(' ')).not_to include('иванов', 'иван')
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Иванов Иван')[:matched]).to be(false)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Сидоров Пётр')[:matched]).to be(true)
+    end
+
+    it 'P2-2 (R5): removes stale catalog price_kzt from dual-backed edge and verified facts when catalog source is removed' do
+      echo_service = create(:scheduling_service, account: account, name: 'УЗИ сердца (ЭхоКГ)', base_price: 20_000, duration_min: 30, active: true)
+      specialist_res = create(:scheduling_resource, account: account, name: 'Касымова Алия Сериковна', specialty: 'кардиолог', active: true)
+      price_row = create(:scheduling_service_price, account: account, resource: specialist_res, service: echo_service, price: 25_000)
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Кто проводит ЭхоКГ?',
+        answer: 'RU: УЗИ сердца (ЭхоКГ) проводит кардиолог Касымова Алия Сериковна по предварительной записи.'
+      )
+
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      spec_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: specialist_res.id)
+      svc_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Service', source_id: echo_service.id)
+      edge = account.captain_knowledge_edges.find_by!(source_node_id: spec_node.id, target_node_id: svc_node.id, relation_type: 'performs_service')
+      expect(edge.public_properties).to eq('price_kzt' => 25_000)
+      expect(edge.evidence_response_ids).to eq([faq.id])
+
+      price_row.destroy!
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      expect(edge.reload).to have_attributes(
+        catalog_backed?: false, evidence_response_ids: [faq.id], public_properties: {}, attributes_data: {}
+      )
+      expect(edge.properties.to_json).not_to include('price_kzt', '25000')
+
+      subgraph = described_class.new(account: account, assistant: assistant).call(query: 'Касымова ЭхоКГ')
+      rel = subgraph[:verified_facts].find { |f| f[:canonical_name] == 'Касымова Алия Сериковна' }[:relations]
+                                     .find { |r| r[:relation] == 'performs_service' && r[:entity_name] == 'УЗИ сердца (ЭхоКГ)' }
+      expect([subgraph[:matched], rel.present?, rel&.key?(:properties)]).to eq([true, true, false])
+      expect(subgraph[:verified_facts].to_json).not_to include('25000', '"price_kzt"')
+    end
+
+    it 'P2-3 (R5): preserves both FAQ sources on concurrent/interleaved edge upserts and subsequent catalog removal' do
+      echo_service = create(:scheduling_service, account: account, name: 'ЭКГ', base_price: 5000, duration_min: 15, active: true)
+      specialist_res = create(:scheduling_resource, account: account, name: 'Омаров Тимур Болатович', specialty: 'кардиолог', active: true)
+      price_row = create(:scheduling_service_price, account: account, resource: specialist_res, service: echo_service, price: 6000)
+      faq_one = create(:captain_assistant_response, account: account, assistant: assistant, status: :pending,
+                                                    question: 'ЭКГ 1?', answer: 'RU: ЭКГ делает Омаров Тимур Болатович.')
+      faq_two = create(:captain_assistant_response, account: account, assistant: assistant, status: :pending,
+                                                    question: 'ЭКГ 2?', answer: 'RU: Запись на ЭКГ к врачу Омаров Тимур Болатович.')
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      spec_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: specialist_res.id)
+      svc_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Service', source_id: echo_service.id)
+      stale_edge = account.captain_knowledge_edges.find_by!(
+        source_node_id: spec_node.id, target_node_id: svc_node.id, relation_type: 'performs_service'
+      )
+
+      upserter_one = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+      upserter_two = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+
+      # Stale pre-loaded edge instance passed to catalog pruning must reload under lock and keep concurrently added FAQ:
+      stale_without_faqs = Captain::KnowledgeEdge.instantiate(stale_edge.attributes.merge('properties' => { '_catalog_backed' => true }))
+      upserter_one.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: faq_one.id)
+      price_row.destroy!
+      upserter_two.send(:strip_catalog_backing_from_edge!, stale_without_faqs)
+      expect(stale_edge.reload.catalog_backed?).to be(false)
+      expect(stale_edge.evidence_response_ids).to eq([faq_one.id])
+
+      # Interleaved read-modify-write via find_or_initialize_by preserves both FAQs on existing edge:
+      injected = false
+      allow(Captain::KnowledgeEdge).to receive(:find_or_initialize_by).and_wrap_original do |method, *args|
+        candidate = method.call(*args)
+        unless injected
+          injected = true
+          upserter_two.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: faq_two.id)
+        end
+        candidate
+      end
+      merged_edge = upserter_one.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: faq_one.id)
+      expect(merged_edge.reload.evidence_response_ids).to contain_exactly(faq_one.id, faq_two.id)
+    end
+  end
+
+  describe 'P2-3 (R5) two-session PostgreSQL FOR UPDATE edge serialization', :non_transactional do
+    self.use_transactional_tests = false
+
+    def with_two_session_clinic
+      clinic = create(:account, name: 'R5 Two-Session KG Clinic')
+      bot = create(:captain_assistant, account: clinic)
+      svc = create(:scheduling_service, account: clinic, name: 'Холтер', base_price: 12_000, duration_min: 30, active: true)
+      doc = create(:scheduling_resource, account: clinic, name: 'Бекова Дана Ерлановна', specialty: 'кардиолог', active: true)
+      create(:scheduling_service_price, account: clinic, resource: doc, service: svc, price: 14_000)
+      faq_a = create(:captain_assistant_response, account: clinic, assistant: bot, status: :pending,
+                                                  question: 'Холтер А?', answer: 'RU: Холтер ставит Бекова Дана Ерлановна.')
+      faq_b = create(:captain_assistant_response, account: clinic, assistant: bot, status: :pending,
+                                                  question: 'Холтер Б?', answer: 'RU: Запись на Холтер к Бекова Дана Ерлановна.')
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(clinic)
+      spec_node = clinic.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: doc.id)
+      svc_node = clinic.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Service', source_id: svc.id)
+      yield(clinic, spec_node, svc_node, faq_a, faq_b)
+    ensure
+      purge_two_session_clinic!(clinic&.id)
+    end
+
+    def purge_two_session_clinic!(clinic_id)
+      return unless clinic_id
+
+      [Captain::KnowledgeEdge, Captain::KnowledgeNode, Captain::AssistantResponse,
+       Scheduling::ServicePrice, Scheduling::Resource, Scheduling::Service, Captain::Assistant].each do |klass|
+        klass.where(account_id: clinic_id).delete_all
+      end
+      Account.where(id: clinic_id).delete_all
+    end
+
+    it 'serializes two concurrent PostgreSQL sessions adding different FAQs to the same catalog-backed edge' do
+      with_two_session_clinic do |clinic, spec_node, svc_node, faq_a, faq_b|
+        lock_acquired = Queue.new
+        allow_commit = Queue.new
+        first_upserter = Captain::Knowledge::Graph::UpsertService.new(account: clinic, visibility: :general)
+        second_upserter = Captain::Knowledge::Graph::UpsertService.new(account: clinic, visibility: :general)
+        allow(first_upserter).to receive(:merge_edge_source!).and_wrap_original do |method, *args, **kwargs|
+          lock_acquired << true
+          allow_commit.pop
+          method.call(*args, **kwargs)
+        end
+
+        t1 = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            first_upserter.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: faq_a.id)
+          end
+        end
+        lock_acquired.pop
+        t2 = Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            second_upserter.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: faq_b.id)
+          end
+        end
+        sleep 0.05
+        allow_commit << true
+        [t1, t2].each(&:join)
+
+        edge = clinic.captain_knowledge_edges.find_by!(
+          source_node_id: spec_node.id, target_node_id: svc_node.id, relation_type: 'performs_service'
+        )
+        expect(edge).to have_attributes(catalog_backed?: true, public_properties: { 'price_kzt' => 14_000 })
+        expect(edge.evidence_response_ids).to contain_exactly(faq_a.id, faq_b.id)
+      end
+    end
+
+    it 'retries RecordNotUnique across two concurrent PostgreSQL sessions on initial edge insert and preserves both FAQs' do
+      with_two_session_clinic do |clinic, spec_node, svc_node, faq_a, faq_b|
+        clinic.captain_knowledge_edges.where(source_node_id: spec_node.id, target_node_id: svc_node.id).delete_all
+        both_locked_nil = Queue.new
+        proceed_insert = Queue.new
+        upserters = Array.new(2) { Captain::Knowledge::Graph::UpsertService.new(account: clinic, visibility: :general) }
+        upserters.each do |ups|
+          seen = false
+          allow(ups).to receive(:lock_edge_for_upsert).and_wrap_original do |m, *a|
+            res = m.call(*a)
+            unless seen
+              seen = true
+              both_locked_nil << true
+              proceed_insert.pop
+            end
+            res
+          end
+        end
+        threads = upserters.zip([faq_a.id, faq_b.id]).map do |ups, rid|
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do
+              ups.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: rid)
+            end
+          end
+        end
+        2.times { both_locked_nil.pop }
+        2.times { proceed_insert << true }
+        threads.each(&:join)
+
+        recreated = clinic.captain_knowledge_edges.find_by!(
+          source_node_id: spec_node.id, target_node_id: svc_node.id, relation_type: 'performs_service'
+        )
+        expect(recreated.evidence_response_ids).to contain_exactly(faq_a.id, faq_b.id)
+      end
+    end
   end
 end

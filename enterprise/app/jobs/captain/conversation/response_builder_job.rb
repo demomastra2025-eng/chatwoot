@@ -315,7 +315,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   rescue StandardError => e
     log_error(e)
     next_step = apply_fallback_post_reply_handoff_transition!(@created_outgoing_message)
-    return clear_pending_post_reply_handoff_marker!(@created_outgoing_message) if next_step == :settled
+    return clear_pending_post_reply_handoff_marker!(@created_outgoing_message) if next_step.in?(%i[settled already_completed])
 
     raise PostReplyHandoffError, e.message
   end
@@ -347,18 +347,13 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     latest_id.to_i > @expected_last_message_id.to_i
   end
 
-  def apply_fallback_post_reply_handoff_transition!(message)
+  def apply_fallback_post_reply_handoff_transition!(message, fallback_marker = nil)
+    guard = live_handoff_marker_guard(message, fallback_marker)
     result = bot_handoff_with_activity_reason(
-      handoff_reason_for('v2_handoff_after_reply'),
-      **handoff_context_for('v2_handoff_after_reply')
-    ) do
-      try_mark_pending_post_reply_handoff_transition_applied!(message)
-    end
-    if result == :applied
-      remember_snapshot_transition_applied!
-      record_staff_handoff
-      return :retry_note
-    end
+      handoff_reason_for('v2_handoff_after_reply'), **handoff_context_for('v2_handoff_after_reply'), guard: guard
+    ) { try_mark_pending_post_reply_handoff_transition_applied!(message) }
+    return :already_completed if result == :already_completed
+    return finish_applied_fallback_handoff! if result == :applied
 
     fallback_non_applied_step
   rescue Captain::Conversation::ControlGenerationStaleError => e
@@ -367,6 +362,18 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   rescue StandardError => e
     log_error(e)
     :retry_all
+  end
+
+  def live_handoff_marker_guard(message, fallback_marker)
+    return unless message&.persisted? || fallback_marker.present?
+
+    -> { fresh_pending_handoff_marker(message, fallback_marker).present? }
+  end
+
+  def finish_applied_fallback_handoff!
+    remember_snapshot_transition_applied!
+    record_staff_handoff
+    :retry_note
   end
 
   def fallback_non_applied_step
@@ -477,7 +484,8 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     fresh_marker = fresh_pending_handoff_marker(message, marker)
     return finish_already_completed_post_reply_handoff! if fresh_marker.blank?
 
-    next_step = handoff_transition_applied?(fresh_marker) ? :retry_note : apply_fallback_post_reply_handoff_transition!(message)
+    next_step = handoff_transition_applied?(fresh_marker) ? :retry_note : apply_fallback_post_reply_handoff_transition!(message, fresh_marker)
+    return finish_already_completed_post_reply_handoff! if next_step == :already_completed
     return settle_resumed_post_reply_handoff!(message, result: false) if next_step == :settled
 
     raise PostReplyHandoffError, error.message
@@ -525,10 +533,11 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   def fresh_pending_handoff_marker(message, fallback_marker)
     return fallback_marker unless message&.persisted?
 
-    attrs = Message.where(id: message.id).pick(:additional_attributes)
-    return fallback_marker if attrs.nil? && !Message.exists?(id: message.id)
+    row = Message.uncached { Message.where(id: message.id).pick(:id, :additional_attributes) }
+    return fallback_marker unless row
 
-    pending_handoff_marker_from(attrs)
+    marker = pending_handoff_marker_from(row[1])
+    marker if marker && matching_pending_post_reply_handoff?(marker)
   end
 
   def complete_pending_handoff_note_only!
@@ -661,7 +670,8 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     fresh_marker = fresh_pending_handoff_marker(msg, marker)
     return :already_completed if fresh_marker.blank?
 
-    step = apply_fallback_post_reply_handoff_transition!(msg) if @conversation.reload.pending?
+    step = apply_fallback_post_reply_handoff_transition!(msg, fresh_marker) if @conversation.reload.pending?
+    return :already_completed if step == :already_completed
     return :pending if @conversation.reload.pending?
     return :settled unless final_handoff_note_required?(fresh_marker, step)
 
@@ -1189,28 +1199,25 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     end
   end
 
-  def bot_handoff_with_activity_reason(reason = handoff_activity_reason, status_reason: handoff_status_reason, reason_type: nil, audit: {}, &)
+  def bot_handoff_with_activity_reason(reason = handoff_activity_reason, status_reason: handoff_status_reason, reason_type: nil,
+                                       audit: {}, guard: nil, &)
     source = status_reason.present? ? 'captain' : 'system'
-    handoff = lambda do
-      with_response_persistence_lock(stage: 'response_handoff') do
-        result = @conversation.bot_handoff!(
-          status_reason: status_reason,
-          actor: response_assistant,
-          source: source,
-          fence: current_response_fence,
-          audit: audit,
-          &
-        )
-        result
-      end
-    end
+    handoff = -> { execute_locked_bot_handoff(status_reason: status_reason, source: source, audit: audit, guard: guard, &) }
     return handoff.call if reason.blank?
 
     @conversation.with_captain_activity_context(
-      reason: reason,
-      reason_type: reason_type || (v2_handoff_tool_fired? ? :tool : :inference),
-      &handoff
+      reason: reason, reason_type: reason_type || (v2_handoff_tool_fired? ? :tool : :inference), &handoff
     )
+  end
+
+  def execute_locked_bot_handoff(status_reason:, source:, audit:, guard:, &)
+    with_response_persistence_lock(stage: 'response_handoff') do
+      next :already_completed if guard && !guard.call
+
+      @conversation.bot_handoff!(
+        status_reason: status_reason, actor: response_assistant, source: source, fence: current_response_fence, audit: audit, &
+      )
+    end
   end
 
   def current_response_fence

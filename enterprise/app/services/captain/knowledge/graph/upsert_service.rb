@@ -41,6 +41,7 @@ class Captain::Knowledge::Graph::UpsertService
     obs = Array(meta['source_observations']).reject { |item| item['source_key'].to_s.start_with?('scheduling_') }
     ids = Array(meta['evidence_response_ids']).map(&:to_i)
     prune_catalog_edges!(node)
+    node.incoming_edges.find_each { |edge| strip_catalog_backing_from_edge!(edge) }
 
     if obs.empty? && ids.empty?
       node.destroy!
@@ -123,46 +124,101 @@ class Captain::Knowledge::Graph::UpsertService
 
   def persist_upserted_edge(triplet, response_id, properties, retried: false)
     edge = Captain::KnowledgeEdge.find_or_initialize_by(triplet)
-    apply_edge_backing!(edge, catalog: edge.catalog_backed? || response_id.nil?,
-                              resp_ids: (edge.evidence_response_ids + [response_id]).compact.map(&:to_i).uniq,
-                              extra_props: properties)
-    edge.tap(&:save!)
+    Captain::KnowledgeEdge.transaction(requires_new: true) do
+      edge = lock_edge_for_upsert(edge, triplet)
+      merge_edge_source!(edge, response_id: response_id, extra_props: properties)
+      edge.tap(&:save!)
+    end
   rescue ActiveRecord::RecordNotUnique
     raise if retried
 
     persist_upserted_edge(triplet, response_id, properties, retried: true)
   end
 
-  def apply_edge_backing!(edge, catalog:, resp_ids:, extra_props: {})
-    props = edge.public_properties.merge(extra_props.to_h.deep_stringify_keys)
-    props['_catalog_backed'] = true if catalog
-    props['_evidence_response_ids'] = resp_ids if resp_ids.any?
-    edge.evidence_response_id = catalog ? nil : resp_ids.first
-    edge.properties = props
+  def lock_edge_for_upsert(edge, triplet)
+    Captain::KnowledgeEdge.uncached { Captain::KnowledgeEdge.lock.find_by(triplet) } ||
+      (edge.persisted? ? Captain::KnowledgeEdge.new(triplet) : edge)
   end
 
-  def strip_catalog_backing_from_edge!(edge)
-    return unless edge.catalog_backed?
+  def merge_edge_source!(edge, response_id:, extra_props: {})
+    source_props = edge_source_properties(edge)
+    source_key = response_id.nil? ? 'catalog' : "faq:#{response_id.to_i}"
+    cleaned = clean_edge_public_properties(extra_props)
+    cleaned.present? ? (source_props[source_key] = cleaned) : source_props.delete(source_key)
+    catalog = edge.catalog_backed? || response_id.nil?
+    resp_ids = (edge.evidence_response_ids + [response_id]).compact.map(&:to_i).uniq
+    apply_edge_backing!(edge, catalog: catalog, resp_ids: resp_ids, source_props: source_props)
+  end
 
-    resp_ids = edge.evidence_response_ids
-    return edge.destroy! if resp_ids.empty?
+  def remove_edge_source!(edge, source_key:, response_id: nil)
+    catalog = source_key == 'catalog' ? false : edge.catalog_backed?
+    resp_ids = response_id ? (edge.evidence_response_ids - [response_id.to_i]) : edge.evidence_response_ids
+    return edge.destroy! if !catalog && resp_ids.empty?
 
-    apply_edge_backing!(edge, catalog: false, resp_ids: resp_ids)
+    apply_edge_backing!(edge, catalog: catalog, resp_ids: resp_ids, source_props: edge_source_properties(edge).except(source_key))
     edge.save!
   end
 
+  def edge_source_properties(edge)
+    raw = edge.properties.to_h
+    return raw['_source_properties'].deep_dup if raw['_source_properties'].is_a?(Hash)
+    return {} if edge.public_properties.empty?
+
+    key = edge.catalog_backed? ? 'catalog' : ("faq:#{edge.evidence_response_ids.first}" if edge.evidence_response_ids.one?)
+    key ? { key => edge.public_properties.deep_dup } : {}
+  end
+
+  def clean_edge_public_properties(extra_props)
+    extra_props.to_h.deep_stringify_keys.except(*Captain::KnowledgeEdge::INTERNAL_PROPERTY_KEYS).reject do |_k, val|
+      val.nil? || (val.respond_to?(:empty?) && val.empty?)
+    end
+  end
+
+  def apply_edge_backing!(edge, catalog:, resp_ids:, source_props: {})
+    active_keys = active_edge_source_keys(catalog, resp_ids)
+    kept_sources = source_props.slice(*active_keys).reject { |_k, val| val.to_h.empty? }
+    edge.evidence_response_id = catalog ? nil : resp_ids.first
+    edge.properties = rebuilt_edge_properties(active_keys, kept_sources, catalog: catalog, resp_ids: resp_ids)
+  end
+
+  def active_edge_source_keys(catalog, resp_ids)
+    keys = resp_ids.map { |id| "faq:#{id}" }
+    catalog ? keys + ['catalog'] : keys
+  end
+
+  def rebuilt_edge_properties(active_keys, kept_sources, catalog:, resp_ids:)
+    props = active_keys.each_with_object({}) { |key, acc| acc.merge!(kept_sources[key].to_h) }
+    props['_catalog_backed'] = true if catalog
+    props['_evidence_response_ids'] = resp_ids if resp_ids.any?
+    props['_source_properties'] = kept_sources if kept_sources.any?
+    props
+  end
+
+  def strip_catalog_backing_from_edge!(edge)
+    Captain::KnowledgeEdge.transaction(requires_new: true) do
+      locked = Captain::KnowledgeEdge.uncached { Captain::KnowledgeEdge.lock.find_by(id: edge.id) }
+      next unless locked&.catalog_backed?
+
+      remove_edge_source!(locked, source_key: 'catalog')
+    end
+  end
+
   def prune_response_edges!(response_id)
-    scope = Captain::KnowledgeEdge.where(account_id: @account.id).where(
+    edge_scope_for_response(response_id).find_each do |edge|
+      Captain::KnowledgeEdge.transaction(requires_new: true) do
+        locked = Captain::KnowledgeEdge.uncached { Captain::KnowledgeEdge.lock.find_by(id: edge.id) }
+        next unless locked
+
+        remove_edge_source!(locked, source_key: "faq:#{response_id}", response_id: response_id)
+      end
+    end
+  end
+
+  def edge_scope_for_response(response_id)
+    Captain::KnowledgeEdge.where(account_id: @account.id).where(
       "evidence_response_id = :rid OR properties -> '_evidence_response_ids' @> CAST(:json_rid AS jsonb)",
       rid: response_id, json_rid: [response_id].to_json
     )
-    scope.find_each do |edge|
-      resp_ids = edge.evidence_response_ids - [response_id]
-      next edge.destroy! if !edge.catalog_backed? && resp_ids.empty?
-
-      apply_edge_backing!(edge, catalog: edge.catalog_backed?, resp_ids: resp_ids)
-      edge.save!
-    end
   end
 
   def find_or_build_node(node_type, normalized_key, options, force_disambiguated: false)
