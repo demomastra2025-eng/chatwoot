@@ -2246,6 +2246,110 @@ RSpec.describe Message do
         end
       end
     end
+
+    it 'R7 P2-1 & P2-3: enforces microsecond truncation parity on 1..9 digit fractions and sub-usec fallback now' do
+      operator = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      base_now = Time.utc(2026, 11, 25, 12, 0, 0)
+      cases = [
+        [base_now, '2026-11-25T11:50:00.0001255Z', '2026-11-25T12:00:00.000126Z', false],
+        [base_now, '2026-11-25T11:50:00.0001269Z', '2026-11-25T12:00:00.000126Z', true],
+        [base_now, '2026-11-25T11:50:00.9999995Z', '2026-11-25T12:00:00.999999Z', true],
+        [base_now + 1.second, '2026-11-25T11:50:00.9999999Z', '2026-11-25T12:00:01.000000Z', false],
+        [base_now + Rational(1, 10_000_000), '2026-11-25T11:50:00Z', nil, true],
+        [base_now + Rational(9_999_996, 10_000_000), '2026-11-25T11:50:00.999999Z', nil, true],
+        *(1..9).map { |len| [base_now, "2026-11-25T11:50:00.#{'123456789'[0, len]}Z", '2026-11-25T12:00:00.123456Z', len >= 6] }
+      ]
+
+      results = Time.use_zone('UTC') do
+        cases.filter_map do |now_val, ext_ts, ing_ts, expected|
+          travel_to(now_val) do
+            described_class.where(conversation_id: conv.id).delete_all
+            attrs = { external_echo: true, external_created_at: ext_ts }.tap { |h| h[:whatsapp_ingested_at] = ing_ts if ing_ts }
+            prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing, sender: nil,
+                                     content: 'R7 frac', content_attributes: attrs, created_at: now_val - 1.minute,
+                                     skip_runtime_events: true, skip_send_reply: true)
+            probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now_val)
+            rb = prior.send(:first_reply_eligible_message?)
+            sq = probe.send(:prior_eligible_first_reply_exists?)
+            [ext_ts, ing_ts, rb, sq, expected] unless rb == expected && sq == expected
+          end
+        end
+      end
+
+      expect(results).to be_empty
+    end
+
+    it 'R7 P2-2 & P2-5: matches PG16 on vertical tab vs literal v trimming and proleptic Gregorian calendar dates' do
+      operator = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      now = Time.utc(2026, 11, 25, 12, 0, 0)
+      ingested = '2026-11-25T12:00:00Z'
+      cases = [
+        ["\v2026-11-24T12:00:00Z", false],
+        ["2026-11-24T12:00:00Z\v", false],
+        ['v2026-11-24T12:00:00Z', true],
+        ['2026-11-24T12:00:00Zv', true],
+        [" \t\r\n\f\v2026-11-25T11:55:00Z \t\r\n\f\v", true],
+        ['1582-10-10T12:00:00Z', false],
+        ['1500-02-29T12:00:00Z', true],
+        ['1600-02-29T12:00:00Z', false],
+        ['1900-02-29T12:00:00Z', true],
+        ['0001-01-01T00:00:00Z', false]
+      ]
+
+      results = Time.use_zone('UTC') do
+        travel_to(now) do
+          cases.filter_map do |ext_ts, expected|
+            described_class.where(conversation_id: conv.id).delete_all
+            attrs = { external_echo: true, external_created_at: ext_ts, whatsapp_ingested_at: ingested }
+            prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing, sender: nil,
+                                     content: 'R7 trim/cal', content_attributes: attrs, created_at: now - 1.minute,
+                                     skip_runtime_events: true, skip_send_reply: true)
+            probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now)
+            rb = prior.send(:first_reply_eligible_message?)
+            sq = probe.send(:prior_eligible_first_reply_exists?)
+            [ext_ts, rb, sq, expected] unless rb == expected && sq == expected
+          end
+        end
+      end
+
+      expect(results).to be_empty
+    end
+
+    it 'R7 P2-4: matches PG16 AT TIME ZONE across 30-min and 60-min DST spring-forward gaps, folds, and normal times' do
+      operator = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      cases = [
+        ['Australia/Lord_Howe', '2026-10-04T02:15:00', '2026-10-03T16:05:00Z', false],
+        ['Australia/Lord_Howe', '2026-10-04T02:15:00', '2026-10-03T15:50:00Z', true],
+        ['Australia/Lord_Howe', '2026-04-05T01:45:00', '2026-04-04T15:20:00Z', true],
+        ['America/New_York', '2026-03-08T02:30:00', '2026-03-08T07:45:00Z', false],
+        ['America/New_York', '2026-03-08T02:30:00', '2026-03-08T07:35:00Z', true],
+        ['Europe/Berlin', '2026-03-29T02:30:00', '2026-03-29T01:45:00Z', false],
+        ['Europe/Berlin', '2026-10-25T02:30:00', '2026-10-25T01:35:00Z', true],
+        ['Europe/Berlin', '2026-06-15T12:00:00', '2026-06-15T10:05:00Z', true]
+      ]
+
+      results = cases.filter_map do |zone_name, ext_ts, ing_ts, expected|
+        now_val = Time.iso8601(ing_ts)
+        Time.use_zone(zone_name) do
+          travel_to(now_val) do
+            described_class.where(conversation_id: conv.id).delete_all
+            attrs = { external_echo: true, external_created_at: ext_ts, whatsapp_ingested_at: ing_ts }
+            prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing, sender: nil,
+                                     content: 'R7 dst', content_attributes: attrs, created_at: now_val - 1.minute,
+                                     skip_runtime_events: true, skip_send_reply: true)
+            probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now_val)
+            rb = prior.send(:first_reply_eligible_message?)
+            sq = probe.send(:prior_eligible_first_reply_exists?)
+            [zone_name, ext_ts, ing_ts, rb, sq, expected] unless rb == expected && sq == expected
+          end
+        end
+      end
+
+      expect(results).to be_empty
+    end
   end
 
   context 'with real 2-connection PG16 commits for waiting_since concurrency' do

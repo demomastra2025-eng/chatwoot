@@ -152,10 +152,10 @@ class Message < ApplicationRecord
     with_tz = connection.quote(ISO8601_WITH_TZ_SQL_REGEX)
     no_tz = connection.quote(ISO8601_NO_TZ_SQL_REGEX)
     <<~SQL.squish
-      WHEN btrimmed_ts ~ #{with_tz} AND pg_input_is_valid(btrimmed_ts, 'timestamptz')
-        THEN EXTRACT(EPOCH FROM (btrimmed_ts::timestamptz))
-      WHEN btrimmed_ts ~ #{no_tz} AND pg_input_is_valid(btrimmed_ts, 'timestamp')
-        THEN EXTRACT(EPOCH FROM ((btrimmed_ts::timestamp) AT TIME ZONE #{tz_sql}))
+      WHEN btrimmed_ts ~ #{with_tz} AND pg_input_is_valid(trunc_iso_ts, 'timestamptz')
+        THEN EXTRACT(EPOCH FROM (trunc_iso_ts::timestamptz))
+      WHEN btrimmed_ts ~ #{no_tz} AND pg_input_is_valid(trunc_iso_ts, 'timestamp')
+        THEN EXTRACT(EPOCH FROM ((trunc_iso_ts::timestamp) AT TIME ZONE #{tz_sql}))
     SQL
   end
 
@@ -174,7 +174,10 @@ class Message < ApplicationRecord
                 FROM (SELECT COALESCE(NULLIF(LTRIM(raw_ts, '0'), ''), '0') AS trimmed_ts) trim_src) num_src
         )
         %<iso_sql>s
-      END FROM (SELECT raw_ts, BTRIM(raw_ts, E' \t\r\n\f\v') AS btrimmed_ts FROM (SELECT %<raw>s AS raw_ts) raw_src) ts_src)
+      END FROM (
+        SELECT raw_ts, btrimmed_ts, REGEXP_REPLACE(btrimmed_ts, '(\.[0-9]{6})[0-9]+', '\1') AS trunc_iso_ts
+        FROM (SELECT raw_ts, BTRIM(raw_ts, E' \t\r\n\f\x0B') AS btrimmed_ts FROM (SELECT %<raw>s AS raw_ts) raw_src) trim_ws
+      ) ts_src)
     SQL
   end
 
@@ -205,9 +208,16 @@ class Message < ApplicationRecord
     SQL
   end
 
+  def self.usec_truncated_time(time)
+    zone = Time.zone || ActiveSupport::TimeZone['UTC']
+    zoned = time.in_time_zone(zone)
+    Time.at(zoned.to_i, zoned.usec, :usec).in_time_zone(zone)
+  end
+
   def self.eligible_first_reply_fresh_echo_sql(content, echo, now)
-    now_int = now.to_i
-    now_num = format('%.6f', now.to_r)
+    now_usec = usec_truncated_time(now)
+    now_int = now_usec.to_i
+    now_num = format('%.6f', now_usec.to_r)
     ext_epoch = parsed_attribute_epoch_sql("(#{content} -> 'external_created_at')", now_int)
     ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} -> 'whatsapp_ingested_at')", now_int)}, #{now_num})"
     "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}))"
@@ -1157,19 +1167,20 @@ class Message < ApplicationRecord
     attrs = message_attributes_hash(content_attributes)
     return false if attrs['external_echo'].blank?
 
-    external_time = parse_message_attribute_time(attrs['external_created_at'])
+    now = self.class.usec_truncated_time(Time.current)
+    external_time = parse_message_attribute_time(attrs['external_created_at'], now: now)
     return false if external_time.blank?
 
-    ingested_time = parse_message_attribute_time(attrs['whatsapp_ingested_at']) || Time.current
+    ingested_time = parse_message_attribute_time(attrs['whatsapp_ingested_at'], now: now) || now
     external_time < (ingested_time - LIVE_ECHO_MAX_AGE)
   end
 
-  def parse_message_attribute_time(value)
+  def parse_message_attribute_time(value, now: Time.current)
     return if value.blank?
-    return Whatsapp::ProviderTimestamp.time(value) if provider_epoch_attribute_value?(value)
+    return Whatsapp::ProviderTimestamp.time(value, now: now) if provider_epoch_attribute_value?(value)
     return parse_iso8601_attribute_time(value) if value.is_a?(String)
 
-    value.in_time_zone if value.respond_to?(:in_time_zone)
+    self.class.usec_truncated_time(value) if value.respond_to?(:in_time_zone)
   rescue ArgumentError, TypeError
     nil
   end
@@ -1179,7 +1190,7 @@ class Message < ApplicationRecord
     return unless match
 
     year, mon, day = match.values_at(:year, :mon, :day).map(&:to_i)
-    return unless Date.valid_date?(year, mon, day)
+    return unless Date.valid_date?(year, mon, day, Date::GREGORIAN)
 
     build_iso8601_attribute_time(match, year, mon, day)
   end
@@ -1193,14 +1204,30 @@ class Message < ApplicationRecord
   end
 
   def pg_compatible_local_time(zone, parts)
-    periods = zone.tzinfo.periods_for_local(Time.utc(*parts))
-    periods.size > 1 ? (Time.utc(*parts) - periods.last.utc_total_offset) : zone.local(*parts)
+    local_utc = Time.utc(*parts)
+    local_utc - pg_local_utc_offset(zone.tzinfo, local_utc)
+  end
+
+  def pg_local_utc_offset(tzinfo, local_utc)
+    periods = tzinfo.periods_for_local(local_utc)
+    return periods.last.utc_total_offset if periods.any?
+
+    pg_gap_utc_offset(tzinfo, local_utc) || tzinfo.period_for_utc(local_utc).utc_total_offset
+  end
+
+  def pg_gap_utc_offset(tzinfo, local_utc)
+    sec = local_utc.to_i
+    tzinfo.transitions_up_to(local_utc + 2.days, local_utc - 2.days).each do |tr|
+      prev_off = tr.previous_offset.utc_total_offset
+      return prev_off if sec.between?(tr.at.to_i + prev_off, tr.at.to_i + tr.offset.utc_total_offset - 1)
+    end
+    nil
   end
 
   def iso8601_usec_delta(frac)
     return 0r if frac.blank?
 
-    Rational((Rational(frac.to_i, 10**frac.length) * 1_000_000).round(half: :even), 1_000_000)
+    Rational(frac[0, 6].ljust(6, '0').to_i, 1_000_000)
   end
 
   def iso8601_offset_seconds(match)
