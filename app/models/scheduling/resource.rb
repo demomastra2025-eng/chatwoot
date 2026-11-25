@@ -97,6 +97,27 @@ class Scheduling::Resource < ApplicationRecord
     break_rules.find_each { |rule| rule.update!(active: false) }
   end
 
+  PUBLIC_DISPLAY_NAME_KEYS = %w[public_display_name display_name].freeze
+
+  def self.public_display_name_sql(table_alias = table_name)
+    quoted_table = connection.quote_table_name(table_alias)
+    overrides = PUBLIC_DISPLAY_NAME_KEYS.map do |key|
+      "NULLIF(BTRIM(#{quoted_table}.custom_attributes ->> #{connection.quote(key)}), '')"
+    end
+    "COALESCE(#{overrides.join(', ')}, #{quoted_table}.name)"
+  end
+
+  def public_display_name
+    attrs = custom_attributes.to_h
+    override = PUBLIC_DISPLAY_NAME_KEYS.lazy.filter_map { |key| attrs[key].to_s.squish.presence }.first
+    override || name
+  end
+
+  def public_display_name_overridden?
+    attrs = custom_attributes.to_h
+    PUBLIC_DISPLAY_NAME_KEYS.any? { |key| attrs[key].to_s.squish.present? }
+  end
+
   private
 
   def workspace_schedule_days

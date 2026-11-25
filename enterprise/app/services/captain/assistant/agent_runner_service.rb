@@ -572,9 +572,7 @@ class Captain::Assistant::AgentRunnerService
     end
 
     if authorized_handoff_pending?(result.context, handoff_tool_called) &&
-       !(@source == 'playground' && result.output.is_a?(Hash) &&
-         result.output['response'].to_s.strip.present? &&
-         !['conversation_handoff', PROVIDER_ERROR_RESPONSE].include?(result.output['response'].to_s))
+       !substantive_handoff_output?(result.output)
       return human_handoff_response(result.context[:pending_human_handoff],
                                     result.context[:current_agent],
                                     handoff_tool_called: handoff_tool_called)
@@ -612,8 +610,10 @@ class Captain::Assistant::AgentRunnerService
     response['part_refs'] = refs if refs.any?
     response['handoff_tool_called'] = handoff_tool_called || (@source == 'playground' && result.context&.dig(:council_handoff).present?)
     if authorized_handoff_pending?(result.context, handoff_tool_called)
+      pending_handoff = result.context[:pending_human_handoff].to_h
       response['handoff_authorized'] = true
-      response['handoff_reason'] = result.context.dig(:pending_human_handoff, :reason) if result.context.dig(:pending_human_handoff, :reason).present?
+      response['handoff_reason'] = pending_handoff[:reason] if pending_handoff[:reason].present?
+      response['handoff_outcome_signal'] = pending_handoff[:outcome_signal] if pending_handoff[:outcome_signal].present?
     end
     if ActiveModel::Type::Boolean.new.cast(result.context&.dig(:captain_v2_resolve_tool_called))
       response['resolve_tool_called'] = true
@@ -1058,6 +1058,14 @@ class Captain::Assistant::AgentRunnerService
     return false unless evidence[:provider_command_id].present? && evidence[:provider_confirmation_status].present?
 
     evidence[:provider_command_operation] == APPOINTMENT_PROVIDER_OPERATIONS['update_appointment']
+  end
+
+  def substantive_handoff_output?(output)
+    return false unless output.is_a?(Hash)
+    return false if response_mode(output) == 'suppress'
+
+    text = output['response'].to_s.strip
+    text.present? && ['conversation_handoff', PROVIDER_ERROR_RESPONSE].exclude?(text)
   end
 
   def response_mode(response)

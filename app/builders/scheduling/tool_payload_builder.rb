@@ -39,7 +39,9 @@ module Scheduling::ToolPayloadBuilder
   end
 
   def sanitized_appointment(appointment)
-    sanitize_appointment_payload(Scheduling::PayloadBuilder.appointment(appointment))
+    data = Scheduling::PayloadBuilder.appointment(appointment)
+    data = data.merge(resource_name: appointment.resource.public_display_name) if appointment.resource.present?
+    sanitize_appointment_payload(data)
   end
 
   def sanitize_appointment_payload(data)

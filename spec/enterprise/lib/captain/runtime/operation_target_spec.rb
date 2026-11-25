@@ -43,6 +43,14 @@ RSpec.describe Captain::Runtime::OperationTarget do
     end
   end
 
+  it 'scopes conversation label and note annotations to their normalized value' do
+    expect(described_class.of('add_label_to_conversation', { label_name: '  Земля ' })).to eq('земля')
+    expect(described_class.of('remove_label_from_conversation', { label_name: 'Тендер' })).to eq('тендер')
+    expect(described_class.of('add_private_note', { note: 'Первая заметка' }))
+      .not_to eq(described_class.of('add_private_note', { note: 'Вторая заметка' }))
+    expect(described_class.of('update_priority', { priority: 'HIGH' })).to eq('high')
+  end
+
   it 'has no target for any other tool, and none for arguments it cannot read' do
     expect(described_class.of('create_task', { patient: son, appointment_id: 1 })).to be_nil
     expect(described_class.of('create_appointment', nil)).to be_nil

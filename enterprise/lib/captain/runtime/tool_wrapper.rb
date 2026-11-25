@@ -161,10 +161,18 @@ class Captain::Runtime::ToolWrapper
   def stopped_tool_call
     Captain::ReplySuggestion::RunControl.checkpoint!(:tool)
     ensure_response_run_current!
-    return unless context_wrapper_context[:pending_human_handoff] || context_wrapper_context[:pending_response_cancellation] ||
-                  context_wrapper_context[:technical_failure]
+    if context_wrapper_context[:pending_response_cancellation] || context_wrapper_context[:technical_failure]
+      return RubyLLM::Tool::Halt.new('Control has been transferred; remaining calls in this batch were not executed.')
+    end
+    return unless context_wrapper_context[:pending_human_handoff]
+    return if !mutating_tool? || annotation_or_control_tool?
 
-    RubyLLM::Tool::Halt.new('Control has been transferred; remaining calls in this batch were not executed.')
+    Captain::ToolResult.render(
+      Captain::ToolResult.success(
+        message: 'Control has been transferred; remaining calls in this batch were not executed.',
+        data: { status: 'skipped_after_handoff' }
+      )
+    )
   end
 
   def prepare_tool_call(args)
@@ -888,7 +896,8 @@ class Captain::Runtime::ToolWrapper
     counts = tool_attempt_counts.fetch(attempt_key) { { total: 0, by_signature: {} } }
     signature = tool_result_cache_digest(normalized_args)
     signature_count = counts[:by_signature].fetch(signature, 0)
-    return tool_attempt_limit_result(counts, signature_count) if counts[:total] >= MAX_TOOL_EXECUTIONS_PER_TOOL ||
+    max_total = annotation_or_control_tool? ? Captain::Runtime::ToolLoopGuard::MAX_COORDINATION_REQUESTS : MAX_TOOL_EXECUTIONS_PER_TOOL
+    return tool_attempt_limit_result(counts, signature_count) if counts[:total] >= max_total ||
                                                                  signature_count >= MAX_IDENTICAL_TOOL_EXECUTIONS
 
     counts[:total] += 1
@@ -919,7 +928,7 @@ class Captain::Runtime::ToolWrapper
   end
 
   def tool_loop_guard
-    Captain::Runtime::ToolLoopGuard.new(@context_wrapper, @tool.name, coordination: terminal_control_tool?)
+    Captain::Runtime::ToolLoopGuard.new(@context_wrapper, @tool.name, coordination: annotation_or_control_tool?)
   end
 
   def repeated_mutating_tool_result(normalized_args)
@@ -1127,8 +1136,14 @@ class Captain::Runtime::ToolWrapper
     @tool.is_a?(Captain::Tools::HandoffTool) || @tool.is_a?(Captain::Tools::ResolveConversationTool)
   end
 
+  def annotation_or_control_tool?
+    terminal_control_tool? ||
+      Captain::Runtime::ToolFailure.annotation_tool?(@tool.name) ||
+      Captain::Runtime::ToolFailure.canonical_name(@tool.name) == 'remove_label_from_conversation'
+  end
+
   def parallel_mutating_tool_error
-    return unless mutating_tool?
+    return if !mutating_tool? || annotation_or_control_tool?
     return if current_tool_batch_id.blank?
     return if mutating_tool_calls_for_current_batch.blank?
 
@@ -1145,7 +1160,7 @@ class Captain::Runtime::ToolWrapper
   end
 
   def remember_mutating_tool_call(normalized_args)
-    return unless mutating_tool?
+    return if !mutating_tool? || annotation_or_control_tool?
     return if current_tool_batch_id.blank?
 
     mutating_tool_calls_for_current_batch << {

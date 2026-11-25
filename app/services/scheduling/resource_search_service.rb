@@ -66,10 +66,11 @@ class Scheduling::ResourceSearchService
   end
 
   def searched_columns_sql
+    display_name_sql = Scheduling::Resource.public_display_name_sql
     case @search_by
-    when 'name' then 'scheduling_resources.name'
+    when 'name' then display_name_sql
     when 'specialty' then 'scheduling_resources.specialty'
-    else "CONCAT_WS(' ', scheduling_resources.name, scheduling_resources.specialty)"
+    else "CONCAT_WS(' ', #{display_name_sql}, scheduling_resources.specialty)"
     end
   end
 
@@ -77,7 +78,8 @@ class Scheduling::ResourceSearchService
   def equal_rows(scope)
     return { ids: [], specialty_ids: [], truncated: false } if @query.blank? || @query_truncated
 
-    rows = scope.reorder(:id).limit(EXACT_CANDIDATE_LIMIT + 1).pluck(:id, :name, :specialty)
+    rows = scope.reorder(:id).limit(EXACT_CANDIDATE_LIMIT + 1)
+                .pluck(:id, Arel.sql(Scheduling::Resource.public_display_name_sql), :specialty)
     candidates = rows.first(EXACT_CANDIDATE_LIMIT)
     ids = candidates.filter_map { |id, name, _specialty| id if equal_text?(name) }
     { ids: ids, specialty_ids: equal_specialty_ids(candidates), truncated: rows.size > EXACT_CANDIDATE_LIMIT }
@@ -97,16 +99,17 @@ class Scheduling::ResourceSearchService
   def equal_first(scope, equal)
     name_ids = equal[:ids]
     specialty_ids = equal[:specialty_ids]
-    return scope.ordered if name_ids.empty? && specialty_ids.empty?
+    display_name_order = Arel.sql(Scheduling::Resource.public_display_name_sql)
+    return scope.order(display_name_order, :id) if name_ids.empty? && specialty_ids.empty?
 
     resource_id = Scheduling::Resource.arel_table[:id]
     equal_rank = Arel::Nodes::Case.new.when(resource_id.in(name_ids)).then(0)
     equal_rank = equal_rank.when(resource_id.in(specialty_ids)).then(1).else(2)
-    scope.order(equal_rank.asc, :name, :id)
+    scope.order(equal_rank.asc, display_name_order, :id)
   end
 
   def resource_row(resource, equal)
-    row = Scheduling::PayloadBuilder.resource(resource)
+    row = Scheduling::PayloadBuilder.public_resource(resource)
     row[:exact_name_match] = true if equal[:ids].include?(resource.id)
     row[:best_match] = true if equal[:ids].include?(resource.id) || equal[:specialty_ids].include?(resource.id)
     row

@@ -1000,7 +1000,7 @@ class Captain::ReplySuggestion::ActionApprovalService
       service_id = arguments.key?(:service_id) ? arguments[:service_id] : appointment&.service_id
       service = account&.scheduling_services&.find_by(id: service_id) if service_id.present?
 
-      details << { 'label' => 'Специалист', 'value' => resource.name } if resource&.name.present?
+      details << { 'label' => 'Специалист', 'value' => resource.public_display_name } if resource&.public_display_name.present?
       details << { 'label' => 'Услуга', 'value' => service.name } if service&.name.present?
 
       formatted_time = format_appointment_slot(

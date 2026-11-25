@@ -45,12 +45,20 @@ module Captain::Playground::ConversationTools
   def change_label
     require_conversation!
     name = @args['label_name'].to_s.strip.downcase.presence || raise(ArgumentError, 'A label name is required')
-    if @tool_id == 'add_label_to_conversation' && @data['labels'].none? { |label| label['title'].to_s.downcase == name }
-      raise ArgumentError, 'Label not found'
-    end
     labels = @data['conversation']['label_list']
-    @tool_id == 'add_label_to_conversation' ? labels.push(name).uniq! : labels.delete(name)
-    { action: @tool_id, conversation_id: @data['conversation']['display_id'], labels: labels.deep_dup, simulated: true }
+    if @tool_id == 'add_label_to_conversation' && @data['labels'].none? { |label| label['title'].to_s.downcase == name }
+      return { action: @tool_id, conversation_id: @data['conversation']['display_id'], label_name: name,
+               status: 'label_not_found', labels: labels.deep_dup, simulated: true }
+    end
+
+    already_applied = @tool_id == 'add_label_to_conversation' && labels.include?(name)
+    if @tool_id == 'add_label_to_conversation'
+      labels << name unless already_applied
+    else
+      labels.delete(name)
+    end
+    { action: @tool_id, conversation_id: @data['conversation']['display_id'], label_name: name,
+      already_applied: already_applied, labels: labels.deep_dup, simulated: true }
   end
 
   def update_priority
@@ -68,7 +76,8 @@ module Captain::Playground::ConversationTools
     raise ArgumentError, 'Auto-resolve is disabled for this account' if @session.account.captain_auto_resolve_disabled?
 
     operation = Captain::Tools::Operations::ConversationOperations.new(assistant: @session.assistant)
-    reason = operation.send(:configured_status_reason_for, snapshot_conversation, 'resolved', @args['status_reason'], fallback_reason: @args['reason'])
+    reason = operation.send(:configured_status_reason_for, snapshot_conversation, 'resolved', @args['status_reason'],
+                            fallback_reason: @args['reason'])
     @data['conversation']['status'] = 'resolved'
     @data['conversation']['status_reason'] = reason
     { action: @tool_id, conversation_id: @data['conversation']['display_id'], status: 'resolved', simulated: true }
@@ -78,11 +87,13 @@ module Captain::Playground::ConversationTools
     require_conversation!
     %w[target_inbox_id target_contact_inbox_id communication_thread_id].each do |key|
       next if @args[key].blank?
+
       expected = { 'target_inbox_id' => @data['conversation']['inbox_id'], 'target_contact_inbox_id' => 301,
                    'communication_thread_id' => @data['conversation']['id'] }.fetch(key)
       raise ArgumentError, 'Record is not available' unless @args[key] == expected
     end
     raise ArgumentError, 'Record is not available' if @args['channel_key'].present? && @args['channel_key'] != 'current'
+
     operation = Captain::Tools::Operations::ConversationOperations.new(assistant: @session.assistant)
     template = operation.send(:parsed_hash, @args['template_params'], field_name: 'template_params')
     kind = operation.send(:normalized_content_kind, @args['content_kind'], template_params: template)
@@ -90,12 +101,14 @@ module Captain::Playground::ConversationTools
     attachments = snapshot_attachments
     private_note = ActiveModel::Type::Boolean.new.cast(@args['private_note'])
     operation.send(:validate_message_payload!, content: content, content_kind: kind, template_params: template,
-                   attachments: attachments, private_note: private_note)
+                                               attachments: attachments, private_note: private_note)
     snapshot_delivery_policy(content_kind: kind, template_params: template, attachments: attachments, private_note: private_note)
     record!('messages', @args['in_reply_to_message_id']) if @args['in_reply_to_message_id'].present?
     messages = if operation.send(:split_outgoing_attachments?, conversation: snapshot_conversation, content_kind: kind,
-                                 private_message: private_note, attachments: attachments)
-                 attachments.each_with_index.map { |artifact, index| simulated_message(index.zero? ? content.presence : nil, attachments: [artifact]) }
+                                                               private_message: private_note, attachments: attachments)
+                 attachments.each_with_index.map do |artifact, index|
+                   simulated_message(index.zero? ? content.presence : nil, attachments: [artifact])
+                 end
                else
                  [simulated_message(content.presence, private_note: private_note, template_params: template, attachments: attachments)]
                end
@@ -118,6 +131,11 @@ module Captain::Playground::ConversationTools
     @data['conversation']['status'] = 'open'
     reason = @args['reason'].presence
     if @context&.context.is_a?(Hash)
+      if @context.context[:pending_human_handoff].present?
+        return { action: 'handoff', status: 'already_requested',
+                 reason: @context.context.dig(:pending_human_handoff, :reason) || @args['reason'],
+                 simulated: true, external_delivery: false }
+      end
       faq_result = @context.context[:captain_faq_outcome].to_h
       faq_miss = faq_result[:assistant_id] == @session.assistant&.id && faq_result[:result] == 'not_found' && !faq_result[:unavailable]
       @context.context[:pending_human_handoff] = {
@@ -162,12 +180,13 @@ module Captain::Playground::ConversationTools
     operation.define_singleton_method(:account) { account }
     operation.send(:validate_recipient_type!, @args['recipient_type'])
     message = operation.send(:normalize_required_text, @args['message'], field_name: 'message', max_length: operation.class::MAX_MESSAGE_LENGTH)
-    title = operation.send(:normalize_optional_text, @args['title'], default: operation.class::DEFAULT_TITLE, max_length: operation.class::MAX_TITLE_LENGTH)
+    title = operation.send(:normalize_optional_text, @args['title'], default: operation.class::DEFAULT_TITLE,
+                                                                     max_length: operation.class::MAX_TITLE_LENGTH)
     recipient = operation.send(:find_recipient!, **%w[recipient_id recipient_email recipient_name].index_with { |key| @args[key] }.symbolize_keys)
     notification = { 'id' => @scenario.next_id!, 'notification_type' => 'captain_notification',
-      'recipient' => { 'id' => recipient.id, 'name' => recipient.name, 'email' => recipient.email }.compact,
-      'title' => title, 'message' => message, 'conversation_id' => @data['conversation']['id'],
-      'conversation_display_id' => @data['conversation']['display_id'], 'assistant_id' => @session.assistant.id, 'created_at' => Time.current.iso8601 }
+                     'recipient' => { 'id' => recipient.id, 'name' => recipient.name, 'email' => recipient.email }.compact,
+                     'title' => title, 'message' => message, 'conversation_id' => @data['conversation']['id'],
+                     'conversation_display_id' => @data['conversation']['display_id'], 'assistant_id' => @session.assistant.id, 'created_at' => Time.current.iso8601 }
     @data['notifications'] << notification
     { action: @tool_id, notification: notification.deep_dup, simulated: true, delivered: false }
   end
@@ -220,6 +239,7 @@ module Captain::Playground::ConversationTools
     base.merge!(mergee.slice(*fields).compact_blank.deep_merge(base.slice(*fields).compact_blank))
     (@data.values.select { |value| value.is_a?(Array) }.flatten(1) + [@data['conversation']]).each do |record|
       next unless record.is_a?(Hash)
+
       %w[contact_id patient_contact_id target_contact_id].each { |key| record[key] = base['id'] if record[key] == mergee['id'] }
     end
     @data['caller_contact_id'] = base['id'] if @data['caller_contact_id'] == mergee['id']

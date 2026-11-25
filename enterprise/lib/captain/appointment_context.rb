@@ -129,7 +129,7 @@ class Captain::AppointmentContext
       status: appointment.status == 'confirmed' ? 'scheduled' : appointment.status,
       date: local_time.strftime('%d.%m.%Y'),
       time: local_time.strftime('%H:%M'),
-      doctor: appointment.resource&.name,
+      doctor: appointment.resource&.public_display_name,
       service: appointment.service_name_snapshot.presence || appointment.service&.name
     }.merge(other_patient(appointment)).merge(unconfirmed_reschedule(appointment, timezone))
   end
@@ -190,7 +190,8 @@ class Captain::AppointmentContext
     scope = scope.where('starts_at < ?', day_start(to + 1.day)) if to
     return scope if doctor.blank?
 
-    names = @account.scheduling_resources.where('name ILIKE ?', "%#{Scheduling::Resource.sanitize_sql_like(doctor.to_s.strip)}%")
+    pattern = "%#{Scheduling::Resource.sanitize_sql_like(doctor.to_s.strip)}%"
+    names = @account.scheduling_resources.where("#{Scheduling::Resource.public_display_name_sql} ILIKE ?", pattern)
     scope.where(resource_id: names.select(:id))
   end
 

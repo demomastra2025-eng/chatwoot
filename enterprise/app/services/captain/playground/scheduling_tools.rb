@@ -20,9 +20,19 @@ module Captain::Playground::SchedulingTools
     {
       'id' => @scenario.next_id!,
       'contact_id' => caller['id'], 'patient_contact_id' => patient['id'], 'conversation_id' => @data['conversation']['id'],
-      'client_name' => patient['name'], 'client_phone' => patient_phone(patient), 'client_identifier' => patient['identifier'],
+      'client_name' => full_patient_name(patient), 'client_phone' => patient_phone(patient), 'client_identifier' => patient['identifier'],
       'client_birth_date' => patient['custom_attributes'].to_h['birth_date']
     }
+  end
+
+  def full_patient_name(patient)
+    base = patient['name'].to_s.squish
+    tokens = base.downcase.split
+    extras = [patient['last_name'], patient['middle_name']].filter_map do |part|
+      word = part.to_s.squish
+      word if word.present? && tokens.exclude?(word.downcase)
+    end
+    [base, *extras].compact_blank.join(' ')
   end
 
   def appointment_slot(record = nil)

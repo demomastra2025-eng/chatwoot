@@ -54,10 +54,31 @@ class Captain::Playground::SimulationCatalog
     if real_resource
       import('resources', real_resource)
       import('services', real_id_for('services', service_id)) if real_id_for('services', service_id)
-      resolve_service(@session.account.scheduling_resources.available_for_scheduling.find(real_resource), service_id)
+      resource = @session.account.scheduling_resources.available_for_scheduling.find(real_resource)
+      resolve_service(resource, service_id)
+      validate_simulated_medelement_cabinet!(resource, decoded['custom_attributes'])
     elsif real_id_for('services', service_id)
       raise ArgumentError, 'Real and synthetic catalogue references cannot be mixed'
     end
+  end
+
+  def validate_simulated_medelement_cabinet!(resource, raw_custom_attributes)
+    cabinet_code = requested_medelement_cabinet_code(resource, raw_custom_attributes)
+    return if cabinet_code.blank?
+
+    valid_codes = Array(resource.custom_attributes.to_h['medelement_cabinets']).filter_map do |payload|
+      Integrations::Medelement::CabinetAttributes.code(payload).to_s.presence
+    end
+    raise ArgumentError, 'Medelement cabinet does not belong to specialist' if valid_codes.any? && !cabinet_code.in?(valid_codes)
+  end
+
+  def requested_medelement_cabinet_code(resource, raw_custom_attributes)
+    return if resource.custom_attributes.to_h['medelement_specialist_code'].blank?
+
+    attrs = raw_custom_attributes.is_a?(String) ? JSON.parse(raw_custom_attributes) : raw_custom_attributes
+    attrs.with_indifferent_access[:medelement_cabinet_code].to_s.strip.presence if attrs.is_a?(Hash)
+  rescue JSON::ParserError
+    raise ArgumentError, 'Custom attributes must be valid JSON'
   end
 
   def current_slot_available?(resource, service, starts_at, ends_at, **)
@@ -153,7 +174,8 @@ class Captain::Playground::SimulationCatalog
   def catalogue_fields(record, collection)
     return record.attributes.slice('name', 'active', 'duration_min').merge('amount' => record.base_price) if collection == 'services'
 
-    record.attributes.slice('name', 'timezone', 'active', 'specialty', 'slot_duration_min').merge(
+    record.attributes.slice('timezone', 'active', 'specialty', 'slot_duration_min').merge(
+      'name' => record.public_display_name,
       'service_ids' => [], 'work_rules' => rules(record.work_rules), 'break_rules' => rules(record.break_rules)
     )
   end

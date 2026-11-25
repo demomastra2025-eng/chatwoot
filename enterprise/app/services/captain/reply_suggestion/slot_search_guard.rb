@@ -84,8 +84,8 @@ class Captain::ReplySuggestion::SlotSearchGuard
 
   def failure(resource, local)
     exact = local.strftime('%Y-%m-%dT%H:%M')
-    message = format(MESSAGE, time: local.strftime('%H:%M'), date: local.strftime('%Y-%m-%d'), name: resource.name, resource_id: resource.id,
-                              exact: exact)
+    message = format(MESSAGE, time: local.strftime('%H:%M'), date: local.strftime('%Y-%m-%d'),
+                              name: resource.public_display_name, resource_id: resource.id, exact: exact)
     Captain::ToolResult.failure(
       error: message,
       data: { code: FAILURE_REASON, resource_id: resource.id, starts_at: exact, next_tool: 'search_available_slots' },

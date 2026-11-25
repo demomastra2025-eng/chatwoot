@@ -895,10 +895,10 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     handoff_result = handoff_wrapper.call(reason: 'Customer requested a human', clinic_related: true)
     later_result = later_wrapper.call(title: 'must not create after handoff')
 
-    expect(handoff_result).to be_a(RubyLLM::Tool::Halt)
+    expect(handoff_result).not_to be_a(RubyLLM::Tool::Halt)
     expect(context_wrapper.context[:pending_human_handoff]).to include(reason: 'Customer requested a human')
-    expect(later_result).to be_a(RubyLLM::Tool::Halt)
-    expect(later_result.content).to include('Control has been transferred')
+    expect(later_result).not_to be_a(RubyLLM::Tool::Halt)
+    expect(later_result.to_s).to include('Control has been transferred')
     expect(later_tool.calls).to eq(0)
     expect(events.count { |event| event.first == :start }).to eq(1)
     expect(requested_calls.map(&:first)).to eq([handoff_tool.name])

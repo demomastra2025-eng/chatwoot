@@ -43,10 +43,11 @@ class Captain::Knowledge::Graph::CatalogSyncService
         available: true,
         slot_duration_min: resource.slot_duration_min
       }.compact
+      display_name = resource.public_display_name
       specialist_node = @upserter.upsert_node(
         node_type: :specialist,
-        canonical_name: resource.name,
-        aliases: [resource.name, resource.name.split.first].compact.uniq,
+        canonical_name: display_name,
+        aliases: [display_name, display_name.to_s.split.first].compact.uniq,
         attributes: attrs,
         source_key: "scheduling_resource:#{resource.id}",
         source_type: 'Scheduling::Resource',

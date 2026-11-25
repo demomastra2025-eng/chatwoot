@@ -28,7 +28,7 @@ class Scheduling::ResourceAvailabilityQueryService
     slots = available_slots
 
     {
-      resource: Scheduling::PayloadBuilder.resource(@resource),
+      resource: Scheduling::PayloadBuilder.public_resource(@resource),
       service: @service.present? ? Scheduling::VisitDuration.service_payload(@service, duration_min: @duration_min) : nil,
       timezone: time_zone.tzinfo.name,
       range: {

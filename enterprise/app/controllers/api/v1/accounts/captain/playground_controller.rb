@@ -131,7 +131,7 @@ class Api::V1::Accounts::Captain::PlaygroundController < Api::V1::Accounts::Base
     options[:test_overrides] = test_overrides if test_overrides.present?
     history = session.history_with(message_content)
     response = Captain::Assistant::AgentRunnerService.new(**options).generate_response(message_history: history)
-    enriched = enrich_handoff_status(response, message_content)
+    enriched = enrich_handoff_status(response, message_content, session: session)
     session.record_turn(message_content, enriched)
     enriched.merge(
       'playground' => session.payload,
@@ -139,28 +139,55 @@ class Api::V1::Accounts::Captain::PlaygroundController < Api::V1::Accounts::Base
     )
   end
 
-  def enrich_handoff_status(response, message_content = nil)
+  def enrich_handoff_status(response, message_content = nil, session: nil)
     return response unless response.is_a?(Hash)
 
     indifferent = response.with_indifferent_access
-    handoff_triggered = ActiveModel::Type::Boolean.new.cast(indifferent[:handoff_tool_called]) ||
-                        ActiveModel::Type::Boolean.new.cast(indifferent[:routing_handoff]) ||
-                        indifferent[:council_handoff].present? ||
-                        ['conversation_handoff', Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE].include?(
-                          indifferent[:response].to_s
-                        )
-    return response unless handoff_triggered
+    return response unless playground_handoff_triggered?(indifferent)
 
     extra = { 'human_needed' => true, 'status' => 'handoff_required', 'handoff_tool_called' => true }
-    if indifferent[:response].to_s.blank? ||
-       ['conversation_handoff', Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE].include?(indifferent[:response].to_s)
-      kazakh = message_content.to_s.match?(/[әіңғүұқөһӘІҢҒҮҰҚӨҺ]/) || indifferent[:patient_language].to_s.include?('kk')
-      extra['response'] = if kazakh
-                            'Сұранысыңызды клиника әкімшісіне бағыттадым — маман жақын арада қосылып, сізге көмектеседі.'
-                          else
-                            'Передаю ваш запрос администратору клиники — специалист скоро подключится и поможет вам.'
-                          end
+    if playground_provider_error_handoff?(indifferent)
+      extra['response'] = nil
+    elsif indifferent[:response].to_s.blank? || indifferent[:response].to_s == 'conversation_handoff'
+      extra['response'] = playground_handoff_notice(indifferent, message_content, session)
     end
     response.merge(extra)
+  end
+
+  def playground_provider_error_handoff?(indifferent)
+    indifferent[:response].to_s == Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE
+  end
+
+  def playground_handoff_triggered?(indifferent)
+    bool = ActiveModel::Type::Boolean.new
+    playground_provider_error_handoff?(indifferent) ||
+      bool.cast(indifferent[:handoff_tool_called]) ||
+      bool.cast(indifferent[:routing_handoff]) ||
+      indifferent[:council_handoff].present? ||
+      indifferent[:response].to_s == 'conversation_handoff'
+  end
+
+  def playground_handoff_notice(indifferent, message_content, session)
+    notice_account = session&.account || Current.account
+    return if notice_account.blank?
+
+    Captain::CustomerNoticeService.new(
+      kind: :handoff, conversation: session&.conversation, account: notice_account, agent: session&.assistant,
+      reason_label: indifferent[:handoff_reason], generate: session.present?,
+      customer_messages: playground_customer_messages(message_content, session),
+      customer_language: indifferent[:patient_language]
+    ).text
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][Playground] could not resolve handoff notice: #{e.class.name}")
+    nil
+  end
+
+  def playground_customer_messages(message_content, session)
+    return Array(message_content.to_s.presence) unless session
+
+    session.history_with(message_content.to_s.presence || ' ').filter_map do |entry|
+      item = entry.to_h.with_indifferent_access
+      item[:content] if item[:role].to_s == 'user' && item[:content].to_s.strip.present?
+    end
   end
 end

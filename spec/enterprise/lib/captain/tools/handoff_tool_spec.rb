@@ -47,8 +47,10 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       expect(run_context.context).not_to have_key(:pending_human_handoff)
     end
 
-    it 'preserves legacy internal calls without clinical context' do
-      expect(tool.perform(tool_context, reason: 'Needs a human')).to be_a(RubyLLM::Tool::Halt)
+    it 'preserves legacy internal calls without clinical context without halting the LLM reply' do
+      result = tool.perform(tool_context, reason: 'Needs a human')
+      expect(result).not_to be_a(RubyLLM::Tool::Halt)
+      expect(JSON.parse(result)).to include('message' => 'Conversation handed off to human support team (Reason: Needs a human)')
       expect(run_context.context).to have_key(:pending_human_handoff)
     end
 
@@ -106,7 +108,8 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
 
           result = tool.perform(tool_context, clinic_related: true, reason: 'Customer asked for a person')
 
-          expect(result).to be_a(RubyLLM::Tool::Halt)
+          expect(result).not_to be_a(RubyLLM::Tool::Halt)
+          expect(JSON.parse(result)).to include('message' => 'Conversation handed off to human support team (Reason: Customer asked for a person)')
           expect(run_context.context[:pending_human_handoff]).to include(reason: 'Customer asked for a person')
         end
 
@@ -141,7 +144,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
         result = tool.perform(tool_context, clinic_related: true, outcome_reason_id: 'technical_queue',
                                             reason: 'The issue requires technical review.')
 
-        expect(result).to be_a(RubyLLM::Tool::Halt)
+        expect(result).not_to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context[:pending_human_handoff]).to include(reason: 'The issue requires technical review.')
         expect(run_context.context[:pending_human_handoff]).not_to have_key(:outcome_reason_id)
         expect(run_context.context[:pending_human_handoff]).not_to have_key(:status_reason)
@@ -156,7 +159,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
           )
         )
 
-        expect(tool.perform(tool_context, clinic_related: true, outcome_reason_id: 'other')).to be_a(RubyLLM::Tool::Halt)
+        expect(tool.perform(tool_context, clinic_related: true, outcome_reason_id: 'other')).not_to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context).to have_key(:pending_human_handoff)
 
         run_context.context.delete(:pending_human_handoff)
@@ -166,7 +169,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
                         reason: 'The customer described an account-specific policy exception.'
         )
 
-        expect(result).to be_a(RubyLLM::Tool::Halt)
+        expect(result).not_to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context[:pending_human_handoff]).to include(
           reason: 'The customer described an account-specific policy exception.'
         )
@@ -185,7 +188,7 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       it 'keeps handoff for a customer-facing agent even when its legacy per-agent switch is off' do
         assistant.update!(config: assistant.config.to_h.deep_merge('handoff_enabled' => false))
 
-        expect(tool.execute(tool_context, clinic_related: true, reason: 'The customer asked for a person')).to be_a(RubyLLM::Tool::Halt)
+        expect(tool.execute(tool_context, clinic_related: true, reason: 'The customer asked for a person')).not_to be_a(RubyLLM::Tool::Halt)
         expect(run_context.context[:pending_human_handoff]).to include(reason: 'The customer asked for a person')
       end
 
@@ -205,15 +208,18 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       end
 
       context 'with reason provided' do
-        it 'stores pending handoff context and halts the runtime' do
+        it 'stores pending handoff context without halting the LLM reply' do
           reason = 'Customer needs specialized support'
           status_reason = 'Needs agent'
           message = 'I will connect you with a human agent.'
 
           expect do
             result = tool.perform(tool_context, clinic_related: true, reason: reason, status_reason: status_reason, message: message)
-            expect(result).to be_a(RubyLLM::Tool::Halt)
-            expect(result.content).to eq("Conversation handed off to human support team (Reason: #{reason})")
+            expect(result).not_to be_a(RubyLLM::Tool::Halt)
+            expect(JSON.parse(result)).to include(
+              'message' => "Conversation handed off to human support team (Reason: #{reason})",
+              'data' => include('action' => 'handoff', 'status' => 'handoff_queued', 'reason' => reason)
+            )
           end.not_to change(Message, :count)
 
           # A message from an older tool call is accepted but never kept: the notice service writes the customer text.
@@ -240,11 +246,14 @@ RSpec.describe Captain::Tools::HandoffTool, type: :model do
       end
 
       context 'without reason provided' do
-        it 'halts the runtime without creating messages' do
+        it 'queues handoff without halting or creating messages' do
           expect do
             result = tool.perform(tool_context, clinic_related: true)
-            expect(result).to be_a(RubyLLM::Tool::Halt)
-            expect(result.content).to eq('Conversation handed off to human support team')
+            expect(result).not_to be_a(RubyLLM::Tool::Halt)
+            expect(JSON.parse(result)).to include(
+              'message' => 'Conversation handed off to human support team',
+              'data' => include('action' => 'handoff', 'status' => 'handoff_queued')
+            )
           end.not_to change(Message, :count)
 
           expect(run_context.context[:pending_human_handoff]).not_to have_key(:reason)

@@ -198,7 +198,7 @@ class Captain::Tools::Account::SearchSchedulingServicesService < Captain::Tools:
     scope = Scheduling::ServicePrice.active.joins(:resource)
                                     .where(account_id: account.id, service_id: services.map(&:id))
                                     .where(scheduling_resources: { account_id: account.id, active: true })
-    scope = scope.select('scheduling_service_prices.*, scheduling_resources.name AS resource_name') if agent_scope?
+    scope = scope.select("scheduling_service_prices.*, #{Scheduling::Resource.public_display_name_sql} AS resource_name") if agent_scope?
     scope.order(:id)
   end
 

@@ -22,7 +22,7 @@ class Scheduling::ResourceScheduleService
     validate_range!
 
     {
-      resource: @resource_payload || Scheduling::PayloadBuilder.resource(@resource),
+      resource: @resource_payload || Scheduling::PayloadBuilder.public_resource(@resource),
       timezone: time_zone.tzinfo.name,
       range: {
         from: @from.iso8601,

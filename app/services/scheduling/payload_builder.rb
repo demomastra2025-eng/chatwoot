@@ -212,12 +212,19 @@ module Scheduling::PayloadBuilder
     }
   end
 
-  def resource(resource, provider_schedule: nil)
+  def public_resource(resource, provider_schedule: nil)
+    resource(resource, provider_schedule: provider_schedule, public_names: true)
+  end
+
+  def resource(resource, provider_schedule: nil, public_names: false)
+    attrs = resource.custom_attributes
+    attrs = attrs.to_h.except(*Scheduling::Resource::PUBLIC_DISPLAY_NAME_KEYS) if public_names && attrs.is_a?(Hash)
+
     {
       id: resource.id,
       account_id: resource.account_id,
       user_id: resource.user_id,
-      name: resource.name,
+      name: public_names ? resource.public_display_name : resource.name,
       specialty: resource.specialty,
       photo_url: resource.photo_url,
       description: resource.description,
@@ -226,7 +233,7 @@ module Scheduling::PayloadBuilder
       inherit_working_hours_from_account: resource.inherit_working_hours_from_account?,
       slot_duration_min: resource.slot_duration_min,
       active: resource.active,
-      custom_attributes: resource.custom_attributes,
+      custom_attributes: attrs,
       created_at: resource.created_at&.iso8601,
       updated_at: resource.updated_at&.iso8601
     }.merge(compensation_compatibility_fields)

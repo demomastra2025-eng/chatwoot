@@ -219,8 +219,11 @@ class Captain::Playground::Session
       definition.attributes.slice('entity_kind', 'key', 'label', 'field_type', 'required', 'default_value', 'description', 'options', 'rules',
                                   'active', 'position')
     end
+    scenario = Captain::Playground::Scenario.default(timezone: account.reporting_timezone)
+    workspace_labels = account.labels.order(:id).map { |label| { 'id' => label.id, 'title' => label.title } }
+    merged_labels = (Array(scenario['labels']) + workspace_labels).uniq { |label| label['title'].to_s.downcase }
     { 'id' => id, 'version' => 2, 'mode' => mode,
-      'scenario' => Captain::Playground::Scenario.default(timezone: account.reporting_timezone).merge('custom_fields' => configuration),
+      'scenario' => scenario.merge('custom_fields' => configuration, 'labels' => merged_labels),
       'history' => [], 'action_previews' => [] }
   end
 

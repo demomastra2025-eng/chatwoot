@@ -241,7 +241,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
       ActiveRecord::Base.transaction do
         outgoing_message = create_messages(attachment_ids: attachment_ids)
-        schedule_first_follow_up(outgoing_message)
+        schedule_first_follow_up(outgoing_message) unless defer_follow_up_for_post_reply_handoff?
         Rails.logger.info("[CAPTAIN][ResponseBuilderJob] Incrementing response usage for #{account.id}")
         account.increment_response_usage
         account.increment_token_usage(@response.dig('usage', 'total_tokens'))
@@ -253,8 +253,23 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
   # What follows a council reply, or the silence of a council whose parts had no text of their own.
   def finish_council_reply
+    hand_off_after_agent_reply
     hand_off_after_council_reply
     note_council_parts
+  end
+
+  def defer_follow_up_for_post_reply_handoff?
+    authorized_v2_handoff_after_reply? || @response&.dig('council_handoff').present?
+  end
+
+  def hand_off_after_agent_reply
+    return unless authorized_v2_handoff_after_reply?
+
+    process_action('v2_handoff_after_reply')
+  rescue Captain::Conversation::ControlGenerationStaleError => e
+    Rails.logger.info("[CAPTAIN][RunFence] Skipped post-reply handoff conversation_id=#{@conversation.id}: #{e.message}")
+  rescue StandardError => e
+    log_error(e)
   end
 
   # A council reply leaves out the part that could not be resolved, and the conversation is handed to staff after it.
@@ -526,10 +541,20 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
   # A handoff the agent asked for with its handoff tool, or the router's decision that the patient asked for a live staff member
   # (routing_handoff): both need an agent that may hand conversations to staff.
-  def authorized_v2_handoff_requested?
+  def authorized_v2_handoff_authorized?
     handoff_tool_allowed? &&
       ActiveModel::Type::Boolean.new.cast(@response['handoff_authorized']) &&
-      (v2_handoff_tool_fired? || routing_handoff?) && @response['response'] == 'conversation_handoff'
+      (v2_handoff_tool_fired? || routing_handoff?)
+  end
+
+  def authorized_v2_handoff_requested?
+    authorized_v2_handoff_authorized? && @response['response'] == 'conversation_handoff'
+  end
+
+  def authorized_v2_handoff_after_reply?
+    authorized_v2_handoff_authorized? &&
+      @response['response'].to_s.strip.present? &&
+      ['conversation_handoff', PROVIDER_ERROR_HANDOFF_RESPONSE].exclude?(@response['response'].to_s)
   end
 
   def routing_handoff?
@@ -700,6 +725,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   def create_action_notifications(action)
     case action
     when 'handoff', 'v2_handoff' then create_handoff_notifications
+    when 'v2_handoff_after_reply' then I18n.with_locale(account.locale) { create_handoff_private_note }
     when 'council_handoff' then create_council_handoff_notifications
     end
   end

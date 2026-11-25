@@ -15,7 +15,7 @@ module Captain::Playground::PatientTools
 
       Date.iso8601(patient['birth_date'])
     end
-    existing_patient(patient) || create_patient(patient)
+    existing_patient(patient) || matching_caller_patient(patient) || create_patient(patient)
   end
 
   def normalized_iin(value)
@@ -78,6 +78,46 @@ module Captain::Playground::PatientTools
     attributes.merge('secondary_phones' => [phone], 'medelement_shared_phone_number' => phone,
                      'medelement_shared_phone_owner_contact_id' => holder['id'], 'medelement_shared_phone_via' => 'owner_primary',
                      'medelement_shared_phone_conversation_id' => @data['conversation']['id'])
+  end
+
+  def matching_caller_patient(patient)
+    return if caller_identity_conflict?(patient) || !caller_full_name_match?(patient)
+
+    enrich_caller_from_patient!(patient)
+  end
+
+  def caller_identity_conflict?(patient)
+    caller_iin = caller['identifier'].to_s.presence || caller.dig('custom_attributes', 'iin').to_s.presence
+    return true if patient['iin'].present? && caller_iin.present? && patient['iin'] != caller_iin
+
+    caller_birth_date = caller.dig('custom_attributes', 'birth_date').to_s.presence
+    patient['birth_date'].present? && caller_birth_date.present? && patient['birth_date'] != caller_birth_date
+  end
+
+  def caller_full_name_match?(patient)
+    caller_first, caller_last = caller_name_parts
+    return false if caller_first.blank? || caller_last.blank?
+    return false unless caller_first.casecmp?(patient['first_name'].to_s.squish) && caller_last.casecmp?(patient['last_name'].to_s.squish)
+
+    caller_middle = caller['middle_name'].to_s.squish.presence || caller.dig('custom_attributes', 'medelement_middle_name').to_s.squish.presence
+    patient['middle_name'].blank? || caller_middle.blank? || caller_middle.casecmp?(patient['middle_name'].to_s.squish)
+  end
+
+  def enrich_caller_from_patient!(patient)
+    caller['identifier'] ||= patient['iin'] if patient['iin'].present?
+    caller['middle_name'] ||= patient['middle_name'].to_s.squish if patient['middle_name'].present?
+    attrs = (caller['custom_attributes'] ||= {})
+    %w[iin birth_date gender].each { |key| attrs[key] ||= patient[key] if patient[key].present? }
+    caller
+  end
+
+  def caller_name_parts
+    if caller['last_name'].to_s.squish.present?
+      [caller['name'].to_s.squish, caller['last_name'].to_s.squish]
+    else
+      parts = caller['name'].to_s.squish.split
+      [parts.first.to_s, parts.second.to_s]
+    end
   end
 
   def patient_phone(patient)
