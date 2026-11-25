@@ -547,6 +547,188 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       merged_edge = upserter_one.upsert_edge(source_node: spec_node, target_node: svc_node, relation_type: :performs_service, response_id: faq_one.id)
       expect(merged_edge.reload.evidence_response_ids).to contain_exactly(faq_one.id, faq_two.id)
     end
+
+    it 'P1-1a (R6): detects ambiguous declined Russian case forms (masc + fem) without spawning a 3rd specialist node' do
+      create(:scheduling_resource, account: account, name: 'Иванов Иван Петрович', specialty: 'хирург', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Алексей' })
+      create(:scheduling_resource, account: account, name: 'Иванов Иван Сергеевич', specialty: 'уролог', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Дмитрий' })
+      create(:scheduling_resource, account: account, name: 'Смирнова Анна Петровна', specialty: 'терапевт', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Марина' })
+      create(:scheduling_resource, account: account, name: 'Смирнова Анна Сергеевна', specialty: 'педиатр', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Ольга' })
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      [%w[Иванову Ивану], %w[Иванова Ивана], %w[Ивановым Иваном], %w[Иванове Иване], %w[Ивану Иванову],
+       %w[Смирновой Анне], %w[Смирновой Анны], %w[Смирнову Анну], %w[Смирновой Анной]].each do |declined_parts|
+        expect(Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(account, declined_parts)).to eq(:ambiguous)
+      end
+
+      declined_faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Как записаться к врачу?',
+        answer: 'RU: Запись к Иванову Ивану открыта, также у Иванова Ивана и с Ивановым Иваном, к Смирновой Анне и у Сидорова Петра.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(declined_faq)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist')
+                           .where('source_id IS NULL OR source_id != ?', crm_resource.id)
+      expect(specialists.pluck(:canonical_name)).to contain_exactly('Алексей', 'Дмитрий', 'Марина', 'Ольга', 'Сидорова Петра')
+      expect(specialists.flat_map(&:aliases).join(' ').downcase).not_to include('иванов', 'ивану', 'смирнов', 'анне')
+      expect(specialists.flat_map(&:search_stems).join(' ')).not_to include('иванов', 'иван', 'смирнов', 'анн')
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Иванову Ивану')[:matched]).to be(false)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Смирновой Анне')[:matched]).to be(false)
+    end
+
+    it 'P1-1b (R6): resolves unambiguous declined Russian specialist mentions (2-part and 3-part) to public_display_name' do
+      petrovich = create(:scheduling_resource, account: account, name: 'Иванов Иван Петрович', specialty: 'хирург', active: true,
+                                               custom_attributes: { 'public_display_name' => 'Иван П.' })
+      sergeevich = create(:scheduling_resource, account: account, name: 'Иванов Иван Сергеевич', specialty: 'уролог', active: true,
+                                                custom_attributes: { 'public_display_name' => 'Иван С.' })
+      valieva = create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'гигиенист', active: true,
+                                             custom_attributes: { 'public_display_name' => 'Эльмира' })
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      faq_three_part = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Как записаться к хирургу?',
+        answer: 'RU: Запись к Иванову Ивану Петровичу открыта в каб. №301, приём 16 000 ₸.'
+      )
+      faq_two_part = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'К кому запись на гигиену?',
+        answer: 'RU: Запись к Валиевой Айдане и консультация у Валиевой Айданы — 12 000 ₸.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq_three_part)
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq_two_part)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist').where.not(source_id: crm_resource.id)
+      expect(specialists.pluck(:canonical_name)).to contain_exactly('Иван П.', 'Иван С.', 'Эльмира')
+      expect(specialists.find_by!(source_id: petrovich.id).evidence_response_ids).to include(faq_three_part.id)
+      expect(specialists.find_by!(source_id: sergeevich.id).evidence_response_ids).not_to include(faq_three_part.id)
+      expect(specialists.find_by!(source_id: valieva.id).evidence_response_ids).to include(faq_two_part.id)
+      expect(specialists.flat_map(&:search_stems).join(' ')).not_to include('иванов', 'петрович', 'валиев', 'айдан')
+    end
+
+    it 'P1-2 (R6): sanitizes internal specialist names in extracted service attributes and guards SubgraphQueryService serialization' do
+      create(:scheduling_resource, account: account, name: 'Иванов Иван Петрович', specialty: 'уролог', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Алексей' })
+      create(:scheduling_resource, account: account, name: 'Иванов Иван Сергеевич', specialty: 'хирург', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Дмитрий' })
+      create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'врач УЗИ', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Эльмира' })
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      ambiguous_prep_faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Как подготовиться к УЗИ почек и МРТ головы?',
+        answer: 'RU: УЗИ почек проводит Иванов Иван натощак. ' \
+                'МРТ головного мозга у Иванову Ивану строго натощак; у Иванова противопоказан кардиостимулятор.'
+      )
+      overridden_prep_faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Подготовка к УЗИ ОБП?',
+        answer: 'RU: УЗИ брюшной полости у Валиевой Айданы проводится строго натощак.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(ambiguous_prep_faq)
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(overridden_prep_faq)
+
+      kidney_node = account.captain_knowledge_nodes.find_by!(node_type: 'service', canonical_name: 'УЗИ почек')
+      abdomen_node = account.captain_knowledge_nodes.find_by!(node_type: 'service', canonical_name: 'УЗИ брюшной полости')
+      expect(kidney_node.attributes_data['preparation']).to include('натощак')
+      expect(abdomen_node.attributes_data['preparation']).to include('Эльмира', 'натощак')
+      all_attrs_json = account.captain_knowledge_nodes.pluck(:attributes_data).to_json.downcase
+      expect(all_attrs_json).not_to include('иванов', 'иван', 'валиев', 'айдан')
+
+      extracted_subgraph = described_class.new(account: account, assistant: assistant).call(query: 'УЗИ почек натощак')
+      expect(extracted_subgraph[:matched]).to be(true)
+      expect(extracted_subgraph.except(:evidence_responses).to_json.downcase).not_to include('иванов', 'иван')
+
+      # Defense-in-depth: pre-existing unsanitized DB attributes must still be redacted by SubgraphQueryService serialization
+      kidney_node.update!(attributes_data: { 'available' => true, 'preparation' => 'УЗИ почек проводит Иванов Иван натощак у Иванову Ивану' })
+      guarded_subgraph = described_class.new(account: account, assistant: assistant).call(query: 'УЗИ почек натощак')
+      guarded_json = guarded_subgraph.slice(:verified_facts, :matched_nodes, :connected_nodes).to_json
+      expect(guarded_json).to include('натощак')
+      expect(guarded_json.downcase).not_to include('иванов', 'иван')
+    end
+
+    it 'P1-1c (R6): handles name permutations, fleeting/adjectival/hyphenated declensions, mixed 2/3-token CRM namesakes, and title prefixes' do
+      petrovich = create(:scheduling_resource, account: account, name: 'Иванов Иван Петрович', specialty: 'хирург', active: true,
+                                               custom_attributes: { 'public_display_name' => 'Алексей' })
+      create(:scheduling_resource, account: account, name: 'Иванов Иван', specialty: 'уролог', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Дмитрий' })
+      kim = create(:scheduling_resource, account: account, name: 'Ким Денис Борисович', specialty: 'кардиолог', active: true,
+                                         custom_attributes: { 'public_display_name' => 'Денис Б.' })
+      create(:scheduling_resource, account: account, name: 'Пак Денис Борисович', specialty: 'невролог', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Денис П.' })
+      create(:scheduling_resource, account: account, name: 'Мамедова-Иванова Алия Сериккызы', specialty: 'терапевт', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Асель' })
+      create(:scheduling_resource, account: account, name: 'Мамедова-Иванова Алия Болаткызы', specialty: 'педиатр', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Динара' })
+      create(:scheduling_resource, account: account, name: 'Осадчий Павел Львович', specialty: 'проктолог', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Тимур' })
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      [%w[Иванову Ивану], %w[Мамедовой-Ивановой Алие], %w[Денису Борисовичу]].each do |ambiguous_parts|
+        expect(Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(account, ambiguous_parts)).to eq(:ambiguous)
+      end
+      expect(Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(account, %w[Осадчему Павлу]).first).to eq('Тимур')
+
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved, question: 'Запись к врачам?',
+        answer: 'RU: Запись к Ивану Петровичу Иванову и к Денису Борисовичу Киму открыта. ' \
+                'Консультация Иванова, Профессор Иванов и Без Иванова не записываются; к Мамедовой-Ивановой Алие запись по пятницам.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist').where('source_id IS NULL OR source_id != ?', crm_resource.id)
+      expect(specialists.pluck(:canonical_name)).to contain_exactly('Алексей', 'Дмитрий', 'Денис Б.', 'Денис П.', 'Асель', 'Динара', 'Тимур')
+      expect(specialists.find_by!(source_id: petrovich.id).evidence_response_ids).to include(faq.id)
+      expect(specialists.find_by!(source_id: kim.id).evidence_response_ids).to include(faq.id)
+    end
+
+    it 'P1-2b (R6): scrubs sentence-initial single tokens, prefix public names, ALL-CAPS, permutations, and nested/edge/conflict payloads' do
+      ivan = create(:scheduling_resource, account: account, name: 'Иванов Иван Петрович', specialty: 'уролог', active: true,
+                                          custom_attributes: { 'public_display_name' => 'Иван' })
+      create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'врач УЗИ', active: true,
+                                   custom_attributes: { 'public_display_name' => 'Эльмира' })
+      svc = create(:scheduling_service, account: account, name: 'УЗИ малого таза', base_price: 9000, duration_min: 20, active: true)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Подготовка и боли при ушибе колена у Валиевой?',
+        answer: 'RU: Айдана проводит УЗИ малого таза натощак. ' \
+                'УЗИ почек проводит Иван Петрович Иванов натощак; у Иванова не пить и ИВАНОВ противопоказан.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      pelvis_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Service', source_id: svc.id)
+      kidney_node = account.captain_knowledge_nodes.find_by!(node_type: 'service', canonical_name: 'УЗИ почек')
+      expect(pelvis_node.attributes_data['preparation']).to eq('Эльмира проводит УЗИ малого таза натощак.')
+      expect(kidney_node.attributes_data['preparation']).to include('Иван натощак')
+      expect(account.captain_knowledge_nodes.pluck(:canonical_name, :aliases, :attributes_data).to_json.downcase)
+        .not_to include('иванов', 'петрович', 'валиев', 'айдан')
+
+      spec_node = account.captain_knowledge_nodes.find_by!(source_id: ivan.id)
+      edge = account.captain_knowledge_edges.find_by!(source_node: spec_node, target_node: pelvis_node, relation_type: 'performs_service')
+      edge.update!(properties: edge.properties.merge('note' => 'Проводит Иванов Пётр и Валиева'))
+      pelvis_node.update!(
+        attributes_data: { 'available' => true, 'age_policy' => { 'summary' => 'с 18 лет у Иванова' } },
+        metadata: pelvis_node.metadata.merge('conflicts' => [{ 'fact' => 'note', 'values' => ['у Валиевой'] }])
+      )
+      payload = described_class.new(account: account, assistant: assistant).call(query: 'УЗИ малого таза')
+      serialized = payload.except(:evidence_responses).to_json.downcase
+      expect(edge).to be_persisted
+      expect(serialized).not_to include('иванов', 'валиев', 'айдан')
+    end
   end
 
   describe 'P2-3 (R5) two-session PostgreSQL FOR UPDATE edge serialization', :non_transactional do

@@ -5,68 +5,16 @@ class Captain::Knowledge::Graph::CatalogSyncService
     new(account).sync!
   end
 
-  def self.resolve_specialist_identity(account, name_parts)
-    full_name = name_parts.join(' ')
-    default_aliases = [name_parts.first, name_parts.first(2).join(' ')].uniq
-    matched = match_specialist_resource(account.scheduling_resources.to_a, full_name)
-    return :ambiguous if matched == :ambiguous
-
-    resource = matched unless matched == :not_found
-    return [full_name, default_aliases, resource&.id, false] unless resource&.public_display_name_overridden?
-
-    display_name = resource.public_display_name
-    [display_name, [display_name, display_name.to_s.split.first].compact.uniq, resource.id, true]
+  def self.resolve_specialist_identity(account, name_parts, resources: nil)
+    Captain::Knowledge::Graph::SpecialistIdentity.resolve(account, name_parts, resources: resources)
   end
 
   def self.match_specialist_resource(resources, extracted_name)
-    key = Captain::Knowledge::Graph::Stemmer.normalize_key(extracted_name)
-    tokens = key.split('_')
-    specialist_match_tiers(key, tokens).each do |matcher|
-      matches = resources.select(&matcher)
-      return unique_or_active_specialist(matches) if matches.any?
-    end
-    :not_found
+    Captain::Knowledge::Graph::SpecialistIdentity.match_resource(resources, extracted_name)
   end
 
-  def self.specialist_match_tiers(key, tokens)
-    [
-      ->(res) { Captain::Knowledge::Graph::Stemmer.normalize_key(res.name) == key },
-      ->(res) { exact_internal_tokens_match?(res, tokens) },
-      ->(res) { Captain::Knowledge::Graph::Stemmer.normalize_key(res.public_display_name) == key },
-      ->(res) { partial_internal_tokens_match?(res, tokens) }
-    ]
-  end
-
-  def self.unique_or_active_specialist(matches)
-    return matches.first if matches.one?
-
-    active = matches.select { |res| res.active? && !res.deleted_from_scheduling? }
-    return active.first if active.one? && unambiguous_active_specialist?(matches)
-
-    shared_overridden_specialist(matches) || :ambiguous
-  end
-
-  def self.unambiguous_active_specialist?(matches)
-    matches.map { |res| Captain::Knowledge::Graph::Stemmer.normalize_key(res.name) }.uniq.one? ||
-      matches.none?(&:public_display_name_overridden?)
-  end
-
-  def self.shared_overridden_specialist(matches)
-    return unless matches.all?(&:public_display_name_overridden?)
-
-    matches.first if matches.map(&:public_display_name).uniq.one?
-  end
-
-  def self.exact_internal_tokens_match?(resource, tokens)
-    res_tokens = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name).split('_')
-    tokens.size >= 2 && res_tokens.size == tokens.size && res_tokens.sort == tokens.sort
-  end
-
-  def self.partial_internal_tokens_match?(resource, tokens)
-    res_tokens = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name).split('_')
-    return false unless tokens.size >= 2 && res_tokens.size >= 2
-
-    res_tokens.first(2).sort == tokens.first(2).sort || (tokens.uniq.size >= 2 && (tokens - res_tokens).empty?)
+  def self.sanitize_attributes(attrs, resources)
+    Captain::Knowledge::Graph::SpecialistIdentity.sanitize_attributes(attrs, resources)
   end
 
   def initialize(account)
