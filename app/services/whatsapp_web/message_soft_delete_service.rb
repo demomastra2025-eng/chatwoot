@@ -55,7 +55,9 @@ class WhatsappWeb::MessageSoftDeleteService
   end
 
   def self.deleted_message_in_db?(inbox_id, normalized_source_id)
-    attrs = Message.where(inbox_id: inbox_id, source_id: normalized_source_id).pick(:content_attributes)
+    attrs = ActiveRecord::Base.uncached do
+      Message.where(inbox_id: inbox_id, source_id: normalized_source_id).pick(:content_attributes)
+    end
     deleted_attributes?(attrs)
   end
   private_class_method :deleted_message_in_db?

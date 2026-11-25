@@ -2122,6 +2122,130 @@ RSpec.describe Message do
         expect(Whatsapp::ProviderTimestamp.normalize({ low: '00001700000000', high: '000000000000' }, now: now)).to eq(1_700_000_000)
       end
     end
+
+    it 'R6 P2-1a: preserves unsaved conversation.priority on first reply and omits it from CONVERSATION_UPDATED' do
+      agent = create(:user, account: account, role: :agent)
+      reply_time = Time.current.change(usec: 0)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, priority: nil)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: reply_time - 20.seconds) # rubocop:disable Rails/SkipsModelValidations
+
+      first_conv = Conversation.find(conv.id)
+      first_conv.priority = :urgent
+      dispatched = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, *args|
+        payload = args.last.is_a?(Hash) ? args.last : {}
+        dispatched << payload[:changed_attributes] if event_name == Events::Types::CONVERSATION_UPDATED
+        orig.call(event_name, *args)
+      end
+
+      create(:message, account: account, inbox: inbox, conversation: first_conv, created_at: reply_time,
+                       message_type: :outgoing, sender: agent, content: 'First reply', skip_send_reply: true)
+
+      expect(dispatched.flat_map(&:keys)).to include('first_reply_created_at', 'waiting_since')
+      expect(dispatched.flat_map(&:keys)).not_to include('priority')
+      expect(first_conv.previous_changes.keys).not_to include('priority')
+      expect(first_conv.will_save_change_to_priority?).to be(true)
+      expect(Conversation.uncached { Conversation.find(conv.id).priority }).to be_nil
+
+      first_conv.save!
+      expect(Conversation.uncached { Conversation.find(conv.id) }).to have_attributes(
+        priority: 'urgent', first_reply_created_at: reply_time, waiting_since: nil
+      )
+    end
+
+    it 'R6 P2-1b: preserves unsaved conversation.priority on subsequent replies and omits it from CONVERSATION_UPDATED' do
+      agent = create(:user, account: account, role: :agent)
+      reply_time = Time.current.change(usec: 0)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, priority: nil)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: reply_time - 30.seconds, waiting_since: reply_time - 5.seconds) # rubocop:disable Rails/SkipsModelValidations
+
+      next_conv = Conversation.find(conv.id)
+      next_conv.priority = :urgent
+      dispatched = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, *args|
+        payload = args.last.is_a?(Hash) ? args.last : {}
+        dispatched << payload[:changed_attributes] if event_name == Events::Types::CONVERSATION_UPDATED
+        orig.call(event_name, *args)
+      end
+
+      create(:message, account: account, inbox: inbox, conversation: next_conv, created_at: reply_time + 5.seconds,
+                       message_type: :outgoing, sender: agent, content: 'Subsequent reply', skip_send_reply: true)
+
+      expect(dispatched.flat_map(&:keys)).to include('waiting_since')
+      expect(dispatched.flat_map(&:keys)).not_to include('priority')
+      expect(next_conv.previous_changes.keys).not_to include('priority')
+      expect(next_conv.will_save_change_to_priority?).to be(true)
+      expect(Conversation.uncached { Conversation.find(conv.id).priority }).to be_nil
+
+      next_conv.save!
+      expect(Conversation.uncached { Conversation.find(conv.id) }).to have_attributes(
+        priority: 'urgent', first_reply_created_at: reply_time - 30.seconds, waiting_since: nil
+      )
+    end
+
+    it 'R6 P2-3: enforces 100% Ruby and PG16 parity on DD/MM/YYYY, ISO-8601, epoch/Long, and malformed timestamps' do
+      operator = create(:user, account: account, role: :agent)
+      now = Time.utc(2026, 11, 25, 12, 0, 0)
+      ingested = '2026-11-25T12:00:00Z'
+      fresh_sec = (now - 2.minutes).to_i
+      stale_sec = (now - 2.hours).to_i
+      ts_cases = [
+        '24/11/2026 12:00:00', '05/11/2026 12:00:00', '11/24/2026 12:00:00', '24-11-2026 12:00:00',
+        '2026-11-24T12:00:00Z', '2026-11-25T11:55:00Z', '2026-11-25 11:45:00.0000005Z', '2026-11-25 11:55:00 UTC',
+        '2026-11-25T12:55:00+01:00', '2026-11-25 11:55:00 +0000', '2026-11-25T11:55:00', '  2026-11-24T12:00:00Z  ',
+        fresh_sec, stale_sec * 1000, "0000#{fresh_sec}", { low: stale_sec, high: 0 }, { low: fresh_sec, high: 0 },
+        '2026-02-29T12:00:00Z', '0000-01-01T00:00:00Z', '2026-11-25T24:00:00Z', '2026-11-25T23:59:60Z',
+        '2026-11-25T12:00:00+16:00', 'hello 12:00', '2026-11-25 trailing', 'yesterday', 'Infinity', ''
+      ]
+
+      Time.use_zone('UTC') do
+        travel_to(now) do
+          e2e_conv = create(:conversation, account: account, inbox: inbox, contact: contact,
+                                           contact_inbox: contact_inbox, created_at: now - 5.minutes)
+          dmy_echo = create(:message, account: account, inbox: inbox, conversation: e2e_conv, message_type: :outgoing,
+                                      sender: nil, content: 'DMY echo', created_at: now - 1.minute, skip_send_reply: true,
+                                      content_attributes: { external_echo: true, external_created_at: '24/11/2026 12:00:00',
+                                                            whatsapp_ingested_at: ingested })
+          probe_after_dmy = e2e_conv.messages.build(account: account, inbox: inbox, message_type: :outgoing,
+                                                    sender: operator, created_at: now)
+          expect(dmy_echo.send(:first_reply_eligible_message?)).to eq(probe_after_dmy.send(:prior_eligible_first_reply_exists?))
+          expect(e2e_conv.reload.first_reply_created_at).to eq(dmy_echo.created_at)
+
+          mismatches = ['ISO, MDY', 'ISO, DMY'].flat_map do |datestyle|
+            described_class.connection.execute("SET LOCAL DateStyle = '#{datestyle}'")
+            ts_cases.filter_map do |ext_ts|
+              attrs = { external_echo: true, external_created_at: ext_ts, whatsapp_ingested_at: ingested }
+              conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+              prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing,
+                                       sender: nil, content: 'Parity probe', content_attributes: attrs,
+                                       created_at: now - 1.minute, skip_runtime_events: true, skip_send_reply: true)
+              probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now)
+              ruby_val = prior.send(:first_reply_eligible_message?)
+              sql_val = probe.send(:prior_eligible_first_reply_exists?)
+              [datestyle, ext_ts, ruby_val, sql_val] if ruby_val != sql_val
+            end
+          end
+
+          expect(mismatches).to be_empty
+        end
+      end
+    end
+
+    it 'R6 P2-3b: matches PG16 AT TIME ZONE on ambiguous DST fall-back local timestamps' do
+      operator = create(:user, account: account, role: :agent)
+      Time.use_zone('America/New_York') do
+        travel_to(Time.utc(2026, 11, 1, 6, 40, 0)) do
+          fold_conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+          fold_echo = create(:message, account: account, inbox: inbox, conversation: fold_conv, message_type: :outgoing,
+                                       sender: nil, content: 'DST fold', created_at: 1.minute.ago, skip_runtime_events: true,
+                                       skip_send_reply: true,
+                                       content_attributes: { external_echo: true, external_created_at: '2026-11-01 01:30:00',
+                                                             whatsapp_ingested_at: '2026-11-01T06:40:00Z' })
+          fold_probe = fold_conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator)
+          expect(fold_echo.send(:first_reply_eligible_message?)).to eq(fold_probe.send(:prior_eligible_first_reply_exists?))
+        end
+      end
+    end
   end
 
   context 'with real 2-connection PG16 commits for waiting_since concurrency' do

@@ -56,7 +56,7 @@ class WhatsappWeb::PendingMessageRevokeCache
   end
 
   def resolved_account_id
-    @resolved_account_id ||= account_id.presence || Inbox.where(id: inbox_id).pick(:account_id)
+    @resolved_account_id ||= account_id.presence || ActiveRecord::Base.uncached { Inbox.where(id: inbox_id).pick(:account_id) }
   end
 
   def persist_durable_tombstone
@@ -88,11 +88,13 @@ class WhatsappWeb::PendingMessageRevokeCache
   end
 
   def durable_tombstone_exists?
-    Whatsapp::PendingMessageMutation.exists?(
-      inbox_id: inbox_id,
-      event_id: durable_event_id,
-      mutation_type: 'revoke'
-    )
+    ActiveRecord::Base.uncached do
+      Whatsapp::PendingMessageMutation.exists?(
+        inbox_id: inbox_id,
+        event_id: durable_event_id,
+        mutation_type: 'revoke'
+      )
+    end
   end
 
   def write_redis_marker

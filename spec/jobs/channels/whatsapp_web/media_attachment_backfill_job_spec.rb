@@ -368,4 +368,47 @@ RSpec.describe Channels::WhatsappWeb::MediaAttachmentBackfillJob do
 
     expect(provider_calls).to eq(0)
   end
+
+  context 'with Rails QueryCache enabled and concurrent durable PG revoke after Redis eviction' do
+    self.use_transactional_tests = false
+
+    it 'R6 P2-2: detects durable PG revoke tombstone uncached and schedules zero retries when Redis key is evicted' do
+      ch = create(:channel_whatsapp_web)
+      missing_source_id = 'REVOKED_QUERY_CACHE_EVICTED_R6'
+      revoke_key = format(Redis::Alfred::WHATSAPP_WEB_PENDING_MESSAGE_REVOKE, inbox_id: ch.inbox.id, source_id: missing_source_id)
+      Redis::Alfred.delete(revoke_key)
+      provider_calls = 0
+      allow(WhatsappWeb::Providers::EvolutionService).to receive(:new) { provider_calls += 1 }
+      pids = []
+      cache_active = false
+
+      allow(Message).to receive(:find_by).and_wrap_original do |orig, *args|
+        orig.call(*args).tap do
+          next unless args.first.is_a?(Hash) && args.first[:source_id] == missing_source_id
+
+          pids[0] = ActiveRecord::Base.connection.select_value('SELECT pg_backend_pid()')
+          cache_active = ActiveRecord::Base.connection.query_cache_enabled
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do |conn|
+              pids[1] = conn.select_value('SELECT pg_backend_pid()')
+              WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: ch.inbox.id, account_id: ch.account_id, source_id: missing_source_id).write
+            end
+          end.value
+          Redis::Alfred.delete(revoke_key)
+        end
+      end
+
+      ActiveRecord::Base.cache do
+        revoked = WhatsappWeb::PendingMessageRevokeCache.revoked?(inbox_id: ch.inbox.id, account_id: ch.account_id, source_id: missing_source_id)
+        expect(revoked).to be(false)
+        payload = { 'key' => { 'id' => missing_source_id, 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => false } }
+        expect { described_class.perform_now(ch.id, missing_source_id, payload, 1) }.not_to have_enqueued_job(described_class)
+      end
+
+      expect([cache_active, pids[0] != pids[1], provider_calls, Redis::Alfred.get(revoke_key)]).to eq([true, true, 0, '1'])
+    ensure
+      Redis::Alfred.delete(revoke_key) if revoke_key
+      ch&.account&.destroy!
+    end
+  end
 end

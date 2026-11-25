@@ -134,23 +134,47 @@ class Message < ApplicationRecord
     SQL
   end
 
+  ASCII_WHITESPACE_TRIM_REGEX = /\A[ \t\r\n\f\v]+|[ \t\r\n\f\v]+\z/
+  ISO8601_DATE_SQL = '(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])'.freeze
+  ISO8601_TIME_SQL = '[Tt ]([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(\.[0-9]{1,9})?'.freeze
+  ISO8601_DATETIME_CORE_SQL = "#{ISO8601_DATE_SQL}#{ISO8601_TIME_SQL}".freeze
+  ISO8601_TZ_SQL = '([Zz]| [Uu][Tt][Cc]| ?[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)'.freeze
+  ISO8601_WITH_TZ_SQL_REGEX = "\\A#{ISO8601_DATETIME_CORE_SQL}#{ISO8601_TZ_SQL}\\Z".freeze
+  ISO8601_NO_TZ_SQL_REGEX = "\\A#{ISO8601_DATETIME_CORE_SQL}\\Z".freeze
+  ISO8601_ATTRIBUTE_TIME_REGEX = Regexp.new(
+    '\\A(?<year>000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(?<mon>0[1-9]|1[0-2])-(?<day>0[1-9]|[12][0-9]|3[01])' \
+    '[Tt ](?<hour>[01][0-9]|2[0-3]):(?<min>[0-5][0-9]):(?<sec>[0-5][0-9])(?:\\.(?<frac>[0-9]{1,9}))?' \
+    '(?<tz>[Zz]| [Uu][Tt][Cc]| ?(?<sign>[+-])(?<tz_h>0[0-9]|1[0-5])(?::?(?<tz_m>[0-5][0-9]))?)?\\z'
+  ).freeze
+
+  def self.parsed_iso8601_epoch_sql
+    tz_sql = connection.quote((Time.zone || ActiveSupport::TimeZone['UTC']).tzinfo.name)
+    with_tz = connection.quote(ISO8601_WITH_TZ_SQL_REGEX)
+    no_tz = connection.quote(ISO8601_NO_TZ_SQL_REGEX)
+    <<~SQL.squish
+      WHEN btrimmed_ts ~ #{with_tz} AND pg_input_is_valid(btrimmed_ts, 'timestamptz')
+        THEN EXTRACT(EPOCH FROM (btrimmed_ts::timestamptz))
+      WHEN btrimmed_ts ~ #{no_tz} AND pg_input_is_valid(btrimmed_ts, 'timestamp')
+        THEN EXTRACT(EPOCH FROM ((btrimmed_ts::timestamp) AT TIME ZONE #{tz_sql}))
+    SQL
+  end
+
   def self.parsed_attribute_epoch_sql(val_expr, now_epoch)
     min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
     ms_threshold = Whatsapp::ProviderTimestamp::MILLISECOND_THRESHOLD
     norm_num = "CASE WHEN trimmed_ts::numeric >= #{ms_threshold} THEN DIV(trimmed_ts::numeric, 1000) ELSE trimmed_ts::numeric END"
-    format(<<~'SQL'.squish, raw: attribute_raw_timestamp_sql(val_expr), norm_num: norm_num, min_ts: min_ts, max_ts: now_epoch.to_i + 86_400)
+    args = { raw: attribute_raw_timestamp_sql(val_expr), norm_num: norm_num,
+             iso_sql: parsed_iso8601_epoch_sql, min_ts: min_ts, max_ts: now_epoch.to_i + 86_400 }
+    format(<<~'SQL'.squish, args)
       (SELECT CASE
-        WHEN raw_ts IS NULL OR REGEXP_REPLACE(raw_ts, '[[:space:]]+', '', 'g') = '' THEN NULL
+        WHEN raw_ts IS NULL OR btrimmed_ts = '' THEN NULL
         WHEN raw_ts ~ '\A[0-9]+\Z' THEN (
-          SELECT CASE WHEN LENGTH(trimmed_ts) <= 20 AND norm_ts BETWEEN %<min_ts>d AND %<max_ts>d THEN norm_ts::double precision END
+          SELECT CASE WHEN LENGTH(trimmed_ts) <= 20 AND norm_ts BETWEEN %<min_ts>d AND %<max_ts>d THEN norm_ts::numeric END
           FROM (SELECT trimmed_ts, (CASE WHEN LENGTH(trimmed_ts) <= 20 THEN (%<norm_num>s) END) AS norm_ts
                 FROM (SELECT COALESCE(NULLIF(LTRIM(raw_ts, '0'), ''), '0') AS trimmed_ts) trim_src) num_src
         )
-        WHEN LOWER(BTRIM(raw_ts)) NOT IN ('epoch', 'today', 'tomorrow', 'yesterday', 'now', 'allballs')
-          AND pg_input_is_valid(raw_ts, 'timestamptz') THEN (CASE
-            WHEN isfinite(raw_ts::timestamptz) THEN EXTRACT(EPOCH FROM (raw_ts::timestamptz))
-          END)
-      END FROM (SELECT %<raw>s AS raw_ts) ts_src)
+        %<iso_sql>s
+      END FROM (SELECT raw_ts, BTRIM(raw_ts, E' \t\r\n\f\v') AS btrimmed_ts FROM (SELECT %<raw>s AS raw_ts) raw_src) ts_src)
     SQL
   end
 
@@ -160,7 +184,7 @@ class Message < ApplicationRecord
     additional = attributes_object_sql('additional_attributes', table_alias)
     echo = jsonb_present_sql(content, 'external_echo')
     non_automated = eligible_first_reply_non_automated_sql(content, additional)
-    fresh_echo = eligible_first_reply_fresh_echo_sql(content, echo, now.to_f)
+    fresh_echo = eligible_first_reply_fresh_echo_sql(content, echo, now)
 
     <<~SQL.squish
       (#{quoted}.message_type = #{message_types[:outgoing]}
@@ -181,10 +205,12 @@ class Message < ApplicationRecord
     SQL
   end
 
-  def self.eligible_first_reply_fresh_echo_sql(content, echo, now_epoch)
-    ext_epoch = parsed_attribute_epoch_sql("(#{content} -> 'external_created_at')", now_epoch.to_i)
-    ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} -> 'whatsapp_ingested_at')", now_epoch.to_i)}, #{now_epoch})"
-    "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}.0))"
+  def self.eligible_first_reply_fresh_echo_sql(content, echo, now)
+    now_int = now.to_i
+    now_num = format('%.6f', now.to_r)
+    ext_epoch = parsed_attribute_epoch_sql("(#{content} -> 'external_created_at')", now_int)
+    ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} -> 'whatsapp_ingested_at')", now_int)}, #{now_num})"
+    "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}))"
   end
 
   # SQL for a public message that is the person's own activity in the chat: a message from the person, or a reply of a
@@ -974,11 +1000,21 @@ class Message < ApplicationRecord
   end
 
   def apply_in_memory_conversation_changes(attrs, notify: true)
+    attr_names = attrs.keys.map(&:to_s)
     conversation.assign_attributes(attrs)
-    applied_changes = conversation.changes
-    conversation.send(:changes_applied)
+    applied_changes = conversation.changes.slice(*attr_names)
+    record_applied_conversation_mutations(attr_names)
     finalize_conversation_update_side_effects(applied_changes) if notify && applied_changes.present?
     applied_changes
+  end
+
+  def record_applied_conversation_mutations(attr_names)
+    saved_attrs = conversation.instance_variable_get(:@attributes).deep_dup
+    (conversation.changed - attr_names).each do |unpersisted_attr|
+      saved_attrs[unpersisted_attr] = saved_attrs[unpersisted_attr].forgetting_assignment
+    end
+    conversation.instance_variable_set(:@mutations_before_last_save, ActiveModel::AttributeMutationTracker.new(saved_attrs))
+    conversation.clear_attribute_changes(attr_names)
   end
 
   def finalize_conversation_update_side_effects(applied_changes)
@@ -1131,11 +1167,47 @@ class Message < ApplicationRecord
   def parse_message_attribute_time(value)
     return if value.blank?
     return Whatsapp::ProviderTimestamp.time(value) if provider_epoch_attribute_value?(value)
-    return value.in_time_zone if value.respond_to?(:in_time_zone)
+    return parse_iso8601_attribute_time(value) if value.is_a?(String)
 
-    Time.zone.parse(value) if value.is_a?(String)
+    value.in_time_zone if value.respond_to?(:in_time_zone)
   rescue ArgumentError, TypeError
     nil
+  end
+
+  def parse_iso8601_attribute_time(raw_value)
+    match = ISO8601_ATTRIBUTE_TIME_REGEX.match(raw_value.gsub(ASCII_WHITESPACE_TRIM_REGEX, ''))
+    return unless match
+
+    year, mon, day = match.values_at(:year, :mon, :day).map(&:to_i)
+    return unless Date.valid_date?(year, mon, day)
+
+    build_iso8601_attribute_time(match, year, mon, day)
+  end
+
+  def build_iso8601_attribute_time(match, year, mon, day)
+    parts = [year, mon, day, *match.values_at(:hour, :min, :sec).map(&:to_i)]
+    delta = iso8601_usec_delta(match[:frac])
+    zone = Time.zone || ActiveSupport::TimeZone['UTC']
+    base = match[:tz].blank? ? pg_compatible_local_time(zone, parts) : Time.new(*parts, iso8601_offset_seconds(match)).utc
+    (base + delta).in_time_zone(zone)
+  end
+
+  def pg_compatible_local_time(zone, parts)
+    periods = zone.tzinfo.periods_for_local(Time.utc(*parts))
+    periods.size > 1 ? (Time.utc(*parts) - periods.last.utc_total_offset) : zone.local(*parts)
+  end
+
+  def iso8601_usec_delta(frac)
+    return 0r if frac.blank?
+
+    Rational((Rational(frac.to_i, 10**frac.length) * 1_000_000).round(half: :even), 1_000_000)
+  end
+
+  def iso8601_offset_seconds(match)
+    return 0 unless match[:sign]
+
+    minutes = (match[:tz_h].to_i * 60) + match[:tz_m].to_i
+    match[:sign] == '-' ? -(minutes * 60) : minutes * 60
   end
 
   def provider_epoch_attribute_value?(value)
