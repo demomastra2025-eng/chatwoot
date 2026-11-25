@@ -251,13 +251,17 @@ class Message < ApplicationRecord
 
   def content_for_display
     return Telephony::CallTranscript.sanitize_ai_voice_turn_text(content, content_attributes) if ai_voice_transcript_turn?
+    return '' if transcript_text_artifact?(content, content_attributes)
     return content if content.present?
 
     Whatsapp::TemplateMessageDisplayContent.new(self).render.presence || content
   end
 
   def processed_message_content_for_display
-    ai_voice_transcript_turn? ? content_for_display : processed_message_content
+    return content_for_display if ai_voice_transcript_turn?
+    return '' if transcript_text_artifact?(processed_message_content, content_attributes)
+
+    processed_message_content
   end
 
   def external_push_event_data(**)
@@ -282,13 +286,11 @@ class Message < ApplicationRecord
   end
 
   def public_previous_changes(changes)
-    fallback_dir = outgoing? ? 'outbound' : 'inbound'
-    changes.to_h.each_with_object({}) do |(key, values), filtered|
-      filtered[key] = if key.to_s == 'content_attributes'
-                        Array(values).map { |value| Messages::HistoryMediaProjection.call(value, fallback_dir, content) }
-                      else
-                        values
-                      end
+    raw = changes.to_h
+    attrs_pair = raw['content_attributes'] || raw[:content_attributes]
+    content_pair = raw['content'] || raw[:content]
+    raw.each_with_object({}) do |(key, values), filtered|
+      filtered[key] = project_previous_change_values(key.to_s, values, attrs_pair, content_pair)
     end
   end
 
@@ -341,7 +343,7 @@ class Message < ApplicationRecord
 
   def webhook_push_event_data
     external_push_event_data.merge(
-      content: Messages::WebhookContentNormalizer.normalize(ai_voice_transcript_turn? ? content_for_display : content),
+      content: Messages::WebhookContentNormalizer.normalize(call_transcript_attributes? ? content_for_display : content),
       processed_message_content: Messages::WebhookContentNormalizer.normalize(processed_message_content_for_display)
     )
   end
@@ -554,9 +556,9 @@ class Message < ApplicationRecord
     Kernel.format('%<minutes>02d:%<seconds>02d', minutes: seconds.to_i / 60, seconds: seconds.to_i % 60)
   end
 
-  def ai_voice_transcript_turn?
-    data = message_attributes_hash(message_attributes_hash(content_attributes)[:data])
-    data[:type].to_s == 'ai_voice_transcript_turn'
+  def ai_voice_transcript_turn?(attrs = content_attributes)
+    data = message_data_hash(attrs)
+    data.present? && (data['type'] || data[:type]).to_s == 'ai_voice_transcript_turn'
   end
 
   # A public outgoing message the system sends on its own: a touch (reminder, follow-up), an automation rule action or a
@@ -574,6 +576,55 @@ class Message < ApplicationRecord
   end
 
   private
+
+  def project_previous_change_values(key_name, values, attrs_pair, content_pair)
+    case key_name
+    when 'content_attributes'
+      fallback_dir = outgoing? ? 'outbound' : 'inbound'
+      Array(values).map.with_index do |value, idx|
+        Messages::HistoryMediaProjection.call(value, fallback_dir, change_pair_value(content_pair, idx, content))
+      end
+    when 'content', 'processed_message_content'
+      Array(values).map.with_index do |value, idx|
+        sanitize_transcript_text_change(value, change_pair_value(attrs_pair, idx, content_attributes))
+      end
+    else
+      values
+    end
+  end
+
+  def change_pair_value(pair, idx, fallback)
+    pair.is_a?(Array) && idx < pair.length ? pair[idx] : fallback
+  end
+
+  def sanitize_transcript_text_change(value, snapshot_attrs)
+    return value unless value.is_a?(String)
+    return Telephony::CallTranscript.sanitize_ai_voice_turn_text(value, snapshot_attrs) if ai_voice_transcript_turn?(snapshot_attrs)
+    return Telephony::CallTranscript.sanitize_ai_voice_turn_text(value, content_attributes) if ai_voice_transcript_turn?
+    return '' if transcript_text_artifact?(value, snapshot_attrs)
+
+    value
+  end
+
+  def transcript_text_artifact?(value, snapshot_attrs)
+    (call_transcript_attributes?(snapshot_attrs) || call_transcript_attributes?) &&
+      Telephony::CallTranscriptSchema.raw_json_artifact?(value.to_s)
+  end
+
+  def call_transcript_attributes?(attrs = content_attributes)
+    return true if voice_call?
+
+    data = message_data_hash(attrs)
+    data.present? && Telephony::CallTranscriptSanitizer.relevant_message_data?(data.deep_stringify_keys)
+  end
+
+  def message_data_hash(attrs = content_attributes)
+    parsed = attrs.is_a?(String) ? message_attributes_hash(attrs) : attrs
+    return unless parsed.is_a?(Hash)
+
+    raw_data = parsed['data'] || parsed[:data]
+    raw_data if raw_data.is_a?(Hash)
+  end
 
   def prevent_message_flooding
     # Added this to cover the validation specs in messages

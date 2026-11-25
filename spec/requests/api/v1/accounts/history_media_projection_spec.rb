@@ -222,4 +222,62 @@ RSpec.describe 'Public history media metadata', type: :request do
     expect(valid_data['transcript']).to eq('[01:05] Клиент: Алло')
     expect(valid_data['transcript_corrupted']).to be_nil
   end
+
+  it 'scrubs raw JSON from operator and contact message.updated previous_changes when re-syncing legacy ai_voice_transcript_turn' do
+    raw_turn = 'Ответ модели: {"segments":[]}'
+    agent = create(:user, account: message.account, role: :agent)
+    create(:inbox_member, inbox: message.inbox, user: agent)
+    call_session = create(
+      :telephony_call_session,
+      account: message.account, conversation: message.conversation, inbox: message.inbox, external_call_ref: 'call-r4-resync',
+      metadata: { 'ai_voice' => { 'transcript' => { 'final_items' => [{ 'speaker' => 'ai', 'text' => raw_turn, 'final' => true }] } } }
+    )
+    legacy_turn = create(
+      :message,
+      account: message.account, conversation: message.conversation, inbox: message.inbox,
+      message_type: :outgoing, content_type: :text, private: false, skip_send_reply: true,
+      source_id: 'ai_voice_turn:call-r4-resync:0:ai', content: raw_turn,
+      content_attributes: { 'data' => { 'type' => 'ai_voice_transcript_turn', 'speaker' => 'ai', 'turn_index' => 0, 'final' => true } }
+    )
+    expect(legacy_turn.processed_message_content).to eq(raw_turn)
+
+    payloads = []
+    allow(ActionCableBroadcastJob).to receive(:perform_later) do |_, name, data|
+      payloads << data if name == 'message.updated' && data[:id] == legacy_turn.id
+    end
+    Telephony::AiVoice::ConversationTimelineService.new(call_session: call_session).sync_transcript_turns!
+
+    expect(payloads.size).to eq(2)
+    expect(payloads.to_json).not_to include('Ответ модели', 'segments')
+    expect(payloads).to all(include(content: '', processed_message_content: ''))
+    expect(payloads.map { |p| p[:previous_changes].slice('content', 'processed_message_content') }).to all(
+      eq('content' => ['', ''], 'processed_message_content' => ['', ''])
+    )
+    expect(payloads.map { |p| p.dig(:content_attributes, 'data', 'transcript_corrupted') }).to eq([true, true])
+  end
+
+  it 'sanitizes both old and new call transcript previous_changes while preserving normal message diffs' do
+    raw_turn = 'Ответ модели: {"segments":[]}'
+    voice_msg = create(
+      :message,
+      account: message.account, conversation: message.conversation, inbox: message.inbox,
+      message_type: :incoming, content_type: :voice_call, content: 'Voice Call',
+      content_attributes: { 'data' => { 'transcript' => '[00:00] Клиент: Алло' } }
+    )
+    voice_changes = {
+      'content' => [raw_turn, raw_turn], 'processed_message_content' => [raw_turn, 'Voice Call'],
+      'content_attributes' => [{ 'data' => { 'transcript' => raw_turn } }, voice_msg.content_attributes]
+    }
+    expect(voice_msg.public_previous_changes(voice_changes)).to include(
+      'content' => ['', ''], 'processed_message_content' => ['', 'Voice Call']
+    )
+    expect(voice_msg.external_previous_changes(voice_changes).to_json).not_to include('Ответ модели', 'segments')
+    expect(voice_msg.external_previous_changes(voice_changes)['content_attributes'].first['data']).to include(
+      'transcript' => '', 'transcript_corrupted' => true
+    )
+
+    normal_changes = { 'content' => [raw_turn, 'plain update'], 'processed_message_content' => [raw_turn, 'plain update'] }
+    expect(message.public_previous_changes(normal_changes)).to eq(normal_changes)
+    expect(message.external_previous_changes(normal_changes)).to eq(normal_changes)
+  end
 end
