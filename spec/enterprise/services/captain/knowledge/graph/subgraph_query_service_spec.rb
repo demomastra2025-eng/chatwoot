@@ -379,5 +379,63 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
       expect(cardio_node.reload.attributes_data['available']).to be(true)
     end
+
+    it 'P1-3 Case A (R4): preserves public_display_name without leaking internal name when FAQ is re-indexed after deactivation' do
+      resource = create(
+        :scheduling_resource,
+        account: account, name: 'Валиева Айдана', specialty: 'гигиенист', active: true,
+        custom_attributes: { 'public_display_name' => 'Эльмира' }
+      )
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Кто проводит профгигиену?',
+        answer: 'RU: Профгигиену проводит гигиенист Валиева Айдана, стоимость 15 000 ₸.'
+      )
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      resource.update!(active: false)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist')
+                           .where('source_id IS NULL OR source_id != ?', crm_resource.id)
+      expect(specialists.pluck(:canonical_name)).to eq(['Эльмира'])
+      expect(specialists.sole.aliases).to eq(['Эльмира'])
+      expect(specialists.sole.search_stems.join(' ')).not_to include('валиев', 'айдан')
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Валиева Айдана')[:matched]).to be(false)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Эльмира')[:matched]).to be(true)
+    end
+
+    it 'P1-3 Case B (R4): resolves exact full name with patronymic to public_display_name when two active specialists share surname+first name' do
+      petrovich = create(
+        :scheduling_resource,
+        account: account, name: 'Иванов Иван Петрович', specialty: 'хирург', active: true,
+        custom_attributes: { 'public_display_name' => 'Иван П.' }
+      )
+      sergeevich = create(
+        :scheduling_resource,
+        account: account, name: 'Иванов Иван Сергеевич', specialty: 'уролог', active: true,
+        custom_attributes: { 'public_display_name' => 'Иван С.' }
+      )
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Кто оперирует грыжи?',
+        answer: 'RU: Операции проводит хирург Иванов Иван Петрович, первичный приём 18 000 ₸.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist').where.not(source_id: crm_resource.id)
+      expect(specialists.pluck(:canonical_name)).to contain_exactly('Иван П.', 'Иван С.')
+      petrovich_node = specialists.find_by!(source_id: petrovich.id)
+      sergeevich_node = specialists.find_by!(source_id: sergeevich.id)
+      expect(petrovich_node.evidence_response_ids).to include(faq.id)
+      expect(sergeevich_node.evidence_response_ids).not_to include(faq.id)
+      expect(specialists.flat_map(&:search_stems).join(' ')).not_to include('иванов', 'петрович', 'сергеевич')
+    end
   end
 end

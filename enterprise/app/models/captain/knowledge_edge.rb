@@ -19,5 +19,20 @@ class Captain::KnowledgeEdge < ApplicationRecord
   belongs_to :evidence_response, class_name: 'Captain::AssistantResponse', optional: true
   belongs_to :evidence_document, class_name: 'Captain::Document', optional: true
 
+  INTERNAL_PROPERTY_KEYS = %w[_catalog_backed _evidence_response_ids].freeze
+
   validates :relation_type, inclusion: { in: RELATION_TYPES }
+
+  def public_properties
+    properties.to_h.except(*INTERNAL_PROPERTY_KEYS)
+  end
+
+  def evidence_response_ids
+    (Array(properties.to_h['_evidence_response_ids']) + [evidence_response_id]).compact.map(&:to_i).uniq
+  end
+
+  def catalog_backed?
+    raw = properties.to_h
+    raw.key?('_catalog_backed') ? raw['_catalog_backed'] == true : (persisted? && evidence_response_id.nil?)
+  end
 end

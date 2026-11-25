@@ -134,7 +134,7 @@ class Captain::Knowledge::Graph::SubgraphQueryService
   def collect_evidence_response_ids(matched_nodes, edges)
     counts = Hash.new(0)
     matched_nodes.each { |node| node.evidence_response_ids.each { |id| counts[id] += 3 } }
-    edges.each { |edge| counts[edge.evidence_response_id] += 1 if edge.evidence_response_id.present? }
+    edges.each { |edge| edge.evidence_response_ids.each { |id| counts[id] += 1 } }
     counts.sort_by { |id, weight| [-weight, id] }.map(&:first).first(MAX_EVIDENCE_RESPONSES)
   end
 
@@ -165,7 +165,7 @@ class Captain::Knowledge::Graph::SubgraphQueryService
       {
         relation: edge.relation_type, direction: edge.source_node_id == node.id ? 'outgoing' : 'incoming',
         entity_type: other.node_type, entity_name: other.canonical_name,
-        attributes: other.attributes_data.presence, properties: edge.properties.presence
+        attributes: other.attributes_data.presence, properties: edge.public_properties.presence
       }.compact
     end
   end
@@ -191,7 +191,7 @@ class Captain::Knowledge::Graph::SubgraphQueryService
       source_node_id: edge.source_node_id, source_name: edge.source_node.canonical_name,
       relation_type: edge.relation_type, target_node_id: edge.target_node_id,
       target_name: edge.target_node.canonical_name, evidence_response_id: edge.evidence_response_id,
-      properties: edge.properties.presence
+      properties: edge.public_properties.presence
     }.compact
   end
 

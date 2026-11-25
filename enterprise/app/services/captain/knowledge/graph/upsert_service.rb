@@ -17,31 +17,30 @@ class Captain::Knowledge::Graph::UpsertService
   def upsert_edge(source_node:, target_node:, relation_type:, response_id: nil, properties: {})
     return if source_node.blank? || target_node.blank? || source_node.id == target_node.id
 
-    edge = Captain::KnowledgeEdge.find_or_initialize_by(
-      account_id: @account.id,
-      source_node_id: source_node.id,
-      target_node_id: target_node.id,
-      relation_type: relation_type.to_s,
-      evidence_response_id: response_id
-    )
-    edge.properties = edge.properties.to_h.merge(properties.to_h.deep_stringify_keys)
-    edge.save!
-    edge
+    triplet = { account_id: @account.id, source_node_id: source_node.id, target_node_id: target_node.id, relation_type: relation_type.to_s }
+    persist_upserted_edge(triplet, response_id, properties)
   end
 
   def remove_response_evidence!(response_id, except_node_ids: [])
-    Captain::KnowledgeEdge.where(account_id: @account.id, evidence_response_id: response_id).delete_all
+    prune_response_edges!(response_id.to_i)
     source_key = "faq:#{response_id}"
     scope = Captain::KnowledgeNode.where(account_id: @account.id)
     scope = scope.where.not(id: except_node_ids) if except_node_ids.present?
     scope.find_each { |node| prune_node_observation!(node, response_id.to_i, source_key) }
   end
 
+  def prune_catalog_edges!(node, relation_type: nil, except_target_ids: [])
+    scope = node.outgoing_edges
+    scope = scope.where(relation_type: relation_type.to_s) if relation_type.present?
+    scope = scope.where.not(target_node_id: except_target_ids) if except_target_ids.present?
+    scope.find_each { |edge| strip_catalog_backing_from_edge!(edge) }
+  end
+
   def remove_catalog_source!(node)
     meta = node.metadata.to_h.deep_dup
     obs = Array(meta['source_observations']).reject { |item| item['source_key'].to_s.start_with?('scheduling_') }
     ids = Array(meta['evidence_response_ids']).map(&:to_i)
-    node.outgoing_edges.where(evidence_response_id: nil).delete_all
+    prune_catalog_edges!(node)
 
     if obs.empty? && ids.empty?
       node.destroy!
@@ -122,22 +121,73 @@ class Captain::Knowledge::Graph::UpsertService
     options.fetch(:replace_identity) { options[:source_type].to_s == 'Scheduling::Resource' } == true
   end
 
+  def persist_upserted_edge(triplet, response_id, properties, retried: false)
+    edge = Captain::KnowledgeEdge.find_or_initialize_by(triplet)
+    apply_edge_backing!(edge, catalog: edge.catalog_backed? || response_id.nil?,
+                              resp_ids: (edge.evidence_response_ids + [response_id]).compact.map(&:to_i).uniq,
+                              extra_props: properties)
+    edge.tap(&:save!)
+  rescue ActiveRecord::RecordNotUnique
+    raise if retried
+
+    persist_upserted_edge(triplet, response_id, properties, retried: true)
+  end
+
+  def apply_edge_backing!(edge, catalog:, resp_ids:, extra_props: {})
+    props = edge.public_properties.merge(extra_props.to_h.deep_stringify_keys)
+    props['_catalog_backed'] = true if catalog
+    props['_evidence_response_ids'] = resp_ids if resp_ids.any?
+    edge.evidence_response_id = catalog ? nil : resp_ids.first
+    edge.properties = props
+  end
+
+  def strip_catalog_backing_from_edge!(edge)
+    return unless edge.catalog_backed?
+
+    resp_ids = edge.evidence_response_ids
+    return edge.destroy! if resp_ids.empty?
+
+    apply_edge_backing!(edge, catalog: false, resp_ids: resp_ids)
+    edge.save!
+  end
+
+  def prune_response_edges!(response_id)
+    scope = Captain::KnowledgeEdge.where(account_id: @account.id).where(
+      "evidence_response_id = :rid OR properties -> '_evidence_response_ids' @> CAST(:json_rid AS jsonb)",
+      rid: response_id, json_rid: [response_id].to_json
+    )
+    scope.find_each do |edge|
+      resp_ids = edge.evidence_response_ids - [response_id]
+      next edge.destroy! if !edge.catalog_backed? && resp_ids.empty?
+
+      apply_edge_backing!(edge, catalog: edge.catalog_backed?, resp_ids: resp_ids)
+      edge.save!
+    end
+  end
+
   def find_or_build_node(node_type, normalized_key, options, force_disambiguated: false)
     return find_or_build_catalog_node(node_type, normalized_key, options, force_disambiguated: force_disambiguated) if catalog_source?(options)
 
-    matched = catalog_specialist_node_for(node_type, options[:catalog_resource_id])
+    matched = catalog_specialist_node_for(node_type, options[:catalog_resource_id], normalized_key)
     return matched if matched
 
     scope = Captain::KnowledgeNode.where(account_id: @account.id, node_type: node_type.to_s, normalized_key: normalized_key)
     force_disambiguated ? scope.lock.first! : scope.first_or_initialize
   end
 
-  def catalog_specialist_node_for(node_type, resource_id)
+  def catalog_specialist_node_for(node_type, resource_id, normalized_key = nil)
     return if resource_id.blank?
 
     Captain::KnowledgeNode.find_by(
       account_id: @account.id, node_type: node_type.to_s, source_type: 'Scheduling::Resource', source_id: resource_id
-    )
+    ) || unowned_disambiguated_specialist_node(node_type, resource_id, normalized_key)
+  end
+
+  def unowned_disambiguated_specialist_node(node_type, resource_id, normalized_key)
+    return if normalized_key.blank?
+
+    key = disambiguated_normalized_key(normalized_key, 'Scheduling::Resource', resource_id)
+    Captain::KnowledgeNode.find_by(account_id: @account.id, node_type: node_type.to_s, source_type: nil, normalized_key: key)
   end
 
   def find_or_build_catalog_node(node_type, normalized_key, options, force_disambiguated: false)
@@ -177,7 +227,7 @@ class Captain::Knowledge::Graph::UpsertService
   end
 
   def update_canonical_name?(node, canonical_name, options)
-    return true if catalog_source?(options)
+    return true if catalog_source?(options) || replace_identity_option?(options)
     return false if node.source_type.present?
 
     node.new_record? || canonical_name.length > node.canonical_name.to_s.length
@@ -211,10 +261,16 @@ class Captain::Knowledge::Graph::UpsertService
   def merge_observation!(node, source_key:, canonical_name:, options:)
     meta = node.metadata.to_h.deep_dup
     kept_observations = Array(meta['source_observations']).reject { |item| item['source_key'] == source_key }
+    kept_observations = scrub_replaced_identity_observations(kept_observations, canonical_name, options) if replace_identity_option?(options)
     legacy_aliases = legacy_untracked_aliases_for(node, kept_observations, catalog_source?(options))
     observations = kept_observations + [build_observation_entry(source_key, canonical_name, options)]
     ids = (Array(meta['evidence_response_ids']) + [options[:response_id]]).compact.map(&:to_i).uniq
     rebuild_node_from_observations!(node, observations, ids, refresh_aliases: true, extra_aliases: legacy_aliases)
+  end
+
+  def scrub_replaced_identity_observations(observations, canonical_name, options)
+    aliases = normalized_aliases([], options[:aliases], canonical_name)
+    observations.map { |obs| obs.merge('canonical_name' => canonical_name, 'aliases' => aliases) }
   end
 
   def legacy_untracked_aliases_for(node, kept_observations, catalog_backed)

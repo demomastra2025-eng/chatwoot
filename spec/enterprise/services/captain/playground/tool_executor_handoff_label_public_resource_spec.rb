@@ -630,5 +630,43 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
         expect(updated.dig('appointment', 'custom_attributes', 'services').pluck('name')).to eq(['ЭКГ с расшифровкой'])
       end
     end
+
+    it 'P2-7 (R4): deduplicates repeated service_ids before summing duration so a 20-minute service passed twice yields 20 minutes' do
+      doc = create(:scheduling_resource, account: account, name: 'Ким Артур', specialty: 'ЛОР', timezone: 'Asia/Almaty',
+                                         slot_duration_min: 20, active: true)
+      svc = create(:scheduling_service, account: account, name: 'Промывание миндалин', duration_min: 20, active: true)
+      create(:scheduling_work_rule, resource: doc, weekday: slot_start.wday, start_minute: 0, end_minute: 1440)
+      create(:scheduling_service_price, account: account, service: svc, resource: doc, price: 9_000, active: true)
+
+      live_apt = Scheduling::Appointments::UpsertService.new(
+        account: account, actor: user,
+        params: {
+          contact_id: contact.id, resource_id: doc.id, service_ids: [svc.id, svc.id],
+          starts_at: (slot_start + 3.hours).iso8601
+        }
+      ).perform
+      expect(live_apt.duration_min).to eq(20)
+
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+      session.with_lock do |workspace|
+        workspace.activate_agent!(assistant)
+        workspace.set_permissions!(read: true, write: false)
+
+        created = execute_sim(
+          workspace, 'create_appointment',
+          resource_id: doc.id, service_ids: [svc.id, svc.id], starts_at: slot_start.iso8601
+        )
+        expect(created['success']).to be(true)
+        local_svc = workspace.data.dig('catalog_bindings', 'services', svc.id.to_s)
+        raw_apt = workspace.scenario.data['appointments'].last
+        expect(raw_apt['duration_min']).to eq(live_apt.duration_min)
+        expect(raw_apt.dig('custom_attributes', 'service_ids')).to eq([local_svc])
+        updated = execute_sim(
+          workspace, 'update_appointment',
+          appointment_id: created.dig('appointment', 'id'), service_ids: [svc.id, svc.id]
+        )
+        expect(updated.dig('appointment', 'duration_min')).to eq(20)
+      end
+    end
   end
 end

@@ -8,29 +8,52 @@ class Captain::Knowledge::Graph::CatalogSyncService
   def self.resolve_specialist_identity(account, name_parts)
     full_name = name_parts.join(' ')
     default_aliases = [name_parts.first, name_parts.first(2).join(' ')].uniq
-    resource = match_specialist_resource(account.scheduling_resources.available_for_scheduling.to_a, full_name)
-    return [full_name, default_aliases, resource&.id] unless resource&.public_display_name_overridden?
+    resource = match_specialist_resource(account.scheduling_resources.to_a, full_name)
+    return [full_name, default_aliases, resource&.id, false] unless resource&.public_display_name_overridden?
 
     display_name = resource.public_display_name
-    [display_name, [display_name, display_name.to_s.split.first].compact.uniq, resource.id]
+    [display_name, [display_name, display_name.to_s.split.first].compact.uniq, resource.id, true]
   end
 
   def self.match_specialist_resource(resources, extracted_name)
     key = Captain::Knowledge::Graph::Stemmer.normalize_key(extracted_name)
     tokens = key.split('_')
-    by_internal = resources.select { |res| internal_specialist_match?(res, key, tokens) }
-    return by_internal.first if by_internal.one?
-    return if by_internal.many?
-
-    by_public = resources.select { |res| Captain::Knowledge::Graph::Stemmer.normalize_key(res.public_display_name) == key }
-    by_public.first if by_public.one?
+    specialist_match_tiers(key, tokens).each do |matcher|
+      matches = resources.select(&matcher)
+      return unique_or_active_specialist(matches) if matches.any?
+    end
+    nil
   end
 
-  def self.internal_specialist_match?(resource, key, tokens)
-    res_key = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name)
-    return true if res_key == key
+  def self.specialist_match_tiers(key, tokens)
+    [
+      ->(res) { Captain::Knowledge::Graph::Stemmer.normalize_key(res.name) == key },
+      ->(res) { exact_internal_tokens_match?(res, tokens) },
+      ->(res) { Captain::Knowledge::Graph::Stemmer.normalize_key(res.public_display_name) == key },
+      ->(res) { partial_internal_tokens_match?(res, tokens) }
+    ]
+  end
 
-    res_tokens = res_key.split('_')
+  def self.unique_or_active_specialist(matches)
+    return matches.first if matches.one?
+
+    active = matches.select { |res| res.active? && !res.deleted_from_scheduling? }
+    active.one? ? active.first : shared_overridden_specialist(matches)
+  end
+
+  def self.shared_overridden_specialist(matches)
+    return unless matches.all?(&:public_display_name_overridden?)
+
+    matches.first if matches.map(&:public_display_name).uniq.one?
+  end
+
+  def self.exact_internal_tokens_match?(resource, tokens)
+    res_tokens = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name).split('_')
+    tokens.size >= 2 && res_tokens.size == tokens.size && res_tokens.sort == tokens.sort
+  end
+
+  def self.partial_internal_tokens_match?(resource, tokens)
+    res_tokens = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name).split('_')
     tokens.size >= 2 && res_tokens.size >= 2 && res_tokens.first(2).sort == tokens.first(2).sort
   end
 
@@ -106,18 +129,14 @@ class Captain::Knowledge::Graph::CatalogSyncService
   end
 
   def sync_resource_specialty(specialist_node, resource, specialty_keys_by_node)
-    if resource.specialty.blank?
-      specialist_node.outgoing_edges.where(evidence_response_id: nil, relation_type: 'has_specialty').delete_all
-      return
-    end
+    return @upserter.prune_catalog_edges!(specialist_node, relation_type: 'has_specialty') if resource.specialty.blank?
 
     source_key = "scheduling_resource_specialty:#{resource.id}"
     spec_node = upsert_specialty_node(resource.specialty, source_key)
     return unless spec_node
 
     specialty_keys_by_node[spec_node.id] << source_key
-    specialist_node.outgoing_edges.where(evidence_response_id: nil, relation_type: 'has_specialty')
-                   .where.not(target_node_id: spec_node.id).delete_all
+    @upserter.prune_catalog_edges!(specialist_node, relation_type: 'has_specialty', except_target_ids: [spec_node.id])
     @upserter.upsert_edge(source_node: specialist_node, target_node: spec_node, relation_type: :has_specialty)
   end
 
@@ -144,8 +163,6 @@ class Captain::Knowledge::Graph::CatalogSyncService
         properties: { price_kzt: sp.price }
       )
     end
-    stale = specialist_node.outgoing_edges.where(evidence_response_id: nil, relation_type: 'performs_service')
-    stale = stale.where.not(target_node_id: kept_target_ids) if kept_target_ids.any?
-    stale.delete_all
+    @upserter.prune_catalog_edges!(specialist_node, relation_type: 'performs_service', except_target_ids: kept_target_ids)
   end
 end

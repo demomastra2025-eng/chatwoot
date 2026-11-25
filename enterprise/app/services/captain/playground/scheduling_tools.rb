@@ -48,10 +48,15 @@ module Captain::Playground::SchedulingTools
 
   def slot_duration_min(resource, service_ids, record)
     return duration_for(resource, service_ids.first, @args['duration_min']) if @args['duration_min'].present?
-    return duration_for(resource, service_ids.first, record['duration_min']) if record && !@args.keys.intersect?(%w[service_ids service_id])
+    return duration_for(resource, service_ids.first, record['duration_min']) if keep_recorded_slot_duration?(record)
 
     summed = service_ids.sum { |sid| service!(sid, resource: resource)['duration_min'].to_i }
     duration_for(resource, service_ids.first, summed.positive? ? summed : nil)
+  end
+
+  def keep_recorded_slot_duration?(record)
+    record && !@args.keys.intersect?(%w[service_ids service_id]) &&
+      (!@args.key?('resource_id') || @args['resource_id'] == record['resource_id'])
   end
 
   def parse_slot_bounds(resource, raw_start, duration)

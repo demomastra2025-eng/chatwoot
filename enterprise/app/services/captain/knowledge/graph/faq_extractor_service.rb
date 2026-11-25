@@ -90,11 +90,12 @@ class Captain::Knowledge::Graph::FaqExtractorService
   end
 
   def build_specialist_node(name_parts, answer_body, clause, source_key)
-    canonical_name, aliases, resource_id = Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(@account, name_parts)
+    canonical_name, aliases, resource_id, overridden =
+      Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(@account, name_parts)
     attrs = extract_segment_attributes(clause).merge(extract_segment_global_fallback(answer_body, clause))
     @upserter.upsert_node(
-      node_type: :specialist, canonical_name: canonical_name, source_key: source_key,
-      aliases: aliases, attributes: attrs, response_id: @response.id, catalog_resource_id: resource_id
+      node_type: :specialist, canonical_name: canonical_name, source_key: source_key, aliases: aliases,
+      attributes: attrs, response_id: @response.id, catalog_resource_id: resource_id, replace_identity: overridden
     )
   end
 

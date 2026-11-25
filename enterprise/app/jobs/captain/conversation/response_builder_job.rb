@@ -321,17 +321,21 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   end
 
   def settle_or_retry_post_reply_handoff!(message, applied:)
-    return clear_pending_post_reply_handoff_marker!(message) if applied || !@conversation.reload.pending?
-    return false if handoff_turn_superseded?
+    return clear_pending_post_reply_handoff_marker!(message) if applied || non_pending_handoff_settled?
+    return false if handoff_turn_superseded? && !unresolved_handoff_note_obligation?
 
     raise PostReplyHandoffError, 'Post-reply handoff remained unapplied while conversation stayed pending'
   end
 
   def settle_stale_post_reply_handoff!(message, reason)
-    return clear_pending_post_reply_handoff_marker!(message) unless @conversation.reload.pending?
-    return false if handoff_turn_superseded?
+    return clear_pending_post_reply_handoff_marker!(message) if non_pending_handoff_settled?
+    return false if handoff_turn_superseded? && !unresolved_handoff_note_obligation?
 
     raise PostReplyHandoffError, reason
+  end
+
+  def non_pending_handoff_settled?(marker = nil)
+    !@conversation.reload.pending? && !unresolved_handoff_note_obligation?(marker)
   end
 
   def handoff_turn_superseded?
@@ -347,20 +351,28 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     result = bot_handoff_with_activity_reason(
       handoff_reason_for('v2_handoff_after_reply'),
       **handoff_context_for('v2_handoff_after_reply')
-    )
+    ) do
+      try_mark_pending_post_reply_handoff_transition_applied!(message)
+    end
     if result == :applied
+      remember_snapshot_transition_applied!
       record_staff_handoff
-      mark_pending_post_reply_handoff_transition_applied!(message)
       return :retry_note
     end
 
-    @conversation.reload.pending? ? :unapplied : :settled
+    fallback_non_applied_step
   rescue Captain::Conversation::ControlGenerationStaleError => e
     Rails.logger.info("[CAPTAIN][RunFence] Skipped fallback post-reply handoff conversation_id=#{@conversation.id}: #{e.message}")
-    @conversation.reload.pending? ? :unapplied : :settled
+    fallback_non_applied_step
   rescue StandardError => e
     log_error(e)
     :retry_all
+  end
+
+  def fallback_non_applied_step
+    return :unapplied if @conversation.reload.pending?
+
+    unresolved_handoff_note_obligation? ? :retry_note : :settled
   end
 
   def pending_post_reply_handoff_present?
@@ -424,10 +436,10 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     outcome = complete_pending_post_reply_handoff!(message, marker)
     return finish_already_completed_post_reply_handoff! if outcome == :already_completed
 
-    finish_resumed_post_reply_handoff!(message, outcome: outcome)
+    finish_resumed_post_reply_handoff!(message, marker, outcome: outcome)
   rescue Captain::Conversation::ControlGenerationStaleError => e
     Rails.logger.info("[CAPTAIN][RunFence] Skipped resumed post-reply handoff conversation_id=#{@conversation.id}: #{e.message}")
-    finish_stale_resumed_post_reply_handoff!(message, e.message)
+    finish_stale_resumed_post_reply_handoff!(message, marker, e.message)
   rescue PostReplyHandoffError
     raise
   rescue StandardError => e
@@ -440,16 +452,16 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     true
   end
 
-  def finish_resumed_post_reply_handoff!(message, outcome:)
-    return settle_resumed_post_reply_handoff!(message, result: true) if outcome == true || !@conversation.reload.pending?
-    return false if handoff_turn_superseded?
+  def finish_resumed_post_reply_handoff!(message, marker, outcome:)
+    return settle_resumed_post_reply_handoff!(message, result: true) if outcome == true || non_pending_handoff_settled?(marker)
+    return false if handoff_turn_superseded? && !unresolved_handoff_note_obligation?(marker)
 
     raise PostReplyHandoffError, 'Resumed post-reply handoff remained unapplied while conversation stayed pending'
   end
 
-  def finish_stale_resumed_post_reply_handoff!(message, reason)
-    return settle_resumed_post_reply_handoff!(message, result: false) unless @conversation.reload.pending?
-    return false if handoff_turn_superseded?
+  def finish_stale_resumed_post_reply_handoff!(message, marker, reason)
+    return settle_resumed_post_reply_handoff!(message, result: false) if non_pending_handoff_settled?(marker)
+    return false if handoff_turn_superseded? && !unresolved_handoff_note_obligation?(marker)
 
     raise PostReplyHandoffError, reason
   end
@@ -465,7 +477,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     fresh_marker = fresh_pending_handoff_marker(message, marker)
     return finish_already_completed_post_reply_handoff! if fresh_marker.blank?
 
-    next_step = fresh_marker['transition_applied'] == true ? :retry_note : apply_fallback_post_reply_handoff_transition!(message)
+    next_step = handoff_transition_applied?(fresh_marker) ? :retry_note : apply_fallback_post_reply_handoff_transition!(message)
     return settle_resumed_post_reply_handoff!(message, result: false) if next_step == :settled
 
     raise PostReplyHandoffError, error.message
@@ -500,7 +512,8 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       next :already_completed if active_marker.blank?
 
       hydrate_context_from_pending_handoff_marker!(active_marker, message: message)
-      if active_marker['transition_applied'] == true
+      if handoff_transition_applied?(active_marker)
+        try_mark_pending_post_reply_handoff_transition_applied!(message) unless active_marker['transition_applied'] == true
         complete_pending_handoff_note_only!
         next true
       end
@@ -531,6 +544,31 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     @conversation.messages.where(private: true).exists?(["#{attrs_sql} ->> :key = :token", { key: HANDOFF_NOTE_TOKEN_KEY, token: token.to_s }])
   end
 
+  def handoff_transition_applied?(marker = nil)
+    return true if marker.to_h['transition_applied'] == true
+    return true if snapshot_transition_applied_for?(marker)
+
+    handoff_status_transition_exists?(@current_handoff_token)
+  end
+
+  def snapshot_transition_applied_for?(marker)
+    snap = @pending_handoff_snapshot&.dig('marker')
+    return false unless snap.is_a?(Hash) && snap['transition_applied'] == true
+    return true if marker.blank? || marker['handoff_token'].blank?
+
+    snap['handoff_token'] == marker['handoff_token']
+  end
+
+  def handoff_status_transition_exists?(token)
+    return false if token.blank?
+
+    @conversation.status_transitions.exists?(['metadata ->> :key = :token', { key: HANDOFF_NOTE_TOKEN_KEY, token: token.to_s }])
+  end
+
+  def unresolved_handoff_note_obligation?(marker = nil)
+    handoff_transition_applied?(marker) && !handoff_private_note_exists?(@current_handoff_token)
+  end
+
   def build_pending_handoff_marker
     @current_handoff_token ||= SecureRandom.uuid
     {
@@ -548,6 +586,20 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       'captain_trace' => @response['captain_trace'],
       'transition_applied' => false
     }.compact
+  end
+
+  def try_mark_pending_post_reply_handoff_transition_applied!(message)
+    ActiveRecord::Base.transaction(requires_new: true) do
+      mark_pending_post_reply_handoff_transition_applied!(message)
+    end
+  rescue StandardError => e
+    log_error(e)
+  end
+
+  def remember_snapshot_transition_applied!
+    return unless @pending_handoff_snapshot.is_a?(Hash) && @pending_handoff_snapshot['marker'].is_a?(Hash)
+
+    @pending_handoff_snapshot['marker']['transition_applied'] = true
   end
 
   def mark_pending_post_reply_handoff_transition_applied!(message)
@@ -588,9 +640,9 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     return if @conversation.blank?
 
     msg, marker = locate_pending_post_reply_handoff(reload: true)
-    return finish_already_completed_post_reply_handoff! if marker.blank? && !@conversation.reload.pending?
+    return finish_already_completed_post_reply_handoff! if marker.blank?
 
-    hydrate_context_from_pending_handoff_marker!(marker, message: msg) if marker.present?
+    hydrate_context_from_pending_handoff_marker!(marker, message: msg)
     outcome = attempt_final_post_reply_handoff!(msg, marker)
     settle_or_escalate_exhausted_handoff!(msg, outcome, error)
   end
@@ -606,22 +658,34 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   end
 
   def attempt_final_post_reply_handoff!(msg, marker)
+    fresh_marker = fresh_pending_handoff_marker(msg, marker)
+    return :already_completed if fresh_marker.blank?
+
     step = apply_fallback_post_reply_handoff_transition!(msg) if @conversation.reload.pending?
     return :pending if @conversation.reload.pending?
-    return :settled unless final_handoff_note_required?(marker, step)
+    return :settled unless final_handoff_note_required?(fresh_marker, step)
 
-    @conversation.with_lock { complete_pending_handoff_note_only! }
-    :settled
+    complete_final_handoff_note!(msg, fresh_marker)
   rescue StandardError => e
     log_error(e)
     :note_failed
   end
 
+  def complete_final_handoff_note!(msg, fallback_marker)
+    @conversation.with_lock do
+      next :already_completed if fresh_pending_handoff_marker(msg, fallback_marker).blank?
+
+      complete_pending_handoff_note_only!
+      :settled
+    end
+  end
+
   def final_handoff_note_required?(marker, step)
-    @current_handoff_token.present? && (marker.to_h['transition_applied'] == true || step == :retry_note)
+    @current_handoff_token.present? && (handoff_transition_applied?(marker) || step == :retry_note)
   end
 
   def settle_or_escalate_exhausted_handoff!(msg, outcome, error)
+    return finish_already_completed_post_reply_handoff! if outcome == :already_completed
     return escalate_unapplied_post_reply_handoff!(error, outcome) unless outcome == :settled
 
     clear_pending_post_reply_handoff_marker!(msg)
@@ -1175,7 +1239,9 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       explanation: handoff_activity_reason,
       signal: v2_handoff_tool_fired? || routing_handoff? ? @response['handoff_outcome_signal'] : nil
     ).fetch(:audit, {})
+    audit[:metadata] ||= {}
     audit[:metadata][:outcome_run_facts] = @response['outcome_run_facts'] if @response['outcome_run_facts'].present?
+    audit[:metadata][HANDOFF_NOTE_TOKEN_KEY.to_sym] = @current_handoff_token if @current_handoff_token.present?
     audit
   end
 

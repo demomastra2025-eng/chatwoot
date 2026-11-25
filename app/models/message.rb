@@ -81,7 +81,7 @@ class Message < ApplicationRecord
     return value if value.is_a?(Hash)
     return unless value.is_a?(String)
 
-    parsed = JSON.parse(value)
+    parsed = JSON.parse(value, max_nesting: 2048)
     parsed if parsed.is_a?(Hash)
   rescue JSON::ParserError
     nil
@@ -405,8 +405,10 @@ class Message < ApplicationRecord
   end
 
   def filter_attributes_object(value, excluded_keys)
+    return if value.nil?
+
     parsed = self.class.parse_attributes_object(value)
-    return value unless parsed
+    return {} unless parsed
 
     parsed.except(*excluded_keys, *excluded_keys.map(&:to_sym))
   end

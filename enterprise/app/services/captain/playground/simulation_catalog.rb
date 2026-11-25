@@ -35,7 +35,7 @@ class Captain::Playground::SimulationCatalog
     import_arguments!(result)
     decoded = @session.namespace.decode(result)
     bind_appointment!(result, decoded, tool_id: tool_id)
-    infer_duration!(result, decoded) if tool_id == 'create_appointment'
+    infer_duration!(result, decoded, tool_id: tool_id)
     result
   end
 
@@ -61,14 +61,16 @@ class Captain::Playground::SimulationCatalog
     { 'resource_id' => 'resources', 'service_id' => 'services' }.each do |key, collection|
       result[key] = encode_imported_id(collection, result[key]) if result.key?(key)
     end
-    return unless result['service_ids'].is_a?(Array)
+    return unless result.key?('service_ids')
 
-    result['service_ids'] = result['service_ids'].map { |val| encode_imported_id('services', val) }
+    ids = Captain::Playground::CustomFieldTools.normalize_service_ids(result['service_ids'])
+    result['service_ids'] = ids.map { |val| encode_imported_id('services', val) }.uniq
     result['service_id'] = result['service_ids'].first
   end
 
   def encode_imported_id(collection, val)
-    val.to_s.match?(/\A[1-9]\d*\z/) ? @session.namespace.encode({ id: import(collection, val.to_i) })[:id] : val
+    stripped = val.to_s.strip
+    stripped.match?(/\A[1-9]\d*\z/) ? @session.namespace.encode({ id: import(collection, stripped.to_i) })[:id] : val
   end
 
   def bind_appointment!(result, decoded, tool_id:)
@@ -149,15 +151,18 @@ class Captain::Playground::SimulationCatalog
     { provider_working_windows: [[starts_at, ends_at]], replace_work_rules: true }
   end
 
-  def infer_duration!(arguments, decoded)
-    return unless duration_missing?(arguments)
+  def infer_duration!(arguments, decoded, tool_id:)
+    appointment = @scenario.data['appointments'].find { |item| item['id'] == decoded['appointment_id'] }.to_h
+    starts_at = arguments['starts_at'].presence || appointment['starts_at']
+    return unless duration_inference_needed?(arguments, decoded, appointment, tool_id, starts_at)
 
-    real_id = real_id_for('resources', decoded['resource_id'])
+    resource_id, service_ids = appointment_references(decoded)
+    real_id = real_id_for('resources', resource_id)
     return unless real_id
 
     resource = @session.account.scheduling_resources.available_for_scheduling.find(real_id)
-    services = Array(decoded['service_ids'].presence || decoded['service_id']).filter_map { |sid| real_service(sid) }
-    arguments['duration_min'] = inferred_real_duration(resource, services, arguments['starts_at'])
+    services = service_ids.filter_map { |sid| real_service(sid) }.uniq(&:id)
+    arguments['duration_min'] = inferred_real_duration(resource, services, starts_at)
   end
 
   def inferred_real_duration(resource, services, raw_starts_at)
@@ -184,11 +189,23 @@ class Captain::Playground::SimulationCatalog
           else
             Array(appointment.dig('custom_attributes', 'service_ids')).presence || [appointment['service_id']]
           end
-    Array(raw).compact
+    Captain::Playground::CustomFieldTools.normalize_service_ids(raw)
   end
 
-  def duration_missing?(arguments)
-    arguments['duration_min'].blank? && arguments['ends_at'].blank? && arguments['starts_at'].present?
+  def duration_inference_needed?(arguments, decoded, appointment, tool_id, starts_at)
+    return false if explicit_slot_span?(arguments) || starts_at.blank?
+    return true if tool_id == 'create_appointment'
+
+    tool_id == 'update_appointment' && service_or_resource_updated?(decoded, appointment)
+  end
+
+  def explicit_slot_span?(arguments)
+    arguments['duration_min'].present? || arguments['ends_at'].present?
+  end
+
+  def service_or_resource_updated?(decoded, appointment)
+    decoded.keys.intersect?(%w[service_ids service_id]) ||
+      (decoded.key?('resource_id') && decoded['resource_id'] != appointment['resource_id'])
   end
 
   def real_service(local_id)

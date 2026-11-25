@@ -334,6 +334,37 @@ RSpec.describe Message do
         [{ 'source' => 'campaign' }, { 'source' => 'organic' }]
       )
     end
+
+    it 'P1-1 (R4): never leaks internal markers on depth-105, extreme-depth, or unparseable JSON-string attributes' do
+      deep_user = (1..105).reduce('leaf') { |acc, _| { 'nested' => acc } }
+      deep_json = JSON.generate(
+        {
+          'user_tree' => deep_user, 'source' => 'campaign', 'captain_trace' => trace,
+          'captain_pending_handoff' => { 'handoff_token' => 'tok-deep', 'reasoning' => 'Deep secret' },
+          'captain_handoff_token' => 'tok-deep'
+        },
+        max_nesting: false
+      )
+      extreme_json = "#{'{"a":' * 2100}{\"captain_pending_handoff\":\"tok-extreme\"}#{'}' * 2100}"
+      broken_json = '{"captain_pending_handoff":{"handoff_token":"tok-broken","reasoning":"Broken secret"}'
+      described_class.connection.exec_update(
+        'UPDATE messages SET additional_attributes = $1::jsonb WHERE id = $2', 'spec', [deep_json.to_json, message.id]
+      )
+      expect(message.reload.additional_attributes).to be_a(String)
+
+      rendered_api = ApplicationController.render(partial: 'api/v1/models/message', formats: [:json], locals: { message: message })
+      changes = { additional_attributes: [deep_json, extreme_json, broken_json] }
+      serialized = [
+        message.public_additional_attributes, message.push_event_data, message.external_push_event_data,
+        message.webhook_data, rendered_api, message.public_previous_changes(changes), message.external_previous_changes(changes)
+      ].to_json
+      expect(serialized).not_to include(
+        'captain_pending_handoff', 'captain_handoff_token', 'tok-deep', 'tok-extreme', 'tok-broken', 'Deep secret', 'Broken secret'
+      )
+      expect(message.external_push_event_data[:additional_attributes]).to eq('user_tree' => deep_user, 'source' => 'campaign')
+      expect(message.public_previous_changes(changes)[:additional_attributes].last(2)).to eq([{}, {}])
+      expect(message.external_previous_changes(changes)[:additional_attributes].last(2)).to eq([{}, {}])
+    end
   end
 
   describe 'message create event' do

@@ -1,4 +1,13 @@
 module Captain::Playground::CustomFieldTools
+  def self.normalize_service_ids(values)
+    Array(values).filter_map do |val|
+      text = val.to_s.strip
+      text.present? ? Integer(text) : nil
+    end.uniq
+  rescue ArgumentError, TypeError
+    raise ArgumentError, 'service_ids must be integers'
+  end
+
   private
 
   def field_catalog(kind, context: nil)
@@ -63,12 +72,7 @@ module Captain::Playground::CustomFieldTools
   end
 
   def normalize_appointment_service_ids(values)
-    Array(values).filter_map do |val|
-      text = val.to_s.strip
-      text.present? ? Integer(text) : nil
-    end.uniq
-  rescue ArgumentError, TypeError
-    raise ArgumentError, 'service_ids must be integers'
+    Captain::Playground::CustomFieldTools.normalize_service_ids(values)
   end
 
   def build_simulated_service_entry(service_id, current)
