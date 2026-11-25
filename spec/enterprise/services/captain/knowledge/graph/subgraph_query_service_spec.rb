@@ -209,5 +209,84 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       expect(second_node).to have_attributes(canonical_name: 'Эльмира')
       expect(second_node.id).not_to eq(first_node.id)
     end
+
+    it 'removes old internal specialist name from canonical_name, aliases, search_stems, and queries even when FAQ observations exist' do
+      resource = create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'гигиенист', active: true)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Кто проводит профгигиену?',
+        answer: 'RU: Профгигиену проводит Валиева Айдана — стаж 7 лет, первичный приём — 12 000 ₸.'
+      )
+
+      node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: resource.id)
+      expect(node.evidence_response_ids).to include(faq.id)
+
+      resource.update!(custom_attributes: resource.custom_attributes.to_h.merge('public_display_name' => 'Эльмира'))
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      node.reload
+      expect(node).to have_attributes(canonical_name: 'Эльмира', aliases: ['Эльмира'])
+      expect(node.search_stems.join(' ')).not_to include('валиев', 'айдан')
+      expect(node.evidence_response_ids).to include(faq.id)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Валиева Айдана')[:matched]).to be(false)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Эльмира')[:matched]).to be(true)
+    end
+
+    it 'recovers cleanly from ActiveRecord::RecordNotUnique on concurrent upserts of identical public_display_name' do
+      first = create(:scheduling_resource, account: account, name: 'Валиева Айдана', custom_attributes: { 'public_display_name' => 'Эльмира' })
+      second = create(:scheduling_resource, account: account, name: 'Сейтказина Гульнара', custom_attributes: { 'public_display_name' => 'Эльмира' })
+      winner_upserter = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+      contender_upserter = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+
+      injected_race = false
+      allow(contender_upserter).to receive(:catalog_normalized_key).and_wrap_original do |method, *args, **kwargs|
+        chosen_key = method.call(*args, **kwargs)
+        unless injected_race
+          injected_race = true
+          winner_upserter.upsert_node(
+            node_type: :specialist, canonical_name: 'Эльмира', aliases: ['Эльмира'], replace_identity: true,
+            attributes: { available: true, scheduling_resource_id: first.id },
+            source_key: "scheduling_resource:#{first.id}", source_type: 'Scheduling::Resource', source_id: first.id
+          )
+        end
+        chosen_key
+      end
+
+      second_node = contender_upserter.upsert_node(
+        node_type: :specialist, canonical_name: 'Эльмира', aliases: ['Эльмира'], replace_identity: true,
+        attributes: { available: true, scheduling_resource_id: second.id },
+        source_key: "scheduling_resource:#{second.id}", source_type: 'Scheduling::Resource', source_id: second.id
+      )
+
+      first_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: first.id)
+      expect(first_node.normalized_key).to eq('эльмира')
+      expect(second_node.reload.normalized_key).to eq("эльмира#scheduling_resource:#{second.id}")
+    end
+
+    it 'prunes or marks specialty unavailable when the last specialist of that specialty is deactivated' do
+      neuro = create(:scheduling_resource, account: account, name: 'Оспанов Марат', specialty: 'невролог', active: true)
+      cardio = create(:scheduling_resource, account: account, name: 'Ахметова Динара', specialty: 'кардиолог', active: true)
+      create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Есть ли кардиолог?', answer: 'RU: У нас ведёт приём опытный кардиолог, первичный приём — 14 000 ₸.'
+      )
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      neuro_initial = account.captain_knowledge_nodes.find_by(node_type: 'specialty', canonical_name: 'невролог')
+      cardio_initial = account.captain_knowledge_nodes.find_by(node_type: 'specialty', canonical_name: 'кардиолог')
+      expect(neuro_initial&.attributes_data).to include('available' => true)
+      expect(cardio_initial&.attributes_data).to include('available' => true)
+
+      neuro.update!(active: false)
+      cardio.update!(active: false)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      expect(account.captain_knowledge_nodes.find_by(node_type: 'specialty', canonical_name: 'невролог')).to be_nil
+      cardio_node = account.captain_knowledge_nodes.find_by!(node_type: 'specialty', canonical_name: 'кардиолог')
+      expect(cardio_node.attributes_data['available']).to be(false)
+    end
   end
 end

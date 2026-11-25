@@ -190,7 +190,8 @@ module Captain::Playground::ConversationTools
     notification = { 'id' => @scenario.next_id!, 'notification_type' => 'captain_notification',
                      'recipient' => { 'id' => recipient.id, 'name' => recipient.name, 'email' => recipient.email }.compact,
                      'title' => title, 'message' => message, 'conversation_id' => @data['conversation']['id'],
-                     'conversation_display_id' => @data['conversation']['display_id'], 'assistant_id' => @session.assistant.id, 'created_at' => Time.current.iso8601 }
+                     'conversation_display_id' => @data['conversation']['display_id'],
+                     'assistant_id' => @session.assistant.id, 'created_at' => Time.current.iso8601 }
     @data['notifications'] << notification
     { action: @tool_id, notification: notification.deep_dup, simulated: true, delivered: false }
   end

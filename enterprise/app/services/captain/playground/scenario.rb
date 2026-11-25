@@ -1,9 +1,11 @@
 class Captain::Playground::Scenario
   CONTACT_FIELDS = %w[name email phone_number identifier company_id custom_attributes additional_attributes].freeze
-  APPOINTMENT_FIELDS = %w[resource_id service_id starts_at ends_at duration_min status appointment_type client_comment patient_contact_id contact_id custom_attributes].freeze
+  APPOINTMENT_FIELDS = %w[resource_id service_id starts_at ends_at duration_min status appointment_type client_comment patient_contact_id contact_id
+                          custom_attributes].freeze
   DEAL_FIELDS = %w[title description amount currency pipeline_id stage_id expected_close_on win_probability custom_attributes].freeze
-  RESOURCE_FIELDS = %w[name timezone active specialty slot_duration_min service_ids work_rules break_rules holidays workday_overrides time_offs].freeze
-  SERVICE_FIELDS = %w[name duration_min amount active].freeze
+  RESOURCE_FIELDS = %w[name timezone active specialty slot_duration_min service_ids work_rules break_rules holidays workday_overrides
+                       time_offs].freeze
+  SERVICE_FIELDS = %w[name duration_min amount active service_type].freeze
   PIPELINE_FIELDS = %w[name code active default restrict_stage_skipping restrict_backward_move allow_stage_rule_override].freeze
   STAGE_FIELDS = %w[name code active default position outcome stage_type closing_reason_options closing_reason_required
                     transition_reason_options transition_reason_required field_requirements].freeze
@@ -127,14 +129,14 @@ class Captain::Playground::Scenario
       next unless attributes.key?(key)
 
       records = attributes[key]
-      unless records.is_a?(Array) && records.size <= MAX_RECORDS && records.all?(Hash)
-        raise ArgumentError, "Invalid synthetic #{key}"
-      end
+      raise ArgumentError, "Invalid synthetic #{key}" unless records.is_a?(Array) && records.size <= MAX_RECORDS && records.all?(Hash)
+
       previous = data.fetch(key)
       data[key] = records.map do |record|
-        if record['id']
-          raise ArgumentError, 'Synthetic record is not available in this session' unless previous.any? { |item| item['id'] == record['id'] }
+        if (record['id']) && !previous.any? { |item| item['id'] == record['id'] }
+          raise ArgumentError, 'Synthetic record is not available in this session'
         end
+
         record.deep_dup.merge('id' => record['id'] || next_id!)
       end
     end
@@ -156,15 +158,16 @@ class Captain::Playground::Scenario
 
       attributes['selection'].slice('deal_id', 'task_id', 'appointment_id').each do |key, id|
         collection = { 'deal_id' => 'deals', 'task_id' => 'tasks', 'appointment_id' => 'appointments' }.fetch(key)
-        raise ArgumentError, 'Synthetic selection is not available in this session' if id.present? && data[collection].none? { |record| record['id'] == id }
+        raise ArgumentError, 'Synthetic selection is not available in this session' if id.present? && data[collection].none? do |record|
+          record['id'] == id
+        end
       end
       data['selection'] = attributes['selection'].slice('deal_id', 'task_id', 'appointment_id')
     end
-    if attributes.key?('inbox')
-      raise ArgumentError, 'Synthetic inbox must be an object' unless attributes['inbox'].is_a?(Hash)
+    return unless attributes.key?('inbox')
+    raise ArgumentError, 'Synthetic inbox must be an object' unless attributes['inbox'].is_a?(Hash)
 
-      data['inbox'] = attributes['inbox'].slice('name', 'channel_type', 'channel')
-    end
+    data['inbox'] = attributes['inbox'].slice('name', 'channel_type', 'channel')
   end
 
   def refresh_patient_snapshots!

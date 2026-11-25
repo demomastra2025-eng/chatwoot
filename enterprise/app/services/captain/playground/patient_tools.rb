@@ -106,20 +106,34 @@ module Captain::Playground::PatientTools
   end
 
   def caller_full_name_match?(patient)
-    caller_first, caller_last = caller_name_parts
-    return false if caller_first.blank? || caller_last.blank?
-    return false unless caller_first.casecmp?(patient['first_name'].to_s.squish) && caller_last.casecmp?(patient['last_name'].to_s.squish)
+    return false unless caller_first_last_match?(patient)
 
+    caller_middle_match?(patient['middle_name'].to_s.squish)
+  end
+
+  def caller_first_last_match?(patient)
+    first, last = caller_name_parts
+    first.present? && last.present? &&
+      first.casecmp?(patient['first_name'].to_s.squish) &&
+      last.casecmp?(patient['last_name'].to_s.squish)
+  end
+
+  def caller_middle_match?(patient_middle)
     caller_middle = caller['middle_name'].to_s.squish.presence || caller.dig('custom_attributes', 'medelement_middle_name').to_s.squish.presence
-    patient['middle_name'].blank? || caller_middle.blank? || caller_middle.casecmp?(patient['middle_name'].to_s.squish)
+    patient_middle.blank? || caller_middle.blank? || caller_middle.casecmp?(patient_middle)
   end
 
   def enrich_caller_from_patient!(patient)
-    caller['identifier'] ||= patient['iin'] if patient['iin'].present?
-    caller['middle_name'] ||= patient['middle_name'].to_s.squish if patient['middle_name'].present?
+    assign_missing_caller_identity!(patient)
     attrs = (caller['custom_attributes'] ||= {})
-    %w[iin birth_date gender].each { |key| attrs[key] ||= patient[key] if patient[key].present? }
+    patient.slice('iin', 'birth_date', 'gender').compact_blank.each { |key, val| attrs[key] ||= val }
     caller
+  end
+
+  def assign_missing_caller_identity!(patient)
+    caller['identifier'] ||= patient['iin'] if patient['iin'].present?
+    middle = patient['middle_name'].to_s.squish.presence
+    caller['middle_name'] ||= middle if middle
   end
 
   def caller_name_parts

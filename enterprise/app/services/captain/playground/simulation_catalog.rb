@@ -2,6 +2,19 @@
 # Only catalogue fields and offered slot coordinates are retained, never patients
 # or provider credentials. A projection cannot be used by RealToolExecutor.
 class Captain::Playground::SimulationCatalog
+  def self.refresh_bound_resources!(session)
+    bindings = session.data.dig('catalog_bindings', 'resources').to_h
+    return if bindings.empty?
+
+    live_by_id = session.account.scheduling_resources.where(id: bindings.keys.map(&:to_i)).index_by(&:id)
+    resources = Array(session.scenario.data['resources'])
+    bindings.each do |real_id, local_id|
+      live = live_by_id[real_id.to_i]
+      snapshot = resources.find { |item| item['id'] == local_id } if live
+      snapshot['name'] = live.public_display_name if snapshot
+    end
+  end
+
   def initialize(session)
     @session = session
     @scenario = session.scenario
@@ -43,8 +56,12 @@ class Captain::Playground::SimulationCatalog
     { 'resource_id' => 'resources', 'service_id' => 'services' }.each do |key, collection|
       next unless result[key].to_s.match?(/\A[1-9]\d*\z/)
 
-      local_id = import(collection, result[key].to_i)
-      result[key] = @session.namespace.encode({ id: local_id })[:id]
+      result[key] = @session.namespace.encode({ id: import(collection, result[key].to_i) })[:id]
+    end
+    return unless result['service_ids'].is_a?(Array)
+
+    result['service_ids'] = result['service_ids'].map do |val|
+      val.to_s.match?(/\A[1-9]\d*\z/) ? @session.namespace.encode({ id: import('services', val.to_i) })[:id] : val
     end
   end
 
@@ -189,7 +206,7 @@ class Captain::Playground::SimulationCatalog
   end
 
   def catalogue_fields(record, collection)
-    return record.attributes.slice('name', 'active', 'duration_min').merge('amount' => record.base_price) if collection == 'services'
+    return record.attributes.slice('name', 'active', 'duration_min', 'service_type').merge('amount' => record.base_price) if collection == 'services'
 
     record.attributes.slice('timezone', 'active', 'specialty', 'slot_duration_min').merge(
       'name' => record.public_display_name,

@@ -497,6 +497,53 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
       end
     end
 
+    it 'P2-6 & P2-7: overlays live public_display_name on persisted session snapshots and preserves service_ids/services on partial updates' do
+      doc = create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'Гигиенист', timezone: 'Asia/Almaty',
+                                         slot_duration_min: 60, active: true, custom_attributes: { 'public_display_name' => 'Эльмира' })
+      hygiene_service = create(:scheduling_service, account: account, name: 'Профгигиена AirFlow', duration_min: 60, active: true)
+      create(:scheduling_work_rule, resource: doc, weekday: slot_start.wday, start_minute: 0, end_minute: 1440)
+      create(:scheduling_service_price, account: account, service: hygiene_service, resource: doc, price: 15_000, active: true)
+
+      saved_id = nil
+      created_apt_id = nil
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+      session.with_lock do |workspace|
+        saved_id = workspace.id
+        workspace.activate_agent!(assistant)
+        workspace.set_permissions!(read: true, write: false)
+        created = execute_sim(
+          workspace, 'create_appointment',
+          resource_id: doc.id, service_id: hygiene_service.id, starts_at: slot_start.iso8601, duration_min: 60,
+          custom_attributes: { 'medelement_cabinet_code' => 'CAB-ELM', 'visit_source' => 'wa' }
+        )
+        created_apt_id = created.dig('appointment', 'id')
+        workspace.scenario.data['appointments'].last['custom_attributes']['medelement_birth_date'] = '1992-05-14'
+        updated = execute_sim(
+          workspace, 'update_appointment',
+          appointment_id: created_apt_id, custom_attributes: { 'visit_source' => 'instagram' }
+        )
+        custom_attrs = updated.dig('appointment', 'custom_attributes')
+        expect(custom_attrs).to include(
+          'medelement_cabinet_code' => 'CAB-ELM', 'medelement_birth_date' => '1992-05-14', 'visit_source' => 'instagram'
+        )
+        expect(custom_attrs['service_ids']).to be_present
+        expect(custom_attrs['services']).to contain_exactly(include('name' => 'Профгигиена AirFlow', 'duration_min' => 60))
+
+        local_res_id = workspace.data.dig('catalog_bindings', 'resources', doc.id.to_s)
+        workspace.scenario.data['resources'].find { |item| item['id'] == local_res_id }['name'] = 'Валиева Айдана'
+        workspace.save!
+      end
+
+      reloaded = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', session_id: saved_id)
+      reloaded.with_lock do |workspace|
+        payload_json = workspace.payload.to_json
+        expect(payload_json).to include('Эльмира')
+        expect(payload_json).not_to include('Валиева Айдана')
+        card_result = execute_sim(workspace, 'get_appointment', appointment_id: created_apt_id)
+        expect(card_result['doctor_name']).to eq('Эльмира')
+      end
+    end
+
     it 'P2-10 & P2-11: deduplicates case-variant labels (VIP vs vip) and rejects clinic_related=false handoff in Playground' do
       create(:label, account: account, title: 'vip')
       session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)

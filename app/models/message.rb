@@ -41,13 +41,16 @@
 
 class Message < ApplicationRecord
   CONVERSATION_UNREAD_COUNT_UNSET = Object.new.freeze
-  INTERNAL_AI_ATTRIBUTE_KEYS = %w[
+  INTERNAL_RUNTIME_ATTRIBUTE_KEYS = %w[
+    captain_pending_handoff captain_handoff_token
+  ].freeze
+  INTERNAL_AI_ATTRIBUTE_KEYS = (%w[
     captain_trace captainTrace captain_ai_reply agent_name agentName
     reasoning native_reasoning structured_reasoning thinking
     tool_steps tool_calls tool_results handoff_text prompt
     captain_follow_up captain_control_generation captain_status_transition_id
-    captain_playground
-  ].freeze
+    captain_playground captain_part_refs
+  ] + INTERNAL_RUNTIME_ATTRIBUTE_KEYS).freeze
   # How many of a notification conversation's latest messages are looked at to find where the unanswered automated messages begin.
   UNANSWERED_AUTOMATED_LOOKBACK = 100
   NOT_IMPORTED_HISTORY_SQL_TEMPLATE = <<~'SQL'.squish.freeze
@@ -235,6 +238,7 @@ class Message < ApplicationRecord
   def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET)
     data = {
       **attributes.except('shadow_training_sampled', 'shadow_training_capture_reason', 'shadow_training_prefetch_request_id').symbolize_keys,
+      additional_attributes: public_additional_attributes,
       content_attributes: public_content_attributes,
       content: content_for_display,
       created_at: created_at.to_i,
@@ -271,13 +275,24 @@ class Message < ApplicationRecord
     external_attributes(public_content_attributes)
   end
 
+  def public_additional_attributes
+    public_additional_attributes_for(additional_attributes)
+  end
+
   def public_content_attributes
     Messages::HistoryMediaProjection.call(content_attributes)
   end
 
   def public_previous_changes(changes)
     changes.to_h.each_with_object({}) do |(key, values), filtered|
-      filtered[key] = key.to_s == 'content_attributes' ? Array(values).map { |value| Messages::HistoryMediaProjection.call(value) } : values
+      filtered[key] = case key.to_s
+                      when 'content_attributes'
+                        Array(values).map { |value| Messages::HistoryMediaProjection.call(value) }
+                      when 'additional_attributes'
+                        Array(values).map { |value| public_additional_attributes_for(value) }
+                      else
+                        values
+                      end
     end
   end
 
@@ -364,6 +379,12 @@ class Message < ApplicationRecord
   # Raw content with survey URL (no markdown rendering) for webhook consumers
   def webhook_content
     MessageContentPresenter.new(self).webhook_content
+  end
+
+  def public_additional_attributes_for(value)
+    return value unless value.is_a?(Hash)
+
+    value.except(*INTERNAL_RUNTIME_ATTRIBUTE_KEYS, *INTERNAL_RUNTIME_ATTRIBUTE_KEYS.map(&:to_sym))
   end
 
   def external_attributes(value)

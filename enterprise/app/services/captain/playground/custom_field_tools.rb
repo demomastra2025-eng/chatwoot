@@ -16,36 +16,62 @@ module Captain::Playground::CustomFieldTools
     { entity_kind: kind, fields: fields, total_count: fields.size, simulated: true }
   end
 
-  def custom_attributes_for(kind, record: nil, context: nil)
+  def custom_attributes_for(kind, record: nil, context: nil, new_record: record.nil?)
     incoming = @args['custom_attributes']
     incoming = JSON.parse(incoming) if incoming.is_a?(String)
     raise ArgumentError, 'Custom attributes must be an object' unless incoming.nil? || incoming.is_a?(Hash)
 
-    return resolve_appointment_custom_attributes(incoming, record: record, context: context) if kind == 'appointment'
+    return resolve_appointment_custom_attributes(incoming, record: record, context: context, new_record: new_record) if kind == 'appointment'
 
     field_catalog(kind, context: context).resolve_custom_attributes(
-      current_attributes: record.to_h['custom_attributes'], incoming_attributes: incoming, apply_defaults: record.nil?
+      current_attributes: record.to_h['custom_attributes'], incoming_attributes: incoming, apply_defaults: new_record
     )
   rescue JSON::ParserError
     raise ArgumentError, 'Custom attributes must be valid JSON'
   end
 
-  def resolve_appointment_custom_attributes(incoming, record:, context:)
+  def resolve_appointment_custom_attributes(incoming, record:, context:, new_record: record.nil?)
     upsert = Scheduling::Appointments::UpsertService
     stripped_keys = upsert::DERIVED_SYSTEM_CUSTOM_ATTRIBUTE_KEYS + upsert::INTAKE_SYSTEM_CUSTOM_ATTRIBUTE_KEYS
     current = record.to_h['custom_attributes'].to_h.deep_stringify_keys
-    catalog = field_catalog('appointment', context: appointment_field_context(incoming, record, context))
+    catalog = field_catalog('appointment', context: appointment_field_context(incoming, new_record, context))
     preserved = current.except(*catalog.definitions.map(&:key), *upsert::DERIVED_SYSTEM_CUSTOM_ATTRIBUTE_KEYS)
     incoming_fields = incoming.to_h.deep_stringify_keys.except(*stripped_keys) if incoming
     resolved = preserved.merge(
-      catalog.resolve_custom_attributes(current_attributes: current, incoming_attributes: incoming_fields, apply_defaults: record.nil?)
+      catalog.resolve_custom_attributes(current_attributes: current, incoming_attributes: incoming_fields, apply_defaults: new_record)
     )
     merge_intake_system_attributes!(resolved, incoming, upsert::INTAKE_SYSTEM_CUSTOM_ATTRIBUTE_KEYS)
+    resolved.merge(derived_appointment_service_attributes(current, record))
   end
 
-  def appointment_field_context(incoming, record, context)
+  def derived_appointment_service_attributes(current, record)
+    ids = resolved_appointment_service_ids(current, record)
+    return {} if ids.empty?
+
+    { 'service_ids' => ids, 'services' => ids.map { |sid| build_simulated_service_entry(sid, current) } }
+  end
+
+  def resolved_appointment_service_ids(current, record)
+    raw_ids = if @args.key?('service_ids')
+                Array(@args['service_ids'])
+              elsif @args.key?('service_id')
+                Array(record.to_h['service_id'])
+              else
+                Array(current['service_ids']).presence || Array(record.to_h['service_id'])
+              end
+    raw_ids.filter_map { |val| val.to_s.strip.presence&.to_i }.uniq
+  end
+
+  def build_simulated_service_entry(service_id, current)
+    prev = Array(current['services']).find { |item| item.is_a?(Hash) && item['id'].to_i == service_id }.to_h
+    cat = Array(@data['services']).find { |item| item['id'].to_i == service_id }.to_h
+    merged = prev.merge(cat.compact)
+    { 'id' => service_id, 'name' => merged['name'], 'service_type' => merged['service_type'], 'duration_min' => merged['duration_min'] }
+  end
+
+  def appointment_field_context(incoming, new_record, context)
     return context if context
-    return Scheduling::Appointments::UpsertService::APPOINTMENT_BOOKING_INTAKE_CONTEXT if record.nil? || !incoming.nil?
+    return Scheduling::Appointments::UpsertService::APPOINTMENT_BOOKING_INTAKE_CONTEXT if new_record || !incoming.nil?
 
     nil
   end

@@ -197,6 +197,7 @@ class Captain::Playground::Session
     @assistant = account.captain_assistants.find_by(id: data['active_assistant_id'].to_i) if data['active_assistant_id'].present?
     @run_policy = nil
     scenario.apply(namespace.decode(scenario_input), mode: mode) if scenario_input.present?
+    Captain::Playground::SimulationCatalog.refresh_bound_resources!(self) unless fresh
     if scenario_input.present?
       Array(data['action_previews']).each { |preview| preview['status'] = 'revoked' if preview['status'] == 'pending' }
     end

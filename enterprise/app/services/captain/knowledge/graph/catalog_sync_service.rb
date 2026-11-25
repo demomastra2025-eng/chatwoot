@@ -38,22 +38,24 @@ class Captain::Knowledge::Graph::CatalogSyncService
 
   def sync_resources(service_nodes)
     active_ids = []
+    specialty_keys_by_node = Hash.new { |hash, key| hash[key] = [] }
     @account.scheduling_resources.available_for_scheduling.includes(:service_prices).find_each do |resource|
       active_ids << resource.id
       specialist_node = upsert_resource_node(resource)
       next unless specialist_node
 
-      sync_resource_specialty(specialist_node, resource)
+      sync_resource_specialty(specialist_node, resource, specialty_keys_by_node)
       sync_resource_services(specialist_node, resource, service_nodes)
     end
     prune_removed_catalog_nodes('Scheduling::Resource', active_ids)
+    reconcile_specialty_nodes(specialty_keys_by_node)
   end
 
   def upsert_resource_node(resource)
     display_name = resource.public_display_name
     attrs = { available: true, scheduling_resource_id: resource.id, slot_duration_min: resource.slot_duration_min }.compact
     @upserter.upsert_node(
-      node_type: :specialist, canonical_name: display_name,
+      node_type: :specialist, canonical_name: display_name, replace_identity: true,
       aliases: [display_name, display_name.to_s.split.first].compact.uniq, attributes: attrs,
       source_key: "scheduling_resource:#{resource.id}", source_type: 'Scheduling::Resource', source_id: resource.id
     )
@@ -67,24 +69,33 @@ class Captain::Knowledge::Graph::CatalogSyncService
     end
   end
 
-  def sync_resource_specialty(specialist_node, resource)
+  def reconcile_specialty_nodes(specialty_keys_by_node)
+    Captain::KnowledgeNode.where(account_id: @account.id, node_type: 'specialty').find_each do |node|
+      @upserter.reconcile_specialty_node!(node, specialty_keys_by_node[node.id])
+    end
+  end
+
+  def sync_resource_specialty(specialist_node, resource, specialty_keys_by_node)
     if resource.specialty.blank?
       specialist_node.outgoing_edges.where(evidence_response_id: nil, relation_type: 'has_specialty').delete_all
       return
     end
 
-    spec_node = @upserter.upsert_node(
-      node_type: :specialty,
-      canonical_name: resource.specialty,
-      aliases: [resource.specialty],
-      attributes: { available: true },
-      source_key: "scheduling_resource_specialty:#{resource.id}"
-    )
+    source_key = "scheduling_resource_specialty:#{resource.id}"
+    spec_node = upsert_specialty_node(resource.specialty, source_key)
     return unless spec_node
 
+    specialty_keys_by_node[spec_node.id] << source_key
     specialist_node.outgoing_edges.where(evidence_response_id: nil, relation_type: 'has_specialty')
                    .where.not(target_node_id: spec_node.id).delete_all
     @upserter.upsert_edge(source_node: specialist_node, target_node: spec_node, relation_type: :has_specialty)
+  end
+
+  def upsert_specialty_node(specialty, source_key)
+    @upserter.upsert_node(
+      node_type: :specialty, canonical_name: specialty, aliases: [specialty],
+      attributes: { available: true }, source_key: source_key
+    )
   end
 
   def sync_resource_services(specialist_node, resource, service_nodes)

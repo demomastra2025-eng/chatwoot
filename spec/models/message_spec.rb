@@ -287,6 +287,28 @@ RSpec.describe Message do
         content: %w[old new]
       )
     end
+
+    it 'strips captain_pending_handoff and captain_handoff_token from all message and ActionCable projections' do
+      pending_marker = {
+        'handoff_token' => 'tok-123', 'handoff_reason' => 'Internal escalation',
+        'reasoning' => 'Hidden chain of thought', 'captain_trace' => trace
+      }
+      message.update!(additional_attributes: message.additional_attributes.merge(
+        'captain_pending_handoff' => pending_marker, 'captain_handoff_token' => 'tok-123'
+      ))
+      broadcasts = []
+      allow(ActionCableListener.instance).to receive(:broadcast) { |*_args, payload| broadcasts << payload }
+      ActionCableListener.instance.message_created(Events::Base.new('message.created', Time.zone.now, message: message))
+
+      projections = [
+        message.push_event_data, message.external_push_event_data,
+        message.webhook_push_event_data, message.webhook_data, *broadcasts
+      ]
+      expect(projections.to_json).not_to include('captain_pending_handoff', 'captain_handoff_token', 'Hidden chain of thought')
+      expect(message.external_push_event_data.to_json).not_to include('Internal escalation')
+      changes = { additional_attributes: [{ 'captain_pending_handoff' => pending_marker }, { 'source' => 'campaign' }] }
+      expect(message.public_previous_changes(changes)[:additional_attributes]).to eq([{}, { 'source' => 'campaign' }])
+    end
   end
 
   describe 'message create event' do

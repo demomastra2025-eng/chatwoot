@@ -9,9 +9,10 @@ module Captain::Playground::SchedulingTools
 
     patient = resolve_patient
     appointment = appointment_identity_attributes(patient).merge(slot_attributes(slot)).merge(
-      'status' => 'scheduled', 'appointment_type' => appointment_type,
-      'client_comment' => @args['client_comment'], 'custom_attributes' => custom_attributes_for('appointment')
-    ).compact
+      'status' => 'scheduled', 'appointment_type' => appointment_type, 'client_comment' => @args['client_comment']
+    )
+    appointment['custom_attributes'] = custom_attributes_for('appointment', record: appointment, new_record: true)
+    appointment.compact!
     @data['appointments'] << appointment
     appointment_result(appointment, action: 'create_appointment')
   end
@@ -80,7 +81,9 @@ module Captain::Playground::SchedulingTools
   def apply_appointment_extras!(record)
     record['appointment_type'] = appointment_type if @args['appointment_type']
     record['client_comment'] = @args['client_comment'] if @args.key?('client_comment')
-    record['custom_attributes'] = custom_attributes_for('appointment', record: record) if @args['custom_attributes']
+    return unless @args['custom_attributes'] || @args.key?('service_id') || @args.key?('service_ids')
+
+    record['custom_attributes'] = custom_attributes_for('appointment', record: record)
   end
 
   def cancel_appointment
