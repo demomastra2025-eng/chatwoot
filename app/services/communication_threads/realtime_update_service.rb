@@ -117,11 +117,18 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
   def realtime_payload(communication_thread, links, shared_payload, read_states)
     channels = channel_payloads(communication_thread, links, read_states)
     latest_message = latest_non_activity_message(links)
+    conversations = links.filter_map(&:conversation)
     shared_payload.merge(
       user_thread_state_payload(channels),
+      updated_at: CommunicationThread.effective_updated_at(
+        communication_thread,
+        last_non_activity_message: latest_message,
+        conversations: conversations,
+        appointment_updated_at: @scheduling_appointment_updated_at
+      ),
       last_non_activity_message: format_last_non_activity_message(communication_thread, latest_message, read_states),
       last_reaction: CommunicationThread.last_reaction_for(
-        links.filter_map(&:conversation), session_started_at: communication_thread.session_started_at, last_message: latest_message
+        conversations, session_started_at: communication_thread.session_started_at, last_message: latest_message
       )
     )
   end
@@ -277,10 +284,12 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
   end
 
   def scheduling_appointment_statuses(communication_thread)
-    @scheduling_appointment_statuses ||=
-      Scheduling::AppointmentDialogStatusContextBuilder.new(account: communication_thread.account)
-                                                       .for_communication_threads([communication_thread])
-                                                       .fetch(communication_thread.id, [])
+    return @scheduling_appointment_statuses if defined?(@scheduling_appointment_statuses)
+
+    builder = Scheduling::AppointmentDialogStatusContextBuilder.new(account: communication_thread.account)
+    @scheduling_appointment_statuses = builder.for_communication_threads([communication_thread]).fetch(communication_thread.id, [])
+    @scheduling_appointment_updated_at = builder.max_updated_at_by_record_id[communication_thread.id]
+    @scheduling_appointment_statuses
   end
 
   def channel_replyable?(channel)

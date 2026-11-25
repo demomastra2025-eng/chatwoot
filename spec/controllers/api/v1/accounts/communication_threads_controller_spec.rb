@@ -1149,6 +1149,9 @@ RSpec.describe 'Communication Threads API', type: :request do
       expect(body[:payload].pluck(:inbox_name)).to contain_exactly(first_conversation.inbox.name, second_inbox.name)
       expect(body[:payload].pluck(:channel)).to contain_exactly(first_conversation.inbox.channel_type, second_inbox.channel_type)
       expect(body[:payload].pluck(:contact_inbox_id)).to contain_exactly(first_conversation.contact_inbox_id, second_contact_inbox.id)
+      expect(body[:payload].pluck(:updated_at)).to eq(
+        [first_message.reload.push_event_data[:updated_at].as_json, second_message.reload.push_event_data[:updated_at].as_json]
+      )
     end
 
     it 'keeps private notes and useful activities while excluding noisy telemetry' do

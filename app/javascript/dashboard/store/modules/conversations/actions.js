@@ -3,6 +3,15 @@ import ConversationApi from '../../../api/inbox/conversation';
 import CommunicationThreadApi from '../../../api/inbox/communicationThread';
 import MessageApi from '../../../api/inbox/message';
 import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
+import {
+  applyUnreadSnapshotPatch,
+  createReconcileInFlightBuffer,
+  hasNewerIncomingMessageSinceBaseline,
+  isStaleConversationSnapshot,
+  recordInFlightReconcileEvent,
+  releaseReconcileInFlightBuffer,
+  resolveInFlightMessageReplay,
+} from './helpers';
 import { createPendingMessage } from 'dashboard/helper/commons';
 import { createSingleFlight } from 'dashboard/helper/singleFlight';
 import {
@@ -109,22 +118,230 @@ const projectMessagePage = (state, chat, meta, payload) => {
     payload: projected.messages,
   };
 };
-const communicationThreadListUpdates = new Map();
-
-const replayCommunicationThreadListUpdates = (generation, context, apply) => {
-  const updates = communicationThreadListUpdates.get(generation) || [];
-  communicationThreadListUpdates.delete(generation);
-  updates.forEach(payload => {
-    const threadId = payload.communication_thread_id || payload.id;
-    const current = context.state?.allConversations?.find(
-      chat =>
-        String(chat.id) === String(threadId) && isCommunicationThread(chat)
-    );
-    // The HTTP snapshot can itself be newer than an event received in flight.
-    if (payload.updated_at < current?.updated_at) return;
-    apply(context, payload);
-  });
+const findMatchingChatInState = (
+  state,
+  id,
+  conversationType = 'conversation'
+) => {
+  const expectedThread = conversationType === 'communication_thread';
+  return (state?.allConversations || []).find(
+    chat =>
+      String(chat.id) === String(id) &&
+      Boolean(isCommunicationThread(chat)) === expectedThread
+  );
 };
+
+const latestUnreadEventByKey = events => {
+  const map = new Map();
+  events.forEach(event => {
+    if (event.type !== 'unread_update' || event.payload?.id === undefined) {
+      return;
+    }
+    const prefix =
+      (event.payload.conversationType || 'conversation') ===
+      'communication_thread'
+        ? 'communication_thread'
+        : 'conversation';
+    map.set(`${prefix}:${event.payload.id}`, event);
+  });
+  return map;
+};
+
+const prepareConversationListPayload = (
+  conversations,
+  state,
+  inFlightBuffer,
+  { dropStale = false } = {}
+) => {
+  if (!Array.isArray(conversations) || !conversations.length) {
+    return conversations;
+  }
+  const hasExisting = Boolean(state?.allConversations?.length);
+  const unreadByKey = latestUnreadEventByKey(inFlightBuffer.events);
+  if (!hasExisting && !unreadByKey.size) {
+    return conversations;
+  }
+
+  let changed = false;
+  const prepared = [];
+  conversations.forEach(incoming => {
+    const incomingIsThread = Boolean(isCommunicationThread(incoming));
+    const conversationType = incomingIsThread
+      ? 'communication_thread'
+      : 'conversation';
+    const key = `${conversationType}:${incoming.id}`;
+    const touchedInFlight = inFlightBuffer.touchedKeys.has(key);
+    const existing = findMatchingChatInState(
+      state,
+      incoming.id,
+      conversationType
+    );
+    if (
+      existing &&
+      (dropStale || touchedInFlight) &&
+      isStaleConversationSnapshot(existing, incoming, {
+        touchedInFlight,
+      })
+    ) {
+      changed = true;
+      if (!dropStale) {
+        prepared.push(existing);
+      }
+      return;
+    }
+
+    const unreadEvent = unreadByKey.get(key);
+    if (
+      unreadEvent &&
+      !hasNewerIncomingMessageSinceBaseline(
+        incoming,
+        unreadEvent.baseline,
+        unreadEvent.payload
+      )
+    ) {
+      changed = true;
+      prepared.push(applyUnreadSnapshotPatch(incoming, unreadEvent.payload));
+      return;
+    }
+
+    prepared.push(incoming);
+  });
+
+  return changed ? prepared : conversations;
+};
+
+const replayInFlightListEvents = async (
+  inFlightBuffer,
+  { commit, state, dispatch, rootState },
+  actionHandlers
+) => {
+  for (
+    let eventIndex = 0;
+    eventIndex < inFlightBuffer.events.length;
+    eventIndex += 1
+  ) {
+    const event = inFlightBuffer.events[eventIndex];
+    if (event.type === 'thread_realtime') {
+      const threadId =
+        event.payload.communication_thread_id || event.payload.id;
+      const current = findMatchingChatInState(
+        state,
+        threadId,
+        'communication_thread'
+      );
+      if (
+        !(
+          current?.updated_at !== undefined &&
+          event.payload.updated_at < current.updated_at
+        )
+      ) {
+        // eslint-disable-next-line no-await-in-loop
+        await actionHandlers.updateCommunicationThreadRealtime(
+          { commit, state, dispatch, rootState },
+          event.payload
+        );
+      }
+    } else if (event.type === 'conversation_update') {
+      const current = findMatchingChatInState(
+        state,
+        event.payload.id,
+        'conversation'
+      );
+      if (
+        !(
+          current?.updated_at !== undefined &&
+          event.payload.updated_at < current.updated_at
+        )
+      ) {
+        // eslint-disable-next-line no-await-in-loop
+        await actionHandlers.updateConversation(
+          { commit, state, dispatch, rootState },
+          event.payload
+        );
+      }
+    } else if (event.type === 'conversation_add') {
+      // eslint-disable-next-line no-await-in-loop
+      await actionHandlers.addConversation(
+        { commit, state, dispatch, rootState },
+        event.payload
+      );
+    } else if (event.type === 'message' && event.payload) {
+      const msg = event.payload;
+      const currentConv = findMatchingChatInState(
+        state,
+        msg.conversation_id,
+        'conversation'
+      );
+      if (currentConv) {
+        const { apply, preserveUnread } = resolveInFlightMessageReplay(
+          currentConv,
+          msg
+        );
+        if (apply) {
+          const previousUnreadCount = currentConv.unread_count;
+          commit(types.ADD_MESSAGE, msg);
+          if (preserveUnread) {
+            currentConv.unread_count = previousUnreadCount;
+          }
+        }
+      }
+      (state?.allConversations || []).forEach(chat => {
+        if (
+          isMessageInCommunicationThread(chat, msg) &&
+          resolveInFlightMessageReplay(chat, msg).apply
+        ) {
+          commit(types.ADD_MESSAGE_TO_CHAT, { chatId: chat.id, message: msg });
+        }
+      });
+    } else if (event.type === 'unread_update' && event.payload) {
+      const conversationType = event.payload.conversationType || 'conversation';
+      const current = findMatchingChatInState(
+        state,
+        event.payload.id,
+        conversationType
+      );
+      if (
+        !hasNewerIncomingMessageSinceBaseline(
+          current,
+          event.baseline,
+          event.payload
+        )
+      ) {
+        commit(types.UPDATE_MESSAGE_UNREAD_COUNT, event.payload);
+      }
+    }
+  }
+};
+
+const SYNC_AFTER_PAGE_LIMIT = 100;
+const MAX_SYNC_CATCH_UP_PAGES = 50;
+const UNSETTLED_OUTGOING_STATUSES = new Set([
+  MESSAGE_STATUS.PROGRESS,
+  MESSAGE_STATUS.SENT,
+  MESSAGE_STATUS.DELIVERED,
+]);
+
+const hasPersistedNumericMessageId = message =>
+  message?.id !== undefined &&
+  message?.id !== null &&
+  message?.id !== '' &&
+  Number.isFinite(Number(message.id));
+
+const lastPersistedMessageId = (messages = []) => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (hasPersistedNumericMessageId(messages[index])) {
+      return messages[index].id;
+    }
+  }
+  return null;
+};
+
+const isUnsettledOutgoingMessage = message =>
+  hasPersistedNumericMessageId(message) &&
+  [MESSAGE_TYPE.OUTGOING, MESSAGE_TYPE.TEMPLATE].includes(
+    Number(message?.message_type)
+  ) &&
+  UNSETTLED_OUTGOING_STATUSES.has(message?.status);
 let sidebarUnreadCountsRequestId = 0;
 const sidebarUnreadCountsFlight = createSingleFlight();
 
@@ -580,6 +797,7 @@ const actions = {
   ) => {
     if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
     const requestGeneration = startConversationListRequest();
+    const inFlightBuffer = createReconcileInFlightBuffer();
     commit(types.SET_LIST_LOADING_STATUS);
     try {
       const params = state.conversationFilters;
@@ -592,17 +810,32 @@ const actions = {
         commit(types.CLEAR_LIST_LOADING_STATUS);
         return;
       }
+      releaseReconcileInFlightBuffer(inFlightBuffer);
+      const preparedPayload = prepareConversationListPayload(
+        data.payload,
+        state,
+        inFlightBuffer
+      );
       buildConversationList(
         { commit, dispatch },
         params,
-        data,
+        preparedPayload === data.payload
+          ? data
+          : { ...data, payload: preparedPayload },
         params.assigneeType,
         isFirstPage
+      );
+      await replayInFlightListEvents(
+        inFlightBuffer,
+        { commit, state, dispatch, rootState },
+        actions
       );
     } catch (error) {
       if (requestGeneration === conversationListRequestGeneration) {
         commit(types.CLEAR_LIST_LOADING_STATUS, { error: true });
       }
+    } finally {
+      releaseReconcileInFlightBuffer(inFlightBuffer);
     }
   },
 
@@ -612,7 +845,7 @@ const actions = {
   ) => {
     if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
     const requestGeneration = startConversationListRequest();
-    communicationThreadListUpdates.set(requestGeneration, []);
+    const inFlightBuffer = createReconcileInFlightBuffer();
     commit(types.SET_LIST_LOADING_STATUS);
     try {
       const params = state.conversationFilters;
@@ -629,29 +862,35 @@ const actions = {
         commit(types.CLEAR_LIST_LOADING_STATUS);
         return;
       }
+      releaseReconcileInFlightBuffer(inFlightBuffer);
+      const mappedThreads = (data.payload || []).map(
+        buildCommunicationThreadConversation
+      );
       buildConversationList(
         { commit, dispatch },
         params,
         {
           meta: data.meta || {},
-          payload: (data.payload || []).map(
-            buildCommunicationThreadConversation
+          payload: prepareConversationListPayload(
+            mappedThreads,
+            state,
+            inFlightBuffer
           ),
         },
         params.assigneeType,
         isFirstPage
       );
-      replayCommunicationThreadListUpdates(
-        requestGeneration,
-        { commit, state, dispatch },
-        actions.updateCommunicationThreadRealtime
+      await replayInFlightListEvents(
+        inFlightBuffer,
+        { commit, state, dispatch, rootState },
+        actions
       );
     } catch (error) {
       if (requestGeneration === conversationListRequestGeneration) {
         commit(types.CLEAR_LIST_LOADING_STATUS, { error: true });
       }
     } finally {
-      communicationThreadListUpdates.delete(requestGeneration);
+      releaseReconcileInFlightBuffer(inFlightBuffer);
     }
   },
 
@@ -782,9 +1021,7 @@ const actions = {
     if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
 
     const requestGeneration = startConversationListRequest();
-    if (requestParams?.communicationThreadMode) {
-      communicationThreadListUpdates.set(requestGeneration, []);
-    }
+    const inFlightBuffer = createReconcileInFlightBuffer();
     commit(types.SET_LIST_LOADING_STATUS);
     try {
       const isFirstPage = Number(requestParams.page || 1) === 1;
@@ -803,7 +1040,8 @@ const actions = {
         commit(types.CLEAR_LIST_LOADING_STATUS);
         return;
       }
-      const responseData = requestParams?.communicationThreadMode
+      releaseReconcileInFlightBuffer(inFlightBuffer);
+      const rawResponseData = requestParams?.communicationThreadMode
         ? {
             meta: data.data?.meta || {},
             payload: (data.data?.payload || []).map(
@@ -811,6 +1049,15 @@ const actions = {
             ),
           }
         : data;
+      const preparedPayload = prepareConversationListPayload(
+        rawResponseData?.payload,
+        state,
+        inFlightBuffer
+      );
+      const responseData =
+        preparedPayload === rawResponseData?.payload
+          ? rawResponseData
+          : { ...rawResponseData, payload: preparedPayload };
       buildConversationList(
         { commit, dispatch },
         requestParams,
@@ -818,17 +1065,141 @@ const actions = {
         'appliedFilters',
         isFirstPage
       );
-      replayCommunicationThreadListUpdates(
-        requestGeneration,
-        { commit, state, dispatch },
-        actions.updateCommunicationThreadRealtime
+      await replayInFlightListEvents(
+        inFlightBuffer,
+        { commit, state, dispatch, rootState },
+        actions
       );
     } catch (error) {
       if (requestGeneration === conversationListRequestGeneration) {
         commit(types.CLEAR_LIST_LOADING_STATUS, { error: true });
       }
     } finally {
-      communicationThreadListUpdates.delete(requestGeneration);
+      releaseReconcileInFlightBuffer(inFlightBuffer);
+    }
+  },
+
+  reconcileConversationList: async (
+    { commit, state, dispatch, rootState },
+    {
+      communicationThreadMode = false,
+      queryData = null,
+      expectedRouteFullPath,
+    } = {}
+  ) => {
+    if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
+
+    const requestGeneration = conversationListRequestGeneration;
+    const deletionRevision = state.deletionRevision;
+    const deletionScope = state.deletionScope;
+    const baseFilters = state.conversationFilters || {};
+    const inFlightBuffer = createReconcileInFlightBuffer();
+
+    try {
+      let conversations = [];
+      if (queryData) {
+        const {
+          crmPipelineId,
+          crmStageId,
+          appointmentStatus,
+          labelsScope,
+          teamScope,
+          unread,
+          waitingForCallback,
+          callsOnly,
+          sortBy,
+        } = baseFilters;
+        const routeFilters = Object.fromEntries(
+          Object.entries({
+            crmPipelineId,
+            crmStageId,
+            appointmentStatus,
+            labelsScope,
+            teamScope,
+            unread,
+            waitingForCallback,
+            callsOnly,
+            sortBy,
+          }).filter(([, value]) => value !== undefined)
+        );
+        const filterParams = {
+          ...routeFilters,
+          queryData,
+          page: 1,
+          communicationThreadMode,
+        };
+        const filterApi = communicationThreadMode
+          ? CommunicationThreadApi
+          : ConversationApi;
+        const { data } = communicationThreadMode
+          ? await filterApi.filter(filterParams)
+          : await filterApi.filter(filterParams, { includeMeta: false });
+        const payload = communicationThreadMode
+          ? data?.data?.payload || []
+          : data?.payload || [];
+        conversations = communicationThreadMode
+          ? payload.map(buildCommunicationThreadConversation)
+          : payload;
+      } else if (communicationThreadMode) {
+        const {
+          data: { data },
+        } = await CommunicationThreadApi.get({
+          ...baseFilters,
+          page: 1,
+          includeMeta: false,
+        });
+        conversations = (data?.payload || []).map(
+          buildCommunicationThreadConversation
+        );
+      } else {
+        const {
+          data: { data },
+        } = await ConversationApi.get({
+          ...baseFilters,
+          page: 1,
+          updatedWithin: null,
+          includeMeta: false,
+        });
+        conversations = data?.payload || [];
+      }
+
+      if (
+        requestGeneration !== conversationListRequestGeneration ||
+        state.deletionRevision !== deletionRevision ||
+        state.deletionScope !== deletionScope ||
+        !isExpectedRouteCurrent(rootState, expectedRouteFullPath)
+      ) {
+        return;
+      }
+
+      releaseReconcileInFlightBuffer(inFlightBuffer);
+
+      const freshConversations = prepareConversationListPayload(
+        conversations,
+        state,
+        inFlightBuffer,
+        { dropStale: true }
+      );
+
+      if (freshConversations.length || !conversations.length) {
+        commit(types.SET_ALL_CONVERSATION, freshConversations);
+        dispatch(
+          'conversationLabels/setBulkConversationLabels',
+          freshConversations
+        );
+        setContacts(commit, freshConversations);
+      }
+
+      // Replay realtime and read-state updates received while the HTTP snapshot was in flight.
+      await replayInFlightListEvents(
+        inFlightBuffer,
+        { commit, state, dispatch, rootState },
+        actions
+      );
+    } catch (error) {
+      // Keep existing list state on transient background reconciliation errors.
+    } finally {
+      releaseReconcileInFlightBuffer(inFlightBuffer);
     }
   },
 
@@ -1086,68 +1457,213 @@ const actions = {
     const syncKey = conversationType
       ? `${conversationType}:${conversationId}`
       : conversationId;
-    const lastMessageId =
-      syncConversationsMessages[syncKey] ||
-      syncConversationsMessages[conversationId];
+    const initialMessages = [...(selectedChat.messages || [])];
+    const initialLoadedIdSet = new Set(
+      initialMessages
+        .filter(hasPersistedNumericMessageId)
+        .map(msg => String(msg.id))
+    );
+    const initialUnsettledOutgoing = initialMessages.filter(
+      isUnsettledOutgoingMessage
+    );
+    const storedCursor =
+      syncConversationsMessages[syncKey] ??
+      syncConversationsMessages[conversationId] ??
+      null;
+    let afterCursor =
+      storedCursor ?? lastPersistedMessageId(initialMessages) ?? undefined;
+    const reconciledIds = new Set();
+    const fetchedNewMessages = [];
+
     try {
-      const response = await readDeletionStablePage(context, () =>
-        selectedChat.is_communication_thread
-          ? CommunicationThreadApi.messages(conversationId, {
-              after: lastMessageId,
-              include_history: true,
-            })
-          : MessageApi.getPreviousMessages({
-              conversationId,
-              after: lastMessageId,
-            })
-      );
-      // Fetch all the messages after the last message id
-      if (
-        !response ||
-        !isExpectedRouteCurrent(rootState, expectedRouteFullPath)
-      )
-        return;
-      const currentChat = findActiveChatById(
-        state,
-        conversationId,
-        conversationType
-      );
-      if (!currentChat) return;
-      const page = projectMessagePage(
-        state,
-        currentChat,
-        response.data.meta,
-        response.data.payload
-      );
-      if (!page) return;
-      const { meta, payload } = page;
-      commit(`conversationMetadata/${types.SET_CONVERSATION_METADATA}`, {
-        id: conversationId,
-        data: meta,
-      });
-      if (currentChat.is_communication_thread) {
-        commit(types.UPDATE_CONVERSATION, {
-          id: currentChat.id,
-          is_communication_thread: true,
-          channels: meta.channels,
-        });
-      }
-      // Merge fresh messages through the mutation path so local pending echoes
-      // are reconciled with server-delivered messages consistently.
-      const missingMessages = payload.filter(
-        message =>
-          !(currentChat.messages || []).find(item => item.id === message.id)
-      );
-      commit(
-        types.SET_PREVIOUS_CONVERSATIONS,
-        withConversationType(
-          {
-            id: conversationId,
-            data: missingMessages,
-          },
+      let currentChat = selectedChat;
+      let pageCount = 0;
+      let hasMoreForwardPages = true;
+
+      // 1. Continuous forward catch-up from the last persisted message cursor
+      // until the server returns fewer than SYNC_AFTER_PAGE_LIMIT records.
+      while (hasMoreForwardPages && pageCount < MAX_SYNC_CATCH_UP_PAGES) {
+        pageCount += 1;
+        const cursorForPage = afterCursor;
+        // eslint-disable-next-line no-await-in-loop
+        const response = await readDeletionStablePage(context, () =>
+          selectedChat.is_communication_thread
+            ? CommunicationThreadApi.messages(conversationId, {
+                after: cursorForPage,
+                include_history: true,
+              })
+            : MessageApi.getPreviousMessages({
+                conversationId,
+                after: cursorForPage,
+              })
+        );
+        if (
+          !response ||
+          !isExpectedRouteCurrent(rootState, expectedRouteFullPath)
+        ) {
+          return;
+        }
+        currentChat = findActiveChatById(
+          state,
+          conversationId,
           conversationType
-        )
+        );
+        if (!currentChat) return;
+
+        const rawPayload = Array.isArray(response.data?.payload)
+          ? response.data.payload
+          : [];
+        const page = projectMessagePage(
+          state,
+          currentChat,
+          response.data.meta,
+          rawPayload
+        );
+        if (!page) return;
+
+        const { meta, payload } = page;
+        payload.forEach(msg => {
+          if (msg?.id !== undefined && msg?.id !== null) {
+            reconciledIds.add(String(msg.id));
+          }
+          fetchedNewMessages.push(msg);
+        });
+
+        commit(`conversationMetadata/${types.SET_CONVERSATION_METADATA}`, {
+          id: conversationId,
+          data: meta,
+        });
+        if (currentChat.is_communication_thread) {
+          commit(types.UPDATE_CONVERSATION, {
+            id: currentChat.id,
+            is_communication_thread: true,
+            channels: meta.channels,
+          });
+        }
+
+        if (
+          payload.length > 0 ||
+          (pageCount === 1 && !initialUnsettledOutgoing.length)
+        ) {
+          commit(
+            types.SET_PREVIOUS_CONVERSATIONS,
+            withConversationType(
+              {
+                id: conversationId,
+                data: payload,
+              },
+              conversationType
+            )
+          );
+        }
+
+        const nextCursor = lastPersistedMessageId(rawPayload);
+        if (
+          cursorForPage !== undefined &&
+          cursorForPage !== null &&
+          rawPayload.length >= SYNC_AFTER_PAGE_LIMIT &&
+          nextCursor !== null &&
+          String(nextCursor) !== String(cursorForPage)
+        ) {
+          afterCursor = nextCursor;
+          commit(types.SET_LAST_MESSAGE_ID_IN_SYNC_CONVERSATION, {
+            conversationId,
+            ...(conversationType ? { conversationType } : {}),
+            messageId: afterCursor,
+          });
+        } else {
+          hasMoreForwardPages = false;
+        }
+      }
+
+      if (hasMoreForwardPages) return;
+
+      // 2. Separately reconcile delivery/read/failed statuses on already-loaded
+      // unsettled outgoing messages without moving the forward cursor or creating gaps.
+      const unreconciledOutgoing = initialUnsettledOutgoing.filter(
+        msg => !reconciledIds.has(String(msg.id))
       );
+      if (unreconciledOutgoing.length > 0) {
+        const firstUnsettled = unreconciledOutgoing[0];
+        const lastUnsettled =
+          unreconciledOutgoing[unreconciledOutgoing.length - 1];
+        const lastUnsettledNumericId = Number(lastUnsettled.id);
+        const allKnownMessages = [
+          ...initialMessages,
+          ...fetchedNewMessages,
+          ...(currentChat.messages || []),
+        ];
+        const nextAnchorIds = allKnownMessages
+          .filter(
+            msg =>
+              hasPersistedNumericMessageId(msg) &&
+              Number(msg.id) > lastUnsettledNumericId
+          )
+          .map(msg => Number(msg.id))
+          .sort((a, b) => a - b);
+        const nextAnchorId = nextAnchorIds[0] ?? null;
+
+        const statusResponse = await readDeletionStablePage(context, () => {
+          if (currentChat.is_communication_thread) {
+            return CommunicationThreadApi.messages(
+              conversationId,
+              nextAnchorId !== null
+                ? {
+                    after: firstUnsettled.id,
+                    before: nextAnchorId,
+                    include_history: true,
+                  }
+                : {
+                    after: firstUnsettled.id,
+                    include_target: true,
+                    include_history: true,
+                  }
+            );
+          }
+          return MessageApi.getPreviousMessages({
+            conversationId,
+            after: firstUnsettled.id,
+            before:
+              nextAnchorId !== null ? nextAnchorId : lastUnsettledNumericId + 1,
+          });
+        });
+
+        if (
+          statusResponse &&
+          isExpectedRouteCurrent(rootState, expectedRouteFullPath)
+        ) {
+          const refreshedChat = findActiveChatById(
+            state,
+            conversationId,
+            conversationType
+          );
+          if (!refreshedChat) return;
+          const statusPage = projectMessagePage(
+            state,
+            refreshedChat,
+            statusResponse.data.meta,
+            statusResponse.data.payload
+          );
+          const statusUpdates = (statusPage?.payload || []).filter(msg =>
+            initialLoadedIdSet.has(String(msg?.id))
+          );
+          if (statusUpdates.length > 0) {
+            commit(
+              types.SET_PREVIOUS_CONVERSATIONS,
+              withConversationType(
+                {
+                  id: conversationId,
+                  data: statusUpdates,
+                },
+                conversationType
+              )
+            );
+          }
+        } else if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) {
+          return;
+        }
+      }
+
       commit(types.SET_LAST_MESSAGE_ID_IN_SYNC_CONVERSATION, {
         conversationId,
         ...(conversationType ? { conversationType } : {}),
@@ -1160,7 +1676,11 @@ const actions = {
           { root: true }
         );
       } else {
-        dispatch('markMessagesRead', { id: conversationId }, { root: true });
+        await dispatch(
+          'markMessagesRead',
+          { id: conversationId },
+          { root: true }
+        );
       }
     } catch (error) {
       // Handle error
@@ -1183,13 +1703,12 @@ const actions = {
         conversationType: requestedConversationType,
       }) ||
       (isCommunicationThread(selectedChat) ? 'communication_thread' : null);
-    const { messages } = selectedChat;
-    const lastMessage = messages.last();
-    if (!lastMessage) return;
+    const messageId = lastPersistedMessageId(selectedChat.messages || []);
+    if (messageId === null) return;
     commit(types.SET_LAST_MESSAGE_ID_IN_SYNC_CONVERSATION, {
       conversationId,
       ...(conversationType ? { conversationType } : {}),
-      messageId: lastMessage.id,
+      messageId,
     });
   },
 
@@ -1437,6 +1956,10 @@ const actions = {
       pendingMessage.communication_thread_id ||
       pendingMessage.communicationThreadId;
     const addMessage = message => {
+      recordInFlightReconcileEvent(
+        { type: 'message', payload: message },
+        context.state
+      );
       commit(types.ADD_MESSAGE, message);
       if (communicationThreadId) {
         commit(types.ADD_MESSAGE_TO_CHAT, {
@@ -1512,6 +2035,7 @@ const actions = {
     )
       return;
 
+    recordInFlightReconcileEvent({ type: 'message', payload: message }, state);
     commit(types.ADD_MESSAGE, message);
     addMessageToCommunicationThreads(commit, state, message);
     if (message.message_type === MESSAGE_TYPE.INCOMING) {
@@ -1538,6 +2062,7 @@ const actions = {
     )
       return;
 
+    recordInFlightReconcileEvent({ type: 'message', payload: message }, state);
     commit(types.ADD_MESSAGE, message);
     addMessageToCommunicationThreads(commit, state, message);
     if (message.attachments?.length) {
@@ -1553,6 +2078,7 @@ const actions = {
     const { data } = await MessageApi.update(conversationId, messageId, {
       content,
     });
+    recordInFlightReconcileEvent({ type: 'message', payload: data }, state);
     commit(types.ADD_MESSAGE, data);
     addMessageToCommunicationThreads(commit, state, data);
     return data;
@@ -1567,6 +2093,7 @@ const actions = {
       messageId,
       emoji
     );
+    recordInFlightReconcileEvent({ type: 'message', payload: data }, state);
     commit(types.ADD_MESSAGE, data);
     addMessageToCommunicationThreads(commit, state, data);
     return data;
@@ -1578,6 +2105,7 @@ const actions = {
   ) {
     try {
       const { data } = await MessageApi.delete(conversationId, messageId);
+      recordInFlightReconcileEvent({ type: 'message', payload: data }, state);
       commit(types.ADD_MESSAGE, data);
       addMessageToCommunicationThreads(commit, state, data);
       commit(types.DELETE_CONVERSATION_ATTACHMENTS, data);
@@ -1610,6 +2138,10 @@ const actions = {
       !isOnUnattendedView(rootState) &&
       isMatchingInboxFilter
     ) {
+      recordInFlightReconcileEvent(
+        { type: 'conversation_add', payload: conversation },
+        state
+      );
       commit(types.ADD_CONVERSATION, conversation);
       dispatch('contacts/setContact', sender);
     }
@@ -1637,6 +2169,10 @@ const actions = {
       meta: { sender },
     } = conversation;
 
+    recordInFlightReconcileEvent(
+      { type: 'conversation_update', payload: conversation },
+      state
+    );
     commit(types.UPDATE_CONVERSATION, conversation);
 
     dispatch('conversationLabels/setConversationLabel', {
@@ -1664,9 +2200,7 @@ const actions = {
     }
     // Keep realtime patches received during this list request. Replay them
     // after its snapshot rather than dropping the page or starting more GETs.
-    communicationThreadListUpdates
-      .get(conversationListRequestGeneration)
-      ?.push(payload);
+    recordInFlightReconcileEvent({ type: 'thread_realtime', payload }, state);
     CommunicationThreadApi.invalidateListRequests();
     const communicationThread = commitCommunicationThreadUpdate(
       commit,

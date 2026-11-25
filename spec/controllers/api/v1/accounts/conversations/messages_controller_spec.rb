@@ -310,6 +310,26 @@ RSpec.describe 'Conversation Messages API', type: :request do
         expect(response.parsed_body.dig('meta', 'first_unread_message_id')).to eq(live_message.id)
         expect(response.parsed_body.dig('meta', 'first_unread_message_id')).not_to eq(imported_message.id)
       end
+
+      it 'serializes updated_at matching push_event_data so history pages can be ordered against realtime edits' do
+        edited_message = create(
+          :message,
+          account: account,
+          conversation: conversation,
+          content: 'Edited body',
+          content_attributes: { edited: true }
+        )
+        edited_message.update!(updated_at: edited_message.created_at + 0.45.seconds)
+
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages",
+            headers: agent.create_new_auth_token,
+            as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response).to conform_schema(200)
+        entry = response.parsed_body['payload'].find { |item| item['id'] == edited_message.id }
+        expect(entry['updated_at']).to eq(edited_message.reload.push_event_data[:updated_at].as_json)
+      end
     end
   end
 
@@ -785,6 +805,7 @@ RSpec.describe 'Conversation Messages API', type: :request do
           expect(response).to have_http_status(:success)
           expect(message.reload.content).to eq('Edited from onelink')
           expect(message.content_attributes['edited']).to eq(true)
+          expect(response.parsed_body['updated_at']).to eq(message.push_event_data[:updated_at].as_json)
         end
       end
     end

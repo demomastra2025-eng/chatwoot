@@ -4,6 +4,10 @@ import {
   MESSAGE_TYPE,
 } from 'shared/constants/messages';
 import { timestampInSeconds } from 'dashboard/helper/timestampHelper';
+import {
+  isCommunicationThread,
+  isMessageInCommunicationThread,
+} from 'dashboard/helper/communicationThreadHelper';
 
 const PENDING_MESSAGE_MATCH_WINDOW_SECONDS = 5 * 60;
 const ACCEPTED_OUTGOING_STATUSES = new Set([
@@ -60,6 +64,7 @@ export const isStalePendingMessageMatch = (pendingMessage, serverMessage) => {
 };
 
 export const findPendingMessageIndex = (chat, message) => {
+  const messages = Array.isArray(chat?.messages) ? chat.messages : [];
   const { echo_id: tempMessageId } = message;
   const sameMessageId = (leftId, rightId) =>
     leftId !== undefined &&
@@ -67,12 +72,12 @@ export const findPendingMessageIndex = (chat, message) => {
     rightId !== undefined &&
     rightId !== null &&
     String(leftId) === String(rightId);
-  const identityIndex = chat.messages.findIndex(
+  const identityIndex = messages.findIndex(
     m => sameMessageId(m.id, message.id) || sameMessageId(m.id, tempMessageId)
   );
   if (identityIndex !== -1) return identityIndex;
 
-  return chat.messages.findIndex(m => isStalePendingMessageMatch(m, message));
+  return messages.findIndex(m => isStalePendingMessageMatch(m, message));
 };
 
 export const filterByStatus = (chatStatus, filterStatus) =>
@@ -440,4 +445,494 @@ export const sortComparator = (a, b, sortKey) => {
   const [sortMethod, sortDirection] =
     SORT_OPTIONS[sortKey] || SORT_OPTIONS.last_activity_at_desc;
   return sortConfig[sortMethod](a, b, sortDirection);
+};
+
+const hasOwnKey = (object, key) =>
+  Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
+
+const hasFiniteNumericId = message =>
+  message?.id !== undefined &&
+  message?.id !== null &&
+  message?.id !== '' &&
+  Number.isFinite(Number(message.id));
+
+const isOptimisticPendingSnapshotMessage = message =>
+  Boolean(
+    message &&
+      message.status === MESSAGE_STATUS.PROGRESS &&
+      (message.echo_id !== undefined || !Number.isFinite(Number(message.id)))
+  );
+
+const isPublicPreviewMessage = message => {
+  if (!message || message.private) return false;
+  const type = message.message_type ?? message.messageType;
+  return type !== MESSAGE_TYPE.ACTIVITY && type !== 'activity';
+};
+
+const samePreviewMessageIdentity = (left, right) => {
+  if (!left || !right) return false;
+  if (
+    left.id !== undefined &&
+    left.id !== null &&
+    right.id !== undefined &&
+    right.id !== null &&
+    String(left.id) === String(right.id)
+  ) {
+    return true;
+  }
+  if (
+    left.echo_id !== undefined &&
+    left.echo_id !== null &&
+    (String(left.echo_id) === String(right.echo_id) ||
+      String(left.echo_id) === String(right.id))
+  ) {
+    return true;
+  }
+  if (
+    right.echo_id !== undefined &&
+    right.echo_id !== null &&
+    String(right.echo_id) === String(left.id)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const isPreviewStrictlyNewer = (candidate, reference) => {
+  const candidateTs = timestampInSeconds(
+    candidate?.created_at ?? candidate?.createdAt
+  );
+  const referenceTs = timestampInSeconds(
+    reference?.created_at ?? reference?.createdAt
+  );
+  if (candidateTs === null) return false;
+  if (referenceTs === null) return true;
+  if (candidateTs !== referenceTs) return candidateTs > referenceTs;
+  if (hasFiniteNumericId(candidate) && hasFiniteNumericId(reference)) {
+    return Number(candidate.id) > Number(reference.id);
+  }
+  return false;
+};
+
+const didChannelSetShrink = (existing, incoming) => {
+  if (
+    !existing?.is_communication_thread ||
+    !Array.isArray(existing?.conversation_ids) ||
+    !Array.isArray(incoming?.conversation_ids)
+  ) {
+    return false;
+  }
+  const nextIds = new Set(incoming.conversation_ids.map(id => String(id)));
+  return existing.conversation_ids.some(id => !nextIds.has(String(id)));
+};
+
+export const isStaleConversationSnapshot = (
+  existingConversation,
+  incomingConversation,
+  { touchedInFlight = false } = {}
+) => {
+  if (!existingConversation || !incomingConversation) return false;
+
+  const existingUpdatedAt = timestampInSeconds(existingConversation.updated_at);
+  const incomingUpdatedAt = timestampInSeconds(incomingConversation.updated_at);
+  if (
+    existingUpdatedAt !== null &&
+    incomingUpdatedAt !== null &&
+    incomingUpdatedAt < existingUpdatedAt
+  ) {
+    return true;
+  }
+
+  const prevSessionStartedAt = timestampInSeconds(
+    existingConversation.session_started_at ??
+      existingConversation.sessionStartedAt
+  );
+  const nextSessionStartedAt = timestampInSeconds(
+    incomingConversation.session_started_at ??
+      incomingConversation.sessionStartedAt
+  );
+  const sessionAdvanced =
+    nextSessionStartedAt !== null &&
+    (prevSessionStartedAt === null ||
+      nextSessionStartedAt > prevSessionStartedAt);
+  if (
+    sessionAdvanced ||
+    didChannelSetShrink(existingConversation, incomingConversation)
+  ) {
+    return false;
+  }
+
+  const existingActivityAt = timestampInSeconds(
+    existingConversation.last_activity_at ?? existingConversation.lastActivityAt
+  );
+  const incomingActivityAt = timestampInSeconds(
+    incomingConversation.last_activity_at ?? incomingConversation.lastActivityAt
+  );
+  if (
+    existingActivityAt !== null &&
+    incomingActivityAt !== null &&
+    incomingActivityAt < existingActivityAt
+  ) {
+    return true;
+  }
+
+  const storedLast =
+    existingConversation.last_non_activity_message ??
+    existingConversation.lastNonActivityMessage ??
+    null;
+  const latestLoadedPublic = Array.isArray(existingConversation.messages)
+    ? [...existingConversation.messages]
+        .reverse()
+        .find(
+          msg =>
+            isPublicPreviewMessage(msg) &&
+            !isOptimisticPendingSnapshotMessage(msg) &&
+            (nextSessionStartedAt === null ||
+              (timestampInSeconds(msg.created_at ?? msg.createdAt) ?? 0) >=
+                nextSessionStartedAt)
+        )
+    : null;
+  const referenceLast =
+    storedLast &&
+    isPublicPreviewMessage(storedLast) &&
+    !isOptimisticPendingSnapshotMessage(storedLast)
+      ? storedLast
+      : latestLoadedPublic;
+  if (!referenceLast) return false;
+
+  const hasSnakeLast = hasOwnKey(
+    incomingConversation,
+    'last_non_activity_message'
+  );
+  const hasCamelLast = hasOwnKey(
+    incomingConversation,
+    'lastNonActivityMessage'
+  );
+  if (!hasSnakeLast && !hasCamelLast) return false;
+
+  const incomingLast = hasSnakeLast
+    ? incomingConversation.last_non_activity_message
+    : incomingConversation.lastNonActivityMessage;
+
+  if (incomingLast && isPublicPreviewMessage(incomingLast)) {
+    return (
+      !samePreviewMessageIdentity(referenceLast, incomingLast) &&
+      isPreviewStrictlyNewer(referenceLast, incomingLast)
+    );
+  }
+
+  if (incomingLast === null) {
+    if (touchedInFlight) return true;
+    const referenceCreatedAt = timestampInSeconds(
+      referenceLast.created_at ?? referenceLast.createdAt
+    );
+    if (
+      incomingUpdatedAt !== null &&
+      referenceCreatedAt !== null &&
+      referenceCreatedAt >= incomingUpdatedAt
+    ) {
+      return true;
+    }
+    if (
+      incomingActivityAt !== null &&
+      referenceCreatedAt !== null &&
+      referenceCreatedAt >= incomingActivityAt
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const reconcileListInFlightBuffers = new Set();
+
+const isIncomingPublicPreviewMessage = message => {
+  if (
+    !isPublicPreviewMessage(message) ||
+    isOptimisticPendingSnapshotMessage(message)
+  ) {
+    return false;
+  }
+  const type = message.message_type ?? message.messageType;
+  return Number(type) === MESSAGE_TYPE.INCOMING || type === 'incoming';
+};
+
+export const captureUnreadBaseline = chat => {
+  if (!chat) {
+    return {
+      hadChat: false,
+      explicitNullLast: false,
+      lastIncomingAt: null,
+      referenceMessage: null,
+      ceilingAt: 0,
+    };
+  }
+  const explicitNullLast = hasOwnKey(chat, 'last_non_activity_message')
+    ? chat.last_non_activity_message === null
+    : hasOwnKey(chat, 'lastNonActivityMessage') &&
+      chat.lastNonActivityMessage === null;
+  const storedLast =
+    chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
+  const latestLoadedPublic = Array.isArray(chat.messages)
+    ? [...chat.messages]
+        .reverse()
+        .find(
+          msg =>
+            isPublicPreviewMessage(msg) &&
+            !isOptimisticPendingSnapshotMessage(msg)
+        )
+    : null;
+  const referenceMessage =
+    storedLast &&
+    isPublicPreviewMessage(storedLast) &&
+    !isOptimisticPendingSnapshotMessage(storedLast)
+      ? storedLast
+      : latestLoadedPublic;
+  const lastIncomingAt = timestampInSeconds(
+    chat.last_incoming_message_at ?? chat.lastIncomingMessageAt
+  );
+  const ceilingAt = Math.max(
+    lastIncomingAt ?? 0,
+    timestampInSeconds(chat.last_activity_at ?? chat.lastActivityAt) ?? 0,
+    timestampInSeconds(chat.updated_at) ?? 0,
+    timestampInSeconds(
+      referenceMessage?.created_at ?? referenceMessage?.createdAt
+    ) ?? 0
+  );
+  return {
+    hadChat: true,
+    explicitNullLast,
+    lastIncomingAt,
+    referenceMessage,
+    ceilingAt,
+  };
+};
+
+export const hasNewerIncomingMessageSinceBaseline = (
+  chat,
+  baseline,
+  unreadPayload = null
+) => {
+  if (!chat) return false;
+
+  const readWatermarkAt =
+    unreadPayload && Number(unreadPayload.unreadCount ?? 0) === 0
+      ? timestampInSeconds(unreadPayload.lastSeen)
+      : null;
+
+  const currentLast =
+    chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
+  const latestLoadedIncoming = Array.isArray(chat.messages)
+    ? [...chat.messages].reverse().find(isIncomingPublicPreviewMessage)
+    : null;
+  const currentIncomingAt = timestampInSeconds(
+    chat.last_incoming_message_at ?? chat.lastIncomingMessageAt
+  );
+
+  if (readWatermarkAt !== null && readWatermarkAt > 0) {
+    const isAfterReadWatermark = candidate =>
+      Boolean(candidate) &&
+      (timestampInSeconds(candidate.created_at ?? candidate.createdAt) ?? 0) >
+        readWatermarkAt;
+    if (
+      (isIncomingPublicPreviewMessage(currentLast) &&
+        isAfterReadWatermark(currentLast)) ||
+      (latestLoadedIncoming && isAfterReadWatermark(latestLoadedIncoming)) ||
+      (currentIncomingAt !== null && currentIncomingAt > readWatermarkAt)
+    ) {
+      return true;
+    }
+  }
+
+  if (!baseline?.hadChat) return false;
+
+  const isNewerThanBaseline = candidate => {
+    if (!candidate) return false;
+    if (baseline.referenceMessage) {
+      return (
+        !samePreviewMessageIdentity(candidate, baseline.referenceMessage) &&
+        isPreviewStrictlyNewer(candidate, baseline.referenceMessage)
+      );
+    }
+    if (baseline.explicitNullLast) return true;
+    return (
+      baseline.ceilingAt > 0 &&
+      (timestampInSeconds(candidate.created_at ?? candidate.createdAt) ?? 0) >
+        baseline.ceilingAt
+    );
+  };
+
+  if (
+    isIncomingPublicPreviewMessage(currentLast) &&
+    isNewerThanBaseline(currentLast)
+  ) {
+    return true;
+  }
+
+  if (latestLoadedIncoming && isNewerThanBaseline(latestLoadedIncoming)) {
+    return true;
+  }
+
+  if (
+    baseline.lastIncomingAt !== null &&
+    currentIncomingAt !== null &&
+    currentIncomingAt > baseline.lastIncomingAt
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
+export const resolveInFlightMessageReplay = (chat, message) => {
+  if (!chat || !message) return { apply: false, preserveUnread: false };
+  if (findPendingMessageIndex(chat, message) !== -1) {
+    return { apply: true, preserveUnread: false };
+  }
+
+  const currentLast =
+    chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
+  if (currentLast) {
+    if (samePreviewMessageIdentity(currentLast, message)) {
+      return { apply: true, preserveUnread: true };
+    }
+    if (isPreviewStrictlyNewer(currentLast, message)) {
+      return { apply: false, preserveUnread: false };
+    }
+    return { apply: true, preserveUnread: false };
+  }
+
+  const chatUpdatedAt = timestampInSeconds(chat.updated_at);
+  const messageEventAt = Math.max(
+    timestampInSeconds(message.updated_at ?? message.updatedAt) ?? 0,
+    timestampInSeconds(message.created_at ?? message.createdAt) ?? 0
+  );
+  if (
+    chatUpdatedAt !== null &&
+    messageEventAt > 0 &&
+    messageEventAt < chatUpdatedAt
+  ) {
+    return { apply: false, preserveUnread: false };
+  }
+
+  return { apply: true, preserveUnread: false };
+};
+
+export const applyUnreadSnapshotPatch = (conversation, unreadPayload) => {
+  if (!conversation || !unreadPayload) return conversation;
+
+  const { lastSeen, unreadCount = 0, channels = [] } = unreadPayload;
+  const patchedChannels =
+    Array.isArray(conversation.channels) && channels.length
+      ? conversation.channels.map(channel => {
+          const updatedChannel = channels.find(
+            item =>
+              String(item.conversation_id) === String(channel.conversation_id)
+          );
+          return updatedChannel ? { ...channel, ...updatedChannel } : channel;
+        })
+      : null;
+
+  return {
+    ...conversation,
+    ...(lastSeen !== undefined ? { agent_last_seen_at: lastSeen } : {}),
+    unread_count: unreadCount,
+    ...(patchedChannels ? { channels: patchedChannels } : {}),
+  };
+};
+
+export const createReconcileInFlightBuffer = () => {
+  const buffer = { events: [], touchedKeys: new Set() };
+  reconcileListInFlightBuffers.add(buffer);
+  return buffer;
+};
+
+export const releaseReconcileInFlightBuffer = buffer => {
+  reconcileListInFlightBuffers.delete(buffer);
+};
+
+export const recordInFlightReconcileEvent = (event, state = null) => {
+  if (!reconcileListInFlightBuffers.size || !event) return;
+
+  let enrichedEvent = event;
+  if (event.type === 'unread_update' && event.payload?.id !== undefined) {
+    const conversationType = event.payload.conversationType || 'conversation';
+    const isThread = conversationType === 'communication_thread';
+    const targetChat = (state?.allConversations || []).find(
+      chat =>
+        String(chat.id) === String(event.payload.id) &&
+        Boolean(isCommunicationThread(chat)) === isThread
+    );
+    enrichedEvent = {
+      ...event,
+      baseline: event.baseline || captureUnreadBaseline(targetChat),
+    };
+  }
+
+  reconcileListInFlightBuffers.forEach(buffer => {
+    if (enrichedEvent.type === 'unread_update') {
+      const lastEvent = buffer.events[buffer.events.length - 1];
+      if (
+        lastEvent?.type === 'unread_update' &&
+        lastEvent.payload === enrichedEvent.payload
+      ) {
+        return;
+      }
+      const prefix =
+        (enrichedEvent.payload?.conversationType || 'conversation') ===
+        'communication_thread'
+          ? 'communication_thread'
+          : 'conversation';
+      buffer.touchedKeys.add(`${prefix}:${enrichedEvent.payload.id}`);
+      buffer.events.push(enrichedEvent);
+      return;
+    }
+
+    if (enrichedEvent.type === 'message') {
+      const lastEvent = buffer.events[buffer.events.length - 1];
+      if (
+        lastEvent?.type === 'message' &&
+        lastEvent.payload === enrichedEvent.payload
+      ) {
+        return;
+      }
+    }
+    buffer.events.push(enrichedEvent);
+    if (enrichedEvent.type === 'message' && enrichedEvent.payload) {
+      const msg = enrichedEvent.payload;
+      if (msg.conversation_id !== undefined && msg.conversation_id !== null) {
+        buffer.touchedKeys.add(`conversation:${msg.conversation_id}`);
+      }
+      const explicitThreadId =
+        msg.communication_thread_id ?? msg.communicationThreadId;
+      if (explicitThreadId !== undefined && explicitThreadId !== null) {
+        buffer.touchedKeys.add(`communication_thread:${explicitThreadId}`);
+      }
+      (state?.allConversations || []).forEach(chat => {
+        if (isMessageInCommunicationThread(chat, msg)) {
+          buffer.touchedKeys.add(`communication_thread:${chat.id}`);
+        }
+      });
+    } else if (
+      enrichedEvent.type === 'thread_realtime' &&
+      enrichedEvent.payload
+    ) {
+      const threadId =
+        enrichedEvent.payload.communication_thread_id ||
+        enrichedEvent.payload.id;
+      if (threadId !== undefined && threadId !== null) {
+        buffer.touchedKeys.add(`communication_thread:${threadId}`);
+      }
+    } else if (
+      (enrichedEvent.type === 'conversation_update' ||
+        enrichedEvent.type === 'conversation_add') &&
+      enrichedEvent.payload?.id !== undefined
+    ) {
+      const prefix = isCommunicationThread(enrichedEvent.payload)
+        ? 'communication_thread'
+        : 'conversation';
+      buffer.touchedKeys.add(`${prefix}:${enrichedEvent.payload.id}`);
+    }
+  });
 };

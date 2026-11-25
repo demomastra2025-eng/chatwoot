@@ -131,8 +131,9 @@ module CommunicationThreads::ControllerContext # rubocop:disable Metrics/ModuleL
   end
 
   def preload_scheduling_appointment_statuses(communication_threads)
-    @scheduling_appointment_statuses_by_communication_thread_id =
-      Scheduling::AppointmentDialogStatusContextBuilder.new(account: Current.account).for_communication_threads(communication_threads)
+    builder = Scheduling::AppointmentDialogStatusContextBuilder.new(account: Current.account)
+    @scheduling_appointment_statuses_by_communication_thread_id = builder.for_communication_threads(communication_threads)
+    @scheduling_appointment_updated_at_by_communication_thread_id = builder.max_updated_at_by_record_id
   end
 
   def preload_meta_ad_referrals(communication_threads)

@@ -3,6 +3,7 @@ import { isCommunicationThread } from 'dashboard/helper/communicationThreadHelpe
 import CommunicationThreadApi from '../../../../api/inbox/communicationThread';
 import ConversationApi from '../../../../api/inbox/conversation';
 import mutationTypes from '../../../mutation-types';
+import { recordInFlightReconcileEvent } from '../helpers';
 
 const getCommunicationThreadById = (state, conversationId) => {
   if (
@@ -45,6 +46,10 @@ const executeCommunicationThreadRead = async (
     if (communicationThread.channels) {
       unreadPayload.channels = communicationThread.channels;
     }
+    recordInFlightReconcileEvent(
+      { type: 'unread_update', payload: unreadPayload },
+      state
+    );
     commit(mutationTypes.UPDATE_MESSAGE_UNREAD_COUNT, unreadPayload);
     if (communicationThread.sidebar_counts_refresh_required !== false) {
       dispatch('fetchRealtimeSidebarUnreadCounts', {
@@ -73,16 +78,21 @@ const markCommunicationThreadRead = (context, data) => {
 };
 
 export default {
-  markMessagesRead: async ({ commit, dispatch }, data) => {
+  markMessagesRead: async ({ commit, dispatch, state }, data) => {
     try {
       const {
         data: { id, agent_last_seen_at: lastSeen },
       } = await ConversationApi.markMessageRead(data);
-      commit(mutationTypes.UPDATE_MESSAGE_UNREAD_COUNT, {
+      const unreadPayload = {
         id,
         lastSeen,
         unreadCount: 0,
-      });
+      };
+      recordInFlightReconcileEvent(
+        { type: 'unread_update', payload: unreadPayload },
+        state
+      );
+      commit(mutationTypes.UPDATE_MESSAGE_UNREAD_COUNT, unreadPayload);
       dispatch('fetchSidebarUnreadCounts');
     } catch (error) {
       // Handle error
@@ -106,19 +116,43 @@ export default {
         if (communicationThread.channels) {
           unreadPayload.channels = communicationThread.channels;
         }
+        recordInFlightReconcileEvent(
+          { type: 'unread_update', payload: unreadPayload },
+          state
+        );
         commit(mutationTypes.UPDATE_MESSAGE_UNREAD_COUNT, unreadPayload);
         dispatch('fetchSidebarUnreadCounts');
         return;
       }
 
-      const {
-        data: { agent_last_seen_at: lastSeen, unread_count: unreadCount },
-      } = await ConversationApi.markMessagesUnread({ id });
-      commit(mutationTypes.UPDATE_MESSAGE_UNREAD_COUNT, {
+      const response = await ConversationApi.markMessagesUnread({ id });
+      const responseData = response?.data || {};
+      const existingChat = (state?.allConversations || []).find(
+        chat => String(chat.id) === String(id) && !isCommunicationThread(chat)
+      );
+      const fallbackLastSeen =
+        existingChat?.last_incoming_message_at !== undefined &&
+        existingChat?.last_incoming_message_at !== null
+          ? Number(existingChat.last_incoming_message_at) - 1
+          : existingChat?.agent_last_seen_at;
+      const lastSeen =
+        responseData.agent_last_seen_at !== undefined
+          ? responseData.agent_last_seen_at
+          : fallbackLastSeen;
+      const unreadCount =
+        responseData.unread_count !== undefined
+          ? responseData.unread_count
+          : Math.max(Number(existingChat?.unread_count) || 0, 1);
+      const unreadPayload = {
         id,
         lastSeen,
         unreadCount,
-      });
+      };
+      recordInFlightReconcileEvent(
+        { type: 'unread_update', payload: unreadPayload },
+        state
+      );
+      commit(mutationTypes.UPDATE_MESSAGE_UNREAD_COUNT, unreadPayload);
       dispatch('fetchSidebarUnreadCounts');
     } catch (error) {
       throwErrorMessage(error);

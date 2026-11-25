@@ -1809,4 +1809,141 @@ describe('#mutations', () => {
       expect(state.allConversations[1].last_reaction).toBeNull();
     });
   });
+
+  describe('delivery and read status reconciliation & non-regression', () => {
+    it('advances existing message and last_non_activity_message to read in SET_PREVIOUS_CONVERSATIONS and prevents regression', () => {
+      const sentMsg = {
+        id: 777,
+        conversation_id: 21,
+        content: 'Outbound check',
+        message_type: 1,
+        status: 'sent',
+        source_id: 'wamid.777',
+        created_at: 1710000100,
+      };
+      const state = {
+        selectedChatId: 344,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 344,
+            is_communication_thread: true,
+            conversation_ids: [21],
+            channels: [{ conversation_id: 21, inbox_id: 5 }],
+            messages: [sentMsg],
+            last_non_activity_message: sentMsg,
+            lastNonActivityMessage: sentMsg,
+          },
+        ],
+      };
+
+      const readMsg = {
+        ...sentMsg,
+        status: 'read',
+        updated_at: 1710000250,
+      };
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 344,
+        conversationType: 'communication_thread',
+        data: [readMsg],
+      });
+
+      const thread = state.allConversations[0];
+      expect(thread.messages[0]).toMatchObject({
+        id: 777,
+        status: 'read',
+        source_id: 'wamid.777',
+      });
+      expect(thread.last_non_activity_message).toMatchObject({
+        id: 777,
+        status: 'read',
+      });
+      expect(thread.lastNonActivityMessage).toMatchObject({
+        id: 777,
+        status: 'read',
+      });
+
+      // Stale page carrying status: 'sent' or 'delivered' must never regress 'read'
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 344,
+        conversationType: 'communication_thread',
+        data: [{ ...sentMsg, status: 'sent', source_id: null }],
+      });
+
+      expect(thread.messages[0]).toMatchObject({
+        id: 777,
+        status: 'read',
+        source_id: 'wamid.777',
+      });
+      expect(thread.last_non_activity_message).toMatchObject({
+        id: 777,
+        status: 'read',
+        source_id: 'wamid.777',
+      });
+    });
+
+    it('advances same-id last_non_activity_message to read in UPDATE_CONVERSATION and never regresses read -> sent/delivered', () => {
+      const sentMsg = {
+        id: 888,
+        conversation_id: 21,
+        content: 'Status check',
+        message_type: 1,
+        status: 'sent',
+        source_id: 'wamid.888',
+        created_at: 1710000100,
+      };
+      const state = {
+        selectedChatId: null,
+        selectedChatType: null,
+        allConversations: [
+          {
+            id: 344,
+            is_communication_thread: true,
+            conversation_ids: [21],
+            channels: [{ conversation_id: 21, inbox_id: 5 }],
+            updated_at: 1710000100,
+            messages: [sentMsg],
+            last_non_activity_message: sentMsg,
+          },
+        ],
+      };
+
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 344,
+        is_communication_thread: true,
+        updated_at: 1710000500,
+        last_non_activity_message: { ...sentMsg, status: 'read' },
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 888,
+          status: 'read',
+        }
+      );
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 888,
+        status: 'read',
+      });
+
+      // Out-of-order status payload with newer thread updated_at must still not regress message status
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 344,
+        is_communication_thread: true,
+        updated_at: 1710000600,
+        last_non_activity_message: { ...sentMsg, status: 'delivered' },
+      });
+
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 888,
+          status: 'read',
+        }
+      );
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 888,
+        status: 'read',
+      });
+    });
+  });
 });

@@ -2192,4 +2192,487 @@ describe('#mutations', () => {
       expect(thread.active_reply_channel_inbox_id).toBe(101);
     });
   });
+
+  describe('PWA sync regressions (P1 #2, P1 #3, P2 #2)', () => {
+    it('P1 #2: SET_ALL_CONVERSATION keeps fresher card state and does not prune active chat messages on stale null preview', () => {
+      const state = {
+        selectedChatId: 7,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 5,
+            is_communication_thread: true,
+            updated_at: 30,
+            last_activity_at: 30,
+            unread_count: 2,
+            last_non_activity_message: {
+              id: 22,
+              conversation_id: 50,
+              message_type: 0,
+              content: 'Fresh message 22',
+              created_at: 30,
+            },
+          },
+          {
+            id: 7,
+            is_communication_thread: true,
+            updated_at: 30,
+            last_activity_at: 30,
+            conversation_ids: [70],
+            dataFetched: true,
+            allMessagesLoaded: true,
+            last_non_activity_message: {
+              id: 22,
+              conversation_id: 70,
+              message_type: 1,
+              status: 'sent',
+              content: 'Active chat public message',
+              created_at: 30,
+            },
+            messages: [
+              {
+                id: 22,
+                conversation_id: 70,
+                message_type: 1,
+                status: 'sent',
+                content: 'Active chat public message',
+                created_at: 30,
+              },
+            ],
+          },
+        ],
+      };
+
+      mutations[types.SET_ALL_CONVERSATION](state, [
+        {
+          id: 5,
+          is_communication_thread: true,
+          updated_at: 20,
+          last_activity_at: 20,
+          unread_count: 0,
+          last_non_activity_message: {
+            id: 21,
+            conversation_id: 50,
+            message_type: 0,
+            content: 'Stale message 21',
+            created_at: 20,
+          },
+        },
+        {
+          id: 7,
+          is_communication_thread: true,
+          updated_at: 20,
+          last_activity_at: 20,
+          conversation_ids: [70],
+          last_non_activity_message: null,
+        },
+      ]);
+
+      expect(state.allConversations[0].updated_at).toBe(30);
+      expect(state.allConversations[0].unread_count).toBe(2);
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 22,
+          content: 'Fresh message 22',
+        }
+      );
+      expect(state.allConversations[1].messages).toHaveLength(1);
+      expect(state.allConversations[1].messages[0].id).toBe(22);
+      expect(state.allConversations[1].last_non_activity_message).toMatchObject(
+        {
+          id: 22,
+          content: 'Active chat public message',
+        }
+      );
+    });
+
+    it('P1 #3: stale HTTP page does not resurrect deleted message content or attachments', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 11,
+            messages: [
+              {
+                id: 101,
+                conversation_id: 11,
+                message_type: 1,
+                status: 'sent',
+                content: 'Secret text before delete',
+                content_type: 'text',
+                content_attributes: {},
+                attachments: [{ id: 9, file_type: 'image' }],
+                created_at: 100,
+              },
+            ],
+            last_non_activity_message: {
+              id: 101,
+              conversation_id: 11,
+              message_type: 1,
+              status: 'sent',
+              content: 'Secret text before delete',
+              content_attributes: {},
+              created_at: 100,
+            },
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE](state, {
+        id: 101,
+        conversation_id: 11,
+        message_type: 1,
+        status: 'sent',
+        content: 'This message was deleted',
+        content_type: 'text',
+        content_attributes: { deleted: true },
+        attachments: [],
+        created_at: 100,
+        updated_at: 110,
+      });
+
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 11,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 101,
+            conversation_id: 11,
+            message_type: 1,
+            status: 'sent',
+            content: 'Secret text before delete',
+            content_type: 'text',
+            content_attributes: {},
+            attachments: [{ id: 9, file_type: 'image' }],
+            created_at: 100,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 101,
+        content: 'This message was deleted',
+        content_attributes: { deleted: true },
+        attachments: [],
+      });
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 101,
+          content: 'This message was deleted',
+          content_attributes: { deleted: true },
+        }
+      );
+    });
+
+    it('P1 #3: stale HTTP page keeps confirmed failed status and provider source_id while explicit retry still transitions', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 12,
+            messages: [
+              {
+                id: 202,
+                conversation_id: 12,
+                message_type: 1,
+                status: 'failed',
+                source_id: 'wamid.provider.202',
+                content: 'Outbound failed',
+                content_attributes: {
+                  external_error: '131026: Message undeliverable',
+                },
+                meta: { error: '131026: Message undeliverable' },
+                created_at: 200,
+                updated_at: 210,
+              },
+            ],
+            last_non_activity_message: {
+              id: 202,
+              conversation_id: 12,
+              message_type: 1,
+              status: 'failed',
+              source_id: 'wamid.provider.202',
+              content: 'Outbound failed',
+              content_attributes: {
+                external_error: '131026: Message undeliverable',
+              },
+              created_at: 200,
+              updated_at: 210,
+            },
+          },
+        ],
+      };
+
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 12,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 202,
+            conversation_id: 12,
+            message_type: 1,
+            status: 'sent',
+            source_id: null,
+            content: 'Outbound failed',
+            content_attributes: {},
+            created_at: 200,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 202,
+        status: 'failed',
+        source_id: 'wamid.provider.202',
+        content_attributes: {
+          external_error: '131026: Message undeliverable',
+        },
+      });
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 202,
+          status: 'failed',
+          source_id: 'wamid.provider.202',
+        }
+      );
+
+      // Explicit retry sets status to progress first, then sent.
+      mutations[types.ADD_MESSAGE](state, {
+        id: 202,
+        conversation_id: 12,
+        message_type: 1,
+        status: 'progress',
+        content: 'Outbound failed',
+        created_at: 200,
+      });
+      mutations[types.ADD_MESSAGE](state, {
+        id: 202,
+        conversation_id: 12,
+        message_type: 1,
+        status: 'sent',
+        source_id: 'wamid.retry.202',
+        content: 'Outbound failed',
+        content_attributes: {},
+        created_at: 200,
+      });
+
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 202,
+        status: 'sent',
+        source_id: 'wamid.retry.202',
+      });
+    });
+
+    it('P2 #2: repeated outgoing text does not switch card preview to an older read message unless pending message was replaced', () => {
+      const olderReadMessage = {
+        id: 1,
+        conversation_id: 15,
+        message_type: 1,
+        status: 'read',
+        content: 'Same text',
+        created_at: 1000,
+      };
+      const pendingRepeatMessage = {
+        id: 'temp-repeat',
+        echo_id: 'temp-repeat',
+        conversation_id: 15,
+        message_type: 1,
+        status: 'progress',
+        content: 'Same text',
+        created_at: 1020,
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 15,
+            messages: [olderReadMessage],
+            last_non_activity_message: olderReadMessage,
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE](state, pendingRepeatMessage);
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 'temp-repeat',
+          status: 'progress',
+        }
+      );
+
+      // Page repeats the already-known read message while temp-repeat is still pending.
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 15,
+        conversationType: 'conversation',
+        data: [olderReadMessage],
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(2);
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 'temp-repeat',
+          status: 'progress',
+        }
+      );
+
+      // Subsequent page delivers the newly persisted second message, replacing temp-repeat.
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 15,
+        conversationType: 'conversation',
+        data: [
+          olderReadMessage,
+          {
+            id: 2,
+            conversation_id: 15,
+            message_type: 1,
+            status: 'sent',
+            content: 'Same text',
+            created_at: 1019,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(2);
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 2,
+          status: 'sent',
+        }
+      );
+    });
+
+    it('QA R2 P1 #2: SET_PREVIOUS_CONVERSATIONS preserves edited text/attributes without updated_at while advancing delivery status', () => {
+      const editedWhatsappMessage = {
+        id: 801,
+        conversation_id: 21,
+        message_type: 1,
+        content_type: 'text',
+        status: 'sent',
+        source_id: 'wamid.801',
+        content: 'Edited price: 250 EUR',
+        content_attributes: {
+          whatsapp_edited_at: 1795637010,
+        },
+        created_at: 1795637000,
+        updated_at: '2026-11-25T20:03:30.000Z',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 21,
+            messages: [editedWhatsappMessage],
+            last_non_activity_message: editedWhatsappMessage,
+          },
+        ],
+      };
+
+      // Stale history page has no updated_at and pre-edit content, even if status is read
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 21,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 801,
+            conversation_id: 21,
+            message_type: 1,
+            content_type: 'text',
+            status: 'read',
+            source_id: 'wamid.801',
+            content: 'Old price: 200 EUR',
+            content_attributes: {},
+            created_at: 1795637000,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 801,
+        status: 'read',
+        source_id: 'wamid.801',
+        content: 'Edited price: 250 EUR',
+        content_attributes: {
+          whatsapp_edited_at: 1795637010,
+        },
+        updated_at: '2026-11-25T20:03:30.000Z',
+      });
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 801,
+          status: 'read',
+          content: 'Edited price: 250 EUR',
+        }
+      );
+    });
+
+    it('QA R2 P1 #2: subsequent fresher edits and soft-deletes still advance over an earlier edit', () => {
+      const firstEdit = {
+        id: 802,
+        conversation_id: 22,
+        message_type: 1,
+        content_type: 'text',
+        status: 'delivered',
+        source_id: 'wamid.802',
+        content: 'Edit v1',
+        content_attributes: {
+          is_edited: true,
+          edited_at: '2026-11-25T20:05:01.000Z',
+        },
+        created_at: 1795637100,
+        updated_at: '2026-11-25T20:05:01.000Z',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 22,
+            messages: [firstEdit],
+            last_non_activity_message: firstEdit,
+          },
+        ],
+      };
+
+      // Newer edit arrives via HTTP page (even without updated_at, newer edited_at wins)
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 22,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 802,
+            conversation_id: 22,
+            message_type: 1,
+            content_type: 'text',
+            status: 'delivered',
+            source_id: 'wamid.802',
+            content: 'Edit v2',
+            content_attributes: {
+              is_edited: true,
+              edited_at: '2026-11-25T20:05:09.000Z',
+            },
+            created_at: 1795637100,
+          },
+        ],
+      });
+      expect(state.allConversations[0].messages[0].content).toBe('Edit v2');
+
+      // Soft-delete still overrides edited message
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 22,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 802,
+            conversation_id: 22,
+            message_type: 1,
+            content_type: 'text',
+            status: 'delivered',
+            source_id: 'wamid.802',
+            content: 'This message was deleted',
+            content_attributes: { deleted: true },
+            created_at: 1795637100,
+          },
+        ],
+      });
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 802,
+        content: 'This message was deleted',
+        content_attributes: { deleted: true },
+      });
+    });
+  });
 });

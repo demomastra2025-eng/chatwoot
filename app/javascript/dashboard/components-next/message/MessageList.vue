@@ -84,6 +84,7 @@ const toCamelCaseMessage = rawMessage => {
   const contentAttrsData = contentAttrs?.data;
   const contentAttrsStatus = contentAttrsData?.status;
   const contentAttrsTranslations = contentAttrs?.translations;
+  const sourceId = rawMessage.source_id;
   const attachmentsLen = Array.isArray(rawMessage.attachments)
     ? rawMessage.attachments.length
     : 0;
@@ -92,6 +93,7 @@ const toCamelCaseMessage = rawMessage => {
   if (
     cached &&
     cached.status === rawMessage.status &&
+    cached.sourceId === sourceId &&
     cached.content === rawMessage.content &&
     cached.updatedAt === rawMessage.updated_at &&
     cached.contentAttrs === contentAttrs &&
@@ -110,6 +112,7 @@ const toCamelCaseMessage = rawMessage => {
   camelCaseMessageCache.set(rawMessage, {
     transformed,
     status: rawMessage.status,
+    sourceId,
     content: rawMessage.content,
     updatedAt: rawMessage.updated_at,
     contentAttrs,
