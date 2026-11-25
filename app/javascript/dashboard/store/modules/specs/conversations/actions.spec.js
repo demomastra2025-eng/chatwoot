@@ -2817,4 +2817,914 @@ describe('#addMentions', () => {
       });
     });
   });
+
+  describe('QA R2 P1 #1 & P1 #2 regressions', () => {
+    const createHarness = initialState => {
+      const state = {
+        allConversations: [],
+        selectedChatId: null,
+        selectedChatType: 'conversation',
+        conversationFilters: { status: 'open', page: 1 },
+        syncConversationsMessages: {},
+        deletionRevision: 0,
+        deletionScope: null,
+        deletionOperations: [],
+        deletionObservedIds: [],
+        ...initialState,
+      };
+      const localCommit = vi.fn((type, payload) => {
+        mutations[type]?.(state, payload);
+      });
+      const rootState = {
+        route: { fullPath: '/app/accounts/1/dashboard' },
+      };
+      const localDispatch = vi.fn((actionName, payload) => {
+        if (typeof actions[actionName] === 'function') {
+          return actions[actionName](
+            {
+              commit: localCommit,
+              dispatch: localDispatch,
+              state,
+              rootState,
+            },
+            payload
+          );
+        }
+        return Promise.resolve();
+      });
+      return { state, localCommit, localDispatch, rootState };
+    };
+
+    it('P1 #1 (0 -> 1): markMessagesUnread survives stale in-flight reconcileConversationList in conversation and communication thread', async () => {
+      axios.get.mockReset();
+      axios.post.mockReset();
+
+      const sharedMsg = {
+        id: 501,
+        conversation_id: 77,
+        message_type: 0,
+        status: 'sent',
+        content: 'Need follow-up',
+        created_at: 1700000100,
+      };
+
+      // Part A: standard conversation 0 -> 1 while background list refresh is in flight
+      const convHarness = createHarness({
+        allConversations: [
+          {
+            id: 77,
+            status: 'open',
+            meta: {},
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            last_incoming_message_at: 1700000100,
+            agent_last_seen_at: 1700000105,
+            unread_count: 0,
+            last_non_activity_message: sharedMsg,
+            messages: [sharedMsg],
+          },
+        ],
+      });
+
+      let resolveConvList;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveConvList = resolve;
+          })
+      );
+      axios.post.mockResolvedValueOnce({
+        data: {
+          id: 77,
+          unread_count: 1,
+          agent_last_seen_at: 1700000099,
+        },
+      });
+
+      const convReconcilePromise = actions.reconcileConversationList(
+        {
+          commit: convHarness.localCommit,
+          dispatch: convHarness.localDispatch,
+          state: convHarness.state,
+          rootState: convHarness.rootState,
+        },
+        { communicationThreadMode: false }
+      );
+
+      await actions.markMessagesUnread(
+        {
+          commit: convHarness.localCommit,
+          dispatch: convHarness.localDispatch,
+          state: convHarness.state,
+        },
+        { id: 77, conversationType: 'conversation' }
+      );
+      expect(convHarness.state.allConversations[0].unread_count).toBe(1);
+
+      // Stale snapshot has identical updated_at & last_non_activity_message, but old unread_count: 0
+      resolveConvList({
+        data: {
+          data: {
+            meta: {},
+            payload: [
+              {
+                id: 77,
+                status: 'open',
+                meta: {},
+                updated_at: 1700000100,
+                last_activity_at: 1700000100,
+                last_incoming_message_at: 1700000100,
+                agent_last_seen_at: 1700000105,
+                unread_count: 0,
+                last_non_activity_message: sharedMsg,
+                messages: [sharedMsg],
+              },
+            ],
+          },
+        },
+      });
+      await convReconcilePromise;
+
+      expect(convHarness.state.allConversations[0]).toMatchObject({
+        id: 77,
+        unread_count: 1,
+        agent_last_seen_at: 1700000099,
+      });
+
+      // Part B: communication thread 0 -> 1 while background thread refresh is in flight
+      const threadHarness = createHarness({
+        allConversations: [
+          {
+            id: 88,
+            is_communication_thread: true,
+            status: 'open',
+            meta: {},
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            agent_last_seen_at: 1700000105,
+            unread_count: 0,
+            conversation_ids: [77],
+            channels: [
+              {
+                conversation_id: 77,
+                inbox_id: 3,
+                unread_count: 0,
+                agent_last_seen_at: 1700000105,
+              },
+            ],
+            last_non_activity_message: sharedMsg,
+            messages: [sharedMsg],
+          },
+        ],
+      });
+
+      let resolveThreadList;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveThreadList = resolve;
+          })
+      );
+      axios.post.mockResolvedValueOnce({
+        data: {
+          id: 88,
+          unread_count: 1,
+          agent_last_seen_at: 1700000099,
+          channels: [
+            {
+              conversation_id: 77,
+              inbox_id: 3,
+              unread_count: 1,
+              agent_last_seen_at: 1700000099,
+            },
+          ],
+        },
+      });
+
+      const threadReconcilePromise = actions.reconcileConversationList(
+        {
+          commit: threadHarness.localCommit,
+          dispatch: threadHarness.localDispatch,
+          state: threadHarness.state,
+          rootState: threadHarness.rootState,
+        },
+        { communicationThreadMode: true }
+      );
+
+      await actions.markMessagesUnread(
+        {
+          commit: threadHarness.localCommit,
+          dispatch: threadHarness.localDispatch,
+          state: threadHarness.state,
+        },
+        { id: 88, conversationType: 'communication_thread' }
+      );
+
+      resolveThreadList({
+        data: {
+          data: {
+            meta: {},
+            payload: [
+              {
+                id: 88,
+                is_communication_thread: true,
+                status: 'open',
+                meta: {},
+                updated_at: 1700000100,
+                last_activity_at: 1700000100,
+                agent_last_seen_at: 1700000105,
+                unread_count: 0,
+                conversation_ids: [77],
+                channels: [
+                  {
+                    conversation_id: 77,
+                    inbox_id: 3,
+                    unread_count: 0,
+                    agent_last_seen_at: 1700000105,
+                  },
+                ],
+                last_non_activity_message: sharedMsg,
+                messages: [sharedMsg],
+              },
+            ],
+          },
+        },
+      });
+      await threadReconcilePromise;
+
+      expect(threadHarness.state.allConversations[0]).toMatchObject({
+        id: 88,
+        unread_count: 1,
+        agent_last_seen_at: 1700000099,
+      });
+      expect(threadHarness.state.allConversations[0].channels[0]).toMatchObject(
+        {
+          conversation_id: 77,
+          unread_count: 1,
+          agent_last_seen_at: 1700000099,
+        }
+      );
+    });
+
+    it('P1 #1 (1 -> 0): markMessagesRead & focus-return syncActiveConversationMessages survive stale in-flight reconcileConversationList while still counting newer incoming messages', async () => {
+      axios.get.mockReset();
+      axios.post.mockReset();
+
+      const msg502 = {
+        id: 502,
+        conversation_id: 78,
+        message_type: 0,
+        status: 'sent',
+        content: 'Unread customer question',
+        created_at: 1700000100,
+      };
+
+      // Focus-return flow: reconcileConversationList and syncActiveConversationMessages start together
+      const harness = createHarness({
+        selectedChatId: 78,
+        selectedChatType: 'conversation',
+        syncConversationsMessages: { 'conversation:78': 502 },
+        allConversations: [
+          {
+            id: 78,
+            status: 'open',
+            meta: {},
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            last_incoming_message_at: 1700000100,
+            agent_last_seen_at: 1700000050,
+            unread_count: 1,
+            last_non_activity_message: msg502,
+            messages: [msg502],
+          },
+          {
+            id: 79,
+            status: 'open',
+            meta: {},
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            last_incoming_message_at: 1700000100,
+            agent_last_seen_at: 1700000050,
+            unread_count: 1,
+            last_non_activity_message: {
+              ...msg502,
+              id: 602,
+              conversation_id: 79,
+            },
+            messages: [{ ...msg502, id: 602, conversation_id: 79 }],
+          },
+        ],
+      });
+
+      let resolveListRequest;
+      axios.get
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveListRequest = resolve;
+            })
+        )
+        .mockResolvedValueOnce({
+          data: { meta: {}, payload: [] },
+        })
+        .mockResolvedValueOnce({
+          data: { meta: {}, payload: [msg502] },
+        });
+      axios.post
+        .mockResolvedValueOnce({
+          data: { id: 78, agent_last_seen_at: 1700000120 },
+        })
+        .mockResolvedValueOnce({
+          data: { id: 79, agent_last_seen_at: 1700000121 },
+        });
+
+      const reconcilePromise = actions.reconcileConversationList(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+          rootState: harness.rootState,
+        },
+        { communicationThreadMode: false }
+      );
+
+      // Active conversation 78 synced & marked read (1 -> 0)
+      await actions.syncActiveConversationMessages(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+        },
+        { conversationId: 78, conversationType: 'conversation' }
+      );
+      expect(
+        harness.state.allConversations.find(c => c.id === 78).unread_count
+      ).toBe(0);
+
+      // Unselected conversation 79 is marked read (1 -> 0), then receives a genuinely NEWER incoming message
+      await actions.markMessagesRead(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+        },
+        { id: 79 }
+      );
+      expect(
+        harness.state.allConversations.find(c => c.id === 79).unread_count
+      ).toBe(0);
+
+      await actions.addMessage(
+        { commit: harness.localCommit, state: harness.state },
+        {
+          id: 603,
+          conversation_id: 79,
+          message_type: 0,
+          status: 'sent',
+          content: 'Brand new message after mark-read',
+          created_at: 1700000200,
+          conversation: { unread_count: 1, last_activity_at: 1700000200 },
+        }
+      );
+      expect(
+        harness.state.allConversations.find(c => c.id === 79).unread_count
+      ).toBe(1);
+
+      // Now stale background list snapshot resolves with old unread_count: 1 for 78 and old message 602 for 79
+      resolveListRequest({
+        data: {
+          data: {
+            meta: {},
+            payload: [
+              {
+                id: 78,
+                status: 'open',
+                meta: {},
+                updated_at: 1700000100,
+                last_activity_at: 1700000100,
+                last_incoming_message_at: 1700000100,
+                agent_last_seen_at: 1700000050,
+                unread_count: 1,
+                last_non_activity_message: msg502,
+                messages: [msg502],
+              },
+              {
+                id: 79,
+                status: 'open',
+                meta: {},
+                updated_at: 1700000100,
+                last_activity_at: 1700000100,
+                last_incoming_message_at: 1700000100,
+                agent_last_seen_at: 1700000050,
+                unread_count: 1,
+                last_non_activity_message: {
+                  ...msg502,
+                  id: 602,
+                  conversation_id: 79,
+                },
+                messages: [{ ...msg502, id: 602, conversation_id: 79 }],
+              },
+            ],
+          },
+        },
+      });
+      await reconcilePromise;
+
+      const card78 = harness.state.allConversations.find(c => c.id === 78);
+      const card79 = harness.state.allConversations.find(c => c.id === 79);
+      expect(card78).toMatchObject({
+        id: 78,
+        unread_count: 0,
+        agent_last_seen_at: 1700000120,
+      });
+      expect(card79.unread_count).toBe(1);
+      expect(card79.last_non_activity_message.id).toBe(603);
+    });
+
+    it('P1 #1 (1 -> 0 thread & bulk commit): markCommunicationThreadRead and direct UPDATE_MESSAGE_UNREAD_COUNT survive stale list snapshots', async () => {
+      axios.get.mockReset();
+      axios.post.mockReset();
+
+      const threadMsg = {
+        id: 701,
+        conversation_id: 890,
+        message_type: 0,
+        status: 'sent',
+        content: 'Thread ping',
+        created_at: 1700000100,
+      };
+      const harness = createHarness({
+        allConversations: [
+          {
+            id: 89,
+            is_communication_thread: true,
+            status: 'open',
+            meta: {},
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            agent_last_seen_at: 1700000050,
+            unread_count: 2,
+            conversation_ids: [890],
+            channels: [
+              {
+                conversation_id: 890,
+                inbox_id: 4,
+                unread_count: 2,
+                agent_last_seen_at: 1700000050,
+              },
+            ],
+            last_non_activity_message: threadMsg,
+            messages: [threadMsg],
+          },
+          {
+            id: 90,
+            is_communication_thread: true,
+            status: 'open',
+            meta: {},
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            agent_last_seen_at: 1700000105,
+            unread_count: 0,
+            conversation_ids: [900],
+            channels: [{ conversation_id: 900, inbox_id: 4, unread_count: 0 }],
+            last_non_activity_message: {
+              ...threadMsg,
+              id: 702,
+              conversation_id: 900,
+            },
+            messages: [],
+          },
+        ],
+      });
+
+      let resolveThreadList;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveThreadList = resolve;
+          })
+      );
+      axios.post.mockResolvedValueOnce({
+        data: {
+          id: 89,
+          unread_count: 0,
+          agent_last_seen_at: 1700000150,
+          sidebar_counts_refresh_required: false,
+          channels: [
+            {
+              conversation_id: 890,
+              inbox_id: 4,
+              unread_count: 0,
+              agent_last_seen_at: 1700000150,
+            },
+          ],
+        },
+      });
+
+      const reconcilePromise = actions.reconcileConversationList(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+          rootState: harness.rootState,
+        },
+        { communicationThreadMode: true }
+      );
+
+      await actions.markCommunicationThreadRead(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+        },
+        { id: 89 }
+      );
+
+      // Simulate bulk action direct store.commit(UPDATE_MESSAGE_UNREAD_COUNT) 0 -> 1 on thread 90
+      harness.localCommit(types.UPDATE_MESSAGE_UNREAD_COUNT, {
+        id: 90,
+        lastSeen: 1700000099,
+        unreadCount: 1,
+        conversationType: 'communication_thread',
+      });
+
+      resolveThreadList({
+        data: {
+          data: {
+            meta: {},
+            payload: [
+              {
+                id: 89,
+                is_communication_thread: true,
+                status: 'open',
+                meta: {},
+                updated_at: 1700000100,
+                last_activity_at: 1700000100,
+                agent_last_seen_at: 1700000050,
+                unread_count: 2,
+                conversation_ids: [890],
+                channels: [
+                  {
+                    conversation_id: 890,
+                    inbox_id: 4,
+                    unread_count: 2,
+                    agent_last_seen_at: 1700000050,
+                  },
+                ],
+                last_non_activity_message: threadMsg,
+                messages: [threadMsg],
+              },
+              {
+                id: 90,
+                is_communication_thread: true,
+                status: 'open',
+                meta: {},
+                updated_at: 1700000100,
+                last_activity_at: 1700000100,
+                agent_last_seen_at: 1700000105,
+                unread_count: 0,
+                conversation_ids: [900],
+                channels: [
+                  { conversation_id: 900, inbox_id: 4, unread_count: 0 },
+                ],
+                last_non_activity_message: {
+                  ...threadMsg,
+                  id: 702,
+                  conversation_id: 900,
+                },
+                messages: [],
+              },
+            ],
+          },
+        },
+      });
+      await reconcilePromise;
+
+      const thread89 = harness.state.allConversations.find(c => c.id === 89);
+      const thread90 = harness.state.allConversations.find(c => c.id === 90);
+      expect(thread89).toMatchObject({
+        id: 89,
+        unread_count: 0,
+        agent_last_seen_at: 1700000150,
+      });
+      expect(thread89.channels[0]).toMatchObject({
+        conversation_id: 890,
+        unread_count: 0,
+        agent_last_seen_at: 1700000150,
+      });
+      expect(thread90).toMatchObject({
+        id: 90,
+        unread_count: 1,
+        agent_last_seen_at: 1700000099,
+      });
+    });
+
+    it('P1 #2: edited message text & attributes survive stale history page (both without and with updated_at) in conversation and communication thread', async () => {
+      axios.get.mockReset();
+      axios.patch.mockReset();
+      axios.post.mockReset();
+
+      // Exact _message.json.jbuilder shape BEFORE updated_at existed (msg 301) and WITH ISO updated_at (msg 302)
+      const preEditMsg301WithoutUpdatedAt = {
+        id: 301,
+        content: 'Original typo',
+        inbox_id: 5,
+        conversation_id: 55,
+        message_type: 1,
+        content_type: 'text',
+        status: 'sent',
+        content_attributes: {},
+        created_at: 1795635000,
+        private: false,
+        source_id: 'wamid.301',
+      };
+      const preEditMsg302SameSecondIso = {
+        id: 302,
+        content: 'Telegram initial',
+        inbox_id: 5,
+        conversation_id: 55,
+        message_type: 0,
+        content_type: 'text',
+        status: 'delivered',
+        content_attributes: {},
+        created_at: 1795635005,
+        updated_at: '2026-11-25T19:30:05.100Z',
+        private: false,
+        source_id: 'tg.302',
+      };
+
+      const harness = createHarness({
+        selectedChatId: 550,
+        selectedChatType: 'communication_thread',
+        syncConversationsMessages: {
+          'conversation:55': 302,
+          'communication_thread:550': 302,
+        },
+        allConversations: [
+          {
+            id: 55,
+            status: 'open',
+            meta: {},
+            updated_at: 1795635005,
+            last_non_activity_message: { ...preEditMsg302SameSecondIso },
+            messages: [
+              { ...preEditMsg301WithoutUpdatedAt },
+              { ...preEditMsg302SameSecondIso },
+            ],
+          },
+          {
+            id: 550,
+            is_communication_thread: true,
+            status: 'open',
+            meta: {},
+            updated_at: 1795635005,
+            conversation_ids: [55],
+            channels: [
+              {
+                conversation_id: 55,
+                inbox_id: 5,
+                channel_type: 'Channel::Whatsapp',
+              },
+            ],
+            last_non_activity_message: {
+              ...preEditMsg302SameSecondIso,
+              channel_inbox_id: 5,
+              channel_type: 'Channel::Whatsapp',
+            },
+            messages: [
+              {
+                ...preEditMsg301WithoutUpdatedAt,
+                channel_inbox_id: 5,
+                channel_type: 'Channel::Whatsapp',
+              },
+              {
+                ...preEditMsg302SameSecondIso,
+                channel_inbox_id: 5,
+                channel_type: 'Channel::Whatsapp',
+              },
+            ],
+          },
+        ],
+      });
+
+      // Start fetchPreviousMessages in flight for BOTH conversation 55 and communication thread 550
+      let resolveConvHistory;
+      let resolveThreadHistory;
+      axios.get
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveConvHistory = resolve;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveThreadHistory = resolve;
+            })
+        );
+
+      const convHistoryPromise = actions.fetchPreviousMessages(
+        { commit: harness.localCommit, state: harness.state },
+        { id: 55, before: 999 }
+      );
+      const threadHistoryPromise = actions.fetchPreviousMessages(
+        { commit: harness.localCommit, state: harness.state },
+        {
+          id: 550,
+          before: 999,
+          conversationType: 'communication_thread',
+        }
+      );
+
+      // Operator edits msg 301 via updateMessageContent while history requests are in flight
+      axios.patch.mockResolvedValueOnce({
+        data: {
+          ...preEditMsg301WithoutUpdatedAt,
+          content: 'Corrected operator text',
+          content_attributes: {
+            is_edited: true,
+            edited_at: '2026-11-25T19:30:06.250Z',
+          },
+          updated_at: '2026-11-25T19:30:06.250Z',
+        },
+      });
+      await actions.updateMessageContent(
+        { commit: harness.localCommit, state: harness.state },
+        {
+          conversationId: 55,
+          messageId: 301,
+          content: 'Corrected operator text',
+        }
+      );
+
+      // Realtime message.updated arrives for msg 302 within the SAME integer second (5.600Z > 5.100Z)
+      await actions.updateMessage(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+        },
+        {
+          ...preEditMsg302SameSecondIso,
+          content: 'Telegram edited in same second',
+          content_attributes: { edited: true },
+          updated_at: '2026-11-25T19:30:05.600Z',
+        }
+      );
+
+      // Now both stale HTTP history pages resolve with pre-edit payloads
+      resolveConvHistory({
+        data: {
+          meta: {},
+          payload: [preEditMsg301WithoutUpdatedAt, preEditMsg302SameSecondIso],
+        },
+      });
+      resolveThreadHistory({
+        data: {
+          meta: {},
+          payload: [
+            {
+              ...preEditMsg301WithoutUpdatedAt,
+              channel_inbox_id: 5,
+              channel_type: 'Channel::Whatsapp',
+            },
+            {
+              ...preEditMsg302SameSecondIso,
+              channel_inbox_id: 5,
+              channel_type: 'Channel::Whatsapp',
+            },
+          ],
+        },
+      });
+      await Promise.all([convHistoryPromise, threadHistoryPromise]);
+
+      const conv = harness.state.allConversations.find(c => c.id === 55);
+      const thread = harness.state.allConversations.find(c => c.id === 550);
+
+      [conv, thread].forEach(target => {
+        const m301 = target.messages.find(m => m.id === 301);
+        const m302 = target.messages.find(m => m.id === 302);
+        expect(m301).toMatchObject({
+          id: 301,
+          content: 'Corrected operator text',
+          content_attributes: {
+            is_edited: true,
+            edited_at: '2026-11-25T19:30:06.250Z',
+          },
+          updated_at: '2026-11-25T19:30:06.250Z',
+        });
+        expect(m302).toMatchObject({
+          id: 302,
+          content: 'Telegram edited in same second',
+          content_attributes: { edited: true },
+          updated_at: '2026-11-25T19:30:05.600Z',
+        });
+        expect(target.last_non_activity_message).toMatchObject({
+          id: 302,
+          content: 'Telegram edited in same second',
+        });
+      });
+
+      // Thread channel display badges remain intact after edit + stale history sync
+      expect(thread.messages.find(m => m.id === 301).channel_inbox_id).toBe(5);
+      expect(thread.messages.find(m => m.id === 302).channel_inbox_id).toBe(5);
+    });
+
+    it('P1 #2: updateMessageContent during in-flight reconcileConversationList preserves edited card preview and message', async () => {
+      axios.get.mockReset();
+      axios.patch.mockReset();
+
+      const preEditPreview = {
+        id: 401,
+        conversation_id: 66,
+        message_type: 1,
+        content_type: 'text',
+        status: 'sent',
+        content: 'Before operator edit',
+        content_attributes: {},
+        created_at: 1795636000,
+        source_id: 'wamid.401',
+      };
+
+      const harness = createHarness({
+        allConversations: [
+          {
+            id: 66,
+            status: 'open',
+            meta: {},
+            updated_at: 1795636000,
+            last_activity_at: 1795636000,
+            last_non_activity_message: { ...preEditPreview },
+            messages: [{ ...preEditPreview }],
+          },
+        ],
+      });
+
+      let resolveList;
+      axios.get.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveList = resolve;
+          })
+      );
+      axios.patch.mockResolvedValueOnce({
+        data: {
+          ...preEditPreview,
+          content: 'After operator edit',
+          content_attributes: {
+            is_edited: true,
+            edited_at: '2026-11-25T19:46:42.000Z',
+          },
+          updated_at: '2026-11-25T19:46:42.000Z',
+        },
+      });
+
+      const reconcilePromise = actions.reconcileConversationList(
+        {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+          rootState: harness.rootState,
+        },
+        { communicationThreadMode: false }
+      );
+
+      await actions.updateMessageContent(
+        { commit: harness.localCommit, state: harness.state },
+        { conversationId: 66, messageId: 401, content: 'After operator edit' }
+      );
+
+      resolveList({
+        data: {
+          data: {
+            meta: {},
+            payload: [
+              {
+                id: 66,
+                status: 'open',
+                meta: {},
+                updated_at: 1795636000,
+                last_activity_at: 1795636000,
+                last_non_activity_message: { ...preEditPreview },
+                messages: [{ ...preEditPreview }],
+              },
+            ],
+          },
+        },
+      });
+      await reconcilePromise;
+
+      const card66 = harness.state.allConversations[0];
+      expect(card66.last_non_activity_message).toMatchObject({
+        id: 401,
+        content: 'After operator edit',
+        content_attributes: { is_edited: true },
+      });
+      expect(card66.messages[0]).toMatchObject({
+        id: 401,
+        content: 'After operator edit',
+      });
+    });
+  });
 });

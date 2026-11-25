@@ -3,7 +3,14 @@ import ConversationApi from '../../../api/inbox/conversation';
 import CommunicationThreadApi from '../../../api/inbox/communicationThread';
 import MessageApi from '../../../api/inbox/message';
 import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
-import { isStaleConversationSnapshot } from './helpers';
+import {
+  applyUnreadSnapshotPatch,
+  createReconcileInFlightBuffer,
+  hasNewerIncomingMessageSinceBaseline,
+  isStaleConversationSnapshot,
+  recordInFlightReconcileEvent,
+  releaseReconcileInFlightBuffer,
+} from './helpers';
 import { createPendingMessage } from 'dashboard/helper/commons';
 import { createSingleFlight } from 'dashboard/helper/singleFlight';
 import {
@@ -127,43 +134,46 @@ const replayCommunicationThreadListUpdates = (generation, context, apply) => {
   });
 };
 
-const reconcileListInFlightBuffers = new Set();
+const findMatchingChatInState = (
+  state,
+  id,
+  conversationType = 'conversation'
+) => {
+  const expectedThread = conversationType === 'communication_thread';
+  return (state?.allConversations || []).find(
+    chat =>
+      String(chat.id) === String(id) &&
+      Boolean(isCommunicationThread(chat)) === expectedThread
+  );
+};
 
-const recordInFlightReconcileEvent = (event, state = null) => {
-  if (!reconcileListInFlightBuffers.size) return;
-
-  reconcileListInFlightBuffers.forEach(buffer => {
-    buffer.events.push(event);
-    if (event.type === 'message' && event.payload) {
-      const msg = event.payload;
-      if (msg.conversation_id !== undefined && msg.conversation_id !== null) {
-        buffer.touchedKeys.add(`conversation:${msg.conversation_id}`);
-      }
-      const explicitThreadId =
-        msg.communication_thread_id ?? msg.communicationThreadId;
-      if (explicitThreadId !== undefined && explicitThreadId !== null) {
-        buffer.touchedKeys.add(`communication_thread:${explicitThreadId}`);
-      }
-      (state?.allConversations || []).forEach(chat => {
-        if (isMessageInCommunicationThread(chat, msg)) {
-          buffer.touchedKeys.add(`communication_thread:${chat.id}`);
-        }
-      });
-    } else if (event.type === 'thread_realtime' && event.payload) {
-      const threadId =
-        event.payload.communication_thread_id || event.payload.id;
-      if (threadId !== undefined && threadId !== null) {
-        buffer.touchedKeys.add(`communication_thread:${threadId}`);
-      }
-    } else if (
-      (event.type === 'conversation_update' ||
-        event.type === 'conversation_add') &&
-      event.payload?.id !== undefined
-    ) {
-      const prefix = isCommunicationThread(event.payload)
+const latestUnreadEventByKey = events => {
+  const map = new Map();
+  events.forEach(event => {
+    if (event.type !== 'unread_update' || event.payload?.id === undefined) {
+      return;
+    }
+    const prefix =
+      (event.payload.conversationType || 'conversation') ===
+      'communication_thread'
         ? 'communication_thread'
         : 'conversation';
-      buffer.touchedKeys.add(`${prefix}:${event.payload.id}`);
+    map.set(`${prefix}:${event.payload.id}`, event);
+  });
+  return map;
+};
+
+const replayInFlightUnreadUpdates = (inFlightBuffer, { commit, state }) => {
+  inFlightBuffer.events.forEach(event => {
+    if (event.type !== 'unread_update' || !event.payload) return;
+    const conversationType = event.payload.conversationType || 'conversation';
+    const current = findMatchingChatInState(
+      state,
+      event.payload.id,
+      conversationType
+    );
+    if (!hasNewerIncomingMessageSinceBaseline(current, event.baseline)) {
+      commit(types.UPDATE_MESSAGE_UNREAD_COUNT, event.payload);
     }
   });
 };
@@ -652,6 +662,7 @@ const actions = {
   ) => {
     if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
     const requestGeneration = startConversationListRequest();
+    const inFlightBuffer = createReconcileInFlightBuffer();
     commit(types.SET_LIST_LOADING_STATUS);
     try {
       const params = state.conversationFilters;
@@ -664,6 +675,7 @@ const actions = {
         commit(types.CLEAR_LIST_LOADING_STATUS);
         return;
       }
+      releaseReconcileInFlightBuffer(inFlightBuffer);
       buildConversationList(
         { commit, dispatch },
         params,
@@ -671,10 +683,13 @@ const actions = {
         params.assigneeType,
         isFirstPage
       );
+      replayInFlightUnreadUpdates(inFlightBuffer, { commit, state });
     } catch (error) {
       if (requestGeneration === conversationListRequestGeneration) {
         commit(types.CLEAR_LIST_LOADING_STATUS, { error: true });
       }
+    } finally {
+      releaseReconcileInFlightBuffer(inFlightBuffer);
     }
   },
 
@@ -684,6 +699,7 @@ const actions = {
   ) => {
     if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
     const requestGeneration = startConversationListRequest();
+    const inFlightBuffer = createReconcileInFlightBuffer();
     communicationThreadListUpdates.set(requestGeneration, []);
     commit(types.SET_LIST_LOADING_STATUS);
     try {
@@ -701,6 +717,7 @@ const actions = {
         commit(types.CLEAR_LIST_LOADING_STATUS);
         return;
       }
+      releaseReconcileInFlightBuffer(inFlightBuffer);
       buildConversationList(
         { commit, dispatch },
         params,
@@ -718,11 +735,13 @@ const actions = {
         { commit, state, dispatch },
         actions.updateCommunicationThreadRealtime
       );
+      replayInFlightUnreadUpdates(inFlightBuffer, { commit, state });
     } catch (error) {
       if (requestGeneration === conversationListRequestGeneration) {
         commit(types.CLEAR_LIST_LOADING_STATUS, { error: true });
       }
     } finally {
+      releaseReconcileInFlightBuffer(inFlightBuffer);
       communicationThreadListUpdates.delete(requestGeneration);
     }
   },
@@ -854,6 +873,7 @@ const actions = {
     if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
 
     const requestGeneration = startConversationListRequest();
+    const inFlightBuffer = createReconcileInFlightBuffer();
     if (requestParams?.communicationThreadMode) {
       communicationThreadListUpdates.set(requestGeneration, []);
     }
@@ -875,6 +895,7 @@ const actions = {
         commit(types.CLEAR_LIST_LOADING_STATUS);
         return;
       }
+      releaseReconcileInFlightBuffer(inFlightBuffer);
       const responseData = requestParams?.communicationThreadMode
         ? {
             meta: data.data?.meta || {},
@@ -895,11 +916,13 @@ const actions = {
         { commit, state, dispatch },
         actions.updateCommunicationThreadRealtime
       );
+      replayInFlightUnreadUpdates(inFlightBuffer, { commit, state });
     } catch (error) {
       if (requestGeneration === conversationListRequestGeneration) {
         commit(types.CLEAR_LIST_LOADING_STATUS, { error: true });
       }
     } finally {
+      releaseReconcileInFlightBuffer(inFlightBuffer);
       communicationThreadListUpdates.delete(requestGeneration);
     }
   },
@@ -918,8 +941,7 @@ const actions = {
     const deletionRevision = state.deletionRevision;
     const deletionScope = state.deletionScope;
     const baseFilters = state.conversationFilters || {};
-    const inFlightBuffer = { events: [], touchedKeys: new Set() };
-    reconcileListInFlightBuffers.add(inFlightBuffer);
+    const inFlightBuffer = createReconcileInFlightBuffer();
 
     try {
       let conversations = [];
@@ -998,22 +1020,41 @@ const actions = {
         return;
       }
 
-      reconcileListInFlightBuffers.delete(inFlightBuffer);
+      releaseReconcileInFlightBuffer(inFlightBuffer);
 
-      const freshConversations = conversations.filter(incoming => {
-        const incomingIsThread = Boolean(isCommunicationThread(incoming));
-        const key = `${
-          incomingIsThread ? 'communication_thread' : 'conversation'
-        }:${incoming.id}`;
-        const existing = (state.allConversations || []).find(
-          item =>
-            String(item.id) === String(incoming.id) &&
-            Boolean(isCommunicationThread(item)) === incomingIsThread
-        );
-        return !isStaleConversationSnapshot(existing, incoming, {
-          touchedInFlight: inFlightBuffer.touchedKeys.has(key),
+      const unreadByKey = latestUnreadEventByKey(inFlightBuffer.events);
+      const freshConversations = conversations
+        .filter(incoming => {
+          const incomingIsThread = Boolean(isCommunicationThread(incoming));
+          const key = `${
+            incomingIsThread ? 'communication_thread' : 'conversation'
+          }:${incoming.id}`;
+          const existing = (state.allConversations || []).find(
+            item =>
+              String(item.id) === String(incoming.id) &&
+              Boolean(isCommunicationThread(item)) === incomingIsThread
+          );
+          return !isStaleConversationSnapshot(existing, incoming, {
+            touchedInFlight: inFlightBuffer.touchedKeys.has(key),
+          });
+        })
+        .map(incoming => {
+          const incomingIsThread = Boolean(isCommunicationThread(incoming));
+          const key = `${
+            incomingIsThread ? 'communication_thread' : 'conversation'
+          }:${incoming.id}`;
+          const unreadEvent = unreadByKey.get(key);
+          if (
+            unreadEvent &&
+            !hasNewerIncomingMessageSinceBaseline(
+              incoming,
+              unreadEvent.baseline
+            )
+          ) {
+            return applyUnreadSnapshotPatch(incoming, unreadEvent.payload);
+          }
+          return incoming;
         });
-      });
 
       if (freshConversations.length || !conversations.length) {
         commit(types.SET_ALL_CONVERSATION, freshConversations);
@@ -1024,7 +1065,7 @@ const actions = {
         setContacts(commit, freshConversations);
       }
 
-      // Replay realtime updates received while the HTTP snapshot was in flight.
+      // Replay realtime and read-state updates received while the HTTP snapshot was in flight.
       for (
         let eventIndex = 0;
         eventIndex < inFlightBuffer.events.length;
@@ -1078,12 +1119,23 @@ const actions = {
         } else if (event.type === 'message' && event.payload) {
           commit(types.ADD_MESSAGE, event.payload);
           addMessageToCommunicationThreads(commit, state, event.payload);
+        } else if (event.type === 'unread_update' && event.payload) {
+          const conversationType =
+            event.payload.conversationType || 'conversation';
+          const current = findMatchingChatInState(
+            state,
+            event.payload.id,
+            conversationType
+          );
+          if (!hasNewerIncomingMessageSinceBaseline(current, event.baseline)) {
+            commit(types.UPDATE_MESSAGE_UNREAD_COUNT, event.payload);
+          }
         }
       }
     } catch (error) {
       // Keep existing list state on transient background reconciliation errors.
     } finally {
-      reconcileListInFlightBuffers.delete(inFlightBuffer);
+      releaseReconcileInFlightBuffer(inFlightBuffer);
     }
   },
 
@@ -1560,7 +1612,11 @@ const actions = {
           { root: true }
         );
       } else {
-        dispatch('markMessagesRead', { id: conversationId }, { root: true });
+        await dispatch(
+          'markMessagesRead',
+          { id: conversationId },
+          { root: true }
+        );
       }
     } catch (error) {
       // Handle error
@@ -1958,6 +2014,7 @@ const actions = {
     const { data } = await MessageApi.update(conversationId, messageId, {
       content,
     });
+    recordInFlightReconcileEvent({ type: 'message', payload: data }, state);
     commit(types.ADD_MESSAGE, data);
     addMessageToCommunicationThreads(commit, state, data);
     return data;
@@ -1972,6 +2029,7 @@ const actions = {
       messageId,
       emoji
     );
+    recordInFlightReconcileEvent({ type: 'message', payload: data }, state);
     commit(types.ADD_MESSAGE, data);
     addMessageToCommunicationThreads(commit, state, data);
     return data;

@@ -2537,5 +2537,142 @@ describe('#mutations', () => {
         }
       );
     });
+
+    it('QA R2 P1 #2: SET_PREVIOUS_CONVERSATIONS preserves edited text/attributes without updated_at while advancing delivery status', () => {
+      const editedWhatsappMessage = {
+        id: 801,
+        conversation_id: 21,
+        message_type: 1,
+        content_type: 'text',
+        status: 'sent',
+        source_id: 'wamid.801',
+        content: 'Edited price: 250 EUR',
+        content_attributes: {
+          whatsapp_edited_at: 1795637010,
+        },
+        created_at: 1795637000,
+        updated_at: '2026-11-25T20:03:30.000Z',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 21,
+            messages: [editedWhatsappMessage],
+            last_non_activity_message: editedWhatsappMessage,
+          },
+        ],
+      };
+
+      // Stale history page has no updated_at and pre-edit content, even if status is read
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 21,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 801,
+            conversation_id: 21,
+            message_type: 1,
+            content_type: 'text',
+            status: 'read',
+            source_id: 'wamid.801',
+            content: 'Old price: 200 EUR',
+            content_attributes: {},
+            created_at: 1795637000,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 801,
+        status: 'read',
+        source_id: 'wamid.801',
+        content: 'Edited price: 250 EUR',
+        content_attributes: {
+          whatsapp_edited_at: 1795637010,
+        },
+        updated_at: '2026-11-25T20:03:30.000Z',
+      });
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 801,
+          status: 'read',
+          content: 'Edited price: 250 EUR',
+        }
+      );
+    });
+
+    it('QA R2 P1 #2: subsequent fresher edits and soft-deletes still advance over an earlier edit', () => {
+      const firstEdit = {
+        id: 802,
+        conversation_id: 22,
+        message_type: 1,
+        content_type: 'text',
+        status: 'delivered',
+        source_id: 'wamid.802',
+        content: 'Edit v1',
+        content_attributes: {
+          is_edited: true,
+          edited_at: '2026-11-25T20:05:01.000Z',
+        },
+        created_at: 1795637100,
+        updated_at: '2026-11-25T20:05:01.000Z',
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 22,
+            messages: [firstEdit],
+            last_non_activity_message: firstEdit,
+          },
+        ],
+      };
+
+      // Newer edit arrives via HTTP page (even without updated_at, newer edited_at wins)
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 22,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 802,
+            conversation_id: 22,
+            message_type: 1,
+            content_type: 'text',
+            status: 'delivered',
+            source_id: 'wamid.802',
+            content: 'Edit v2',
+            content_attributes: {
+              is_edited: true,
+              edited_at: '2026-11-25T20:05:09.000Z',
+            },
+            created_at: 1795637100,
+          },
+        ],
+      });
+      expect(state.allConversations[0].messages[0].content).toBe('Edit v2');
+
+      // Soft-delete still overrides edited message
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 22,
+        conversationType: 'conversation',
+        data: [
+          {
+            id: 802,
+            conversation_id: 22,
+            message_type: 1,
+            content_type: 'text',
+            status: 'delivered',
+            source_id: 'wamid.802',
+            content: 'This message was deleted',
+            content_attributes: { deleted: true },
+            created_at: 1795637100,
+          },
+        ],
+      });
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 802,
+        content: 'This message was deleted',
+        content_attributes: { deleted: true },
+      });
+    });
   });
 });

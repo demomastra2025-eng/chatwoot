@@ -9,6 +9,7 @@ json.status message.status
 json.additional_attributes message.additional_attributes
 json.content_attributes message.public_content_attributes
 json.created_at message.created_at.to_i
+json.updated_at message.updated_at
 json.private message.private
 json.source_id message.source_id
 json.sender message.sender.push_event_data if message.sender
