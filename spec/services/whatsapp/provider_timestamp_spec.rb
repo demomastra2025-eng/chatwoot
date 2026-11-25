@@ -21,6 +21,7 @@ RSpec.describe Whatsapp::ProviderTimestamp do
         expect(described_class.normalize('invalid')).to be_nil
         expect(described_class.normalize({})).to be_nil
         expect(described_class.normalize({ low: 'bad' })).to be_nil
+        expect(described_class.normalize({ low: 999_999_999_999_999, high: 0 })).to be_nil
         expect(described_class.normalize('1')).to be_nil
         expect(described_class.normalize('999999999999999999')).to be_nil
       end

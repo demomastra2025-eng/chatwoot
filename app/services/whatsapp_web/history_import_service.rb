@@ -39,104 +39,160 @@ class WhatsappWeb::HistoryImportService
   end
 
   def import_record(record)
+    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(record)
+    return soft_delete_revoked_record!(revoke_source_id) if revoke_source_id.present?
+
+    meta = extract_record_identity(record)
+    return unless meta
+    return handle_existing_history_message(meta[:source_id]) if duplicate_message?(meta[:source_id])
+
+    payload_ctx = prepare_record_content_and_media(record, source_id: meta[:source_id])
+    sync_contact_and_persist_message(record, meta, payload_ctx) if payload_ctx
+  rescue ActiveRecord::RecordNotUnique
+    handle_existing_history_message(meta ? meta[:source_id] : nil)
+  end
+
+  def sync_contact_and_persist_message(record, meta, payload_ctx)
+    contact_inbox = resolve_history_contact_inbox(record, meta)
+    return if contact_inbox.blank?
+
+    persist_imported_message!(contact_inbox, record, meta, payload_ctx)
+    contact_inbox
+  end
+
+  def extract_record_identity(record)
     key = record[:key].to_h.deep_symbolize_keys
     source_id = key[:id].to_s
     remote_jid = key[:remoteJid].to_s
-    from_me = ActiveModel::Type::Boolean.new.cast(key[:fromMe])
-    return if source_id.blank? || remote_jid.blank?
-    return if ignored_remote_jid?(remote_jid)
-    return if remote_jid.end_with?('@g.us') && !channel.sync_groups?
-    return if duplicate_message?(source_id)
+    return if source_id.blank? || remote_jid.blank? || skip_remote_jid?(remote_jid)
 
-    content = extract_text(record)
-    attachment_payload = extract_attachment_payload(record)
-    attachment_file = prepare_attachment_file(attachment_payload, source_id: source_id, record: record)
-    content = resolve_content(content, attachment_payload: attachment_payload, attachment_file: attachment_file)
-    return if skip_empty_history_record?(record, content: content, attachment_payload: attachment_payload, attachment_file: attachment_file)
+    { key: key, source_id: source_id, remote_jid: remote_jid, from_me: ActiveModel::Type::Boolean.new.cast(key[:fromMe]) }
+  end
 
-    is_group = remote_jid.end_with?('@g.us')
-    group_title = (record[:groupSubject] || record.dig(:groupMetadata, :subject) || record[:subject] || record[:chatName]).presence if is_group
+  def skip_remote_jid?(remote_jid)
+    ignored_remote_jid?(remote_jid) || (remote_jid.end_with?('@g.us') && !channel.sync_groups?)
+  end
 
-    contact_inbox = WhatsappWeb::ContactSyncService.new(
-      channel: channel,
-      contact_payload: {
-        remoteJid: remote_jid,
-        remoteJidAlt: key[:remoteJidAlt],
-        remoteLid: key[:remoteLid],
-        pushName: is_group ? nil : record[:pushName],
-        name: group_title
-      },
-      trust_payload_display_name: is_group ? group_title.present? : !from_me
-    ).perform
-    return if contact_inbox.blank?
-
-    conversation = find_or_create_conversation(contact_inbox, message_time_for(record), outgoing: from_me)
-    message = build_message(
-      conversation,
-      contact_inbox,
-      record,
-      content: content,
-      attachment_payload: attachment_payload,
-      attachment_file: attachment_file
-    )
-    attach_history_payload(message, attachment_payload, attachment_file)
-    message.save!
-    restore_history_reply_reference!(message, reply_to: extract_stanza_id(record))
-
-    contact_inbox
-  rescue ActiveRecord::RecordNotUnique
+  def soft_delete_revoked_record!(revoke_source_id)
+    WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: revoke_source_id)
     nil
   end
 
-  def build_message(conversation, contact_inbox, record, content:, attachment_payload:, attachment_file:)
-    key = record[:key].to_h.deep_symbolize_keys
-    from_me = ActiveModel::Type::Boolean.new.cast(key[:fromMe])
+  def handle_existing_history_message(source_id)
+    return if source_id.blank?
 
-    conversation.messages.build(
-      account_id: channel.account_id,
-      inbox_id: channel.inbox.id,
-      message_type: from_me ? :outgoing : :incoming,
-      sender: from_me ? nil : contact_inbox.contact,
-      status: mapped_message_status(record, outgoing: from_me),
-      source_id: key[:id].to_s,
-      content: content,
-      content_attributes: build_content_attributes(
-        record,
-        outgoing: from_me,
-        attachment_payload: attachment_payload,
-        attachment_file: attachment_file
-      ),
-      created_at: message_time_for(record),
-      updated_at: message_time_for(record)
-    ).tap do |message|
-      message.skip_runtime_events = true
-    end
+    existing = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
+    WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(existing, consume: true) if existing.present?
+    nil
   end
 
-  def build_content_attributes(record, outgoing:, attachment_payload:, attachment_file:)
-    content_attributes = {
-      external_created_at: message_time_for(record).iso8601,
-      imported_history: true
-    }
-    content_attributes[:external_echo] = true if outgoing
-    if !outgoing && group_record?(record)
-      sender_attrs = group_sender_attributes(record)
-      content_attributes[:group_sender] = sender_attrs if sender_attrs.present?
+  def prepare_record_content_and_media(record, source_id:)
+    raw_text = extract_text(record)
+    raw_attachment = extract_attachment_payload(record)
+    return revoked_payload_context(raw_text, raw_attachment) if pending_revoke?(source_id)
+
+    attachment_file = prepare_attachment_file(raw_attachment, source_id: source_id, record: record)
+    content = resolve_content(raw_text, attachment_payload: raw_attachment, attachment_file: attachment_file)
+    return if skip_empty_history_record?(record, content: content, attachment_payload: raw_attachment, attachment_file: attachment_file)
+
+    { content: content, attachment_payload: raw_attachment, attachment_file: attachment_file, revoked: false }
+  end
+
+  def revoked_payload_context(raw_text, raw_attachment)
+    return if raw_text.blank? && raw_attachment.blank?
+
+    { content: I18n.t('conversations.messages.deleted'), attachment_payload: {}, attachment_file: nil, revoked: true }
+  end
+
+  def resolve_history_contact_inbox(record, meta)
+    is_group = meta[:remote_jid].end_with?('@g.us')
+    group_title = extract_group_title(record) if is_group
+    key = meta[:key]
+
+    WhatsappWeb::ContactSyncService.new(
+      channel: channel,
+      contact_payload: {
+        remoteJid: meta[:remote_jid], remoteJidAlt: key[:remoteJidAlt], remoteLid: key[:remoteLid],
+        pushName: is_group ? nil : record[:pushName], name: group_title
+      },
+      trust_payload_display_name: is_group ? group_title.present? : !meta[:from_me]
+    ).perform
+  end
+
+  def extract_group_title(record)
+    (record[:groupSubject] || record.dig(:groupMetadata, :subject) || record[:subject] || record[:chatName]).presence
+  end
+
+  def persist_imported_message!(contact_inbox, record, meta, payload_ctx)
+    provider_time = provider_message_time(record)
+    conversation = find_or_create_conversation(contact_inbox, provider_time, outgoing: meta[:from_me])
+    message = build_message(conversation, contact_inbox, record, meta: meta, payload_ctx: payload_ctx.merge(provider_time: provider_time))
+    attach_history_payload(message, payload_ctx[:attachment_payload], payload_ctx[:attachment_file]) unless payload_ctx[:revoked]
+    message.save!
+    finalize_pending_revoke_or_reply_reference!(message, record, source_id: meta[:source_id], revoked: payload_ctx[:revoked])
+  end
+
+  def finalize_pending_revoke_or_reply_reference!(message, record, source_id:, revoked:)
+    if revoked
+      pending_revoke_cache(source_id).consume
+      return
     end
 
-    reply_to = extract_stanza_id(record)
-    content_attributes[:in_reply_to_external_id] = reply_to if reply_to.present?
-    if history_attachment_unavailable?(attachment_payload, attachment_file)
-      content_attributes[:history_attachment] = {
-        unavailable: true,
-        kind: attachment_payload[:file_type].to_s,
-        file_name: attachment_payload[:file_name],
-        mimetype: attachment_payload[:mimetype],
-        media_url: attachment_payload[:media_url]
-      }.compact
-      content_attributes[:history_attachment][:deferred] = true if WhatsappWeb::HistoryMediaPolicy.deferred?(message_time_for(record))
+    if pending_revoke?(source_id)
+      WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: true)
+      return
     end
-    content_attributes
+
+    restore_history_reply_reference!(message, reply_to: extract_stanza_id(record))
+  end
+
+  def build_message(conversation, contact_inbox, record, meta:, payload_ctx:)
+    from_me = meta[:from_me]
+    record_timestamp = payload_ctx[:provider_time] || conversation.created_at || channel.created_at || Time.current
+
+    conversation.messages.build(
+      account_id: channel.account_id, inbox_id: channel.inbox.id,
+      message_type: from_me ? :outgoing : :incoming, content_type: :text,
+      sender: from_me ? nil : contact_inbox.contact,
+      status: mapped_message_status(record, outgoing: from_me),
+      source_id: meta[:source_id], content: payload_ctx[:content],
+      content_attributes: build_content_attributes(record, outgoing: from_me, payload_ctx: payload_ctx),
+      created_at: record_timestamp, updated_at: record_timestamp
+    ).tap { |message| message.skip_runtime_events = true }
+  end
+
+  def build_content_attributes(record, outgoing:, payload_ctx:)
+    attrs = base_history_content_attributes(record, outgoing: outgoing, payload_ctx: payload_ctx)
+    return attrs if payload_ctx[:revoked]
+
+    reply_to = extract_stanza_id(record)
+    attrs[:in_reply_to_external_id] = reply_to if reply_to.present?
+    merge_unavailable_attachment_metadata!(attrs, payload_ctx)
+    attrs
+  end
+
+  def base_history_content_attributes(record, outgoing:, payload_ctx:)
+    attrs = { imported_history: true }
+    attrs[:external_created_at] = payload_ctx[:provider_time].iso8601 if payload_ctx[:provider_time].present?
+    attrs[:external_echo] = true if outgoing
+    attrs[:deleted] = true if payload_ctx[:revoked]
+    if !outgoing && group_record?(record)
+      sender_attrs = group_sender_attributes(record)
+      attrs[:group_sender] = sender_attrs if sender_attrs.present?
+    end
+    attrs
+  end
+
+  def merge_unavailable_attachment_metadata!(attrs, payload_ctx)
+    attachment_payload = payload_ctx[:attachment_payload]
+    return unless history_attachment_unavailable?(attachment_payload, payload_ctx[:attachment_file])
+
+    attrs[:history_attachment] = {
+      unavailable: true, kind: attachment_payload[:file_type].to_s,
+      file_name: attachment_payload[:file_name], mimetype: attachment_payload[:mimetype],
+      media_url: attachment_payload[:media_url]
+    }.compact
+    attrs[:history_attachment][:deferred] = true if WhatsappWeb::HistoryMediaPolicy.deferred?(payload_ctx[:provider_time])
   end
 
   def group_record?(record)
@@ -165,7 +221,8 @@ class WhatsappWeb::HistoryImportService
       channel: channel,
       contact_inbox: contact_inbox,
       activity_at: message_time,
-      historical_outgoing: outgoing
+      historical_outgoing: outgoing,
+      historical_import: true
     ).perform
   end
 
@@ -577,8 +634,20 @@ class WhatsappWeb::HistoryImportService
     raw_message(record).keys.first || record[:message].to_h.deep_symbolize_keys.keys.first || 'unknown'
   end
 
+  def provider_message_time(record)
+    Whatsapp::ProviderTimestamp.time(record[:messageTimestamp] || record.dig(:message, :messageTimestamp))
+  end
+
   def message_time_for(record)
-    Whatsapp::ProviderTimestamp.time(record[:messageTimestamp] || record.dig(:message, :messageTimestamp)) || Time.current
+    provider_message_time(record) || Time.current
+  end
+
+  def pending_revoke?(source_id)
+    pending_revoke_cache(source_id).peek.present?
+  end
+
+  def pending_revoke_cache(source_id)
+    WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: source_id)
   end
 
   def ignored_remote_jid?(remote_jid)

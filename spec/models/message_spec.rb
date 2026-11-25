@@ -1723,5 +1723,83 @@ RSpec.describe Message do
       create_echo(open_conv, external_created_at: 1.minute.ago)
       expect(open_conv.reload.waiting_since).to be_nil
     end
+
+    it 'clears waiting_since and records first_reply_created_at for live User replies even when provider clock is +2m ahead of Rails' do
+      wa_channel = create(:channel_whatsapp_web, account: account)
+      wa_inbox = wa_channel.inbox
+      operator = create(:user, account: account, role: :agent)
+      create(:inbox_member, user: operator, inbox: wa_inbox)
+
+      base_rails_time = Time.zone.parse('2026-11-24 12:00:00 UTC')
+      provider_skewed_time = base_rails_time + 2.minutes
+
+      travel_to(base_rails_time) do
+        WhatsappWeb::IncomingMessageService.new(
+          inbox: wa_inbox,
+          outgoing_echo: false,
+          params: {
+            key: { id: 'skew-incoming-1', remoteJid: '15551112222@s.whatsapp.net', fromMe: false },
+            pushName: 'Skewed Customer',
+            messageTimestamp: provider_skewed_time.to_i,
+            message: { conversation: 'Hello from skewed provider clock' }
+          }
+        ).perform
+      end
+
+      skew_conv = wa_inbox.conversations.last.reload
+      expect(skew_conv.waiting_since).to be_within(1.second).of(provider_skewed_time)
+      expect(skew_conv.first_reply_created_at).to be_nil
+
+      # Stale echo arrives before operator replies: must keep newer waiting_since intact
+      travel_to(base_rails_time + 10.seconds) do
+        stale_ts = base_rails_time - 30.minutes
+        echo_attrs = { 'external_echo' => true, 'external_created_at' => stale_ts.iso8601, 'whatsapp_ingested_at' => Time.current.iso8601(6) }
+        create(:message, account: account, inbox: wa_inbox, conversation: skew_conv, message_type: :outgoing, status: :delivered,
+                         sender: nil, source_id: 'skew-stale-echo-before-reply', created_at: stale_ts, content_attributes: echo_attrs)
+      end
+      expect(skew_conv.reload.waiting_since).to be_within(1.second).of(provider_skewed_time)
+      expect(skew_conv.first_reply_created_at).to be_nil
+
+      # Operator replies from UI at 12:00:20 (100s behind provider's 12:02:00 waiting_since)
+      reply_rails_time = base_rails_time + 20.seconds
+      travel_to(reply_rails_time) do
+        create(:message, account: account, inbox: wa_inbox, conversation: skew_conv, message_type: :outgoing,
+                         sender: operator, content: 'Live operator UI reply', skip_send_reply: true)
+      end
+
+      skew_conv.reload
+      expect(skew_conv.waiting_since).to be_nil
+      expect(skew_conv.first_reply_created_at).to be_within(1.second).of(reply_rails_time)
+    end
+
+    it 'does not rewind conversation.last_activity_at on Message#set_conversation_activity when a concurrent newer message already updated DB' do
+      initial_time = 2.hours.ago.change(usec: 0)
+      newer_db_time = 5.minutes.ago.change(usec: 0)
+      older_msg_time = 1.hour.ago.change(usec: 0)
+
+      conv = create(
+        :conversation,
+        account: account,
+        inbox: inbox,
+        contact: contact,
+        contact_inbox: contact_inbox,
+        last_activity_at: initial_time
+      )
+      Conversation.where(id: conv.id).update_all(last_activity_at: newer_db_time) # rubocop:disable Rails/SkipsModelValidations
+
+      msg = conv.messages.build(
+        account: account,
+        inbox: inbox,
+        message_type: :outgoing,
+        status: :delivered,
+        content: 'Historical message on stale in-memory conversation',
+        created_at: older_msg_time,
+        content_attributes: { 'imported_history' => true, 'external_created_at' => older_msg_time.iso8601 }
+      )
+      msg.skip_runtime_events = true
+      msg.save!
+
+      expect(conv.reload.last_activity_at).to be_within(1.second).of(newer_db_time)
+    end
   end
 end

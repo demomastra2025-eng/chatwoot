@@ -69,10 +69,22 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     end
   end
 
+  def set_conversation
+    return super unless stale_outgoing_echo?
+
+    @conversation = conversation_from_reply_context || existing_contact_conversation
+    return if @conversation
+
+    @contact_inbox.with_lock do
+      @contact_identity_conversations = nil
+      @conversation = existing_contact_conversation || create_stale_echo_conversation!
+    end
+  end
+
   def conversation_params
-    pending = inbox.channel.conversation_pending? && !group_message?
+    pending = pending_initial_conversation?
     @preserve_initial_pending_status = pending && !outgoing_echo
-    base_params = super.merge(status: pending ? :pending : :open).merge(provider_conversation_timestamps)
+    base_params = super.merge(status: initial_conversation_status(pending)).merge(provider_conversation_timestamps)
     return base_params unless group_message?
 
     base_params.merge(
@@ -82,6 +94,31 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
         'chat_title' => group_subject
       ).compact
     )
+  end
+
+  def pending_initial_conversation?
+    inbox.channel.conversation_pending? && !group_message? && !stale_outgoing_echo?
+  end
+
+  def initial_conversation_status(pending)
+    return :resolved if stale_outgoing_echo?
+
+    pending ? :pending : :open
+  end
+
+  def create_stale_echo_conversation!
+    ::Conversation.new(conversation_params).tap do |conversation|
+      conversation.skip_runtime_events = true
+      conversation.historical_import = true
+      conversation.save!
+    end
+  end
+
+  def stale_outgoing_echo?
+    return false unless outgoing_echo
+
+    provider_created_at = provider_message_time(messages_data&.first || {})
+    provider_created_at.present? && provider_created_at < Message::LIVE_ECHO_MAX_AGE.ago
   end
 
   def provider_conversation_timestamps

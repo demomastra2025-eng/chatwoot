@@ -46,10 +46,11 @@ class WhatsappWeb::MessageSoftDeleteService
   def self.persist_deleted_state!(message, had_attachments)
     deleted_content = I18n.t('conversations.messages.deleted')
     if needs_record_update?(message, deleted_content)
+      cleaned_attrs = message.content_attributes.to_h.except('history_attachment', :history_attachment).merge('deleted' => true)
       message.update!(
         content: deleted_content,
         content_type: :text,
-        content_attributes: message.content_attributes.to_h.merge('deleted' => true)
+        content_attributes: cleaned_attrs
       )
     elsif had_attachments
       message.update_columns(updated_at: Time.current) # rubocop:disable Rails/SkipsModelValidations
@@ -59,9 +60,12 @@ class WhatsappWeb::MessageSoftDeleteService
   private_class_method :persist_deleted_state!
 
   def self.needs_record_update?(message, deleted_content)
+    attrs = message.content_attributes.to_h
     message.content != deleted_content ||
       message.content_type != 'text' ||
-      message.content_attributes.to_h['deleted'] != true
+      attrs['deleted'] != true ||
+      attrs.key?('history_attachment') ||
+      attrs.key?(:history_attachment)
   end
   private_class_method :needs_record_update?
 end

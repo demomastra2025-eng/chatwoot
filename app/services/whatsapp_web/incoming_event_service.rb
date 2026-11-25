@@ -305,22 +305,33 @@ class WhatsappWeb::IncomingEventService
   end
 
   def dispatch_message_upsert
-    append_sync = append_upsert_sync?
-    msg_time = upsert_message_time
-    historical_upsert = append_sync || stale_upsert_message_time?(msg_time)
+    raw_timestamp = raw_upsert_timestamp
+    msg_time = Whatsapp::ProviderTimestamp.time(raw_timestamp)
+    historical_upsert = historical_upsert_event?(raw_timestamp, msg_time)
+
     return if outside_history_lookback?(msg_time, historical_upsert: historical_upsert)
+    return import_historical_upsert_record! if pre_channel_or_append_upsert?(msg_time)
     return dispatch_outgoing_echo_upsert(historical_upsert: historical_upsert) if outgoing_echo_event?
-    return import_historical_upsert_record! if append_sync && pre_channel_message_time?(msg_time)
 
     WhatsappWeb::IncomingMessageService.new(inbox: channel.inbox, params: event_data, outgoing_echo: false).perform
+  end
+
+  def pre_channel_or_append_upsert?(msg_time)
+    append_upsert_sync? || pre_channel_message_time?(msg_time)
+  end
+
+  def historical_upsert_event?(raw_timestamp, msg_time)
+    return true if pre_channel_or_append_upsert?(msg_time) || stale_upsert_message_time?(msg_time)
+
+    outgoing_echo_event? && Whatsapp::ProviderTimestamp.invalid_supplied?(raw_timestamp)
   end
 
   def append_upsert_sync?
     (event_data[:upsertType] || payload[:upsertType]).to_s == 'append'
   end
 
-  def upsert_message_time
-    Whatsapp::ProviderTimestamp.time(event_data[:messageTimestamp] || event_data.dig(:message, :messageTimestamp))
+  def raw_upsert_timestamp
+    event_data[:messageTimestamp].presence || event_data.dig(:message, :messageTimestamp)
   end
 
   def stale_upsert_message_time?(msg_time)
@@ -783,8 +794,9 @@ class WhatsappWeb::IncomingEventService
   end
 
   def outside_history_lookback?(msg_time, historical_upsert:)
-    return false unless historical_upsert && msg_time.present?
-    return pre_channel_message_time?(msg_time) if channel.history_lookback_days.to_i.zero?
+    return false unless historical_upsert
+    return true if msg_time.blank?
+    return pre_channel_message_time?(msg_time) if channel.history_lookback_days.to_i <= 0
 
     cutoff = ((channel.created_at || Time.current) - channel.history_lookback_days.days).change(usec: 0)
     msg_time < cutoff

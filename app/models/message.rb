@@ -399,16 +399,24 @@ class Message < ApplicationRecord
   def valid_first_reply?
     return false unless first_reply_eligible_message?
     return false if conversation.first_reply_created_at.present? || !clear_waiting_since_allowed?
-    return false if conversation.messages.outgoing
-                                .where.not(sender_type: 'Captain::Assistant')
-                                .where.not(private: true)
-                                .where("(additional_attributes->'campaign_id') is null").count > 1
+    return false if prior_eligible_first_reply_exists?
 
     true
   end
 
+  def prior_eligible_first_reply_exists?
+    conversation.messages.outgoing
+                .without_imported_history
+                .where.not(id: id)
+                .where.not(sender_type: 'Captain::Assistant')
+                .where.not(private: true)
+                .where("(additional_attributes->'campaign_id') is null")
+                .find_each(batch_size: 50)
+                .any? { |msg| msg.send(:first_reply_eligible_message?) }
+  end
+
   def first_reply_eligible_message?
-    human_response? && !private? && !stale_external_echo?
+    human_response? && !private? && !imported_history_message? && !stale_external_echo?
   end
 
   def save_story_info(story_info)
@@ -677,7 +685,7 @@ class Message < ApplicationRecord
   end
 
   def update_contact_activity(runtime_events: true)
-    return unless sender.is_a?(Contact)
+    return unless contact_activity_updatable?
 
     activity_time = created_at || Time.current
     current_activity = sender[:last_activity_at]
@@ -714,7 +722,8 @@ class Message < ApplicationRecord
   end
 
   def clear_waiting_since_allowed?
-    return false if stale_external_echo?
+    return true unless echo_or_imported_attributes?(content_attributes)
+    return false if imported_history_message? || stale_external_echo?
 
     created_at.blank? || conversation.waiting_since.blank? || created_at >= conversation.waiting_since
   end
@@ -905,6 +914,14 @@ class Message < ApplicationRecord
     ActiveModel::Type::Boolean.new.cast(message_attributes_hash(content_attributes)['imported_history'])
   end
 
+  def undated_imported_history_message?
+    imported_history_message? && message_attributes_hash(content_attributes)['external_created_at'].blank?
+  end
+
+  def contact_activity_updatable?
+    sender.is_a?(Contact) && !undated_imported_history_message?
+  end
+
   def mark_pending_conversation_as_open_for_human_response(runtime_events: true)
     return unless runtime_events && captain_pending_conversation? && pending_openable_human_response?
 
@@ -1037,6 +1054,8 @@ class Message < ApplicationRecord
   end
 
   def set_conversation_activity
+    return if undated_imported_history_message?
+
     activity_time = created_at || Time.current
     current_activity = conversation[:last_activity_at]
     return if current_activity.present? && current_activity >= activity_time
@@ -1046,7 +1065,18 @@ class Message < ApplicationRecord
     # of the person keeps it, or the least active channel would come in front of its equals.
     columns = { last_activity_at: activity_time }
     columns[:updated_at] = Time.current unless preserve_conversation_updated_at
-    conversation.update_columns(columns) # rubocop:disable Rails/SkipsModelValidations
+    advance_conversation_activity_columns!(activity_time, columns)
+  end
+
+  def advance_conversation_activity_columns!(activity_time, columns)
+    table = Conversation.arel_table
+    rows = Conversation.where(id: conversation.id)
+                       .where(table[:last_activity_at].eq(nil).or(table[:last_activity_at].lt(activity_time)))
+                       .update_all(columns) # rubocop:disable Rails/SkipsModelValidations
+    return unless rows.positive?
+
+    conversation.assign_attributes(columns)
+    conversation.clear_attribute_changes(columns.keys)
   end
 
   def refresh_communication_thread

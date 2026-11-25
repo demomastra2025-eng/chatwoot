@@ -42,7 +42,10 @@ class Whatsapp::ProviderTimestamp
     end
 
     def unsigned_int32(value)
-      value.to_i & 0xffffffff if value.is_a?(Integer) || value.to_s.match?(/\A-?\d+\z/)
+      return unless value.is_a?(Integer) || value.to_s.match?(/\A-?\d+\z/)
+
+      int_value = value.to_i
+      int_value & 0xffffffff if int_value.between?(-0x8000_0000, 0xffff_ffff)
     end
   end
 end

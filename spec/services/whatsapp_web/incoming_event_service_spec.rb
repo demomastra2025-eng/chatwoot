@@ -1484,5 +1484,204 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       imported = channel.inbox.messages.find_by!(source_id: 'pre-channel-within-lookback')
       expect(imported.conversation.reload).to be_resolved
     end
+
+    it 'P1-1: keeps historical outgoing conversation resolved with nil waiting_since on a Captain-enabled inbox while live incoming stays pending' do
+      create(:captain_assistant, account: channel.account)
+      create(:captain_inbox, inbox: channel.inbox)
+      channel.inbox.reload
+      allow(Captain::Conversation::TypingIndicatorService).to receive(:turn_on)
+      allow(Captain::Conversation::TypingIndicatorService).to receive(:turn_off)
+      allow(Captain::Conversation::ResponseBuilderJob).to receive(:perform_later)
+
+      expect(channel.inbox.captain_active?).to be(true)
+      expect(channel.inbox.active_bot?).to be(true)
+
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            key: { id: 'p1-1-captain-hist-out', remoteJid: '15553001001@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 1.hour.ago.to_i,
+            message: { conversation: 'Hour-old outgoing echo on Captain inbox' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      hist_msg = channel.inbox.messages.find_by!(source_id: 'p1-1-captain-hist-out')
+      hist_conv = hist_msg.conversation.reload
+      expect(hist_conv).to be_resolved
+      expect(hist_conv.waiting_since).to be_nil
+      expect(channel.inbox.reload.captain_active?).to be(true)
+
+      # Live incoming message on the same inbox still triggers normal Captain pending mode & waiting_since
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            key: { id: 'p1-1-captain-live-in', remoteJid: '15553001002@s.whatsapp.net', fromMe: false },
+            pushName: 'Live Patient',
+            messageTimestamp: 5.seconds.ago.to_i,
+            message: { conversation: 'Live incoming question' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      live_msg = channel.inbox.messages.find_by!(source_id: 'p1-1-captain-live-in')
+      live_conv = live_msg.conversation.reload
+      expect(live_conv).to be_pending
+      expect(live_conv.waiting_since).to be_present
+    end
+
+    it 'P1-2 (delete before upsert): tombstones historical upsert and strips text and attachments on delete-then-upsert and replay' do
+      tiny_png_b64 = Base64.strict_encode64("\x89PNG\r\n\x1a\nfakeimagebytes")
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.delete',
+          data: { id: 'p1-2-del-before-hist', remoteJid: '15553002001@s.whatsapp.net', fromMe: true, status: 'DELETED' }
+        }.with_indifferent_access
+      ).perform
+
+      upsert_payload = {
+        event: 'messages.upsert',
+        data: {
+          key: { id: 'p1-2-del-before-hist', remoteJid: '15553002001@s.whatsapp.net', fromMe: true },
+          messageTimestamp: 1.hour.ago.to_i,
+          message: { imageMessage: { caption: 'Confidential revoked text 1', mimetype: 'image/png', fileName: 's1.png', base64: tiny_png_b64 } }
+        }
+      }.with_indifferent_access
+
+      2.times { described_class.new(channel: channel, payload: upsert_payload).perform }
+
+      msg = channel.inbox.messages.find_by!(source_id: 'p1-2-del-before-hist').reload
+      expect(msg.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(msg.content_attributes).to include('deleted' => true)
+      expect(msg.content_attributes['history_attachment']).to be_nil
+      expect(msg.attachments).to be_empty
+      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: 'p1-2-del-before-hist').peek).to be_nil
+    ensure
+      Redis::Alfred.scan_each(match: 'WHATSAPP_WEB_PENDING_MESSAGE_*') { |key| Redis::Alfred.delete(key) }
+    end
+
+    it 'P1-2 (upsert before delete): purges text, attachments, and history_attachment metadata when delete follows historical import' do
+      tiny_png_b64 = Base64.strict_encode64("\x89PNG\r\n\x1a\nfakeimagebytes")
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            key: { id: 'p1-2-hist-before-del', remoteJid: '15553002002@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 1.hour.ago.to_i,
+            message: { imageMessage: { caption: 'Confidential revoked text 2', mimetype: 'image/png', fileName: 's2.png', base64: tiny_png_b64 } }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.delete',
+          data: { id: 'p1-2-hist-before-del', remoteJid: '15553002002@s.whatsapp.net', fromMe: true, status: 'DELETED' }
+        }.with_indifferent_access
+      ).perform
+
+      msg = channel.inbox.messages.find_by!(source_id: 'p1-2-hist-before-del').reload
+      expect(msg.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(msg.content_attributes).to include('deleted' => true)
+      expect(msg.content_attributes['history_attachment']).to be_nil
+      expect(msg.attachments).to be_empty
+    ensure
+      Redis::Alfred.scan_each(match: 'WHATSAPP_WEB_PENDING_MESSAGE_*') { |key| Redis::Alfred.delete(key) }
+    end
+
+    it 'P1-4: enforces identical channel.created_at / lookback policy for plain messages.upsert (< 10m) and upsertType=append' do
+      channel.update!(created_at: 2.minutes.ago, history_lookback_days: 0)
+      expect(Channels::WhatsappWeb::OutgoingEchoJob).not_to receive(:set)
+
+      # Sent 3 minutes ago (< channel.created_at, < 10 minutes) WITHOUT upsertType -> dropped when lookback=0
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            key: { id: 'p1-4-plain-dropped', remoteJid: '15553004001@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 3.minutes.ago.to_i,
+            message: { conversation: 'Pre-channel plain echo within 10m' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      expect(channel.inbox.messages.find_by(source_id: 'p1-4-plain-dropped')).to be_nil
+
+      # Positive lookback -> plain pre-channel upsert (< 10m) routes ONLY to HistoryImportService (never OutgoingEchoJob)
+      channel.update!(history_lookback_days: 7)
+      described_class.new(
+        channel: channel,
+        payload: {
+          event: 'messages.upsert',
+          data: {
+            key: { id: 'p1-4-plain-history', remoteJid: '15553004001@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 3.minutes.ago.to_i,
+            message: { conversation: 'Pre-channel plain echo allowed by lookback' }
+          }
+        }.with_indifferent_access
+      ).perform
+
+      imported = channel.inbox.messages.find_by!(source_id: 'p1-4-plain-history')
+      expect(imported.content_attributes['imported_history']).to be(true)
+      expect(imported.conversation.reload).to be_resolved
+      expect(imported.conversation.waiting_since).to be_nil
+    end
+
+    it 'P2-b: rejects undated/invalid-timestamp append or echo upserts and never fabricates Time.current or bumps last_activity_at' do
+      old_activity = 2.hours.ago.change(usec: 0)
+      contact = create(:contact, account: channel.account, phone_number: '+15553005001')
+      ci = create(:contact_inbox, contact: contact, inbox: channel.inbox, source_id: '15553005001')
+      conv = create(
+        :conversation,
+        account: channel.account,
+        inbox: channel.inbox,
+        contact: contact,
+        contact_inbox: ci,
+        last_activity_at: old_activity
+      )
+      expect(Channels::WhatsappWeb::OutgoingEchoJob).not_to receive(:set)
+
+      [
+        { upsertType: 'append', key: { id: 'p2b-append-nil-ts', remoteJid: '15553005001@s.whatsapp.net', fromMe: true },
+          message: { conversation: 'Undated append' } },
+        { upsertType: 'append', key: { id: 'p2b-append-zero-ts', remoteJid: '15553005001@s.whatsapp.net', fromMe: true },
+          messageTimestamp: 0, message: { conversation: 'Zero ts append' } },
+        { key: { id: 'p2b-echo-zero-ts', remoteJid: '15553005001@s.whatsapp.net', fromMe: true },
+          messageTimestamp: 0, message: { conversation: 'Zero ts plain echo' } }
+      ].each do |data|
+        described_class.new(
+          channel: channel,
+          payload: { event: 'messages.upsert', data: data }.with_indifferent_access
+        ).perform
+      end
+
+      expect(channel.inbox.messages.where(source_id: %w[p2b-append-nil-ts p2b-append-zero-ts p2b-echo-zero-ts])).to be_empty
+      expect(conv.reload.last_activity_at).to be_within(1.second).of(old_activity)
+
+      # Even when HistoryImportService is invoked directly on an undated record (e.g., full sync), it never fabricates
+      # external_created_at or advances last_activity_at to Time.current.
+      WhatsappWeb::HistoryImportService.new(
+        channel: channel,
+        records: [
+          {
+            key: { id: 'p2b-direct-undated', remoteJid: '15553005001@s.whatsapp.net', fromMe: true },
+            messageTimestamp: 0,
+            message: { conversation: 'Direct undated history import' }
+          }
+        ]
+      ).perform
+
+      direct_msg = channel.inbox.messages.find_by!(source_id: 'p2b-direct-undated')
+      expect(direct_msg.content_attributes['external_created_at']).to be_nil
+      expect(conv.reload.last_activity_at).to be_within(1.second).of(old_activity)
+    end
   end
 end
