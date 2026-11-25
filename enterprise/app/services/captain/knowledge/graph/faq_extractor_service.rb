@@ -32,7 +32,8 @@ class Captain::Knowledge::Graph::FaqExtractorService
   end
 
   def extract_entities_for_response
-    russian_body = @response.answer.to_s.split(/\bKZ:\s*/i).first.to_s.sub(/\ARU:\s*/i, '').strip
+    sections = @response.answer.to_s.split(/\bKZ:\s*/i)
+    russian_body = (sections.first.presence || sections[1].to_s).sub(/\A(?:RU|KZ):\s*/i, '').strip
     full_text = "#{@response.question}\n#{russian_body}"
     source_key = "faq:#{@response.id}"
     {
@@ -160,7 +161,7 @@ class Captain::Knowledge::Graph::FaqExtractorService
     attrs[:age_policy] = extract_age_policy(text)
     attrs[:cabinet] = "каб. №#{Regexp.last_match(1)}" if text =~ /каб(?:инет|\.)?\s*№?\s*(\d{2,4})/i
     attrs[:experience_years] = Regexp.last_match(1).to_i if text =~ /стаж\s+(?:более\s+|около\s+)?(\d+)\s+(?:лет|года|год)/i
-    attrs[:preparation] = sanitized_sentences(text, /натощак|подготовк|часов\s+без\s+еды|не\s+пить|перед\s+исследованием/i)
+    attrs[:preparation] = sanitized_sentences(text, /натощак|подготовк|часов\s+без\s+еды|не\s+пить|перед\s+исследованием|ашқарын\p{L}*|дайындық/i)
     attrs[:contraindications] = sanitized_sentences(text, /противопоказан|кардиостимулятор|металлических\s+имплант|триместр/i)
     attrs.compact
   end
