@@ -74,6 +74,178 @@ class Message < ApplicationRecord
     "(CASE WHEN (#{reference} #>> '{}') IS JSON OBJECT THEN (#{reference} #>> '{}')::jsonb ELSE '{}'::jsonb END)"
   end
 
+  UNICODE_WHITESPACE_CODEPOINTS = [
+    *0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, *0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000
+  ].freeze
+  UNICODE_WHITESPACE_CHARS = UNICODE_WHITESPACE_CODEPOINTS.pack('U*').freeze
+  UNICODE_BLANK_STRING_REGEX = /\A[#{Regexp.escape(UNICODE_WHITESPACE_CHARS)}]*\z/
+  UNICODE_WHITESPACE_SQL = "U&'#{UNICODE_WHITESPACE_CODEPOINTS.map { |cp| format('\\%<cp>04X', cp: cp) }.join}'".freeze
+
+  def self.json_attribute_blank?(value)
+    case value
+    when nil, false then true
+    when String, Symbol then value.to_s.match?(UNICODE_BLANK_STRING_REGEX)
+    when Array, Hash then value.empty?
+    else false
+    end
+  end
+
+  def self.json_attribute_present?(value)
+    !json_attribute_blank?(value)
+  end
+
+  def self.jsonb_blank_sql(jsonb_expr, key)
+    val = "(#{jsonb_expr} -> '#{key}')"
+    "(#{val} IS NULL OR #{val} IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
+      "OR (jsonb_typeof(#{val}) = 'string' AND BTRIM(#{jsonb_expr} ->> '#{key}', #{UNICODE_WHITESPACE_SQL}) = ''))"
+  end
+
+  def self.jsonb_present_sql(jsonb_expr, key)
+    "(NOT #{jsonb_blank_sql(jsonb_expr, key)})"
+  end
+
+  def self.not_imported_history_jsonb_sql(content)
+    val = "(#{content} -> 'imported_history')"
+    txt = "(#{content} ->> 'imported_history')"
+    <<~SQL.squish
+      (#{val} IS NULL
+        OR #{val} IN ('null'::jsonb, 'false'::jsonb)
+        OR (jsonb_typeof(#{val}) = 'number' AND #{txt} = '0')
+        OR (jsonb_typeof(#{val}) = 'string' AND #{txt} IN ('', '0', 'f', 'F', 'false', 'FALSE', 'off', 'OFF')))
+    SQL
+  end
+
+  def self.uint32_jsonb_word_sql(word_expr, default_zero: false)
+    missing_clause = default_zero ? "WHEN w_val IS NULL OR w_val IN ('null'::jsonb, 'false'::jsonb) THEN 0::bigint" : ''
+    signed_expr = "CASE WHEN LENGTH(mag) <= 10 THEN (CASE WHEN is_neg AND mag <> '0' THEN ('-' || mag) ELSE mag END)::bigint END"
+    format(<<~'SQL'.squish, word: word_expr, missing_clause: missing_clause, signed_expr: signed_expr)
+      (SELECT CASE
+        %<missing_clause>s
+        WHEN jsonb_typeof(w_val) IN ('number', 'string') AND w_txt ~ '\A-?[0-9]+\Z' THEN (
+          SELECT CASE WHEN LENGTH(mag) <= 10 AND s_num BETWEEN -2147483648 AND 4294967295 THEN (s_num & 4294967295) END
+          FROM (
+            SELECT mag, (%<signed_expr>s) AS s_num
+            FROM (SELECT (LEFT(w_txt, 1) = '-') AS is_neg, COALESCE(NULLIF(LTRIM(LTRIM(w_txt, '-'), '0'), ''), '0') AS mag) norm_w
+          ) parsed_w
+        )
+      END FROM (SELECT %<word>s AS w_val, (%<word>s #>> '{}') AS w_txt) raw_w)
+    SQL
+  end
+
+  def self.long_hash_timestamp_sql(val_expr)
+    low_sql = uint32_jsonb_word_sql("(#{val_expr} -> 'low')", default_zero: false)
+    high_sql = uint32_jsonb_word_sql("(#{val_expr} -> 'high')", default_zero: true)
+    format(<<~SQL.squish, low_sql: low_sql, high_sql: high_sql)
+      (SELECT CASE
+        WHEN low_u32 IS NOT NULL AND high_u32 IS NOT NULL
+        THEN ((high_u32::numeric * 4294967296) + low_u32::numeric)::text
+      END FROM (SELECT %<low_sql>s AS low_u32, %<high_sql>s AS high_u32) long_parts)
+    SQL
+  end
+
+  def self.attribute_raw_timestamp_sql(val_expr)
+    format(<<~'SQL'.squish, val: val_expr, long_sql: long_hash_timestamp_sql(val_expr))
+      (CASE jsonb_typeof(%<val>s)
+        WHEN 'object' THEN %<long_sql>s
+        WHEN 'number' THEN (CASE WHEN (%<val>s #>> '{}') ~ '\A[0-9]+\Z' THEN (%<val>s #>> '{}') END)
+        WHEN 'string' THEN (%<val>s #>> '{}')
+        ELSE NULL
+      END)
+    SQL
+  end
+
+  ASCII_WHITESPACE_TRIM_REGEX = /\A[ \t\r\n\f\v]+|[ \t\r\n\f\v]+\z/
+  ISO8601_DATE_SQL = '(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])'.freeze
+  ISO8601_TIME_SQL = '[Tt ]([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(\.[0-9]{1,9})?'.freeze
+  ISO8601_DATETIME_CORE_SQL = "#{ISO8601_DATE_SQL}#{ISO8601_TIME_SQL}".freeze
+  ISO8601_TZ_SQL = '([Zz]| [Uu][Tt][Cc]| ?[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)'.freeze
+  ISO8601_WITH_TZ_SQL_REGEX = "\\A#{ISO8601_DATETIME_CORE_SQL}#{ISO8601_TZ_SQL}\\Z".freeze
+  ISO8601_NO_TZ_SQL_REGEX = "\\A#{ISO8601_DATETIME_CORE_SQL}\\Z".freeze
+  ISO8601_ATTRIBUTE_TIME_REGEX = Regexp.new(
+    '\\A(?<year>000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(?<mon>0[1-9]|1[0-2])-(?<day>0[1-9]|[12][0-9]|3[01])' \
+    '[Tt ](?<hour>[01][0-9]|2[0-3]):(?<min>[0-5][0-9]):(?<sec>[0-5][0-9])(?:\\.(?<frac>[0-9]{1,9}))?' \
+    '(?<tz>[Zz]| [Uu][Tt][Cc]| ?(?<sign>[+-])(?<tz_h>0[0-9]|1[0-5])(?::?(?<tz_m>[0-5][0-9]))?)?\\z'
+  ).freeze
+
+  PG_LOCAL_EPOCH_SQL = "SELECT CASE WHEN pg_input_is_valid(?, 'timestamp') " \
+                       'THEN EXTRACT(EPOCH FROM ((?::timestamp) AT TIME ZONE ?))::text END'.freeze
+
+  def self.parsed_iso8601_epoch_sql
+    tz_sql = connection.quote((Time.zone || ActiveSupport::TimeZone['UTC']).tzinfo.name)
+    with_tz = connection.quote(ISO8601_WITH_TZ_SQL_REGEX)
+    no_tz = connection.quote(ISO8601_NO_TZ_SQL_REGEX)
+    <<~SQL.squish
+      WHEN btrimmed_ts ~ #{with_tz} AND pg_input_is_valid(trunc_iso_ts, 'timestamptz')
+        THEN EXTRACT(EPOCH FROM (trunc_iso_ts::timestamptz))
+      WHEN btrimmed_ts ~ #{no_tz} AND pg_input_is_valid(trunc_iso_ts, 'timestamp')
+        THEN EXTRACT(EPOCH FROM ((trunc_iso_ts::timestamp) AT TIME ZONE #{tz_sql}))
+    SQL
+  end
+
+  def self.parsed_attribute_epoch_sql(val_expr, now_epoch)
+    min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
+    ms_threshold = Whatsapp::ProviderTimestamp::MILLISECOND_THRESHOLD
+    norm_num = "CASE WHEN trimmed_ts::numeric >= #{ms_threshold} THEN DIV(trimmed_ts::numeric, 1000) ELSE trimmed_ts::numeric END"
+    args = { raw: attribute_raw_timestamp_sql(val_expr), norm_num: norm_num,
+             iso_sql: parsed_iso8601_epoch_sql, min_ts: min_ts, max_ts: now_epoch.to_i + 86_400 }
+    format(<<~'SQL'.squish, args)
+      (SELECT CASE
+        WHEN raw_ts IS NULL OR btrimmed_ts = '' THEN NULL
+        WHEN raw_ts ~ '\A[0-9]+\Z' THEN (
+          SELECT CASE WHEN LENGTH(trimmed_ts) <= 20 AND norm_ts BETWEEN %<min_ts>d AND %<max_ts>d THEN norm_ts::numeric END
+          FROM (SELECT trimmed_ts, (CASE WHEN LENGTH(trimmed_ts) <= 20 THEN (%<norm_num>s) END) AS norm_ts
+                FROM (SELECT COALESCE(NULLIF(LTRIM(raw_ts, '0'), ''), '0') AS trimmed_ts) trim_src) num_src
+        )
+        %<iso_sql>s
+      END FROM (
+        SELECT raw_ts, btrimmed_ts, REGEXP_REPLACE(btrimmed_ts, '(\.[0-9]{6})[0-9]+', '\1') AS trunc_iso_ts
+        FROM (SELECT raw_ts, BTRIM(raw_ts, E' \t\r\n\f\x0B') AS btrimmed_ts FROM (SELECT %<raw>s AS raw_ts) raw_src) trim_ws
+      ) ts_src)
+    SQL
+  end
+
+  def self.eligible_first_reply_sql(table_alias = table_name, now: Time.current)
+    quoted = connection.quote_table_name(table_alias)
+    content = attributes_object_sql('content_attributes', table_alias)
+    additional = attributes_object_sql('additional_attributes', table_alias)
+    echo = jsonb_present_sql(content, 'external_echo')
+    non_automated = eligible_first_reply_non_automated_sql(content, additional)
+    fresh_echo = eligible_first_reply_fresh_echo_sql(content, echo, now)
+
+    <<~SQL.squish
+      (#{quoted}.message_type = #{message_types[:outgoing]}
+        AND #{quoted}.private = FALSE
+        AND ((#{quoted}.sender_type = 'User' AND #{quoted}.sender_id IS NOT NULL) OR #{echo})
+        AND #{non_automated}
+        AND #{fresh_echo})
+    SQL
+  end
+
+  def self.eligible_first_reply_non_automated_sql(content, additional)
+    <<~SQL.squish
+      #{not_imported_history_jsonb_sql(content)}
+      AND #{jsonb_blank_sql(content, 'automation_rule_id')}
+      AND #{jsonb_blank_sql(additional, 'campaign_id')}
+      AND #{jsonb_blank_sql(content, 'touch_id')}
+      AND #{jsonb_blank_sql(additional, 'touch_id')}
+    SQL
+  end
+
+  def self.usec_truncated_time(time)
+    zone = Time.zone || ActiveSupport::TimeZone['UTC']
+    zoned = time.in_time_zone(zone)
+    Time.at(zoned.to_i, zoned.usec, :usec).in_time_zone(zone)
+  end
+
+  def self.eligible_first_reply_fresh_echo_sql(content, echo, now)
+    now_usec = usec_truncated_time(now)
+    now_int = now_usec.to_i
+    now_num = format('%.6f', now_usec.to_r)
+    ext_epoch = parsed_attribute_epoch_sql("(#{content} -> 'external_created_at')", now_int)
+    ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} -> 'whatsapp_ingested_at')", now_int)}, #{now_num})"
+    "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}))"
+  end
+
   # SQL for a public message that is the person's own activity in the chat: a message from the person, or a reply of a
   # human (a user, or an echo of the native app). What the system sends on its own is not: touches (reminders and
   # follow-ups), automation actions, campaigns and confirmation requests, even when a user stands as their sender, nor
@@ -101,6 +273,7 @@ class Message < ApplicationRecord
   include MessageFilterHelpers
   include Liquidable
   NUMBER_OF_PERMITTED_ATTACHMENTS = 15
+  LIVE_ECHO_MAX_AGE = 10.minutes
 
   TEMPLATE_PARAMS_SCHEMA = {
     'type': 'object',
@@ -396,14 +569,29 @@ class Message < ApplicationRecord
   end
 
   def valid_first_reply?
-    return false unless human_response? && !private?
-    return false if conversation.first_reply_created_at.present?
-    return false if conversation.messages.outgoing
-                                .where.not(sender_type: 'Captain::Assistant')
-                                .where.not(private: true)
-                                .where("(additional_attributes->'campaign_id') is null").count > 1
+    return false unless first_reply_eligible_message?
+    return false if conversation.first_reply_created_at.present? || !clear_waiting_since_allowed?
+    return false if prior_eligible_first_reply_exists?
 
     true
+  end
+
+  def prior_eligible_first_reply_exists?
+    prior_eligible_first_reply_scope.exists?
+  end
+
+  def prior_eligible_first_reply_scope
+    scope = conversation.messages.reorder(nil).where(self.class.eligible_first_reply_sql(now: Time.current))
+    if id.present?
+      cutoff_sql = 'COALESCE((SELECT self_msg.created_at FROM messages self_msg WHERE self_msg.id = :self_id), :created_at)'
+      return scope.where("(messages.created_at, messages.id) < (#{cutoff_sql}, :self_id)",
+                         self_id: id, created_at: created_at || Time.current)
+    end
+    created_at.present? ? scope.where('messages.created_at <= ?', created_at) : scope
+  end
+
+  def first_reply_eligible_message?
+    human_response? && !private? && !scheduled_touch_message? && !imported_history_message? && !stale_external_echo?
   end
 
   def save_story_info(story_info)
@@ -558,7 +746,7 @@ class Message < ApplicationRecord
       content_metadata['touch_id'], content_metadata['automation_rule_id'],
       content_metadata['confirmation_request_id'],
       additional_metadata['touch_id'], additional_metadata['campaign_id']
-    ].any?(&:present?)
+    ].any? { |val| json_attribute_present?(val) }
   end
 
   private
@@ -672,7 +860,7 @@ class Message < ApplicationRecord
   end
 
   def update_contact_activity(runtime_events: true)
-    return unless sender.is_a?(Contact)
+    return unless contact_activity_updatable?
 
     activity_time = created_at || Time.current
     current_activity = sender[:last_activity_at]
@@ -694,16 +882,49 @@ class Message < ApplicationRecord
   end
 
   def clear_waiting_since_on_outgoing_response
+    return unless clear_waiting_since_allowed?
+
     if human_response?
       Rails.configuration.dispatcher.dispatch(
         REPLY_CREATED, Time.zone.now, waiting_since: conversation.waiting_since, message: self
       )
-      conversation.update(waiting_since: nil)
+      clear_conversation_waiting_since_atomically!
       return
     end
 
     # Bot responses also clear waiting_since (simpler than checking on next customer message)
-    conversation.update(waiting_since: nil) if bot_response? && !preserve_waiting_since
+    clear_conversation_waiting_since_atomically! if bot_response? && !preserve_waiting_since
+  end
+
+  def clear_conversation_waiting_since_atomically!
+    initial_waiting = conversation.waiting_since
+    now = Time.current
+    skew_at = clock_skew_clearable_waiting_since(initial_waiting, initial_waiting)
+    rows = clearable_waiting_since_scope(skew_at).update_all(waiting_since: nil, updated_at: now) # rubocop:disable Rails/SkipsModelValidations
+    return sync_preserved_conversation_waiting_since unless rows.positive?
+
+    apply_in_memory_conversation_changes({ waiting_since: nil, updated_at: now }, notify: true)
+  end
+
+  def clearable_waiting_since_scope(skew_at)
+    scope = Conversation.where(id: conversation.id).where.not(waiting_since: nil)
+    return scope if created_at.blank?
+    return scope.where('waiting_since <= ? OR waiting_since = ?', created_at, skew_at) if skew_at.present?
+
+    scope.where('waiting_since <= ?', created_at)
+  end
+
+  def sync_preserved_conversation_waiting_since
+    live_waiting = Conversation.uncached { Conversation.where(id: conversation.id).pick(:waiting_since) }
+    conversation.assign_attributes(waiting_since: live_waiting)
+    conversation.clear_attribute_changes([:waiting_since])
+  end
+
+  def clear_waiting_since_allowed?(waiting_since = conversation.waiting_since)
+    return true unless echo_or_imported_attributes?(content_attributes)
+    return false if imported_history_message? || stale_external_echo?
+
+    created_at.blank? || waiting_since.blank? || created_at >= waiting_since
   end
 
   def set_waiting_since_on_incoming_message
@@ -720,9 +941,17 @@ class Message < ApplicationRecord
     additional_metadata = message_attributes_hash(additional_attributes)
 
     outgoing? &&
-      content_metadata['automation_rule_id'].blank? &&
-      additional_metadata['campaign_id'].blank? &&
-      (sender.is_a?(User) || content_metadata['external_echo'].present?)
+      json_attribute_blank?(content_metadata['automation_rule_id']) &&
+      json_attribute_blank?(additional_metadata['campaign_id']) &&
+      (sender.is_a?(User) || json_attribute_present?(content_metadata['external_echo']))
+  end
+
+  def json_attribute_blank?(value)
+    self.class.json_attribute_blank?(value)
+  end
+
+  def json_attribute_present?(value)
+    self.class.json_attribute_present?(value)
   end
 
   def message_attributes_hash(attributes)
@@ -742,12 +971,130 @@ class Message < ApplicationRecord
   def dispatch_create_events
     Rails.configuration.dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
 
-    if valid_first_reply?
+    if claim_first_reply!
       Rails.configuration.dispatcher.dispatch(FIRST_REPLY_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
-      conversation.update(first_reply_created_at: created_at, waiting_since: nil)
     else
       update_waiting_since
     end
+  end
+
+  def claim_first_reply!
+    return false unless valid_first_reply?
+
+    initial_waiting_since = conversation.waiting_since
+    applied_changes = nil
+    Conversation.transaction do
+      acquire_first_reply_advisory_lock!
+      current_first_reply, current_waiting_since = locked_conversation_first_reply_state
+      sync_in_memory_conversation_first_reply(current_first_reply, current_waiting_since)
+      next if current_first_reply.present?
+      next unless clear_waiting_since_allowed?(current_waiting_since) && !prior_eligible_first_reply_exists?
+
+      applied_changes = persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
+    end
+    finalize_conversation_update_side_effects(applied_changes) if applied_changes
+    !applied_changes.nil?
+  end
+
+  def locked_conversation_first_reply_state
+    Conversation.uncached { Conversation.where(id: conversation.id).pick(:first_reply_created_at, :waiting_since) }
+  end
+
+  def persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
+    now = Time.current
+    skew_at = clock_skew_clearable_waiting_since(current_waiting_since, initial_waiting_since)
+    updated, final_waiting = execute_atomic_first_reply_update(now, skew_at)
+    return nil unless updated
+
+    sync_in_memory_conversation_first_reply(conversation.first_reply_created_at, final_waiting) if final_waiting.present?
+    apply_in_memory_conversation_changes(
+      { first_reply_created_at: created_at, waiting_since: final_waiting, updated_at: now },
+      notify: false
+    )
+  end
+
+  def execute_atomic_first_reply_update(now, skew_at)
+    query = <<~SQL.squish
+      UPDATE conversations
+      SET first_reply_created_at = ?, waiting_since = #{atomic_waiting_since_case_sql(skew_at)}, updated_at = ?
+      WHERE id = ? AND first_reply_created_at IS NULL
+      RETURNING waiting_since
+    SQL
+    sql = self.class.send(:sanitize_sql_array, [query, created_at, now, conversation.id])
+    row = Conversation.uncached { Conversation.connection.select_one(sql) }
+    Conversation.connection.clear_query_cache
+    return [false, nil] if row.nil?
+
+    [true, Conversation.type_for_attribute(:waiting_since).deserialize(row['waiting_since'])]
+  end
+
+  def atomic_waiting_since_case_sql(skew_at)
+    return 'NULL' if created_at.blank?
+
+    if skew_at.present?
+      return self.class.send(:sanitize_sql_array,
+                             ['CASE WHEN waiting_since <= ? OR waiting_since = ? THEN NULL ELSE waiting_since END',
+                              created_at, skew_at])
+    end
+
+    self.class.send(:sanitize_sql_array, ['CASE WHEN waiting_since <= ? THEN NULL ELSE waiting_since END', created_at])
+  end
+
+  def apply_in_memory_conversation_changes(attrs, notify: true)
+    attr_names = attrs.keys.map(&:to_s)
+    conversation.assign_attributes(attrs)
+    applied_changes = conversation.changes.slice(*attr_names)
+    record_applied_conversation_mutations(attr_names)
+    finalize_conversation_update_side_effects(applied_changes) if notify && applied_changes.present?
+    applied_changes
+  end
+
+  def record_applied_conversation_mutations(attr_names)
+    saved_attrs = conversation.instance_variable_get(:@attributes).deep_dup
+    (conversation.changed - attr_names).each do |unpersisted_attr|
+      saved_attrs[unpersisted_attr] = saved_attrs[unpersisted_attr].forgetting_assignment
+    end
+    conversation.instance_variable_set(:@mutations_before_last_save, ActiveModel::AttributeMutationTracker.new(saved_attrs))
+    conversation.clear_attribute_changes(attr_names)
+  end
+
+  def finalize_conversation_update_side_effects(applied_changes)
+    return if applied_changes.blank?
+
+    if conversation.send(:communication_threads_enabled?) && !conversation.skip_communication_thread_refresh
+      conversation.refresh_communication_thread!
+    end
+    conversation.dispatch_conversation_updated_event(applied_changes) unless conversation.send(:runtime_events_suppressed?)
+  end
+
+  def clock_skew_clearable_waiting_since(current_waiting_since, initial_waiting_since)
+    return if created_at.blank? || current_waiting_since.blank? || current_waiting_since <= created_at
+
+    current_waiting_since if prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
+  end
+
+  def prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
+    return false if id.blank? || initial_waiting_since.blank? || !same_db_timestamp?(initial_waiting_since, current_waiting_since)
+    return false if echo_or_imported_attributes?(content_attributes)
+
+    skew_window = (current_waiting_since - 1.second)..(current_waiting_since + 1.second)
+    conversation.messages.incoming.where('id < ?', id).exists?(created_at: skew_window) &&
+      !conversation.messages.incoming.exists?(['id > ?', id])
+  end
+
+  def same_db_timestamp?(left, right)
+    left.present? && right.present? && left.to_i == right.to_i && left.usec == right.usec
+  end
+
+  def acquire_first_reply_advisory_lock!
+    sql = self.class.send(:sanitize_sql_array,
+                          ['SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', "first_reply:#{conversation.id}"])
+    Conversation.connection.execute(sql)
+  end
+
+  def sync_in_memory_conversation_first_reply(first_reply_at, waiting_since_at)
+    conversation.assign_attributes(first_reply_created_at: first_reply_at, waiting_since: waiting_since_at)
+    conversation.clear_attribute_changes(%i[first_reply_created_at waiting_since])
   end
 
   def dispatch_update_event
@@ -841,9 +1188,98 @@ class Message < ApplicationRecord
   end
 
   def live_external_echo_reply?
-    return false if message_attributes_hash(content_attributes)['external_echo'].blank?
+    return false if json_attribute_blank?(message_attributes_hash(content_attributes)['external_echo'])
+    return false if stale_external_echo?
 
     !recent_in_flight_unsourced_outgoing?
+  end
+
+  def stale_external_echo?
+    attrs = message_attributes_hash(content_attributes)
+    return false if json_attribute_blank?(attrs['external_echo'])
+
+    now = self.class.usec_truncated_time(Time.current)
+    external_time = parse_message_attribute_time(attrs['external_created_at'], now: now)
+    return false if external_time.blank?
+
+    ingested_time = parse_message_attribute_time(attrs['whatsapp_ingested_at'], now: now) || now
+    external_time < (ingested_time - LIVE_ECHO_MAX_AGE)
+  end
+
+  def parse_message_attribute_time(value, now: Time.current)
+    return if json_attribute_blank?(value)
+    return Whatsapp::ProviderTimestamp.time(value, now: now) if provider_epoch_attribute_value?(value)
+    return parse_iso8601_attribute_time(value) if value.is_a?(String)
+
+    self.class.usec_truncated_time(value) if value.respond_to?(:in_time_zone)
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  def parse_iso8601_attribute_time(raw_value)
+    match = ISO8601_ATTRIBUTE_TIME_REGEX.match(raw_value.gsub(ASCII_WHITESPACE_TRIM_REGEX, ''))
+    return unless match
+
+    year, mon, day = match.values_at(:year, :mon, :day).map(&:to_i)
+    return unless Date.valid_date?(year, mon, day, Date::GREGORIAN)
+
+    build_iso8601_attribute_time(match, year, mon, day)
+  end
+
+  def build_iso8601_attribute_time(match, year, mon, day)
+    parts = [year, mon, day, *match.values_at(:hour, :min, :sec).map(&:to_i)]
+    delta = iso8601_usec_delta(match[:frac])
+    zone = Time.zone || ActiveSupport::TimeZone['UTC']
+    base = match[:tz].blank? ? pg_compatible_local_time(zone, parts) : Time.new(*parts, iso8601_offset_seconds(match)).utc
+    (base + delta).in_time_zone(zone) if base
+  end
+
+  def pg_compatible_local_time(zone, parts)
+    local_utc = Time.utc(*parts)
+    key = [zone.tzinfo.name, local_utc.strftime('%04Y-%m-%dT%H:%M:%S')]
+    cache = (@pg_local_times ||= {})
+    cache.fetch(key) { cache[key] = query_pg_local_time(key[1], key[0]) }
+  rescue ActiveRecord::ActiveRecordError, PG::Error
+    local_utc - pg_local_utc_offset(zone.tzinfo, local_utc)
+  end
+
+  def query_pg_local_time(local_ts, tz_name)
+    sql = self.class.send(:sanitize_sql_array, [PG_LOCAL_EPOCH_SQL, local_ts, local_ts, tz_name])
+    epoch = self.class.connection.select_value(sql)
+    epoch && Time.at(Rational(epoch)).utc
+  end
+
+  def pg_local_utc_offset(tzinfo, local_utc)
+    periods = tzinfo.periods_for_local(local_utc)
+    return periods.last.utc_total_offset if periods.any?
+
+    pg_gap_utc_offset(tzinfo, local_utc) || tzinfo.period_for_utc(local_utc).utc_total_offset
+  end
+
+  def pg_gap_utc_offset(tzinfo, local_utc)
+    sec = local_utc.to_i
+    tzinfo.transitions_up_to(local_utc + 2.days, local_utc - 2.days).each do |tr|
+      prev_off = tr.previous_offset.utc_total_offset
+      return prev_off if sec.between?(tr.at.to_i + prev_off, tr.at.to_i + tr.offset.utc_total_offset - 1)
+    end
+    nil
+  end
+
+  def iso8601_usec_delta(frac)
+    return 0r if frac.blank?
+
+    Rational(frac[0, 6].ljust(6, '0').to_i, 1_000_000)
+  end
+
+  def iso8601_offset_seconds(match)
+    return 0 unless match[:sign]
+
+    minutes = (match[:tz_h].to_i * 60) + match[:tz_m].to_i
+    match[:sign] == '-' ? -(minutes * 60) : minutes * 60
+  end
+
+  def provider_epoch_attribute_value?(value)
+    value.is_a?(Numeric) || value.is_a?(Hash) || value.to_s.match?(/\A\d+\z/)
   end
 
   def recent_in_flight_unsourced_outgoing?
@@ -864,21 +1300,29 @@ class Message < ApplicationRecord
 
   def echo_or_imported_attributes?(raw_attributes)
     attrs = message_attributes_hash(raw_attributes)
-    attrs['external_echo'].present? || ActiveModel::Type::Boolean.new.cast(attrs['imported_history'])
+    json_attribute_present?(attrs['external_echo']) || ActiveModel::Type::Boolean.new.cast(attrs['imported_history'])
   end
 
   def imported_history_message?
     ActiveModel::Type::Boolean.new.cast(message_attributes_hash(content_attributes)['imported_history'])
   end
 
+  def undated_imported_history_message?
+    imported_history_message? && json_attribute_blank?(message_attributes_hash(content_attributes)['external_created_at'])
+  end
+
+  def contact_activity_updatable?
+    sender.is_a?(Contact) && !undated_imported_history_message?
+  end
+
   def mark_pending_conversation_as_open_for_human_response(runtime_events: true)
-    return unless runtime_events
-    return unless captain_pending_conversation?
-    return unless human_response?
-    return if private?
-    return if scheduled_touch_message?
+    return unless runtime_events && captain_pending_conversation? && pending_openable_human_response?
 
     transition_conversation_status!('open', source: 'system')
+  end
+
+  def pending_openable_human_response?
+    human_response? && !private? && !scheduled_touch_message? && !imported_history_message? && !stale_external_echo?
   end
 
   def assign_conversation_to_responding_agent
@@ -900,10 +1344,10 @@ class Message < ApplicationRecord
   def activate_captain_human_control_for_human_response; end
 
   def scheduled_touch_message?
-    touch_content_attributes = content_attributes.to_h.with_indifferent_access
-    touch_additional_attributes = additional_attributes.to_h.with_indifferent_access
+    touch_content_attributes = message_attributes_hash(content_attributes)
+    touch_additional_attributes = message_attributes_hash(additional_attributes)
 
-    touch_content_attributes[:touch_id].present? || touch_additional_attributes[:touch_id].present?
+    json_attribute_present?(touch_content_attributes['touch_id']) || json_attribute_present?(touch_additional_attributes['touch_id'])
   end
 
   def captain_pending_conversation?
@@ -1003,6 +1447,8 @@ class Message < ApplicationRecord
   end
 
   def set_conversation_activity
+    return if undated_imported_history_message?
+
     activity_time = created_at || Time.current
     current_activity = conversation[:last_activity_at]
     return if current_activity.present? && current_activity >= activity_time
@@ -1012,7 +1458,18 @@ class Message < ApplicationRecord
     # of the person keeps it, or the least active channel would come in front of its equals.
     columns = { last_activity_at: activity_time }
     columns[:updated_at] = Time.current unless preserve_conversation_updated_at
-    conversation.update_columns(columns) # rubocop:disable Rails/SkipsModelValidations
+    advance_conversation_activity_columns!(activity_time, columns)
+  end
+
+  def advance_conversation_activity_columns!(activity_time, columns)
+    table = Conversation.arel_table
+    rows = Conversation.where(id: conversation.id)
+                       .where(table[:last_activity_at].eq(nil).or(table[:last_activity_at].lt(activity_time)))
+                       .update_all(columns) # rubocop:disable Rails/SkipsModelValidations
+    return unless rows.positive?
+
+    conversation.assign_attributes(columns)
+    conversation.clear_attribute_changes(columns.keys)
   end
 
   def refresh_communication_thread

@@ -25,7 +25,7 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
     @persisted_messages = []
     super
-    Array(@persisted_messages).each { |msg| WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(msg, consume: true) if msg&.persisted? }
+    Array(@persisted_messages).each { |msg| WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(msg) if msg&.persisted? }
   end
 
   private
@@ -36,7 +36,7 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     return if message.blank? || message.source_id.blank?
 
     track_message_for_pending_revoke(message)
-    return if WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: false)
+    return if WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message)
 
     pending_status = WhatsappWeb::PendingMessageStatusCache.new(
       inbox_id: inbox.id,
@@ -69,10 +69,22 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     end
   end
 
+  def set_conversation
+    return super unless stale_outgoing_echo?
+
+    @conversation = conversation_from_reply_context || existing_contact_conversation
+    return if @conversation
+
+    @contact_inbox.with_lock do
+      @contact_identity_conversations = nil
+      @conversation = existing_contact_conversation || create_stale_echo_conversation!
+    end
+  end
+
   def conversation_params
-    pending = inbox.channel.conversation_pending? && !group_message?
+    pending = pending_initial_conversation?
     @preserve_initial_pending_status = pending && !outgoing_echo
-    base_params = super.merge(status: pending ? :pending : :open)
+    base_params = super.merge(status: initial_conversation_status(pending)).merge(provider_conversation_timestamps)
     return base_params unless group_message?
 
     base_params.merge(
@@ -82,6 +94,36 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
         'chat_title' => group_subject
       ).compact
     )
+  end
+
+  def pending_initial_conversation?
+    inbox.channel.conversation_pending? && !group_message? && !stale_outgoing_echo?
+  end
+
+  def initial_conversation_status(pending)
+    return :resolved if stale_outgoing_echo?
+
+    pending ? :pending : :open
+  end
+
+  def create_stale_echo_conversation!
+    ::Conversation.new(conversation_params).tap do |conversation|
+      conversation.skip_runtime_events = true
+      conversation.historical_import = true
+      conversation.save!
+    end
+  end
+
+  def stale_outgoing_echo?
+    return false unless outgoing_echo
+
+    provider_created_at = provider_message_time(messages_data&.first || {})
+    provider_created_at.present? && provider_created_at < Message::LIVE_ECHO_MAX_AGE.ago
+  end
+
+  def provider_conversation_timestamps
+    provider_created_at = provider_message_time(messages_data&.first || {})
+    provider_created_at ? { created_at: provider_created_at, last_activity_at: provider_created_at } : {}
   end
 
   def processed_params
@@ -108,8 +150,9 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
       message: {
         id: params.dig(:key, :id).to_s,
         type: message_type,
+        timestamp: raw_message_timestamp,
         context: reply_context
-      }.merge(direction_payload(remote_identity))
+      }.compact.merge(direction_payload(remote_identity))
         .merge(message_payload_for(message_type))
     }
   end
@@ -340,12 +383,26 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     matched_key ? INCOMING_MESSAGE_TYPE_BY_KEY.fetch(matched_key) : 'unsupported'
   end
 
+  def provider_message_time(message)
+    super || Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(params))
+  end
+
+  def raw_message_timestamp
+    normalize_raw_timestamp(*Whatsapp::ProviderTimestamp.record_candidates(params))
+  end
+
+  def normalize_raw_timestamp(*candidates)
+    normalized = Whatsapp::ProviderTimestamp.normalize_any(*candidates)
+    return normalized.to_s if normalized.present?
+
+    candidates.find(&:present?)&.to_s
+  end
+
   def reaction_payload
     payload = unwrapped_message[:reactionMessage].to_h.deep_symbolize_keys
-    raw_timestamp = payload[:senderTimestampMs] || params[:messageTimestamp]
 
     {
-      timestamp: raw_timestamp&.to_s,
+      timestamp: normalize_raw_timestamp(payload[:senderTimestampMs], *Whatsapp::ProviderTimestamp.record_candidates(params)),
       reaction: {
         message_id: payload.dig(:key, :id).to_s,
         emoji: payload[:text].to_s
@@ -363,14 +420,23 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
   def download_attachment_file(attachment_payload)
     @pending_media_attachment_backfill = false
-    result = WhatsappWeb::MediaAttachmentResolver.new(
-      channel: inbox.channel,
-      record: params,
-      source_id: messages_data.first[:id]
-    ).resolve(attachment_payload)
+    source_id = messages_data.first[:id]
+    allow_existing = @message&.persisted? == true
+    return if abort_live_attachment_download?(source_id, allow_existing_message: allow_existing)
 
+    result = WhatsappWeb::MediaAttachmentResolver.new(
+      channel: inbox.channel, record: params, source_id: source_id, allow_existing_message: allow_existing
+    ).resolve(attachment_payload)
     @pending_media_attachment_backfill = result.pending_backfill
     result.file
+  end
+
+  def abort_live_attachment_download?(source_id, allow_existing_message:)
+    return true if WhatsappWeb::MessageSoftDeleteService.revoked?(
+      inbox_id: inbox.id, account_id: inbox.account_id, source_id: source_id
+    )
+
+    !allow_existing_message && source_id.present? && inbox.messages.exists?(source_id: source_id.to_s)
   end
 
   def attachment_content_type(attachment_payload, attachment_file)

@@ -1,6 +1,8 @@
 class WhatsappWeb::IncomingEventService
   OUTGOING_ECHO_DELAY = 2.seconds
   MESSAGE_UPDATE_BACKFILL_DELAY = 3.seconds
+  LIVE_BACKFILL_MAX_AGE = Channels::WhatsappWeb::MessageUpdateBackfillJob::LIVE_BACKFILL_MAX_AGE
+  LIVE_ECHO_MAX_AGE = 10.minutes
   PROVIDER_HISTORY_SETTLE_DELAY = 15.seconds
   NON_RECOVERABLE_DISCONNECTION_CODES = [401, 402, 403, 406, 428].freeze
   DISCONNECTED_STATUS_VALUES = %w[closed close logout logged_out disconnected].freeze
@@ -178,15 +180,19 @@ class WhatsappWeb::IncomingEventService
   end
 
   def event_name
-    @event_name ||= payload[:event].to_s
+    @event_name ||= (payload[:event] || payload['event']).to_s
+  end
+
+  def raw_event_data
+    payload.key?(:data) ? payload[:data] : payload['data']
   end
 
   def event_data
-    @event_data ||= payload[:data].is_a?(Hash) ? payload[:data].to_h.deep_symbolize_keys : {}
+    @event_data ||= raw_event_data.is_a?(Hash) ? raw_event_data.to_h.deep_symbolize_keys : {}
   end
 
   def event_records
-    @event_records ||= Array.wrap(payload[:data]).map { |entry| entry.to_h.deep_symbolize_keys }
+    @event_records ||= Array.wrap(raw_event_data).map { |entry| entry.to_h.deep_symbolize_keys }
   end
 
   def message_update_records
@@ -294,30 +300,58 @@ class WhatsappWeb::IncomingEventService
   end
 
   def process_message_upsert
-    return if group_message? && !channel.sync_groups?
-    return if ignored_remote_jid?
+    return if (group_message? && !channel.sync_groups?) || ignored_remote_jid?
 
     revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(event_data)
-    if revoke_source_id.present?
-      soft_delete_message_by_source_id!(revoke_source_id)
-      return
-    end
+    return soft_delete_message_by_source_id!(revoke_source_id) if revoke_source_id.present?
 
-    if outgoing_echo_event?
-      # Delay phone-originated echoes slightly so locally-sent messages have time
-      # to persist their provider source_id before the echo webhook arrives.
-      Channels::WhatsappWeb::OutgoingEchoJob.set(wait: OUTGOING_ECHO_DELAY).perform_later(
-        channel.id,
-        event_data.deep_stringify_keys
-      )
-      return
-    end
+    dispatch_message_upsert
+  end
 
-    WhatsappWeb::IncomingMessageService.new(
-      inbox: channel.inbox,
-      params: event_data,
-      outgoing_echo: false
-    ).perform
+  def dispatch_message_upsert
+    msg_time = upsert_message_time
+    historical_upsert = historical_upsert_event?(msg_time)
+
+    return if outside_history_lookback?(msg_time, historical_upsert: historical_upsert)
+    return import_historical_upsert_record! if pre_channel_or_append_upsert?(msg_time)
+    return dispatch_outgoing_echo_upsert(historical_upsert: historical_upsert) if outgoing_echo_event?
+
+    WhatsappWeb::IncomingMessageService.new(inbox: channel.inbox, params: event_data, outgoing_echo: false).perform
+  end
+
+  def pre_channel_or_append_upsert?(msg_time)
+    append_upsert_sync? || pre_channel_message_time?(msg_time)
+  end
+
+  def historical_upsert_event?(msg_time)
+    return true if pre_channel_or_append_upsert?(msg_time) || stale_upsert_message_time?(msg_time)
+
+    outgoing_echo_event? && msg_time.nil? && supplied_upsert_timestamp?
+  end
+
+  def append_upsert_sync?
+    (event_data[:upsertType] || payload[:upsertType] || payload['upsertType']).to_s == 'append'
+  end
+
+  def upsert_message_time
+    Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(event_data))
+  end
+
+  def supplied_upsert_timestamp?
+    Whatsapp::ProviderTimestamp.record_candidates(event_data).any? { |value| !value.nil? }
+  end
+
+  def stale_upsert_message_time?(msg_time)
+    msg_time.present? && msg_time < LIVE_ECHO_MAX_AGE.ago
+  end
+
+  def dispatch_outgoing_echo_upsert(historical_upsert:)
+    return import_historical_upsert_record! if historical_upsert
+
+    Channels::WhatsappWeb::OutgoingEchoJob.set(wait: OUTGOING_ECHO_DELAY).perform_later(
+      channel.id,
+      event_data.deep_stringify_keys
+    )
   end
 
   def process_history_batch
@@ -325,7 +359,7 @@ class WhatsappWeb::IncomingEventService
   end
 
   def process_message_delete
-    WhatsappWeb::ProviderPayloadNormalizer.extract_delete_source_ids(payload[:data]).each do |source_id|
+    WhatsappWeb::ProviderPayloadNormalizer.extract_delete_source_ids(raw_event_data).each do |source_id|
       soft_delete_message_by_source_id!(source_id)
     end
   end
@@ -682,6 +716,8 @@ class WhatsappWeb::IncomingEventService
 
     message = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
     if message.blank?
+      return if stale_message_update?(update)
+
       channel.record_echo_status_miss!(source_id: source_id)
       cache_pending_message_status!(update)
       log_pending_message_update_backfill(update)
@@ -752,6 +788,33 @@ class WhatsappWeb::IncomingEventService
       inbox_id: channel.inbox.id,
       source_id: source_id
     ).write(status)
+  end
+
+  def stale_message_update?(update)
+    nested_ts = update[:update].is_a?(Hash) ? update[:update][:messageTimestamp] : nil
+    return false if update[:messageTimestamp].nil? && nested_ts.nil?
+
+    update_time = Whatsapp::ProviderTimestamp.time_any(update[:messageTimestamp], nested_ts)
+    return true if update_time.blank?
+
+    update_time < LIVE_BACKFILL_MAX_AGE.ago || pre_channel_message_time?(update_time)
+  end
+
+  def outside_history_lookback?(msg_time, historical_upsert:)
+    return false unless historical_upsert
+    return true if msg_time.blank?
+    return pre_channel_message_time?(msg_time) if channel.history_lookback_days.to_i <= 0
+
+    cutoff = ((channel.created_at || Time.current) - channel.history_lookback_days.days).change(usec: 0)
+    msg_time < cutoff
+  end
+
+  def pre_channel_message_time?(timestamp)
+    timestamp.present? && channel.created_at.present? && timestamp < channel.created_at.change(usec: 0)
+  end
+
+  def import_historical_upsert_record!
+    WhatsappWeb::HistoryImportService.new(channel: channel, records: [event_data]).perform
   end
 
   def touch_last_synced_at!

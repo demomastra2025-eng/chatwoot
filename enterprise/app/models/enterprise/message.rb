@@ -81,7 +81,9 @@ module Enterprise::Message
     human_response? &&
       !private? &&
       !scheduled_touch_message? &&
-      !template_bootstrap_message?
+      !template_bootstrap_message? &&
+      !imported_history_message? &&
+      !stale_external_echo?
   end
 
   def captain_pending_conversation?

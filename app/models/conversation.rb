@@ -73,7 +73,7 @@ class Conversation < ApplicationRecord
   # ConversationBuilder). Such a conversation is open and in his hands: no bot or AI takes it over on creation, and nobody is
   # waiting for a reply yet, because the person has not written.
   attr_accessor :skip_runtime_events, :skip_communication_thread_refresh, :skip_communication_thread_realtime,
-                :communication_thread_event_id, :skip_activity_messages, :started_by_staff
+                :communication_thread_event_id, :skip_activity_messages, :started_by_staff, :historical_import
 
   validates :account_id, presence: true
   validates :inbox_id, presence: true
@@ -400,7 +400,7 @@ class Conversation < ApplicationRecord
   end
 
   def ensure_waiting_since
-    self.waiting_since = created_at unless started_by_staff
+    self.waiting_since = created_at unless started_by_staff || historical_resolved_conversation?
   end
 
   def validate_additional_attributes
@@ -460,10 +460,14 @@ class Conversation < ApplicationRecord
     additional_attributes&.dig('outbound_campaign_id').present? || additional_attributes&.dig(:outbound_campaign_id).present?
   end
 
-  # A conversation created closed on purpose (a campaign or an automated notification) keeps its status on creation, even
-  # in an inbox with an active bot that would otherwise start every new conversation as pending.
+  # A conversation created closed on purpose (a campaign, an automated notification, or a historical import) keeps its
+  # status on creation, even in an inbox with an active bot that would otherwise start every new conversation as pending.
   def outbound_resolved_conversation?
-    resolved? && (outbound_campaign_conversation? || automated_outbound_conversation?)
+    resolved? && (outbound_campaign_conversation? || automated_outbound_conversation? || historical_import == true)
+  end
+
+  def historical_resolved_conversation?
+    resolved? && historical_import == true
   end
 
   def notify_conversation_creation

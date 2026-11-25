@@ -42,6 +42,7 @@ RSpec.describe Channels::WhatsappWeb::MessageUpdateBackfillJob do
           remoteJid: '15551234567@s.whatsapp.net',
           fromMe: true
         },
+        messageTimestamp: Time.current.to_i,
         message: {
           conversation: 'Sent from the phone'
         }
@@ -134,5 +135,81 @@ RSpec.describe Channels::WhatsappWeb::MessageUpdateBackfillJob do
     end.not_to have_enqueued_job(described_class)
 
     expect(Rails.logger).to have_received(:warn).with(/messages.update backfill stopped.*provider validation/i)
+  end
+
+  it 'rejects stale provider messages older than LIVE_BACKFILL_MAX_AGE without importing or retrying' do
+    channel.update!(created_at: 30.days.ago)
+    expect(provider_service).to receive(:fetch_message_by_source_id).and_return(
+      {
+        'key' => { 'id' => 'WA_BACKFILL_STALE_10D', 'remoteJid' => '15559990000@s.whatsapp.net', 'fromMe' => true },
+        'messageTimestamp' => 10.days.ago.to_i,
+        'message' => { 'conversation' => 'Migrated 10 days ago' }
+      }
+    )
+
+    expect do
+      described_class.perform_now(
+        channel.id,
+        { 'keyId' => 'WA_BACKFILL_STALE_10D', 'remoteJid' => '15559990000@s.whatsapp.net', 'fromMe' => true, 'status' => 'SERVER_ACK' },
+        1
+      )
+    end.not_to have_enqueued_job(described_class)
+
+    expect(channel.inbox.messages.find_by(source_id: 'WA_BACKFILL_STALE_10D')).to be_nil
+    expect(channel.inbox.conversations.count).to eq(1)
+  end
+
+  it 'rejects provider messages with missing messageTimestamp without importing or retrying' do
+    expect(provider_service).to receive(:fetch_message_by_source_id).and_return(
+      {
+        'key' => { 'id' => 'WA_BACKFILL_NO_TS', 'remoteJid' => '15559990001@s.whatsapp.net', 'fromMe' => true },
+        'message' => { 'conversation' => 'No timestamp' }
+      }
+    )
+
+    expect do
+      described_class.perform_now(
+        channel.id,
+        { 'keyId' => 'WA_BACKFILL_NO_TS', 'remoteJid' => '15559990001@s.whatsapp.net', 'fromMe' => true, 'status' => 'SERVER_ACK' },
+        1
+      )
+    end.not_to have_enqueued_job(described_class)
+
+    expect(channel.inbox.messages.find_by(source_id: 'WA_BACKFILL_NO_TS')).to be_nil
+  end
+
+  it 'rejects provider messages predating channel.created_at while allowing fresh echoes when channel.created_at is nil' do
+    channel.update!(created_at: 2.minutes.ago)
+    expect(provider_service).to receive(:fetch_message_by_source_id).and_return(
+      {
+        'key' => { 'id' => 'WA_BACKFILL_PRE_CHANNEL', 'remoteJid' => '15559990002@s.whatsapp.net', 'fromMe' => true },
+        'messageTimestamp' => 5.minutes.ago.to_i,
+        'message' => { 'conversation' => 'Before channel existed' }
+      }
+    )
+
+    described_class.perform_now(
+      channel.id,
+      { 'keyId' => 'WA_BACKFILL_PRE_CHANNEL', 'remoteJid' => '15559990002@s.whatsapp.net', 'fromMe' => true, 'status' => 'READ' }
+    )
+    expect(channel.inbox.messages.find_by(source_id: 'WA_BACKFILL_PRE_CHANNEL')).to be_nil
+
+    allow(channel).to receive(:created_at).and_return(nil)
+    fresh_ts = 2.minutes.ago.to_i
+    expect(provider_service).to receive(:fetch_message_by_source_id).and_return(
+      {
+        'key' => { 'id' => 'WA_BACKFILL_NIL_CHANNEL_TS', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => true },
+        'messageTimestamp' => fresh_ts,
+        'message' => { 'conversation' => 'Fresh phone echo' }
+      }
+    )
+
+    described_class.perform_now(
+      channel.id,
+      { 'keyId' => 'WA_BACKFILL_NIL_CHANNEL_TS', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => true, 'status' => 'READ' }
+    )
+    persisted = channel.inbox.messages.find_by!(source_id: 'WA_BACKFILL_NIL_CHANNEL_TS')
+    expect(persisted.created_at.to_i).to eq(fresh_ts)
+    expect(persisted.content_attributes['external_created_at']).to eq(Time.zone.at(fresh_ts).iso8601)
   end
 end
