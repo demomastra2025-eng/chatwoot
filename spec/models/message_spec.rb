@@ -1801,5 +1801,102 @@ RSpec.describe Message do
 
       expect(conv.reload.last_activity_at).to be_within(1.second).of(newer_db_time)
     end
+
+    it 'R2 P2-5: evaluates prior_eligible_first_reply_exists? in 1 SQL query across 10,000 automated User messages and honours all exclusions' do
+      operator = create(:user, account: account, role: :agent)
+      assistant = create(:captain_assistant, account: account)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, first_reply_created_at: nil)
+      now = Time.current.change(usec: 0)
+      base_row = {
+        account_id: account.id, inbox_id: inbox.id, conversation_id: conv.id,
+        message_type: described_class.message_types[:outgoing], content_type: described_class.content_types[:text],
+        private: false, sender_type: 'User', sender_id: operator.id,
+        content: 'Auto', additional_attributes: {}, created_at: now - 2.hours, updated_at: now - 2.hours
+      }
+      rows = Array.new(10_000) do |idx|
+        base_row.merge(content_attributes: { automation_rule_id: 1 }, created_at: now - 2.hours + (idx % 60).seconds)
+      end
+      described_class.insert_all!(rows) # rubocop:disable Rails/SkipsModelValidations
+      described_class.where(conversation_id: conv.id).where('id % 2 = 0')
+                     .update_all("content_attributes = '{\"automation_rule_id\": 1}'::json") # rubocop:disable Rails/SkipsModelValidations
+      stale_echo_ca = { external_echo: true, external_created_at: 25.minutes.ago.iso8601, whatsapp_ingested_at: now.iso8601(6) }
+      described_class.insert_all!([ # rubocop:disable Rails/SkipsModelValidations
+                                    base_row.merge(content_attributes: { touch_id: 9 }),
+                                    base_row.merge(content_attributes: {}, additional_attributes: { touch_id: 9 }),
+                                    base_row.merge(content_attributes: {}, additional_attributes: { campaign_id: 5 }),
+                                    base_row.merge(content_attributes: { imported_history: true }),
+                                    base_row.merge(content_attributes: {}, private: true),
+                                    base_row.merge(content_attributes: {}, sender_type: 'Captain::Assistant', sender_id: assistant.id),
+                                    base_row.merge(content_attributes: stale_echo_ca, sender_type: nil, sender_id: nil)
+                                  ])
+
+      candidate = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator,
+                                      content: 'Real human reply', created_at: now)
+      queries = []
+      subscriber = lambda do |_name, _start, _finish, _id, payload|
+        sql = payload[:sql].to_s
+        queries << sql unless payload[:name] == 'SCHEMA' || sql.match?(/\A(BEGIN|COMMIT|SAVEPOINT|RELEASE)/i)
+      end
+      result = nil
+      ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+        result = candidate.send(:prior_eligible_first_reply_exists?)
+      end
+
+      expect(result).to be(false)
+      expect(queries.size).to eq(1)
+
+      candidate.skip_send_reply = true
+      candidate.save!
+      expect(conv.reload.first_reply_created_at).to be_within(1.second).of(now)
+    end
+
+    it 'R2 P2-6a: records first_reply_created_at and dispatches FIRST_REPLY_CREATED once when two User replies commit before after_commit' do
+      agent_one = create(:user, account: account, role: :agent)
+      agent_two = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, first_reply_created_at: nil)
+      first_reply_events = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, *args|
+        first_reply_events << event_name if event_name == Events::Types::FIRST_REPLY_CREATED
+        orig.call(event_name, *args)
+      end
+
+      reply_one = nil
+      described_class.transaction do
+        reply_one = create(:message, account: account, inbox: inbox, conversation: conv,
+                                     message_type: :outgoing, sender: agent_one, content: 'Simultaneous 1', skip_send_reply: true)
+        create(:message, account: account, inbox: inbox, conversation: conv,
+                         message_type: :outgoing, sender: agent_two, content: 'Simultaneous 2', skip_send_reply: true)
+      end
+
+      conv.reload
+      expect(conv.first_reply_created_at).to be_within(1.second).of(reply_one.created_at)
+      expect(conv.waiting_since).to be_nil
+      expect(first_reply_events.size).to eq(1)
+    end
+
+    it 'R2 P2-6b: records first_reply_created_at even when the later committed reply runs dispatch_create_events before the earlier reply' do
+      agent_one = create(:user, account: account, role: :agent)
+      agent_two = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, first_reply_created_at: nil)
+      r1 = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing,
+                            sender: agent_one, content: 'Earlier', skip_runtime_events: true, skip_send_reply: true)
+      r2 = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing,
+                            sender: agent_two, content: 'Later', skip_runtime_events: true, skip_send_reply: true)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: conv.created_at) # rubocop:disable Rails/SkipsModelValidations
+
+      first_reply_events = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, *args|
+        first_reply_events << event_name if event_name == Events::Types::FIRST_REPLY_CREATED
+        orig.call(event_name, *args)
+      end
+
+      described_class.find(r2.id).send(:dispatch_create_events)
+      described_class.find(r1.id).send(:dispatch_create_events)
+
+      conv.reload
+      expect(conv.first_reply_created_at).to be_within(1.second).of(r1.created_at)
+      expect(conv.waiting_since).to be_nil
+      expect(first_reply_events.size).to eq(1)
+    end
   end
 end

@@ -35,7 +35,10 @@ class WhatsappWeb::HistoryImportService
   def normalized_records
     Array.wrap(records)
          .map { |record| record.to_h.deep_symbolize_keys }
-         .sort_by { |record| Whatsapp::ProviderTimestamp.normalize(record[:messageTimestamp] || record.dig(:message, :messageTimestamp)).to_i }
+         .sort_by do |record|
+           ts = record_normalized_timestamp(record)
+           ts ? [0, ts] : [1, 0]
+         end
   end
 
   def import_record(record)
@@ -46,17 +49,24 @@ class WhatsappWeb::HistoryImportService
     return unless meta
     return handle_existing_history_message(meta[:source_id]) if duplicate_message?(meta[:source_id])
 
-    payload_ctx = prepare_record_content_and_media(record, source_id: meta[:source_id])
-    sync_contact_and_persist_message(record, meta, payload_ctx) if payload_ctx
+    import_new_history_record(record, meta)
   rescue ActiveRecord::RecordNotUnique
-    handle_existing_history_message(meta ? meta[:source_id] : nil)
+    handle_existing_history_message(meta&.[](:source_id))
+  end
+
+  def import_new_history_record(record, meta)
+    provider_time = provider_message_time(record)
+    return if provider_time.nil? && !existing_conversation_for_record?(meta)
+
+    payload_ctx = prepare_record_content_and_media(record, source_id: meta[:source_id])
+    sync_contact_and_persist_message(record, meta, payload_ctx.merge(provider_time: provider_time)) if payload_ctx
   end
 
   def sync_contact_and_persist_message(record, meta, payload_ctx)
     contact_inbox = resolve_history_contact_inbox(record, meta)
     return if contact_inbox.blank?
+    return unless persist_imported_message!(contact_inbox, record, meta, payload_ctx)
 
-    persist_imported_message!(contact_inbox, record, meta, payload_ctx)
     contact_inbox
   end
 
@@ -82,7 +92,7 @@ class WhatsappWeb::HistoryImportService
     return if source_id.blank?
 
     existing = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
-    WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(existing, consume: true) if existing.present?
+    WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(existing, consume: false) if existing.present?
     nil
   end
 
@@ -124,22 +134,22 @@ class WhatsappWeb::HistoryImportService
   end
 
   def persist_imported_message!(contact_inbox, record, meta, payload_ctx)
-    provider_time = provider_message_time(record)
+    provider_time = payload_ctx.key?(:provider_time) ? payload_ctx[:provider_time] : provider_message_time(record)
     conversation = find_or_create_conversation(contact_inbox, provider_time, outgoing: meta[:from_me])
+    return false if conversation.blank?
+
     message = build_message(conversation, contact_inbox, record, meta: meta, payload_ctx: payload_ctx.merge(provider_time: provider_time))
     attach_history_payload(message, payload_ctx[:attachment_payload], payload_ctx[:attachment_file]) unless payload_ctx[:revoked]
     message.save!
     finalize_pending_revoke_or_reply_reference!(message, record, source_id: meta[:source_id], revoked: payload_ctx[:revoked])
+    true
   end
 
   def finalize_pending_revoke_or_reply_reference!(message, record, source_id:, revoked:)
-    if revoked
-      pending_revoke_cache(source_id).consume
-      return
-    end
+    return if revoked
 
     if pending_revoke?(source_id)
-      WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: true)
+      WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: false)
       return
     end
 
@@ -253,12 +263,17 @@ class WhatsappWeb::HistoryImportService
   end
 
   def restore_history_reply_reference!(message, reply_to:)
-    return if reply_to.blank?
-    return if message.content_attributes.to_h['in_reply_to_external_id'].present?
+    return if reply_to.blank? || message.content_attributes.to_h['in_reply_to_external_id'].present?
 
-    content_attributes = message.content_attributes.to_h.deep_stringify_keys.merge('in_reply_to_external_id' => reply_to)
-    message.update_columns(content_attributes: content_attributes, updated_at: message.updated_at)
-    message.content_attributes = content_attributes
+    (message.changed? ? message.reload : message).with_lock do
+      current_attrs = message.content_attributes.to_h.deep_stringify_keys
+      next if current_attrs['deleted'] == true || current_attrs['in_reply_to_external_id'].present?
+
+      updated_attrs = current_attrs.merge('in_reply_to_external_id' => reply_to)
+      message.update_columns(content_attributes: updated_attrs, updated_at: message.updated_at) # rubocop:disable Rails/SkipsModelValidations
+      message.assign_attributes(content_attributes: updated_attrs)
+      message.clear_attribute_changes(['content_attributes'])
+    end
   end
 
   def extract_text(record)
@@ -634,8 +649,43 @@ class WhatsappWeb::HistoryImportService
     raw_message(record).keys.first || record[:message].to_h.deep_symbolize_keys.keys.first || 'unknown'
   end
 
+  def record_normalized_timestamp(record)
+    Whatsapp::ProviderTimestamp.normalize(record[:messageTimestamp]) ||
+      Whatsapp::ProviderTimestamp.normalize(record[:message].is_a?(Hash) ? record[:message][:messageTimestamp] : nil)
+  end
+
   def provider_message_time(record)
-    Whatsapp::ProviderTimestamp.time(record[:messageTimestamp] || record.dig(:message, :messageTimestamp))
+    timestamp = record_normalized_timestamp(record)
+    Time.zone.at(timestamp) if timestamp.present?
+  rescue ArgumentError, RangeError
+    nil
+  end
+
+  def existing_conversation_for_record?(meta)
+    source_ids, phone_numbers = candidate_contact_lookup_keys(meta[:key])
+    ci_pairs = channel.inbox.contact_inboxes.where(source_id: source_ids).pluck(:id, :contact_id)
+    contact_ids = ci_pairs.map(&:last)
+    contact_ids.concat(channel.account.contacts.where(phone_number: phone_numbers).pluck(:id)) if phone_numbers.any?
+    inbox_convs = channel.inbox.conversations
+    inbox_convs.where(contact_inbox_id: ci_pairs.map(&:first)).or(inbox_convs.where(contact_id: contact_ids.uniq)).exists?
+  end
+
+  def candidate_contact_lookup_keys(key)
+    jids = [key[:remoteJid], key[:remoteJidAlt], key[:remoteLid]].filter_map { |v| v.to_s.presence }.uniq
+    source_ids = []
+    phone_numbers = []
+    jids.each { |jid| append_lookup_keys_for_jid(jid, source_ids, phone_numbers) }
+    [source_ids.uniq, phone_numbers.uniq]
+  end
+
+  def append_lookup_keys_for_jid(jid, source_ids, phone_numbers)
+    return source_ids << jid if jid.end_with?('@g.us', '@lid')
+
+    digits = jid.split('@').first.to_s.gsub(/\D/, '')
+    return if digits.blank? || digits == '0'
+
+    source_ids << digits
+    phone_numbers << "+#{digits}"
   end
 
   def message_time_for(record)

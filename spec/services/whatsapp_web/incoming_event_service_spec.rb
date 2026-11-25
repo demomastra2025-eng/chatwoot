@@ -1560,7 +1560,7 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       expect(msg.content_attributes).to include('deleted' => true)
       expect(msg.content_attributes['history_attachment']).to be_nil
       expect(msg.attachments).to be_empty
-      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: 'p1-2-del-before-hist').peek).to be_nil
+      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: 'p1-2-del-before-hist').peek).to eq('1')
     ensure
       Redis::Alfred.scan_each(match: 'WHATSAPP_WEB_PENDING_MESSAGE_*') { |key| Redis::Alfred.delete(key) }
     end
@@ -1682,6 +1682,173 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       direct_msg = channel.inbox.messages.find_by!(source_id: 'p2b-direct-undated')
       expect(direct_msg.content_attributes['external_created_at']).to be_nil
       expect(conv.reload.last_activity_at).to be_within(1.second).of(old_activity)
+    end
+
+    it 'R2 P1-1a: retains pending revoke tombstone past 601 seconds and skips media download on delayed history import' do
+      base_time = Time.current.change(usec: 0)
+      channel.update!(created_at: base_time - 2.days, history_lookback_days: 45)
+      media_fetch_calls = 0
+      provider = channel.provider_service
+      allow(channel).to receive(:provider_service).and_return(provider)
+      allow(provider).to receive(:fetch_message_media) do
+        media_fetch_calls += 1
+        { base64: Base64.strict_encode64("\x89PNG\r\n\x1a\nsecret"), mimetype: 'image/png', fileName: 'secret.png' }
+      end
+
+      travel_to(base_time) do
+        described_class.new(
+          channel: channel,
+          payload: {
+            event: 'messages.delete',
+            data: { id: 'r2-p1-1-601s', remoteJid: '15554001001@s.whatsapp.net', fromMe: true }
+          }.with_indifferent_access
+        ).perform
+      end
+
+      redis_key = format(Redis::Alfred::WHATSAPP_WEB_PENDING_MESSAGE_REVOKE, inbox_id: channel.inbox.id, source_id: 'r2-p1-1-601s')
+      ttl_seconds = $alfred.with { |conn| conn.ttl(redis_key) } # rubocop:disable Style/GlobalVars
+      expect(ttl_seconds).to be >= 45.days.to_i
+
+      travel_to(base_time + 601.seconds) do
+        described_class.new(
+          channel: channel,
+          payload: {
+            event: 'messages.upsert',
+            data: {
+              key: { id: 'r2-p1-1-601s', remoteJid: '15554001001@s.whatsapp.net', fromMe: true },
+              messageTimestamp: (base_time - 1.hour).to_i,
+              message: { imageMessage: { caption: 'Leaked after 601s', mimetype: 'image/png', url: 'https://mmg.whatsapp.net/s.enc', mediaKey: 'abc' } }
+            }
+          }.with_indifferent_access
+        ).perform
+      end
+
+      persisted = channel.inbox.messages.find_by!(source_id: 'r2-p1-1-601s').reload
+      expect(media_fetch_calls).to eq(0)
+      expect(persisted.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes).to include('deleted' => true)
+      expect(persisted.attachments).to be_empty
+    ensure
+      Redis::Alfred.scan_each(match: 'WHATSAPP_WEB_PENDING_MESSAGE_*') { |key| Redis::Alfred.delete(key) }
+    end
+
+    it 'R2 P1-1b: performs zero media downloads in the losing RecordNotUnique worker when two history imports race after revoke' do
+      WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'r2-p1-1-race')
+      record = {
+        key: { id: 'r2-p1-1-race', remoteJid: '15554001002@s.whatsapp.net', fromMe: true },
+        messageTimestamp: 1.hour.ago.to_i,
+        message: { imageMessage: { caption: 'Revoked race caption', mimetype: 'image/png', url: 'https://mmg.whatsapp.net/race.enc', mediaKey: 'k1' } }
+      }
+      winner = WhatsappWeb::HistoryImportService.new(channel: channel, records: [record])
+      loser = WhatsappWeb::HistoryImportService.new(channel: channel, records: [record])
+      loser_media_calls = 0
+
+      allow(loser).to receive(:prepare_attachment_file).and_wrap_original do |orig, *args, **kwargs|
+        loser_media_calls += 1
+        orig.call(*args, **kwargs)
+      end
+      winner_ran = false
+      allow(loser).to receive(:prepare_record_content_and_media).and_wrap_original do |orig, *args, **kwargs|
+        unless winner_ran
+          winner_ran = true
+          winner.perform
+        end
+        orig.call(*args, **kwargs)
+      end
+
+      loser.perform
+
+      persisted = channel.inbox.messages.find_by!(source_id: 'r2-p1-1-race').reload
+      expect(loser_media_calls).to eq(0)
+      expect(persisted.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes).to include('deleted' => true)
+    ensure
+      Redis::Alfred.scan_each(match: 'WHATSAPP_WEB_PENDING_MESSAGE_*') { |key| Redis::Alfred.delete(key) }
+    end
+
+    it 'R2 P1-2: does not clobber deleted=true or resurrect history_attachment when soft_delete! races before restore_history_reply_reference!' do
+      provider = channel.provider_service
+      allow(channel).to receive(:provider_service).and_return(provider)
+      allow(provider).to receive(:prefer_provider_media_for_history?).and_return(true)
+      allow(provider).to receive(:fetch_message_media).and_return({ unavailable: true })
+      allow(provider).to receive(:fetch_message_by_source_id).and_return(nil)
+      importer = WhatsappWeb::HistoryImportService.new(
+        channel: channel,
+        records: [{
+          key: { id: 'r2-p1-2-quote', remoteJid: '15554002001@s.whatsapp.net', fromMe: false },
+          messageTimestamp: 1.hour.ago.to_i,
+          message: {
+            imageMessage: {
+              mimetype: 'image/jpeg',
+              url: 'https://example.com/deleted-secret.jpg',
+              contextInfo: { stanzaId: 'missing-quoted-stanza-99' }
+            }
+          }
+        }]
+      )
+
+      saw_stale_history_attachment = false
+      allow(importer).to receive(:restore_history_reply_reference!).and_wrap_original do |orig, in_memory_msg, **kwargs|
+        saw_stale_history_attachment = in_memory_msg.content_attributes.to_h.key?('history_attachment')
+        separate_ar_instance = Message.find(in_memory_msg.id)
+        WhatsappWeb::MessageSoftDeleteService.soft_delete!(separate_ar_instance)
+        orig.call(in_memory_msg, **kwargs)
+      end
+
+      importer.perform
+
+      reloaded = channel.inbox.messages.find_by!(source_id: 'r2-p1-2-quote').reload
+      expect(saw_stale_history_attachment).to be(true)
+      expect(reloaded.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(reloaded.content_attributes['deleted']).to be(true)
+      expect(reloaded.content_attributes).not_to have_key('history_attachment')
+      expect(reloaded.content_attributes['in_reply_to_external_id']).to be_nil
+    end
+
+    it 'R2 P2-3: blocks plain outgoing upserts with messageTimestamp={} or false or empty string from entering the live path' do
+      expect(Channels::WhatsappWeb::OutgoingEchoJob).not_to receive(:set)
+      expect(WhatsappWeb::IncomingMessageService).not_to receive(:new)
+
+      [{}, false, ''].each_with_index do |bad_ts, idx|
+        described_class.new(
+          channel: channel,
+          payload: {
+            event: 'messages.upsert',
+            data: {
+              key: { id: "r2-p2-3-bad-#{idx}", remoteJid: '15554003001@s.whatsapp.net', fromMe: true },
+              messageTimestamp: bad_ts,
+              message: { conversation: "Invalid ts #{idx}" }
+            }
+          }
+        ).perform
+      end
+
+      expect(channel.inbox.messages.where("source_id LIKE 'r2-p2-3-bad-%'")).to be_empty
+      expect(channel.inbox.conversations.joins(:contact).where(contacts: { phone_number: '+15554003001' })).to be_empty
+    end
+
+    it 'R2 P2-4: skips undated history records for a brand-new contact without conversations instead of fabricating Time.current' do
+      provider = instance_double(
+        WhatsappWeb::Providers::EvolutionService,
+        fetch_messages: {
+          'messages' => {
+            'pages' => 1,
+            'records' => [
+              { 'key' => { 'id' => 'r2-p2-4-undated-new', 'remoteJid' => '15554004001@s.whatsapp.net', 'fromMe' => false },
+                'message' => { 'conversation' => 'Undated history for brand-new contact' } }
+            ]
+          }
+        }
+      )
+      allow(channel).to receive(:provider_service).and_return(provider)
+      allow(channel).to receive(:record_incremental_sync!)
+      allow(channel).to receive(:preferred_history_sync_mode).and_return('incremental')
+
+      result = WhatsappWeb::HistorySyncService.new(channel: channel, mode: 'incremental').perform
+
+      expect(result).to eq(messages_imported: 0, contacts_touched: 0)
+      expect(channel.inbox.messages.find_by(source_id: 'r2-p2-4-undated-new')).to be_nil
+      expect(channel.inbox.conversations.joins(:contact).where(contacts: { phone_number: '+15554004001' })).to be_empty
     end
   end
 end

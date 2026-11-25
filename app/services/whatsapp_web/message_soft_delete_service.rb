@@ -4,7 +4,11 @@ class WhatsappWeb::MessageSoftDeleteService
     return if inbox.blank? || normalized_source_id.blank?
 
     # Write tombstone before DB lookup so concurrent OutgoingEchoJob cannot commit an undeleted message unobserved.
-    cache = WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: inbox.id, source_id: normalized_source_id)
+    cache = WhatsappWeb::PendingMessageRevokeCache.new(
+      inbox_id: inbox.id,
+      source_id: normalized_source_id,
+      ttl: WhatsappWeb::PendingMessageRevokeCache.ttl_for(inbox)
+    )
     cache.write
 
     message = Message.find_by(source_id: normalized_source_id, inbox_id: inbox.id)

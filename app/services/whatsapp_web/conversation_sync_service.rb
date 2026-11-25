@@ -4,6 +4,7 @@ class WhatsappWeb::ConversationSyncService
   def perform
     existing_conversation = latest_contact_conversation
     return sync_existing_conversation(existing_conversation) if existing_conversation.present?
+    return if historical_resolved_status? && activity_at.blank?
 
     contact_inbox.with_lock do
       existing_conversation = latest_contact_conversation

@@ -27,8 +27,7 @@ class Channels::WhatsappWeb::OutgoingEchoJob < ApplicationJob
   def stale_unpersisted_echo?(channel, params)
     return false if echo_message_persisted?(channel, params)
 
-    raw_ts = params[:messageTimestamp] || params.dig(:message, :messageTimestamp)
-    stale_echo_timestamp?(channel, raw_ts)
+    stale_echo_timestamp?(channel, params)
   end
 
   def echo_message_persisted?(channel, params)
@@ -36,22 +35,32 @@ class Channels::WhatsappWeb::OutgoingEchoJob < ApplicationJob
     source_id.present? && Message.exists?(source_id: source_id, inbox_id: channel.inbox.id)
   end
 
-  def stale_echo_timestamp?(channel, raw_ts)
-    return false if raw_ts.blank?
-
-    msg_time = Whatsapp::ProviderTimestamp.time(raw_ts)
-    return true if msg_time.blank?
+  def stale_echo_timestamp?(channel, params)
+    msg_time = extract_echo_time(params)
+    return supplied_echo_timestamp?(params) if msg_time.blank?
 
     msg_time < WhatsappWeb::IncomingEventService::LIVE_ECHO_MAX_AGE.ago ||
       (channel.created_at.present? && msg_time < channel.created_at.change(usec: 0))
   end
 
   def route_stale_echo(channel, params)
-    raw_ts = params[:messageTimestamp] || params.dig(:message, :messageTimestamp)
-    msg_time = Whatsapp::ProviderTimestamp.time(raw_ts)
+    msg_time = extract_echo_time(params)
     return if msg_time.blank? || pre_channel_outside_lookback?(channel, msg_time)
 
     WhatsappWeb::HistoryImportService.new(channel: channel, records: [params]).perform
+  end
+
+  def extract_echo_time(params)
+    Whatsapp::ProviderTimestamp.time(params[:messageTimestamp]) ||
+      Whatsapp::ProviderTimestamp.time(nested_echo_timestamp(params))
+  end
+
+  def supplied_echo_timestamp?(params)
+    !params[:messageTimestamp].nil? || !nested_echo_timestamp(params).nil?
+  end
+
+  def nested_echo_timestamp(params)
+    params[:message].is_a?(Hash) ? params[:message][:messageTimestamp] : nil
   end
 
   def pre_channel_outside_lookback?(channel, msg_time)

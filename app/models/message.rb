@@ -74,6 +74,65 @@ class Message < ApplicationRecord
     "(CASE WHEN (#{reference} #>> '{}') IS JSON OBJECT THEN (#{reference} #>> '{}')::jsonb ELSE '{}'::jsonb END)"
   end
 
+  def self.jsonb_blank_sql(jsonb_expr, key)
+    "((#{jsonb_expr} -> '#{key}') IS NULL OR (#{jsonb_expr} -> '#{key}') IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
+      "OR BTRIM(COALESCE(#{jsonb_expr} ->> '#{key}', '')) = '')"
+  end
+
+  def self.jsonb_present_sql(jsonb_expr, key)
+    "((#{jsonb_expr} -> '#{key}') IS NOT NULL AND (#{jsonb_expr} -> '#{key}') NOT IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
+      "AND BTRIM(COALESCE(#{jsonb_expr} ->> '#{key}', '')) <> '')"
+  end
+
+  def self.parsed_attribute_epoch_sql(raw_expr, now_epoch)
+    min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
+    max_ts = now_epoch + 86_400
+    <<~SQL.squish
+      (CASE
+        WHEN #{raw_expr} ~ '^\d{1,12}$' AND (#{raw_expr}::bigint) BETWEEN #{min_ts} AND #{max_ts}
+          THEN (#{raw_expr}::bigint)::double precision
+        WHEN #{raw_expr} ~ '^\d{13,15}$' AND ((#{raw_expr}::bigint) / 1000) BETWEEN #{min_ts} AND #{max_ts}
+          THEN ((#{raw_expr}::bigint) / 1000)::double precision
+        WHEN #{raw_expr} IS NOT NULL AND #{raw_expr} <> '' AND pg_input_is_valid(#{raw_expr}, 'timestamptz') AND isfinite(#{raw_expr}::timestamptz)
+          THEN EXTRACT(EPOCH FROM (#{raw_expr}::timestamptz))
+        ELSE NULL
+      END)
+    SQL
+  end
+
+  def self.eligible_first_reply_sql(table_alias = table_name, now: Time.current)
+    quoted = connection.quote_table_name(table_alias)
+    content = attributes_object_sql('content_attributes', table_alias)
+    additional = attributes_object_sql('additional_attributes', table_alias)
+    echo = jsonb_present_sql(content, 'external_echo')
+    non_automated = eligible_first_reply_non_automated_sql(content, additional)
+    fresh_echo = eligible_first_reply_fresh_echo_sql(content, echo, now.to_f)
+
+    <<~SQL.squish
+      (#{quoted}.message_type = #{message_types[:outgoing]}
+        AND #{quoted}.private = FALSE
+        AND ((#{quoted}.sender_type = 'User' AND #{quoted}.sender_id IS NOT NULL) OR #{echo})
+        AND #{non_automated}
+        AND #{fresh_echo})
+    SQL
+  end
+
+  def self.eligible_first_reply_non_automated_sql(content, additional)
+    <<~SQL.squish
+      LOWER(BTRIM(COALESCE(#{content} ->> 'imported_history', ''))) NOT IN ('true', '1', 't', 'yes', 'y', 'on')
+      AND #{jsonb_blank_sql(content, 'automation_rule_id')}
+      AND #{jsonb_blank_sql(additional, 'campaign_id')}
+      AND #{jsonb_blank_sql(content, 'touch_id')}
+      AND #{jsonb_blank_sql(additional, 'touch_id')}
+    SQL
+  end
+
+  def self.eligible_first_reply_fresh_echo_sql(content, echo, now_epoch)
+    ext_epoch = parsed_attribute_epoch_sql("(#{content} ->> 'external_created_at')", now_epoch.to_i)
+    ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} ->> 'whatsapp_ingested_at')", now_epoch.to_i)}, #{now_epoch})"
+    "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}.0))"
+  end
+
   # SQL for a public message that is the person's own activity in the chat: a message from the person, or a reply of a
   # human (a user, or an echo of the native app). What the system sends on its own is not: touches (reminders and
   # follow-ups), automation actions, campaigns and confirmation requests, even when a user stands as their sender, nor
@@ -405,18 +464,21 @@ class Message < ApplicationRecord
   end
 
   def prior_eligible_first_reply_exists?
-    conversation.messages.outgoing
-                .without_imported_history
-                .where.not(id: id)
-                .where.not(sender_type: 'Captain::Assistant')
-                .where.not(private: true)
-                .where("(additional_attributes->'campaign_id') is null")
-                .find_each(batch_size: 50)
-                .any? { |msg| msg.send(:first_reply_eligible_message?) }
+    prior_eligible_first_reply_scope.exists?
+  end
+
+  def prior_eligible_first_reply_scope
+    scope = conversation.messages.reorder(nil).where(self.class.eligible_first_reply_sql(now: Time.current))
+    if id.present?
+      cutoff_sql = 'COALESCE((SELECT self_msg.created_at FROM messages self_msg WHERE self_msg.id = :self_id), :created_at)'
+      return scope.where("(messages.created_at, messages.id) < (#{cutoff_sql}, :self_id)",
+                         self_id: id, created_at: created_at || Time.current)
+    end
+    created_at.present? ? scope.where('messages.created_at <= ?', created_at) : scope
   end
 
   def first_reply_eligible_message?
-    human_response? && !private? && !imported_history_message? && !stale_external_echo?
+    human_response? && !private? && !scheduled_touch_message? && !imported_history_message? && !stale_external_echo?
   end
 
   def save_story_info(story_info)
@@ -721,11 +783,11 @@ class Message < ApplicationRecord
     conversation.update(waiting_since: nil) if bot_response? && !preserve_waiting_since
   end
 
-  def clear_waiting_since_allowed?
+  def clear_waiting_since_allowed?(waiting_since = conversation.waiting_since)
     return true unless echo_or_imported_attributes?(content_attributes)
     return false if imported_history_message? || stale_external_echo?
 
-    created_at.blank? || conversation.waiting_since.blank? || created_at >= conversation.waiting_since
+    created_at.blank? || waiting_since.blank? || created_at >= waiting_since
   end
 
   def set_waiting_since_on_incoming_message
@@ -764,12 +826,40 @@ class Message < ApplicationRecord
   def dispatch_create_events
     Rails.configuration.dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
 
-    if valid_first_reply?
+    if claim_first_reply!
       Rails.configuration.dispatcher.dispatch(FIRST_REPLY_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
-      conversation.update(first_reply_created_at: created_at, waiting_since: nil)
     else
       update_waiting_since
     end
+  end
+
+  def claim_first_reply!
+    return false unless valid_first_reply?
+
+    claimed = false
+    Conversation.transaction do
+      acquire_first_reply_advisory_lock!
+      current_first_reply, current_waiting_since = Conversation.where(id: conversation.id).pick(:first_reply_created_at, :waiting_since)
+      if current_first_reply.present?
+        sync_in_memory_conversation_first_reply(current_first_reply, current_waiting_since)
+        next
+      end
+      next unless clear_waiting_since_allowed?(current_waiting_since) && !prior_eligible_first_reply_exists?
+
+      claimed = conversation.update(first_reply_created_at: created_at, waiting_since: nil)
+    end
+    claimed
+  end
+
+  def acquire_first_reply_advisory_lock!
+    sql = self.class.send(:sanitize_sql_array,
+                          ['SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', "first_reply:#{conversation.id}"])
+    Conversation.connection.execute(sql)
+  end
+
+  def sync_in_memory_conversation_first_reply(first_reply_at, waiting_since_at)
+    conversation.assign_attributes(first_reply_created_at: first_reply_at, waiting_since: waiting_since_at)
+    conversation.clear_attribute_changes(%i[first_reply_created_at waiting_since])
   end
 
   def dispatch_update_event

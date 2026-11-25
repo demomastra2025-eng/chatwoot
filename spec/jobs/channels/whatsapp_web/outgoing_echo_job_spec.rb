@@ -65,4 +65,22 @@ RSpec.describe Channels::WhatsappWeb::OutgoingEchoJob do
     expect(conv).to be_resolved
     expect(conv.waiting_since).to be_nil
   end
+
+  it 'rejects unpersisted echoes with supplied invalid messageTimestamp ({}, false, empty string) instead of running live IncomingMessageService' do
+    channel = create(:channel_whatsapp_web)
+    expect(WhatsappWeb::IncomingMessageService).not_to receive(:new)
+
+    [{}, false, ''].each_with_index do |bad_ts, idx|
+      described_class.perform_now(
+        channel.id,
+        {
+          'key' => { 'id' => "job-bad-ts-#{idx}", 'remoteJid' => '15556667777@s.whatsapp.net', 'fromMe' => true },
+          'messageTimestamp' => bad_ts,
+          'message' => { 'conversation' => "Invalid job ts #{idx}" }
+        }
+      )
+    end
+
+    expect(channel.inbox.messages.where("source_id LIKE 'job-bad-ts-%'")).to be_empty
+  end
 end

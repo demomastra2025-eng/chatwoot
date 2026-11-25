@@ -1,7 +1,15 @@
 class WhatsappWeb::PendingMessageRevokeCache
-  DEFAULT_TTL = 10.minutes.to_i
+  DEFAULT_TTL = 30.days.to_i
+  MAX_TTL = 3650.days.to_i
 
   pattr_initialize [:inbox_id!, :source_id!, { ttl: DEFAULT_TTL }]
+
+  def self.ttl_for(inbox)
+    channel = inbox&.channel
+    lookback_days = channel.respond_to?(:history_lookback_days) ? channel.history_lookback_days.to_i : 0
+    age_days = channel&.created_at.present? ? [((Time.current - channel.created_at) / 1.day).ceil, 0].max : 0
+    [DEFAULT_TTL, (lookback_days + age_days).days.to_i].max.clamp(DEFAULT_TTL, MAX_TTL)
+  end
 
   def write
     return if inbox_id.blank? || source_id.blank?

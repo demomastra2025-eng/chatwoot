@@ -305,9 +305,8 @@ class WhatsappWeb::IncomingEventService
   end
 
   def dispatch_message_upsert
-    raw_timestamp = raw_upsert_timestamp
-    msg_time = Whatsapp::ProviderTimestamp.time(raw_timestamp)
-    historical_upsert = historical_upsert_event?(raw_timestamp, msg_time)
+    msg_time = upsert_message_time
+    historical_upsert = historical_upsert_event?(msg_time)
 
     return if outside_history_lookback?(msg_time, historical_upsert: historical_upsert)
     return import_historical_upsert_record! if pre_channel_or_append_upsert?(msg_time)
@@ -320,18 +319,27 @@ class WhatsappWeb::IncomingEventService
     append_upsert_sync? || pre_channel_message_time?(msg_time)
   end
 
-  def historical_upsert_event?(raw_timestamp, msg_time)
+  def historical_upsert_event?(msg_time)
     return true if pre_channel_or_append_upsert?(msg_time) || stale_upsert_message_time?(msg_time)
 
-    outgoing_echo_event? && Whatsapp::ProviderTimestamp.invalid_supplied?(raw_timestamp)
+    outgoing_echo_event? && msg_time.nil? && supplied_upsert_timestamp?
   end
 
   def append_upsert_sync?
     (event_data[:upsertType] || payload[:upsertType]).to_s == 'append'
   end
 
-  def raw_upsert_timestamp
-    event_data[:messageTimestamp].presence || event_data.dig(:message, :messageTimestamp)
+  def upsert_message_time
+    Whatsapp::ProviderTimestamp.time(event_data[:messageTimestamp]) ||
+      Whatsapp::ProviderTimestamp.time(nested_upsert_timestamp)
+  end
+
+  def supplied_upsert_timestamp?
+    !event_data[:messageTimestamp].nil? || !nested_upsert_timestamp.nil?
+  end
+
+  def nested_upsert_timestamp
+    event_data[:message].is_a?(Hash) ? event_data[:message][:messageTimestamp] : nil
   end
 
   def stale_upsert_message_time?(msg_time)
@@ -784,10 +792,10 @@ class WhatsappWeb::IncomingEventService
   end
 
   def stale_message_update?(update)
-    raw_timestamp = update[:messageTimestamp] || update.dig(:update, :messageTimestamp)
-    return false if raw_timestamp.blank?
+    nested_ts = update[:update].is_a?(Hash) ? update[:update][:messageTimestamp] : nil
+    return false if update[:messageTimestamp].nil? && nested_ts.nil?
 
-    update_time = Whatsapp::ProviderTimestamp.time(raw_timestamp)
+    update_time = Whatsapp::ProviderTimestamp.time(update[:messageTimestamp]) || Whatsapp::ProviderTimestamp.time(nested_ts)
     return true if update_time.blank?
 
     update_time < LIVE_BACKFILL_MAX_AGE.ago || pre_channel_message_time?(update_time)
