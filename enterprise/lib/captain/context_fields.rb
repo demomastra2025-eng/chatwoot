@@ -639,7 +639,7 @@ class Captain::ContextFields
       ends_at = appointment.ends_at&.in_time_zone(timezone)
 
       appointment.attributes.symbolize_keys.slice(*APPOINTMENT_STATE_ATTRIBUTES).merge(
-        resource_name: appointment.resource&.name,
+        resource_name: appointment.resource&.public_display_name,
         start_date: starts_at&.strftime('%d.%m.%Y'),
         start_time: starts_at&.strftime('%H:%M'),
         end_date: ends_at&.strftime('%d.%m.%Y'),

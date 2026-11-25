@@ -95,14 +95,14 @@ class Captain::Knowledge::Graph::SubgraphQueryService
     return true if matched_nodes.any? { |n| n.node_type.in?(%w[specialist location symptom]) || n.source_type.present? }
 
     (matched_nodes + connected_nodes).any? do |node|
-      attrs = node.attributes_data.to_h
+      attrs = sanitized_value(node.attributes_data).to_h
       attrs['available'] == false || attrs.slice(*RICH_ATTR_KEYS).values.any?(&:present?)
     end
   end
 
   def merge_subgraph_attributes(nodes)
     nodes.each_with_object({}) do |node, acc|
-      node.attributes_data.to_h.each { |k, v| acc[k] = v if v.present? || v == false }
+      sanitized_value(node.attributes_data).to_h.each { |k, v| acc[k] = v if v.present? || v == false }
     end
   end
 
@@ -134,7 +134,7 @@ class Captain::Knowledge::Graph::SubgraphQueryService
   def collect_evidence_response_ids(matched_nodes, edges)
     counts = Hash.new(0)
     matched_nodes.each { |node| node.evidence_response_ids.each { |id| counts[id] += 3 } }
-    edges.each { |edge| counts[edge.evidence_response_id] += 1 if edge.evidence_response_id.present? }
+    edges.each { |edge| edge.evidence_response_ids.each { |id| counts[id] += 1 } }
     counts.sort_by { |id, weight| [-weight, id] }.map(&:first).first(MAX_EVIDENCE_RESPONSES)
   end
 
@@ -150,9 +150,9 @@ class Captain::Knowledge::Graph::SubgraphQueryService
     node_map = (matched_nodes + connected_nodes).index_by(&:id)
     matched_nodes.map do |node|
       {
-        entity_type: node.node_type, canonical_name: node.canonical_name,
-        attributes: node.attributes_data, relations: build_node_relations(node, edges, node_map),
-        conflicts: node.conflicts.presence
+        entity_type: node.node_type, canonical_name: sanitized_value(node.canonical_name),
+        attributes: sanitized_value(node.attributes_data), relations: build_node_relations(node, edges, node_map),
+        conflicts: sanitized_value(node.conflicts).presence
       }.compact
     end
   end
@@ -160,38 +160,51 @@ class Captain::Knowledge::Graph::SubgraphQueryService
   def build_node_relations(node, edges, node_map)
     edges.select { |e| e.source_node_id == node.id || e.target_node_id == node.id }.filter_map do |edge|
       other = node_map[edge.source_node_id == node.id ? edge.target_node_id : edge.source_node_id]
-      next unless other
-
-      {
-        relation: edge.relation_type, direction: edge.source_node_id == node.id ? 'outgoing' : 'incoming',
-        entity_type: other.node_type, entity_name: other.canonical_name,
-        attributes: other.attributes_data.presence, properties: edge.properties.presence
-      }.compact
+      serialize_node_relation(node.id, edge, other) if other
     end
+  end
+
+  def serialize_node_relation(node_id, edge, other)
+    {
+      relation: edge.relation_type, direction: edge.source_node_id == node_id ? 'outgoing' : 'incoming',
+      entity_type: other.node_type, entity_name: sanitized_value(other.canonical_name),
+      attributes: sanitized_value(other.attributes_data).presence, properties: sanitized_value(edge.public_properties).presence
+    }.compact
   end
 
   def collect_conflicts(nodes)
     nodes.uniq(&:id).filter_map do |node|
       next if node.conflicts.empty?
 
-      { node_id: node.id, node_type: node.node_type, canonical_name: node.canonical_name, conflicts: node.conflicts }
+      {
+        node_id: node.id, node_type: node.node_type,
+        canonical_name: sanitized_value(node.canonical_name), conflicts: sanitized_value(node.conflicts)
+      }
     end
   end
 
   def serialize_node(node)
     {
-      id: node.id, type: node.node_type, canonical_name: node.canonical_name,
-      aliases: node.aliases, attributes: node.attributes_data,
-      evidence_response_ids: node.evidence_response_ids, conflicts: node.conflicts.presence
+      id: node.id, type: node.node_type, canonical_name: sanitized_value(node.canonical_name),
+      aliases: sanitized_value(node.aliases), attributes: sanitized_value(node.attributes_data),
+      evidence_response_ids: node.evidence_response_ids, conflicts: sanitized_value(node.conflicts).presence
     }.compact
+  end
+
+  def sanitized_value(value)
+    Captain::Knowledge::Graph::CatalogSyncService.sanitize_attributes(value, scheduling_resources)
+  end
+
+  def scheduling_resources
+    @scheduling_resources ||= @account.scheduling_resources.to_a
   end
 
   def serialize_edge(edge)
     {
-      source_node_id: edge.source_node_id, source_name: edge.source_node.canonical_name,
+      source_node_id: edge.source_node_id, source_name: sanitized_value(edge.source_node.canonical_name),
       relation_type: edge.relation_type, target_node_id: edge.target_node_id,
-      target_name: edge.target_node.canonical_name, evidence_response_id: edge.evidence_response_id,
-      properties: edge.properties.presence
+      target_name: sanitized_value(edge.target_node.canonical_name), evidence_response_id: edge.evidence_response_id,
+      properties: sanitized_value(edge.public_properties).presence
     }.compact
   end
 

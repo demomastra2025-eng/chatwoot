@@ -54,18 +54,24 @@ class Captain::CustomerNoticeService
     - Output only the text of the notice: plain text, no quotes, no markdown, no JSON, no explanation.
   PROMPT
 
-  attr_reader :conversation, :agent, :kind, :reason_label, :source
+  attr_reader :conversation, :account, :agent, :kind, :reason_label, :source
 
   # agent: the agent the notice is attributed to in the events, when one holds the conversation. The notice is a workspace text: its
   # settings and its rendering belong to the account, whoever sends it.
-  def initialize(conversation:, kind:, agent: nil, reason_label: nil, generate: true)
+  def initialize(kind:, conversation: nil, account: nil, agent: nil, reason_label: nil, generate: true, # rubocop:disable Metrics/ParameterLists
+                 customer_messages: nil, customer_language: nil)
     raise ArgumentError, "Unknown notice kind: #{kind}" unless KINDS.include?(kind.to_s)
 
     @conversation = conversation
+    @account = account || conversation&.account
+    raise ArgumentError, 'Conversation or account is required' if @account.blank?
+
     @agent = agent
     @kind = kind.to_s
     @reason_label = reason_label.to_s.squish.presence
     @generation_allowed = generate
+    @provided_customer_messages = customer_messages
+    @provided_customer_language = customer_language
   end
 
   # The final text, or nil when no notice goes out. The model runs at most once per object; a failed model call
@@ -84,10 +90,11 @@ class Captain::CustomerNoticeService
 
   private
 
-  delegate :account, to: :conversation, private: true
-
   def settings
-    @settings ||= Captain::AccountSettings.new(account).section('handoff').fetch(SETTING_KEYS.fetch(kind)).to_h
+    @settings ||= begin
+      fresh_account = account.persisted? ? (Account.find_by(id: account.id) || account) : account
+      Captain::AccountSettings.new(fresh_account).section('handoff').fetch(SETTING_KEYS.fetch(kind)).to_h
+    end
   end
 
   def resolve
@@ -155,15 +162,23 @@ class Captain::CustomerNoticeService
 
   # Public customer messages only, oldest first; never staff replies, private notes or internal reasons.
   def customer_messages
-    @customer_messages ||= begin
-      scope = Captain::Conversation::ControlService.messages_scope(conversation).where(message_type: :incoming, private: false)
-      contents = scope.reorder(created_at: :desc, id: :desc).limit(CONTEXT_MESSAGE_COUNT).pluck(:content)
-      contents.filter_map { |content| content.to_s.squish.truncate(CONTEXT_MESSAGE_LENGTH).presence }.reverse
-    end
+    @customer_messages ||= if @provided_customer_messages
+                             Array(@provided_customer_messages).last(CONTEXT_MESSAGE_COUNT).filter_map do |content|
+                               content.to_s.squish.truncate(CONTEXT_MESSAGE_LENGTH).presence
+                             end
+                           elsif conversation
+                             scope = Captain::Conversation::ControlService.messages_scope(conversation)
+                                                                          .where(message_type: :incoming, private: false)
+                             contents = scope.reorder(created_at: :desc, id: :desc).limit(CONTEXT_MESSAGE_COUNT).pluck(:content)
+                             contents.filter_map { |content| content.to_s.squish.truncate(CONTEXT_MESSAGE_LENGTH).presence }.reverse
+                           else
+                             []
+                           end
   end
 
   def detected_language
-    value = conversation.additional_attributes.to_h[Captain::PatientLanguageDetector::ATTRIBUTE]
+    value = @provided_customer_language.to_s.presence ||
+            conversation&.additional_attributes.to_h[Captain::PatientLanguageDetector::ATTRIBUTE]
     value if Captain::PatientLanguage::NAMES.key?(value)
   end
 
@@ -201,7 +216,7 @@ class Captain::CustomerNoticeService
   def publish(event_name, **extra)
     Llm::EventBus.publish(
       event_name,
-      { feature: 'customer_notice', account_id: account.id, assistant_id: agent&.id, conversation_id: conversation.id,
+      { feature: 'customer_notice', account_id: account.id, assistant_id: agent&.id, conversation_id: conversation&.id,
         kind: kind }.merge(extra)
     )
   rescue StandardError => e

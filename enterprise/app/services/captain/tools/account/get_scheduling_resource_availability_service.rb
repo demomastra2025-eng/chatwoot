@@ -82,11 +82,11 @@ class Captain::Tools::Account::GetSchedulingResourceAvailabilityService < Captai
   def named_slots(payload, resource)
     return payload unless payload[:slots].is_a?(Array)
 
-    payload.merge(slots: payload[:slots].map { |slot| slot.is_a?(Hash) ? { resource_name: resource.name }.merge(slot) : slot })
+    payload.merge(slots: payload[:slots].map { |slot| slot.is_a?(Hash) ? { resource_name: resource.public_display_name }.merge(slot) : slot })
   end
 
   def passed_range_payload(resource)
-    { resource: Scheduling::PayloadBuilder.resource(resource), timezone: resource.timezone, slots: [], total_slots: 0,
+    { resource: Scheduling::PayloadBuilder.public_resource(resource), timezone: resource.timezone, slots: [], total_slots: 0,
       requested_range_status: RANGE_PASSED_STATUS, requested_range_note: range_passed_note('from now, found with search_available_slots.') }
   end
 
@@ -96,7 +96,7 @@ class Captain::Tools::Account::GetSchedulingResourceAvailabilityService < Captai
         account: account, from: range_from, to: range_to, resource_ids: [resource.id],
         service_id: service_id, duration_min: duration_min, limit: parse_limit(limit)
       ).perform
-      return payload.merge(resource: Scheduling::PayloadBuilder.resource(resource), timezone: resource.timezone,
+      return payload.merge(resource: Scheduling::PayloadBuilder.public_resource(resource), timezone: resource.timezone,
                            duration_min: payload[:duration_min] || resource.slot_duration_min)
     end
 

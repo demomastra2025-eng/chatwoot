@@ -9,7 +9,7 @@ module LlmFormatter::Scheduling
       sections << "Ends At: #{@record.ends_at}"
       sections << "Client Name: #{@record.client_name}"
       sections << "Client Phone: #{@record.client_phone.presence || 'Not set'}"
-      sections << "Specialist: #{@record.resource&.name || 'Not set'}"
+      sections << "Specialist: #{@record.resource&.public_display_name || 'Not set'}"
       sections << "Service: #{@record.service_name_snapshot.presence || @record.service&.name || 'Not set'}"
       sections << "Service Amount: #{@record.service_amount}"
       sections << "Company: #{@record.company&.name || 'Not set'}"

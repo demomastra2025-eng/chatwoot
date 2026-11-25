@@ -107,10 +107,14 @@ RSpec.describe Captain::Assistant::HandoffClaim do
     end
   end
 
-  it 'accepts the current authorized handoff and preserves a council handoff without fabricating the tool flag' do
+  it 'accepts the current authorized handoff while preserving substantive text, and preserves council handoff without fabricating the tool flag' do
     response = process('Передала запрос сотруднику.', { captain_v2_handoff_tool_called: true,
                                                         pending_human_handoff: { reason: 'Current authorized handoff' } })
-    expect(response).to include('response' => 'conversation_handoff', 'handoff_tool_called' => true, 'handoff_authorized' => true)
+    expect(response).to include('response' => 'Передала запрос сотруднику.', 'handoff_tool_called' => true, 'handoff_authorized' => true,
+                                'handoff_reason' => 'Current authorized handoff')
+    empty_handoff = process('conversation_handoff', { captain_v2_handoff_tool_called: true,
+                                                      pending_human_handoff: { reason: 'Current authorized handoff' } })
+    expect(empty_handoff).to include('response' => 'conversation_handoff', 'handoff_tool_called' => true, 'handoff_authorized' => true)
     council = process('Передала запрос сотруднику.', { council_handoff: { reason: 'Current unresolved part' } })
     expect(council).to include('response' => 'Передала запрос сотруднику.', 'handoff_tool_called' => false)
     expect(council['council_handoff']).to be_present

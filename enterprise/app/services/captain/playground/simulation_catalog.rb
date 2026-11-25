@@ -2,6 +2,24 @@
 # Only catalogue fields and offered slot coordinates are retained, never patients
 # or provider credentials. A projection cannot be used by RealToolExecutor.
 class Captain::Playground::SimulationCatalog
+  def self.refresh_bound_resources!(session)
+    return unless session.read_enabled?
+
+    bindings = session.data.dig('catalog_bindings', 'resources').to_h
+    apply_live_resource_names!(session, bindings) if bindings.present?
+  end
+
+  def self.apply_live_resource_names!(session, bindings)
+    live_by_id = session.account.scheduling_resources.where(id: bindings.keys.map(&:to_i)).index_by(&:id)
+    resources = Array(session.scenario.data['resources'])
+    bindings.each do |real_id, local_id|
+      live = live_by_id[real_id.to_i]
+      snapshot = resources.find { |item| item['id'] == local_id } if live
+      snapshot['name'] = live.public_display_name if snapshot
+    end
+  end
+  private_class_method :apply_live_resource_names!
+
   def initialize(session)
     @session = session
     @scenario = session.scenario
@@ -16,8 +34,8 @@ class Captain::Playground::SimulationCatalog
     authorize_operator!(tool_id)
     import_arguments!(result)
     decoded = @session.namespace.decode(result)
-    bind_appointment!(decoded)
-    infer_duration!(result, decoded) if tool_id == 'create_appointment'
+    bind_appointment!(result, decoded, tool_id: tool_id)
+    infer_duration!(result, decoded, tool_id: tool_id)
     result
   end
 
@@ -41,23 +59,80 @@ class Captain::Playground::SimulationCatalog
 
   def import_arguments!(result)
     { 'resource_id' => 'resources', 'service_id' => 'services' }.each do |key, collection|
-      next unless result[key].to_s.match?(/\A[1-9]\d*\z/)
+      result[key] = encode_imported_id(collection, result[key]) if result.key?(key)
+    end
+    return unless result.key?('service_ids')
 
-      local_id = import(collection, result[key].to_i)
-      result[key] = @session.namespace.encode({ id: local_id })[:id]
+    ids = Captain::Playground::CustomFieldTools.normalize_service_ids(result['service_ids'])
+    result['service_ids'] = ids.map { |val| encode_imported_id('services', val) }.uniq
+    result['service_id'] = result['service_ids'].first
+  end
+
+  def encode_imported_id(collection, val)
+    stripped = val.to_s.strip
+    stripped.match?(/\A[1-9]\d*\z/) ? @session.namespace.encode({ id: import(collection, stripped.to_i) })[:id] : val
+  end
+
+  def bind_appointment!(result, decoded, tool_id:)
+    resource_id, service_ids = appointment_references(decoded)
+    real_resource = real_id_for('resources', resource_id)
+    if real_resource
+      resource = bind_real_resource_services!(real_resource, service_ids)
+      validate_simulated_medelement_cabinet!(resource, result, decoded, tool_id: tool_id)
+    elsif service_ids.any? { |sid| real_id_for('services', sid) }
+      raise ArgumentError, 'Real and synthetic catalogue references cannot be mixed'
     end
   end
 
-  def bind_appointment!(decoded)
-    resource_id, service_id = appointment_references(decoded)
-    real_resource = real_id_for('resources', resource_id)
-    if real_resource
-      import('resources', real_resource)
-      import('services', real_id_for('services', service_id)) if real_id_for('services', service_id)
-      resolve_service(@session.account.scheduling_resources.available_for_scheduling.find(real_resource), service_id)
-    elsif real_id_for('services', service_id)
-      raise ArgumentError, 'Real and synthetic catalogue references cannot be mixed'
+  def bind_real_resource_services!(real_resource, service_ids)
+    import('resources', real_resource)
+    resource = @session.account.scheduling_resources.available_for_scheduling.find(real_resource)
+    service_ids.each do |sid|
+      real_sid = real_id_for('services', sid)
+      import('services', real_sid) if real_sid
+      resolve_service(resource, sid)
     end
+    resource
+  end
+
+  def validate_simulated_medelement_cabinet!(resource, result, decoded, tool_id:)
+    attrs = resource.custom_attributes.to_h
+    incoming = parse_simulated_custom_attributes(decoded['custom_attributes'])
+    return unless medelement_cabinet_check_required?(attrs, decoded, incoming, tool_id)
+
+    valid_codes = Array(attrs['medelement_cabinets']).filter_map { |c| Integrations::Medelement::CabinetAttributes.code(c).to_s.presence }.uniq
+    cabinet_code = effective_simulated_cabinet_code!(result, incoming, decoded, valid_codes, tool_id: tool_id)
+    raise ArgumentError, 'Medelement cabinet must be selected' if cabinet_code.blank?
+    raise ArgumentError, 'Medelement cabinet must belong to the selected specialist' unless cabinet_code.in?(valid_codes)
+  end
+
+  def medelement_cabinet_check_required?(attrs, decoded, incoming, tool_id)
+    attrs['medelement_specialist_code'].present? &&
+      [tool_id == 'create_appointment', decoded.key?('resource_id'), incoming.key?('medelement_cabinet_code')].any?
+  end
+
+  def effective_simulated_cabinet_code!(result, incoming, decoded, valid_codes, tool_id:)
+    code = if incoming.key?('medelement_cabinet_code')
+             incoming['medelement_cabinet_code'].to_s.strip.presence
+           else
+             @scenario.data['appointments'].find { |item| item['id'] == decoded['appointment_id'] }
+                      .to_h.dig('custom_attributes', 'medelement_cabinet_code').to_s.strip.presence
+           end
+    return code unless code.blank? && tool_id == 'create_appointment' && valid_codes.one?
+
+    result['custom_attributes'] = incoming.merge('medelement_cabinet_code' => valid_codes.first)
+    valid_codes.first
+  end
+
+  def parse_simulated_custom_attributes(raw_custom_attributes)
+    return {} if raw_custom_attributes.nil?
+
+    attrs = raw_custom_attributes.is_a?(String) ? JSON.parse(raw_custom_attributes) : raw_custom_attributes
+    raise ArgumentError, 'Custom attributes must be an object' unless attrs.is_a?(Hash)
+
+    attrs.deep_stringify_keys
+  rescue JSON::ParserError
+    raise ArgumentError, 'Custom attributes must be valid JSON'
   end
 
   def current_slot_available?(resource, service, starts_at, ends_at, **)
@@ -76,29 +151,61 @@ class Captain::Playground::SimulationCatalog
     { provider_working_windows: [[starts_at, ends_at]], replace_work_rules: true }
   end
 
-  def infer_duration!(arguments, decoded)
-    return unless duration_missing?(arguments)
+  def infer_duration!(arguments, decoded, tool_id:)
+    appointment = @scenario.data['appointments'].find { |item| item['id'] == decoded['appointment_id'] }.to_h
+    starts_at = arguments['starts_at'].presence || appointment['starts_at']
+    return unless duration_inference_needed?(arguments, decoded, appointment, tool_id, starts_at)
 
-    real_id = real_id_for('resources', decoded['resource_id'])
+    resource_id, service_ids = appointment_references(decoded)
+    real_id = real_id_for('resources', resource_id)
     return unless real_id
 
     resource = @session.account.scheduling_resources.available_for_scheduling.find(real_id)
-    service = real_service(decoded['service_id'])
+    services = service_ids.filter_map { |sid| real_service(sid) }.uniq(&:id)
+    arguments['duration_min'] = inferred_real_duration(resource, services, starts_at)
+  end
+
+  def inferred_real_duration(resource, services, raw_starts_at)
+    return services.sum { |svc| Scheduling::VisitDuration.minutes(resource: resource, service: svc).to_i } if services.many?
+
     parser = Captain::Tools::Agent::AppointmentTimeInput
     zone = parser.timezone(resource_timezone: resource.timezone, account_timezone: @session.account.reporting_timezone)
-    starts_at = parser.parse(arguments['starts_at'], timezone: zone, field_name: 'starts_at')
-    duration = @offers.duration_for(resource_id: resource.id, service_id: service&.id, starts_at: starts_at)
-    arguments['duration_min'] =
-      duration || Scheduling::ResourceAvailabilityQueryService.duration_for(resource: resource, service: service, duration_min: nil)
+    starts_at = parser.parse(raw_starts_at, timezone: zone, field_name: 'starts_at')
+    service = services.first
+    @offers.duration_for(resource_id: resource.id, service_id: service&.id, starts_at: starts_at) ||
+      Scheduling::ResourceAvailabilityQueryService.duration_for(resource: resource, service: service, duration_min: nil)
   end
 
   def appointment_references(decoded)
     appointment = @scenario.data['appointments'].find { |item| item['id'] == decoded['appointment_id'] }.to_h
-    [decoded['resource_id'] || appointment['resource_id'], decoded['service_id'] || appointment['service_id']]
+    [decoded['resource_id'] || appointment['resource_id'], referenced_service_ids(decoded, appointment)]
   end
 
-  def duration_missing?(arguments)
-    arguments['duration_min'].blank? && arguments['ends_at'].blank? && arguments['starts_at'].present?
+  def referenced_service_ids(decoded, appointment)
+    raw = if decoded.key?('service_ids')
+            decoded['service_ids']
+          elsif decoded.key?('service_id')
+            [decoded['service_id']]
+          else
+            Array(appointment.dig('custom_attributes', 'service_ids')).presence || [appointment['service_id']]
+          end
+    Captain::Playground::CustomFieldTools.normalize_service_ids(raw)
+  end
+
+  def duration_inference_needed?(arguments, decoded, appointment, tool_id, starts_at)
+    return false if explicit_slot_span?(arguments) || starts_at.blank?
+    return true if tool_id == 'create_appointment'
+
+    tool_id == 'update_appointment' && service_or_resource_updated?(decoded, appointment)
+  end
+
+  def explicit_slot_span?(arguments)
+    arguments['duration_min'].present? || arguments['ends_at'].present?
+  end
+
+  def service_or_resource_updated?(decoded, appointment)
+    decoded.keys.intersect?(%w[service_ids service_id]) ||
+      (decoded.key?('resource_id') && decoded['resource_id'] != appointment['resource_id'])
   end
 
   def real_service(local_id)
@@ -119,11 +226,8 @@ class Captain::Playground::SimulationCatalog
   end
 
   def import(collection, real_id)
-    relation = if collection == 'resources'
-                 @session.account.scheduling_resources.available_for_scheduling
-               else
-                 @session.account.scheduling_services.active
-               end
+    acct = @session.account
+    relation = collection == 'resources' ? acct.scheduling_resources.available_for_scheduling : acct.scheduling_services.active
     record = relation.find(real_id)
     local_id = local_id_for!(collection, real_id)
     save_snapshot(collection, local_id, record)
@@ -134,9 +238,8 @@ class Captain::Playground::SimulationCatalog
     existing = @bindings.fetch(collection)[real_id.to_s]
     return existing if existing
 
-    if @scenario.data.fetch(collection).size >= Captain::Playground::Scenario::MAX_RECORDS
-      raise ArgumentError, 'The session catalogue is full; reset Playground'
-    end
+    full = @scenario.data.fetch(collection).size >= Captain::Playground::Scenario::MAX_RECORDS
+    raise ArgumentError, 'The session catalogue is full; reset Playground' if full
 
     @bindings.fetch(collection)[real_id.to_s] = @scenario.next_id!
   end
@@ -151,9 +254,10 @@ class Captain::Playground::SimulationCatalog
   end
 
   def catalogue_fields(record, collection)
-    return record.attributes.slice('name', 'active', 'duration_min').merge('amount' => record.base_price) if collection == 'services'
+    return record.attributes.slice('name', 'active', 'duration_min', 'service_type').merge('amount' => record.base_price) if collection == 'services'
 
-    record.attributes.slice('name', 'timezone', 'active', 'specialty', 'slot_duration_min').merge(
+    record.attributes.slice('timezone', 'active', 'specialty', 'slot_duration_min').merge(
+      'name' => record.public_display_name,
       'service_ids' => [], 'work_rules' => rules(record.work_rules), 'break_rules' => rules(record.break_rules)
     )
   end

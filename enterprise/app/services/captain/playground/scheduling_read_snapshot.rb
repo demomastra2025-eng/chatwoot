@@ -90,7 +90,8 @@ class Captain::Playground::SchedulingReadSnapshot
       Integrations::Medelement::CabinetAttributes.code(payload).to_s.presence
     end.uniq.sort
     [attributes.values_at('id', 'created_at', 'timezone', 'slot_duration_min'), attrs['medelement_specialist_code'], cabinets,
-     attrs['slot_grid_min'], attrs['medelement_reception_time'], attrs['slot_grid_checked_at'].present?]
+     attrs['slot_grid_min'], attrs['medelement_reception_time'], attrs['slot_grid_checked_at'].present?,
+     attrs.slice(*Scheduling::Resource::PUBLIC_DISPLAY_NAME_KEYS)]
   end
 
   def service_identity(attributes)

@@ -96,6 +96,7 @@ class Labels::UnifiedAssignmentService
     return person_labels if @add.empty? && @remove_keys.empty?
 
     @event_id = SecureRandom.uuid
+    @contact_changed = false
     @reported = false
     ActiveRecord::Base.transaction do
       @person = Contact.lock.find_by(id: contact.id, account_id: contact.account_id)
@@ -108,6 +109,10 @@ class Labels::UnifiedAssignmentService
     refresh_thread_realtime
     forget_cached_labels
     person_labels
+  end
+
+  def changed?
+    @contact_changed == true || @reported == true
   end
 
   private

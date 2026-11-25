@@ -14,31 +14,48 @@ class Captain::Knowledge::Graph::FaqExtractorService
   def initialize(response)
     @response = response
     @account = response.account
-    @upserter = Captain::Knowledge::Graph::UpsertService.new(
-      account: @account,
-      assistant_id: response.assistant_id,
-      visibility: response.visibility
-    )
+    @upserter = Captain::Knowledge::Graph::UpsertService.new(account: @account, assistant_id: response.assistant_id, visibility: response.visibility)
   end
 
   def sync!
-    @upserter.remove_response_evidence!(@response.id)
-    return unless @response.approved?
+    return @upserter.remove_response_evidence!(@response.id) unless @response.approved?
 
-    russian_body = @response.answer.to_s.split(/\bKZ:\s*/i).first.to_s.sub(/\ARU:\s*/i, '').strip
+    extracted = extract_entities_for_response
+    @upserter.remove_response_evidence!(@response.id, except_node_ids: extracted_node_ids(extracted))
+    link_entities(**extracted)
+  end
+
+  private
+
+  def scheduling_resources
+    @scheduling_resources ||= @account.scheduling_resources.to_a
+  end
+
+  def extract_entities_for_response
+    sections = @response.answer.to_s.split(/\bKZ:\s*/i)
+    russian_body = (sections.first.presence || sections[1].to_s).sub(/\A(?:RU|KZ):\s*/i, '').strip
     full_text = "#{@response.question}\n#{russian_body}"
     source_key = "faq:#{@response.id}"
-
-    link_entities(
+    {
       specialists: upsert_specialists(russian_body, source_key),
       specialties: upsert_specialties(full_text, source_key),
       services: upsert_services(full_text, russian_body, source_key),
       locations: upsert_locations(russian_body, source_key),
       symptoms: upsert_symptoms(full_text, source_key)
-    )
+    }
   end
 
-  private
+  def extracted_node_ids(extracted)
+    specialist_nodes = extracted[:specialists].map(&:first)
+    (specialist_nodes + extracted.values_at(:specialties, :services, :locations, :symptoms).flatten).filter_map(&:id).uniq
+  end
+
+  def upsert_faq_node(node_type, canonical_name, source_key, aliases:, attributes:)
+    @upserter.upsert_node(
+      node_type: node_type, canonical_name: canonical_name, source_key: source_key,
+      aliases: aliases, attributes: attributes, response_id: @response.id
+    )
+  end
 
   def upsert_specialties(text, source_key)
     lower = text.downcase.tr('ё', 'е')
@@ -46,10 +63,7 @@ class Captain::Knowledge::Graph::FaqExtractorService
     SPECIALTY_DICTIONARY.filter_map do |canonical, variants|
       next unless variants.any? { |v| lower.include?(v) }
 
-      @upserter.upsert_node(
-        node_type: :specialty, canonical_name: canonical, source_key: source_key,
-        aliases: variants, attributes: base_attrs, response_id: @response.id
-      )
+      upsert_faq_node(:specialty, canonical, source_key, aliases: variants, attributes: base_attrs)
     end
   end
 
@@ -59,33 +73,28 @@ class Captain::Knowledge::Graph::FaqExtractorService
 
       segment = matching_sentences(answer_body, regex).presence || answer_body
       attrs = extract_segment_attributes(answer_body).merge(extract_segment_attributes(segment, service_regex: regex))
-      @upserter.upsert_node(
-        node_type: :service, canonical_name: canonical, source_key: source_key,
-        aliases: aliases, attributes: attrs, response_id: @response.id
-      )
+      upsert_faq_node(:service, canonical, source_key, aliases: aliases, attributes: attrs)
     end
   end
 
   def upsert_specialists(answer_body, source_key)
     segments = split_clauses(answer_body)
-    found = []
-    answer_body.scan(PERSON_NAME_REGEX) do |last_name, first_name, middle_name|
-      next if NAME_STOP_WORDS.include?(last_name) || NAME_STOP_WORDS.include?(first_name)
-
-      name_parts = [last_name, first_name, middle_name].compact
-      clause = segments.find { |seg| seg.include?(name_parts.join(' ')) } || answer_body
-      node = build_specialist_node(name_parts, answer_body, clause, source_key)
-      found << [node, clause] if node
+    Captain::Knowledge::Graph::SpecialistIdentity.scan_person_names(answer_body, resources: scheduling_resources).filter_map do |full, parts, *_pos|
+      clause = segments.find { |seg| seg.include?(full) } || answer_body
+      node = build_specialist_node(parts, answer_body, clause, source_key)
+      [node, clause] if node
     end
-    found
   end
 
   def build_specialist_node(name_parts, answer_body, clause, source_key)
-    full_name = name_parts.join(' ')
+    identity = Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(@account, name_parts, resources: scheduling_resources)
+    return if identity == :ambiguous
+
+    canonical_name, aliases, resource_id, overridden = identity
     attrs = extract_segment_attributes(clause).merge(extract_segment_global_fallback(answer_body, clause))
     @upserter.upsert_node(
-      node_type: :specialist, canonical_name: full_name, source_key: source_key,
-      aliases: [name_parts.first, name_parts.first(2).join(' ')].uniq, attributes: attrs, response_id: @response.id
+      node_type: :specialist, canonical_name: canonical_name, source_key: source_key, aliases: aliases,
+      attributes: attrs, response_id: @response.id, catalog_resource_id: resource_id, replace_identity: overridden
     )
   end
 
@@ -97,25 +106,18 @@ class Captain::Knowledge::Graph::FaqExtractorService
 
   def upsert_locations(answer_body, source_key)
     answer_body.scan(/каб(?:инет|\.)?\s*№?\s*(\d{2,4})/i).flatten.uniq.filter_map do |cab_num|
-      @upserter.upsert_node(
-        node_type: :location, canonical_name: "каб. №#{cab_num}", source_key: source_key,
-        aliases: ["кабинет #{cab_num}", "каб #{cab_num}", cab_num],
-        attributes: { cabinet: "каб. №#{cab_num}" }, response_id: @response.id
-      )
+      cab = "каб. №#{cab_num}"
+      upsert_faq_node(:location, cab, source_key, aliases: ["кабинет #{cab_num}", "каб #{cab_num}", cab_num], attributes: { cabinet: cab })
     end
   end
 
   def upsert_symptoms(full_text, source_key)
     matches = full_text.scan(/(?:при\s+|выявления\s+)([^.?!:;()]{5,90})/i).flatten
-    matches.flat_map { |chunk| chunk.split(/,| и /) }
-           .map(&:squish)
+    matches.flat_map { |chunk| chunk.split(/,| и /) }.map(&:squish)
            .select { |item| item.length.between?(4, 45) && item.match?(/травм|перелом|ушиб|бол|сустав|тромб|беремен/i) }
-           .uniq
-           .filter_map do |symptom_text|
-      @upserter.upsert_node(
-        node_type: :symptom, canonical_name: symptom_text, source_key: source_key,
-        aliases: [symptom_text], attributes: {}, response_id: @response.id
-      )
+           .filter_map { |item| Captain::Knowledge::Graph::SpecialistIdentity.sanitize_text(item, scheduling_resources).presence }
+           .uniq.filter_map do |symptom_text|
+      upsert_faq_node(:symptom, symptom_text, source_key, aliases: [symptom_text], attributes: {})
     end
   end
 
@@ -148,10 +150,8 @@ class Captain::Knowledge::Graph::FaqExtractorService
   end
 
   def link_symptom_edges(actors, symptoms)
-    actors.each do |actor_node|
-      symptoms.each do |symptom_node|
-        @upserter.upsert_edge(source_node: actor_node, target_node: symptom_node, relation_type: :treats_symptom, response_id: @response.id)
-      end
+    actors.product(symptoms).each do |actor_node, symptom_node|
+      @upserter.upsert_edge(source_node: actor_node, target_node: symptom_node, relation_type: :treats_symptom, response_id: @response.id)
     end
   end
 
@@ -161,9 +161,14 @@ class Captain::Knowledge::Graph::FaqExtractorService
     attrs[:age_policy] = extract_age_policy(text)
     attrs[:cabinet] = "каб. №#{Regexp.last_match(1)}" if text =~ /каб(?:инет|\.)?\s*№?\s*(\d{2,4})/i
     attrs[:experience_years] = Regexp.last_match(1).to_i if text =~ /стаж\s+(?:более\s+|около\s+)?(\d+)\s+(?:лет|года|год)/i
-    attrs[:preparation] = matching_sentences(text, /натощак|подготовк|часов\s+без\s+еды|не\s+пить|перед\s+исследованием/i).presence
-    attrs[:contraindications] = matching_sentences(text, /противопоказан|кардиостимулятор|металлических\s+имплант|триместр/i).presence
+    attrs[:preparation] = sanitized_sentences(text, /натощак|подготовк|часов\s+без\s+еды|не\s+пить|перед\s+исследованием|ашқарын\p{L}*|дайындық/i)
+    attrs[:contraindications] = sanitized_sentences(text, /противопоказан|кардиостимулятор|металлических\s+имплант|триместр/i)
     attrs.compact
+  end
+
+  def sanitized_sentences(text, regex)
+    raw = matching_sentences(text, regex).presence
+    raw && Captain::Knowledge::Graph::SpecialistIdentity.sanitize_text(raw, scheduling_resources).presence
   end
 
   def negative_availability?(text, service_regex)
@@ -172,19 +177,16 @@ class Captain::Knowledge::Graph::FaqExtractorService
   end
 
   def extract_prices(text)
-    prices = {}
-    if text =~ /первичн\p{L}*(?:\s+при[её]м)?\s*[—\-:]\s*([\d\s]{4,9})\s*(?:₸|тг|тенге)/i
-      prices[:primary_price_kzt] = normalize_amount(Regexp.last_match(1))
-    end
-    if text =~ /повторн\p{L}*(?:\s+при[её]м)?\s*[—\-:]\s*([\d\s]{4,9})\s*(?:₸|тг|тенге)/i
-      prices[:repeat_price_kzt] = normalize_amount(Regexp.last_match(1))
-    end
-    prices[:primary_price_kzt] = normalize_amount(Regexp.last_match(1)) if prices.empty? && text =~ /(\d[\d\s]{2,8})\s*(?:₸|тг|тенге)/i
+    prices = {
+      primary_price_kzt: matched_price(text, /первичн\p{L}*(?:\s+при[её]м)?\s*[—\-:]\s*([\d\s]{4,9})\s*(?:₸|тг|тенге)/i),
+      repeat_price_kzt: matched_price(text, /повторн\p{L}*(?:\s+при[её]м)?\s*[—\-:]\s*([\d\s]{4,9})\s*(?:₸|тг|тенге)/i)
+    }.compact
+    prices[:primary_price_kzt] = matched_price(text, /(\d[\d\s]{2,8})\s*(?:₸|тг|тенге)/i) if prices.empty?
     prices.compact
   end
 
-  def normalize_amount(raw)
-    value = raw.to_s.gsub(/\D/, '').to_i
+  def matched_price(text, regex)
+    value = text[regex, 1].to_s.gsub(/\D/, '').to_i
     value.positive? ? value : nil
   end
 

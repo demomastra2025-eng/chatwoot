@@ -60,7 +60,7 @@ class Scheduling::AvailableSlotSearchService
       },
       service: service.present? ? Scheduling::VisitDuration.service_payload(service, duration_min: top_level_duration_min) : nil,
       duration_min: top_level_duration_min,
-      resources: resources.map { |resource| Scheduling::PayloadBuilder.resource(resource) },
+      resources: resources.map { |resource| Scheduling::PayloadBuilder.public_resource(resource) },
       slots: normalized_slots,
       total_slots: normalized_slots.length,
       slot_count_scope: 'returned_only',
@@ -158,25 +158,25 @@ class Scheduling::AvailableSlotSearchService
 
   def local_slots(resource, from: @from, to: query_to(resource), provider_working_windows: nil, uncapped: false)
     if @snapshots
-      return @snapshots.availability(resource: resource, from: from, to: to, service: service, duration_min: @requested_duration_min,
-                                     limit: @limit, uncapped: uncapped).fetch(:slots).map do |slot|
-        slot.merge(resource_name: resource.name, timezone: resource.timezone, availability_source: 'local')
-      end
+      slots = @snapshots.availability(
+        resource: resource, from: from, to: to, service: service,
+        duration_min: @requested_duration_min, limit: @limit, uncapped: uncapped
+      ).fetch(:slots)
+      return decorate_local_slots(slots, resource)
     end
 
     policy = Scheduling::ResourceHoursPolicy.new(resource: resource)
     payload = Scheduling::ResourceAvailabilityQueryService.new(
-      resource: resource,
-      from: from,
-      to: to,
-      service: service,
-      duration_min: visit_duration(resource),
-      limit: @limit,
-      **policy.availability_options(provider_working_windows),
-      uncapped: uncapped
+      resource: resource, from: from, to: to, service: service,
+      duration_min: visit_duration(resource), limit: @limit,
+      **policy.availability_options(provider_working_windows), uncapped: uncapped
     ).perform
-    payload.fetch(:slots, []).map do |slot|
-      slot.merge(resource_name: resource.name, timezone: resource.timezone, availability_source: 'local')
+    decorate_local_slots(payload.fetch(:slots, []), resource)
+  end
+
+  def decorate_local_slots(slots, resource)
+    slots.map do |slot|
+      slot.merge(resource_name: resource.public_display_name, timezone: resource.timezone, availability_source: 'local')
     end
   end
 
@@ -263,7 +263,7 @@ class Scheduling::AvailableSlotSearchService
       checked_at: result.checked_at&.iso8601(6)
     )
     slots = starting_in_window(result.slots).first(@limit).map do |slot|
-      slot.merge(resource_name: resource.name, timezone: resource.timezone,
+      slot.merge(resource_name: resource.public_display_name, timezone: resource.timezone,
                  availability_source: 'medelement', medelement_cabinet_code: slot[:cabinet_code])
     end
     label_service_eligibility(slots, 'price_link_unverified')

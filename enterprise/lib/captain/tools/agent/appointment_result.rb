@@ -98,7 +98,7 @@ class Captain::Tools::Agent::AppointmentResult
              end
     {
       appointment_id: appointment.id,
-      doctor_name: appointment.resource&.name,
+      doctor_name: appointment.resource&.public_display_name,
       local_date: local_time&.strftime('%d.%m.%Y'),
       local_time: local_time&.strftime('%H:%M'),
       status: status
@@ -197,8 +197,12 @@ class Captain::Tools::Agent::AppointmentResult
     receipt = appointment.medelement_provider_command_receipt
     if receipt.present? && receipt.operation == operation
       state = if receipt.succeeded?
-                payload[:provider_confirmed] && payload[:provider_confirmation_operation].in?([nil, operation]) &&
-                  provider.bound_to_command?(appointment, receipt) ? provider::SUCCEEDED : 'not_confirmed'
+                if payload[:provider_confirmed] && payload[:provider_confirmation_operation].in?([nil, operation]) &&
+                   provider.bound_to_command?(appointment, receipt)
+                  provider::SUCCEEDED
+                else
+                  'not_confirmed'
+                end
               elsif receipt.provider_status_unknown?
                 provider::UNKNOWN
               elsif receipt.terminal?

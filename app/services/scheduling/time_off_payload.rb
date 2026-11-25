@@ -11,7 +11,7 @@ class Scheduling::TimeOffPayload
 
   def self.payload(absence, resource)
     zone = ActiveSupport::TimeZone[resource.timezone] || Time.zone
-    { resource_id: resource.id, name: resource.name, kind: absence.kind,
+    { resource_id: resource.id, name: resource.public_display_name, kind: absence.kind,
       from: absence.starts_at.in_time_zone(zone).to_date.iso8601,
       through: (absence.ends_at - 1.second).in_time_zone(zone).to_date.iso8601,
       reason: absence.notes.presence || absence.title.presence }.compact

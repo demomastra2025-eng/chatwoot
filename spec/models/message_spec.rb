@@ -287,6 +287,84 @@ RSpec.describe Message do
         content: %w[old new]
       )
     end
+
+    it 'strips captain_pending_handoff and captain_handoff_token from all message and ActionCable projections' do
+      pending_marker = {
+        'handoff_token' => 'tok-123', 'handoff_reason' => 'Internal escalation',
+        'reasoning' => 'Hidden chain of thought', 'captain_trace' => trace
+      }
+      message.update!(additional_attributes: message.additional_attributes.merge(
+        'captain_pending_handoff' => pending_marker, 'captain_handoff_token' => 'tok-123'
+      ))
+      broadcasts = []
+      allow(ActionCableListener.instance).to receive(:broadcast) { |*_args, payload| broadcasts << payload }
+      ActionCableListener.instance.message_created(Events::Base.new('message.created', Time.zone.now, message: message))
+
+      projections = [
+        message.push_event_data, message.external_push_event_data,
+        message.webhook_push_event_data, message.webhook_data, *broadcasts
+      ]
+      expect(projections.to_json).not_to include('captain_pending_handoff', 'captain_handoff_token', 'Hidden chain of thought')
+      expect(message.external_push_event_data.to_json).not_to include('Internal escalation')
+      changes = { additional_attributes: [{ 'captain_pending_handoff' => pending_marker }, { 'source' => 'campaign' }] }
+      expect(message.public_previous_changes(changes)[:additional_attributes]).to eq([{}, { 'source' => 'campaign' }])
+    end
+
+    it 'P1-1: strips internal runtime and AI keys when additional_attributes or previous_changes are JSON-object strings' do
+      json_attrs = JSON.generate(
+        'captain_pending_handoff' => { 'handoff_token' => 'tok-json', 'reasoning' => 'Secret reasoning' },
+        'captain_handoff_token' => 'tok-json', 'captain_trace' => trace, 'agent_name' => 'internal_agent', 'source' => 'campaign'
+      )
+      described_class.connection.exec_update(
+        'UPDATE messages SET additional_attributes = $1::jsonb WHERE id = $2', 'spec', [json_attrs.to_json, message.id]
+      )
+      expect(message.reload.additional_attributes).to be_a(String)
+      expect(message.public_additional_attributes).to eq('captain_trace' => trace, 'agent_name' => 'internal_agent', 'source' => 'campaign')
+
+      rendered_api = ApplicationController.render(partial: 'api/v1/models/message', formats: [:json], locals: { message: message })
+      serialized = [message.push_event_data, message.external_push_event_data, message.webhook_data, rendered_api].to_json
+      expect(serialized).not_to include('captain_pending_handoff', 'captain_handoff_token', 'Secret reasoning')
+      expect(message.external_push_event_data[:additional_attributes]).to eq('source' => 'campaign')
+
+      str_changes = { additional_attributes: [json_attrs, JSON.generate('captain_handoff_token' => 'tok-2', 'source' => 'organic')] }
+      expect(message.public_previous_changes(str_changes)[:additional_attributes]).to eq(
+        [{ 'captain_trace' => trace, 'agent_name' => 'internal_agent', 'source' => 'campaign' }, { 'source' => 'organic' }]
+      )
+      expect(message.external_previous_changes(str_changes)[:additional_attributes]).to eq(
+        [{ 'source' => 'campaign' }, { 'source' => 'organic' }]
+      )
+    end
+
+    it 'P1-1 (R4): never leaks internal markers on depth-105, extreme-depth, or unparseable JSON-string attributes' do
+      deep_user = (1..105).reduce('leaf') { |acc, _| { 'nested' => acc } }
+      deep_json = JSON.generate(
+        {
+          'user_tree' => deep_user, 'source' => 'campaign', 'captain_trace' => trace,
+          'captain_pending_handoff' => { 'handoff_token' => 'tok-deep', 'reasoning' => 'Deep secret' },
+          'captain_handoff_token' => 'tok-deep'
+        },
+        max_nesting: false
+      )
+      extreme_json = "#{'{"a":' * 2100}{\"captain_pending_handoff\":\"tok-extreme\"}#{'}' * 2100}"
+      broken_json = '{"captain_pending_handoff":{"handoff_token":"tok-broken","reasoning":"Broken secret"}'
+      described_class.connection.exec_update(
+        'UPDATE messages SET additional_attributes = $1::jsonb WHERE id = $2', 'spec', [deep_json.to_json, message.id]
+      )
+      expect(message.reload.additional_attributes).to be_a(String)
+
+      rendered_api = ApplicationController.render(partial: 'api/v1/models/message', formats: [:json], locals: { message: message })
+      changes = { additional_attributes: [deep_json, extreme_json, broken_json] }
+      serialized = [
+        message.public_additional_attributes, message.push_event_data, message.external_push_event_data,
+        message.webhook_data, rendered_api, message.public_previous_changes(changes), message.external_previous_changes(changes)
+      ].to_json
+      expect(serialized).not_to include(
+        'captain_pending_handoff', 'captain_handoff_token', 'tok-deep', 'tok-extreme', 'tok-broken', 'Deep secret', 'Broken secret'
+      )
+      expect(message.external_push_event_data[:additional_attributes]).to eq('user_tree' => deep_user, 'source' => 'campaign')
+      expect(message.public_previous_changes(changes)[:additional_attributes].last(2)).to eq([{}, {}])
+      expect(message.external_previous_changes(changes)[:additional_attributes].last(2)).to eq([{}, {}])
+    end
   end
 
   describe 'message create event' do

@@ -162,7 +162,8 @@ RSpec.describe Captain::Playground::SimulationCatalog do
   end
 
   it 'requires a fresh session-owned provider slot and rechecks a removed catalogue link' do
-    resource.update!(custom_attributes: { medelement_specialist_code: 'synthetic-provider' })
+    cabinets = [{ 'company_cabinet_code' => 'synthetic-cabinet' }]
+    resource.update!(custom_attributes: { medelement_specialist_code: 'synthetic-provider', medelement_cabinets: cabinets })
     session.with_lock do |workspace|
       workspace.activate_agent!(assistant)
       workspace.set_permissions!(read: true, write: false)
@@ -209,7 +210,8 @@ RSpec.describe Captain::Playground::SimulationCatalog do
   end
 
   it 'keeps a delegate offer valid after unrelated sync metadata and timestamp updates during the read' do
-    resource.update!(custom_attributes: { medelement_specialist_code: 'mapping-A' })
+    cabinets = [{ 'company_cabinet_code' => 'synthetic-cabinet' }]
+    resource.update!(custom_attributes: { medelement_specialist_code: 'mapping-A', medelement_cabinets: cabinets })
     stub_provider_slots
     interleave_availability_read do
       ActiveRecord::Base.connected_to(role: :writing, prevent_writes: false) do
@@ -229,7 +231,8 @@ RSpec.describe Captain::Playground::SimulationCatalog do
 
   %w[search_available_slots get_scheduling_resource_availability search_booking_options].each do |read_tool|
     it "simulates a provider booking from the actual #{read_tool} formatter and preserves its offered duration" do
-      resource.update!(custom_attributes: { medelement_specialist_code: 'synthetic-provider' })
+      cabinets = [{ 'company_cabinet_code' => 'synthetic-cabinet' }]
+      resource.update!(custom_attributes: { medelement_specialist_code: 'synthetic-provider', medelement_cabinets: cabinets })
       stub_provider_slots
       stub_embedder(account, service.name => unit_vector(0))
       index_service(service, unit_vector(0))
@@ -255,7 +258,7 @@ RSpec.describe Captain::Playground::SimulationCatalog do
   end
 
   it 'requires a fresh observed read after a missing, revoked or replaced provider mapping and permission generation', :aggregate_failures do
-    cabinets = [{ 'code' => 'synthetic-cabinet' }]
+    cabinets = [{ 'company_cabinet_code' => 'synthetic-cabinet' }]
     resource.update!(custom_attributes: { medelement_cabinets: cabinets })
     stub_provider_slots
     range = { resource_ids: [resource.id.to_s], service_id: service.id, from: (starts_at - 1.hour).iso8601, to: (starts_at + 1.hour).iso8601 }
@@ -281,7 +284,8 @@ RSpec.describe Captain::Playground::SimulationCatalog do
 
   it 'invalidates an observed provider offer when the integration route or service changes' do
     provider_hook = create(:integrations_hook, :medelement, account: account)
-    resource.update!(custom_attributes: { medelement_specialist_code: 'synthetic-provider' })
+    cabinets = [{ 'company_cabinet_code' => 'synthetic-cabinet' }]
+    resource.update!(custom_attributes: { medelement_specialist_code: 'synthetic-provider', medelement_cabinets: cabinets })
     stub_provider_slots
     range = { resource_ids: [resource.id.to_s], service_id: service.id, from: (starts_at - 1.hour).iso8601, to: (starts_at + 1.hour).iso8601 }
     session.with_lock do |workspace|

@@ -83,14 +83,19 @@ class Captain::Playground::RealToolExecutor
     raise Pundit::NotAuthorizedError, 'Tool permission is not available for the current operator' if read?(tool_id) && !delegate.active?
 
     snapshot = records.transform_values do |record|
+      record_name = record.is_a?(Scheduling::Resource) ? record.public_display_name : (record.try(:name) || record.try(:title))
       target = { id: record.id, type: record.class.name, updated_at: record.updated_at&.utc&.iso8601(6),
-                 name: record.try(:name) || record.try(:title), status: record.try(:status) }.compact
+                 name: record_name, status: record.try(:status) }.compact
       target[:values] = record.attributes.slice('name', 'title', 'email', 'phone_number', 'identifier', 'description', 'priority', 'status',
                                                 'due_at', 'assignee_id', 'team_id', 'crm_pipeline_id', 'crm_stage_id', 'custom_attributes')
+      if record.is_a?(Scheduling::Resource)
+        target[:values]['name'] = record.public_display_name
+        target[:values]['custom_attributes'] = record.custom_attributes.to_h.except(*Scheduling::Resource::PUBLIC_DISPLAY_NAME_KEYS)
+      end
       if record.is_a?(Contact)
         policy = Integrations::Medelement::AppointmentPatientIdentity
-        target[:clinical_identity] = policy.contact_names(record).merge('iin' => policy.contact_iin(record),
-                                                                        'birth_date' => record.custom_attributes.to_h['medelement_birth_date'].presence || record.custom_attributes.to_h['birth_date'])
+        birth_date = record.custom_attributes.to_h['medelement_birth_date'].presence || record.custom_attributes.to_h['birth_date']
+        target[:clinical_identity] = policy.contact_names(record).merge('iin' => policy.contact_iin(record), 'birth_date' => birth_date)
       elsif record.is_a?(Scheduling::Appointment)
         policy = Integrations::Medelement::AppointmentPatientIdentity
         target[:appointment] = {

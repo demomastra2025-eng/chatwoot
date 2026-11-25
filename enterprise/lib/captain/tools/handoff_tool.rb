@@ -24,10 +24,28 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
                    })
     request_handoff(tool_context, reason)
 
-    halt("Conversation handed off to human support team#{" (Reason: #{reason})" if reason}")
+    tool_success(
+      message: "Conversation handed off to human support team#{" (Reason: #{reason})" if reason}",
+      data: { action: 'handoff', status: 'handoff_queued', reason: reason.presence }.compact
+    )
   rescue StandardError => e
     ChatwootExceptionTracker.new(e).capture_exception
     tool_failure('Failed to handoff conversation')
+  end
+
+  def self.clinical_refusal
+    Captain::ToolResult.failure(error: 'Handoff requires a clinic-related request', retryable: false,
+                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_policy_denied') })
+  end
+
+  def self.clinical_eligible?(context, clinic_related)
+    ctx = context.is_a?(Hash) ? context : {}
+    return false if ctx[:captain_clinical_topic] == false
+
+    return clinic_related == true unless clinic_related.nil?
+
+    # Legacy internal callers have neither the routing verdict nor the required LLM argument.
+    !ctx.key?(:captain_clinical_topic) && !ctx.key?(:captain_v2_current_input)
   end
 
   private
@@ -38,22 +56,20 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
 
   def handoff_preflight(context, clinic_related)
     return clinical_refusal unless clinical_eligible?(context, clinic_related)
+    return unless context[:pending_human_handoff]
 
-    halt('Conversation handoff already requested') if context[:pending_human_handoff]
+    tool_success(
+      message: 'Conversation handoff already requested',
+      data: { action: 'handoff', status: 'already_requested', reason: context.dig(:pending_human_handoff, :reason) }.compact
+    )
   end
 
   def clinical_refusal
-    Captain::ToolResult.failure(error: 'Handoff requires a clinic-related request', retryable: false,
-                                audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_policy_denied') })
+    self.class.clinical_refusal
   end
 
   def clinical_eligible?(context, clinic_related)
-    return false if context[:captain_clinical_topic] == false
-
-    return clinic_related == true unless clinic_related.nil?
-
-    # Legacy internal callers have neither the routing verdict nor the required LLM argument.
-    !context.key?(:captain_clinical_topic) && !context.key?(:captain_v2_current_input)
+    self.class.clinical_eligible?(context, clinic_related)
   end
 
   def request_handoff(tool_context, reason)

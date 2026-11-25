@@ -122,7 +122,7 @@ module Captain
           'patient_name' => [patient&.name, patient&.try(:last_name)].map { |v| v.to_s.strip }.reject(&:empty?).join(' ').presence || 'Unknown',
           'patient_birth_date' => patient&.custom_attributes.to_h['birth_date'] || patient&.custom_attributes.to_h['date_of_birth'],
           'is_separate_patient' => apt.patient_contact_id.present? && apt.patient_contact_id != apt.contact_id,
-          'specialist' => apt.resource&.name.to_s,
+          'specialist' => apt.resource&.public_display_name.to_s,
           'service' => apt.service&.name.to_s,
           'local_date' => local_start&.strftime('%Y-%m-%d'),
           'local_time' => local_start&.strftime('%H:%M'),
@@ -161,7 +161,7 @@ module Captain
           local_start = apt.starts_at&.in_time_zone(account_timezone)
           summary = [
             [patient&.name, patient&.try(:last_name)].map { |v| v.to_s.strip }.reject(&:empty?).join(' ').presence,
-            apt.resource&.name.to_s.strip.presence,
+            apt.resource&.public_display_name.to_s.strip.presence,
             apt.service&.name.to_s.strip.presence,
             local_start&.strftime('%d.%m %H:%M')
           ].compact.join(' — ')
@@ -181,9 +181,11 @@ module Captain
         items = candidates.map do |apt|
           patient = apt.patient_contact || apt.contact
           local_start = apt.starts_at&.in_time_zone(account_timezone)
-          "ID #{apt.id}: #{patient&.name || 'Пациент'} — #{apt.resource&.name || apt.service&.name || 'Прием'} (#{local_start&.strftime('%d.%m в %H:%M')})"
+          target_label = apt.resource&.public_display_name || apt.service&.name || 'Прием'
+          "ID #{apt.id}: #{patient&.name || 'Пациент'} — #{target_label} (#{local_start&.strftime('%d.%m в %H:%M')})"
         end.join('; ')
-        "AMBIGUOUS_APPOINTMENT_TARGET: Multiple active appointments exist on this contact (#{items}). Ask the customer to clarify which specific appointment (patient, doctor, or time) they want to #{action_type} before calling this tool."
+        "AMBIGUOUS_APPOINTMENT_TARGET: Multiple active appointments exist on this contact (#{items}). " \
+          "Ask the customer to clarify which specific appointment (patient, doctor, or time) they want to #{action_type} before calling this tool."
       end
 
       def account_timezone

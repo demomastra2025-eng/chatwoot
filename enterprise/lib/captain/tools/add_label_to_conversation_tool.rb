@@ -6,36 +6,58 @@ class Captain::Tools::AddLabelToConversationTool < Captain::Tools::BasePublicToo
     conversation = find_conversation(tool_context.state)
     return 'Conversation not found' unless conversation
 
-    label_name = label_name&.strip&.downcase
-    return 'Label name is required' if label_name.blank?
+    normalized_name = label_name&.strip&.downcase
+    return 'Label name is required' if normalized_name.blank?
+    return 'Label not found' unless find_label(normalized_name)
 
-    label = find_label(label_name)
-    return 'Label not found' unless label
+    conversation, already_applied = apply_conversation_label(conversation, normalized_name)
+    label_success_result(conversation, normalized_name, already_applied)
+  end
 
-    conversation = add_label_to_conversation(conversation, label_name)
+  private
 
-    log_tool_usage('added_label', conversation_id: conversation.id, label: label_name)
+  def apply_conversation_label(conversation, label_name)
+    updated, changed = add_label_to_conversation(conversation, label_name)
+    log_tool_usage('added_label', conversation_id: updated.id, label: label_name) if changed
+    [updated, !changed]
+  end
 
+  def label_success_result(conversation, label_name, already_applied)
     tool_success(
       data: {
         action: 'add_label_to_conversation',
         conversation_id: conversation.id,
         conversation_display_id: conversation.display_id,
         label_name: label_name,
-        labels: Labels::UnifiedAssignmentService.union_for(contact: conversation.contact, conversations: [conversation])
+        already_applied: already_applied,
+        labels: conversation_labels(conversation)
       }
     )
   end
 
-  private
+  def conversation_labels(conversation)
+    Labels::UnifiedAssignmentService.union_for(contact: conversation.contact, conversations: [conversation])
+  end
 
   def find_label(label_name)
     account_scoped(Label).find_by(title: label_name)
   end
 
   def add_label_to_conversation(conversation, label_name)
-    Labels::UnifiedAssignmentService.add(contact: conversation.contact, labels: [label_name], conversation: conversation)
-    conversation.reload
+    changed = false
+    if conversation.contact.present?
+      service = Labels::UnifiedAssignmentService.new(contact: conversation.contact, conversation: conversation, add: [label_name])
+      service.perform
+      changed = service.changed?
+    else
+      conversation.with_lock do
+        unless conversation.label_list.any? { |item| item.to_s.casecmp?(label_name) }
+          conversation.update_labels(conversation.label_list.to_a + [label_name])
+          changed = true
+        end
+      end
+    end
+    [conversation.reload, changed]
   rescue StandardError => e
     Rails.logger.error "Failed to add label to conversation: #{e.message}"
     raise

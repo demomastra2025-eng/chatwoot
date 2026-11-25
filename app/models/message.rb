@@ -41,13 +41,16 @@
 
 class Message < ApplicationRecord
   CONVERSATION_UNREAD_COUNT_UNSET = Object.new.freeze
-  INTERNAL_AI_ATTRIBUTE_KEYS = %w[
+  INTERNAL_RUNTIME_ATTRIBUTE_KEYS = %w[
+    captain_pending_handoff captain_handoff_token
+  ].freeze
+  INTERNAL_AI_ATTRIBUTE_KEYS = (%w[
     captain_trace captainTrace captain_ai_reply agent_name agentName
     reasoning native_reasoning structured_reasoning thinking
     tool_steps tool_calls tool_results handoff_text prompt
     captain_follow_up captain_control_generation captain_status_transition_id
-    captain_playground
-  ].freeze
+    captain_playground captain_part_refs
+  ] + INTERNAL_RUNTIME_ATTRIBUTE_KEYS).freeze
   # How many of a notification conversation's latest messages are looked at to find where the unanswered automated messages begin.
   UNANSWERED_AUTOMATED_LOOKBACK = 100
   NOT_IMPORTED_HISTORY_SQL_TEMPLATE = <<~'SQL'.squish.freeze
@@ -246,6 +249,20 @@ class Message < ApplicationRecord
     "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}))"
   end
 
+  def self.parse_attributes_object(value)
+    return value if value.is_a?(Hash)
+    return unless value.is_a?(String)
+
+    parsed = JSON.parse(value, max_nesting: 2048)
+    parsed if parsed.is_a?(Hash)
+  rescue JSON::ParserError
+    nil
+  end
+
+  def self.attributes_hash(value)
+    parse_attributes_object(value) || {}
+  end
+
   # SQL for a public message that is the person's own activity in the chat: a message from the person, or a reply of a
   # human (a user, or an echo of the native app). What the system sends on its own is not: touches (reminders and
   # follow-ups), automation actions, campaigns and confirmation requests, even when a user stands as their sender, nor
@@ -408,6 +425,7 @@ class Message < ApplicationRecord
   def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET)
     data = {
       **attributes.except('shadow_training_sampled', 'shadow_training_capture_reason', 'shadow_training_prefetch_request_id').symbolize_keys,
+      additional_attributes: public_additional_attributes,
       content_attributes: public_content_attributes,
       content: content_for_display,
       created_at: created_at.to_i,
@@ -444,13 +462,24 @@ class Message < ApplicationRecord
     external_attributes(public_content_attributes)
   end
 
+  def public_additional_attributes
+    public_additional_attributes_for(additional_attributes)
+  end
+
   def public_content_attributes
     Messages::HistoryMediaProjection.call(content_attributes)
   end
 
   def public_previous_changes(changes)
     changes.to_h.each_with_object({}) do |(key, values), filtered|
-      filtered[key] = key.to_s == 'content_attributes' ? Array(values).map { |value| Messages::HistoryMediaProjection.call(value) } : values
+      filtered[key] = case key.to_s
+                      when 'content_attributes'
+                        Array(values).map { |value| Messages::HistoryMediaProjection.call(value) }
+                      when 'additional_attributes'
+                        Array(values).map { |value| public_additional_attributes_for(value) }
+                      else
+                        values
+                      end
     end
   end
 
@@ -539,11 +568,22 @@ class Message < ApplicationRecord
     MessageContentPresenter.new(self).webhook_content
   end
 
-  def external_attributes(value)
-    return value unless value.is_a?(Hash)
+  def public_additional_attributes_for(value)
+    filter_attributes_object(value, INTERNAL_RUNTIME_ATTRIBUTE_KEYS)
+  end
 
+  def external_attributes(value)
     excluded = INTERNAL_AI_ATTRIBUTE_KEYS + Conversations::EventDataPresenter::INTERNAL_CACHE_ATTRIBUTE_KEYS
-    value.except(*excluded, *excluded.map(&:to_sym))
+    filter_attributes_object(value, excluded)
+  end
+
+  def filter_attributes_object(value, excluded_keys)
+    return if value.nil?
+
+    parsed = self.class.parse_attributes_object(value)
+    return {} unless parsed
+
+    parsed.except(*excluded_keys, *excluded_keys.map(&:to_sym))
   end
 
   def external_conversation_push_event_data(conv_data)
@@ -955,12 +995,7 @@ class Message < ApplicationRecord
   end
 
   def message_attributes_hash(attributes)
-    attributes = JSON.parse(attributes) if attributes.is_a?(String)
-    return attributes.with_indifferent_access if attributes.respond_to?(:with_indifferent_access)
-
-    {}.with_indifferent_access
-  rescue JSON::ParserError
-    {}.with_indifferent_access
+    self.class.attributes_hash(attributes).with_indifferent_access
   end
 
   def bot_response?

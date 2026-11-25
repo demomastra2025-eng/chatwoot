@@ -81,7 +81,7 @@ module Captain::Tools::Agent::ServiceResourceGuard
   private_class_method :indexed_resource?
 
   def build_error(service_id, requested_ids, eligible)
-    eligible_list = eligible.map { |resource| { id: resource.id, name: resource.name } }
+    eligible_list = eligible.map { |resource| { id: resource.id, name: resource.public_display_name } }
     summary = eligible_list.map { |item| "#{item[:id]} (#{item[:name]})" }.join(', ')
     message = "Requested resource_ids #{requested_ids.inspect} do not perform service_id #{service_id}. " \
               "Call search_available_slots again with resource_ids from eligible_resources: #{summary}."

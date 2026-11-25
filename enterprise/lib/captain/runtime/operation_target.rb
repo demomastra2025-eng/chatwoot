@@ -10,17 +10,34 @@ module Captain::Runtime::OperationTarget
   APPOINTMENT_TOOLS = %w[update_appointment cancel_appointment].freeze
   PERSON_FIELDS = %i[first_name last_name middle_name birth_date iin].freeze
 
+  EXTRACTORS = {
+    'create_appointment' => ->(args) { person(args[:patient]) },
+    'update_appointment' => ->(args) { args[:appointment_id].presence&.to_s },
+    'cancel_appointment' => ->(args) { args[:appointment_id].presence&.to_s },
+    'add_label_to_conversation' => ->(args) { label_target(args[:label_name]) },
+    'remove_label_from_conversation' => ->(args) { label_target(args[:label_name]) },
+    'add_private_note' => ->(args) { note_target(args[:note] || args[:content]) },
+    'add_contact_note' => ->(args) { note_target(args[:note] || args[:content]) },
+    'update_priority' => ->(args) { label_target(args[:priority]) }
+  }.freeze
+
   module_function
 
   # nil when the call has no target of its own: the person of the conversation, or a tool that is claimed as a whole.
   def of(tool_name, arguments)
-    arguments = arguments.to_h.deep_symbolize_keys
-    case Captain::Runtime::ToolFailure.canonical_name(tool_name)
-    when 'create_appointment' then person(arguments[:patient])
-    when *APPOINTMENT_TOOLS then arguments[:appointment_id].presence&.to_s
-    end
+    extractor = EXTRACTORS[Captain::Runtime::ToolFailure.canonical_name(tool_name)]
+    extractor&.call(arguments.to_h.deep_symbolize_keys)
   rescue StandardError
     nil
+  end
+
+  def label_target(label_name)
+    label_name.to_s.strip.downcase.presence
+  end
+
+  def note_target(content)
+    normalized = content.to_s.squish.downcase
+    Digest::SHA256.hexdigest(normalized) if normalized.present?
   end
 
   # The patient parameter of a booking: the same words for the same person, whatever the case or the spaces.
