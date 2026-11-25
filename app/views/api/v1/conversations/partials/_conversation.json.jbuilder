@@ -62,7 +62,7 @@ if conversation.campaign.present?
   end
 end
 json.uuid conversation.uuid
-json.additional_attributes conversation.additional_attributes
+json.additional_attributes conversation.public_additional_attributes
 json.agent_last_seen_at(list_preloader ? list_preloader.last_seen_at(conversation).to_i : conversation.last_seen_at_for(Current.user).to_i)
 json.assignee_last_seen_at conversation.assignee_last_seen_at.to_i
 json.can_reply(list_preloader ? list_preloader.can_reply?(conversation) : conversation.can_reply?)

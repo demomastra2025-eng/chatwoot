@@ -122,4 +122,35 @@ RSpec.describe Telephony::VoiceCoreClient do
     end
     expect { client.transcribe(**request_args, audio_filename: '../audio.wav') }.to raise_error(described_class::Error)
   end
+
+  it 'marks truncated JSON and malformed response schemas as format errors' do
+    stub_request(:post, 'http://127.0.0.1:8095/transcribe').to_return(
+      status: 200, body: '{"text":"Алло', headers: { 'Content-Type' => 'application/json' }
+    )
+    expect { client.transcribe(**request_args) }.to raise_error(described_class::Error) do |error|
+      expect([error.code, error.format_error?, error.retryable]).to eq(['invalid_json', true, false])
+    end
+
+    stub_response(payload.merge(extra: true))
+    expect { client.transcribe(**request_args) }.to raise_error(described_class::Error) do |error|
+      expect([error.code, error.format_error?]).to eq(['invalid_response', true])
+    end
+  end
+
+  it 'keeps foreign identity, unapproved manifest, and auth errors out of format_error retry' do
+    stub_response(payload.merge(account_id: 999))
+    expect { client.transcribe(**request_args) }.to raise_error(described_class::Error) do |error|
+      expect([error.code, error.format_error?]).to eq(['invalid_response', false])
+    end
+
+    stub_response(payload.merge(model_version: 'd' * 64))
+    expect { client.transcribe(**request_args) }.to raise_error(described_class::Error) do |error|
+      expect([error.code, error.format_error?]).to eq(['unapproved_manifest', false])
+    end
+
+    stub_response({}, status: 401)
+    expect { client.transcribe(**request_args) }.to raise_error(described_class::Error) do |error|
+      expect([error.code, error.format_error?, error.retryable]).to eq(['http_error', false, false])
+    end
+  end
 end

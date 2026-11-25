@@ -707,5 +707,18 @@ describe('Audio chip playback', () => {
 
       expect(transcriptBody(chip).text()).toBe('{пауза} Да, подтверждаю.');
     });
+
+    it('renders fallback notice when server scrubbed corrupted audio transcript to blank with transcript_corrupted flag', async () => {
+      withContainerWidth(0);
+      const chip = mountChip(
+        { transcribedText: '', transcriptCorrupted: true },
+        { collapseTranscript: false }
+      );
+      await flushPromises();
+
+      expect(transcriptBody(chip).text()).toBe(
+        'CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE'
+      );
+    });
   });
 });

@@ -1,7 +1,22 @@
 const BENIGN_FENCE_RE = /^```(?:json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/i;
 const RAW_JSON_OBJECT_RE = /\{\s*(?:"|'[^'\r\n]+'\s*:|\}|$)/;
-const RAW_JSON_ARRAY_RE =
-  /\[\s*(?:[{["\]]|(?:true|false|null)\s*(?:,|\]|$)|-?\d+(?:\.\d+)?\s*,\s*(?:[{["]|(?:true|false|null)\b|-?\d+(?:\.\d+)?\s*(?:,|\]|$)|$)|$)/;
+const JSON_NUM_SRC = '-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?';
+const SINGLE_JSON_NUM_SRC =
+  '(?:-?\\d+\\.\\d+(?:[eE][+-]?\\d+)?|-?\\d+(?:\\.\\d+)?[eE][+-]?\\d+|-\\d+)';
+const RAW_JSON_ARRAY_RE = new RegExp(
+  `\\[\\s*(?:[{["\\]]|(?:true|false|null)\\s*(?:,|\\]|$)|${JSON_NUM_SRC}\\s*,\\s*(?:[{["]|(?:true|false|null)\\b|${JSON_NUM_SRC}\\s*(?:,|\\]|$)|$)|${SINGLE_JSON_NUM_SRC}\\s*(?:\\]|$)|$)`
+);
+const JSON_ESCAPE_MAP = {
+  '"': '"',
+  '\\': '\\',
+  '/': '/',
+  b: '\b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  t: '\t',
+};
+const JSON_ESCAPE_RE = /\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g;
 const JSON_SCHEMA_FIELD_RE =
   /(?:["']|\{\s*)(?:transcript_items|transcriptItems|segments|dialogue_turns|dialogueTurns|transcript|outcome|speaker_label|speakerLabel|start_sec|startSec)["']?\s*:/i;
 const DIARIZED_LINE_RE =
@@ -31,15 +46,28 @@ const OPERATOR_TOKENS = new Set([
 const CALLER_TOKENS = new Set(['caller', 'звонящий', 'инициатор']);
 const CALLEE_TOKENS = new Set(['callee', 'получатель', 'вызываемый']);
 
+const isDirectJsonArtifact = str =>
+  str.includes('```') ||
+  RAW_JSON_OBJECT_RE.test(str) ||
+  RAW_JSON_ARRAY_RE.test(str) ||
+  JSON_SCHEMA_FIELD_RE.test(str);
+
+const unescapeJsonLayer = str =>
+  str.replace(JSON_ESCAPE_RE, (_, hex, ch) => {
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return code >= 0xd800 && code <= 0xdfff ? '?' : String.fromCharCode(code);
+    }
+    return JSON_ESCAPE_MAP[ch];
+  });
+
 export const isRawJsonTranscript = value => {
   const str = (value ?? '').toString().trim();
   if (!str) return false;
+  if (isDirectJsonArtifact(str)) return true;
 
   return (
-    str.includes('```') ||
-    RAW_JSON_OBJECT_RE.test(str) ||
-    RAW_JSON_ARRAY_RE.test(str) ||
-    JSON_SCHEMA_FIELD_RE.test(str)
+    str.includes('\\') && isDirectJsonArtifact(unescapeJsonLayer(str).trim())
   );
 };
 
@@ -271,10 +299,12 @@ const speakerFallbackLabel = speaker => {
   return 'Говорящий';
 };
 
-export const guardAudioTranscript = rawText => {
+export const guardAudioTranscript = (rawText, { isCorrupted = false } = {}) => {
   const str = (rawText ?? '').toString();
   if (!str.trim()) {
-    return { text: '', isCorrupted: false, hasContent: false };
+    return isCorrupted
+      ? { text: '', isCorrupted: true, hasContent: true }
+      : { text: '', isCorrupted: false, hasContent: false };
   }
   if (!isRawJsonTranscript(str)) {
     return { text: str, isCorrupted: false, hasContent: true };

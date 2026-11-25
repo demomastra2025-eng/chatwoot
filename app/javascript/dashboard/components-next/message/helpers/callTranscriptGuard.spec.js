@@ -170,4 +170,54 @@ describe('callTranscriptGuard', () => {
       },
     ]);
   });
+
+  it('detects double-encoded JSON fragments and float/scientific numeric arrays while preserving benign speech', () => {
+    const doubleEncodedCyrillic =
+      'Ответ модели: ' +
+      JSON.stringify(JSON.stringify({ текст: 'Здравствуйте' }));
+    const unicodeEscapedJson =
+      'Ответ: "{"\\u0442\\u0435\\u043a\\u0441\\u0442":"\\u0414\\u0430"}"';
+    const escapedSegments = 'Префикс {"segments":[]}';
+    const numericArrays = [
+      'Ответ: [0.8,1e-3]',
+      '[-1.5, 2.0e+2]',
+      '[1e-3]',
+      '[0.8]',
+      '[-42]',
+    ];
+
+    [
+      doubleEncodedCyrillic,
+      unicodeEscapedJson,
+      escapedSegments,
+      ...numericArrays,
+    ].forEach(sample => {
+      expect(isRawJsonTranscript(sample)).toBe(true);
+      expect(guardAudioTranscript(sample)).toEqual({
+        text: '',
+        isCorrupted: true,
+        hasContent: true,
+      });
+    });
+
+    [
+      '{пауза} Алло',
+      '[пауза] Алло',
+      '[1,5 сек] Да, слушаю',
+      'Клиент сказал: "Алло"',
+    ].forEach(sample => {
+      expect(isRawJsonTranscript(sample)).toBe(false);
+    });
+
+    expect(guardAudioTranscript('', { isCorrupted: true })).toEqual({
+      text: '',
+      isCorrupted: true,
+      hasContent: true,
+    });
+    expect(guardAudioTranscript('', { isCorrupted: false })).toEqual({
+      text: '',
+      isCorrupted: false,
+      hasContent: false,
+    });
+  });
 });

@@ -260,13 +260,21 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   def transcribe_with_voicecore
     candidate = with_format_retry do
-      res = Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
+      res = perform_voicecore_transcription
       validate_voicecore_result!(res)
       res
     end
     @voicecore_result = candidate
     @audio_probe = @voicecore_result.delete('audio_probe')
     guard_transcription_output(@voicecore_result.to_json)
+  end
+
+  def perform_voicecore_transcription
+    Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
+  rescue Telephony::VoiceCoreClient::Error => e
+    raise InvalidTranscriptFormatError, e.code if e.format_error?
+
+    raise
   end
 
   def validate_voicecore_result!(res)

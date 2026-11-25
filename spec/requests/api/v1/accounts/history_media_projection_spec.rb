@@ -91,4 +91,81 @@ RSpec.describe 'Public history media metadata', type: :request do
     expect(voice_msg.push_event_data[:content_attributes]['prompt']).to eq('Keep internal prompt')
     expect(voice_msg.external_push_event_data.to_json).not_to include('segments')
   end
+
+  it 'recovers stored legacy caller/callee JSON arrays with call direction without marking transcript_corrupted' do
+    legacy_msg = create(
+      :message,
+      account: message.account,
+      conversation: message.conversation,
+      inbox: message.inbox,
+      message_type: :outgoing,
+      content_type: :voice_call,
+      content: 'Voice Call',
+      content_attributes: {
+        'data' => {
+          'call_direction' => 'outbound',
+          'transcript' => '[{"speaker":"caller","start_sec":0,"text":"Алло"},{"speaker":"callee","start_sec":3,"text":"Добрый день"}]'
+        }
+      }
+    )
+    admin = create(:user, account: message.account, role: :administrator)
+    get "/api/v1/accounts/#{message.account_id}/conversations/#{message.conversation.display_id}/messages", headers: admin.create_new_auth_token
+
+    expect(response).to have_http_status(:success)
+    data = response.parsed_body['payload'].find { |m| m['id'] == legacy_msg.id }.dig('content_attributes', 'data')
+    expect(data['transcript']).to eq("[00:00] Сотрудник: Алло
+[00:03] Клиент: Добрый день")
+    expect(data['transcript_items'].pluck('speaker')).to eq(%w[operator client])
+    expect(data['transcript_corrupted']).to be_nil
+  end
+
+  it 'does not raise TypeError when ordinary or voice messages contain scalar recording or ai_voice fields' do
+    scalar_msg = create(
+      :message,
+      account: message.account,
+      conversation: message.conversation,
+      inbox: message.inbox,
+      message_type: :incoming,
+      content: 'Plain note',
+      content_attributes: {
+        'data' => { 'recording' => 'yes', 'ai_voice' => 'disabled', 'custom_flag' => 42 }
+      }
+    )
+    admin = create(:user, account: message.account, role: :administrator)
+    get "/api/v1/accounts/#{message.account_id}/conversations/#{message.conversation.display_id}/messages", headers: admin.create_new_auth_token
+
+    expect(response).to have_http_status(:success)
+    data = response.parsed_body['payload'].find { |m| m['id'] == scalar_msg.id }.dig('content_attributes', 'data')
+    expect(data).to eq('recording' => 'yes', 'ai_voice' => 'disabled', 'custom_flag' => 42)
+    expect(scalar_msg.push_event_data.dig(:content_attributes, 'data')).to eq(data)
+  end
+
+  it 'scrubs unrecoverable JSON in purged/active audio attachments with transcript_corrupted while preserving documents' do
+    audio = message.attachments.new(
+      account_id: message.account_id, file_type: :audio,
+      meta: { 'transcribed_text' => '{"segments":[{"id":0,"text":"leak"}]}' }
+    )
+    audio.file.attach(io: StringIO.new('RIFF'), filename: 'note.wav', content_type: 'audio/wav')
+    audio.skip_storage_limit_validation!
+    audio.save!
+    expect(audio.push_event_data).to include(transcribed_text: '', transcript_corrupted: true)
+
+    audio.file.purge
+    audio.skip_storage_limit_validation!
+    audio.update!(meta: audio.meta.merge('file_purged_at' => Time.current.iso8601))
+    expect(audio.reload.push_event_data).to include(file_purged: true, transcribed_text: '', transcript_corrupted: true)
+
+    public_json = ApplicationController.render(
+      template: 'public/api/v1/models/_message', formats: [:json], locals: { resource: message.reload }
+    )
+    expect(public_json).not_to include('segments', 'leak')
+    expect(JSON.parse(public_json)['attachments'].first).to include('transcribed_text' => '', 'transcript_corrupted' => true)
+
+    doc = message.attachments.create!(
+      account_id: message.account_id, file_type: :file, external_url: 'https://example.test/doc.json',
+      meta: { 'file_purged_at' => Time.current.iso8601, 'parsed_text' => '{"invoice_id":42}', 'transcribed_text' => '["line1"]' }
+    )
+    expect(doc.push_event_data).to include(file_purged: true, parsed_text: '{"invoice_id":42}', transcribed_text: '["line1"]')
+    expect(doc.push_event_data).not_to have_key(:transcript_corrupted)
+  end
 end

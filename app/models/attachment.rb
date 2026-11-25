@@ -130,7 +130,7 @@ class Attachment < ApplicationRecord
       extension: extension,
       data_url: '',
       thumb_url: '',
-      transcribed_text: meta&.[]('transcribed_text') || '',
+      **Telephony::CallTranscript.audio_attachment_fields(self),
       parsed_text: meta&.[]('parsed_text') || '',
       document_parse_status: meta&.dig('document_parse', 'status') || ''
     }
@@ -142,7 +142,7 @@ class Attachment < ApplicationRecord
       {
         # Keep audio playback inline while avoiding the ActiveStorage proxy path.
         data_url: inline_audio_url,
-        transcribed_text: meta&.[]('transcribed_text') || ''
+        **Telephony::CallTranscript.audio_attachment_fields(self)
       }
     )
   end

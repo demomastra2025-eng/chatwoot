@@ -2,7 +2,7 @@
 
 class Telephony::CallTranscript
   LINE = /\A(?:\[(?<time>\d{2}:\d{2})\]\s*)?(?<role>Сотрудник|Оператор|Клиент|Говорящий|Operator|Agent|Client|Customer|Patient):\s*(?<text>.+)\z/i
-  LABELS = { 'operator' => 'Сотрудник', 'client' => 'Клиент', 'unknown' => 'Говорящий' }.freeze
+  LABELS = { 'operator' => 'Сотрудник', 'client' => 'Клиент', 'unknown' => 'Говорящий', 'ai' => 'AI-агент' }.freeze
   OPERATOR_ROLES = %w[user_audio operator agent employee].freeze
   CLIENT_ROLES = %w[peer_audio customer client patient contact].freeze
   CLIENT_SPEAKER_PATTERN = /\A(?:cl|client|customer|patient|contact|user|клиент|пациент)\z/i
@@ -18,9 +18,10 @@ class Telephony::CallTranscript
   ).freeze
 
   class << self
-    delegate :response_format, :parse_structured, to: :'Telephony::CallTranscriptSchema'
+    delegate :response_format, :parse_structured, :recover_legacy, to: :'Telephony::CallTranscriptSchema'
     delegate :sanitize_summary, :sanitize_call_metadata, :sanitize_transcription_hash,
-             :sanitize_message_data, :raw_segments_artifact?, to: :'Telephony::CallTranscriptSanitizer'
+             :sanitize_message_data, :sanitize_conversation_attributes, :audio_attachment_fields,
+             :raw_segments_artifact?, to: :'Telephony::CallTranscriptSanitizer'
   end
 
   def self.probe(path)
@@ -151,6 +152,7 @@ class Telephony::CallTranscript
 
   def self.speaker_for(value, direction: 'inbound')
     token = value.to_s.strip
+    return 'ai' if token.casecmp?('ai')
     return 'unknown' if token.casecmp?('unknown') || token.casecmp?('говорящий')
 
     directional = directional_role(token, direction: direction)

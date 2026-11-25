@@ -16,14 +16,20 @@ class Telephony::VoiceCoreClient
   RESPONSE_KEYS = %w[schema account_id job_id text dialogue_turns language duration_sec channels channel_status model_version].freeze
   TURN_KEYS = %w[speaker channel start_sec end_sec text].freeze
   LANGUAGES = %w[ru kk en mixed unknown].freeze
+  FORMAT_ERROR_CODES = %w[invalid_json invalid_channels invalid_turn invalid_speaker].freeze
 
   class Error < StandardError
     attr_reader :code, :retryable
 
-    def initialize(code = 'unavailable', retryable: false)
+    def initialize(code = 'unavailable', retryable: false, format_error: FORMAT_ERROR_CODES.include?(code))
       @code = code
       @retryable = retryable
+      @format_error = format_error
       super('VoiceCore transcription unavailable')
+    end
+
+    def format_error?
+      @format_error
     end
   end
 
@@ -48,8 +54,10 @@ class Telephony::VoiceCoreClient
     response = request(body)
     validate_response!(response, payload)
     response
-  rescue JSON::ParserError, JSON::GeneratorError
-    raise Error, 'invalid_json'
+  rescue JSON::GeneratorError
+    raise Error, 'invalid_request'
+  rescue JSON::ParserError
+    raise format_error('invalid_json')
   rescue Timeout::Error, IOError, SystemCallError, SocketError
     raise Error.new('unavailable', retryable: true)
   end
@@ -134,17 +142,25 @@ class Telephony::VoiceCoreClient
 
     validate_channels!(data, payload[:channel_map])
     data['dialogue_turns'].each { |turn| validate_turn!(turn, data, payload[:channel_map]) }
-    raise Error, 'invalid_response' if data['dialogue_turns'].empty? != data['text'].strip.empty?
+    raise format_error('invalid_response') if data['dialogue_turns'].empty? != data['text'].strip.empty?
   end
 
   def validate_response_shape!(data, payload)
-    raise Error, 'invalid_response' unless data.is_a?(Hash) && data.keys.sort == RESPONSE_KEYS.sort
-    raise Error, 'invalid_response' unless valid_identity?(data, payload) && valid_content?(data) && valid_audio?(data)
+    raise format_error('invalid_response') unless data.is_a?(Hash) && data.keys.sort == RESPONSE_KEYS.sort
+    raise Error, 'invalid_response' unless matching_request_identity?(data, payload)
+    raise format_error('invalid_response') unless valid_schema_and_manifest_format?(data) && valid_content?(data) && valid_audio?(data)
   end
 
-  def valid_identity?(data, payload)
-    data['schema'] == RESPONSE_SCHEMA && data['account_id'].is_a?(Integer) && data['account_id'] == payload[:account_id] &&
-      data['job_id'] == payload[:job_id] && data['model_version'].is_a?(String) && data['model_version'].match?(/\A[0-9a-f]{64}\z/)
+  def matching_request_identity?(data, payload)
+    data['account_id'].is_a?(Integer) && data['account_id'] == payload[:account_id] && data['job_id'] == payload[:job_id]
+  end
+
+  def valid_schema_and_manifest_format?(data)
+    data['schema'] == RESPONSE_SCHEMA && data['model_version'].is_a?(String) && data['model_version'].match?(/\A[0-9a-f]{64}\z/)
+  end
+
+  def format_error(code)
+    Error.new(code, format_error: true)
   end
 
   def valid_content?(data)

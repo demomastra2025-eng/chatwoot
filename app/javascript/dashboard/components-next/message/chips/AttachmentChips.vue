@@ -76,18 +76,28 @@ const allAttachments = computed(() => {
 const isAudioAttachment = attachment =>
   (attachment.fileType || attachment.file_type) === ATTACHMENT_TYPES.AUDIO;
 
+const firstNonBlankText = (...candidates) =>
+  candidates.find(
+    value => typeof value === 'string' && value.trim().length > 0
+  ) ?? '';
+
 const purgedDisplay = attachment => {
   if (isAudioAttachment(attachment)) {
     return guardAudioTranscript(
-      attachment.transcribedText ?? attachment.transcribed_text ?? ''
+      attachment.transcribedText ?? attachment.transcribed_text ?? '',
+      {
+        isCorrupted: Boolean(
+          attachment.transcriptCorrupted || attachment.transcript_corrupted
+        ),
+      }
     );
   }
-  const text =
-    attachment.parsedText ??
-    attachment.parsed_text ??
-    attachment.transcribedText ??
-    attachment.transcribed_text ??
-    '';
+  const text = firstNonBlankText(
+    attachment.transcribedText,
+    attachment.transcribed_text,
+    attachment.parsedText,
+    attachment.parsed_text
+  );
   return { text, isCorrupted: false, hasContent: Boolean(text) };
 };
 

@@ -82,6 +82,54 @@ RSpec.describe 'Telephony Calls API', type: :request do
       get "#{export_path}.csv", params: { since: '2026-10-20', until: '2026-10-21' }, headers: headers
       expect(response.body).not_to include('segments')
     end
+
+    it 'scrubs nested AI Voice finalize.payload copies and conversation additional_attributes summaries across projections' do
+      conv = create(
+        :conversation,
+        account: account,
+        inbox: voice_inbox,
+        additional_attributes: { 'summary' => '{"segments":[{"text":"conv_leak"}]}', 'telephony_provider' => 'sipuni' }
+      )
+      bad_turn = { 'speaker' => 'ai', 'text' => '{"segments":[{"text":"ai_leak"}]}' }
+      ai_call = create(
+        :telephony_call_session,
+        account: account,
+        conversation: conv,
+        inbox: voice_inbox,
+        number_binding: voice_inbox.telephony_number_binding,
+        external_call_ref: 'ai-voice-finalize-leak-1',
+        summary: '{"segments":[{"text":"top_leak"}]}',
+        metadata: {
+          'ai_voice' => {
+            'enabled' => true,
+            'summary' => '{"segments":[{"text":"ai_summary_leak"}]}',
+            'final_transcript' => [bad_turn],
+            'finalize' => {
+              'status' => 'completed',
+              'payload' => {
+                'summary' => '{"segments":[{"text":"payload_summary_leak"}]}',
+                'final_transcript' => [bad_turn]
+              }
+            },
+            'finalize_conflicts' => [
+              { 'payload' => { 'final_transcript' => [bad_turn] }, 'stored_finalize' => { 'payload' => { 'summary' => '{"raw":1}' } } }
+            ]
+          }
+        }
+      )
+
+      get "/api/v1/accounts/#{account.id}/telephony/calls/#{ai_call.external_call_ref}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include('ai_leak', 'payload_summary_leak', 'top_leak', 'ai_summary_leak')
+      expect(response.parsed_body.dig('payload', 'metadata', 'ai_voice', 'finalize', 'payload')).to include(
+        'final_transcript' => [], 'summary' => ''
+      )
+
+      get "/api/v1/accounts/#{account.id}/conversations/#{conv.display_id}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body['additional_attributes']).to include('summary' => '', 'telephony_provider' => 'sipuni')
+      expect([conv.push_event_data, conv.webhook_data].to_json).not_to include('conv_leak')
+    end
   end
 
   describe 'GET /api/v1/accounts/:account_id/telephony/calls/operator_activity' do

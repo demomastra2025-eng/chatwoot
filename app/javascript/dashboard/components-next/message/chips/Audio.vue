@@ -137,7 +137,15 @@ const { uid } = getCurrentInstance();
 const isTranscriptOpen = ref(false);
 const transcriptId = `audio-transcript-${uid}`;
 const guardedTranscript = computed(() =>
-  guardAudioTranscript(attachmentRef.value.transcribedText)
+  guardAudioTranscript(
+    attachmentRef.value.transcribedText ?? attachmentRef.value.transcribed_text,
+    {
+      isCorrupted: Boolean(
+        attachmentRef.value.transcriptCorrupted ||
+          attachmentRef.value.transcript_corrupted
+      ),
+    }
+  )
 );
 const hasTranscript = computed(
   () => guardedTranscript.value.hasContent && props.showTranscribedText

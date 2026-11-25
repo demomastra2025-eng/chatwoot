@@ -8,52 +8,52 @@ class Telephony::CallTranscriptSchema
   ALLOWED_DECODE_KEYS = (ALLOWED_STRUCTURED_KEYS + GUARD_METADATA_KEYS + %w[voicecore provider model audio_probe call_quality]).freeze
   BENIGN_FENCE = /\A```(?:json)?[ \t]*\r?\n?(.*?)\r?\n?```\z/im
   RAW_JSON_OBJECT_PATTERN = /\{\s*(?:"|'[^'\r\n]+'\s*:|\}|\z)/
-  RAW_JSON_ARRAY_PATTERN = Regexp.new(
-    '\\[\\s*(?:[\\{\\["\\]]|(?:true|false|null)\\s*(?:,|\\]|\\z)|' \
-    '-?\\d+(?:\\.\\d+)?\\s*,\\s*(?:[\\{\\["]|(?:true|false|null)\\b|-?\\d+(?:\\.\\d+)?\\s*(?:,|\\]|\\z)|\\z)|\\z)'
-  ).freeze
-  SCHEMA_FIELD_NAMES = %w[
-    transcript_items transcriptItems segments dialogue_turns dialogueTurns
-    transcript outcome speaker_label speakerLabel start_sec startSec
-  ].join('|').freeze
+  JSON_NUMBER_SRC = '-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?'
+  SINGLE_JSON_NUM_SRC = '(?:-?\d+\.\d+(?:[eE][+-]?\d+)?|-?\d+(?:\.\d+)?[eE][+-]?\d+|-\d+)'
+  RAW_JSON_ARRAY_PATTERN = Regexp.new([
+    '\[\s*(?:[\{\["\]]|(?:true|false|null)\s*(?:,|\]|\z)|',
+    "#{JSON_NUMBER_SRC}\\s*,\\s*(?:[\\{\\\"]|(?:true|false|null)\\b|",
+    "#{JSON_NUMBER_SRC}\\s*(?:,|\\]|\\z)|\\z)|#{SINGLE_JSON_NUM_SRC}\\s*(?:\\]|\\z)|\\z)"
+  ].join).freeze
+  SCHEMA_FIELD_NAMES = %w[transcript_items transcriptItems segments dialogue_turns dialogueTurns
+                          transcript outcome speaker_label speakerLabel start_sec startSec].join('|').freeze
   JSON_SCHEMA_FIELD_PATTERN = /(?:["']|\{\s*)(?:#{SCHEMA_FIELD_NAMES})["']?\s*:/i
+  JSON_ESCAPE_MAP = { '"' => '"', '\\' => '\\', '/' => '/', 'b' => "\b", 'f' => "\f", 'n' => "\n", 'r' => "\r", 't' => "\t" }.freeze
+  JSON_ESCAPE_PATTERN = %r{\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))}
 
+  ITEM_PROPS = { speaker: { type: 'string', enum: SPEAKERS }, start_sec: { type: 'number' }, text: { type: 'string' } }.freeze
+  ITEM_SCHEMA = { type: 'object', additionalProperties: false, required: %w[speaker start_sec text], properties: ITEM_PROPS }.freeze
+  SCHEMA_PROPS = { summary: { type: 'string' }, outcome: { type: 'string', enum: OUTCOMES },
+                   topics: { type: 'array', items: { type: 'string' } }, transcript_items: { type: 'array', items: ITEM_SCHEMA } }.freeze
   STRICT_JSON_SCHEMA = {
     name: 'call_transcript', strict: true,
-    schema: {
-      type: 'object', additionalProperties: false, required: %w[summary outcome topics transcript_items],
-      properties: {
-        summary: { type: 'string' }, outcome: { type: 'string', enum: OUTCOMES },
-        topics: { type: 'array', items: { type: 'string' } },
-        transcript_items: {
-          type: 'array',
-          items: {
-            type: 'object', additionalProperties: false, required: %w[speaker start_sec text],
-            properties: { speaker: { type: 'string', enum: SPEAKERS }, start_sec: { type: 'number' }, text: { type: 'string' } }
-          }
-        }
-      }
-    }
+    schema: { type: 'object', additionalProperties: false, required: %w[summary outcome topics transcript_items], properties: SCHEMA_PROPS }
   }.freeze
-
   RESPONSE_FORMAT = { type: 'json_schema', json_schema: STRICT_JSON_SCHEMA }.freeze
 
   class << self
+    def recover_legacy(raw, direction: 'inbound')
+      Telephony::CallTranscriptLegacy.recover(raw, direction: direction)
+    end
+
     def response_format
       RESPONSE_FORMAT.deep_dup
     end
 
     def raw_json_artifact?(text)
       str = text.to_s.strip
-      str.present? && (str.include?('```') || json_pattern_match?(str))
+      return false if str.empty?
+      return true if direct_json_artifact?(str)
+
+      str.include?('\\') && direct_json_artifact?(unescape_json_layer(str).strip)
     end
 
     def artifact_violation(parsed)
-      return raw_artifact_error('raw_text') if parsed.is_a?(String) && raw_json_artifact?(parsed)
+      return { 'reason' => 'raw_json_artifact', 'stats' => { 'source' => 'raw_text' } } if parsed.is_a?(String) && raw_json_artifact?(parsed)
       return unless parsed.respond_to?(:to_h)
 
       source = artifact_source_in_hash(parsed.to_h.stringify_keys)
-      raw_artifact_error(source) if source
+      { 'reason' => 'raw_json_artifact', 'stats' => { 'source' => source } } if source
     end
 
     def invalid_json_payload
@@ -64,8 +64,8 @@ class Telephony::CallTranscriptSchema
       hash, fenced = decode_candidate(raw)
       return unless hash && valid_structured_hash?(hash)
 
-      items = normalize_structured_items(structured_raw_items(hash), direction: direction)
-      return if items.nil? || reject_empty_structured?(items, hash, fenced)
+      items = normalize_structured_items(hash.fetch('transcript_items', hash['items']), direction: direction)
+      return if reject_structured_items?(items, hash, fenced)
 
       Telephony::CallTranscript.parsed_payload(hash, items)
     end
@@ -82,12 +82,19 @@ class Telephony::CallTranscriptSchema
 
     private
 
-    def json_pattern_match?(str)
-      str.match?(RAW_JSON_OBJECT_PATTERN) || str.match?(RAW_JSON_ARRAY_PATTERN) || str.match?(JSON_SCHEMA_FIELD_PATTERN)
+    def direct_json_artifact?(str)
+      str.include?('```') || str.match?(RAW_JSON_OBJECT_PATTERN) || str.match?(RAW_JSON_ARRAY_PATTERN) || str.match?(JSON_SCHEMA_FIELD_PATTERN)
     end
 
-    def raw_artifact_error(source)
-      { 'reason' => 'raw_json_artifact', 'stats' => { 'source' => source } }
+    def unescape_json_layer(str)
+      str.gsub(JSON_ESCAPE_PATTERN) do
+        Regexp.last_match(1) ? decode_unicode_escape(Regexp.last_match(1)) : JSON_ESCAPE_MAP.fetch(Regexp.last_match(2))
+      end
+    end
+
+    def decode_unicode_escape(hex)
+      code = hex.to_i(16)
+      code.between?(0xD800, 0xDFFF) ? '?' : [code].pack('U')
     end
 
     def artifact_source_in_hash(data)
@@ -131,6 +138,10 @@ class Telephony::CallTranscriptSchema
       parsed && valid_decoded_keys?(parsed) && !artifact_violation(parsed)
     end
 
+    def reject_structured_items?(items, hash, fenced)
+      items.nil? || (items.empty? && (fenced || hash['outcome'] != 'no_answer'))
+    end
+
     def valid_fenced_payload?(parsed, direction:)
       valid_structured_hash?(parsed) &&
         Array(parsed['transcript_items']).filter_map { |i| Telephony::CallTranscript.normalize_item(i, direction: direction) }.any?
@@ -158,17 +169,9 @@ class Telephony::CallTranscriptSchema
       [str.start_with?('{') ? str : nil, false]
     end
 
-    def structured_raw_items(hash)
-      hash.key?('transcript_items') ? hash['transcript_items'] : hash['items']
-    end
-
-    def reject_empty_structured?(items, hash, fenced)
-      items.empty? && (fenced || hash['outcome'] != 'no_answer')
-    end
-
     def valid_structured_hash?(hash)
       valid_structured_envelope?(hash) && valid_optional_summary?(hash) &&
-        valid_optional_topics?(hash) && blank_structured_text?(hash)
+        valid_optional_topics?(hash) && (!hash.key?('text') || hash['text'].to_s.strip.empty?)
     end
 
     def valid_structured_envelope?(hash)
@@ -177,16 +180,11 @@ class Telephony::CallTranscriptSchema
     end
 
     def valid_optional_summary?(hash)
-      summary = hash['summary']
-      (summary.nil? || summary.is_a?(String)) && !raw_json_artifact?(summary)
+      (hash['summary'].nil? || hash['summary'].is_a?(String)) && !raw_json_artifact?(hash['summary'])
     end
 
     def valid_optional_topics?(hash)
       !hash.key?('topics') || (hash['topics'].is_a?(Array) && hash['topics'].all? { |t| t.is_a?(String) && !raw_json_artifact?(t) })
-    end
-
-    def blank_structured_text?(hash)
-      !hash.key?('text') || hash['text'].to_s.strip.empty?
     end
 
     def normalize_structured_items(raw_items, direction:)

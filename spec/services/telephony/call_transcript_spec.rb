@@ -333,5 +333,72 @@ RSpec.describe Telephony::CallTranscript do
       expect(described_class.raw_segments_artifact?(segments)).to be(true)
       expect(described_class.from_segments(segments)).to eq([])
     end
+
+    it 'detects double-encoded JSON fragments and float/scientific numeric arrays in parity with JS guard' do
+      double_encoded = "Ответ модели: #{JSON.generate(JSON.generate({ 'текст' => 'Здравствуйте' }))}"
+      unicode_escaped = 'Ответ: "{\"\\u0442\\u0435\\u043a\\u0441\\u0442\":\"\\u0414\\u0430\"}"'
+      escaped_segments = 'Префикс {\"segments\":[]}'
+      numeric_arrays = ['Ответ: [0.8,1e-3]', '[-1.5, 2.0e+2]', '[1e-3]', '[0.8]', '[-42]']
+
+      ([double_encoded, unicode_escaped, escaped_segments] + numeric_arrays).each do |sample|
+        expect(Telephony::CallTranscriptSchema.raw_json_artifact?(sample)).to be(true)
+        structured = {
+          summary: 'Резюме.', outcome: 'other', topics: [],
+          transcript_items: [{ speaker: 'operator', start_sec: 1, text: sample }]
+        }.to_json
+        expect(described_class.parse_structured(structured)).to be_nil
+      end
+
+      ['{пауза} Алло', '[пауза] Алло', '[1,5 сек] Да, слушаю', 'Клиент сказал: "Алло"'].each do |benign|
+        expect(Telephony::CallTranscriptSchema.raw_json_artifact?(benign)).to be(false)
+      end
+    end
+
+    it 'keeps parse_structured strict while recovering clean legacy arrays and containers with call direction on read' do
+      legacy_array = '[{"speaker":"caller","start_sec":0,"text":"Алло"},{"speaker":"callee","start_sec":2,"text":"Слушаю"}]'
+      expect(described_class.parse_structured(legacy_array)).to be_nil
+
+      inbound_msg = described_class.sanitize_message_data({ 'transcript' => legacy_array }, fallback_direction: 'inbound')
+      expect(inbound_msg['transcript']).to eq("[00:00] Клиент: Алло
+[00:02] Сотрудник: Слушаю")
+      expect(inbound_msg['transcript_corrupted']).to be_nil
+
+      outbound_msg = described_class.sanitize_message_data(
+        { 'transcript' => legacy_array, 'call_direction' => 'outbound' },
+        fallback_direction: 'inbound'
+      )
+      expect(outbound_msg['transcript']).to eq("[00:00] Сотрудник: Алло
+[00:02] Клиент: Слушаю")
+
+      camel_container = {
+        transcriptItems: [{ speaker: 'ai', startSec: 1, text: 'Здравствуйте!' }],
+        summary: 'Короткий итог',
+        topics: ['запись', '{"raw":1}']
+      }.to_json
+      recovered = described_class.sanitize_transcription_hash({ 'text' => camel_container }, direction: 'outbound')
+      expect(recovered).to include(
+        'text' => '[00:01] AI-агент: Здравствуйте!',
+        'summary' => 'Короткий итог',
+        'topics' => ['запись']
+      )
+      expect(recovered['transcript_corrupted']).to be_nil
+
+      poisoned_legacy = '[{"speaker":"caller","start_sec":0,"text":"Ответ: [0.8,1e-3]"}]'
+      corrupted = described_class.sanitize_message_data({ 'transcript' => poisoned_legacy })
+      expect(corrupted).to include('transcript' => '', 'transcript_corrupted' => true)
+    end
+
+    it 'passes through scalar recording and ai_voice fields without raising TypeError' do
+      msg_data = { 'recording' => 'yes', 'ai_voice' => 'disabled', 'note' => 'plain' }
+      expect(described_class.sanitize_message_data(msg_data)).to eq(msg_data)
+
+      call_meta = { 'recording' => 'none', 'ai_voice' => 'off', 'summary' => 'Обычный итог' }
+      expect(described_class.sanitize_call_metadata(call_meta)).to eq(call_meta)
+
+      conv_attrs = { 'recording' => 'yes', 'ai_voice' => 'disabled', 'summary' => '{"segments":[]}' }
+      expect(described_class.sanitize_conversation_attributes(conv_attrs)).to eq(
+        'recording' => 'yes', 'ai_voice' => 'disabled', 'summary' => ''
+      )
+    end
   end
 end

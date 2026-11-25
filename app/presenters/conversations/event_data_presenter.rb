@@ -11,7 +11,7 @@ class Conversations::EventDataPresenter < SimpleDelegator
 
   def push_data
     {
-      additional_attributes: additional_attributes,
+      additional_attributes: public_additional_attributes,
       can_reply: can_reply?,
       campaign: push_campaign,
       campaign_id: campaign_id,
@@ -84,7 +84,7 @@ class Conversations::EventDataPresenter < SimpleDelegator
   end
 
   def external_additional_attributes
-    self.class.external_additional_attributes(additional_attributes.to_h)
+    self.class.external_additional_attributes(public_additional_attributes.to_h)
   end
 
   def push_meta

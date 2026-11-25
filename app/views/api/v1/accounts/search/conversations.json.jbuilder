@@ -27,7 +27,7 @@ json.payload do
         end
       end
 
-      json.additional_attributes conversation.additional_attributes
+      json.additional_attributes conversation.public_additional_attributes
     end
   end
 end

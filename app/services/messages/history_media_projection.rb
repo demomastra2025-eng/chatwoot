@@ -21,7 +21,10 @@ class Messages::HistoryMediaProjection
     if projected['data'].is_a?(Hash)
       projected['data'] = Telephony::CallTranscript.sanitize_message_data(projected['data'], fallback_direction: fallback_direction)
     elsif projected[:data].is_a?(Hash)
-      projected[:data] = Telephony::CallTranscript.sanitize_message_data(projected[:data].deep_stringify_keys, fallback_direction: fallback_direction)
+      stringified = projected[:data].deep_stringify_keys
+      if Telephony::CallTranscriptSanitizer.relevant_message_data?(stringified)
+        projected[:data] = Telephony::CallTranscript.sanitize_message_data(stringified, fallback_direction: fallback_direction)
+      end
     end
     projected
   end

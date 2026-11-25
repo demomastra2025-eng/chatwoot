@@ -35,24 +35,37 @@ class Telephony::CallTranscriptsExportService
   private
 
   def row(call)
-    recording = call.metadata.to_h['recording'].to_h
+    recording = call_recording(call)
     dir = export_direction(call)
-    transcription = Telephony::CallTranscript.sanitize_transcription_hash(recording['transcription'].to_h, direction: dir)
-    items = Array(transcription['transcript_items'])
-    text = if items.present?
-             Telephony::CallTranscript.format(items, direction: dir)
-           else
-             Telephony::CallTranscript.parse(transcription['text'], direction: dir)['text']
-           end
+    transcription = sanitized_transcription(recording, dir)
     identity_columns(call).merge(
       'channels' => transcription['channels'] || recording.dig('audio_probe', 'channels'),
       'outcome' => transcription['outcome'], 'topics' => Array(transcription['topics']),
-      'summary' => Telephony::CallTranscript.sanitize_field(transcription['summary']), 'transcript' => text
+      'summary' => Telephony::CallTranscript.sanitize_field(transcription['summary']),
+      'transcript' => formatted_transcript_text(transcription, dir)
     )
   end
 
+  def call_recording(call)
+    meta = call.metadata.is_a?(Hash) ? call.metadata : {}
+    meta['recording'].is_a?(Hash) ? meta['recording'] : {}
+  end
+
+  def sanitized_transcription(recording, dir)
+    raw = recording['transcription'].is_a?(Hash) ? recording['transcription'] : {}
+    Telephony::CallTranscript.sanitize_transcription_hash(raw, direction: dir)
+  end
+
+  def formatted_transcript_text(transcription, dir)
+    items = Array(transcription['transcript_items'])
+    return Telephony::CallTranscript.format(items, direction: dir) if items.present?
+
+    Telephony::CallTranscript.parse(transcription['text'], direction: dir)['text']
+  end
+
   def export_direction(call)
-    return 'inbound' if call.metadata.to_h.dig('ai_voice', 'enabled') == true
+    ai_voice = call.metadata['ai_voice'] if call.metadata.is_a?(Hash)
+    return 'inbound' if ai_voice.is_a?(Hash) && ai_voice['enabled'] == true
 
     call.direction.to_s == 'outbound' ? 'outbound' : 'inbound'
   end

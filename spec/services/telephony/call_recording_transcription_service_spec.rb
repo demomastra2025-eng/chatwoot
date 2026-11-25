@@ -530,6 +530,33 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
       expect(tr.keys).not_to include('outcome', 'voicecore', 'text', 'transcript_items')
       expect([voice_message.reload.content_attributes.dig('data', 'transcript'), Accounts::AiUsageEvent.count]).to eq([nil, 0])
     end
+
+    it 'retries once on truncated VoiceCore HTTP JSON body and persists failed transcription state without billing' do
+      spool = instance_double(Telephony::VoiceCoreAudioSpool, job_id: 'a' * 32, audio_filename: 'audio.wav')
+      allow(Telephony::VoiceCoreRecordingSpool).to receive(:new).with(call_session).and_return(spool)
+      allow(spool).to receive(:open).and_yield(spool)
+      allow(Telephony::VoiceCoreRecordingTranscription).to receive(:new).and_call_original
+
+      http_stub = stub_request(:post, 'http://127.0.0.1:8095/transcribe').to_return(
+        status: 200, body: '{"dialogue_turns":[{"text":"Алло', headers: { 'Content-Type' => 'application/json' }
+      )
+      expect(account).not_to receive(:increment_response_usage)
+
+      result = with_modified_env('ONELINK_VOICECORE_URL' => 'http://127.0.0.1:8095', 'ONELINK_VOICECORE_TOKEN' => 't' * 32) do
+        described_class.new(call_session).perform
+      end
+
+      expect(http_stub).to have_been_requested.twice
+      expect(result).to eq(error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false)
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include(
+        'status' => 'failed',
+        'error' => 'invalid_transcript_format',
+        'error_reason' => 'invalid_json',
+        'model' => 'voicecore'
+      )
+      expect(Accounts::AiUsageEvent.count).to eq(0)
+    end
   end
 
   describe 'acoustic silence gate and physical hallucination guard' do
@@ -1011,6 +1038,22 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
       result = described_class.new(call_session).perform
       expect(result).to eq(success: true, transcript: "[00:00] Сотрудник: Здравствуйте
 [00:02] Клиент: Запишите меня")
+    end
+
+    it 'rejects double-encoded JSON utterances after 1 retry without writing raw JSON to message or call session' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+      double_encoded_turn = "Ответ модели: #{JSON.generate(JSON.generate({ 'текст' => 'Здравствуйте' }))}"
+      bad_payload = {
+        summary: 'Итог.', outcome: 'other', topics: [],
+        transcript_items: [{ speaker: 'operator', start_sec: 1, text: double_encoded_turn }]
+      }.to_json
+      expect(Llm::Runtime).to receive(:chat).twice.and_return(instance_double(RubyLLM::Message, content: bad_payload))
+
+      result = service.perform
+      expect(result).to eq(error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false)
+      expect(voice_message.reload.content_attributes.dig('data', 'transcript')).to be_nil
+      expect(call_session.reload.metadata.dig('recording', 'transcription', 'status')).to eq('failed')
     end
   end
 end

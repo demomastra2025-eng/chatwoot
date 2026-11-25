@@ -1,6 +1,6 @@
 json.meta do
   json.labels Labels::UnifiedAssignmentService.union_for(contact: @conversation.contact, conversations: [@conversation])
-  json.additional_attributes @conversation.additional_attributes
+  json.additional_attributes @conversation.public_additional_attributes
   json.contact @conversation.contact.push_event_data
   json.assignee @conversation.assignee.push_event_data if @conversation.assignee.present?
   json.agent_last_seen_at @conversation.agent_last_seen_at

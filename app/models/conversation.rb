@@ -338,6 +338,10 @@ class Conversation < ApplicationRecord
       contact_inbox&.source_id.to_s.end_with?('@g.us')
   end
 
+  def public_additional_attributes
+    Telephony::CallTranscript.sanitize_conversation_attributes(additional_attributes)
+  end
+
   def last_reaction_payload(last_message: :unset)
     raw = additional_attributes['last_reaction'] || additional_attributes[:last_reaction] if additional_attributes.is_a?(Hash)
     Conversations::LastReactionSyncService.active_payload(raw, last_message: last_message)
