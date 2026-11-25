@@ -801,10 +801,7 @@ class Message < ApplicationRecord
   def project_previous_change_values(key_name, values, attrs_pair, content_pair)
     case key_name
     when 'content_attributes'
-      fallback_dir = outgoing? ? 'outbound' : 'inbound'
-      Array(values).map.with_index do |value, idx|
-        Messages::HistoryMediaProjection.call(value, fallback_dir, change_pair_value(content_pair, idx, content))
-      end
+      project_content_attributes_changes(values, content_pair)
     when 'additional_attributes'
       Array(values).map { |value| public_additional_attributes_for(value) }
     when 'content', 'processed_message_content'
@@ -813,6 +810,13 @@ class Message < ApplicationRecord
       end
     else
       values
+    end
+  end
+
+  def project_content_attributes_changes(values, content_pair)
+    fallback_dir = outgoing? ? 'outbound' : 'inbound'
+    Array(values).map.with_index do |value, idx|
+      Messages::HistoryMediaProjection.call(value, fallback_dir, change_pair_value(content_pair, idx, content))
     end
   end
 
