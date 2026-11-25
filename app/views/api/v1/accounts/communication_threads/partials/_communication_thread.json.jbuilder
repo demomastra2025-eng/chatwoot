@@ -94,7 +94,14 @@ json.scheduling_appointment_statuses(
 )
 json.status communication_thread.status
 json.created_at communication_thread.created_at.to_i
-json.updated_at [communication_thread.updated_at, last_non_activity_message&.updated_at].compact.max.to_f
+appointment_updated_at_map = local_assigns[:scheduling_appointment_updated_at_by_communication_thread_id] ||
+                             @scheduling_appointment_updated_at_by_communication_thread_id || {}
+json.updated_at CommunicationThread.effective_updated_at(
+  communication_thread,
+  last_non_activity_message: last_non_activity_message,
+  conversations: linked_conversations,
+  appointment_updated_at: appointment_updated_at_map[communication_thread.id]
+)
 json.timestamp communication_thread.last_activity_at.to_i
 json.last_activity_at communication_thread.last_activity_at.to_i
 json.session_started_at communication_thread.session_started_at&.to_i

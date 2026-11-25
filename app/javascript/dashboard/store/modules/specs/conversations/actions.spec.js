@@ -1748,7 +1748,7 @@ describe('#addMentions', () => {
             source_id: 'wamid.501',
           },
         ],
-        meta: { sender: { id: 1, name: 'Arailym' } },
+        meta: { sender: { id: 1, name: 'Customer' } },
       },
     ];
     axios.get.mockResolvedValue({
@@ -1791,11 +1791,15 @@ describe('#addMentions', () => {
     });
   });
 
-  it('#setConversationLastMessageId places cursor before recent unsettled outgoing messages', async () => {
+  it('#setConversationLastMessageId keeps the last persisted numeric message id even when outgoing messages are unsettled', async () => {
     const messages = [
-      { id: 100, message_type: 0, status: 'sent' },
-      { id: 101, message_type: 1, status: 'sent' },
-      { id: 102, message_type: 1, status: 'delivered' },
+      { id: 1, message_type: 1, status: 'sent' },
+      {
+        id: 'temp-echo',
+        echo_id: 'temp-echo',
+        message_type: 1,
+        status: 'progress',
+      },
     ];
     await actions.setConversationLastMessageId(
       {
@@ -1817,7 +1821,7 @@ describe('#addMentions', () => {
       {
         conversationId: 7,
         conversationType: 'communication_thread',
-        messageId: 100,
+        messageId: 1,
       }
     );
   });
@@ -1830,7 +1834,7 @@ describe('#addMentions', () => {
             {
               id: 344,
               channels: [],
-              meta: { sender: { id: 696, name: 'Arailym' } },
+              meta: { sender: { id: 696, name: 'Customer' } },
               last_non_activity_message: {
                 id: 901,
                 message_type: 1,
@@ -2418,6 +2422,399 @@ describe('#addMentions', () => {
         before: 30,
       });
       expect(state.allConversations[0].meta.first_unread_message_id).toBe(10);
+    });
+  });
+
+  describe('PWA sync regressions (P1 #1, P1 #2, P1 #5)', () => {
+    it('P1 #1: catches up across multi-page bursts without gaps when only 1 sent message was loaded before sleep and reconciles its status separately', async () => {
+      axios.get.mockReset();
+      const state = {
+        allConversations: [
+          {
+            id: 9,
+            messages: [
+              {
+                id: 1,
+                conversation_id: 9,
+                message_type: 1,
+                status: 'sent',
+                content: 'Before sleep',
+                created_at: 1,
+              },
+            ],
+            meta: { sender: { id: 1, name: 'Customer' } },
+          },
+        ],
+        selectedChatId: 9,
+        selectedChatType: 'conversation',
+        syncConversationsMessages: {},
+        deletionScope: null,
+        deletionRevision: 0,
+        deletionOperations: [],
+        deletionObservedIds: [],
+      };
+      const localCommit = vi.fn((type, payload) => {
+        mutations[type]?.(state, payload);
+      });
+      const localDispatch = vi.fn().mockResolvedValue();
+
+      await actions.setConversationLastMessageId(
+        { commit: localCommit, state },
+        { conversationId: 9, conversationType: 'conversation' }
+      );
+      expect(state.syncConversationsMessages['conversation:9']).toBe(1);
+
+      const firstPage = Array.from({ length: 100 }, (_, idx) => ({
+        id: idx + 2,
+        conversation_id: 9,
+        message_type: 0,
+        content: `Msg ${idx + 2}`,
+        created_at: idx + 2,
+      }));
+      const secondPage = Array.from({ length: 25 }, (_, idx) => ({
+        id: idx + 102,
+        conversation_id: 9,
+        message_type: 0,
+        content: `Msg ${idx + 102}`,
+        created_at: idx + 102,
+      }));
+
+      axios.get
+        .mockResolvedValueOnce({ data: { meta: {}, payload: firstPage } })
+        .mockResolvedValueOnce({ data: { meta: {}, payload: secondPage } })
+        .mockResolvedValueOnce({
+          data: {
+            meta: {},
+            payload: [
+              {
+                id: 1,
+                conversation_id: 9,
+                message_type: 1,
+                status: 'read',
+                content: 'Before sleep',
+                created_at: 1,
+              },
+            ],
+          },
+        });
+
+      await actions.syncActiveConversationMessages(
+        { commit: localCommit, dispatch: localDispatch, state },
+        { conversationId: 9, conversationType: 'conversation' }
+      );
+
+      expect(axios.get).toHaveBeenCalledTimes(3);
+      expect(axios.get.mock.calls[0][1].params).toEqual({
+        after: 1,
+        before: undefined,
+      });
+      expect(axios.get.mock.calls[1][1].params).toEqual({
+        after: 101,
+        before: undefined,
+      });
+      expect(axios.get.mock.calls[2][1].params).toEqual({
+        after: 1,
+        before: 2,
+      });
+
+      const loadedIds = state.allConversations[0].messages.map(m => m.id);
+      expect(loadedIds).toHaveLength(126);
+      expect(loadedIds).toEqual(
+        Array.from({ length: 126 }, (_, idx) => idx + 1)
+      );
+      expect(state.allConversations[0].messages[0].status).toBe('read');
+      expect(state.syncConversationsMessages['conversation:9']).toBeNull();
+      expect(localDispatch).toHaveBeenCalledWith(
+        'markMessagesRead',
+        { id: 9 },
+        { root: true }
+      );
+    });
+
+    it('P1 #1: does not mark messages read when multi-page forward catch-up fails mid-way', async () => {
+      axios.get.mockReset();
+      const state = {
+        allConversations: [
+          {
+            id: 10,
+            messages: [
+              {
+                id: 1,
+                conversation_id: 10,
+                message_type: 1,
+                status: 'sent',
+                created_at: 1,
+              },
+            ],
+            meta: {},
+          },
+        ],
+        selectedChatId: 10,
+        selectedChatType: 'conversation',
+        syncConversationsMessages: { 'conversation:10': 1 },
+        deletionScope: null,
+        deletionRevision: 0,
+        deletionOperations: [],
+        deletionObservedIds: [],
+      };
+      const localCommit = vi.fn((type, payload) => {
+        mutations[type]?.(state, payload);
+      });
+      const localDispatch = vi.fn().mockResolvedValue();
+
+      const firstPage = Array.from({ length: 100 }, (_, idx) => ({
+        id: idx + 2,
+        conversation_id: 10,
+        message_type: 0,
+        created_at: idx + 2,
+      }));
+      axios.get
+        .mockResolvedValueOnce({ data: { meta: {}, payload: firstPage } })
+        .mockRejectedValueOnce(new Error('Network error'));
+
+      await actions.syncActiveConversationMessages(
+        { commit: localCommit, dispatch: localDispatch, state },
+        { conversationId: 10, conversationType: 'conversation' }
+      );
+
+      expect(state.syncConversationsMessages['conversation:10']).toBe(101);
+      expect(localDispatch).not.toHaveBeenCalledWith(
+        'markMessagesRead',
+        expect.anything(),
+        expect.anything()
+      );
+    });
+
+    it('P1 #2: reconcileConversationList protects fresher realtime cards, labels, and active chat messages from stale snapshots', async () => {
+      axios.get.mockReset();
+      let resolveListRequest;
+      axios.get.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveListRequest = resolve;
+          })
+      );
+
+      const state = {
+        selectedChatId: 42,
+        selectedChatType: 'communication_thread',
+        conversationFilters: { status: 'open', page: 1 },
+        deletionRevision: 0,
+        deletionScope: null,
+        deletionOperations: [],
+        deletionObservedIds: [],
+        allConversations: [
+          {
+            id: 42,
+            is_communication_thread: true,
+            updated_at: 20,
+            last_activity_at: 20,
+            conversation_ids: [420],
+            channels: [{ conversation_id: 420, inbox_id: 3 }],
+            dataFetched: true,
+            allMessagesLoaded: true,
+            last_non_activity_message: null,
+            messages: [],
+          },
+          {
+            id: 50,
+            is_communication_thread: true,
+            updated_at: 20,
+            last_activity_at: 20,
+            unread_count: 0,
+            labels: ['old'],
+            conversation_ids: [500],
+            channels: [{ conversation_id: 500, inbox_id: 3 }],
+            last_non_activity_message: {
+              id: 21,
+              conversation_id: 500,
+              message_type: 0,
+              content: 'Message 21',
+              created_at: 20,
+            },
+          },
+        ],
+      };
+      const localCommit = vi.fn((type, payload) => {
+        mutations[type]?.(state, payload);
+      });
+      const localDispatch = vi.fn().mockResolvedValue();
+      const rootState = {
+        route: { fullPath: '/app/accounts/1/communication_threads/42' },
+      };
+
+      const reconcilePromise = actions.reconcileConversationList(
+        { commit: localCommit, dispatch: localDispatch, state, rootState },
+        {
+          communicationThreadMode: true,
+          expectedRouteFullPath: '/app/accounts/1/communication_threads/42',
+        }
+      );
+
+      // While HTTP snapshot is in flight:
+      // 1) Card 50 receives realtime event with message 22 and version 30 + fresh labels.
+      await actions.updateCommunicationThreadRealtime(
+        { commit: localCommit, dispatch: localDispatch, state, rootState },
+        {
+          id: 50,
+          communication_thread_id: 50,
+          is_communication_thread: true,
+          updated_at: 30,
+          last_activity_at: 30,
+          unread_count: 1,
+          labels: ['fresh'],
+          conversation_ids: [500],
+          channels: [{ conversation_id: 500, inbox_id: 3 }],
+          last_non_activity_message: {
+            id: 22,
+            conversation_id: 500,
+            message_type: 0,
+            content: 'Message 22',
+            created_at: 30,
+          },
+        }
+      );
+      // 2) Selected chat 42 receives public message 99 in flight.
+      await actions.addMessage(
+        { commit: localCommit, dispatch: localDispatch, state, rootState },
+        {
+          id: 99,
+          conversation_id: 420,
+          communication_thread_id: 42,
+          message_type: 1,
+          status: 'sent',
+          content: 'Fresh outbound in active chat',
+          created_at: 31,
+        }
+      );
+
+      // Stale snapshot resolves with version 20 (message 21 on card 50, null preview on card 42).
+      resolveListRequest({
+        data: {
+          data: {
+            payload: [
+              {
+                id: 42,
+                updated_at: 20,
+                last_activity_at: 20,
+                conversation_ids: [420],
+                channels: [{ conversation_id: 420, inbox_id: 3 }],
+                last_non_activity_message: null,
+                labels: ['stale-active'],
+                meta: { sender: { id: 1, name: 'Customer' } },
+              },
+              {
+                id: 50,
+                updated_at: 20,
+                last_activity_at: 20,
+                unread_count: 0,
+                conversation_ids: [500],
+                channels: [{ conversation_id: 500, inbox_id: 3 }],
+                labels: ['stale'],
+                last_non_activity_message: {
+                  id: 21,
+                  conversation_id: 500,
+                  message_type: 0,
+                  content: 'Message 21',
+                  created_at: 20,
+                },
+                meta: { sender: { id: 2, name: 'Customer 2' } },
+              },
+            ],
+          },
+        },
+      });
+      await reconcilePromise;
+
+      const card50 = state.allConversations.find(c => c.id === 50);
+      const card42 = state.allConversations.find(c => c.id === 42);
+      expect(card50.updated_at).toBe(30);
+      expect(card50.unread_count).toBe(1);
+      expect(card50.last_non_activity_message).toMatchObject({
+        id: 22,
+        content: 'Message 22',
+      });
+      expect(card42.messages).toHaveLength(1);
+      expect(card42.messages[0].id).toBe(99);
+      expect(localDispatch).not.toHaveBeenCalledWith(
+        'conversationLabels/setBulkConversationLabels',
+        expect.anything()
+      );
+    });
+
+    it('P1 #5: reconcileConversationList passes both callsOnly and waitingForCallback matching primary filtered fetch', async () => {
+      axios.post.mockReset();
+      axios.post.mockResolvedValue({
+        data: { data: { payload: [], meta: {} }, payload: [] },
+      });
+
+      const queryData = {
+        payload: [
+          {
+            attribute_key: 'status',
+            filter_operator: 'equal_to',
+            values: ['open'],
+          },
+        ],
+      };
+      const sharedFilters = {
+        crmPipelineId: 3,
+        crmStageId: 8,
+        appointmentStatus: 'confirmed',
+        labelsScope: 'vip',
+        teamScope: '2',
+        unread: true,
+        waitingForCallback: true,
+        callsOnly: true,
+        sortBy: 'last_activity_at_desc',
+      };
+
+      await actions.fetchFilteredConversations(
+        {
+          commit: vi.fn(),
+          dispatch: vi.fn(),
+          state: { deletionRevision: 0, deletionScope: null },
+          rootState: { route: { fullPath: '/app/accounts/1/custom_view/5' } },
+        },
+        {
+          ...sharedFilters,
+          queryData,
+          page: 1,
+          communicationThreadMode: true,
+          expectedRouteFullPath: '/app/accounts/1/custom_view/5',
+        }
+      );
+      const [primaryUrl, primaryBody, primaryConfig] = axios.post.mock.calls[0];
+
+      axios.post.mockClear();
+      await actions.reconcileConversationList(
+        {
+          commit: vi.fn(),
+          dispatch: vi.fn(),
+          state: {
+            conversationFilters: sharedFilters,
+            deletionRevision: 0,
+            deletionScope: null,
+            allConversations: [],
+          },
+          rootState: { route: { fullPath: '/app/accounts/1/custom_view/5' } },
+        },
+        {
+          communicationThreadMode: true,
+          queryData,
+          expectedRouteFullPath: '/app/accounts/1/custom_view/5',
+        }
+      );
+      const [backgroundUrl, backgroundBody, backgroundConfig] =
+        axios.post.mock.calls[0];
+
+      expect(backgroundUrl).toBe(primaryUrl);
+      expect(backgroundBody).toEqual(primaryBody);
+      expect(backgroundConfig.params).toEqual(primaryConfig.params);
+      expect(backgroundConfig.params).toMatchObject({
+        calls_only: true,
+        waiting_for_callback: true,
+      });
     });
   });
 });

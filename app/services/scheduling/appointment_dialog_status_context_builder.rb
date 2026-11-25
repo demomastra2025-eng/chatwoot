@@ -1,13 +1,15 @@
 # frozen_string_literal: true
 
 class Scheduling::AppointmentDialogStatusContextBuilder
-  attr_reader :account
+  attr_reader :account, :max_updated_at_by_record_id
 
   def initialize(account:)
     @account = account
+    @max_updated_at_by_record_id = {}
   end
 
   def for_conversations(conversations)
+    @max_updated_at_by_record_id = {}
     records = Array(conversations)
     return {} if records.blank? || scheduling_disabled?
 
@@ -18,6 +20,7 @@ class Scheduling::AppointmentDialogStatusContextBuilder
   end
 
   def for_communication_threads(communication_threads)
+    @max_updated_at_by_record_id = {}
     records = Array(communication_threads)
     return {} if records.blank? || scheduling_disabled?
 
@@ -38,7 +41,7 @@ class Scheduling::AppointmentDialogStatusContextBuilder
   end
 
   def appointment_scope
-    account.scheduling_appointments.select(:id, :conversation_id, :contact_id, :status)
+    account.scheduling_appointments.select(:id, :conversation_id, :contact_id, :status, :updated_at)
   end
 
   def add_direct_conversation_appointments(contexts, conversations)
@@ -72,6 +75,10 @@ class Scheduling::AppointmentDialogStatusContextBuilder
   def add_status_context(contexts, record_id, appointment)
     return if record_id.blank? || !valid_status?(appointment.status)
 
+    if appointment.updated_at.present?
+      current_max = @max_updated_at_by_record_id[record_id]
+      @max_updated_at_by_record_id[record_id] = appointment.updated_at if current_max.nil? || appointment.updated_at > current_max
+    end
     contexts[record_id][appointment.status] ||= {
       status: appointment.status,
       appointment_ids: Set.new

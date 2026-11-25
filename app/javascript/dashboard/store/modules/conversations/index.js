@@ -1,7 +1,11 @@
 import types from '../../mutation-types';
 import getters, { getSelectedChatConversation } from './getters';
 import actions from './actions';
-import { findPendingMessageIndex, isStalePendingMessageMatch } from './helpers';
+import {
+  findPendingMessageIndex,
+  isStaleConversationSnapshot,
+  isStalePendingMessageMatch,
+} from './helpers';
 import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
 import wootConstants from 'dashboard/constants/globals';
 import { BUS_EVENTS } from '../../../../shared/constants/busEvents';
@@ -203,19 +207,62 @@ const shouldPreserveConfirmedStatus = (currentMessage, incomingMessage) => {
   return currentRank > incomingRank;
 };
 
-// Prevent stale HTTP pages or out-of-order broadcasts from regressing delivery
-// status (e.g. read -> delivered/sent, delivered -> sent) or dropping source_id.
-const preserveProviderConfirmation = (currentMessage, incomingMessage) => {
+// Prevent stale HTTP pages or out-of-order broadcasts from resurrecting deleted
+// messages, clearing confirmed failures, regressing delivery/read status, or
+// dropping provider source_id.
+const preserveProviderConfirmation = (
+  currentMessage,
+  incomingMessage,
+  { fromRealtimeOrSend = false } = {}
+) => {
   if (!currentMessage || !incomingMessage) return incomingMessage;
-  if (currentMessage.status === MESSAGE_STATUS.FAILED) return incomingMessage;
+
+  const currentDeleted = Boolean(currentMessage?.content_attributes?.deleted);
+  const incomingDeleted = Boolean(incomingMessage?.content_attributes?.deleted);
+  const keepDeleted = currentDeleted && !incomingDeleted;
+
+  const currentUpdatedAt = timestampInSeconds(
+    currentMessage?.updated_at ?? currentMessage?.updatedAt
+  );
+  const incomingUpdatedAt = timestampInSeconds(
+    incomingMessage?.updated_at ?? incomingMessage?.updatedAt
+  );
+  const incomingOlderByTimestamp =
+    currentUpdatedAt !== null &&
+    incomingUpdatedAt !== null &&
+    incomingUpdatedAt < currentUpdatedAt;
+  if (incomingOlderByTimestamp && !incomingDeleted) {
+    return {
+      ...incomingMessage,
+      ...currentMessage,
+    };
+  }
 
   const currentSourceId = messageSourceId(currentMessage);
   const incomingSourceId = messageSourceId(incomingMessage);
-  const keepStatus = shouldPreserveConfirmedStatus(
-    currentMessage,
-    incomingMessage
-  );
   const keepSourceId = Boolean(currentSourceId) && !incomingSourceId;
+
+  let keepFailed = false;
+  if (currentMessage.status === MESSAGE_STATUS.FAILED) {
+    const canLeaveFailed =
+      (!currentDeleted && incomingMessage.status === MESSAGE_STATUS.PROGRESS) ||
+      [MESSAGE_STATUS.DELIVERED, MESSAGE_STATUS.READ].includes(
+        incomingMessage.status
+      ) ||
+      (fromRealtimeOrSend &&
+        !currentSourceId &&
+        incomingMessage.status === MESSAGE_STATUS.SENT &&
+        !incomingMessage?.content_attributes?.external_error &&
+        (Boolean(incomingSourceId) ||
+          (currentUpdatedAt !== null &&
+            incomingUpdatedAt !== null &&
+            incomingUpdatedAt > currentUpdatedAt)));
+    keepFailed = !canLeaveFailed;
+  }
+
+  const keepStatus =
+    keepFailed ||
+    shouldPreserveConfirmedStatus(currentMessage, incomingMessage);
   const keepLateSendAttrs =
     keepSourceId &&
     PROVIDER_CONFIRMED_STATUSES.includes(currentMessage.status) &&
@@ -223,21 +270,64 @@ const preserveProviderConfirmation = (currentMessage, incomingMessage) => {
       incomingMessage.status
     );
 
-  if (!keepStatus && !keepSourceId) return incomingMessage;
+  if (!keepDeleted && !keepStatus && !keepSourceId) {
+    if (
+      incomingDeleted &&
+      !Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments') &&
+      Object.prototype.hasOwnProperty.call(currentMessage, 'attachments')
+    ) {
+      return { ...incomingMessage, attachments: [] };
+    }
+    return incomingMessage;
+  }
 
-  const preserveAttrs = keepStatus || keepLateSendAttrs;
+  const preserveAttrs = keepDeleted || keepStatus || keepLateSendAttrs;
+  const mergedContentAttributes =
+    preserveAttrs &&
+    (currentMessage.content_attributes ||
+      incomingMessage.content_attributes ||
+      keepDeleted)
+      ? {
+          ...(incomingMessage.content_attributes || {}),
+          ...(currentMessage.content_attributes || {}),
+          ...(keepDeleted ? { deleted: true } : {}),
+        }
+      : undefined;
+
+  let deletedAttachmentsPatch = {};
+  if (keepDeleted) {
+    if (Object.prototype.hasOwnProperty.call(currentMessage, 'attachments')) {
+      deletedAttachmentsPatch = { attachments: currentMessage.attachments };
+    } else if (
+      Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments')
+    ) {
+      deletedAttachmentsPatch = { attachments: [] };
+    }
+  }
+
   return {
     ...incomingMessage,
-    ...(keepStatus ? { status: currentMessage.status } : {}),
-    ...(keepSourceId ? { source_id: currentSourceId } : {}),
-    ...(preserveAttrs &&
-    (currentMessage.content_attributes || incomingMessage.content_attributes)
+    ...(keepDeleted
       ? {
-          content_attributes: {
-            ...(incomingMessage.content_attributes || {}),
-            ...(currentMessage.content_attributes || {}),
+          content: currentMessage.content,
+          ...(currentMessage.content_type !== undefined
+            ? { content_type: currentMessage.content_type }
+            : {}),
+          ...deletedAttachmentsPatch,
+        }
+      : {}),
+    ...(keepStatus ? { status: currentMessage.status } : {}),
+    ...(keepFailed && currentMessage.meta
+      ? {
+          meta: {
+            ...(incomingMessage.meta || {}),
+            ...currentMessage.meta,
           },
         }
+      : {}),
+    ...(keepSourceId ? { source_id: currentSourceId } : {}),
+    ...(mergedContentAttributes !== undefined
+      ? { content_attributes: mergedContentAttributes }
       : {}),
   };
 };
@@ -493,7 +583,8 @@ const isOptimisticPendingMessage = message =>
 const updateLastNonActivityMessage = (
   chat,
   message,
-  replacedMessage = null
+  replacedMessage = null,
+  { fromRealtimeOrSend = false } = {}
 ) => {
   if (!chat || !isPublicNonActivityMessage(message)) return;
 
@@ -526,7 +617,7 @@ const updateLastNonActivityMessage = (
 
   const resolvedMessage =
     current && sameMessageIdentity(current, message)
-      ? preserveProviderConfirmation(current, message)
+      ? preserveProviderConfirmation(current, message, { fromRealtimeOrSend })
       : message;
   assignLastNonActivityMessage(chat, resolvedMessage);
 };
@@ -639,7 +730,9 @@ const reconcileUpdatedLastNonActivityMessage = (
     isStrictlyNewerMessage(stored, incoming);
   const resolvedIncoming =
     storedEligible && sameMessageIdentity(stored, incoming)
-      ? preserveProviderConfirmation(stored, incoming)
+      ? preserveProviderConfirmation(stored, incoming, {
+          fromRealtimeOrSend: true,
+        })
       : incoming;
 
   assignLastNonActivityMessage(
@@ -655,7 +748,8 @@ const reconcileUpdatedLastNonActivityMessage = (
       const updatedMessages = [...nextConversation.messages];
       updatedMessages[matchingIndex] = preserveProviderConfirmation(
         updatedMessages[matchingIndex],
-        resolvedIncoming
+        resolvedIncoming,
+        { fromRealtimeOrSend: true }
       );
       nextConversation.messages = updatedMessages;
     }
@@ -833,11 +927,15 @@ const registerMessageIdentity = (indexByIdentity, message, index) => {
   });
 };
 
-const mergeMessagesById = (existingMessages = [], incomingMessages = []) => {
+const mergeMessagesWithReplacements = (
+  existingMessages = [],
+  incomingMessages = []
+) => {
   const mergedMessages = [];
   const indexByIdentity = new Map();
+  const replacedByIncoming = new Map();
 
-  [...existingMessages, ...incomingMessages].forEach(message => {
+  const applyEntry = (message, isIncoming) => {
     const identityKeys = messageIdentityKeys(message);
     if (!identityKeys.length) {
       mergedMessages.push(message);
@@ -865,6 +963,9 @@ const mergeMessagesById = (existingMessages = [], incomingMessages = []) => {
     }
 
     const existingMessage = mergedMessages[existingIndex];
+    if (isIncoming) {
+      replacedByIncoming.set(message, existingMessage);
+    }
     const resolvedMessage = preserveProviderConfirmation(
       existingMessage,
       message
@@ -881,9 +982,15 @@ const mergeMessagesById = (existingMessages = [], incomingMessages = []) => {
       mergedMessages[existingIndex],
       existingIndex
     );
-  });
+  };
 
-  return mergedMessages.sort(sortMessagesByTimeline);
+  existingMessages.forEach(message => applyEntry(message, false));
+  incomingMessages.forEach(message => applyEntry(message, true));
+
+  return {
+    messages: mergedMessages.sort(sortMessagesByTimeline),
+    replacedByIncoming,
+  };
 };
 
 const sameConversationType = (existingConversation, incomingConversation) => {
@@ -994,8 +1101,13 @@ export const mutations = {
       );
       if (indexInCurrentList < 0) {
         newAllConversations.push(conversation);
-      } else if (!isSelectedConversation(_state, conversation)) {
-        const existingConversation = newAllConversations[indexInCurrentList];
+        return;
+      }
+      const existingConversation = newAllConversations[indexInCurrentList];
+      if (isStaleConversationSnapshot(existingConversation, conversation)) {
+        return;
+      }
+      if (!isSelectedConversation(_state, conversation)) {
         const storedLast =
           existingConversation?.last_non_activity_message ??
           existingConversation?.lastNonActivityMessage;
@@ -1027,7 +1139,6 @@ export const mutations = {
       } else {
         // If the conversation is already in the list and selectedChatId is the same,
         // replace all data except the messages array, attachments, dataFetched, allMessagesLoaded
-        const existingConversation = newAllConversations[indexInCurrentList];
         newAllConversations[indexInCurrentList] =
           reconcilePreservedConversation(conversation, existingConversation);
       }
@@ -1133,15 +1244,22 @@ export const mutations = {
 
       const previousLast =
         chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
-      chat.messages = mergeMessagesById(chat.messages, data);
+      const { messages, replacedByIncoming } = mergeMessagesWithReplacements(
+        chat.messages,
+        data
+      );
+      chat.messages = messages;
       data.forEach(incomingMessage => {
         const mergedMessage =
           chat.messages.find(item =>
             sameMessageIdentity(item, incomingMessage)
           ) || incomingMessage;
+        const replacedExisting = replacedByIncoming.get(incomingMessage);
         const replacedPending =
           previousLast &&
-          isStalePendingMessageMatch(previousLast, incomingMessage)
+          replacedExisting &&
+          (replacedExisting === previousLast ||
+            sameMessageIdentity(replacedExisting, previousLast))
             ? previousLast
             : null;
         updateLastNonActivityMessage(chat, mergedMessage, replacedPending);
@@ -1315,7 +1433,8 @@ export const mutations = {
     if (pendingMessageIndex !== -1) {
       resolvedMessage = preserveProviderConfirmation(
         matchedPendingMessage,
-        message
+        message,
+        { fromRealtimeOrSend: true }
       );
       chat.messages[pendingMessageIndex] = resolvedMessage;
     } else {
@@ -1330,7 +1449,9 @@ export const mutations = {
       }
     }
     syncConversationLastReaction(chat, resolvedMessage);
-    updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage);
+    updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage, {
+      fromRealtimeOrSend: true,
+    });
     updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
     chat.timestamp = Math.max(
@@ -1362,7 +1483,8 @@ export const mutations = {
     if (pendingMessageIndex !== -1) {
       resolvedMessage = preserveProviderConfirmation(
         matchedPendingMessage,
-        message
+        message,
+        { fromRealtimeOrSend: true }
       );
       chat.messages[pendingMessageIndex] = resolvedMessage;
     } else if (!chat.messages.some(item => item.id === message.id)) {
@@ -1370,7 +1492,9 @@ export const mutations = {
     }
 
     syncCommunicationThreadLastReaction(chat, resolvedMessage);
-    updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage);
+    updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage, {
+      fromRealtimeOrSend: true,
+    });
     updateLastActivityTimestamp(chat, resolvedMessage);
     chat.messages.sort(sortMessagesByTimeline);
     chat.timestamp = Math.max(

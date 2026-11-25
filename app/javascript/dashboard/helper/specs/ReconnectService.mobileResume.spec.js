@@ -497,7 +497,7 @@ describe('ReconnectService mobile resume', () => {
       id: 902,
       conversation_id: 12,
       communication_thread_id: 344,
-      content: 'Sidebar Arailym outbound',
+      content: 'Sidebar Customer outbound',
       message_type: 1,
       status: 'sent',
       source_id: 'wamid.902',
@@ -513,7 +513,7 @@ describe('ReconnectService mobile resume', () => {
       conversation_ids: [12],
       channels: [{ conversation_id: 12, inbox_id: 3 }],
       last_non_activity_message: sidebarMsgSent,
-      meta: { sender: { id: 696, name: 'Arailym' } },
+      meta: { sender: { id: 696, name: 'Customer' } },
     });
     const olderPageTwoThread = thread(777, {
       meta: { sender: { id: 2777, name: 'Scrolled page 2 thread' } },
@@ -554,7 +554,7 @@ describe('ReconnectService mobile resume', () => {
           conversation_ids: [12],
           channels: [{ conversation_id: 12, inbox_id: 3 }],
           last_non_activity_message: { ...sidebarMsgSent, status: 'read' },
-          meta: { sender: { id: 696, name: 'Arailym' } },
+          meta: { sender: { id: 696, name: 'Customer' } },
         }),
       ])
     );
@@ -585,5 +585,81 @@ describe('ReconnectService mobile resume', () => {
     });
     expect(preservedPageTwo).toBeDefined();
     expect(store.state.conversations.conversationFilters.page).toBe(2);
+  });
+
+  it('P2 #1: runs one deferred list reconciliation when window focus arrives while the 30s periodic sync is in flight', async () => {
+    const activeThread = thread(42, {
+      conversation_ids: [11],
+      channels: [{ conversation_id: 11, inbox_id: 3 }],
+      messages: [
+        {
+          id: 901,
+          conversation_id: 11,
+          message_type: 1,
+          status: 'sent',
+          content: 'Active outbound',
+          created_at: 100,
+        },
+      ],
+    });
+    const route = makeRoute({
+      name: 'communication_thread_conversation',
+      conversationId: '42',
+      fullPath: '/app/accounts/1/communication_threads/42',
+    });
+    const { reconnectService, store } = createHarness({
+      route,
+      initialChats: [activeThread],
+      selectedChat: activeThread,
+    });
+    services.push(reconnectService);
+
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      writable: true,
+      value: false,
+    });
+
+    let resolvePeriodicMessages;
+    vi.spyOn(CommunicationThreadApi, 'messages')
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolvePeriodicMessages = resolve;
+          })
+      )
+      .mockResolvedValue({
+        data: {
+          meta: { channels: [{ conversation_id: 11, inbox_id: 3 }] },
+          payload: [],
+        },
+      });
+    const listGetSpy = vi
+      .spyOn(CommunicationThreadApi, 'get')
+      .mockResolvedValue(pageResponse([activeThread]));
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    // Start 30-second periodic reconciliation (active chat only, includeList = false) and hold it open.
+    const periodicPromise = reconnectService.reconcileVisibleRoute();
+
+    // Focus arrives while periodic sync is in flight.
+    await reconnectService.handleWindowFocus();
+    await reconnectService.handleWindowFocus();
+    expect(listGetSpy).not.toHaveBeenCalled();
+
+    // Finish the periodic request -> deferred list refresh must run exactly once.
+    resolvePeriodicMessages({
+      data: {
+        meta: { channels: [{ conversation_id: 11, inbox_id: 3 }] },
+        payload: [],
+      },
+    });
+    await periodicPromise;
+
+    const reconcileListCalls = dispatchSpy.mock.calls.filter(
+      ([actionName]) => actionName === 'reconcileConversationList'
+    );
+    expect(reconcileListCalls).toHaveLength(1);
+    expect(listGetSpy).toHaveBeenCalledTimes(1);
   });
 });

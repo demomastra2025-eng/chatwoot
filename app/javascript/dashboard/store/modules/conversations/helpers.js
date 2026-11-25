@@ -441,3 +441,201 @@ export const sortComparator = (a, b, sortKey) => {
     SORT_OPTIONS[sortKey] || SORT_OPTIONS.last_activity_at_desc;
   return sortConfig[sortMethod](a, b, sortDirection);
 };
+
+const hasOwnKey = (object, key) =>
+  Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
+
+const hasFiniteNumericId = message =>
+  message?.id !== undefined &&
+  message?.id !== null &&
+  message?.id !== '' &&
+  Number.isFinite(Number(message.id));
+
+const isOptimisticPendingSnapshotMessage = message =>
+  Boolean(
+    message &&
+      message.status === MESSAGE_STATUS.PROGRESS &&
+      (message.echo_id !== undefined || !Number.isFinite(Number(message.id)))
+  );
+
+const isPublicPreviewMessage = message => {
+  if (!message || message.private) return false;
+  const type = message.message_type ?? message.messageType;
+  return type !== MESSAGE_TYPE.ACTIVITY && type !== 'activity';
+};
+
+const samePreviewMessageIdentity = (left, right) => {
+  if (!left || !right) return false;
+  if (
+    left.id !== undefined &&
+    left.id !== null &&
+    right.id !== undefined &&
+    right.id !== null &&
+    String(left.id) === String(right.id)
+  ) {
+    return true;
+  }
+  if (
+    left.echo_id !== undefined &&
+    left.echo_id !== null &&
+    (String(left.echo_id) === String(right.echo_id) ||
+      String(left.echo_id) === String(right.id))
+  ) {
+    return true;
+  }
+  if (
+    right.echo_id !== undefined &&
+    right.echo_id !== null &&
+    String(right.echo_id) === String(left.id)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const isPreviewStrictlyNewer = (candidate, reference) => {
+  const candidateTs = timestampInSeconds(
+    candidate?.created_at ?? candidate?.createdAt
+  );
+  const referenceTs = timestampInSeconds(
+    reference?.created_at ?? reference?.createdAt
+  );
+  if (candidateTs === null) return false;
+  if (referenceTs === null) return true;
+  if (candidateTs !== referenceTs) return candidateTs > referenceTs;
+  if (hasFiniteNumericId(candidate) && hasFiniteNumericId(reference)) {
+    return Number(candidate.id) > Number(reference.id);
+  }
+  return false;
+};
+
+const didChannelSetShrink = (existing, incoming) => {
+  if (
+    !existing?.is_communication_thread ||
+    !Array.isArray(existing?.conversation_ids) ||
+    !Array.isArray(incoming?.conversation_ids)
+  ) {
+    return false;
+  }
+  const nextIds = new Set(incoming.conversation_ids.map(id => String(id)));
+  return existing.conversation_ids.some(id => !nextIds.has(String(id)));
+};
+
+export const isStaleConversationSnapshot = (
+  existingConversation,
+  incomingConversation,
+  { touchedInFlight = false } = {}
+) => {
+  if (!existingConversation || !incomingConversation) return false;
+
+  const existingUpdatedAt = timestampInSeconds(existingConversation.updated_at);
+  const incomingUpdatedAt = timestampInSeconds(incomingConversation.updated_at);
+  if (
+    existingUpdatedAt !== null &&
+    incomingUpdatedAt !== null &&
+    incomingUpdatedAt < existingUpdatedAt
+  ) {
+    return true;
+  }
+
+  const prevSessionStartedAt = timestampInSeconds(
+    existingConversation.session_started_at ??
+      existingConversation.sessionStartedAt
+  );
+  const nextSessionStartedAt = timestampInSeconds(
+    incomingConversation.session_started_at ??
+      incomingConversation.sessionStartedAt
+  );
+  const sessionAdvanced =
+    nextSessionStartedAt !== null &&
+    (prevSessionStartedAt === null ||
+      nextSessionStartedAt > prevSessionStartedAt);
+  if (
+    sessionAdvanced ||
+    didChannelSetShrink(existingConversation, incomingConversation)
+  ) {
+    return false;
+  }
+
+  const existingActivityAt = timestampInSeconds(
+    existingConversation.last_activity_at ?? existingConversation.lastActivityAt
+  );
+  const incomingActivityAt = timestampInSeconds(
+    incomingConversation.last_activity_at ?? incomingConversation.lastActivityAt
+  );
+  if (
+    existingActivityAt !== null &&
+    incomingActivityAt !== null &&
+    incomingActivityAt < existingActivityAt
+  ) {
+    return true;
+  }
+
+  const storedLast =
+    existingConversation.last_non_activity_message ??
+    existingConversation.lastNonActivityMessage ??
+    null;
+  const latestLoadedPublic = Array.isArray(existingConversation.messages)
+    ? [...existingConversation.messages]
+        .reverse()
+        .find(
+          msg =>
+            isPublicPreviewMessage(msg) &&
+            !isOptimisticPendingSnapshotMessage(msg) &&
+            (nextSessionStartedAt === null ||
+              (timestampInSeconds(msg.created_at ?? msg.createdAt) ?? 0) >=
+                nextSessionStartedAt)
+        )
+    : null;
+  const referenceLast =
+    storedLast &&
+    isPublicPreviewMessage(storedLast) &&
+    !isOptimisticPendingSnapshotMessage(storedLast)
+      ? storedLast
+      : latestLoadedPublic;
+  if (!referenceLast) return false;
+
+  const hasSnakeLast = hasOwnKey(
+    incomingConversation,
+    'last_non_activity_message'
+  );
+  const hasCamelLast = hasOwnKey(
+    incomingConversation,
+    'lastNonActivityMessage'
+  );
+  if (!hasSnakeLast && !hasCamelLast) return false;
+
+  const incomingLast = hasSnakeLast
+    ? incomingConversation.last_non_activity_message
+    : incomingConversation.lastNonActivityMessage;
+
+  if (incomingLast && isPublicPreviewMessage(incomingLast)) {
+    return (
+      !samePreviewMessageIdentity(referenceLast, incomingLast) &&
+      isPreviewStrictlyNewer(referenceLast, incomingLast)
+    );
+  }
+
+  if (incomingLast === null) {
+    if (touchedInFlight) return true;
+    const referenceCreatedAt = timestampInSeconds(
+      referenceLast.created_at ?? referenceLast.createdAt
+    );
+    if (
+      incomingUpdatedAt !== null &&
+      referenceCreatedAt !== null &&
+      referenceCreatedAt >= incomingUpdatedAt
+    ) {
+      return true;
+    }
+    if (
+      incomingActivityAt !== null &&
+      referenceCreatedAt !== null &&
+      referenceCreatedAt >= incomingActivityAt
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};

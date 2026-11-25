@@ -69,6 +69,16 @@ class CommunicationThread < ApplicationRecord
     Array(conversations).filter_map { |conversation| conversation.snoozed_until if conversation&.snoozed? }.min
   end
 
+  def self.effective_updated_at(communication_thread, last_non_activity_message: nil, conversations: nil, appointment_updated_at: nil)
+    [
+      communication_thread.updated_at,
+      last_non_activity_message&.updated_at,
+      communication_thread.contact&.updated_at,
+      *Array(conversations).filter_map(&:updated_at),
+      appointment_updated_at
+    ].compact.max.to_f
+  end
+
   def self.last_reaction_for(conversations, session_started_at: nil, last_message: :unset)
     candidates = thread_reaction_candidates(conversations, session_started_at, last_message)
     candidates.max_by { |item| [item['reacted_at'].to_i, item['after_message_id'].to_i, item['message_id'].to_i] }

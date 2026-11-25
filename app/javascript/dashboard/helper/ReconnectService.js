@@ -25,6 +25,8 @@ class ReconnectService {
     this.lastActiveConversationSyncAt = 0;
     this.lastVisibleListSyncAt = 0;
     this.isVisibleReconciliationInFlight = false;
+    this.isVisibleListReconciliationInFlight = false;
+    this.pendingVisibleListReconciliation = false;
     this.visibleReconciliationTimer = null;
 
     this.setupEventListeners();
@@ -160,18 +162,32 @@ class ReconnectService {
 
   reconcileVisibleRoute = async (options = {}) => {
     const currentRoute = this.router.currentRoute.value.name;
-    if (document.hidden || this.isVisibleReconciliationInFlight) return;
-    if (!isAConversationRoute(currentRoute, true)) return;
+    if (document.hidden || !isAConversationRoute(currentRoute, true)) return;
 
     const includeList = Boolean(options?.includeList);
+    if (this.isVisibleReconciliationInFlight) {
+      if (includeList && !this.isVisibleListReconciliationInFlight) {
+        this.pendingVisibleListReconciliation = true;
+      }
+      return;
+    }
+
     this.isVisibleReconciliationInFlight = true;
+    this.isVisibleListReconciliationInFlight = includeList;
     try {
       await Promise.all([
         this.syncActiveConversationMessagesIfNeeded(),
         ...(includeList ? [this.syncVisibleConversationListIfNeeded()] : []),
       ]);
+      if (this.pendingVisibleListReconciliation && !document.hidden) {
+        this.pendingVisibleListReconciliation = false;
+        this.isVisibleListReconciliationInFlight = true;
+        await this.syncVisibleConversationListIfNeeded();
+      }
     } finally {
       this.isVisibleReconciliationInFlight = false;
+      this.isVisibleListReconciliationInFlight = false;
+      this.pendingVisibleListReconciliation = false;
     }
   };
 
@@ -261,6 +277,8 @@ class ReconnectService {
       labelsScope,
       teamScope,
       unread,
+      waitingForCallback,
+      callsOnly,
       sortBy,
     } = this.store.getters.getChatListFilters || {};
     const routeFilters = Object.fromEntries(
@@ -271,6 +289,8 @@ class ReconnectService {
         labelsScope,
         teamScope,
         unread,
+        waitingForCallback,
+        callsOnly,
         sortBy,
       }).filter(([, value]) => value !== undefined)
     );

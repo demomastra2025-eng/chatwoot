@@ -127,11 +127,7 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
     broadcast_appointment_status_conversations(account, conversations)
     return unless account.feature_enabled?(COMMUNICATION_THREAD_FEATURE)
 
-    thread_ids = CommunicationThreadConversation.where(account_id: account.id, conversation_id: conversations.map(&:id))
-                                                .distinct.pluck(:communication_thread_id)
-    CommunicationThread.where(account_id: account.id, id: thread_ids).find_each do |thread|
-      enqueue_thread_realtime(thread, source_conversation_id: nil, source_event: APPOINTMENT_UPDATED)
-    end
+    enqueue_appointment_status_threads(account, conversations, appointment)
   end
 
   def conversation_typing_on(event)
@@ -306,6 +302,20 @@ class ActionCableListener < BaseListener # rubocop:disable Metrics/ClassLength
     account_users = account.account_users.where(user_id: user_ids).includes(:custom_role).index_by(&:user_id)
     conversations.to_h do |conversation|
       [conversation.id, authorized_conversation_tokens(account, conversation, candidates.fetch(conversation.id), account_users)]
+    end
+  end
+
+  def enqueue_appointment_status_threads(account, conversations, appointment)
+    thread_ids = CommunicationThreadConversation.where(account_id: account.id, conversation_id: conversations.map(&:id))
+                                                .distinct.pluck(:communication_thread_id)
+    return if thread_ids.empty?
+
+    threads_scope = CommunicationThread.where(account_id: account.id, id: thread_ids)
+    # rubocop:disable Rails/SkipsModelValidations
+    threads_scope.update_all(['updated_at = GREATEST(updated_at, ?)', appointment.updated_at || Time.current])
+    # rubocop:enable Rails/SkipsModelValidations
+    threads_scope.find_each do |thread|
+      enqueue_thread_realtime(thread, source_conversation_id: nil, source_event: APPOINTMENT_UPDATED)
     end
   end
 

@@ -620,5 +620,46 @@ describe('ReconnectService', () => {
       expect(context.communicationThreadMode).toBe(true);
       expect(context.conversationType).toBe('communication_thread');
     });
+
+    it('forwards both callsOnly and waitingForCallback when refreshing saved folder or advanced filter on reconnect', async () => {
+      const folderQuery = {
+        payload: [
+          {
+            attribute_key: 'status',
+            filter_operator: 'equal_to',
+            values: ['open'],
+          },
+        ],
+      };
+      storeMock.getters['customViews/getActiveConversationFolder'] = {
+        id: 5,
+        query: folderQuery,
+      };
+      storeMock.getters.getChatListFilters = {
+        callsOnly: true,
+        waitingForCallback: true,
+        unread: true,
+        sortBy: 'last_activity_at_desc',
+      };
+      routerMock.currentRoute.value = {
+        name: 'folder_conversations',
+        fullPath: '/app/accounts/1/custom_view/5',
+        params: { accountId: '1', id: '5' },
+      };
+
+      await reconnectService.fetchConversationsOnReconnect();
+
+      expect(storeMock.dispatch).toHaveBeenCalledWith(
+        'fetchFilteredConversations',
+        expect.objectContaining({
+          queryData: folderQuery,
+          page: 1,
+          callsOnly: true,
+          waitingForCallback: true,
+          unread: true,
+          sortBy: 'last_activity_at_desc',
+        })
+      );
+    });
   });
 });
