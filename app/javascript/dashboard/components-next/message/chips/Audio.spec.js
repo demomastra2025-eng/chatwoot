@@ -696,5 +696,16 @@ describe('Audio chip playback', () => {
       expect(chip.text()).not.toContain('```');
       expect(chip.text()).not.toContain('segments');
     });
+
+    it('preserves benign bracketed speech annotations like {пауза} without false positives', async () => {
+      withContainerWidth(0);
+      const chip = mountChip(
+        { transcribedText: '{пауза} Да, подтверждаю.' },
+        { collapseTranscript: false }
+      );
+      await flushPromises();
+
+      expect(transcriptBody(chip).text()).toBe('{пауза} Да, подтверждаю.');
+    });
   });
 });

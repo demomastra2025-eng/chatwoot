@@ -92,7 +92,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   def handle_invalid_transcript_format!(error)
     Rails.logger.warn(
       '[TELEPHONY] Failing closed on invalid call transcript format after retry ' \
-      "account_id=#{account.id} call_session_id=#{call_session.id} reason=#{error.reason} model=#{model}"
+      "account_id=#{account.id} call_session_id=#{call_session.id} reason=#{error.reason} model=#{effective_model_name}"
     )
     persist_failed_transcription!(error)
     { error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false }
@@ -102,18 +102,35 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     call_session.with_lock do
       metadata = (call_session.reload.metadata || {}).deep_dup
       recording = metadata['recording'] ||= {}
-      existing_billed_at = recording.dig('transcription', 'billed_at')
-      recording['audio_probe'] = @audio_probe if @audio_probe.present?
-      recording['transcription'] = {
-        'status' => 'failed',
-        'error' => 'invalid_transcript_format',
-        'error_reason' => error.reason,
-        'model' => model,
-        'failed_at' => Time.current.iso8601,
-        'billed_at' => existing_billed_at
-      }.compact
+      existing = recording['transcription']
+      failure = failed_attempt_metadata(error)
+      if valid_completed_transcription?(existing)
+        recording['transcription'] = existing.merge('last_error' => failure)
+      else
+        recording['audio_probe'] = @audio_probe if @audio_probe.present?
+        recording['transcription'] = failure.merge('status' => 'failed', 'billed_at' => existing&.dig('billed_at')).compact
+      end
       call_session.update!(metadata: metadata)
     end
+  end
+
+  def valid_completed_transcription?(transcription)
+    transcription.is_a?(Hash) &&
+      transcription['status'] == 'completed' &&
+      !Telephony::CallTranscriptValidator.artifact_violation(transcription)
+  end
+
+  def failed_attempt_metadata(error)
+    {
+      'error' => 'invalid_transcript_format',
+      'error_reason' => error.reason,
+      'model' => effective_model_name,
+      'failed_at' => Time.current.iso8601
+    }.compact
+  end
+
+  def effective_model_name
+    @voicecore_selected ? 'voicecore' : model
   end
 
   def voicecore_error_result(error)
@@ -175,7 +192,9 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   def transcribe_recording
     raise EarlyTranscriptionCompletion if already_completed_empty_transcription?
-    return transcribe_with_voicecore if Telephony::VoiceCoreClient.selected_for?(account)
+
+    @voicecore_selected = Telephony::VoiceCoreClient.selected_for?(account)
+    return transcribe_with_voicecore if @voicecore_selected
 
     with_recording_file! do |file_path|
       provider_file_path = prepare_provider_audio!(file_path)
@@ -188,21 +207,27 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     end
   end
 
-  def transcribe_provider_audio_with_retry(provider_file_path)
+  def with_format_retry
     attempt = 0
     begin
-      response = transcribe_provider_audio(provider_file_path, retry_attempt: attempt)
-      formatted = format_transcription_response(response)
-      validate_provider_transcript!(formatted, response: response)
+      yield(attempt)
     rescue InvalidTranscriptFormatError => e
       raise if attempt >= 1
 
       attempt += 1
       Rails.logger.warn(
         '[TELEPHONY] Retrying call recording transcription after invalid format ' \
-        "account_id=#{account.id} call_session_id=#{call_session.id} reason=#{e.reason} model=#{model}"
+        "account_id=#{account.id} call_session_id=#{call_session.id} reason=#{e.reason} model=#{effective_model_name}"
       )
       retry
+    end
+  end
+
+  def transcribe_provider_audio_with_retry(provider_file_path)
+    with_format_retry do |attempt|
+      response = transcribe_provider_audio(provider_file_path, retry_attempt: attempt)
+      formatted = format_transcription_response(response)
+      validate_provider_transcript!(formatted, response: response)
     end
   end
 
@@ -234,9 +259,22 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def transcribe_with_voicecore
-    @voicecore_result = Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
+    candidate = with_format_retry do
+      res = Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
+      validate_voicecore_result!(res)
+      res
+    end
+    @voicecore_result = candidate
     @audio_probe = @voicecore_result.delete('audio_probe')
     guard_transcription_output(@voicecore_result.to_json)
+  end
+
+  def validate_voicecore_result!(res)
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' unless res.is_a?(Hash) && !res['invalid_json']
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if Telephony::CallTranscriptValidator.artifact_violation(res)
+
+    turns = res.dig('voicecore', 'dialogue_turns')
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if Telephony::CallTranscript.raw_segments_artifact?(turns)
   end
 
   def probe_audio!(file_path, provider_path: file_path)
@@ -249,8 +287,13 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def format_transcription_response(response)
+    raw_text = extract_response_text(response)
     segments = response.respond_to?(:segments) ? Array(response.segments) : []
-    return extract_response_text(response) if segments.empty?
+    return raw_text if segments.empty?
+
+    if Telephony::CallTranscriptValidator.raw_json_artifact?(raw_text) || Telephony::CallTranscript.raw_segments_artifact?(segments)
+      raise InvalidTranscriptFormatError, 'raw_json_artifact'
+    end
 
     roles = [
       channel_role_label('channel_1', default: 'Operator').downcase,
@@ -834,8 +877,12 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def guard_transcription_output(raw)
-    violation = transcription_violation?(Telephony::CallTranscript.parse(raw, direction: call_direction))
+    parsed = Telephony::CallTranscript.parse(raw, direction: call_direction)
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if parsed['invalid_json']
+
+    violation = transcription_violation?(parsed)
     return raw unless violation
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if violation['reason'] == 'raw_json_artifact'
 
     Rails.logger.warn(
       "[TELEPHONY] Rejecting hallucinated call transcript account_id=#{account.id} " \

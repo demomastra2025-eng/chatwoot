@@ -169,6 +169,12 @@ const guardedTranscript = computed(() =>
       [],
     isOutbound: isOutbound.value,
     isAiVoice: Boolean(data.value?.aiVoice?.enabled),
+    isCorrupted: Boolean(
+      data.value?.transcriptCorrupted ||
+        data.value?.transcript_corrupted ||
+        recordingTranscription.value?.transcriptCorrupted ||
+        recordingTranscription.value?.transcript_corrupted
+    ),
   })
 );
 const dialogueTurns = computed(() => guardedTranscript.value.dialogueTurns);

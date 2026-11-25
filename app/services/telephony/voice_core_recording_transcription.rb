@@ -56,17 +56,40 @@ class Telephony::VoiceCoreRecordingTranscription
 
   def result_for(response)
     turns = response.fetch('dialogue_turns')
+    validate_response_transcript!(response, turns)
     direction = turns.any? { |t| DIRECTION_DEPENDENT_ROLES.include?(t['speaker'].to_s.downcase) } ? call_direction : 'inbound'
     native = Telephony::CallTranscript.parse({ 'transcript_items' => turns }.to_json, direction: direction)
-    if turns.empty?
-      native['summary'] = 'Речь в записи не обнаружена.'
-      native['outcome'] = 'no_answer'
-    end
+    raise invalid_format_error if native['invalid_json'] || native['transcript_items'].size != turns.size
+
+    apply_empty_voicecore_defaults!(native) if turns.empty?
+    merge_voicecore_metadata(native, response)
+  end
+
+  def validate_response_transcript!(response, turns)
+    bad_text = Telephony::CallTranscriptSchema.raw_json_artifact?(response['text'])
+    bad_turn = !turns.is_a?(Array) || turns.any? { |turn| invalid_voicecore_turn?(turn) }
+    raise invalid_format_error if bad_text || bad_turn
+  end
+
+  def invalid_voicecore_turn?(turn)
+    !turn.is_a?(Hash) || turn['text'].to_s.strip.empty? || Telephony::CallTranscriptSchema.raw_json_artifact?(turn['text'])
+  end
+
+  def apply_empty_voicecore_defaults!(native)
+    native['summary'] = 'Речь в записи не обнаружена.'
+    native['outcome'] = 'no_answer'
+  end
+
+  def merge_voicecore_metadata(native, response)
     native.merge(
       'voicecore' => response.slice('dialogue_turns', 'language', 'duration_sec', 'channels', 'channel_status', 'model_version'),
       'provider' => 'voicecore', 'model' => response.fetch('model_version'),
       'audio_probe' => { 'channels' => response.fetch('channels'), 'duration_seconds' => response.fetch('duration_sec') }
     )
+  end
+
+  def invalid_format_error
+    Telephony::CallRecordingTranscriptionService::InvalidTranscriptFormatError.new('raw_json_artifact')
   end
 
   def call_direction

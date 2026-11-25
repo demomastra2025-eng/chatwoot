@@ -19,6 +19,8 @@ class Telephony::CallTranscript
 
   class << self
     delegate :response_format, :parse_structured, to: :'Telephony::CallTranscriptSchema'
+    delegate :sanitize_summary, :sanitize_call_metadata, :sanitize_transcription_hash,
+             :sanitize_message_data, :raw_segments_artifact?, to: :'Telephony::CallTranscriptSanitizer'
   end
 
   def self.probe(path)
@@ -53,6 +55,8 @@ class Telephony::CallTranscript
   end
 
   def self.from_segments(segments, channel_activity: {}, roles: %w[operator client])
+    return [] if raw_segments_artifact?(segments)
+
     Array(segments).filter_map do |seg|
       data = seg.to_h.stringify_keys
       start_sec = data['start'].to_f
@@ -201,8 +205,8 @@ class Telephony::CallTranscript
     Kernel.format('%<minutes>02d:%<seconds>02d', minutes: seconds / 60, seconds: seconds % 60)
   end
 
-  def self.format(items)
-    items.filter_map { |item| normalize_item(item) }.map do |item|
+  def self.format(items, direction: 'inbound')
+    items.filter_map { |item| normalize_item(item, direction: direction) }.map do |item|
       prefix = item['timestamp'].present? ? "[#{item['timestamp']}] " : ''
       "#{prefix}#{item['speaker_label']}: #{item['text']}"
     end.join("\n")

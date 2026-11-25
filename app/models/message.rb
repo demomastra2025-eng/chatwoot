@@ -272,12 +272,17 @@ class Message < ApplicationRecord
   end
 
   def public_content_attributes
-    Messages::HistoryMediaProjection.call(content_attributes)
+    Messages::HistoryMediaProjection.call(content_attributes, outgoing? ? 'outbound' : 'inbound')
   end
 
   def public_previous_changes(changes)
+    fallback_dir = outgoing? ? 'outbound' : 'inbound'
     changes.to_h.each_with_object({}) do |(key, values), filtered|
-      filtered[key] = key.to_s == 'content_attributes' ? Array(values).map { |value| Messages::HistoryMediaProjection.call(value) } : values
+      filtered[key] = if key.to_s == 'content_attributes'
+                        Array(values).map { |value| Messages::HistoryMediaProjection.call(value, fallback_dir) }
+                      else
+                        values
+                      end
     end
   end
 

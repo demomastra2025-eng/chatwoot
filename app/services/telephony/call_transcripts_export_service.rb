@@ -35,15 +35,26 @@ class Telephony::CallTranscriptsExportService
   private
 
   def row(call)
-    transcription = call.metadata.to_h.dig('recording', 'transcription').to_h
     recording = call.metadata.to_h['recording'].to_h
+    dir = export_direction(call)
+    transcription = Telephony::CallTranscript.sanitize_transcription_hash(recording['transcription'].to_h, direction: dir)
     items = Array(transcription['transcript_items'])
-    text = items.present? ? Telephony::CallTranscript.format(items) : Telephony::CallTranscript.parse(transcription['text'])['text']
+    text = if items.present?
+             Telephony::CallTranscript.format(items, direction: dir)
+           else
+             Telephony::CallTranscript.parse(transcription['text'], direction: dir)['text']
+           end
     identity_columns(call).merge(
       'channels' => transcription['channels'] || recording.dig('audio_probe', 'channels'),
       'outcome' => transcription['outcome'], 'topics' => Array(transcription['topics']),
-      'summary' => transcription['summary'], 'transcript' => text
+      'summary' => Telephony::CallTranscript.sanitize_field(transcription['summary']), 'transcript' => text
     )
+  end
+
+  def export_direction(call)
+    return 'inbound' if call.metadata.to_h.dig('ai_voice', 'enabled') == true
+
+    call.direction.to_s == 'outbound' ? 'outbound' : 'inbound'
   end
 
   def identity_columns(call)

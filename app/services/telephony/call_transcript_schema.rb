@@ -7,20 +7,23 @@ class Telephony::CallTranscriptSchema
   ALLOWED_STRUCTURED_KEYS = %w[summary outcome topics transcript_items items text].freeze
   ALLOWED_DECODE_KEYS = (ALLOWED_STRUCTURED_KEYS + GUARD_METADATA_KEYS + %w[voicecore provider model audio_probe call_quality]).freeze
   BENIGN_FENCE = /\A```(?:json)?[ \t]*\r?\n?(.*?)\r?\n?```\z/im
-  RAW_JSON_ARRAY_PREFIX = /\A\[\s*(?:[\{\["\]]|-?\d+(?:\.\d+)?\s*,)/m
-  EMBEDDED_JSON_OBJECT_PATTERN = /\{\s*"[a-zA-Z_][a-zA-Z0-9_]*"\s*:/
-  JSON_SCHEMA_FIELD_PATTERN = /"(?:transcript_items|segments|dialogue_turns|transcript|outcome|speaker_label|start_sec)"\s*:/i
+  RAW_JSON_OBJECT_PATTERN = /\{\s*(?:"|'[^'\r\n]+'\s*:|\}|\z)/
+  RAW_JSON_ARRAY_PATTERN = Regexp.new(
+    '\\[\\s*(?:[\\{\\["\\]]|(?:true|false|null)\\s*(?:,|\\]|\\z)|' \
+    '-?\\d+(?:\\.\\d+)?\\s*,\\s*(?:[\\{\\["]|(?:true|false|null)\\b|-?\\d+(?:\\.\\d+)?\\s*(?:,|\\]|\\z)|\\z)|\\z)'
+  ).freeze
+  SCHEMA_FIELD_NAMES = %w[
+    transcript_items transcriptItems segments dialogue_turns dialogueTurns
+    transcript outcome speaker_label speakerLabel start_sec startSec
+  ].join('|').freeze
+  JSON_SCHEMA_FIELD_PATTERN = /(?:["']|\{\s*)(?:#{SCHEMA_FIELD_NAMES})["']?\s*:/i
 
   STRICT_JSON_SCHEMA = {
-    name: 'call_transcript',
-    strict: true,
+    name: 'call_transcript', strict: true,
     schema: {
-      type: 'object',
-      additionalProperties: false,
-      required: %w[summary outcome topics transcript_items],
+      type: 'object', additionalProperties: false, required: %w[summary outcome topics transcript_items],
       properties: {
-        summary: { type: 'string' },
-        outcome: { type: 'string', enum: OUTCOMES },
+        summary: { type: 'string' }, outcome: { type: 'string', enum: OUTCOMES },
         topics: { type: 'array', items: { type: 'string' } },
         transcript_items: {
           type: 'array',
@@ -42,9 +45,7 @@ class Telephony::CallTranscriptSchema
 
     def raw_json_artifact?(text)
       str = text.to_s.strip
-      return false if str.empty?
-
-      str.include?('```') || str.start_with?('{') || json_pattern_match?(str)
+      str.present? && (str.include?('```') || json_pattern_match?(str))
     end
 
     def artifact_violation(parsed)
@@ -82,7 +83,7 @@ class Telephony::CallTranscriptSchema
     private
 
     def json_pattern_match?(str)
-      str.match?(RAW_JSON_ARRAY_PREFIX) || str.match?(EMBEDDED_JSON_OBJECT_PATTERN) || str.match?(JSON_SCHEMA_FIELD_PATTERN)
+      str.match?(RAW_JSON_OBJECT_PATTERN) || str.match?(RAW_JSON_ARRAY_PATTERN) || str.match?(JSON_SCHEMA_FIELD_PATTERN)
     end
 
     def raw_artifact_error(source)
@@ -91,17 +92,21 @@ class Telephony::CallTranscriptSchema
 
     def artifact_source_in_hash(data)
       return 'invalid_json' if data['invalid_json'] == true
-      return 'text' if raw_json_artifact?(data['text'])
-      return 'summary' if raw_json_artifact?(data['summary'])
 
-      raw_items = Array(data['transcript_items']) + Array(data['items'])
-      'segment_text' if raw_items.any? { |item| raw_json_artifact?(extract_raw_item_text(item)) }
+      scalar = %w[text summary].find { |key| raw_json_artifact?(data[key]) }
+      return scalar if scalar
+      return 'topics' if Array(data['topics']).any? { |topic| raw_json_artifact?(topic) }
+
+      'segment_text' if segment_artifact_in_hash?(data)
+    end
+
+    def segment_artifact_in_hash?(data)
+      raw_items = data.values_at('transcript_items', 'items', 'dialogue_turns').compact.flatten(1)
+      raw_items.any? { |item| raw_json_artifact?(extract_raw_item_text(item)) }
     end
 
     def extract_raw_item_text(item)
-      return item[2] if item.is_a?(Array)
-
-      item.to_h.stringify_keys['text'] if item.respond_to?(:to_h)
+      item.is_a?(Array) ? item[2] : (item.to_h.stringify_keys['text'] if item.respond_to?(:to_h))
     end
 
     def decode_hash_input(raw)
@@ -162,17 +167,13 @@ class Telephony::CallTranscriptSchema
     end
 
     def valid_structured_hash?(hash)
-      valid_structured_envelope?(hash) &&
-        valid_optional_summary?(hash) &&
-        valid_optional_topics?(hash) &&
-        blank_structured_text?(hash)
+      valid_structured_envelope?(hash) && valid_optional_summary?(hash) &&
+        valid_optional_topics?(hash) && blank_structured_text?(hash)
     end
 
     def valid_structured_envelope?(hash)
-      hash.present? &&
-        (hash.keys - ALLOWED_STRUCTURED_KEYS).empty? &&
-        OUTCOMES.include?(hash['outcome'].to_s) &&
-        (hash.key?('transcript_items') || hash.key?('items'))
+      hash.present? && (hash.keys - ALLOWED_STRUCTURED_KEYS).empty? &&
+        OUTCOMES.include?(hash['outcome'].to_s) && (hash.key?('transcript_items') || hash.key?('items'))
     end
 
     def valid_optional_summary?(hash)
@@ -181,10 +182,7 @@ class Telephony::CallTranscriptSchema
     end
 
     def valid_optional_topics?(hash)
-      return true unless hash.key?('topics')
-
-      topics = hash['topics']
-      topics.is_a?(Array) && topics.all? { |t| t.is_a?(String) && !raw_json_artifact?(t) }
+      !hash.key?('topics') || (hash['topics'].is_a?(Array) && hash['topics'].all? { |t| t.is_a?(String) && !raw_json_artifact?(t) })
     end
 
     def blank_structured_text?(hash)
@@ -199,10 +197,7 @@ class Telephony::CallTranscriptSchema
     end
 
     def valid_structured_raw_item?(raw_item)
-      return valid_array_raw_item?(raw_item) if raw_item.is_a?(Array)
-      return false unless raw_item.is_a?(Hash)
-
-      valid_hash_raw_item?(raw_item.stringify_keys)
+      raw_item.is_a?(Array) ? valid_array_raw_item?(raw_item) : (raw_item.is_a?(Hash) && valid_hash_raw_item?(raw_item.stringify_keys))
     end
 
     def valid_array_raw_item?(arr)
@@ -221,10 +216,8 @@ class Telephony::CallTranscriptSchema
     end
 
     def valid_structured_timestamp?(item)
-      start_sec = item['start_sec']
-      return start_sec.is_a?(Numeric) && start_sec.finite? && start_sec >= 0 unless start_sec.nil?
-
-      item['timestamp'].to_s.match?(/\A\d{1,2}:\d{2}(?::\d{2})?\z/)
+      sec = item['start_sec']
+      sec.nil? ? item['timestamp'].to_s.match?(/\A\d{1,2}:\d{2}(?::\d{2})?\z/) : (sec.is_a?(Numeric) && sec.finite? && sec >= 0)
     end
   end
 end

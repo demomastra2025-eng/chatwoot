@@ -47,6 +47,41 @@ RSpec.describe 'Telephony Calls API', type: :request do
       expect(response.media_type).to eq('text/csv')
       expect(CSV.parse(response.body).first).to include('transcript', 'outcome')
     end
+
+    it 'sanitizes legacy raw JSON in calls index, show, and export endpoints while keeping other metadata intact' do
+      poisoned = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_inbox,
+        number_binding: voice_inbox.telephony_number_binding,
+        external_call_ref: 'legacy-json-call-1',
+        direction: 'outbound',
+        summary: '{"segments":[]}',
+        started_at: Time.zone.parse('2026-10-20 12:30'),
+        metadata: {
+          'custom_tag' => 'keep_me',
+          'recording' => {
+            'storage_key' => 'voice-recordings/1/legacy-json-call-1/recording.wav',
+            'transcription' => {
+              'status' => 'completed',
+              'text' => '{"segments":[{"text":"raw"}]}',
+              'summary' => '{"segments":[]}'
+            }
+          }
+        }
+      )
+
+      get "/api/v1/accounts/#{account.id}/telephony/calls/#{poisoned.external_call_ref}", headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.body).not_to include('segments')
+      expect(response.parsed_body.dig('payload', 'metadata', 'custom_tag')).to eq('keep_me')
+
+      get "/api/v1/accounts/#{account.id}/telephony/calls", headers: headers
+      expect(response.body).not_to include('segments')
+
+      get "#{export_path}.csv", params: { since: '2026-10-20', until: '2026-10-21' }, headers: headers
+      expect(response.body).not_to include('segments')
+    end
   end
 
   describe 'GET /api/v1/accounts/:account_id/telephony/calls/operator_activity' do

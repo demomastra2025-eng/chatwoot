@@ -1,8 +1,9 @@
 const BENIGN_FENCE_RE = /^```(?:json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/i;
-const RAW_JSON_ARRAY_PREFIX_RE = /^\[\s*(?:[{["\]]|-?\d+(?:\.\d+)?\s*,)/;
-const EMBEDDED_JSON_OBJECT_RE = /\{\s*"[a-zA-Z_][a-zA-Z0-9_]*"\s*:/;
+const RAW_JSON_OBJECT_RE = /\{\s*(?:"|'[^'\r\n]+'\s*:|\}|$)/;
+const RAW_JSON_ARRAY_RE =
+  /\[\s*(?:[{["\]]|(?:true|false|null)\s*(?:,|\]|$)|-?\d+(?:\.\d+)?\s*,\s*(?:[{["]|(?:true|false|null)\b|-?\d+(?:\.\d+)?\s*(?:,|\]|$)|$)|$)/;
 const JSON_SCHEMA_FIELD_RE =
-  /"(?:transcript_items|transcriptItems|segments|dialogue_turns|dialogueTurns|transcript|outcome|speaker_label|speakerLabel|start_sec|startSec)"\s*:/i;
+  /(?:["']|\{\s*)(?:transcript_items|transcriptItems|segments|dialogue_turns|dialogueTurns|transcript|outcome|speaker_label|speakerLabel|start_sec|startSec)["']?\s*:/i;
 const DIARIZED_LINE_RE =
   /^(?:\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s*)?(Сотрудник|Оператор|Клиент|Говорящий|Operator|Client):\s*(.+)$/i;
 
@@ -36,9 +37,8 @@ export const isRawJsonTranscript = value => {
 
   return (
     str.includes('```') ||
-    str.startsWith('{') ||
-    RAW_JSON_ARRAY_PREFIX_RE.test(str) ||
-    EMBEDDED_JSON_OBJECT_RE.test(str) ||
+    RAW_JSON_OBJECT_RE.test(str) ||
+    RAW_JSON_ARRAY_RE.test(str) ||
     JSON_SCHEMA_FIELD_RE.test(str)
   );
 };
@@ -201,6 +201,7 @@ export const guardCallTranscript = ({
   topics = [],
   isOutbound = false,
   isAiVoice = false,
+  isCorrupted = false,
 } = {}) => {
   const options = { isOutbound, isAiVoice };
   const sourceItems = Array.isArray(transcriptItems) ? transcriptItems : [];
@@ -243,7 +244,7 @@ export const guardCallTranscript = ({
     };
   }
 
-  if (hasItemArtifact) {
+  if (hasItemArtifact || (!rawStr.trim() && isCorrupted)) {
     return {
       dialogueTurns: [],
       plainTranscript: '',

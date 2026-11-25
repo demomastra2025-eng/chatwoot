@@ -88,4 +88,17 @@ RSpec.describe Telephony::VoiceCoreRecordingTranscription do
     described_class.new(inbound_session, client: client).perform
     expect(client).to have_received(:transcribe).with(hash_including(channel_map: { '0' => 'client', '1' => 'operator' }))
   end
+
+  it 'raises InvalidTranscriptFormatError when VoiceCore text or dialogue_turns contain raw JSON artifacts' do
+    corrupted = response.merge(
+      'text' => '{"segments":[]}',
+      'dialogue_turns' => [
+        { 'speaker' => 'client', 'channel' => 0, 'start_sec' => 0.25, 'end_sec' => 1.5, 'text' => '{"segments":[]}' }
+      ]
+    )
+    allow(client).to receive(:transcribe).and_return(corrupted)
+
+    expect { described_class.new(session, client: client).perform }
+      .to raise_error(Telephony::CallRecordingTranscriptionService::InvalidTranscriptFormatError)
+  end
 end

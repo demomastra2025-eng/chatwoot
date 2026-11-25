@@ -116,4 +116,58 @@ describe('callTranscriptGuard', () => {
       hasContent: true,
     });
   });
+
+  it('maintains 100% parity on embedded JSON, Unicode keys, truncated JSON, and benign bracketed speech', () => {
+    const rawJsonArtifacts = [
+      '{"реплика":"Здравствуйте"} Да',
+      'Да {"реплика":"Здравствуйте"} спасибо',
+      'Результат: {"реплика":"Здравствуйте"}',
+      '["Добрый день"] Да',
+      'Да ["Добрый день","Спасибо"] спасибо',
+      'Ответ модели: ["Добрый день","Спасибо"]',
+      'Ответ модели: []',
+      'Текст: {}',
+      '{"summary":"truncated',
+      'Результат: {"реплика',
+      'Результат: {',
+      '["Добрый день',
+      'Ответ модели: ["Добрый день',
+      'Ответ: [{"text":"Алло"',
+      'Ответ: [',
+    ];
+    rawJsonArtifacts.forEach(sample => {
+      expect(isRawJsonTranscript(sample)).toBe(true);
+    });
+
+    const benignSpeech = [
+      '{пауза} Да, подтверждаю.',
+      'Да, {пауза} подтверждаю.',
+      'Да, подтверждаю {пауза}',
+      '[смех] Хорошо',
+      'Хорошо, [пауза] подтверждаю',
+      'Подтверждаю [неразборчиво]',
+      '[00:01] Сотрудник: {пауза} Да, подтверждаю.',
+      '[1,5 сек] Да, слушаю',
+    ];
+    benignSpeech.forEach(sample => {
+      expect(isRawJsonTranscript(sample)).toBe(false);
+    });
+
+    expect(guardAudioTranscript('{пауза} Да, подтверждаю.')).toEqual({
+      text: '{пауза} Да, подтверждаю.',
+      isCorrupted: false,
+      hasContent: true,
+    });
+    expect(
+      guardCallTranscript({
+        transcript: '[00:01] Клиент: {пауза} Да, подтверждаю.',
+      }).dialogueTurns
+    ).toEqual([
+      {
+        timestamp: '00:01',
+        speaker: 'client',
+        text: '{пауза} Да, подтверждаю.',
+      },
+    ]);
+  });
 });

@@ -276,5 +276,62 @@ RSpec.describe Telephony::CallTranscript do
       expect(Telephony::CallTranscriptValidator.channel_role_label(channel_meta, 0, default: 'Client', direction: 'outbound')).to eq('Operator')
       expect(Telephony::CallTranscriptValidator.channel_role_label(channel_meta, 1, default: 'Operator', direction: 'outbound')).to eq('Client')
     end
+
+    it 'maintains 100% parity on embedded JSON, Unicode keys, truncated JSON, and benign bracketed speech' do
+      artifacts = [
+        '{"реплика":"Здравствуйте"} Да',
+        'Да {"реплика":"Здравствуйте"} спасибо',
+        'Результат: {"реплика":"Здравствуйте"}',
+        '["Добрый день"] Да',
+        'Да ["Добрый день","Спасибо"] спасибо',
+        'Ответ модели: ["Добрый день","Спасибо"]',
+        'Ответ модели: []',
+        'Текст: {}',
+        '{"summary":"truncated',
+        'Результат: {"реплика',
+        'Результат: {',
+        '["Добрый день',
+        'Ответ модели: ["Добрый день',
+        'Ответ: [{"text":"Алло"',
+        'Ответ: ['
+      ]
+      expect(artifacts.all? { |s| Telephony::CallTranscriptSchema.raw_json_artifact?(s) }).to be(true)
+
+      utterance_wrappers = artifacts.map do |sample|
+        { summary: 'Ок', outcome: 'consultation', topics: [],
+          transcript_items: [{ speaker: 'operator', start_sec: 1, text: sample }] }.to_json
+      end
+      expect(utterance_wrappers.all? { |raw| described_class.parse_structured(raw).nil? }).to be(true)
+      expect(utterance_wrappers.all? { |raw| described_class.parse(raw)['invalid_json'] == true }).to be(true)
+
+      benign = [
+        '{пауза} Да, подтверждаю.',
+        'Да, {пауза} подтверждаю.',
+        'Да, подтверждаю {пауза}',
+        '[смех] Хорошо',
+        'Хорошо, [пауза] подтверждаю',
+        'Подтверждаю [неразборчиво]',
+        '[00:01] Сотрудник: {пауза} Да, подтверждаю.',
+        '[1,5 сек] Да, слушаю'
+      ]
+      expect(benign.none? { |s| Telephony::CallTranscriptSchema.raw_json_artifact?(s) }).to be(true)
+
+      clean_structured = {
+        summary: 'Пациент подтвердил приём.',
+        outcome: 'booked',
+        topics: ['запись'],
+        transcript_items: [{ speaker: 'client', start_sec: 2, text: '{пауза} Да, подтверждаю.' }]
+      }.to_json
+      expect(described_class.parse_structured(clean_structured)).to include('text' => '[00:02] Клиент: {пауза} Да, подтверждаю.')
+    end
+
+    it 'flags raw JSON in native STT segments before filtering instead of silently dropping corrupted turns' do
+      segments = [
+        { 'start' => 0.0, 'end' => 1.0, 'text' => 'Здравствуйте' },
+        { 'start' => 1.5, 'end' => 3.0, 'text' => '{"segments":[]}' }
+      ]
+      expect(described_class.raw_segments_artifact?(segments)).to be(true)
+      expect(described_class.from_segments(segments)).to eq([])
+    end
   end
 end
