@@ -10,10 +10,8 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
   def perform(channel_id, source_id, record_payload = {}, attempt_number = 1)
     return if source_id.blank?
 
-    source_digest = Digest::SHA256.hexdigest(source_id.to_s)
-    with_lock("WHATSAPP_WEB_MEDIA_BACKFILL_MUTEX::#{channel_id}::#{source_digest}", 3.minutes) do
-      backfill(channel_id, source_id, record_payload, attempt_number)
-    end
+    lock_key = "WHATSAPP_WEB_MEDIA_BACKFILL_MUTEX::#{channel_id}::#{Digest::SHA256.hexdigest(source_id.to_s)}"
+    with_lock(lock_key, 3.minutes) { backfill(channel_id, source_id, record_payload, attempt_number) }
   end
 
   private
@@ -22,21 +20,27 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     channel = eligible_channel(channel_id)
     return if channel.blank?
 
-    message = Message.find_by(source_id: source_id.to_s, inbox_id: channel.inbox.id)
-    return retry_later(channel, source_id, record_payload, attempt_number) if message.blank?
-    return if message.attachments.any? || WhatsappWeb::MessageSoftDeleteService.revoked_for?(message)
+    message = find_backfill_message(channel, source_id, record_payload, attempt_number)
+    return if message.blank?
 
     identity = Messages::HistoryMediaIdentity.new(message)
     return unless identity.current?(message)
 
-    record = provider_media_record(channel, source_id.to_s, record_payload, outgoing: message.outgoing?)
+    record = provider_media_record(channel, source_id.to_s, record_payload, message: message)
+    return if message_revoked?(message)
+
     attachment_payload = extract_attachment_payload(record)
     return retry_later(channel, source_id, record_payload, attempt_number) if attachment_payload.blank?
 
-    attach_or_retry(
-      channel: channel, message: message, identity: identity, attachment_payload: attachment_payload,
-      record: record, source_id: source_id, record_payload: record_payload, attempt_number: attempt_number
-    )
+    attach_or_retry(channel: channel, message: message, identity: identity, attachment_payload: attachment_payload,
+                    record: record, source_id: source_id, record_payload: record_payload, attempt_number: attempt_number)
+  end
+
+  def find_backfill_message(channel, source_id, record_payload, attempt_number)
+    message = Message.find_by(source_id: source_id.to_s, inbox_id: channel.inbox.id)
+    return retry_later(channel, source_id, record_payload, attempt_number) && nil if message.blank?
+
+    message unless message.attachments.any? || message_revoked?(message)
   end
 
   def eligible_channel(channel_id)
@@ -52,24 +56,33 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     if provider_attachment_available?(provider_payload)
       return attach_provider_media!(context, extract_attachment_payload(active_record), provider_payload)
     end
+    return if message_revoked?(context[:message])
 
     decrypted_file, file_type, attempted_decryption = decrypt_backfill_media(context)
     return save_backfill_attachment!(context, file_type, decrypted_file) if decrypted_file.present?
-    return if provider_attachment_unavailable?(provider_payload) && !attempted_decryption
+    return if message_revoked?(context[:message]) || (provider_attachment_unavailable?(provider_payload) && !attempted_decryption)
 
     retry_later(context[:channel], context[:source_id], context[:record_payload], context[:attempt_number])
   end
 
   def resolve_provider_media(context)
-    payload = fetch_provider_media(context[:channel], context[:record], context[:source_id])
-    return [payload, context[:record]] if provider_attachment_available?(payload)
-    return [payload, context[:record]] if provider_attachment_unavailable?(payload) && complete_record_encryption_metadata?(context[:record])
+    payload = fetch_provider_media(context[:channel], context[:record], context[:source_id], message: context[:message])
+    return [payload, context[:record]] if skip_provider_media_refetch?(context, payload)
 
     refetched = memoized_refetched_record(context)
-    return [payload, context[:record]] if refetched.blank?
-    return [payload, context[:record]] if provider_attachment_unavailable?(payload) && !refetched_remote_jid_changed?(context[:record], refetched)
+    return [payload, context[:record]] unless retry_with_refetched_record?(context, payload, refetched)
 
-    [fetch_provider_media(context[:channel], refetched, context[:source_id]), refetched]
+    [fetch_provider_media(context[:channel], refetched, context[:source_id], message: context[:message]), refetched]
+  end
+
+  def skip_provider_media_refetch?(context, payload)
+    message_revoked?(context[:message]) || provider_attachment_available?(payload) ||
+      (provider_attachment_unavailable?(payload) && complete_record_encryption_metadata?(context[:record]))
+  end
+
+  def retry_with_refetched_record?(context, payload, refetched)
+    refetched.present? && !message_revoked?(context[:message]) &&
+      (!provider_attachment_unavailable?(payload) || refetched_remote_jid_changed?(context[:record], refetched))
   end
 
   def complete_record_encryption_metadata?(record)
@@ -84,8 +97,10 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
   end
 
   def decrypt_backfill_media(context)
+    return [nil, nil, false] if message_revoked?(context[:message])
+
     meta = backfill_encryption_metadata(context)
-    return [nil, nil, false] if meta[:url].blank? || meta[:media_key].blank?
+    return [nil, nil, false] if meta[:url].blank? || meta[:media_key].blank? || message_revoked?(context[:message])
 
     file_type = WhatsappWeb::MediaMimeNormalizer.file_type_for(media_kind: meta[:media_kind], mime_type: meta[:mime_type]).to_sym
     file = WhatsappWeb::MediaDecryptor.decrypt_remote_media(url: meta[:url], media_key: meta[:media_key], metadata: meta)
@@ -102,44 +117,43 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     refetched = memoized_refetched_record(context)
     return raw_meta if refetched.blank?
 
-    WhatsappWeb::MediaDecryptor.merge_encryption_metadata(
-      raw_meta,
-      WhatsappWeb::MediaDecryptor.extract_encryption_metadata(record: refetched)
-    )
+    WhatsappWeb::MediaDecryptor.merge_encryption_metadata(raw_meta, WhatsappWeb::MediaDecryptor.extract_encryption_metadata(record: refetched))
   end
 
   def memoized_refetched_record(context)
     return context[:refetched_record] if context.key?(:refetched_record)
 
-    context[:refetched_record] = refetch_provider_message(
-      context[:channel], context[:source_id].to_s, context[:record], outgoing: context[:message].outgoing?
-    )
+    context[:refetched_record] = refetch_provider_message(context[:channel], context[:source_id].to_s, context[:record], message: context[:message])
   end
 
-  def provider_media_record(channel, source_id, record_payload, outgoing:)
+  def provider_media_record(channel, source_id, record_payload, message:)
     record = record_payload.to_h
     return record if extract_attachment_payload(record).present?
 
-    refetch_provider_message(channel, source_id, record, outgoing: outgoing) || record
+    refetch_provider_message(channel, source_id, record, message: message) || record
   end
 
-  def refetch_provider_message(channel, source_id, record, outgoing:)
-    key = record.to_h.deep_symbolize_keys[:key].to_h.deep_symbolize_keys
-    channel.provider_service.fetch_message_by_source_id(
-      source_id: source_id,
-      remote_jid: WhatsappWeb::ProviderPayloadNormalizer.provider_lookup_remote_jid(key[:remoteJid]),
-      from_me: outgoing
-    )
+  def refetch_provider_message(channel, source_id, record, message:)
+    return if message_revoked?(message)
+
+    jid = WhatsappWeb::ProviderPayloadNormalizer.provider_lookup_remote_jid(record.to_h.deep_symbolize_keys.dig(:key, :remoteJid))
+    channel.provider_service.fetch_message_by_source_id(source_id: source_id, remote_jid: jid, from_me: message.outgoing?)
   rescue StandardError => e
     Rails.logger.info("[WHATSAPP WEB] Media attachment provider message lookup failed for #{source_id}: #{e.message}")
     nil
   end
 
-  def fetch_provider_media(channel, record, source_id)
+  def fetch_provider_media(channel, record, source_id, message:)
+    return if message_revoked?(message)
+
     channel.provider_service.fetch_message_media(record: record)
   rescue StandardError => e
     Rails.logger.info("[WHATSAPP WEB] Media attachment provider fetch failed for #{source_id}: #{e.message}")
     nil
+  end
+
+  def message_revoked?(message)
+    WhatsappWeb::MessageSoftDeleteService.revoked_for?(message)
   end
 
   def attach_provider_media!(context, attachment_payload, provider_payload)
@@ -147,10 +161,9 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     media_kind = attachment_payload[:media_kind]
     raw_name = payload[:fileName].presence || attachment_payload[:raw_file_name] || attachment_payload[:file_name]
     raw_mime = payload[:mimetype].presence || attachment_payload[:raw_mimetype] || attachment_payload[:mimetype]
-    attachment_payload[:mimetype] = WhatsappWeb::MediaMimeNormalizer.normalize_mime_type(raw_mime, filename: raw_name, media_kind: media_kind)
-    attachment_payload[:file_name] = WhatsappWeb::MediaMimeNormalizer.sanitize_filename(
-      raw_name, mime_type: attachment_payload[:mimetype], media_kind: media_kind
-    )
+    mime = WhatsappWeb::MediaMimeNormalizer.normalize_mime_type(raw_mime, filename: raw_name, media_kind: media_kind)
+    attachment_payload[:mimetype] = mime
+    attachment_payload[:file_name] = WhatsappWeb::MediaMimeNormalizer.sanitize_filename(raw_name, mime_type: mime, media_kind: media_kind)
     save_backfill_attachment!(context, attachment_payload[:file_type], file_from_provider_payload(payload, attachment_payload))
   end
 
@@ -158,13 +171,10 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     message = context[:message]
     message.with_lock do
       return unless context[:identity].current?(message)
-      return if message.content_attributes.to_h['deleted'].present? || message.attachments.reload.any?
+      return if message_revoked?(message) || message.attachments.reload.any?
 
-      attachment = message.attachments.new(
-        account_id: message.account_id,
-        file_type: file_type,
-        file: { io: file, filename: file.original_filename, content_type: file.content_type }
-      )
+      attachment = message.attachments.new(account_id: message.account_id, file_type: file_type,
+                                           file: { io: file, filename: file.original_filename, content_type: file.content_type })
       attachment.skip_storage_limit_validation!
       attachment.save!
     end
@@ -184,8 +194,8 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
 
   def retry_later(channel, source_id, record_payload, attempt_number)
     if attempt_number.to_i < MAX_ATTEMPTS
-      self.class.set(wait: RETRY_DELAY).perform_later(channel.id, source_id.to_s, record_payload.to_h.deep_stringify_keys, attempt_number.to_i + 1)
-      return
+      return self.class.set(wait: RETRY_DELAY).perform_later(channel.id, source_id.to_s, record_payload.to_h.deep_stringify_keys,
+                                                             attempt_number.to_i + 1)
     end
 
     Rails.logger.warn("[WHATSAPP WEB] Media attachment backfill exhausted for channel=#{channel.id} source_id=#{source_id}")
@@ -200,12 +210,10 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     raw_name = node[:fileName] || node[:name]
     normalized_mime = WhatsappWeb::MediaMimeNormalizer.normalize_mime_type(node[:mimetype], filename: raw_name, media_kind: media_kind)
 
-    {
-      media_kind: media_kind, raw_file_name: raw_name, raw_mimetype: node[:mimetype],
-      file_type: WhatsappWeb::MediaMimeNormalizer.file_type_for(media_kind: media_kind, mime_type: normalized_mime).to_sym,
-      file_name: WhatsappWeb::MediaMimeNormalizer.sanitize_filename(raw_name, mime_type: normalized_mime, media_kind: media_kind),
-      mimetype: normalized_mime
-    }
+    file_type = WhatsappWeb::MediaMimeNormalizer.file_type_for(media_kind: media_kind, mime_type: normalized_mime).to_sym
+    file_name = WhatsappWeb::MediaMimeNormalizer.sanitize_filename(raw_name, mime_type: normalized_mime, media_kind: media_kind)
+    { media_kind: media_kind, raw_file_name: raw_name, raw_mimetype: node[:mimetype],
+      file_type: file_type, file_name: file_name, mimetype: normalized_mime }
   end
 
   def provider_attachment_available?(provider_payload)

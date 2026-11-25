@@ -1,21 +1,22 @@
 class WhatsappWeb::MediaAttachmentResolver
   Result = Struct.new(:file, :pending_backfill, keyword_init: true)
 
-  def initialize(channel:, record:, source_id:)
+  def initialize(channel:, record:, source_id:, allow_existing_message: false)
     @channel = channel
     @record = record.to_h.deep_symbolize_keys
     @source_id = source_id.to_s
+    @allow_existing_message = allow_existing_message
     @provider_media_unavailable = false
     @transient_media_failure = false
   end
 
   def resolve(attachment_payload)
-    return Result.new(file: nil, pending_backfill: false) if message_revoked?
+    return Result.new(file: nil, pending_backfill: false) if abort_media_download?
 
     resolved_file = resolve_attachment_candidate(attachment_payload.to_h.deep_symbolize_keys)
     return finalize_resolved_file(resolved_file) if resolved_file.present?
 
-    Result.new(file: nil, pending_backfill: !message_revoked? && (@transient_media_failure || !@provider_media_unavailable))
+    Result.new(file: nil, pending_backfill: !abort_media_download? && (@transient_media_failure || !@provider_media_unavailable))
   end
 
   private
@@ -27,7 +28,7 @@ class WhatsappWeb::MediaAttachmentResolver
   end
 
   def finalize_resolved_file(resolved_file)
-    return Result.new(file: resolved_file, pending_backfill: false) unless message_revoked?
+    return Result.new(file: resolved_file, pending_backfill: false) unless abort_media_download?
 
     resolved_file.close! if resolved_file.respond_to?(:close!)
     Result.new(file: nil, pending_backfill: false)
@@ -69,10 +70,10 @@ class WhatsappWeb::MediaAttachmentResolver
   end
 
   def decrypt_encrypted_attachment(attachment_payload)
-    return if message_revoked?
+    return if abort_media_download?
 
     meta = encryption_metadata_for(attachment_payload)
-    return if meta[:url].blank? || meta[:media_key].blank? || message_revoked?
+    return if meta[:url].blank? || meta[:media_key].blank? || abort_media_download?
 
     WhatsappWeb::MediaDecryptor.decrypt_remote_media(url: meta[:url], media_key: meta[:media_key], metadata: meta)
   rescue WhatsappWeb::MediaDecryptor::DecryptionError, Down::Error => e
@@ -83,7 +84,7 @@ class WhatsappWeb::MediaAttachmentResolver
 
   def download_remote_attachment(attachment_payload)
     media_url = attachment_payload[:mediaUrl] || attachment_payload[:url]
-    return if media_url.blank? || message_revoked? || encrypted_attachment_payload?(attachment_payload, media_url)
+    return if media_url.blank? || abort_media_download? || encrypted_attachment_payload?(attachment_payload, media_url)
 
     downloaded = Down.download(media_url)
     reject_encrypted_download(downloaded)
@@ -132,14 +133,16 @@ class WhatsappWeb::MediaAttachmentResolver
     nil
   end
 
-  def message_revoked?
+  def abort_media_download?
     inbox_id = channel&.inbox&.id
-    inbox_id.present? && source_id.present? &&
-      WhatsappWeb::MessageSoftDeleteService.revoked?(inbox_id: inbox_id, account_id: channel.account_id, source_id: source_id)
+    return false if inbox_id.blank? || source_id.blank?
+    return true if WhatsappWeb::MessageSoftDeleteService.revoked?(inbox_id: inbox_id, account_id: channel.account_id, source_id: source_id)
+
+    !@allow_existing_message && Message.exists?(inbox_id: inbox_id, source_id: source_id)
   end
 
   def fetch_provider_attachment_payload(provider_record)
-    return if provider_record.blank? || message_revoked?
+    return if provider_record.blank? || abort_media_download?
 
     channel.provider_service.fetch_message_media(record: provider_record)
   rescue StandardError => e
@@ -154,7 +157,7 @@ class WhatsappWeb::MediaAttachmentResolver
   end
 
   def perform_provider_message_refetch
-    return if source_id.blank? || message_revoked?
+    return if source_id.blank? || abort_media_download?
 
     key = record[:key].to_h.deep_symbolize_keys
     channel.provider_service.fetch_message_by_source_id(

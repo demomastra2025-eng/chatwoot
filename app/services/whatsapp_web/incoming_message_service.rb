@@ -421,15 +421,22 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
   def download_attachment_file(attachment_payload)
     @pending_media_attachment_backfill = false
     source_id = messages_data.first[:id]
-    return if WhatsappWeb::MessageSoftDeleteService.revoked?(
-      inbox_id: inbox.id,
-      account_id: inbox.account_id,
-      source_id: source_id
-    )
+    allow_existing = @message&.persisted? == true
+    return if abort_live_attachment_download?(source_id, allow_existing_message: allow_existing)
 
-    result = WhatsappWeb::MediaAttachmentResolver.new(channel: inbox.channel, record: params, source_id: source_id).resolve(attachment_payload)
+    result = WhatsappWeb::MediaAttachmentResolver.new(
+      channel: inbox.channel, record: params, source_id: source_id, allow_existing_message: allow_existing
+    ).resolve(attachment_payload)
     @pending_media_attachment_backfill = result.pending_backfill
     result.file
+  end
+
+  def abort_live_attachment_download?(source_id, allow_existing_message:)
+    return true if WhatsappWeb::MessageSoftDeleteService.revoked?(
+      inbox_id: inbox.id, account_id: inbox.account_id, source_id: source_id
+    )
+
+    !allow_existing_message && source_id.present? && inbox.messages.exists?(source_id: source_id.to_s)
   end
 
   def attachment_content_type(attachment_payload, attachment_file)

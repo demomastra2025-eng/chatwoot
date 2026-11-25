@@ -86,10 +86,12 @@ class Message < ApplicationRecord
 
   def self.not_imported_history_jsonb_sql(content)
     val = "(#{content} -> 'imported_history')"
+    txt = "(#{content} ->> 'imported_history')"
     <<~SQL.squish
       (#{val} IS NULL
-        OR #{val} IN ('null'::jsonb, 'false'::jsonb, '0'::jsonb)
-        OR (jsonb_typeof(#{val}) = 'string' AND LOWER(#{content} ->> 'imported_history') IN ('', '0', 'f', 'false', 'off')))
+        OR #{val} IN ('null'::jsonb, 'false'::jsonb)
+        OR (jsonb_typeof(#{val}) = 'number' AND #{txt} = '0')
+        OR (jsonb_typeof(#{val}) = 'string' AND #{txt} IN ('', '0', 'f', 'F', 'false', 'FALSE', 'off', 'OFF')))
     SQL
   end
 
@@ -127,17 +129,15 @@ class Message < ApplicationRecord
   def self.parsed_attribute_epoch_sql(val_expr, now_epoch)
     min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
     max_ts = now_epoch.to_i + 86_400
-    format(<<~'SQL'.squish, raw: attribute_raw_timestamp_sql(val_expr), min_ts: min_ts, max_ts: max_ts)
+    ms_threshold = Whatsapp::ProviderTimestamp::MILLISECOND_THRESHOLD
+    norm_num = "CASE WHEN ABS(raw_ts::numeric) >= #{ms_threshold} THEN DIV(raw_ts::numeric, 1000) ELSE (raw_ts::numeric) END"
+    format(<<~'SQL'.squish, raw: attribute_raw_timestamp_sql(val_expr), norm_num: norm_num, min_ts: min_ts, max_ts: max_ts)
       (SELECT CASE
         WHEN raw_ts IS NULL OR REGEXP_REPLACE(raw_ts, '[[:space:]]+', '', 'g') = '' THEN NULL
-        WHEN raw_ts ~ '\A[0-9]+\Z' THEN (CASE
-          WHEN LENGTH(raw_ts) <= 12 THEN (CASE
-            WHEN (raw_ts::bigint) BETWEEN %<min_ts>d AND %<max_ts>d THEN (raw_ts::bigint)::double precision
-          END)
-          WHEN LENGTH(raw_ts) BETWEEN 13 AND 15 THEN (CASE
-            WHEN ((raw_ts::bigint) / 1000) BETWEEN %<min_ts>d AND %<max_ts>d THEN ((raw_ts::bigint) / 1000)::double precision
-          END)
-        END)
+        WHEN raw_ts ~ '\A[0-9]+\Z' THEN (
+          SELECT CASE WHEN norm_ts BETWEEN %<min_ts>d AND %<max_ts>d THEN norm_ts::double precision END
+          FROM (SELECT %<norm_num>s AS norm_ts) num_src
+        )
         WHEN LOWER(BTRIM(raw_ts)) NOT IN ('epoch', 'today', 'tomorrow', 'yesterday', 'now', 'allballs')
           AND pg_input_is_valid(raw_ts, 'timestamptz') THEN (CASE
             WHEN isfinite(raw_ts::timestamptz) THEN EXTRACT(EPOCH FROM (raw_ts::timestamptz))
@@ -882,6 +882,7 @@ class Message < ApplicationRecord
   def claim_first_reply!
     return false unless valid_first_reply?
 
+    initial_waiting_since = conversation.waiting_since
     claimed = false
     Conversation.transaction do
       acquire_first_reply_advisory_lock!
@@ -890,19 +891,42 @@ class Message < ApplicationRecord
       next if current_first_reply.present?
       next unless clear_waiting_since_allowed?(current_waiting_since) && !prior_eligible_first_reply_exists?
 
-      claimed = persist_claimed_first_reply!(current_waiting_since)
+      claimed = persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
     end
     claimed
   end
 
-  def persist_claimed_first_reply!(current_waiting_since)
-    return false unless conversation.update(first_reply_created_at: created_at, waiting_since: nil)
+  def persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
+    clear_waiting = should_clear_claimed_waiting_since?(current_waiting_since, initial_waiting_since)
+    attrs = clear_waiting ? { first_reply_created_at: created_at, waiting_since: nil } : { first_reply_created_at: created_at }
+    return false unless conversation.update(attrs)
 
-    if current_waiting_since.nil?
-      Conversation.where(id: conversation.id).where.not(waiting_since: nil).update_all(waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
-    end
-    sync_in_memory_conversation_first_reply(created_at, nil)
+    clear_concurrent_older_waiting_since! if current_waiting_since.nil?
+    final_waiting = clear_waiting ? nil : Conversation.where(id: conversation.id).pick(:waiting_since)
+    sync_in_memory_conversation_first_reply(created_at, final_waiting)
     true
+  end
+
+  def clear_concurrent_older_waiting_since!
+    scope = Conversation.where(id: conversation.id).where.not(waiting_since: nil)
+    scope = scope.where('waiting_since <= ?', created_at) if created_at.present?
+    scope.update_all(waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
+  end
+
+  def should_clear_claimed_waiting_since?(current_waiting_since, initial_waiting_since)
+    return false if current_waiting_since.blank?
+    return true if created_at.blank? || current_waiting_since <= created_at
+
+    prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
+  end
+
+  def prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
+    return false if id.blank? || initial_waiting_since.blank? || initial_waiting_since != current_waiting_since
+    return false if echo_or_imported_attributes?(content_attributes)
+
+    skew_window = (current_waiting_since - 1.second)..(current_waiting_since + 1.second)
+    conversation.messages.incoming.where('id < ?', id).exists?(created_at: skew_window) &&
+      !conversation.messages.incoming.exists?(['id > ?', id])
   end
 
   def acquire_first_reply_advisory_lock!

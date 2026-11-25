@@ -73,6 +73,8 @@ class Whatsapp::IncomingMessageBaseService
   end
 
   def process_new_message
+    return if process_concurrently_created_message?
+
     set_contact
     return unless @contact
     return if @contact.blocked? && !outgoing_echo
@@ -133,6 +135,8 @@ class Whatsapp::IncomingMessageBaseService
     create_message(message, source_id: message[:id])
     attach_files
     attach_location if message_type == 'location'
+    return if process_concurrently_created_message?
+
     @message.save!
     after_message_persisted(@message)
   end
@@ -229,8 +233,21 @@ class Whatsapp::IncomingMessageBaseService
     end
   end
 
+  def process_concurrently_created_message?
+    source_id = messages_data.first[:id].to_s
+    return false if source_id.blank?
+
+    existing = inbox.messages.find_by(source_id: source_id)
+    return false if existing.blank?
+
+    @message = existing
+    upgrade_history_media_placeholder if history_media_placeholder?(@message) && media_follow_up?
+    after_message_persisted(@message)
+    true
+  end
+
   def attach_files
-    return if %w[text button interactive location contacts order unsupported].include?(message_type)
+    return if skip_attach_files?
 
     attachment_payload = messages_data.first[message_type.to_sym]
     @message.content ||= attachment_payload[:caption]
@@ -247,6 +264,12 @@ class Whatsapp::IncomingMessageBaseService
         content_type: attachment_content_type(attachment_payload, attachment_file)
       }
     ).skip_storage_limit_validation!
+  end
+
+  def skip_attach_files?
+    return true if %w[text button interactive location contacts order unsupported].include?(message_type)
+
+    !@message&.persisted? && @message&.source_id.present? && inbox.messages.exists?(source_id: @message.source_id)
   end
 
   def attachment_filename(attachment_payload, attachment_file)

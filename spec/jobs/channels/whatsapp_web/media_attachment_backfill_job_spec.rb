@@ -258,4 +258,63 @@ RSpec.describe Channels::WhatsappWeb::MediaAttachmentBackfillJob do
     expect(att.file.content_type).to eq(xlsx_mime)
     expect(att.file.blob.open { |tf| File.binread(tf.path) }).to eq(plaintext)
   end
+
+  it 'R4 P1-1a: performs zero media downloads or decryptions when revoke completes during provider metadata lookup' do
+    fixture = build_encrypted_media('secret-bytes'.b, hkdf_info: 'WhatsApp Document Keys')
+    cdn_url = 'https://mmg.whatsapp.net/v/t62.7119-24/revoked_during_lookup.enc'
+    provider_service = instance_double(WhatsappWeb::Providers::EvolutionService)
+    media_calls = 0
+    allow(provider_service).to receive(:fetch_message_by_source_id) do
+      2.times { WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'LIVE_MEDIA_BACKFILL_1') }
+      {
+        key: { id: 'LIVE_MEDIA_BACKFILL_1', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+        message: { documentMessage: { url: cdn_url, mediaKey: fixture[:media_key], fileName: 'secret.pdf', mimetype: 'application/pdf' } }
+      }
+    end
+    allow(provider_service).to receive(:fetch_message_media) { media_calls += 1 }
+    allow(Down).to receive(:download) { media_calls += 1 }
+    allow(WhatsappWeb::MediaDecryptor).to receive(:decrypt_remote_media) { media_calls += 1 }
+    allow(WhatsappWeb::Providers::EvolutionService).to receive(:new).and_return(provider_service)
+
+    expect do
+      described_class.perform_now(
+        channel.id, 'LIVE_MEDIA_BACKFILL_1',
+        { 'key' => { 'id' => 'LIVE_MEDIA_BACKFILL_1', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => false } }, 1
+      )
+    end.not_to have_enqueued_job(described_class)
+
+    expect(media_calls).to eq(0)
+    expect(message.reload.attachments).to be_empty
+    expect(message.content_attributes['deleted']).to be(true)
+  ensure
+    fixture[:tempfile].close!
+  end
+
+  it 'R4 P1-1b: performs zero native decryptions when revoke completes while provider media fetch returns unavailable' do
+    fixture = build_encrypted_media("OggS\x00\x02revoked-voice".b, hkdf_info: 'WhatsApp Audio Keys')
+    cdn_url = 'https://mmg.whatsapp.net/v/t62.7117-24/revoked_voice.enc'
+    provider_service = instance_double(WhatsappWeb::Providers::EvolutionService)
+    decrypt_calls = 0
+    allow(provider_service).to receive(:fetch_message_media) do
+      WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'LIVE_MEDIA_BACKFILL_1')
+      { unavailable: true }
+    end
+    allow(Down).to receive(:download) { decrypt_calls += 1 }
+    allow(WhatsappWeb::MediaDecryptor).to receive(:decrypt_remote_media) { decrypt_calls += 1 }
+    allow(WhatsappWeb::Providers::EvolutionService).to receive(:new).and_return(provider_service)
+
+    described_class.perform_now(
+      channel.id, 'LIVE_MEDIA_BACKFILL_1',
+      {
+        'key' => { 'id' => 'LIVE_MEDIA_BACKFILL_1', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => false },
+        'message' => { 'audioMessage' => { 'url' => cdn_url, 'mediaKey' => fixture[:media_key], 'mimetype' => 'audio/ogg' } }
+      },
+      1
+    )
+
+    expect(decrypt_calls).to eq(0)
+    expect(message.reload.attachments).to be_empty
+  ensure
+    fixture[:tempfile].close!
+  end
 end

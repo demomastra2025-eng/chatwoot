@@ -1917,7 +1917,13 @@ RSpec.describe Message do
         [{ external_echo: true, external_created_at: '20261125', whatsapp_ingested_at: ingested_iso }, {}],
         [{ external_echo: true, external_created_at: 'Infinity', whatsapp_ingested_at: ingested_iso }, {}],
         [{ external_echo: true, external_created_at: '-Infinity', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: '00001700000000', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: "0000#{fresh_sec}", whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: "0000#{stale_sec * 1000}", whatsapp_ingested_at: ingested_iso }, {}],
         [{ imported_history: 'legacy' }, {}], [{ imported_history: true }, {}], [{ imported_history: 'no' }, {}],
+        [{ imported_history: 'False' }, {}], [{ imported_history: 'Off' }, {}],
+        [{ imported_history: 'FALSE' }, {}], [{ imported_history: 'OFF' }, {}],
+        [{ imported_history: 'F' }, {}], [{ imported_history: '0' }, {}], [{ imported_history: 0 }, {}], [{ imported_history: 0.0 }, {}],
         [{ imported_history: false }, {}], [{ imported_history: nil }, {}], [{ imported_history: '' }, {}], [{ imported_history: 'false' }, {}],
         [{ touch_id: "\t" }, {}], [{ touch_id: " \r\n\t " }, {}], [{}, { touch_id: "\t" }], [{ touch_id: '42' }, {}]
       ]
@@ -1965,6 +1971,82 @@ RSpec.describe Message do
       expect(stale_conv.inbox).to be(cached_inbox)
       expect(fresh_conv.first_reply_created_at).to be_within(1.second).of(reply.created_at)
       expect(fresh_conv.waiting_since).to be_nil
+    end
+
+    it 'R4 P2-3: matches Ruby and PG16 eligibility on case-sensitive FALSE_VALUES and leading-zero epoch seconds in 1 SELECT' do
+      operator = create(:user, account: account, role: :agent)
+      now = Time.zone.parse('2026-11-25 03:00:00 UTC')
+      cases = [
+        [{ imported_history: 'False' }, false],
+        [{ imported_history: 'Off' }, false],
+        [{ imported_history: 'FALSE' }, true],
+        [{ imported_history: 'OFF' }, true],
+        [{ external_echo: true, external_created_at: '00001700000000', whatsapp_ingested_at: now.iso8601 }, false]
+      ]
+
+      travel_to(now) do
+        results = cases.map do |attrs, expected|
+          conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+          prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing,
+                                   sender: attrs[:external_echo] ? nil : operator, content: 'Prior', content_attributes: attrs,
+                                   created_at: now - 1.minute, skip_runtime_events: true, skip_send_reply: true)
+          probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now)
+          selects = []
+          sub = ->(*, payload) { selects << payload[:sql] if payload[:name] != 'SCHEMA' && payload[:sql].to_s.start_with?('SELECT') }
+          sql_val = ActiveSupport::Notifications.subscribed(sub, 'sql.active_record') { probe.send(:prior_eligible_first_reply_exists?) }
+          [prior.send(:first_reply_eligible_message?), sql_val, expected, selects.size]
+        end
+
+        expect(results).to all(satisfy { |(ruby_v, sql_v, exp_v, q_cnt)| ruby_v == exp_v && sql_v == exp_v && q_cnt == 1 })
+      end
+    end
+
+    it 'R4 P2-4a: preserves a concurrent later DB waiting_since > created_at when claiming first reply from waiting_since=nil' do
+      agent = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
+
+      stale_conv = Conversation.find(conv.id)
+      cached_inbox = stale_conv.inbox
+      allow(stale_conv).to receive(:reload).and_call_original
+      reply_time = Time.current.change(usec: 0)
+      later_wait_at = reply_time + 10.seconds
+      Conversation.find(conv.id).update!(waiting_since: later_wait_at)
+
+      reply = create(:message, account: account, inbox: inbox, conversation: stale_conv, created_at: reply_time,
+                               message_type: :outgoing, sender: agent, content: 'Earlier first reply', skip_send_reply: true)
+
+      fresh_conv = Conversation.find(conv.id)
+      expect(stale_conv).not_to have_received(:reload)
+      expect(stale_conv.inbox).to be(cached_inbox)
+      expect(stale_conv.waiting_since).to eq(later_wait_at)
+      expect(fresh_conv.first_reply_created_at).to eq(reply.created_at)
+      expect(fresh_conv.waiting_since).to eq(later_wait_at)
+    end
+
+    it 'R4 P2-4b: preserves a later waiting_since > created_at written between advisory-locked pick and update' do
+      agent = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
+      reply_time = Time.current.change(usec: 0)
+      later_wait_at = reply_time + 10.seconds
+      reply = create(:message, account: account, inbox: inbox, conversation: conv, created_at: reply_time,
+                               message_type: :outgoing, sender: agent, content: 'Interleaved reply',
+                               skip_runtime_events: true, skip_send_reply: true)
+      stale_conv = reply.conversation
+      allow(stale_conv).to receive(:reload).and_call_original
+      allow(reply).to receive(:persist_claimed_first_reply!).and_wrap_original do |orig, *args|
+        Conversation.find(conv.id).update!(waiting_since: later_wait_at)
+        orig.call(*args)
+      end
+
+      expect(reply.send(:claim_first_reply!)).to be(true)
+
+      fresh_conv = Conversation.find(conv.id)
+      expect(stale_conv).not_to have_received(:reload)
+      expect(stale_conv.waiting_since).to eq(later_wait_at)
+      expect(fresh_conv.first_reply_created_at).to eq(reply_time)
+      expect(fresh_conv.waiting_since).to eq(later_wait_at)
     end
   end
 end

@@ -857,4 +857,70 @@ RSpec.describe WhatsappWeb::IncomingMessageService do
       expect(persisted.content_attributes['external_created_at']).to eq(Time.zone.at(nested_epoch).iso8601)
     end
   end
+
+  describe 'R4 P2-2 concurrent history import vs live media delivery' do
+    let(:channel) { create(:channel_whatsapp_web, conversation_pending: false) }
+    let(:inbox) { channel.inbox }
+
+    def build_png_payload(source_id)
+      {
+        key: { id: source_id, remoteJid: '15557776666@s.whatsapp.net', fromMe: false },
+        messageTimestamp: 1.minute.ago.to_i,
+        message: { imageMessage: { caption: 'Imported once', mimetype: 'image/png', url: 'https://cdn.example.com/photo.png' } }
+      }.with_indifferent_access
+    end
+
+    def stub_single_media_provider(counter)
+      provider = instance_double(WhatsappWeb::Providers::EvolutionService, prefer_provider_media_for_history?: true)
+      allow(provider).to receive(:fetch_message_media) do
+        counter[:calls] += 1
+        { base64: Base64.strict_encode64('png-image-bytes'), fileName: 'photo.png', mimetype: 'image/png' }
+      end
+      allow(provider).to receive(:fetch_message_by_source_id).and_return(nil)
+      allow(channel).to receive(:provider_service).and_return(provider)
+    end
+
+    it 'downloads media only once when HistoryImportService persists the message right after live absence check' do
+      payload = build_png_payload('R4_P2_2_AFTER_ABSENCE')
+      counter = { calls: 0 }
+      stub_single_media_provider(counter)
+
+      live = described_class.new(inbox: inbox, params: payload, outgoing_echo: false)
+      interleaved = false
+      allow(live).to receive(:find_message_by_source_id).and_wrap_original do |orig, *args|
+        res = orig.call(*args)
+        unless interleaved
+          interleaved = true
+          WhatsappWeb::HistoryImportService.new(channel: channel, records: [payload]).perform
+        end
+        res
+      end
+
+      live.perform
+
+      persisted = inbox.messages.where(source_id: 'R4_P2_2_AFTER_ABSENCE')
+      expect(counter[:calls]).to eq(1)
+      expect(persisted.count).to eq(1)
+      expect(persisted.first.attachments.count).to eq(1)
+    end
+
+    it 'downloads media only once when HistoryImportService persists the message right before live download_attachment_file' do
+      payload = build_png_payload('R4_P2_2_BEFORE_DOWNLOAD')
+      counter = { calls: 0 }
+      stub_single_media_provider(counter)
+
+      live = described_class.new(inbox: inbox, params: payload, outgoing_echo: false)
+      allow(live).to receive(:download_attachment_file).and_wrap_original do |orig, *args|
+        WhatsappWeb::HistoryImportService.new(channel: channel, records: [payload]).perform
+        orig.call(*args)
+      end
+
+      live.perform
+
+      persisted = inbox.messages.where(source_id: 'R4_P2_2_BEFORE_DOWNLOAD')
+      expect(counter[:calls]).to eq(1)
+      expect(persisted.count).to eq(1)
+      expect(persisted.first.attachments.count).to eq(1)
+    end
+  end
 end
