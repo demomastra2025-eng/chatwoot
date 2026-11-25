@@ -175,37 +175,70 @@ const PROVIDER_CONFIRMED_STATUSES = [
   MESSAGE_STATUS.READ,
 ];
 
+const MESSAGE_STATUS_RANK = {
+  [MESSAGE_STATUS.PROGRESS]: 0,
+  [MESSAGE_STATUS.SENT]: 1,
+  [MESSAGE_STATUS.DELIVERED]: 2,
+  [MESSAGE_STATUS.READ]: 3,
+};
+
 const messageSourceId = message =>
   message?.source_id ?? message?.sourceId ?? null;
 
-// The HTTP response of a send and the `message.created` broadcast carry the
-// locally stored record without the provider id. When the provider
-// confirmation (`message.updated` with a source id) has already been applied,
-// such a late payload must not move the message back to the sending state.
-const preserveProviderConfirmation = (currentMessage, incomingMessage) => {
-  const currentSourceId = messageSourceId(currentMessage);
-  if (!currentSourceId || messageSourceId(incomingMessage)) {
-    return incomingMessage;
+const shouldPreserveConfirmedStatus = (currentMessage, incomingMessage) => {
+  const currentStatus = currentMessage?.status;
+  const incomingStatus = incomingMessage?.status;
+  if (!currentStatus || !incomingStatus || currentStatus === incomingStatus) {
+    return false;
   }
-  if (!PROVIDER_CONFIRMED_STATUSES.includes(currentMessage?.status)) {
-    return incomingMessage;
-  }
-  if (
-    ![MESSAGE_STATUS.PROGRESS, MESSAGE_STATUS.SENT].includes(
-      incomingMessage?.status
-    )
-  ) {
-    return incomingMessage;
+  if (currentStatus === MESSAGE_STATUS.FAILED) return false;
+  if (incomingStatus === MESSAGE_STATUS.FAILED) {
+    return currentStatus === MESSAGE_STATUS.READ;
   }
 
+  const currentRank = MESSAGE_STATUS_RANK[currentStatus];
+  const incomingRank = MESSAGE_STATUS_RANK[incomingStatus];
+  if (currentRank === undefined || incomingRank === undefined) return false;
+
+  return currentRank > incomingRank;
+};
+
+// Prevent stale HTTP pages or out-of-order broadcasts from regressing delivery
+// status (e.g. read -> delivered/sent, delivered -> sent) or dropping source_id.
+const preserveProviderConfirmation = (currentMessage, incomingMessage) => {
+  if (!currentMessage || !incomingMessage) return incomingMessage;
+  if (currentMessage.status === MESSAGE_STATUS.FAILED) return incomingMessage;
+
+  const currentSourceId = messageSourceId(currentMessage);
+  const incomingSourceId = messageSourceId(incomingMessage);
+  const keepStatus = shouldPreserveConfirmedStatus(
+    currentMessage,
+    incomingMessage
+  );
+  const keepSourceId = Boolean(currentSourceId) && !incomingSourceId;
+  const keepLateSendAttrs =
+    keepSourceId &&
+    PROVIDER_CONFIRMED_STATUSES.includes(currentMessage.status) &&
+    [MESSAGE_STATUS.PROGRESS, MESSAGE_STATUS.SENT].includes(
+      incomingMessage.status
+    );
+
+  if (!keepStatus && !keepSourceId) return incomingMessage;
+
+  const preserveAttrs = keepStatus || keepLateSendAttrs;
   return {
     ...incomingMessage,
-    status: currentMessage.status,
-    source_id: currentSourceId,
-    content_attributes: {
-      ...(incomingMessage.content_attributes || {}),
-      ...(currentMessage.content_attributes || {}),
-    },
+    ...(keepStatus ? { status: currentMessage.status } : {}),
+    ...(keepSourceId ? { source_id: currentSourceId } : {}),
+    ...(preserveAttrs &&
+    (currentMessage.content_attributes || incomingMessage.content_attributes)
+      ? {
+          content_attributes: {
+            ...(incomingMessage.content_attributes || {}),
+            ...(currentMessage.content_attributes || {}),
+          },
+        }
+      : {}),
   };
 };
 
@@ -491,7 +524,11 @@ const updateLastNonActivityMessage = (
 
   if (!shouldReplace) return;
 
-  assignLastNonActivityMessage(chat, message);
+  const resolvedMessage =
+    current && sameMessageIdentity(current, message)
+      ? preserveProviderConfirmation(current, message)
+      : message;
+  assignLastNonActivityMessage(chat, resolvedMessage);
 };
 
 const isMessageInCurrentSession = (message, sessionStartedAt) => {
@@ -600,21 +637,25 @@ const reconcileUpdatedLastNonActivityMessage = (
     storedEligible &&
     !sameMessageIdentity(stored, incoming) &&
     isStrictlyNewerMessage(stored, incoming);
+  const resolvedIncoming =
+    storedEligible && sameMessageIdentity(stored, incoming)
+      ? preserveProviderConfirmation(stored, incoming)
+      : incoming;
 
   assignLastNonActivityMessage(
     nextConversation,
-    keepStoredOverIncoming ? stored : incoming
+    keepStoredOverIncoming ? stored : resolvedIncoming
   );
 
   if (!keepStoredOverIncoming && Array.isArray(nextConversation.messages)) {
     const matchingIndex = nextConversation.messages.findIndex(existing =>
-      sameMessageIdentity(existing, incoming)
+      sameMessageIdentity(existing, resolvedIncoming)
     );
     if (matchingIndex !== -1) {
       const updatedMessages = [...nextConversation.messages];
       updatedMessages[matchingIndex] = preserveProviderConfirmation(
         updatedMessages[matchingIndex],
-        incoming
+        resolvedIncoming
       );
       nextConversation.messages = updatedMessages;
     }
@@ -685,6 +726,18 @@ const reconcilePreservedConversation = (
     (hasOwnKey(incomingConversation, 'lastNonActivityMessage') &&
       incomingConversation.lastNonActivityMessage === null);
 
+  const incomingHasSnakeLast = hasOwnKey(
+    incomingConversation,
+    'last_non_activity_message'
+  );
+  const incomingHasCamelLast = hasOwnKey(
+    incomingConversation,
+    'lastNonActivityMessage'
+  );
+  const incomingLast = incomingHasSnakeLast
+    ? incomingConversation.last_non_activity_message
+    : incomingConversation.lastNonActivityMessage;
+
   if (
     hasNullLastNonActivity &&
     isOptimisticPendingMessage(storedLast) &&
@@ -693,6 +746,28 @@ const reconcilePreservedConversation = (
     assignLastNonActivityMessage(nextConversation, storedLast);
   } else if (hasNullLastNonActivity) {
     assignLastNonActivityMessage(nextConversation, null);
+  } else if ((incomingHasSnakeLast || incomingHasCamelLast) && incomingLast) {
+    const resolvedLast =
+      storedLast && sameMessageIdentity(storedLast, incomingLast)
+        ? preserveProviderConfirmation(storedLast, incomingLast)
+        : incomingLast;
+    if (resolvedLast !== incomingLast) {
+      assignLastNonActivityMessage(nextConversation, resolvedLast);
+    }
+    if (Array.isArray(nextConversation.messages)) {
+      const matchingIndex = nextConversation.messages.findIndex(existing =>
+        sameMessageIdentity(existing, resolvedLast)
+      );
+      if (matchingIndex !== -1) {
+        const existingMsg = nextConversation.messages[matchingIndex];
+        const updatedMessages = [...nextConversation.messages];
+        updatedMessages[matchingIndex] = {
+          ...existingMsg,
+          ...preserveProviderConfirmation(existingMsg, resolvedLast),
+        };
+        nextConversation.messages = updatedMessages;
+      }
+    }
   }
 
   return nextConversation;
@@ -789,12 +864,17 @@ const mergeMessagesById = (existingMessages = [], incomingMessages = []) => {
       return;
     }
 
+    const existingMessage = mergedMessages[existingIndex];
+    const resolvedMessage = preserveProviderConfirmation(
+      existingMessage,
+      message
+    );
     mergedMessages[existingIndex] =
       pendingIndex === existingIndex && identityIndex === undefined
-        ? message
+        ? resolvedMessage
         : {
-            ...mergedMessages[existingIndex],
-            ...message,
+            ...existingMessage,
+            ...resolvedMessage,
           };
     registerMessageIdentity(
       indexByIdentity,
@@ -915,11 +995,35 @@ export const mutations = {
       if (indexInCurrentList < 0) {
         newAllConversations.push(conversation);
       } else if (!isSelectedConversation(_state, conversation)) {
-        // If the conversation is already in the list, replace it
-        // Added this to fix the issue of the conversation not being updated
-        // When reconnecting to the websocket. If the selectedChatId is not the same as
-        // the conversation.id in the store, replace the existing conversation with the new one
-        newAllConversations[indexInCurrentList] = conversation;
+        const existingConversation = newAllConversations[indexInCurrentList];
+        const storedLast =
+          existingConversation?.last_non_activity_message ??
+          existingConversation?.lastNonActivityMessage;
+        const incomingLast =
+          conversation?.last_non_activity_message ??
+          conversation?.lastNonActivityMessage;
+        if (
+          storedLast &&
+          incomingLast &&
+          sameMessageIdentity(storedLast, incomingLast)
+        ) {
+          const resolvedLast = preserveProviderConfirmation(
+            storedLast,
+            incomingLast
+          );
+          newAllConversations[indexInCurrentList] =
+            resolvedLast === incomingLast
+              ? conversation
+              : {
+                  ...conversation,
+                  last_non_activity_message: resolvedLast,
+                  ...(hasOwnKey(conversation, 'lastNonActivityMessage')
+                    ? { lastNonActivityMessage: resolvedLast }
+                    : {}),
+                };
+        } else {
+          newAllConversations[indexInCurrentList] = conversation;
+        }
       } else {
         // If the conversation is already in the list and selectedChatId is the same,
         // replace all data except the messages array, attachments, dataFetched, allMessagesLoaded
@@ -1027,7 +1131,21 @@ export const mutations = {
       const chat = getConversationById(_state)(id, conversationType);
       if (!chat) return;
 
+      const previousLast =
+        chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
       chat.messages = mergeMessagesById(chat.messages, data);
+      data.forEach(incomingMessage => {
+        const mergedMessage =
+          chat.messages.find(item =>
+            sameMessageIdentity(item, incomingMessage)
+          ) || incomingMessage;
+        const replacedPending =
+          previousLast &&
+          isStalePendingMessageMatch(previousLast, incomingMessage)
+            ? previousLast
+            : null;
+        updateLastNonActivityMessage(chat, mergedMessage, replacedPending);
+      });
       applyDeletionProjection(_state);
       refreshCommunicationThreadReplyState(chat);
     }

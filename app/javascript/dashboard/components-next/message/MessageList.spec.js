@@ -420,6 +420,15 @@ describe('MessageList', () => {
     const thirdPassMessageRef = wrapper.vm.$.setupState.allMessages[0];
     expect(thirdPassMessageRef).not.toBe(firstPassMessageRef);
     expect(thirdPassMessageRef.contentAttributes.data.status).toBe('completed');
+
+    // In-place source_id / status mutation must also invalidate cache
+    msg1.source_id = 'wamid.read-501';
+    msg1.status = 'read';
+    await wrapper.setProps({ messages: [msg1, msg2] });
+    const fourthPassMessageRef = wrapper.vm.$.setupState.allMessages[0];
+    expect(fourthPassMessageRef).not.toBe(thirdPassMessageRef);
+    expect(fourthPassMessageRef.sourceId).toBe('wamid.read-501');
+    expect(fourthPassMessageRef.status).toBe('read');
   });
 
   it('does not group consecutive incoming group messages from different participants', () => {

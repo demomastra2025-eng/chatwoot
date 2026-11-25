@@ -1734,6 +1734,155 @@ describe('#addMentions', () => {
     ]);
   });
 
+  it('#syncActiveConversationMessages forwards updated status on already-loaded messages', async () => {
+    const conversations = [
+      {
+        id: 42,
+        is_communication_thread: true,
+        messages: [
+          {
+            id: 501,
+            content: 'Outbound',
+            message_type: 1,
+            status: 'sent',
+            source_id: 'wamid.501',
+          },
+        ],
+        meta: { sender: { id: 1, name: 'Arailym' } },
+      },
+    ];
+    axios.get.mockResolvedValue({
+      data: {
+        payload: [
+          {
+            id: 501,
+            content: 'Outbound',
+            message_type: 1,
+            status: 'read',
+            source_id: 'wamid.501',
+          },
+        ],
+        meta: { channels: [] },
+      },
+    });
+    await actions.syncActiveConversationMessages(
+      {
+        commit,
+        dispatch,
+        state: {
+          allConversations: conversations,
+          syncConversationsMessages: {},
+        },
+      },
+      { conversationId: 42, conversationType: 'communication_thread' }
+    );
+    expect(commit).toHaveBeenCalledWith(types.SET_PREVIOUS_CONVERSATIONS, {
+      id: 42,
+      conversationType: 'communication_thread',
+      data: [
+        {
+          id: 501,
+          content: 'Outbound',
+          message_type: 1,
+          status: 'read',
+          source_id: 'wamid.501',
+        },
+      ],
+    });
+  });
+
+  it('#setConversationLastMessageId places cursor before recent unsettled outgoing messages', async () => {
+    const messages = [
+      { id: 100, message_type: 0, status: 'sent' },
+      { id: 101, message_type: 1, status: 'sent' },
+      { id: 102, message_type: 1, status: 'delivered' },
+    ];
+    await actions.setConversationLastMessageId(
+      {
+        commit,
+        state: {
+          allConversations: [
+            {
+              id: 7,
+              is_communication_thread: true,
+              messages,
+            },
+          ],
+        },
+      },
+      { conversationId: 7, conversationType: 'communication_thread' }
+    );
+    expect(commit).toHaveBeenCalledWith(
+      types.SET_LAST_MESSAGE_ID_IN_SYNC_CONVERSATION,
+      {
+        conversationId: 7,
+        conversationType: 'communication_thread',
+        messageId: 100,
+      }
+    );
+  });
+
+  it('#reconcileConversationList merges page 1 via SET_ALL_CONVERSATION without toggling loading status', async () => {
+    axios.get.mockResolvedValue({
+      data: {
+        data: {
+          payload: [
+            {
+              id: 344,
+              channels: [],
+              meta: { sender: { id: 696, name: 'Arailym' } },
+              last_non_activity_message: {
+                id: 901,
+                message_type: 1,
+                status: 'read',
+                source_id: 'wamid.901',
+                created_at: 1710000100,
+              },
+            },
+          ],
+          meta: {},
+        },
+      },
+    });
+    await actions.reconcileConversationList(
+      {
+        commit,
+        dispatch,
+        state: {
+          conversationFilters: { status: 'open', page: 3 },
+          deletionRevision: 0,
+          deletionScope: null,
+        },
+        rootState: {
+          route: { fullPath: '/app/accounts/1/communication_threads' },
+        },
+      },
+      {
+        communicationThreadMode: true,
+        expectedRouteFullPath: '/app/accounts/1/communication_threads',
+      }
+    );
+
+    expect(commit).not.toHaveBeenCalledWith(types.SET_LIST_LOADING_STATUS);
+    expect(commit).not.toHaveBeenCalledWith(
+      types.REPLACE_ALL_CONVERSATION,
+      expect.anything()
+    );
+    expect(commit).toHaveBeenCalledWith(
+      types.SET_ALL_CONVERSATION,
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 344,
+          is_communication_thread: true,
+          last_non_activity_message: expect.objectContaining({
+            id: 901,
+            status: 'read',
+          }),
+        }),
+      ])
+    );
+  });
+
   describe('#fetchAllAttachments', () => {
     it('fetches all attachments', async () => {
       axios.get.mockResolvedValue({

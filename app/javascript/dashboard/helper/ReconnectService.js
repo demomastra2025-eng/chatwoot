@@ -14,6 +14,7 @@ import {
 
 const MAX_DISCONNECT_SECONDS = 10800;
 const ACTIVE_CONVERSATION_RESYNC_DEBOUNCE = 3000;
+const VISIBLE_LIST_RESYNC_DEBOUNCE = 5000;
 const VISIBLE_RECONCILIATION_INTERVAL = 30000;
 
 class ReconnectService {
@@ -22,6 +23,7 @@ class ReconnectService {
     this.router = router;
     this.disconnectTime = null;
     this.lastActiveConversationSyncAt = 0;
+    this.lastVisibleListSyncAt = 0;
     this.isVisibleReconciliationInFlight = false;
     this.visibleReconciliationTimer = null;
 
@@ -147,26 +149,58 @@ class ReconnectService {
   };
 
   handleWindowFocus = async () => {
-    await this.reconcileVisibleRoute();
+    await this.reconcileVisibleRoute({ includeList: true });
   };
 
   handleVisibilityChange = async () => {
     if (document.hidden) return;
 
-    await this.reconcileVisibleRoute();
+    await this.reconcileVisibleRoute({ includeList: true });
   };
 
-  reconcileVisibleRoute = async () => {
+  reconcileVisibleRoute = async (options = {}) => {
     const currentRoute = this.router.currentRoute.value.name;
     if (document.hidden || this.isVisibleReconciliationInFlight) return;
     if (!isAConversationRoute(currentRoute, true)) return;
 
+    const includeList = Boolean(options?.includeList);
     this.isVisibleReconciliationInFlight = true;
     try {
-      await this.syncActiveConversationMessagesIfNeeded();
+      await Promise.all([
+        this.syncActiveConversationMessagesIfNeeded(),
+        ...(includeList ? [this.syncVisibleConversationListIfNeeded()] : []),
+      ]);
     } finally {
       this.isVisibleReconciliationInFlight = false;
     }
+  };
+
+  syncVisibleConversationListIfNeeded = async () => {
+    const currentRoute = this.router.currentRoute.value.name;
+    if (document.hidden || !isAConversationRoute(currentRoute, true)) return;
+
+    const now = Date.now();
+    if (now - this.lastVisibleListSyncAt < VISIBLE_LIST_RESYNC_DEBOUNCE) {
+      return;
+    }
+
+    this.lastVisibleListSyncAt = now;
+    const routeContext = this.getConversationRouteContext();
+    if (!this.isConversationRouteContextCurrent(routeContext)) return;
+
+    const {
+      getAppliedConversationFiltersQuery,
+      'customViews/getActiveConversationFolder': activeFolder,
+    } = this.store.getters;
+    const queryData = getAppliedConversationFiltersQuery?.payload?.length
+      ? getAppliedConversationFiltersQuery
+      : activeFolder?.query || null;
+
+    await this.store.dispatch('reconcileConversationList', {
+      communicationThreadMode: routeContext.communicationThreadMode,
+      queryData,
+      expectedRouteFullPath: routeContext.fullPath,
+    });
   };
 
   syncActiveConversationMessagesIfNeeded = async () => {
@@ -254,6 +288,7 @@ class ReconnectService {
     routeContext = this.getConversationRouteContext()
   ) => {
     if (!this.isConversationRouteContextCurrent(routeContext)) return;
+    this.lastVisibleListSyncAt = Date.now();
 
     const {
       getAppliedConversationFiltersQuery,

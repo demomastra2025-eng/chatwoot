@@ -108,7 +108,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
   def shared_realtime_payload(communication_thread, links, source_conversation, message)
     payload = thread_identity_payload(communication_thread, links, source_conversation)
               .merge(thread_invariant_state_payload(communication_thread, links))
-              .merge(thread_timing_payload(communication_thread, links))
+              .merge(thread_timing_payload(communication_thread, links, message))
     payload[:message_id] = message&.id
     payload[:message] = message_payload(message, communication_thread) if message.present?
     payload
@@ -119,6 +119,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     latest_message = latest_non_activity_message(links)
     shared_payload.merge(
       user_thread_state_payload(channels),
+      updated_at: [shared_payload[:updated_at], latest_message&.updated_at&.to_f].compact.max,
       last_non_activity_message: format_last_non_activity_message(communication_thread, latest_message, read_states),
       last_reaction: CommunicationThread.last_reaction_for(
         links.filter_map(&:conversation), session_started_at: communication_thread.session_started_at, last_message: latest_message
@@ -155,12 +156,13 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     }
   end
 
-  def thread_timing_payload(communication_thread, links)
+  def thread_timing_payload(communication_thread, links, message = nil)
     timestamps = directional_message_timestamps(communication_thread, links)
+    updated_at = [communication_thread.updated_at, message&.updated_at].compact.max.to_f
     {
       last_activity_at: communication_thread.last_activity_at.to_i, last_incoming_message_at: timestamps[:incoming]&.to_i,
       last_outgoing_message_at: timestamps[:outgoing]&.to_i, timestamp: communication_thread.last_activity_at.to_i,
-      session_started_at: communication_thread.session_started_at&.to_i, updated_at: communication_thread.updated_at.to_f
+      session_started_at: communication_thread.session_started_at&.to_i, updated_at: updated_at
     }
   end
 

@@ -132,6 +132,7 @@ const createHarness = ({
     },
     actions: {
       markMessagesRead: async () => undefined,
+      markCommunicationThreadRead: async () => undefined,
     },
   });
 
@@ -479,5 +480,110 @@ describe('ReconnectService mobile resume', () => {
     expect(
       store.state.contacts.items.some(contact => contact.id === 1042)
     ).toBe(false);
+  });
+
+  it('refreshes read checkmarks on both the open thread and backgrounded sidebar threads on visibility resume without losing pagination', async () => {
+    const activeMsgSent = {
+      id: 901,
+      conversation_id: 11,
+      communication_thread_id: 42,
+      content: 'Active outbound',
+      message_type: 1,
+      status: 'sent',
+      source_id: 'wamid.901',
+      created_at: 1710000100,
+    };
+    const sidebarMsgSent = {
+      id: 902,
+      conversation_id: 12,
+      communication_thread_id: 344,
+      content: 'Sidebar Arailym outbound',
+      message_type: 1,
+      status: 'sent',
+      source_id: 'wamid.902',
+      created_at: 1710000090,
+    };
+    const activeThread = thread(42, {
+      conversation_ids: [11],
+      channels: [{ conversation_id: 11, inbox_id: 3 }],
+      messages: [activeMsgSent],
+      last_non_activity_message: activeMsgSent,
+    });
+    const sidebarThread = thread(344, {
+      conversation_ids: [12],
+      channels: [{ conversation_id: 12, inbox_id: 3 }],
+      last_non_activity_message: sidebarMsgSent,
+      meta: { sender: { id: 696, name: 'Arailym' } },
+    });
+    const olderPageTwoThread = thread(777, {
+      meta: { sender: { id: 2777, name: 'Scrolled page 2 thread' } },
+    });
+    const route = makeRoute({
+      name: 'communication_thread_conversation',
+      conversationId: '42',
+      fullPath: '/app/accounts/1/communication_threads/42',
+    });
+    const { reconnectService, store } = createHarness({
+      route,
+      initialChats: [activeThread, sidebarThread, olderPageTwoThread],
+      selectedChat: activeThread,
+      chatListFilters: { page: 2, status: 'open' },
+    });
+    services.push(reconnectService);
+
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      writable: true,
+      value: false,
+    });
+
+    vi.spyOn(CommunicationThreadApi, 'messages').mockResolvedValue({
+      data: {
+        meta: { channels: [{ conversation_id: 11, inbox_id: 3 }] },
+        payload: [{ ...activeMsgSent, status: 'read' }],
+      },
+    });
+    vi.spyOn(CommunicationThreadApi, 'get').mockResolvedValue(
+      pageResponse([
+        thread(42, {
+          conversation_ids: [11],
+          channels: [{ conversation_id: 11, inbox_id: 3 }],
+          last_non_activity_message: { ...activeMsgSent, status: 'read' },
+        }),
+        thread(344, {
+          conversation_ids: [12],
+          channels: [{ conversation_id: 12, inbox_id: 3 }],
+          last_non_activity_message: { ...sidebarMsgSent, status: 'read' },
+          meta: { sender: { id: 696, name: 'Arailym' } },
+        }),
+      ])
+    );
+
+    await reconnectService.handleVisibilityChange();
+
+    const updatedActive = store.state.conversations.allConversations.find(
+      chat => chat.id === 42
+    );
+    const updatedSidebar = store.state.conversations.allConversations.find(
+      chat => chat.id === 344
+    );
+    const preservedPageTwo = store.state.conversations.allConversations.find(
+      chat => chat.id === 777
+    );
+
+    expect(updatedActive.messages[0]).toMatchObject({
+      id: 901,
+      status: 'read',
+    });
+    expect(updatedActive.last_non_activity_message).toMatchObject({
+      id: 901,
+      status: 'read',
+    });
+    expect(updatedSidebar.last_non_activity_message).toMatchObject({
+      id: 902,
+      status: 'read',
+    });
+    expect(preservedPageTwo).toBeDefined();
+    expect(store.state.conversations.conversationFilters.page).toBe(2);
   });
 });

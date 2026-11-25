@@ -120,5 +120,57 @@ RSpec.describe CommunicationThreads::RealtimeUpdateService do
       expect(deleted_payload.dig(:last_non_activity_message, :content)).to eq('This message was deleted')
       expect(deleted_payload.dig(:last_non_activity_message, :content_attributes, 'deleted')).to be(true)
     end
+
+    it 'advances broadcast updated_at when an outgoing message transitions to read without touching communication_threads',
+       :aggregate_failures do
+      account = create(:account).tap { |record| record.enable_features!('communication_threads') }
+      agent = create(:user, account: account, role: :agent)
+      inbox = create(:inbox, account: account, greeting_enabled: false)
+      create(:inbox_member, inbox: inbox, user: agent)
+      created_time = Time.zone.parse('2026-11-25 18:09:04 UTC')
+      read_time = Time.zone.parse('2026-11-25 18:49:56 UTC')
+
+      conversation = travel_to(created_time) do
+        create(:conversation, account: account, inbox: inbox)
+      end
+      outgoing = travel_to(created_time) do
+        create(
+          :message,
+          account: account,
+          conversation: conversation,
+          message_type: :outgoing,
+          status: :sent,
+          source_id: 'wamid.read-test'
+        )
+      end
+      thread = conversation.reload.communication_thread
+      thread_updated_before = thread.updated_at
+
+      travel_to(read_time) do
+        outgoing.update!(status: :read)
+      end
+
+      expect(thread.reload.updated_at).to eq(thread_updated_before)
+
+      read_payload = thread_events_for(
+        thread,
+        conversation,
+        source_event: 'message.updated',
+        message_id: outgoing.id
+      ).last.last
+
+      expect(read_payload[:updated_at]).to eq(outgoing.reload.updated_at.to_f)
+      expect(read_payload[:updated_at]).to be > thread.updated_at.to_f
+      expect(read_payload.dig(:last_non_activity_message, :status)).to eq('read')
+      expect(read_payload.dig(:message, :status)).to eq('read')
+
+      follow_up_payload = thread_events_for(
+        thread,
+        conversation,
+        source_event: 'conversation.read'
+      ).last.last
+
+      expect(follow_up_payload[:updated_at]).to be >= outgoing.updated_at.to_f
+    end
   end
 end

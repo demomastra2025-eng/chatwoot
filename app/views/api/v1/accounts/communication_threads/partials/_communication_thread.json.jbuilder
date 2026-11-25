@@ -94,7 +94,7 @@ json.scheduling_appointment_statuses(
 )
 json.status communication_thread.status
 json.created_at communication_thread.created_at.to_i
-json.updated_at communication_thread.updated_at.to_f
+json.updated_at [communication_thread.updated_at, last_non_activity_message&.updated_at].compact.max.to_f
 json.timestamp communication_thread.last_activity_at.to_i
 json.last_activity_at communication_thread.last_activity_at.to_i
 json.session_started_at communication_thread.session_started_at&.to_i

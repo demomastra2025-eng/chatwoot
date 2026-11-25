@@ -430,6 +430,9 @@ describe('ReconnectService', () => {
       const activeMessageSyncCalls = storeMock.dispatch.mock.calls.filter(
         ([action]) => action === 'syncActiveConversationMessages'
       );
+      const listReconcileCalls = storeMock.dispatch.mock.calls.filter(
+        ([action]) => action === 'reconcileConversationList'
+      );
       expect(activeMessageSyncCalls).toEqual([
         [
           'syncActiveConversationMessages',
@@ -440,6 +443,54 @@ describe('ReconnectService', () => {
           },
         ],
       ]);
+      expect(listReconcileCalls).toEqual([
+        [
+          'reconcileConversationList',
+          {
+            communicationThreadMode: false,
+            queryData: null,
+            expectedRouteFullPath: undefined,
+          },
+        ],
+      ]);
+    });
+
+    it('reconciles visible communication thread list on focus even when no thread is open yet', async () => {
+      routerMock.currentRoute.value = {
+        name: 'communication_threads_dashboard',
+        fullPath: '/app/accounts/1/communication_threads',
+        params: { accountId: '1' },
+      };
+      storeMock.getters['customViews/getActiveConversationFolder'] = {
+        query: { payload: [{ attribute_key: 'status', values: ['open'] }] },
+      };
+      isAConversationRoute.mockReturnValue(true);
+
+      await reconnectService.handleWindowFocus();
+
+      expect(storeMock.dispatch).toHaveBeenCalledWith(
+        'reconcileConversationList',
+        {
+          communicationThreadMode: true,
+          queryData: {
+            payload: [{ attribute_key: 'status', values: ['open'] }],
+          },
+          expectedRouteFullPath: '/app/accounts/1/communication_threads',
+        }
+      );
+    });
+
+    it('does not reconcile the full list on passive interval ticks', async () => {
+      routerMock.currentRoute.value.name = 'conversation_canvas';
+      routerMock.currentRoute.value.params.conversation_id = 42;
+      isAConversationRoute.mockReturnValue(true);
+
+      await reconnectService.reconcileVisibleRoute();
+
+      expect(storeMock.dispatch).not.toHaveBeenCalledWith(
+        'reconcileConversationList',
+        expect.anything()
+      );
     });
   });
 

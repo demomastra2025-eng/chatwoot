@@ -832,6 +832,102 @@ const actions = {
     }
   },
 
+  reconcileConversationList: async (
+    { commit, state, dispatch, rootState },
+    {
+      communicationThreadMode = false,
+      queryData = null,
+      expectedRouteFullPath,
+    } = {}
+  ) => {
+    if (!isExpectedRouteCurrent(rootState, expectedRouteFullPath)) return;
+
+    const requestGeneration = conversationListRequestGeneration;
+    const deletionRevision = state.deletionRevision;
+    const deletionScope = state.deletionScope;
+    const baseFilters = state.conversationFilters || {};
+
+    try {
+      let conversations = [];
+      if (queryData) {
+        const {
+          crmPipelineId,
+          crmStageId,
+          appointmentStatus,
+          labelsScope,
+          teamScope,
+          unread,
+          sortBy,
+        } = baseFilters;
+        const routeFilters = Object.fromEntries(
+          Object.entries({
+            crmPipelineId,
+            crmStageId,
+            appointmentStatus,
+            labelsScope,
+            teamScope,
+            unread,
+            sortBy,
+          }).filter(([, value]) => value !== undefined)
+        );
+        const filterParams = {
+          ...routeFilters,
+          queryData,
+          page: 1,
+          communicationThreadMode,
+        };
+        const filterApi = communicationThreadMode
+          ? CommunicationThreadApi
+          : ConversationApi;
+        const { data } = communicationThreadMode
+          ? await filterApi.filter(filterParams)
+          : await filterApi.filter(filterParams, { includeMeta: false });
+        const payload = communicationThreadMode
+          ? data?.data?.payload || []
+          : data?.payload || [];
+        conversations = communicationThreadMode
+          ? payload.map(buildCommunicationThreadConversation)
+          : payload;
+      } else if (communicationThreadMode) {
+        const {
+          data: { data },
+        } = await CommunicationThreadApi.get({
+          ...baseFilters,
+          page: 1,
+          includeMeta: false,
+        });
+        conversations = (data?.payload || []).map(
+          buildCommunicationThreadConversation
+        );
+      } else {
+        const {
+          data: { data },
+        } = await ConversationApi.get({
+          ...baseFilters,
+          page: 1,
+          updatedWithin: null,
+          includeMeta: false,
+        });
+        conversations = data?.payload || [];
+      }
+
+      if (
+        requestGeneration !== conversationListRequestGeneration ||
+        state.deletionRevision !== deletionRevision ||
+        state.deletionScope !== deletionScope ||
+        !isExpectedRouteCurrent(rootState, expectedRouteFullPath)
+      ) {
+        return;
+      }
+
+      commit(types.SET_ALL_CONVERSATION, conversations);
+      dispatch('conversationLabels/setBulkConversationLabels', conversations);
+      setContacts(commit, conversations);
+    } catch (error) {
+      // Keep existing list state on transient background reconciliation errors.
+    }
+  },
+
   emptyAllConversations({ commit }) {
     commit(types.EMPTY_ALL_CONVERSATION);
   },
@@ -1132,18 +1228,14 @@ const actions = {
           channels: meta.channels,
         });
       }
-      // Merge fresh messages through the mutation path so local pending echoes
-      // are reconciled with server-delivered messages consistently.
-      const missingMessages = payload.filter(
-        message =>
-          !(currentChat.messages || []).find(item => item.id === message.id)
-      );
+      // Pass the full server page so mergeMessagesById reconciles both missing
+      // messages and delivery/read status updates on already-loaded messages.
       commit(
         types.SET_PREVIOUS_CONVERSATIONS,
         withConversationType(
           {
             id: conversationId,
-            data: missingMessages,
+            data: payload,
           },
           conversationType
         )
@@ -1183,13 +1275,37 @@ const actions = {
         conversationType: requestedConversationType,
       }) ||
       (isCommunicationThread(selectedChat) ? 'communication_thread' : null);
-    const { messages } = selectedChat;
-    const lastMessage = messages.last();
+    const messages = selectedChat.messages || [];
+    const lastMessage = messages.last?.() ?? messages[messages.length - 1];
     if (!lastMessage) return;
+    // Place the exclusive `after` cursor before any recent unsettled outgoing
+    // message so reconnect sync re-fetches updated delivery/read statuses too.
+    const recentStart = Math.max(0, messages.length - 20);
+    let unsettledIndex = -1;
+    for (let i = recentStart; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (
+        [MESSAGE_TYPE.OUTGOING, MESSAGE_TYPE.TEMPLATE].includes(
+          Number(msg?.message_type)
+        ) &&
+        [
+          MESSAGE_STATUS.PROGRESS,
+          MESSAGE_STATUS.SENT,
+          MESSAGE_STATUS.DELIVERED,
+        ].includes(msg?.status)
+      ) {
+        unsettledIndex = i;
+        break;
+      }
+    }
+    const cursorMessage =
+      unsettledIndex === -1
+        ? lastMessage
+        : messages[unsettledIndex - 1] || null;
     commit(types.SET_LAST_MESSAGE_ID_IN_SYNC_CONVERSATION, {
       conversationId,
       ...(conversationType ? { conversationType } : {}),
-      messageId: lastMessage.id,
+      messageId: cursorMessage?.id ?? null,
     });
   },
 
