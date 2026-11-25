@@ -74,10 +74,30 @@ class Message < ApplicationRecord
     "(CASE WHEN (#{reference} #>> '{}') IS JSON OBJECT THEN (#{reference} #>> '{}')::jsonb ELSE '{}'::jsonb END)"
   end
 
+  UNICODE_WHITESPACE_CODEPOINTS = [
+    *0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, *0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000
+  ].freeze
+  UNICODE_WHITESPACE_CHARS = UNICODE_WHITESPACE_CODEPOINTS.pack('U*').freeze
+  UNICODE_BLANK_STRING_REGEX = /\A[#{Regexp.escape(UNICODE_WHITESPACE_CHARS)}]*\z/
+  UNICODE_WHITESPACE_SQL = "U&'#{UNICODE_WHITESPACE_CODEPOINTS.map { |cp| format('\\%<cp>04X', cp: cp) }.join}'".freeze
+
+  def self.json_attribute_blank?(value)
+    case value
+    when nil, false then true
+    when String, Symbol then value.to_s.match?(UNICODE_BLANK_STRING_REGEX)
+    when Array, Hash then value.empty?
+    else false
+    end
+  end
+
+  def self.json_attribute_present?(value)
+    !json_attribute_blank?(value)
+  end
+
   def self.jsonb_blank_sql(jsonb_expr, key)
     val = "(#{jsonb_expr} -> '#{key}')"
     "(#{val} IS NULL OR #{val} IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
-      "OR (jsonb_typeof(#{val}) = 'string' AND REGEXP_REPLACE(#{jsonb_expr} ->> '#{key}', '[[:space:]]+', '', 'g') = ''))"
+      "OR (jsonb_typeof(#{val}) = 'string' AND BTRIM(#{jsonb_expr} ->> '#{key}', #{UNICODE_WHITESPACE_SQL}) = ''))"
   end
 
   def self.jsonb_present_sql(jsonb_expr, key)
@@ -146,6 +166,9 @@ class Message < ApplicationRecord
     '[Tt ](?<hour>[01][0-9]|2[0-3]):(?<min>[0-5][0-9]):(?<sec>[0-5][0-9])(?:\\.(?<frac>[0-9]{1,9}))?' \
     '(?<tz>[Zz]| [Uu][Tt][Cc]| ?(?<sign>[+-])(?<tz_h>0[0-9]|1[0-5])(?::?(?<tz_m>[0-5][0-9]))?)?\\z'
   ).freeze
+
+  PG_LOCAL_EPOCH_SQL = "SELECT CASE WHEN pg_input_is_valid(?, 'timestamp') " \
+                       'THEN EXTRACT(EPOCH FROM ((?::timestamp) AT TIME ZONE ?))::text END'.freeze
 
   def self.parsed_iso8601_epoch_sql
     tz_sql = connection.quote((Time.zone || ActiveSupport::TimeZone['UTC']).tzinfo.name)
@@ -723,7 +746,7 @@ class Message < ApplicationRecord
       content_metadata['touch_id'], content_metadata['automation_rule_id'],
       content_metadata['confirmation_request_id'],
       additional_metadata['touch_id'], additional_metadata['campaign_id']
-    ].any?(&:present?)
+    ].any? { |val| json_attribute_present?(val) }
   end
 
   private
@@ -918,9 +941,17 @@ class Message < ApplicationRecord
     additional_metadata = message_attributes_hash(additional_attributes)
 
     outgoing? &&
-      content_metadata['automation_rule_id'].blank? &&
-      additional_metadata['campaign_id'].blank? &&
-      (sender.is_a?(User) || content_metadata['external_echo'].present?)
+      json_attribute_blank?(content_metadata['automation_rule_id']) &&
+      json_attribute_blank?(additional_metadata['campaign_id']) &&
+      (sender.is_a?(User) || json_attribute_present?(content_metadata['external_echo']))
+  end
+
+  def json_attribute_blank?(value)
+    self.class.json_attribute_blank?(value)
+  end
+
+  def json_attribute_present?(value)
+    self.class.json_attribute_present?(value)
   end
 
   def message_attributes_hash(attributes)
@@ -1157,7 +1188,7 @@ class Message < ApplicationRecord
   end
 
   def live_external_echo_reply?
-    return false if message_attributes_hash(content_attributes)['external_echo'].blank?
+    return false if json_attribute_blank?(message_attributes_hash(content_attributes)['external_echo'])
     return false if stale_external_echo?
 
     !recent_in_flight_unsourced_outgoing?
@@ -1165,7 +1196,7 @@ class Message < ApplicationRecord
 
   def stale_external_echo?
     attrs = message_attributes_hash(content_attributes)
-    return false if attrs['external_echo'].blank?
+    return false if json_attribute_blank?(attrs['external_echo'])
 
     now = self.class.usec_truncated_time(Time.current)
     external_time = parse_message_attribute_time(attrs['external_created_at'], now: now)
@@ -1176,7 +1207,7 @@ class Message < ApplicationRecord
   end
 
   def parse_message_attribute_time(value, now: Time.current)
-    return if value.blank?
+    return if json_attribute_blank?(value)
     return Whatsapp::ProviderTimestamp.time(value, now: now) if provider_epoch_attribute_value?(value)
     return parse_iso8601_attribute_time(value) if value.is_a?(String)
 
@@ -1200,12 +1231,22 @@ class Message < ApplicationRecord
     delta = iso8601_usec_delta(match[:frac])
     zone = Time.zone || ActiveSupport::TimeZone['UTC']
     base = match[:tz].blank? ? pg_compatible_local_time(zone, parts) : Time.new(*parts, iso8601_offset_seconds(match)).utc
-    (base + delta).in_time_zone(zone)
+    (base + delta).in_time_zone(zone) if base
   end
 
   def pg_compatible_local_time(zone, parts)
     local_utc = Time.utc(*parts)
+    key = [zone.tzinfo.name, local_utc.strftime('%04Y-%m-%dT%H:%M:%S')]
+    cache = (@pg_local_times ||= {})
+    cache.fetch(key) { cache[key] = query_pg_local_time(key[1], key[0]) }
+  rescue ActiveRecord::ActiveRecordError, PG::Error
     local_utc - pg_local_utc_offset(zone.tzinfo, local_utc)
+  end
+
+  def query_pg_local_time(local_ts, tz_name)
+    sql = self.class.send(:sanitize_sql_array, [PG_LOCAL_EPOCH_SQL, local_ts, local_ts, tz_name])
+    epoch = self.class.connection.select_value(sql)
+    epoch && Time.at(Rational(epoch)).utc
   end
 
   def pg_local_utc_offset(tzinfo, local_utc)
@@ -1259,7 +1300,7 @@ class Message < ApplicationRecord
 
   def echo_or_imported_attributes?(raw_attributes)
     attrs = message_attributes_hash(raw_attributes)
-    attrs['external_echo'].present? || ActiveModel::Type::Boolean.new.cast(attrs['imported_history'])
+    json_attribute_present?(attrs['external_echo']) || ActiveModel::Type::Boolean.new.cast(attrs['imported_history'])
   end
 
   def imported_history_message?
@@ -1267,7 +1308,7 @@ class Message < ApplicationRecord
   end
 
   def undated_imported_history_message?
-    imported_history_message? && message_attributes_hash(content_attributes)['external_created_at'].blank?
+    imported_history_message? && json_attribute_blank?(message_attributes_hash(content_attributes)['external_created_at'])
   end
 
   def contact_activity_updatable?
@@ -1306,7 +1347,7 @@ class Message < ApplicationRecord
     touch_content_attributes = message_attributes_hash(content_attributes)
     touch_additional_attributes = message_attributes_hash(additional_attributes)
 
-    touch_content_attributes['touch_id'].present? || touch_additional_attributes['touch_id'].present?
+    json_attribute_present?(touch_content_attributes['touch_id']) || json_attribute_present?(touch_additional_attributes['touch_id'])
   end
 
   def captain_pending_conversation?

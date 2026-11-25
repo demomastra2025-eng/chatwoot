@@ -2350,6 +2350,118 @@ RSpec.describe Message do
 
       expect(results).to be_empty
     end
+
+    it 'R8 P2-1: matches PG16 across Unicode whitespace and non-whitespace codepoints for all eligible_first_reply attributes' do
+      operator = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      ws_samples = ["\u00A0", "\u202F", "\u3000", "\u2007", "\u1680", "\u2028", "\u2029", "\u205F", "\u0085", " \t\n\r\v\f"]
+      non_ws_samples = ["\u200B", "\uFEFF"]
+      cases = ws_samples.map { |s| [{ external_echo: s }, {}, false] } +
+              non_ws_samples.map { |s| [{ external_echo: s }, {}, true] } +
+              ws_samples.map { |s| [{ external_echo: true, automation_rule_id: s }, {}, true] } +
+              non_ws_samples.map { |s| [{ external_echo: true, automation_rule_id: s }, {}, false] } +
+              [["\u00A0", true], ["\u202F", true], ["\u200B", false]].flat_map do |s, ok|
+                [
+                  [{ external_echo: true }, { campaign_id: s }, ok],
+                  [{ external_echo: true, touch_id: s }, {}, ok],
+                  [{ external_echo: true }, { touch_id: s }, ok]
+                ]
+              end + [[{ external_echo: true, imported_history: "\u00A0" }, {}, false]]
+
+      mismatches = cases.filter_map do |c_attrs, a_attrs, expected|
+        described_class.where(conversation_id: conv.id).delete_all
+        prior = conv.messages.create!(account: account, inbox: inbox, message_type: :outgoing, sender: nil,
+                                      content: 'R8 ws', content_attributes: c_attrs, additional_attributes: a_attrs,
+                                      created_at: 2.minutes.ago, skip_runtime_events: true, skip_send_reply: true)
+        probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: Time.current)
+        rb = prior.send(:first_reply_eligible_message?)
+        sq = probe.send(:prior_eligible_first_reply_exists?)
+        [c_attrs, a_attrs, rb, sq, expected] unless rb == expected && sq == expected
+      end
+      expect(mismatches).to be_empty
+    end
+
+    it 'R8 P2-1 end-to-end: claims first_reply_created_at consistently for U+00A0 external_echo and U+202F automation_rule_id' do
+      operator = create(:user, account: account, role: :agent)
+      conv_a = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, first_reply_created_at: nil)
+      conv_a.messages.create!(account: account, inbox: inbox, message_type: :outgoing, sender: nil,
+                              content: 'nbsp echo', content_attributes: { external_echo: "\u00A0" },
+                              created_at: 2.minutes.ago, skip_send_reply: true)
+      expect(conv_a.reload.first_reply_created_at).to be_nil
+      op_reply = create(:message, account: account, inbox: inbox, conversation: conv_a, message_type: :outgoing, sender: operator,
+                                  content: 'operator reply', created_at: 1.minute.ago, skip_send_reply: true)
+      expect(conv_a.reload.first_reply_created_at).to be_within(1.second).of(op_reply.created_at)
+
+      conv_b = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox, first_reply_created_at: nil)
+      echo_t = 3.minutes.ago.change(usec: 0)
+      conv_b.messages.create!(account: account, inbox: inbox, message_type: :outgoing, sender: nil,
+                              content: 'nnbsp rule', content_attributes: { external_echo: true, automation_rule_id: "\u202F" },
+                              created_at: echo_t, skip_runtime_events: true, skip_send_reply: true)
+      Conversation.where(id: conv_b.id).update_all(first_reply_created_at: nil) # rubocop:disable Rails/SkipsModelValidations
+      create(:message, account: account, inbox: inbox, conversation: conv_b.reload, message_type: :outgoing, sender: operator,
+                       content: 'later operator reply', created_at: 1.minute.ago, skip_send_reply: true)
+      expect(conv_b.reload.first_reply_created_at).to be_nil
+    end
+
+    it 'R8 P2-2a: matches PG16 AT TIME ZONE across post-2038 POSIX zones, pre-1970 LMT offsets, and 0001..9999 calendar bounds' do
+      operator = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      cases = [
+        ['America/New_York', '2090-07-15T12:00:00', '2090-07-15T16:30:00Z', '2090-07-15T16:30:00Z', false],
+        ['America/New_York', '2090-07-15T12:00:00', '2090-07-15T16:05:00Z', '2090-07-15T16:05:00Z', true],
+        ['Europe/Amsterdam', '1900-01-15T12:00:00', '1900-01-15T11:55:00Z', '1900-01-15T11:55:00Z', false],
+        ['Europe/Amsterdam', '1900-01-15T12:00:00', '1900-01-15T11:45:00Z', '1900-01-15T11:45:00Z', true],
+        ['Europe/Amsterdam', '0001-01-01T00:00:00', '2026-11-25T12:00:00Z', '2026-11-25T12:00:00Z', false],
+        ['Europe/Amsterdam', '0001-01-01T00:00:00', '0001-01-01T00:05:00', '2026-11-25T12:00:00Z', true],
+        ['America/New_York', '9999-12-31T23:59:59', '9999-12-31T23:59:59', '2026-11-25T12:00:00Z', true],
+        ['Australia/Lord_Howe', '2026-10-04T02:15:00', '2026-10-03T16:05:00Z', '2026-10-03T16:05:00Z', false]
+      ]
+
+      results = cases.filter_map do |zone_name, ext_ts, ing_ts, now_iso, expected|
+        now_val = Time.iso8601(now_iso)
+        Time.use_zone(zone_name) do
+          travel_to(now_val) do
+            described_class.where(conversation_id: conv.id).delete_all
+            attrs = { external_echo: true, external_created_at: ext_ts, whatsapp_ingested_at: ing_ts }
+            prior = conv.messages.create!(account: account, inbox: inbox, message_type: :outgoing, sender: nil,
+                                          content: 'R8 tz', content_attributes: attrs, created_at: 1.minute.ago,
+                                          skip_runtime_events: true, skip_send_reply: true)
+            probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: Time.current)
+            rb = prior.send(:first_reply_eligible_message?)
+            sq = probe.send(:prior_eligible_first_reply_exists?)
+            [zone_name, ext_ts, ing_ts, rb, sq, expected] unless rb == expected && sq == expected
+          end
+        end
+      end
+      expect(results).to be_empty
+    end
+
+    it 'R8 P2-2b: runs zero AT TIME ZONE queries for timezone-qualified or epoch timestamps and falls back when DB is unavailable' do
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      tz_queries = []
+      sub = lambda do |_name, _start, _finish, _id, payload|
+        tz_queries << payload[:sql] if payload[:sql].to_s.include?('AT TIME ZONE')
+      end
+      normal_samples = [
+        1_764_071_900, '1764071900000', { 'low' => 1_764_071_900, 'high' => 0 },
+        '2026-11-25T11:58:00Z', '2026-11-25T16:58:00+05:00', '2026-11-25 11:58:00 UTC'
+      ]
+
+      ActiveSupport::Notifications.subscribed(sub, 'sql.active_record') do
+        normal_samples.each do |sample|
+          msg = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing,
+                                    content_attributes: { external_echo: true, external_created_at: sample,
+                                                          whatsapp_ingested_at: '2026-11-25T12:00:00Z' })
+          msg.send(:first_reply_eligible_message?)
+        end
+      end
+      expect(tz_queries).to be_empty
+
+      fallback_msg = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing)
+      allow(described_class).to receive(:connection).and_raise(ActiveRecord::ConnectionNotEstablished)
+      parsed = Time.use_zone('Australia/Lord_Howe') { fallback_msg.send(:parse_message_attribute_time, '2026-10-04T02:15:00') }
+      expect(parsed.utc).to eq(Time.utc(2026, 10, 3, 15, 45, 0))
+    end
   end
 
   context 'with real 2-connection PG16 commits for waiting_since concurrency' do
