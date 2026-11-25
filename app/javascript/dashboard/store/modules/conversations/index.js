@@ -1505,11 +1505,13 @@ export const mutations = {
   },
 
   [types.ADD_MESSAGE](_state, message) {
+    recordInFlightReconcileEvent({ type: 'message', payload: message }, _state);
     const { conversation_id: conversationId } = message;
     const { selectedChatId } = _state;
     const chat = getConversationById(_state)(conversationId, 'conversation');
     if (!chat) return;
 
+    chat.messages ||= [];
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
     const matchedPendingMessage =
       pendingMessageIndex !== -1 ? chat.messages[pendingMessageIndex] : null;

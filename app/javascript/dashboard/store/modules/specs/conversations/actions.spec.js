@@ -3726,5 +3726,476 @@ describe('#addMentions', () => {
         content: 'After operator edit',
       });
     });
+
+    describe('QA R3 P1: page-1 list loaders preserve post-read incoming messages and read/unread transitions', () => {
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      const buildMsg = (
+        id,
+        conversationId,
+        createdAt,
+        content = `Msg ${id}`
+      ) => ({
+        id,
+        conversation_id: conversationId,
+        message_type: 0,
+        content_type: 'text',
+        status: 'sent',
+        content,
+        created_at: createdAt,
+      });
+
+      const buildConvCard = (id, msg, unreadCount, overrides = {}) => ({
+        id,
+        status: 'open',
+        meta: { sender: { id: id * 10, name: `Contact ${id}` } },
+        updated_at: 1700000100,
+        last_activity_at: 1700000100,
+        last_incoming_message_at: 1700000100,
+        agent_last_seen_at: unreadCount > 0 ? 1700000050 : 1700000105,
+        unread_count: unreadCount,
+        last_non_activity_message: { ...msg },
+        messages: [{ ...msg }],
+        ...overrides,
+      });
+
+      it.each([
+        { loaderName: 'fetchAllConversations', filtered: false },
+        { loaderName: 'fetchFilteredConversations', filtered: true },
+      ])(
+        '$loaderName (page 1): preserves message 603 + unread_count 1 after markMessagesRead -> addMessage(603) -> stale page 1, plus (a) read-only, (b) unread-only, (c) incoming-only',
+        async ({ filtered }) => {
+          const msg79Old = buildMsg(602, 79, 1700000100, 'Previous incoming');
+          const msg80Old = buildMsg(602, 80, 1700000100, 'Read without reply');
+          const msg81Old = buildMsg(602, 81, 1700000100, 'Marked unread');
+          const msg82Old = buildMsg(
+            602,
+            82,
+            1700000100,
+            'Incoming without read'
+          );
+
+          const harness = createHarness({
+            selectedChatId: null,
+            conversationFilters: {
+              status: 'open',
+              assigneeType: 'all',
+              page: 1,
+            },
+            allConversations: [
+              buildConvCard(79, msg79Old, 1),
+              buildConvCard(80, msg80Old, 1),
+              buildConvCard(81, msg81Old, 0),
+              buildConvCard(82, msg82Old, 0),
+            ],
+          });
+
+          vi.spyOn(ConversationApi, 'meta').mockResolvedValue({
+            data: { meta: {} },
+          });
+
+          let resolvePage1;
+          const page1Promise = new Promise(resolve => {
+            resolvePage1 = resolve;
+          });
+          if (filtered) {
+            vi.spyOn(ConversationApi, 'filter').mockReturnValueOnce(
+              page1Promise
+            );
+          } else {
+            vi.spyOn(ConversationApi, 'get').mockReturnValueOnce(page1Promise);
+          }
+
+          vi.spyOn(ConversationApi, 'markMessageRead').mockImplementation(
+            ({ id }) =>
+              Promise.resolve({
+                data: { id, agent_last_seen_at: 1700000120 },
+              })
+          );
+          vi.spyOn(ConversationApi, 'markMessagesUnread').mockResolvedValueOnce(
+            {
+              data: { id: 81, unread_count: 1, agent_last_seen_at: 1700000099 },
+            }
+          );
+
+          const context = {
+            commit: harness.localCommit,
+            dispatch: harness.localDispatch,
+            state: harness.state,
+            rootState: harness.rootState,
+          };
+
+          const fetchPromise = filtered
+            ? actions.fetchFilteredConversations(context, {
+                queryData: [{ attribute_key: 'status', values: ['open'] }],
+                page: 1,
+              })
+            : actions.fetchAllConversations(context);
+
+          // Exact P1 sequence on unselected card 79: markMessagesRead (1 -> 0), then new incoming 603 (-> 1)
+          await actions.markMessagesRead(context, { id: 79 });
+          expect(
+            harness.state.allConversations.find(c => c.id === 79).unread_count
+          ).toBe(0);
+
+          const msg603 = {
+            ...buildMsg(603, 79, 1700000200, 'New incoming after mark-read'),
+            conversation: { unread_count: 1, last_activity_at: 1700000200 },
+          };
+          await actions.addMessage(context, msg603);
+          expect(
+            harness.state.allConversations.find(c => c.id === 79)
+          ).toMatchObject({
+            unread_count: 1,
+            last_non_activity_message: expect.objectContaining({ id: 603 }),
+          });
+
+          // (a) Card 80: markMessagesRead WITHOUT subsequent incoming message
+          await actions.markMessagesRead(context, { id: 80 });
+          // (b) Card 81: markMessagesUnread (0 -> 1)
+          await actions.markMessagesUnread(context, { id: 81 });
+          // (c) Card 82: new incoming message 604 WITHOUT markMessagesRead
+          await actions.addMessage(context, {
+            ...buildMsg(604, 82, 1700000210, 'Fresh incoming without read'),
+            conversation: { unread_count: 1, last_activity_at: 1700000210 },
+          });
+
+          const stalePayload = [
+            // Stale snapshot for 79 carries old message 602 and unread_count 0
+            buildConvCard(79, msg79Old, 0, {
+              updated_at: 1700000120,
+              agent_last_seen_at: 1700000120,
+            }),
+            // Stale snapshot for 80 still has unread_count 1
+            buildConvCard(80, msg80Old, 1),
+            // Stale snapshot for 81 still has unread_count 0
+            buildConvCard(81, msg81Old, 0),
+            // Stale snapshot for 82 still has old message 602 and unread_count 0
+            buildConvCard(82, msg82Old, 0),
+          ];
+
+          resolvePage1(
+            filtered
+              ? { data: { meta: {}, payload: stalePayload } }
+              : { data: { data: { meta: {}, payload: stalePayload } } }
+          );
+          await fetchPromise;
+
+          const card79 = harness.state.allConversations.find(c => c.id === 79);
+          const card80 = harness.state.allConversations.find(c => c.id === 80);
+          const card81 = harness.state.allConversations.find(c => c.id === 81);
+          const card82 = harness.state.allConversations.find(c => c.id === 82);
+
+          expect(card79.unread_count).toBe(1);
+          expect(card79.last_non_activity_message.id).toBe(603);
+
+          expect(card80.unread_count).toBe(0);
+          expect(card80.last_non_activity_message.id).toBe(602);
+
+          expect(card81.unread_count).toBe(1);
+
+          expect(card82.unread_count).toBe(1);
+          expect(card82.last_non_activity_message.id).toBe(604);
+        }
+      );
+
+      it.each([
+        { loaderName: 'fetchCommunicationThreads', filtered: false },
+        {
+          loaderName: 'fetchFilteredConversations (communicationThreadMode)',
+          filtered: true,
+        },
+      ])(
+        '$loaderName (page 1): preserves message 603 + unread_count 1 after markCommunicationThreadRead -> incoming 603 -> stale page 1, plus (a)/(b)/(c)',
+        async ({ filtered }) => {
+          const buildRawThread = (
+            id,
+            childConvId,
+            msg,
+            unreadCount,
+            extra = {}
+          ) => ({
+            id,
+            status: 'open',
+            updated_at: 1700000100,
+            last_activity_at: 1700000100,
+            last_incoming_message_at: 1700000100,
+            agent_last_seen_at: unreadCount > 0 ? 1700000050 : 1700000105,
+            unread_count: unreadCount,
+            contact: { id: id * 10, name: `Thread Contact ${id}` },
+            conversation_ids: [childConvId],
+            channels: [
+              {
+                conversation_id: childConvId,
+                inbox_id: 4,
+                unread_count: unreadCount,
+                agent_last_seen_at: unreadCount > 0 ? 1700000050 : 1700000105,
+              },
+            ],
+            last_non_activity_message: { ...msg },
+            messages: [{ ...msg }],
+            ...extra,
+          });
+
+          const raw79 = buildRawThread(
+            179,
+            1790,
+            buildMsg(602, 1790, 1700000100),
+            1
+          );
+          const raw80 = buildRawThread(
+            180,
+            1800,
+            buildMsg(602, 1800, 1700000100),
+            1
+          );
+          const raw81 = buildRawThread(
+            181,
+            1810,
+            buildMsg(602, 1810, 1700000100),
+            0
+          );
+          const raw82 = buildRawThread(
+            182,
+            1820,
+            buildMsg(602, 1820, 1700000100),
+            0
+          );
+
+          const harness = createHarness({
+            selectedChatId: null,
+            selectedChatType: 'communication_thread',
+            conversationFilters: {
+              status: 'open',
+              assigneeType: 'all',
+              page: 1,
+              communicationThreadMode: true,
+            },
+            allConversations: [raw79, raw80, raw81, raw82].map(item => ({
+              ...item,
+              is_communication_thread: true,
+              meta: { sender: item.contact },
+            })),
+          });
+
+          vi.spyOn(
+            CommunicationThreadApi,
+            'sidebarUnreadCounts'
+          ).mockResolvedValue({ data: { counts: {} } });
+          vi.spyOn(
+            CommunicationThreadApi,
+            'filterSidebarUnreadCounts'
+          ).mockResolvedValue({ data: { counts: {} } });
+
+          let resolvePage1;
+          const page1Promise = new Promise(resolve => {
+            resolvePage1 = resolve;
+          });
+          if (filtered) {
+            vi.spyOn(CommunicationThreadApi, 'filter').mockReturnValueOnce(
+              page1Promise
+            );
+          } else {
+            vi.spyOn(CommunicationThreadApi, 'get').mockReturnValueOnce(
+              page1Promise
+            );
+          }
+
+          vi.spyOn(
+            CommunicationThreadApi,
+            'markMessageRead'
+          ).mockImplementation(({ id }) =>
+            Promise.resolve({
+              data: {
+                id,
+                unread_count: 0,
+                agent_last_seen_at: 1700000120,
+                sidebar_counts_refresh_required: false,
+              },
+            })
+          );
+          vi.spyOn(
+            CommunicationThreadApi,
+            'markMessagesUnread'
+          ).mockResolvedValueOnce({
+            data: {
+              id: 181,
+              unread_count: 1,
+              agent_last_seen_at: 1700000099,
+            },
+          });
+
+          const context = {
+            commit: harness.localCommit,
+            dispatch: harness.localDispatch,
+            state: harness.state,
+            rootState: harness.rootState,
+          };
+
+          const fetchPromise = filtered
+            ? actions.fetchFilteredConversations(context, {
+                communicationThreadMode: true,
+                queryData: [{ attribute_key: 'status', values: ['open'] }],
+                page: 1,
+              })
+            : actions.fetchCommunicationThreads(context);
+
+          // Exact P1 on unselected thread 179: markCommunicationThreadRead -> new incoming 603 -> stale page 1
+          await actions.markCommunicationThreadRead(context, { id: 179 });
+          expect(
+            harness.state.allConversations.find(c => c.id === 179).unread_count
+          ).toBe(0);
+
+          const msg603 = {
+            ...buildMsg(603, 1790, 1700000200, 'Thread incoming after read'),
+            communication_thread_id: 179,
+          };
+          await actions.updateCommunicationThreadRealtime(context, {
+            id: 179,
+            communication_thread_id: 179,
+            updated_at: 1700000200,
+            last_activity_at: 1700000200,
+            unread_count: 1,
+            last_non_activity_message: msg603,
+            message: msg603,
+          });
+          expect(
+            harness.state.allConversations.find(c => c.id === 179)
+          ).toMatchObject({
+            unread_count: 1,
+            last_non_activity_message: expect.objectContaining({ id: 603 }),
+          });
+
+          // (a) Thread 180: markCommunicationThreadRead alone
+          await actions.markCommunicationThreadRead(context, { id: 180 });
+          // (b) Thread 181: markMessagesUnread (0 -> 1)
+          await actions.markMessagesUnread(context, {
+            id: 181,
+            conversationType: 'communication_thread',
+          });
+          // (c) Thread 182: new incoming 604 without markCommunicationThreadRead
+          const msg604 = {
+            ...buildMsg(604, 1820, 1700000210, 'Thread incoming without read'),
+            communication_thread_id: 182,
+          };
+          await actions.updateCommunicationThreadRealtime(context, {
+            id: 182,
+            communication_thread_id: 182,
+            updated_at: 1700000210,
+            last_activity_at: 1700000210,
+            unread_count: 1,
+            last_non_activity_message: msg604,
+            message: msg604,
+          });
+
+          resolvePage1({
+            data: {
+              data: {
+                meta: {},
+                payload: [
+                  buildRawThread(
+                    179,
+                    1790,
+                    buildMsg(602, 1790, 1700000100),
+                    0,
+                    { updated_at: 1700000120, agent_last_seen_at: 1700000120 }
+                  ),
+                  raw80,
+                  raw81,
+                  raw82,
+                ],
+              },
+            },
+          });
+          await fetchPromise;
+
+          const thread179 = harness.state.allConversations.find(
+            c => c.id === 179
+          );
+          const thread180 = harness.state.allConversations.find(
+            c => c.id === 180
+          );
+          const thread181 = harness.state.allConversations.find(
+            c => c.id === 181
+          );
+          const thread182 = harness.state.allConversations.find(
+            c => c.id === 182
+          );
+
+          expect(thread179.unread_count).toBe(1);
+          expect(thread179.last_non_activity_message.id).toBe(603);
+
+          expect(thread180.unread_count).toBe(0);
+          expect(thread180.last_non_activity_message.id).toBe(602);
+
+          expect(thread181.unread_count).toBe(1);
+
+          expect(thread182.unread_count).toBe(1);
+          expect(thread182.last_non_activity_message.id).toBe(604);
+        }
+      );
+
+      it('preserves message 603 + unread_count 1 via chronological replay even when allConversations was empty before stale page 1 resolved', async () => {
+        const msg602 = buildMsg(602, 79, 1700000100, 'Older snapshot message');
+        const harness = createHarness({
+          selectedChatId: null,
+          conversationFilters: { status: 'open', assigneeType: 'all', page: 1 },
+          allConversations: [],
+        });
+
+        vi.spyOn(ConversationApi, 'meta').mockResolvedValue({
+          data: { meta: {} },
+        });
+        let resolvePage1;
+        vi.spyOn(ConversationApi, 'get').mockReturnValueOnce(
+          new Promise(resolve => {
+            resolvePage1 = resolve;
+          })
+        );
+        vi.spyOn(ConversationApi, 'markMessageRead').mockResolvedValueOnce({
+          data: { id: 79, agent_last_seen_at: 1700000120 },
+        });
+
+        const context = {
+          commit: harness.localCommit,
+          dispatch: harness.localDispatch,
+          state: harness.state,
+          rootState: harness.rootState,
+        };
+
+        const fetchPromise = actions.fetchAllConversations(context);
+        await actions.markMessagesRead(context, { id: 79 });
+        await actions.addMessage(context, {
+          ...buildMsg(
+            603,
+            79,
+            1700000200,
+            'Arrived before first list resolved'
+          ),
+          conversation: { unread_count: 1, last_activity_at: 1700000200 },
+        });
+
+        resolvePage1({
+          data: {
+            data: {
+              meta: {},
+              payload: [
+                buildConvCard(79, msg602, 0, {
+                  updated_at: 1700000120,
+                  agent_last_seen_at: 1700000120,
+                }),
+              ],
+            },
+          },
+        });
+        await fetchPromise;
+
+        const card79 = harness.state.allConversations.find(c => c.id === 79);
+        expect(card79.unread_count).toBe(1);
+        expect(card79.last_non_activity_message.id).toBe(603);
+      });
+    });
   });
 });

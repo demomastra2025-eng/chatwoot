@@ -64,6 +64,7 @@ export const isStalePendingMessageMatch = (pendingMessage, serverMessage) => {
 };
 
 export const findPendingMessageIndex = (chat, message) => {
+  const messages = Array.isArray(chat?.messages) ? chat.messages : [];
   const { echo_id: tempMessageId } = message;
   const sameMessageId = (leftId, rightId) =>
     leftId !== undefined &&
@@ -71,12 +72,12 @@ export const findPendingMessageIndex = (chat, message) => {
     rightId !== undefined &&
     rightId !== null &&
     String(leftId) === String(rightId);
-  const identityIndex = chat.messages.findIndex(
+  const identityIndex = messages.findIndex(
     m => sameMessageId(m.id, message.id) || sameMessageId(m.id, tempMessageId)
   );
   if (identityIndex !== -1) return identityIndex;
 
-  return chat.messages.findIndex(m => isStalePendingMessageMatch(m, message));
+  return messages.findIndex(m => isStalePendingMessageMatch(m, message));
 };
 
 export const filterByStatus = (chatStatus, filterStatus) =>
@@ -661,11 +662,16 @@ export const captureUnreadBaseline = chat => {
   if (!chat) {
     return {
       hadChat: false,
+      explicitNullLast: false,
       lastIncomingAt: null,
       referenceMessage: null,
       ceilingAt: 0,
     };
   }
+  const explicitNullLast = hasOwnKey(chat, 'last_non_activity_message')
+    ? chat.last_non_activity_message === null
+    : hasOwnKey(chat, 'lastNonActivityMessage') &&
+      chat.lastNonActivityMessage === null;
   const storedLast =
     chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
   const latestLoadedPublic = Array.isArray(chat.messages)
@@ -696,14 +702,50 @@ export const captureUnreadBaseline = chat => {
   );
   return {
     hadChat: true,
+    explicitNullLast,
     lastIncomingAt,
     referenceMessage,
     ceilingAt,
   };
 };
 
-export const hasNewerIncomingMessageSinceBaseline = (chat, baseline) => {
-  if (!chat || !baseline?.hadChat) return false;
+export const hasNewerIncomingMessageSinceBaseline = (
+  chat,
+  baseline,
+  unreadPayload = null
+) => {
+  if (!chat) return false;
+
+  const readWatermarkAt =
+    unreadPayload && Number(unreadPayload.unreadCount ?? 0) === 0
+      ? timestampInSeconds(unreadPayload.lastSeen)
+      : null;
+
+  const currentLast =
+    chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
+  const latestLoadedIncoming = Array.isArray(chat.messages)
+    ? [...chat.messages].reverse().find(isIncomingPublicPreviewMessage)
+    : null;
+  const currentIncomingAt = timestampInSeconds(
+    chat.last_incoming_message_at ?? chat.lastIncomingMessageAt
+  );
+
+  if (readWatermarkAt !== null && readWatermarkAt > 0) {
+    const isAfterReadWatermark = candidate =>
+      Boolean(candidate) &&
+      (timestampInSeconds(candidate.created_at ?? candidate.createdAt) ?? 0) >
+        readWatermarkAt;
+    if (
+      (isIncomingPublicPreviewMessage(currentLast) &&
+        isAfterReadWatermark(currentLast)) ||
+      (latestLoadedIncoming && isAfterReadWatermark(latestLoadedIncoming)) ||
+      (currentIncomingAt !== null && currentIncomingAt > readWatermarkAt)
+    ) {
+      return true;
+    }
+  }
+
+  if (!baseline?.hadChat) return false;
 
   const isNewerThanBaseline = candidate => {
     if (!candidate) return false;
@@ -713,6 +755,7 @@ export const hasNewerIncomingMessageSinceBaseline = (chat, baseline) => {
         isPreviewStrictlyNewer(candidate, baseline.referenceMessage)
       );
     }
+    if (baseline.explicitNullLast) return true;
     return (
       baseline.ceilingAt > 0 &&
       (timestampInSeconds(candidate.created_at ?? candidate.createdAt) ?? 0) >
@@ -720,8 +763,6 @@ export const hasNewerIncomingMessageSinceBaseline = (chat, baseline) => {
     );
   };
 
-  const currentLast =
-    chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
   if (
     isIncomingPublicPreviewMessage(currentLast) &&
     isNewerThanBaseline(currentLast)
@@ -729,16 +770,10 @@ export const hasNewerIncomingMessageSinceBaseline = (chat, baseline) => {
     return true;
   }
 
-  const latestLoadedIncoming = Array.isArray(chat.messages)
-    ? [...chat.messages].reverse().find(isIncomingPublicPreviewMessage)
-    : null;
   if (latestLoadedIncoming && isNewerThanBaseline(latestLoadedIncoming)) {
     return true;
   }
 
-  const currentIncomingAt = timestampInSeconds(
-    chat.last_incoming_message_at ?? chat.lastIncomingMessageAt
-  );
   if (
     baseline.lastIncomingAt !== null &&
     currentIncomingAt !== null &&
@@ -748,6 +783,40 @@ export const hasNewerIncomingMessageSinceBaseline = (chat, baseline) => {
   }
 
   return false;
+};
+
+export const resolveInFlightMessageReplay = (chat, message) => {
+  if (!chat || !message) return { apply: false, preserveUnread: false };
+  if (findPendingMessageIndex(chat, message) !== -1) {
+    return { apply: true, preserveUnread: false };
+  }
+
+  const currentLast =
+    chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
+  if (currentLast) {
+    if (samePreviewMessageIdentity(currentLast, message)) {
+      return { apply: true, preserveUnread: true };
+    }
+    if (isPreviewStrictlyNewer(currentLast, message)) {
+      return { apply: false, preserveUnread: false };
+    }
+    return { apply: true, preserveUnread: false };
+  }
+
+  const chatUpdatedAt = timestampInSeconds(chat.updated_at);
+  const messageEventAt = Math.max(
+    timestampInSeconds(message.updated_at ?? message.updatedAt) ?? 0,
+    timestampInSeconds(message.created_at ?? message.createdAt) ?? 0
+  );
+  if (
+    chatUpdatedAt !== null &&
+    messageEventAt > 0 &&
+    messageEventAt < chatUpdatedAt
+  ) {
+    return { apply: false, preserveUnread: false };
+  }
+
+  return { apply: true, preserveUnread: false };
 };
 
 export const applyUnreadSnapshotPatch = (conversation, unreadPayload) => {
@@ -820,6 +889,15 @@ export const recordInFlightReconcileEvent = (event, state = null) => {
       return;
     }
 
+    if (enrichedEvent.type === 'message') {
+      const lastEvent = buffer.events[buffer.events.length - 1];
+      if (
+        lastEvent?.type === 'message' &&
+        lastEvent.payload === enrichedEvent.payload
+      ) {
+        return;
+      }
+    }
     buffer.events.push(enrichedEvent);
     if (enrichedEvent.type === 'message' && enrichedEvent.payload) {
       const msg = enrichedEvent.payload;
