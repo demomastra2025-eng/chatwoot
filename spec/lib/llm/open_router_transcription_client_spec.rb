@@ -45,11 +45,10 @@ RSpec.describe Llm::OpenRouterTranscriptionClient do
 
     expect(stub).to have_been_requested
     expect(result).to be_a(RubyLLM::Transcription)
-    expect(result.text).to eq('Привет')
-    expect(result.model).to eq('openai/gpt-4o-mini-transcribe')
-    expect(result.input_tokens).to eq(12)
-    expect(result.output_tokens).to eq(3)
-    expect(result.duration).to eq(1.4)
+    expect(result).to have_attributes(
+      text: 'Привет', model: 'openai/gpt-4o-mini-transcribe',
+      input_tokens: 12, output_tokens: 3, duration: 1.4
+    )
   end
 
   describe 'the request body' do
@@ -131,5 +130,32 @@ RSpec.describe Llm::OpenRouterTranscriptionClient do
         api_key: 'bad-key'
       )
     end.to raise_error(RubyLLM::UnauthorizedError, /Invalid key/)
+  end
+
+  it 'falls back to response_format json when a provider rejects verbose_json or strict response_format' do
+    bodies = []
+    call_num = 0
+    stub_request(:post, 'https://openrouter.ai/api/v1/audio/transcriptions').to_return do |request|
+      call_num += 1
+      bodies << JSON.parse(request.body)
+      if call_num == 1
+        { status: 400, body: { error: { message: 'Unsupported parameter: response_format verbose_json' } }.to_json,
+          headers: { 'Content-Type' => 'application/json' } }
+      else
+        { status: 200, body: { text: 'Алло, здравствуйте' }.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+    end
+
+    result = described_class.transcribe(
+      audio_path,
+      model: 'openai/gpt-4o-mini-transcribe',
+      api_key: 'openrouter-key'
+    )
+
+    expect(result.text).to eq('Алло, здравствуйте')
+    expect(bodies.size).to eq(2)
+    expect(bodies[0]).to include('response_format' => 'verbose_json', 'timestamp_granularities' => ['segment'])
+    expect(bodies[1]).to include('response_format' => 'json')
+    expect(bodies[1]).not_to have_key('timestamp_granularities')
   end
 end

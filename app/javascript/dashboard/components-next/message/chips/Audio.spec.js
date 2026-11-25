@@ -662,5 +662,63 @@ describe('Audio chip playback', () => {
       expect(transcriptToggle(chip).exists()).toBe(false);
       expect(transcriptBody(chip).text()).toBe(TRANSCRIPT);
     });
+
+    it('recovers valid structured JSON transcript cleanly without dumping raw JSON', async () => {
+      withContainerWidth(0);
+      const rawJson = JSON.stringify({
+        transcript_items: [
+          { speaker: 'operator', start_sec: 1, text: 'Алло, здравствуйте' },
+        ],
+      });
+      const chip = mountChip(
+        { transcribedText: rawJson },
+        { collapseTranscript: false }
+      );
+      await flushPromises();
+
+      expect(transcriptBody(chip).text()).toBe(
+        '[00:01] Сотрудник: Алло, здравствуйте'
+      );
+      expect(transcriptBody(chip).text()).not.toContain('transcript_items');
+    });
+
+    it('renders localized fallback notice instead of dumping unrecoverable fenced JSON', async () => {
+      withContainerWidth(0);
+      const chip = mountChip(
+        { transcribedText: '```json\n{"segments": [{"broken": true' },
+        { collapseTranscript: false }
+      );
+      await flushPromises();
+
+      expect(transcriptBody(chip).text()).toBe(
+        'CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE'
+      );
+      expect(chip.text()).not.toContain('```');
+      expect(chip.text()).not.toContain('segments');
+    });
+
+    it('preserves benign bracketed speech annotations like {пауза} without false positives', async () => {
+      withContainerWidth(0);
+      const chip = mountChip(
+        { transcribedText: '{пауза} Да, подтверждаю.' },
+        { collapseTranscript: false }
+      );
+      await flushPromises();
+
+      expect(transcriptBody(chip).text()).toBe('{пауза} Да, подтверждаю.');
+    });
+
+    it('renders fallback notice when server scrubbed corrupted audio transcript to blank with transcript_corrupted flag', async () => {
+      withContainerWidth(0);
+      const chip = mountChip(
+        { transcribedText: '', transcriptCorrupted: true },
+        { collapseTranscript: false }
+      );
+      await flushPromises();
+
+      expect(transcriptBody(chip).text()).toBe(
+        'CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE'
+      );
+    });
   });
 });

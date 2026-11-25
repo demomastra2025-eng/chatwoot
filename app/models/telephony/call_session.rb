@@ -198,7 +198,7 @@ class Telephony::CallSession < ApplicationRecord
       end_reason: end_reason,
       recording_ref: recording_ref,
       transcript_ref: transcript_ref,
-      summary: summary,
+      summary: Telephony::CallTranscript.sanitize_summary(summary),
       conversation_id: conversation&.display_id,
       communication_thread_id: communication_thread_display_id,
       conversation_db_id: conversation_id,
@@ -210,7 +210,7 @@ class Telephony::CallSession < ApplicationRecord
       agent_ref: agent_binding&.agent_ref,
       last_event_at: last_event_at,
       legs: legs || [],
-      metadata: metadata
+      metadata: Telephony::CallTranscript.sanitize_call_metadata(metadata, direction: direction)
     }.compact
   end
 

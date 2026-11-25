@@ -965,4 +965,78 @@ describe('VoiceCall bubble', () => {
       wrapper.find('[data-testid="voice-call-quality-details"]').exists()
     ).toBe(false);
   });
+
+  describe('raw JSON transcript guard', () => {
+    it('recovers clean dialogue turns from legacy fenced JSON without exposing raw JSON or fences', () => {
+      const fencedJson = [
+        '```json',
+        JSON.stringify({
+          summary: 'Пациент записался на УЗИ.',
+          outcome: 'booked',
+          topics: ['УЗИ'],
+          transcript_items: [
+            { speaker: 'operator', start_sec: 2, text: 'Добрый день, клиника' },
+            { speaker: 'client', start_sec: 6, text: 'Хочу записаться на УЗИ' },
+          ],
+        }),
+        '```',
+      ].join('\n');
+
+      const wrapper = buildWrapper({
+        contentAttributes: ref({
+          data: {
+            status: 'completed',
+            recordingUrl:
+              '/api/v1/accounts/1/telephony/calls/call-1/recording.wav',
+            transcript: fencedJson,
+          },
+        }),
+      });
+
+      const dialogue = wrapper.find('[data-testid="voice-call-dialogue"]');
+      expect(dialogue.exists()).toBe(true);
+      expect(dialogue.text()).toContain('Добрый день, клиника');
+      expect(dialogue.text()).toContain('Хочу записаться на УЗИ');
+      expect(wrapper.text()).toContain('Пациент записался на УЗИ.');
+      expect(wrapper.text()).not.toContain('```');
+      expect(wrapper.text()).not.toContain('transcript_items');
+      expect(
+        wrapper
+          .find('[data-testid="voice-call-recording"]')
+          .attributes('data-transcribed-text')
+      ).not.toContain('```');
+    });
+
+    it('renders localized fallback notice and hides raw JSON when stored transcript is unrecoverable JSON', () => {
+      const brokenFencedJson =
+        '```json\n{"segments":[{"id":0,"speaker":"op","text":"broken';
+
+      const wrapper = buildWrapper({
+        contentAttributes: ref({
+          data: {
+            status: 'completed',
+            recordingUrl:
+              '/api/v1/accounts/1/telephony/calls/call-1/recording.wav',
+            transcript: brokenFencedJson,
+            transcriptSummary: '{"raw":"summary"}',
+          },
+        }),
+      });
+
+      const fallback = wrapper.find(
+        '[data-testid="voice-call-transcript-fallback"]'
+      );
+      expect(fallback.exists()).toBe(true);
+      expect(fallback.text()).toBe(
+        'CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE'
+      );
+      expect(wrapper.text()).not.toContain('```');
+      expect(wrapper.text()).not.toContain('segments');
+      expect(
+        wrapper
+          .find('[data-testid="voice-call-recording"]')
+          .attributes('data-transcribed-text')
+      ).toBe('');
+    });
+  });
 });

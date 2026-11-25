@@ -21,11 +21,17 @@ class Telephony::CallTranscriptValidator
   DEAD_CHANNEL_MIN_WORDS = 8
   MIN_DIALOGUE_TURNS_PER_PARTY = 3
   MIN_DIALOGUE_WORDS_PER_PARTY = 12
-  OPERATOR_ROLES = %w[user_audio operator agent].freeze
-  CLIENT_ROLES = %w[peer_audio caller customer client].freeze
 
   class << self
-    def physical_violation(parsed, duration_seconds: nil, audio_analysis: nil, channel_roles: nil)
+    delegate :raw_json_artifact?, :artifact_violation, to: :'Telephony::CallTranscriptSchema'
+    delegate :channel_role_for, to: :'Telephony::CallTranscript'
+    alias canonical_channel_role channel_role_for
+
+    def physical_violation(parsed = nil, duration_seconds: nil, audio_analysis: nil, channel_roles: nil, **extra)
+      parsed ||= extra
+      artifact = artifact_violation(parsed)
+      return artifact if artifact
+
       items, text = normalized_content(parsed)
       return if items.empty? && text.blank?
 
@@ -39,19 +45,19 @@ class Telephony::CallTranscriptValidator
         'rejected_reason' => (reason if rejected), 'rejected_stats' => (stats if rejected && stats.present?) }.compact
     end
 
-    def explicit_channel_roles(recording_metadata)
-      map = valid_channel_map(recording_metadata)
+    def explicit_channel_roles(recording_metadata = nil, direction: 'inbound', **extra)
+      map = valid_channel_map(recording_metadata || extra)
       return unless map
 
-      roles = channel_aliases(map).map { |aliases| mapped_role(map, aliases) }
+      roles = channel_aliases(map).map { |aliases| mapped_role(map, aliases, direction: direction) }
       roles if roles.compact.any? && roles.compact.uniq.size == roles.compact.size
     end
 
-    def channel_role_label(recording_metadata, channel_index, default:)
+    def channel_role_label(recording_metadata, channel_index, default:, direction: 'inbound')
       map = valid_channel_map(recording_metadata)
       return default unless map
 
-      { 'operator' => 'Operator', 'client' => 'Client' }.fetch(mapped_role(map, channel_aliases(map).fetch(channel_index)), default)
+      { 'operator' => 'Operator', 'client' => 'Client' }.fetch(mapped_role(map, channel_aliases(map)[channel_index], direction: direction), default)
     end
 
     def max_positive(*values)
@@ -89,11 +95,9 @@ class Telephony::CallTranscriptValidator
       map.key?(key) || map.key?(key.to_sym) || (key.match?(/\A\d+\z/) && map.key?(key.to_i))
     end
 
-    def mapped_role(map, aliases)
+    def mapped_role(map, aliases, direction: 'inbound')
       role = aliases.filter_map { |key| map[key] || map[key.to_sym] || (map[key.to_i] if key.match?(/\A\d+\z/)) }.first.to_s
-      return 'operator' if OPERATOR_ROLES.include?(role)
-
-      'client' if CLIENT_ROLES.include?(role)
+      channel_role_for(role, direction: direction)
     end
 
     def normalized_content(parsed)

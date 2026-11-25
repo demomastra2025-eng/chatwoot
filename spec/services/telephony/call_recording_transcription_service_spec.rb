@@ -349,7 +349,8 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
     expect(Llm::Runtime).to receive(:chat) do |args|
       prompt_text = args[:messages].first[:content].text
       expect(prompt_text).to include('Куатова Алия Даулетбековна', 'Сервисті жақсарту үшін жазамыз')
-      expect(args[:options]).to eq(temperature: 0.1, params: { reasoning: { effort: 'minimal' } })
+      expected_params = { reasoning: { effort: 'minimal' }, response_format: Telephony::CallTranscript.response_format }
+      expect(args[:options]).to eq(temperature: 0.1, params: expected_params)
       chat_response
     end
 
@@ -505,6 +506,56 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
       allow(account).to receive(:call_analysis_quota_available?).and_return(false)
       expect(described_class.new(call_session).perform).to eq(error: 'Transcription not available')
       expect(adapter).not_to have_received(:perform)
+    end
+
+    it 'retries VoiceCore once on raw JSON turn artifact and fails closed without no_answer, raw JSON, or billing' do
+      bad_response = {
+        'text' => '{"segments":[]}',
+        'dialogue_turns' => [{ 'speaker' => 'unknown', 'channel' => 0, 'start_sec' => 0.1, 'end_sec' => 0.5, 'text' => '{"segments":[]}' }],
+        'language' => 'ru', 'channels' => 1, 'channel_status' => 'mono', 'duration_sec' => 31,
+        'model_version' => Telephony::VoiceCoreClient::APPROVED_MANIFEST_SHA256
+      }
+      calls = 0
+      allow(adapter).to receive(:perform) do
+        calls += 1
+        Telephony::VoiceCoreRecordingTranscription.allocate.send(:result_for, bad_response)
+      end
+      expect(account).not_to receive(:increment_response_usage)
+
+      result = described_class.new(call_session).perform
+      expect([calls, result]).to eq([2, { error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false }])
+
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include('status' => 'failed', 'error' => 'invalid_transcript_format', 'model' => 'voicecore')
+      expect(tr.keys).not_to include('outcome', 'voicecore', 'text', 'transcript_items')
+      expect([voice_message.reload.content_attributes.dig('data', 'transcript'), Accounts::AiUsageEvent.count]).to eq([nil, 0])
+    end
+
+    it 'retries once on truncated VoiceCore HTTP JSON body and persists failed transcription state without billing' do
+      spool = instance_double(Telephony::VoiceCoreAudioSpool, job_id: 'a' * 32, audio_filename: 'audio.wav')
+      allow(Telephony::VoiceCoreRecordingSpool).to receive(:new).with(call_session).and_return(spool)
+      allow(spool).to receive(:open).and_yield(spool)
+      allow(Telephony::VoiceCoreRecordingTranscription).to receive(:new).and_call_original
+
+      http_stub = stub_request(:post, 'http://127.0.0.1:8095/transcribe').to_return(
+        status: 200, body: '{"dialogue_turns":[{"text":"Алло', headers: { 'Content-Type' => 'application/json' }
+      )
+      expect(account).not_to receive(:increment_response_usage)
+
+      result = with_modified_env('ONELINK_VOICECORE_URL' => 'http://127.0.0.1:8095', 'ONELINK_VOICECORE_TOKEN' => 't' * 32) do
+        described_class.new(call_session).perform
+      end
+
+      expect(http_stub).to have_been_requested.twice
+      expect(result).to eq(error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false)
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include(
+        'status' => 'failed',
+        'error' => 'invalid_transcript_format',
+        'error_reason' => 'invalid_json',
+        'model' => 'voicecore'
+      )
+      expect(Accounts::AiUsageEvent.count).to eq(0)
     end
   end
 
@@ -703,6 +754,306 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
         expect(service.perform[:transcript]).to include('Алло слушаю вас')
         expect(call_session.reload.metadata.dig('recording', 'audio_probe', 'speech_detected')).to be(true)
       end
+    end
+  end
+
+  describe 'strict schema fallback, fail-closed 1-retry parser, and outbound direction mapping' do
+    def stub_openrouter_gemini_chat!(service)
+      allow(service).to receive(:model).and_return('google/gemini-3.8-flash')
+      allow(Llm::Config).to receive(:provider_for_model).with('google/gemini-3.8-flash', account: account).and_return('openrouter')
+      allow(Llm::Models).to receive(:type_for).with('google/gemini-3.8-flash', account: account).and_return('chat')
+      allow(Llm::Models).to receive(:supports_audio_input?).with('google/gemini-3.8-flash', account: account).and_return(true)
+    end
+
+    it 'falls back cleanly without response_format when a provider rejects strict json_schema' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+
+      valid_payload = {
+        summary: 'Пациент уточнил цену.',
+        outcome: 'consultation',
+        topics: ['цены'],
+        transcript_items: [
+          { speaker: 'operator', start_sec: 1, text: 'Здравствуйте, клиника.' },
+          { speaker: 'client', start_sec: 4, text: 'Сколько стоит приём?' }
+        ]
+      }.to_json
+
+      seen_options = []
+      call_count = 0
+      allow(Llm::Runtime).to receive(:chat) do |args|
+        call_count += 1
+        seen_options << args[:options]
+        raise RubyLLM::BadRequestError.new(nil, 'Provider rejected response_format json_schema strict mode') if call_count == 1
+
+        instance_double(RubyLLM::Message, content: valid_payload)
+      end
+
+      result = service.perform
+      expect(result).to include(
+        success: true,
+        transcript: "[00:01] Сотрудник: Здравствуйте, клиника.\n[00:04] Клиент: Сколько стоит приём?"
+      )
+      expect(seen_options.size).to eq(2)
+      expect(seen_options[0][:params]).to include(response_format: Telephony::CallTranscript.response_format)
+      expect(seen_options[1][:params]).not_to have_key(:response_format)
+    end
+
+    it 'parses benign markdown-fenced valid schema JSON without retrying when real utterances exist' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+
+      fenced = <<~RAW
+        ```json
+        {"summary":"Консультация.","outcome":"consultation","topics":["приём"],"transcript_items":[{"speaker":"operator","start_sec":0,"text":"Алло, клиника"},{"speaker":"client","start_sec":3,"text":"Здравствуйте"}]}
+        ```
+      RAW
+      expect(Llm::Runtime).to receive(:chat).once.and_return(instance_double(RubyLLM::Message, content: fenced))
+
+      result = service.perform
+      expect(result).to eq(success: true, transcript: "[00:00] Сотрудник: Алло, клиника\n[00:03] Клиент: Здравствуйте")
+      expect(voice_message.reload.content_attributes.dig('data', 'transcript')).not_to include('```')
+    end
+
+    it 'retries once with a strict JSON reminder when attempt 1 returns non-schema or malformed JSON and succeeds on attempt 2' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+
+      bad_first = "```json\n{\"segments\":[{\"text\":\"Алло\"}]}\n```"
+      good_second = {
+        summary: 'Запись на УЗИ.',
+        outcome: 'booked',
+        topics: ['УЗИ'],
+        transcript_items: [
+          { speaker: 'operator', start_sec: 1, text: 'Добрый день, клиника.' },
+          { speaker: 'client', start_sec: 4, text: 'Запишите на УЗИ.' }
+        ]
+      }.to_json
+
+      prompts = []
+      responses = [
+        instance_double(RubyLLM::Message, content: bad_first),
+        instance_double(RubyLLM::Message, content: good_second)
+      ]
+      allow(Llm::Runtime).to receive(:chat) do |args|
+        prompts << args[:messages].first[:content].text
+        responses.shift
+      end
+
+      result = service.perform
+      expect(result).to eq(success: true, transcript: "[00:01] Сотрудник: Добрый день, клиника.\n[00:04] Клиент: Запишите на УЗИ.")
+      expect(prompts.size).to eq(2)
+      expect(prompts[0]).not_to include('CRITICAL: Your previous response was invalid JSON')
+      expect(prompts[1]).to include('CRITICAL: Your previous response was invalid JSON')
+    end
+
+    it 'fails closed after 1 retry (2 total attempts) and never persists raw or fenced JSON on call_session or voice_message' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+
+      raw_json_dump = "```json\n{\"segments\":[{\"speaker\":\"op\",\"text\":\"Алло\"}],\"transcript\":\"сырой дамп\"}\n```"
+      expect(Llm::Runtime).to receive(:chat).twice.and_return(instance_double(RubyLLM::Message, content: raw_json_dump))
+      expect(account).not_to receive(:increment_response_usage)
+
+      result = service.perform
+      expect(result).to eq(error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false)
+
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(call_session.transcript_ref).to be_nil
+      expect(tr).to include('status' => 'failed', 'error' => 'invalid_transcript_format', 'model' => 'google/gemini-3.8-flash')
+      expect(tr.keys).not_to include('text', 'transcript_items')
+      expect([voice_message.reload.content_attributes.dig('data', 'transcript'), Accounts::AiUsageEvent.count]).to eq([nil, 0])
+    end
+
+    it 'ignores legacy poisoned raw-JSON cached transcripts instead of short-circuiting' do
+      call_session.update!(
+        metadata: call_session.metadata.deep_merge(
+          'recording' => {
+            'transcription' => {
+              'status' => 'queued',
+              'text' => "```json\n{\"segments\":[]}\n```"
+            }
+          }
+        )
+      )
+
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+      clean_payload = {
+        summary: 'Чистая расшифровка.',
+        outcome: 'consultation',
+        topics: ['вопрос'],
+        transcript_items: [{ speaker: 'operator', start_sec: 1, text: 'Здравствуйте!' }]
+      }.to_json
+      expect(Llm::Runtime).to receive(:chat).once.and_return(instance_double(RubyLLM::Message, content: clean_payload))
+
+      result = service.perform
+      expect(result).to eq(success: true, transcript: '[00:01] Сотрудник: Здравствуйте!')
+    end
+
+    it 'passes explicit OUTBOUND vs INBOUND call direction into prompts and maps caller/callee roles accurately' do
+      outbound_session = create(
+        :telephony_call_session,
+        account: account,
+        conversation: conversation,
+        inbox: conversation.inbox,
+        number_binding: call_session.number_binding,
+        external_call_ref: 'outbound-call-42',
+        status: 'completed',
+        direction: 'outbound',
+        recording_ref: 'rec_outbound_42',
+        metadata: {
+          'recording' => {
+            'storage_key' => 'voice-recordings/1/operator-call-1/recording.wav',
+            'layout' => 'dual_channel',
+            'channels' => 2,
+            'channel_map' => { 'channel_1' => 'caller', 'channel_2' => 'callee' }
+          }
+        }
+      )
+
+      outbound_service = described_class.new(outbound_session)
+      stub_openrouter_gemini_chat!(outbound_service)
+
+      outbound_payload = {
+        summary: 'Клиника позвонила пациенту для подтверждения записи.',
+        outcome: 'booked',
+        topics: ['подтверждение'],
+        transcript_items: [
+          { speaker: 'callee', start_sec: 1, text: 'Алло, слушаю.' },
+          { speaker: 'caller', start_sec: 3, text: 'Здравствуйте, беспокоит клиника, подтверждаете приём?' }
+        ]
+      }.to_json
+
+      seen_outbound_prompt = nil
+      expect(Llm::Runtime).to receive(:chat).once do |args|
+        seen_outbound_prompt = args[:messages].first[:content].text
+        instance_double(RubyLLM::Message, content: outbound_payload)
+      end
+
+      outbound_result = outbound_service.perform
+      expect(seen_outbound_prompt).to include(
+        'Call direction: OUTBOUND',
+        'Channel 1 (Left channel) is Operator, and Channel 2 (Right channel) is Client.'
+      )
+      expect(seen_outbound_prompt).not_to include('Входящий автоинформатор со стороны звонящего')
+      expect(outbound_result[:transcript]).to eq(
+        "[00:01] Клиент: Алло, слушаю.\n[00:03] Сотрудник: Здравствуйте, беспокоит клиника, подтверждаете приём?"
+      )
+
+      inbound_prompt = described_class.new(call_session).send(:transcription_prompt)
+      expect(inbound_prompt).to include('Call direction: INBOUND', 'Входящий автоинформатор со стороны звонящего')
+    end
+
+    it 'rejects embedded JSON arrays and Unicode-keyed JSON inside utterances while accepting {пауза} speech' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+
+      embedded_array = {
+        summary: 'Ок.', outcome: 'consultation', topics: [],
+        transcript_items: [{ speaker: 'operator', start_sec: 1, text: 'Ответ модели: ["Добрый день","Спасибо"]' }]
+      }.to_json
+      clean_pause = {
+        summary: 'Пациент подтвердил визит.', outcome: 'booked', topics: ['визит'],
+        transcript_items: [{ speaker: 'client', start_sec: 2, text: '{пауза} Да, подтверждаю.' }]
+      }.to_json
+
+      responses = [
+        instance_double(RubyLLM::Message, content: embedded_array),
+        instance_double(RubyLLM::Message, content: clean_pause)
+      ]
+      expect(Llm::Runtime).to(receive(:chat).twice { responses.shift })
+
+      result = service.perform
+      expect(result).to eq(success: true, transcript: '[00:02] Клиент: {пауза} Да, подтверждаю.')
+      expect(voice_message.reload.content_attributes.dig('data', 'transcript')).to eq('[00:02] Клиент: {пауза} Да, подтверждаю.')
+    end
+
+    it 'preserves an existing valid completed transcript when force: true re-transcription fails twice' do
+      initial_service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(initial_service)
+      valid_payload = {
+        summary: 'Первичная запись подтверждена.', outcome: 'booked', topics: ['запись'],
+        transcript_items: [{ speaker: 'operator', start_sec: 1, text: 'Добрый день, клиника!' }]
+      }.to_json
+      expect(Llm::Runtime).to receive(:chat).once.and_return(instance_double(RubyLLM::Message, content: valid_payload))
+      expect(initial_service.perform).to include(success: true)
+
+      forced_service = described_class.new(call_session.reload, force: true)
+      stub_openrouter_gemini_chat!(forced_service)
+      expect(Llm::Runtime).to receive(:chat).twice.and_return(
+        instance_double(RubyLLM::Message, content: '{"summary":"truncated')
+      )
+
+      forced_result = forced_service.perform
+      expect(forced_result).to eq(error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false)
+
+      tr = call_session.reload.metadata.dig('recording', 'transcription')
+      expect(tr).to include(
+        'status' => 'completed',
+        'text' => '[00:01] Сотрудник: Добрый день, клиника!',
+        'summary' => 'Первичная запись подтверждена.',
+        'outcome' => 'booked'
+      )
+      expect(tr['last_error']).to include('error' => 'invalid_transcript_format', 'error_reason' => 'invalid_structured_json')
+      expect(voice_message.reload.content_attributes.dig('data', 'transcript')).to eq('[00:01] Сотрудник: Добрый день, клиника!')
+    end
+
+    it 'retries native STT when any raw segment contains JSON instead of silently dropping part of stereo dialogue' do
+      call_session.update!(
+        metadata: call_session.metadata.deep_merge(
+          'recording' => { 'channels' => 2, 'layout' => 'dual_channel' }
+        )
+      )
+      allow(Telephony::CallTranscript).to receive(:probe).and_return('channels' => 2, 'duration_seconds' => 10.0)
+      allow(Telephony::CallTranscript).to receive(:analyze_audio).and_return(
+        'inspected' => true, 'channels' => 2, 'duration_seconds' => 10.0, 'speech_detected' => true,
+        'speech_seconds' => 5.0, 'channel_activity' => { '0' => [[0.0, 2.0]], '1' => [[2.0, 5.0]] }
+      )
+      bad_stt = instance_double(
+        RubyLLM::Transcription,
+        text: 'Здравствуйте',
+        segments: [
+          { 'start' => 0.0, 'end' => 1.5, 'text' => 'Здравствуйте' },
+          { 'start' => 2.0, 'end' => 4.0, 'text' => '{"segments":[]}' }
+        ]
+      )
+      good_stt = instance_double(
+        RubyLLM::Transcription,
+        text: 'Здравствуйте Запишите меня',
+        segments: [
+          { 'start' => 0.0, 'end' => 1.5, 'text' => 'Здравствуйте' },
+          { 'start' => 2.0, 'end' => 4.0, 'text' => 'Запишите меня' }
+        ]
+      )
+      attempts = [bad_stt, good_stt]
+      expect(Llm::Runtime).to(receive(:transcribe).twice { attempts.shift })
+      allow(Llm::Runtime).to receive(:chat).and_return(
+        instance_double(
+          RubyLLM::Message,
+          content: { summary: 'Запись.', outcome: 'booked', topics: ['запись'], transcript_items: [] }.to_json
+        )
+      )
+
+      result = described_class.new(call_session).perform
+      expect(result).to eq(success: true, transcript: "[00:00] Сотрудник: Здравствуйте
+[00:02] Клиент: Запишите меня")
+    end
+
+    it 'rejects double-encoded JSON utterances after 1 retry without writing raw JSON to message or call session' do
+      service = described_class.new(call_session)
+      stub_openrouter_gemini_chat!(service)
+      double_encoded_turn = "Ответ модели: #{JSON.generate(JSON.generate({ 'текст' => 'Здравствуйте' }))}"
+      bad_payload = {
+        summary: 'Итог.', outcome: 'other', topics: [],
+        transcript_items: [{ speaker: 'operator', start_sec: 1, text: double_encoded_turn }]
+      }.to_json
+      expect(Llm::Runtime).to receive(:chat).twice.and_return(instance_double(RubyLLM::Message, content: bad_payload))
+
+      result = service.perform
+      expect(result).to eq(error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false)
+      expect(voice_message.reload.content_attributes.dig('data', 'transcript')).to be_nil
+      expect(call_session.reload.metadata.dig('recording', 'transcription', 'status')).to eq('failed')
     end
   end
 end

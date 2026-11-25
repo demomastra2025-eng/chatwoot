@@ -103,24 +103,27 @@ class Telephony::AiVoice::ConversationTimelineService
 
   def upsert_transcript_turn!(turn, index)
     speaker = turn['speaker']
-    content = turn_content(turn)
-    return if content.blank?
+    raw_content = turn_content(turn)
+    return if raw_content.blank?
 
+    sanitized = Telephony::CallTranscript.sanitize_ai_voice_turn(
+      content: raw_content, data: transcript_content_attributes(turn, index)[:data]
+    )
     message = conversation.messages.find_or_initialize_by(source_id: transcript_source_id(index, speaker))
+    assign_transcript_turn!(message, turn, speaker, sanitized)
+    message.save! if message.new_record? || message.changed?
+  end
+
+  def assign_transcript_turn!(message, turn, speaker, sanitized)
     message.assign_attributes(
-      account_id: account.id,
-      inbox_id: conversation.inbox_id,
-      message_type: speaker == 'ai' ? :outgoing : :incoming,
-      content_type: :text,
-      private: false,
-      content: content,
-      sender: transcript_sender(speaker),
-      content_attributes: transcript_content_attributes(turn, index)
+      account_id: account.id, inbox_id: conversation.inbox_id,
+      message_type: speaker == 'ai' ? :outgoing : :incoming, content_type: :text, private: false,
+      content: sanitized[:content], sender: transcript_sender(speaker),
+      content_attributes: { data: sanitized[:data] }
     )
     message.additional_attributes = ai_additional_attributes(message, turn) if speaker == 'ai'
     message.created_at ||= turn_started_at(turn)
     message.skip_send_reply = true if speaker == 'ai'
-    message.save! if message.new_record? || message.changed?
   end
 
   def upsert_activity_event!(action:, metadata:, sequence:)

@@ -3,7 +3,26 @@
 class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   include Integrations::LlmInstrumentation
 
+  SCHEMA_REJECTED_PATTERN = Regexp.union(
+    /response_format|json_schema|strict|invalid schema|schema invalid/i,
+    /structured_output|unsupported parameter|requested parameters|require_parameters/i
+  ).freeze
+  STRICT_JSON_RETRY_PROMPT = [
+    'CRITICAL: Your previous response was invalid JSON or violated the required call_transcript schema.',
+    'Return ONLY a single raw JSON object with keys summary, outcome, topics, and transcript_items.',
+    'Do NOT wrap in markdown code fences (no ```json), do NOT include prose, and do NOT use keys such as segments or transcript.'
+  ].join(' ').freeze
+
   class RecordingNotFound < StandardError; end
+
+  class InvalidTranscriptFormatError < StandardError
+    attr_reader :reason
+
+    def initialize(reason = 'invalid_transcript_format')
+      @reason = reason
+      super(reason)
+    end
+  end
 
   class EarlyTranscriptionCompletion < StandardError
     attr_reader :silent
@@ -27,11 +46,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   def perform
     return { error: 'Transcription not available' } unless can_transcribe?
-
-    if cached_transcript.present? && !@force
-      persist_cached_transcript!
-      return { success: true, transcript: cached_transcript }
-    end
+    return complete_cached_transcript! if cached_transcript.present? && !@force
 
     result = safe_transcription_result(transcribe_recording)
     transcript = result['text']
@@ -39,11 +54,23 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
     update_call_and_message!(result, source: 'audio_transcription')
     account.increment_response_usage
-
     { success: true, transcript: transcript }
+  rescue InvalidTranscriptFormatError => e
+    handle_invalid_transcript_format!(e)
   rescue Telephony::VoiceCoreClient::Error, EarlyTranscriptionCompletion => e
     early_or_voicecore_result(e)
   rescue RubyLLM::UnauthorizedError, Faraday::UnauthorizedError
+    unauthorized_provider_error_result
+  end
+
+  private
+
+  def complete_cached_transcript!
+    persist_cached_transcript!
+    { success: true, transcript: cached_transcript }
+  end
+
+  def unauthorized_provider_error_result
     Rails.logger.warn(
       '[TELEPHONY] Skipping call recording transcription: LLM provider configuration is invalid ' \
       "account_id=#{account.id} call_session_id=#{call_session.id}"
@@ -51,15 +78,59 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     { error: 'LLM transcription provider configuration is invalid' }
   end
 
-  private
-
   def safe_transcription_result(raw)
-    result = Telephony::CallTranscript.parse(raw)
+    result = Telephony::CallTranscript.parse(raw, direction: call_direction)
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if result['invalid_json'] || Telephony::CallTranscriptValidator.artifact_violation(result)
+
     if result['text'].blank? || result['outcome'] == 'no_answer'
       result['summary'] = ''
       result['topics'] = []
     end
     result
+  end
+
+  def handle_invalid_transcript_format!(error)
+    Rails.logger.warn(
+      '[TELEPHONY] Failing closed on invalid call transcript format after retry ' \
+      "account_id=#{account.id} call_session_id=#{call_session.id} reason=#{error.reason} model=#{effective_model_name}"
+    )
+    persist_failed_transcription!(error)
+    { error: 'Invalid transcript format', error_code: 'invalid_transcript_format', retryable: false }
+  end
+
+  def persist_failed_transcription!(error)
+    call_session.with_lock do
+      metadata = (call_session.reload.metadata || {}).deep_dup
+      recording = metadata['recording'] ||= {}
+      existing = recording['transcription']
+      failure = failed_attempt_metadata(error)
+      if valid_completed_transcription?(existing)
+        recording['transcription'] = existing.merge('last_error' => failure)
+      else
+        recording['audio_probe'] = @audio_probe if @audio_probe.present?
+        recording['transcription'] = failure.merge('status' => 'failed', 'billed_at' => existing&.dig('billed_at')).compact
+      end
+      call_session.update!(metadata: metadata)
+    end
+  end
+
+  def valid_completed_transcription?(transcription)
+    transcription.is_a?(Hash) &&
+      transcription['status'] == 'completed' &&
+      !Telephony::CallTranscriptValidator.artifact_violation(transcription)
+  end
+
+  def failed_attempt_metadata(error)
+    {
+      'error' => 'invalid_transcript_format',
+      'error_reason' => error.reason,
+      'model' => effective_model_name,
+      'failed_at' => Time.current.iso8601
+    }.compact
+  end
+
+  def effective_model_name
+    @voicecore_selected ? 'voicecore' : model
   end
 
   def voicecore_error_result(error)
@@ -72,9 +143,11 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def cached_transcript
-    call_session.metadata&.dig('recording', 'transcription', 'text').presence ||
-      ai_voice_runtime_transcript.presence ||
-      voice_message&.content_attributes&.dig('data', 'transcript').presence
+    [
+      call_session.metadata&.dig('recording', 'transcription', 'text'),
+      ai_voice_runtime_transcript,
+      voice_message&.content_attributes&.dig('data', 'transcript')
+    ].find { |candidate| candidate.present? && !Telephony::CallTranscriptValidator.raw_json_artifact?(candidate) }
   end
 
   def persist_cached_transcript!
@@ -84,7 +157,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def cached_transcript_source
-    if recording_metadata.dig('transcription', 'text').present?
+    stored_text = recording_metadata.dig('transcription', 'text')
+    if stored_text.present? && !Telephony::CallTranscriptValidator.raw_json_artifact?(stored_text)
       return recording_metadata.dig('transcription', 'source').presence || 'audio_transcription'
     end
     return 'ai_voice_runtime' if ai_voice_runtime_transcript.present?
@@ -118,23 +192,97 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   def transcribe_recording
     raise EarlyTranscriptionCompletion if already_completed_empty_transcription?
-    return transcribe_with_voicecore if Telephony::VoiceCoreClient.selected_for?(account)
+
+    @voicecore_selected = Telephony::VoiceCoreClient.selected_for?(account)
+    return transcribe_with_voicecore if @voicecore_selected
 
     with_recording_file! do |file_path|
       provider_file_path = prepare_provider_audio!(file_path)
       raise EarlyTranscriptionCompletion.new(silent: true) if silent_recording?
 
-      response = transcribe_provider_audio(provider_file_path)
-      guard_transcription_output(format_transcription_response(response))
+      formatted = transcribe_provider_audio_with_retry(provider_file_path)
+      guard_transcription_output(formatted)
     ensure
       FileUtils.rm_f(provider_file_path) if provider_file_path.present? && provider_file_path != file_path
     end
   end
 
+  def with_format_retry
+    attempt = 0
+    begin
+      yield(attempt)
+    rescue InvalidTranscriptFormatError => e
+      raise if attempt >= 1
+
+      attempt += 1
+      Rails.logger.warn(
+        '[TELEPHONY] Retrying call recording transcription after invalid format ' \
+        "account_id=#{account.id} call_session_id=#{call_session.id} reason=#{e.reason} model=#{effective_model_name}"
+      )
+      retry
+    end
+  end
+
+  def transcribe_provider_audio_with_retry(provider_file_path)
+    with_format_retry do |attempt|
+      response = transcribe_provider_audio(provider_file_path, retry_attempt: attempt)
+      formatted = format_transcription_response(response)
+      validate_provider_transcript!(formatted, response: response)
+    end
+  end
+
+  def validate_provider_transcript!(formatted, response:)
+    raw_text = extract_response_text(response)
+    if openrouter_chat_transcription? || json_or_fenced_output?(raw_text)
+      structured = Telephony::CallTranscript.parse_structured(raw_text, direction: call_direction)
+      raise InvalidTranscriptFormatError, 'invalid_structured_json' unless structured
+      raise InvalidTranscriptFormatError, 'raw_json_artifact' if Telephony::CallTranscriptValidator.artifact_violation(structured)
+
+      return structured.to_json
+    end
+
+    parsed = Telephony::CallTranscript.parse(formatted, direction: call_direction)
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if parsed['invalid_json'] || Telephony::CallTranscriptValidator.artifact_violation(parsed)
+
+    formatted
+  end
+
+  def extract_response_text(response)
+    return response.to_json if response.is_a?(Hash)
+    return response.text.to_s if response.respond_to?(:text)
+
+    response.to_s
+  end
+
+  def json_or_fenced_output?(text)
+    Telephony::CallTranscriptValidator.raw_json_artifact?(text)
+  end
+
   def transcribe_with_voicecore
-    @voicecore_result = Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
+    candidate = with_format_retry do
+      res = perform_voicecore_transcription
+      validate_voicecore_result!(res)
+      res
+    end
+    @voicecore_result = candidate
     @audio_probe = @voicecore_result.delete('audio_probe')
     guard_transcription_output(@voicecore_result.to_json)
+  end
+
+  def perform_voicecore_transcription
+    Telephony::VoiceCoreRecordingTranscription.new(call_session).perform
+  rescue Telephony::VoiceCoreClient::Error => e
+    raise InvalidTranscriptFormatError, e.code if e.format_error?
+
+    raise
+  end
+
+  def validate_voicecore_result!(res)
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' unless res.is_a?(Hash) && !res['invalid_json']
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if Telephony::CallTranscriptValidator.artifact_violation(res)
+
+    turns = res.dig('voicecore', 'dialogue_turns')
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if Telephony::CallTranscript.raw_segments_artifact?(turns)
   end
 
   def probe_audio!(file_path, provider_path: file_path)
@@ -147,8 +295,13 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def format_transcription_response(response)
+    raw_text = extract_response_text(response)
     segments = response.respond_to?(:segments) ? Array(response.segments) : []
-    return response.respond_to?(:text) ? response.text.to_s : response.to_s if segments.empty?
+    return raw_text if segments.empty?
+
+    if Telephony::CallTranscriptValidator.raw_json_artifact?(raw_text) || Telephony::CallTranscript.raw_segments_artifact?(segments)
+      raise InvalidTranscriptFormatError, 'raw_json_artifact'
+    end
 
     roles = [
       channel_role_label('channel_1', default: 'Operator').downcase,
@@ -168,15 +321,20 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def analyze_segmented_transcript(items, dialogue)
-    prompt = 'Analyze this clinic call transcript. Return ONLY JSON with summary (1-2 factual sentences in Russian), ' \
-             'outcome (booked/rescheduled/cancelled/consultation/callback_requested/no_answer/other), and topics (1-5 Russian tags).'
-    prompt += ' Also include transcript_items (speaker operator/client, timestamp, start_sec, text).' unless dual_channel_recording?
-    chat = Llm::Runtime.chat(
-      feature: :customer_notice, account: account,
+    prompt = [
+      'Analyze this clinic call transcript. Return ONLY valid compact JSON matching call_transcript schema with ' \
+      'summary (1-2 factual sentences in Russian), outcome (booked/rescheduled/cancelled/consultation/callback_requested/no_answer/other), ' \
+      'topics (1-5 Russian tags), and transcript_items (speaker operator/client, start_sec, text).',
+      call_direction_prompt
+    ].join("\n")
+    chat = chat_with_schema_fallback(
+      feature: :customer_notice,
       messages: [{ role: 'user', content: "#{prompt}\n\n#{dialogue}" }],
-      options: { temperature: 0.1 }
+      base_options: { temperature: 0.1 }
     )
-    parsed = Telephony::CallTranscript.decode(chat&.content.to_s)
+    parsed = Telephony::CallTranscript.decode(normalize_chat_content(chat&.content), direction: call_direction)
+    return { 'transcript_items' => items }.to_json if parsed['invalid_json']
+
     parsed['transcript_items'] = items if dual_channel_recording? || Array(parsed['transcript_items']).empty?
     parsed.to_json
   rescue StandardError
@@ -197,31 +355,85 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     end
   end
 
-  def transcribe_with_openrouter_chat(file_path)
+  def transcribe_with_openrouter_chat(file_path, retry_attempt: 0)
     observability = instrumentation_params(file_path).merge(provider: 'openrouter')
+    prompt = openrouter_transcription_prompt(retry_attempt: retry_attempt)
     response = instrument_audio_transcription(observability) do
-      Llm::Runtime.chat(
+      chat_with_schema_fallback(
         feature: :audio_transcription,
-        account: account,
-        model: model,
-        messages: [
-          {
-            role: 'user',
-            content: RubyLLM::Content.new(openrouter_transcription_prompt, [file_path])
-          }
-        ],
+        target_model: model,
+        messages: [{ role: 'user', content: RubyLLM::Content.new(prompt, [file_path]) }],
         observability: observability.merge(runtime_mode: 'call_recording_transcription'),
-        options: openrouter_chat_options
+        base_options: base_openrouter_chat_options
       )
     end
 
-    TranscriptionResult.new(text: response&.content.to_s)
+    TranscriptionResult.new(text: normalize_chat_content(response&.content))
   end
 
-  def openrouter_chat_options
+  def chat_with_schema_fallback(feature:, messages:, base_options:, target_model: nil, observability: nil)
+    use_schema = structured_output_supported?(target_model)
+    invoke_runtime_chat(
+      feature: feature, target_model: target_model, messages: messages,
+      observability: observability, options: merge_schema_option(base_options, include_schema: use_schema)
+    )
+  rescue RubyLLM::BadRequestError, Faraday::BadRequestError, RubyLLM::Error => e
+    raise unless use_schema && strict_schema_rejected?(e)
+
+    Rails.logger.warn(
+      '[TELEPHONY] Provider rejected strict json_schema response_format; retrying without schema ' \
+      "account_id=#{account.id} call_session_id=#{call_session.id} model=#{target_model || 'default'}"
+    )
+    invoke_runtime_chat(
+      feature: feature, target_model: target_model, messages: messages,
+      observability: observability, options: merge_schema_option(base_options, include_schema: false)
+    )
+  end
+
+  def invoke_runtime_chat(feature:, target_model:, messages:, observability:, options:)
+    kwargs = { feature: feature, account: account, messages: messages, options: options }
+    kwargs[:model] = target_model if target_model.present?
+    kwargs[:observability] = observability if observability.present?
+    Llm::Runtime.chat(**kwargs)
+  end
+
+  def normalize_chat_content(content)
+    content.is_a?(Hash) ? content.to_json : content.to_s
+  end
+
+  def base_openrouter_chat_options
     return { temperature: 0 } unless model.to_s.include?('gemini-3')
 
     { temperature: 0.1, params: { reasoning: { effort: 'minimal' } } }
+  end
+
+  def openrouter_chat_options(include_schema: true)
+    merge_schema_option(base_openrouter_chat_options, include_schema: include_schema && structured_output_supported?(model))
+  end
+
+  def merge_schema_option(base_options, include_schema:)
+    opts = base_options.deep_dup
+    return opts unless include_schema
+
+    opts[:params] = (opts[:params] || {}).merge(response_format: Telephony::CallTranscript.response_format)
+    opts
+  end
+
+  def structured_output_supported?(target_model)
+    return true if target_model.blank?
+
+    Llm::Models.supports_structured_output?(target_model, account: account)
+  rescue StandardError
+    false
+  end
+
+  def strict_schema_rejected?(error)
+    return true if error.message.to_s.match?(SCHEMA_REJECTED_PATTERN)
+
+    classified = Llm::OpenRouterErrorClassifier.classify(error)
+    %w[schema_invalid routing_requirements_unsatisfied].include?(classified&.category.to_s)
+  rescue StandardError
+    false
   end
 
   def with_recording_file!(&)
@@ -461,8 +673,32 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     }
   end
 
+  def call_direction
+    call_session.direction.to_s == 'outbound' ? 'outbound' : 'inbound'
+  end
+
+  def outbound_call?
+    call_direction == 'outbound'
+  end
+
+  def call_direction_prompt
+    if outbound_call?
+      'Call direction: OUTBOUND (clinic initiated this call to the client/patient). ' \
+        'The caller (инициатор звонка / звонящий) is "operator" (Сотрудник клиники) calling from the clinic; ' \
+        'the callee (получатель звонка / вызываемый абонент, who answers the phone e.g. "Алло" / "Слушаю") is "client" (Клиент / пациент). ' \
+        'Do NOT assume the person answering "Алло" is the operator: on outbound calls the person answering is the client, ' \
+        'and the clinic representative introducing the clinic or confirming/booking visits is "operator". ' \
+        'Any carrier auto-attendant, voicemail, or out-of-service announcement belongs to the callee ("client") side; ' \
+        'never attribute carrier notices to the clinic.'
+    else
+      'Call direction: INBOUND (client/patient called into the clinic). ' \
+        'The caller (звонящий) is "client" (Клиент / пациент); ' \
+        'the callee answering on behalf of the clinic is "operator" (Сотрудник клиники).'
+    end
+  end
+
   def incoming_automated_caller_prompt
-    return unless call_session.direction == 'inbound'
+    return if outbound_call?
 
     'For inbound calls, announcements heard on the caller/peer channel belong to the CALLER side. ' \
       'When transcribed speech supports a summary of an automated caller, begin the Russian summary with ' \
@@ -474,15 +710,16 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     [
       'Transcribe the attached clinic call recording accurately in the languages spoken (Russian, Kazakh, or mixed). ' \
       'On silence, ringback tones (КПВ), carrier voicemail/auto-attendant, or unintelligible noise with no human speech, ' \
-      'return strictly empty items: [] (and transcript_items: []), outcome: "no_answer", summary: "", and topics: []. ' \
+      'return strictly empty transcript_items: [], outcome: "no_answer", summary: "", and topics: []. ' \
       'Strictly forbidden to invent example dialogues, fictitious patient or doctor names, clinic names, or timestamps beyond audio duration. ' \
       'Preserve code switching; do not translate. Ignore carrier IVR pre-roll ' \
       '("Сервисті жақсарту үшін жазамыз / Ведётся запись для улучшения сервиса"). ' \
-      'If the recording has only carrier IVR pre-roll, ringback, or silence with no human conversation, return items: [], ' \
+      'If the recording has only carrier IVR pre-roll, ringback, or silence with no human conversation, return transcript_items: [], ' \
       'outcome: "no_answer", summary: "", and topics: []. Do not infer claims when transcribed speech is empty. ' \
-      'Return ONLY valid compact JSON with summary in Russian (1-2 factual sentences), ' \
-      'outcome (booked/rescheduled/cancelled/consultation/callback_requested/no_answer/other), 1-5 topics, ' \
-      'and items ([[start_sec, "op"|"cl", "text"]]) or transcript_items (speaker operator/client, timestamp MM:SS, start_sec, text).',
+      'Return ONLY valid compact JSON (no markdown code fences) with summary in Russian (1-2 factual sentences), ' \
+      'outcome (booked/rescheduled/cancelled/consultation/callback_requested/no_answer/other), topics (1-5 strings), ' \
+      'and transcript_items ([{ "speaker": "operator"|"client", "start_sec": number, "text": "..." }]).',
+      call_direction_prompt,
       incoming_automated_caller_prompt,
       clinic_doctors_prompt,
       speaker_channel_prompt,
@@ -500,23 +737,42 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def speaker_channel_prompt
-    unless dual_channel_recording?
-      return 'For mono audio, infer Сотрудник (clinic representative who greets, answers questions or books visits) ' \
-             'versus Клиент (patient/caller) from dialogue and acoustic cues. Include turn timestamps.'
-    end
+    return mono_speaker_prompt unless dual_channel_recording?
 
     channel_1_role = channel_role_label('channel_1', default: 'Operator')
     channel_2_role = channel_role_label('channel_2', default: 'Client')
     base = [
       'This is a 2-channel stereo call recording where each speaker is recorded on a separate channel:',
       "Channel 1 (Left channel) is #{channel_1_role}, and Channel 2 (Right channel) is #{channel_2_role}.",
-      'Attribute each speaker consistently by voice and role throughout the call: "op" (operator / Сотрудник) is the clinic ' \
-      'representative or receptionist who answers on behalf of the clinic, explains services/prices/doctors or books visits, ' \
-      'and "cl" (client / Клиент) is the caller/patient.'
+      stereo_role_definition_prompt
     ].join(' ')
     return base if @channel_activity.blank?
 
     "#{base} Activity windows in seconds, left=#{@channel_activity['0']}, right=#{@channel_activity['1']}."
+  end
+
+  def mono_speaker_prompt
+    if outbound_call?
+      'For mono outbound audio, distinguish Сотрудник ("operator": clinic representative who initiated the call from the clinic, ' \
+        'introduces the clinic, confirms/books visits or explains services) versus Клиент ("client": called patient/recipient ' \
+        'who answered the phone) from call direction, dialogue and acoustic cues. Include turn timestamps.'
+    else
+      'For mono audio, infer Сотрудник ("operator": clinic representative who greets, answers questions or books visits) ' \
+        'versus Клиент ("client": patient/caller) from dialogue and acoustic cues. Include turn timestamps.'
+    end
+  end
+
+  def stereo_role_definition_prompt
+    if outbound_call?
+      'Attribute each speaker consistently by channel, voice and role throughout this outbound call: ' \
+        '"operator" (Сотрудник) is the clinic representative who initiated the call on behalf of the clinic ' \
+        '(introduces the clinic, explains services/prices/doctors or confirms/books visits), and ' \
+        '"client" (Клиент) is the called recipient/patient who answered the phone.'
+    else
+      'Attribute each speaker consistently by channel, voice and role throughout this inbound call: ' \
+        '"operator" (Сотрудник) is the clinic representative or receptionist who answers on behalf of the clinic, ' \
+        'explains services/prices/doctors or books visits, and "client" (Клиент) is the caller/patient.'
+    end
   end
 
   def dual_channel_recording?
@@ -530,12 +786,14 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
 
   def channel_role_label(channel_key, default:)
     Telephony::CallTranscriptValidator.channel_role_label(
-      recording_metadata, channel_key == 'channel_1' ? 0 : 1, default: default
+      recording_metadata, channel_key == 'channel_1' ? 0 : 1, default: default, direction: call_direction
     )
   end
 
-  def openrouter_transcription_prompt
-    transcription_prompt
+  def openrouter_transcription_prompt(retry_attempt: 0)
+    return transcription_prompt if retry_attempt.zero?
+
+    "#{transcription_prompt}\n#{STRICT_JSON_RETRY_PROMPT}"
   end
 
   def openrouter_chat_transcription?
@@ -627,8 +885,12 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def guard_transcription_output(raw)
-    violation = transcription_violation?(Telephony::CallTranscript.parse(raw))
+    parsed = Telephony::CallTranscript.parse(raw, direction: call_direction)
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if parsed['invalid_json']
+
+    violation = transcription_violation?(parsed)
     return raw unless violation
+    raise InvalidTranscriptFormatError, 'raw_json_artifact' if violation['reason'] == 'raw_json_artifact'
 
     Rails.logger.warn(
       "[TELEPHONY] Rejecting hallucinated call transcript account_id=#{account.id} " \
@@ -642,7 +904,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
       parsed,
       duration_seconds: probed_audio_duration_seconds,
       audio_analysis: @audio_analysis,
-      channel_roles: Telephony::CallTranscriptValidator.explicit_channel_roles(recording_metadata)
+      channel_roles: Telephony::CallTranscriptValidator.explicit_channel_roles(recording_metadata, direction: call_direction)
     )
   end
 
@@ -655,8 +917,8 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
     provider_path
   end
 
-  def transcribe_provider_audio(provider_file_path)
-    return transcribe_with_openrouter_chat(provider_file_path) if openrouter_chat_transcription?
+  def transcribe_provider_audio(provider_file_path, retry_attempt: 0)
+    return transcribe_with_openrouter_chat(provider_file_path, retry_attempt: retry_attempt) if openrouter_chat_transcription?
 
     transcribe_with_transcription_endpoint(provider_file_path)
   end

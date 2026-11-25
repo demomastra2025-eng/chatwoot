@@ -139,7 +139,8 @@
           "POLITE_CONFIDENT_TONE": "Ізгі ниетті және сенімді үн",
           "CLOSING_COURTESY": "Сыпайы қоштасу"
         }
-      }
+      },
+      "TRANSCRIPT_UNAVAILABLE": "Пішім қатесіне байланысты қоңырау мәтіні қолжетімсіз."
     },
     "HEADER": {
       "BACK": "Артқа",

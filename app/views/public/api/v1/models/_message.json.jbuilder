@@ -1,5 +1,5 @@
 json.id resource.id
-json.content resource.content
+json.content resource.ai_voice_transcript_turn? ? resource.content_for_display : resource.content
 json.message_type resource.message_type_before_type_cast
 json.content_type resource.content_type
 json.content_attributes resource.external_content_attributes

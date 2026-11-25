@@ -32,6 +32,52 @@ class Telephony::AiVoice::TranscriptItemNormalizer
     new(item).presentation_item
   end
 
+  def self.project_item(item)
+    item.is_a?(Hash) ? presentation_item(item) : item
+  end
+
+  def self.sanitize_ai_voice_turn(content:, data:)
+    cleaned = data.is_a?(Hash) ? data.deep_dup.deep_stringify_keys : {}
+    has_items = cleaned['items'].is_a?(Array)
+    items = has_items ? cleaned['items'].map { |i| project_item(i) } : []
+    text = resolve_turn_display_text(content, cleaned['speaker'], items)
+    return mark_corrupted_turn(cleaned, has_items) if turn_corrupted?(text, items, has_items, cleaned)
+
+    cleaned['items'] = items if has_items
+    { content: text, data: cleaned }
+  end
+
+  def self.sanitize_ai_voice_turn_text(content, content_attributes)
+    attrs = content_attributes.is_a?(String) ? JSON.parse(content_attributes) : content_attributes
+    data = attrs.is_a?(Hash) ? (attrs['data'] || attrs[:data]) : {}
+    sanitize_ai_voice_turn(content: content, data: data)[:content]
+  rescue JSON::ParserError
+    Telephony::CallTranscriptSchema.raw_json_artifact?(content.to_s) ? '' : content.to_s
+  end
+
+  def self.resolve_turn_display_text(content, speaker, items)
+    str = content.to_s
+    return str unless speaker.to_s == 'ai' && Telephony::CallTranscriptSchema.raw_json_artifact?(str)
+
+    joined = items.grep(Hash).filter_map { |i| i['text'].to_s.strip.presence }.join(' ')
+    return joined if joined.present? && !Telephony::CallTranscriptSchema.raw_json_artifact?(joined)
+
+    presentation_item('speaker' => 'ai', 'text' => str)['text'].to_s
+  end
+
+  def self.turn_corrupted?(text, items, has_items, cleaned)
+    (has_items && items.any? { |i| Telephony::CallTranscriptSanitizer.item_artifact?(i) }) ||
+      Telephony::CallTranscriptSchema.raw_json_artifact?(text) ||
+      (cleaned['transcript_corrupted'] == true && text.strip.empty?)
+  end
+
+  def self.mark_corrupted_turn(cleaned, has_items)
+    cleaned['items'] = [] if has_items
+    cleaned['transcript_corrupted'] = true
+    { content: '', data: cleaned }
+  end
+  private_class_method :resolve_turn_display_text, :turn_corrupted?, :mark_corrupted_turn
+
   def initialize(item)
     @item = (item || {}).deep_stringify_keys
   end

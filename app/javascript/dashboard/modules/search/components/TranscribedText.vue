@@ -1,11 +1,29 @@
 <script setup>
+import { computed } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { useExpandableContent } from 'shared/composables/useExpandableContent';
+import { guardAudioTranscript } from 'dashboard/components-next/message/helpers/callTranscriptGuard';
 
-defineProps({
+const props = defineProps({
   text: {
     type: String,
     default: '',
   },
+  isCorrupted: {
+    type: Boolean,
+    default: false,
+  },
+});
+
+const { t } = useI18n();
+
+const displayTranscript = computed(() => {
+  const guarded = guardAudioTranscript(props.text, {
+    isCorrupted: props.isCorrupted,
+  });
+  return guarded.isCorrupted
+    ? t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE')
+    : guarded.text;
 });
 
 const { contentElement, showReadMore, showReadLess, toggleExpanded } =
@@ -25,7 +43,7 @@ const { contentElement, showReadMore, showReadLess, toggleExpanded } =
       class="min-w-0"
       :class="{ 'overflow-hidden line-clamp-1': showReadMore }"
     >
-      {{ text }}
+      {{ displayTranscript }}
       <button
         v-if="showReadLess"
         class="text-sm text-n-slate-11 underline cursor-pointer bg-transparent border-0 p-0 hover:text-n-slate-12 font-medium ltr:ml-0.5 rtl:mr-0.5"

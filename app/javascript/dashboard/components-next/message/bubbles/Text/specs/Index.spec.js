@@ -198,4 +198,41 @@ describe('TextBubble WhatsApp template buttons and Flows cards', () => {
       wrapper.find('[data-testid="whatsapp-flow-booking-error"]').text()
     ).toBe('Выбранное время занято');
   });
+
+  it('renders unavailable transcript fallback on scrubbed ai_voice_transcript_turn messages instead of NO_CONTENT', () => {
+    mockContext.content.value = '';
+    mockContext.contentAttributes.value = {
+      data: {
+        type: 'ai_voice_transcript_turn',
+        speaker: 'caller',
+        items: [],
+        transcript_corrupted: true,
+      },
+    };
+
+    const wrapper = mountBubble();
+    expect(
+      wrapper.find('[data-testid="ai-voice-turn-transcript-fallback"]').text()
+    ).toBe('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE');
+    expect(wrapper.text()).not.toContain('CONVERSATION.NO_CONTENT');
+  });
+
+  it('hides raw JSON and renders unavailable transcript fallback on un-scrubbed ai_voice_transcript_turn messages', () => {
+    mockContext.content.value =
+      'Ответ модели: ' +
+      JSON.stringify(JSON.stringify({ текст: 'Здравствуйте' }));
+    mockContext.contentAttributes.value = {
+      data: {
+        type: 'ai_voice_transcript_turn',
+        speaker: 'caller',
+      },
+    };
+
+    const wrapper = mountBubble();
+    expect(
+      wrapper.find('[data-testid="ai-voice-turn-transcript-fallback"]').text()
+    ).toBe('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE');
+    expect(wrapper.text()).not.toContain('Ответ модели');
+    expect(wrapper.text()).not.toContain('Здравствуйте');
+  });
 });

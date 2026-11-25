@@ -92,4 +92,97 @@ describe('AttachmentChips', () => {
     expect(wrapper.find('[data-attachment-purged]').exists()).toBe(true);
     expect(wrapper.text()).not.toContain(attachment.dataUrl);
   });
+
+  it('guards purged audio transcripts against raw JSON while keeping benign speech and document text intact', () => {
+    const corruptedAudio = createWrapper([
+      {
+        id: 10,
+        fileType: 'audio',
+        filePurged: true,
+        transcribedText: '{"segments":[{"id":0,"text":"leak',
+      },
+    ]);
+    expect(corruptedAudio.find('[data-attachment-purged]').text()).toContain(
+      'CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE'
+    );
+    expect(corruptedAudio.text()).not.toContain('segments');
+
+    const benignAudio = createWrapper([
+      {
+        id: 11,
+        fileType: 'audio',
+        filePurged: true,
+        transcribedText: '{пауза} Да, подтверждаю.',
+      },
+    ]);
+    expect(benignAudio.find('[data-attachment-purged]').text()).toContain(
+      '{пауза} Да, подтверждаю.'
+    );
+
+    const jsonDoc = createWrapper([
+      {
+        id: 12,
+        fileType: 'file',
+        filePurged: true,
+        parsedText: '{"invoice_id": 42}',
+      },
+    ]);
+    expect(jsonDoc.find('[data-attachment-purged]').text()).toContain(
+      '{"invoice_id": 42}'
+    );
+
+    const serverCorruptedAudio = createWrapper([
+      {
+        id: 13,
+        fileType: 'audio',
+        file_purged: true,
+        transcribed_text: '',
+        transcript_corrupted: true,
+      },
+    ]);
+    expect(
+      serverCorruptedAudio.find('[data-attachment-purged]').text()
+    ).toContain('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE');
+  });
+
+  it('selects the first non-blank document text when parsed_text is empty and preserves transcribed_text priority', () => {
+    const emptyParsedWithTranscribed = createWrapper([
+      {
+        id: 20,
+        fileType: 'file',
+        file_purged: true,
+        parsed_text: '',
+        transcribed_text: 'Invoice #42',
+      },
+    ]);
+    expect(
+      emptyParsedWithTranscribed.find('[data-attachment-purged]').text()
+    ).toContain('Invoice #42');
+
+    const whitespaceParsedWithTranscribed = createWrapper([
+      {
+        id: 21,
+        fileType: 'file',
+        filePurged: true,
+        parsedText: '   ',
+        transcribedText: 'Fallback OCR text',
+      },
+    ]);
+    expect(
+      whitespaceParsedWithTranscribed.find('[data-attachment-purged]').text()
+    ).toContain('Fallback OCR text');
+
+    const bothNonBlank = createWrapper([
+      {
+        id: 22,
+        fileType: 'file',
+        file_purged: true,
+        parsed_text: 'Parsed summary',
+        transcribed_text: 'Primary transcribed text',
+      },
+    ]);
+    const bothText = bothNonBlank.find('[data-attachment-purged]').text();
+    expect(bothText).toContain('Primary transcribed text');
+    expect(bothText).not.toContain('Parsed summary');
+  });
 });

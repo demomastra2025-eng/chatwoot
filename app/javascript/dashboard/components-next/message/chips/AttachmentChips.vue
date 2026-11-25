@@ -8,6 +8,7 @@ import AudioChip from 'next/message/chips/Audio.vue';
 import FileChip from 'next/message/chips/File.vue';
 import { useMessageContext } from '../provider.js';
 import { isAttachmentConfirmedPurged } from 'dashboard/composables/useAttachmentAvailability';
+import { guardAudioTranscript } from '../helpers/callTranscriptGuard';
 
 import { ATTACHMENT_TYPES } from '../constants';
 
@@ -72,8 +73,33 @@ const allAttachments = computed(() => {
   return attachmentList.value.filter(attachment => !isPurged(attachment));
 });
 
-const purgedText = attachment =>
-  attachment.transcribedText || attachment.parsedText || '';
+const isAudioAttachment = attachment =>
+  (attachment.fileType || attachment.file_type) === ATTACHMENT_TYPES.AUDIO;
+
+const firstNonBlankText = (...candidates) =>
+  candidates.find(
+    value => typeof value === 'string' && value.trim().length > 0
+  ) ?? '';
+
+const purgedDisplay = attachment => {
+  if (isAudioAttachment(attachment)) {
+    return guardAudioTranscript(
+      attachment.transcribedText ?? attachment.transcribed_text ?? '',
+      {
+        isCorrupted: Boolean(
+          attachment.transcriptCorrupted || attachment.transcript_corrupted
+        ),
+      }
+    );
+  }
+  const text = firstNonBlankText(
+    attachment.transcribedText,
+    attachment.transcribed_text,
+    attachment.parsedText,
+    attachment.parsed_text
+  );
+  return { text, isCorrupted: false, hasContent: Boolean(text) };
+};
 
 const mediaAttachments = computed(() => {
   const allowedTypes = [ATTACHMENT_TYPES.IMAGE, ATTACHMENT_TYPES.VIDEO];
@@ -138,10 +164,17 @@ const files = computed(() => {
       {{ $t('CONVERSATION.ATTACHMENT_FILE_PURGED') }}
     </span>
     <p
-      v-if="purgedText(attachment)"
+      v-if="purgedDisplay(attachment).isCorrupted"
+      class="italic text-n-slate-11"
+      data-testid="purged-audio-transcript-fallback"
+    >
+      {{ $t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE') }}
+    </p>
+    <p
+      v-else-if="purgedDisplay(attachment).hasContent"
       class="whitespace-pre-wrap break-words text-n-slate-12"
     >
-      {{ purgedText(attachment) }}
+      {{ purgedDisplay(attachment).text }}
     </p>
   </div>
 </template>

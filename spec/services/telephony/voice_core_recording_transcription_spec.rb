@@ -66,4 +66,39 @@ RSpec.describe Telephony::VoiceCoreRecordingTranscription do
     result = described_class.new(session, client: client).perform
     expect(result).to include('text' => '', 'transcript_items' => [], 'outcome' => 'no_answer', 'summary' => 'Речь в записи не обнаружена.')
   end
+
+  it 'maps caller/callee channel_map roles according to inbound vs outbound call direction' do
+    outbound_session = instance_double(
+      Telephony::CallSession,
+      account_id: 101,
+      direction: 'outbound',
+      metadata: { 'recording' => { 'channel_map' => { 'channel_1' => 'caller', 'channel_2' => 'callee' } } }
+    )
+    allow(Telephony::VoiceCoreRecordingSpool).to receive(:new).with(outbound_session).and_return(spool)
+    described_class.new(outbound_session, client: client).perform
+    expect(client).to have_received(:transcribe).with(hash_including(channel_map: { '0' => 'operator', '1' => 'client' }))
+
+    inbound_session = instance_double(
+      Telephony::CallSession,
+      account_id: 101,
+      direction: 'inbound',
+      metadata: { 'recording' => { 'channel_map' => { 'channel_1' => 'caller', 'channel_2' => 'callee' } } }
+    )
+    allow(Telephony::VoiceCoreRecordingSpool).to receive(:new).with(inbound_session).and_return(spool)
+    described_class.new(inbound_session, client: client).perform
+    expect(client).to have_received(:transcribe).with(hash_including(channel_map: { '0' => 'client', '1' => 'operator' }))
+  end
+
+  it 'raises InvalidTranscriptFormatError when VoiceCore text or dialogue_turns contain raw JSON artifacts' do
+    corrupted = response.merge(
+      'text' => '{"segments":[]}',
+      'dialogue_turns' => [
+        { 'speaker' => 'client', 'channel' => 0, 'start_sec' => 0.25, 'end_sec' => 1.5, 'text' => '{"segments":[]}' }
+      ]
+    )
+    allow(client).to receive(:transcribe).and_return(corrupted)
+
+    expect { described_class.new(session, client: client).perform }
+      .to raise_error(Telephony::CallRecordingTranscriptionService::InvalidTranscriptFormatError)
+  end
 end
