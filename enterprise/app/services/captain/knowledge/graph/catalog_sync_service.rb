@@ -5,6 +5,35 @@ class Captain::Knowledge::Graph::CatalogSyncService
     new(account).sync!
   end
 
+  def self.resolve_specialist_identity(account, name_parts)
+    full_name = name_parts.join(' ')
+    default_aliases = [name_parts.first, name_parts.first(2).join(' ')].uniq
+    resource = match_specialist_resource(account.scheduling_resources.available_for_scheduling.to_a, full_name)
+    return [full_name, default_aliases, resource&.id] unless resource&.public_display_name_overridden?
+
+    display_name = resource.public_display_name
+    [display_name, [display_name, display_name.to_s.split.first].compact.uniq, resource.id]
+  end
+
+  def self.match_specialist_resource(resources, extracted_name)
+    key = Captain::Knowledge::Graph::Stemmer.normalize_key(extracted_name)
+    tokens = key.split('_')
+    by_internal = resources.select { |res| internal_specialist_match?(res, key, tokens) }
+    return by_internal.first if by_internal.one?
+    return if by_internal.many?
+
+    by_public = resources.select { |res| Captain::Knowledge::Graph::Stemmer.normalize_key(res.public_display_name) == key }
+    by_public.first if by_public.one?
+  end
+
+  def self.internal_specialist_match?(resource, key, tokens)
+    res_key = Captain::Knowledge::Graph::Stemmer.normalize_key(resource.name)
+    return true if res_key == key
+
+    res_tokens = res_key.split('_')
+    tokens.size >= 2 && res_tokens.size >= 2 && res_tokens.first(2).sort == tokens.first(2).sort
+  end
+
   def initialize(account)
     @account = account
     @upserter = Captain::Knowledge::Graph::UpsertService.new(account: account, assistant_id: nil, visibility: :general)
@@ -53,9 +82,10 @@ class Captain::Knowledge::Graph::CatalogSyncService
 
   def upsert_resource_node(resource)
     display_name = resource.public_display_name
+    legacy_keys = resource.public_display_name_overridden? ? [resource.name] : []
     attrs = { available: true, scheduling_resource_id: resource.id, slot_duration_min: resource.slot_duration_min }.compact
     @upserter.upsert_node(
-      node_type: :specialist, canonical_name: display_name, replace_identity: true,
+      node_type: :specialist, canonical_name: display_name, replace_identity: true, legacy_keys: legacy_keys,
       aliases: [display_name, display_name.to_s.split.first].compact.uniq, attributes: attrs,
       source_key: "scheduling_resource:#{resource.id}", source_type: 'Scheduling::Resource', source_id: resource.id
     )

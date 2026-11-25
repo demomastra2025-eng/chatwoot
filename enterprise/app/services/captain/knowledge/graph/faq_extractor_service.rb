@@ -22,23 +22,32 @@ class Captain::Knowledge::Graph::FaqExtractorService
   end
 
   def sync!
-    @upserter.remove_response_evidence!(@response.id)
-    return unless @response.approved?
+    return @upserter.remove_response_evidence!(@response.id) unless @response.approved?
 
+    extracted = extract_entities_for_response
+    @upserter.remove_response_evidence!(@response.id, except_node_ids: extracted_node_ids(extracted))
+    link_entities(**extracted)
+  end
+
+  private
+
+  def extract_entities_for_response
     russian_body = @response.answer.to_s.split(/\bKZ:\s*/i).first.to_s.sub(/\ARU:\s*/i, '').strip
     full_text = "#{@response.question}\n#{russian_body}"
     source_key = "faq:#{@response.id}"
-
-    link_entities(
+    {
       specialists: upsert_specialists(russian_body, source_key),
       specialties: upsert_specialties(full_text, source_key),
       services: upsert_services(full_text, russian_body, source_key),
       locations: upsert_locations(russian_body, source_key),
       symptoms: upsert_symptoms(full_text, source_key)
-    )
+    }
   end
 
-  private
+  def extracted_node_ids(extracted)
+    specialist_nodes = extracted[:specialists].map(&:first)
+    (specialist_nodes + extracted.values_at(:specialties, :services, :locations, :symptoms).flatten).filter_map(&:id).uniq
+  end
 
   def upsert_specialties(text, source_key)
     lower = text.downcase.tr('ё', 'е')
@@ -81,11 +90,11 @@ class Captain::Knowledge::Graph::FaqExtractorService
   end
 
   def build_specialist_node(name_parts, answer_body, clause, source_key)
-    full_name = name_parts.join(' ')
+    canonical_name, aliases, resource_id = Captain::Knowledge::Graph::CatalogSyncService.resolve_specialist_identity(@account, name_parts)
     attrs = extract_segment_attributes(clause).merge(extract_segment_global_fallback(answer_body, clause))
     @upserter.upsert_node(
-      node_type: :specialist, canonical_name: full_name, source_key: source_key,
-      aliases: [name_parts.first, name_parts.first(2).join(' ')].uniq, attributes: attrs, response_id: @response.id
+      node_type: :specialist, canonical_name: canonical_name, source_key: source_key,
+      aliases: aliases, attributes: attrs, response_id: @response.id, catalog_resource_id: resource_id
     )
   end
 

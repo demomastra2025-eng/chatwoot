@@ -37,18 +37,31 @@ module Captain::Playground::SchedulingTools
   end
 
   def appointment_slot(record = nil)
-    fields = %w[resource_id service_id duration_min starts_at]
-    inputs = record.to_h.slice(*fields).merge(@args.slice(*fields))
+    inputs = record.to_h.slice('resource_id', 'starts_at').merge(@args.slice('resource_id', 'starts_at'))
     resource = resource!(inputs.fetch('resource_id'))
-    service_id = inputs['service_id']
-    duration = duration_for(resource, service_id, inputs['duration_min'])
+    service_ids = effective_appointment_service_ids(record)
+    service_ids.each { |sid| service!(sid, resource: resource) }
+    duration = slot_duration_min(resource, service_ids, record)
+    start, ending = parse_slot_bounds(resource, inputs.fetch('starts_at'), duration)
+    { resource: resource, service_id: service_ids.first, start: start, ending: ending }
+  end
+
+  def slot_duration_min(resource, service_ids, record)
+    return duration_for(resource, service_ids.first, @args['duration_min']) if @args['duration_min'].present?
+    return duration_for(resource, service_ids.first, record['duration_min']) if record && !@args.keys.intersect?(%w[service_ids service_id])
+
+    summed = service_ids.sum { |sid| service!(sid, resource: resource)['duration_min'].to_i }
+    duration_for(resource, service_ids.first, summed.positive? ? summed : nil)
+  end
+
+  def parse_slot_bounds(resource, raw_start, duration)
     clock = Captain::Tools::Agent::AppointmentTimeInput
     zone = clock.timezone(resource_timezone: resource['timezone'], account_timezone: @data['timezone'])
-    start = clock.parse(inputs.fetch('starts_at'), timezone: zone, field_name: 'starts_at')
+    start = clock.parse(raw_start, timezone: zone, field_name: 'starts_at')
     ending = @args['ends_at'] ? clock.parse(@args['ends_at'], timezone: zone, field_name: 'ends_at') : start + duration.minutes
     raise ArgumentError, 'Appointment must start in the future and end after its start' unless start >= Time.current && ending > start
 
-    { resource: resource, service_id: service_id, start: start, ending: ending }
+    [start, ending]
   end
 
   def slot_attributes(slot)

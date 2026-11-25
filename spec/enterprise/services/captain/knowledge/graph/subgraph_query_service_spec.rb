@@ -288,5 +288,96 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       cardio_node = account.captain_knowledge_nodes.find_by!(node_type: 'specialty', canonical_name: 'кардиолог')
       expect(cardio_node.attributes_data['available']).to be(false)
     end
+
+    it 'P1-3: attaches subsequent FAQ extraction mentioning internal name to public_display_name catalog node without leaking stems' do
+      resource = create(
+        :scheduling_resource,
+        account: account, name: 'Валиева Айдана', specialty: 'гигиенист', active: true,
+        custom_attributes: { 'public_display_name' => 'Эльмира' }
+      )
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Кто делает чистку зубов?',
+        answer: 'RU: Чистку зубов проводит гигиенист Валиева Айдана — стаж 8 лет, стоимость 15 000 ₸.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(faq)
+
+      specialists = account.captain_knowledge_nodes.where(node_type: 'specialist').where.not(source_id: crm_resource.id)
+      expect(specialists.count).to eq(1)
+      node = specialists.sole
+      expect(node).to have_attributes(canonical_name: 'Эльмира', aliases: ['Эльмира'], source_type: 'Scheduling::Resource', source_id: resource.id)
+      expect(node.search_stems.join(' ')).not_to include('валиев', 'айдан')
+      expect(node.evidence_response_ids).to include(faq.id)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Валиева Айдана')[:matched]).to be(false)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Эльмира')[:matched]).to be(true)
+    end
+
+    it 'P2-5: locks an existing unowned FAQ node before claiming so a concurrent resource gets a disambiguated key' do
+      faq_upserter = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+      faq_upserter.upsert_node(
+        node_type: :specialist, canonical_name: 'Эльмира', aliases: ['Эльмира'],
+        source_key: 'faq:999', response_id: 999
+      )
+      first = create(:scheduling_resource, account: account, name: 'Валиева Айдана', custom_attributes: { 'public_display_name' => 'Эльмира' })
+      second = create(:scheduling_resource, account: account, name: 'Сейтказина Гульнара', custom_attributes: { 'public_display_name' => 'Эльмира' })
+      winner_upserter = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+      contender_upserter = Captain::Knowledge::Graph::UpsertService.new(account: account, visibility: :general)
+
+      injected = false
+      allow(contender_upserter).to receive(:adoptable_unowned_node).and_wrap_original do |method, *args|
+        candidate = method.call(*args)
+        unless injected
+          injected = true
+          winner_upserter.upsert_node(
+            node_type: :specialist, canonical_name: 'Эльмира', aliases: ['Эльмира'], replace_identity: true,
+            attributes: { available: true, scheduling_resource_id: first.id },
+            source_key: "scheduling_resource:#{first.id}", source_type: 'Scheduling::Resource', source_id: first.id
+          )
+        end
+        candidate
+      end
+
+      second_node = contender_upserter.upsert_node(
+        node_type: :specialist, canonical_name: 'Эльмира', aliases: ['Эльмира'], replace_identity: true,
+        attributes: { available: true, scheduling_resource_id: second.id },
+        source_key: "scheduling_resource:#{second.id}", source_type: 'Scheduling::Resource', source_id: second.id
+      )
+
+      first_node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Resource', source_id: first.id)
+      expect(first_node).to have_attributes(normalized_key: 'эльмира', source_id: first.id)
+      expect(first_node.attributes_data['scheduling_resource_id']).to eq(first.id)
+      expect(second_node.reload).to have_attributes(normalized_key: "эльмира#scheduling_resource:#{second.id}", source_id: second.id)
+    end
+
+    it 'P2-8: preserves available=false on deactivated FAQ-backed specialty across subsequent FAQ extractions until reactivated' do
+      cardio = create(:scheduling_resource, account: account, name: 'Ахметова Динара', specialty: 'кардиолог', active: true)
+      cardio_faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Принимает ли кардиолог?', answer: 'RU: Кардиолог ведёт приём по будням, стоимость 14 000 ₸.'
+      )
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+      cardio.update!(active: false)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      cardio_node = account.captain_knowledge_nodes.find_by!(node_type: 'specialty', canonical_name: 'кардиолог')
+      expect(cardio_node.attributes_data['available']).to be(false)
+
+      unrelated_faq = create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: :approved,
+        question: 'Есть ли парковка у клиники?', answer: 'RU: Бесплатная парковка находится со стороны двора.'
+      )
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(unrelated_faq)
+      Captain::Knowledge::Graph::FaqExtractorService.sync_response!(cardio_faq)
+      expect(cardio_node.reload.attributes_data['available']).to be(false)
+
+      cardio.update!(active: true)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+      expect(cardio_node.reload.attributes_data['available']).to be(true)
+    end
   end
 end

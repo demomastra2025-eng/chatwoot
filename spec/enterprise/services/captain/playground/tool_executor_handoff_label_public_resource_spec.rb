@@ -565,5 +565,70 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
         expect(ctx.context[Captain::Tools::HandoffTool::AUTHORIZED_CONTEXT_KEY]).to be_nil
       end
     end
+
+    it 'P2-6: skips live Scheduling::Resource lookups when reloading a persisted session after read permission is revoked' do
+      doc = create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'Гигиенист', timezone: 'Asia/Almaty',
+                                         slot_duration_min: 60, active: true, custom_attributes: { 'public_display_name' => 'Эльмира' })
+      svc = create(:scheduling_service, account: account, name: 'Консультация', duration_min: 60, active: true)
+      create(:scheduling_work_rule, resource: doc, weekday: slot_start.wday, start_minute: 0, end_minute: 1440)
+      create(:scheduling_service_price, account: account, service: svc, resource: doc, price: 10_000, active: true)
+
+      saved_id = nil
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+      session.with_lock do |workspace|
+        saved_id = workspace.id
+        workspace.activate_agent!(assistant)
+        workspace.set_permissions!(read: true, write: false)
+        execute_sim(workspace, 'create_appointment', resource_id: doc.id, service_id: svc.id, starts_at: slot_start.iso8601, duration_min: 60)
+        workspace.set_permissions!(read: false, write: false)
+        workspace.save!
+      end
+
+      doc.update!(custom_attributes: { 'public_display_name' => 'Новое Имя После Отзыва' })
+      expect(Scheduling::Resource).not_to receive(:where)
+
+      reloaded = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', session_id: saved_id)
+      reloaded.with_lock do |workspace|
+        payload_json = workspace.payload.to_json
+        expect(payload_json).to include('Эльмира')
+        expect(payload_json).not_to include('Новое Имя После Отзыва')
+      end
+    end
+
+    it 'P2-7: creates and updates simulated multi-service appointments via service_ids without explicit service_id' do
+      doc = create(:scheduling_resource, account: account, name: 'Оспанов Марат', specialty: 'Терапевт', timezone: 'Asia/Almaty',
+                                         slot_duration_min: 30, active: true)
+      svc_one = create(:scheduling_service, account: account, name: 'Первичный осмотр', duration_min: 30, active: true)
+      svc_two = create(:scheduling_service, account: account, name: 'ЭКГ с расшифровкой', duration_min: 45, active: true)
+      create(:scheduling_work_rule, resource: doc, weekday: slot_start.wday, start_minute: 0, end_minute: 1440)
+      create(:scheduling_service_price, account: account, service: svc_one, resource: doc, price: 12_000, active: true)
+      create(:scheduling_service_price, account: account, service: svc_two, resource: doc, price: 8_000, active: true)
+
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+      session.with_lock do |workspace|
+        workspace.activate_agent!(assistant)
+        workspace.set_permissions!(read: true, write: false)
+
+        created = execute_sim(
+          workspace, 'create_appointment',
+          resource_id: doc.id, service_ids: [svc_one.id, svc_two.id], starts_at: slot_start.iso8601
+        )
+        expect(created['success']).to be(true)
+        local_one = workspace.data.dig('catalog_bindings', 'services', svc_one.id.to_s)
+        local_two = workspace.data.dig('catalog_bindings', 'services', svc_two.id.to_s)
+        raw_created = workspace.scenario.data['appointments'].last
+        expect(raw_created).to include('service_id' => local_one, 'duration_min' => 75)
+        expect(raw_created.dig('custom_attributes', 'service_ids')).to eq([local_one, local_two])
+
+        updated = execute_sim(
+          workspace, 'update_appointment',
+          appointment_id: created.dig('appointment', 'id'), service_ids: [svc_two.id]
+        )
+        expect(updated['success']).to be(true)
+        expect(raw_created).to include('service_id' => local_two, 'duration_min' => 45)
+        expect(raw_created.dig('custom_attributes', 'service_ids')).to eq([local_two])
+        expect(updated.dig('appointment', 'custom_attributes', 'services').pluck('name')).to eq(['ЭКГ с расшифровкой'])
+      end
+    end
   end
 end

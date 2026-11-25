@@ -45,21 +45,30 @@ module Captain::Playground::CustomFieldTools
   end
 
   def derived_appointment_service_attributes(current, record)
-    ids = resolved_appointment_service_ids(current, record)
+    ids = effective_appointment_service_ids(record, current: current)
     return {} if ids.empty?
 
     { 'service_ids' => ids, 'services' => ids.map { |sid| build_simulated_service_entry(sid, current) } }
   end
 
-  def resolved_appointment_service_ids(current, record)
+  def effective_appointment_service_ids(record, current: record.to_h['custom_attributes'].to_h)
     raw_ids = if @args.key?('service_ids')
-                Array(@args['service_ids'])
+                @args['service_ids']
               elsif @args.key?('service_id')
-                Array(record.to_h['service_id'])
+                [@args['service_id']]
               else
-                Array(current['service_ids']).presence || Array(record.to_h['service_id'])
+                Array(current['service_ids']).presence || [record.to_h['service_id']]
               end
-    raw_ids.filter_map { |val| val.to_s.strip.presence&.to_i }.uniq
+    normalize_appointment_service_ids(raw_ids)
+  end
+
+  def normalize_appointment_service_ids(values)
+    Array(values).filter_map do |val|
+      text = val.to_s.strip
+      text.present? ? Integer(text) : nil
+    end.uniq
+  rescue ArgumentError, TypeError
+    raise ArgumentError, 'service_ids must be integers'
   end
 
   def build_simulated_service_entry(service_id, current)

@@ -309,6 +309,31 @@ RSpec.describe Message do
       changes = { additional_attributes: [{ 'captain_pending_handoff' => pending_marker }, { 'source' => 'campaign' }] }
       expect(message.public_previous_changes(changes)[:additional_attributes]).to eq([{}, { 'source' => 'campaign' }])
     end
+
+    it 'P1-1: strips internal runtime and AI keys when additional_attributes or previous_changes are JSON-object strings' do
+      json_attrs = JSON.generate(
+        'captain_pending_handoff' => { 'handoff_token' => 'tok-json', 'reasoning' => 'Secret reasoning' },
+        'captain_handoff_token' => 'tok-json', 'captain_trace' => trace, 'agent_name' => 'internal_agent', 'source' => 'campaign'
+      )
+      described_class.connection.exec_update(
+        'UPDATE messages SET additional_attributes = $1::jsonb WHERE id = $2', 'spec', [json_attrs.to_json, message.id]
+      )
+      expect(message.reload.additional_attributes).to be_a(String)
+      expect(message.public_additional_attributes).to eq('captain_trace' => trace, 'agent_name' => 'internal_agent', 'source' => 'campaign')
+
+      rendered_api = ApplicationController.render(partial: 'api/v1/models/message', formats: [:json], locals: { message: message })
+      serialized = [message.push_event_data, message.external_push_event_data, message.webhook_data, rendered_api].to_json
+      expect(serialized).not_to include('captain_pending_handoff', 'captain_handoff_token', 'Secret reasoning')
+      expect(message.external_push_event_data[:additional_attributes]).to eq('source' => 'campaign')
+
+      str_changes = { additional_attributes: [json_attrs, JSON.generate('captain_handoff_token' => 'tok-2', 'source' => 'organic')] }
+      expect(message.public_previous_changes(str_changes)[:additional_attributes]).to eq(
+        [{ 'captain_trace' => trace, 'agent_name' => 'internal_agent', 'source' => 'campaign' }, { 'source' => 'organic' }]
+      )
+      expect(message.external_previous_changes(str_changes)[:additional_attributes]).to eq(
+        [{ 'source' => 'campaign' }, { 'source' => 'organic' }]
+      )
+    end
   end
 
   describe 'message create event' do

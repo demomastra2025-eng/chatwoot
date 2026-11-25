@@ -29,13 +29,12 @@ class Captain::Knowledge::Graph::UpsertService
     edge
   end
 
-  def remove_response_evidence!(response_id)
+  def remove_response_evidence!(response_id, except_node_ids: [])
     Captain::KnowledgeEdge.where(account_id: @account.id, evidence_response_id: response_id).delete_all
     source_key = "faq:#{response_id}"
-
-    Captain::KnowledgeNode.where(account_id: @account.id).find_each do |node|
-      prune_node_observation!(node, response_id.to_i, source_key)
-    end
+    scope = Captain::KnowledgeNode.where(account_id: @account.id)
+    scope = scope.where.not(id: except_node_ids) if except_node_ids.present?
+    scope.find_each { |node| prune_node_observation!(node, response_id.to_i, source_key) }
   end
 
   def remove_catalog_source!(node)
@@ -56,19 +55,27 @@ class Captain::Knowledge::Graph::UpsertService
 
   def reconcile_specialty_node!(node, active_source_keys)
     meta = node.metadata.to_h.deep_dup
-    all_obs = Array(meta['source_observations'])
-    kept_obs = all_obs.reject { |obs| stale_specialty_observation?(obs, active_source_keys) }
-    return if kept_obs.size == all_obs.size
+    kept_obs, changed, unavailable = specialty_reconciliation_state(meta, active_source_keys)
+    return unless changed
 
     ids = Array(meta['evidence_response_ids']).map(&:to_i)
     return node.destroy! if kept_obs.empty? && ids.empty?
 
+    node.metadata = unavailable ? meta.merge('catalog_unavailable' => true) : meta.except('catalog_unavailable')
     rebuild_node_from_observations!(node, kept_obs, ids, refresh_aliases: true)
-    node.attributes_data = node.attributes_data.to_h.merge('available' => false) if active_source_keys.empty?
     node.save!
   end
 
   private
+
+  def specialty_reconciliation_state(meta, active_source_keys)
+    all_obs = Array(meta['source_observations'])
+    kept_obs = all_obs.reject { |obs| stale_specialty_observation?(obs, active_source_keys) }
+    pruned = kept_obs.size < all_obs.size
+    was_unavailable = meta['catalog_unavailable'] == true
+    unavailable = active_source_keys.empty? && (pruned || was_unavailable)
+    [kept_obs, pruned || was_unavailable != unavailable, unavailable]
+  end
 
   def stale_specialty_observation?(obs, active_source_keys)
     key = obs['source_key'].to_s
@@ -79,7 +86,7 @@ class Captain::Knowledge::Graph::UpsertService
     normalized_key = options.fetch(:_normalized_key)
     node = find_or_build_node(node_type, normalized_key, options, force_disambiguated: force_disambiguated)
     Captain::KnowledgeNode.transaction(requires_new: true) do
-      node.lock! if force_disambiguated && node.persisted?
+      node = lock_and_verify_target_node(node, node_type, normalized_key, options, force_disambiguated: force_disambiguated)
       apply_node_attributes!(node, canonical_name, options)
       merge_observation!(node, source_key: source_key, canonical_name: canonical_name, options: options)
       node.save!
@@ -89,6 +96,22 @@ class Captain::Knowledge::Graph::UpsertService
     raise if force_disambiguated
 
     persist_upserted_node(node_type, canonical_name, source_key, options, force_disambiguated: true)
+  end
+
+  def lock_and_verify_target_node(node, node_type, normalized_key, options, force_disambiguated:)
+    return node unless node.persisted?
+
+    node.reload(lock: true)
+    return node unless catalog_source?(options)
+    return find_or_build_catalog_node(node_type, normalized_key, options, force_disambiguated: true) if claimed_by_other_source?(node, options)
+
+    node.normalized_key = catalog_normalized_key(node, normalized_key, options, force_disambiguated: force_disambiguated)
+    node
+  end
+
+  def claimed_by_other_source?(node, options)
+    node.source_type.present? &&
+      (node.source_type != options[:source_type].to_s || node.source_id.to_i != options[:source_id].to_i)
   end
 
   def catalog_source?(options)
@@ -102,28 +125,40 @@ class Captain::Knowledge::Graph::UpsertService
   def find_or_build_node(node_type, normalized_key, options, force_disambiguated: false)
     return find_or_build_catalog_node(node_type, normalized_key, options, force_disambiguated: force_disambiguated) if catalog_source?(options)
 
+    matched = catalog_specialist_node_for(node_type, options[:catalog_resource_id])
+    return matched if matched
+
     scope = Captain::KnowledgeNode.where(account_id: @account.id, node_type: node_type.to_s, normalized_key: normalized_key)
     force_disambiguated ? scope.lock.first! : scope.first_or_initialize
+  end
+
+  def catalog_specialist_node_for(node_type, resource_id)
+    return if resource_id.blank?
+
+    Captain::KnowledgeNode.find_by(
+      account_id: @account.id, node_type: node_type.to_s, source_type: 'Scheduling::Resource', source_id: resource_id
+    )
   end
 
   def find_or_build_catalog_node(node_type, normalized_key, options, force_disambiguated: false)
     source_type = options[:source_type].to_s
     source_id = options[:source_id]
     node = Captain::KnowledgeNode.find_by(account_id: @account.id, node_type: node_type.to_s, source_type: source_type, source_id: source_id)
-    node ||= adoptable_unowned_node(node_type, normalized_key) unless force_disambiguated
+    node ||= adoptable_unowned_node(node_type, normalized_key, options) unless force_disambiguated
     node ||= Captain::KnowledgeNode.new(account_id: @account.id, node_type: node_type.to_s)
     node.normalized_key = catalog_normalized_key(node, normalized_key, options, force_disambiguated: force_disambiguated)
     node
   end
 
-  def adoptable_unowned_node(node_type, normalized_key)
-    by_key = Captain::KnowledgeNode.find_by(account_id: @account.id, node_type: node_type.to_s, normalized_key: normalized_key)
-    by_key if by_key&.source_type.blank?
+  def adoptable_unowned_node(node_type, normalized_key, options = {})
+    legacy = Array(options[:legacy_keys]).filter_map { |k| Captain::Knowledge::Graph::Stemmer.normalize_key(k).presence }
+    keys = [normalized_key, *legacy].uniq
+    Captain::KnowledgeNode.where(account_id: @account.id, node_type: node_type.to_s, source_type: nil, normalized_key: keys).first
   end
 
   def catalog_normalized_key(node, normalized_key, options, force_disambiguated: false)
     disambiguated = disambiguated_normalized_key(normalized_key, options[:source_type].to_s, options[:source_id])
-    return disambiguated if force_disambiguated && node.new_record?
+    return disambiguated if force_disambiguated
 
     collision_scope = Captain::KnowledgeNode.where(account_id: @account.id, node_type: node.node_type, normalized_key: normalized_key)
     collision_scope = collision_scope.where.not(id: node.id) if node.persisted?
@@ -203,12 +238,30 @@ class Captain::Knowledge::Graph::UpsertService
   def rebuild_node_from_observations!(node, observations, evidence_ids, refresh_aliases: false, extra_aliases: [])
     refresh_node_aliases!(node, observations, extra_aliases) if refresh_aliases
     node.search_stems = Captain::Knowledge::Graph::Stemmer.extract_stems(node.canonical_name, node.aliases)
-    node.attributes_data = merged_observation_attributes(observations)
-    node.metadata = node.metadata.to_h.merge(
+    meta = reconciled_observation_metadata(node, observations)
+    attrs = merged_observation_attributes(observations)
+    attrs['available'] = false if meta['catalog_unavailable'] == true
+    node.attributes_data = attrs
+    node.metadata = meta.merge(
       'source_observations' => observations,
       'evidence_response_ids' => evidence_ids,
       'conflicts' => Captain::Knowledge::Graph::ConflictDetectorService.detect_for_observations(observations)
     )
+  end
+
+  def reconciled_observation_metadata(node, observations)
+    meta = node.metadata.to_h
+    return meta.except('catalog_unavailable') if observations.any? { |obs| obs['source_key'].to_s.start_with?('scheduling_resource_specialty:') }
+    return meta.merge('catalog_unavailable' => true) if node.node_type == 'specialty' && deactivated_catalog_specialty?(node.normalized_key)
+
+    meta
+  end
+
+  def deactivated_catalog_specialty?(normalized_key)
+    matching = @account.scheduling_resources.where.not(specialty: [nil, '']).select do |res|
+      Captain::Knowledge::Graph::Stemmer.normalize_key(res.specialty) == normalized_key
+    end
+    matching.any? && matching.none? { |res| res.active? && !res.deleted_from_scheduling? }
   end
 
   def refresh_node_aliases!(node, observations, extra_aliases)

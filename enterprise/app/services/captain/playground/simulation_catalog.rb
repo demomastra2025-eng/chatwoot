@@ -3,9 +3,13 @@
 # or provider credentials. A projection cannot be used by RealToolExecutor.
 class Captain::Playground::SimulationCatalog
   def self.refresh_bound_resources!(session)
-    bindings = session.data.dig('catalog_bindings', 'resources').to_h
-    return if bindings.empty?
+    return unless session.read_enabled?
 
+    bindings = session.data.dig('catalog_bindings', 'resources').to_h
+    apply_live_resource_names!(session, bindings) if bindings.present?
+  end
+
+  def self.apply_live_resource_names!(session, bindings)
     live_by_id = session.account.scheduling_resources.where(id: bindings.keys.map(&:to_i)).index_by(&:id)
     resources = Array(session.scenario.data['resources'])
     bindings.each do |real_id, local_id|
@@ -14,6 +18,7 @@ class Captain::Playground::SimulationCatalog
       snapshot['name'] = live.public_display_name if snapshot
     end
   end
+  private_class_method :apply_live_resource_names!
 
   def initialize(session)
     @session = session
@@ -54,29 +59,38 @@ class Captain::Playground::SimulationCatalog
 
   def import_arguments!(result)
     { 'resource_id' => 'resources', 'service_id' => 'services' }.each do |key, collection|
-      next unless result[key].to_s.match?(/\A[1-9]\d*\z/)
-
-      result[key] = @session.namespace.encode({ id: import(collection, result[key].to_i) })[:id]
+      result[key] = encode_imported_id(collection, result[key]) if result.key?(key)
     end
     return unless result['service_ids'].is_a?(Array)
 
-    result['service_ids'] = result['service_ids'].map do |val|
-      val.to_s.match?(/\A[1-9]\d*\z/) ? @session.namespace.encode({ id: import('services', val.to_i) })[:id] : val
-    end
+    result['service_ids'] = result['service_ids'].map { |val| encode_imported_id('services', val) }
+    result['service_id'] = result['service_ids'].first
+  end
+
+  def encode_imported_id(collection, val)
+    val.to_s.match?(/\A[1-9]\d*\z/) ? @session.namespace.encode({ id: import(collection, val.to_i) })[:id] : val
   end
 
   def bind_appointment!(result, decoded, tool_id:)
-    resource_id, service_id = appointment_references(decoded)
+    resource_id, service_ids = appointment_references(decoded)
     real_resource = real_id_for('resources', resource_id)
     if real_resource
-      import('resources', real_resource)
-      import('services', real_id_for('services', service_id)) if real_id_for('services', service_id)
-      resource = @session.account.scheduling_resources.available_for_scheduling.find(real_resource)
-      resolve_service(resource, service_id)
+      resource = bind_real_resource_services!(real_resource, service_ids)
       validate_simulated_medelement_cabinet!(resource, result, decoded, tool_id: tool_id)
-    elsif real_id_for('services', service_id)
+    elsif service_ids.any? { |sid| real_id_for('services', sid) }
       raise ArgumentError, 'Real and synthetic catalogue references cannot be mixed'
     end
+  end
+
+  def bind_real_resource_services!(real_resource, service_ids)
+    import('resources', real_resource)
+    resource = @session.account.scheduling_resources.available_for_scheduling.find(real_resource)
+    service_ids.each do |sid|
+      real_sid = real_id_for('services', sid)
+      import('services', real_sid) if real_sid
+      resolve_service(resource, sid)
+    end
+    resource
   end
 
   def validate_simulated_medelement_cabinet!(resource, result, decoded, tool_id:)
@@ -142,18 +156,35 @@ class Captain::Playground::SimulationCatalog
     return unless real_id
 
     resource = @session.account.scheduling_resources.available_for_scheduling.find(real_id)
-    service = real_service(decoded['service_id'])
+    services = Array(decoded['service_ids'].presence || decoded['service_id']).filter_map { |sid| real_service(sid) }
+    arguments['duration_min'] = inferred_real_duration(resource, services, arguments['starts_at'])
+  end
+
+  def inferred_real_duration(resource, services, raw_starts_at)
+    return services.sum { |svc| Scheduling::VisitDuration.minutes(resource: resource, service: svc).to_i } if services.many?
+
     parser = Captain::Tools::Agent::AppointmentTimeInput
     zone = parser.timezone(resource_timezone: resource.timezone, account_timezone: @session.account.reporting_timezone)
-    starts_at = parser.parse(arguments['starts_at'], timezone: zone, field_name: 'starts_at')
-    duration = @offers.duration_for(resource_id: resource.id, service_id: service&.id, starts_at: starts_at)
-    arguments['duration_min'] =
-      duration || Scheduling::ResourceAvailabilityQueryService.duration_for(resource: resource, service: service, duration_min: nil)
+    starts_at = parser.parse(raw_starts_at, timezone: zone, field_name: 'starts_at')
+    service = services.first
+    @offers.duration_for(resource_id: resource.id, service_id: service&.id, starts_at: starts_at) ||
+      Scheduling::ResourceAvailabilityQueryService.duration_for(resource: resource, service: service, duration_min: nil)
   end
 
   def appointment_references(decoded)
     appointment = @scenario.data['appointments'].find { |item| item['id'] == decoded['appointment_id'] }.to_h
-    [decoded['resource_id'] || appointment['resource_id'], decoded['service_id'] || appointment['service_id']]
+    [decoded['resource_id'] || appointment['resource_id'], referenced_service_ids(decoded, appointment)]
+  end
+
+  def referenced_service_ids(decoded, appointment)
+    raw = if decoded.key?('service_ids')
+            decoded['service_ids']
+          elsif decoded.key?('service_id')
+            [decoded['service_id']]
+          else
+            Array(appointment.dig('custom_attributes', 'service_ids')).presence || [appointment['service_id']]
+          end
+    Array(raw).compact
   end
 
   def duration_missing?(arguments)

@@ -77,6 +77,20 @@ class Message < ApplicationRecord
     "(CASE WHEN (#{reference} #>> '{}') IS JSON OBJECT THEN (#{reference} #>> '{}')::jsonb ELSE '{}'::jsonb END)"
   end
 
+  def self.parse_attributes_object(value)
+    return value if value.is_a?(Hash)
+    return unless value.is_a?(String)
+
+    parsed = JSON.parse(value)
+    parsed if parsed.is_a?(Hash)
+  rescue JSON::ParserError
+    nil
+  end
+
+  def self.attributes_hash(value)
+    parse_attributes_object(value) || {}
+  end
+
   # SQL for a public message that is the person's own activity in the chat: a message from the person, or a reply of a
   # human (a user, or an echo of the native app). What the system sends on its own is not: touches (reminders and
   # follow-ups), automation actions, campaigns and confirmation requests, even when a user stands as their sender, nor
@@ -382,16 +396,19 @@ class Message < ApplicationRecord
   end
 
   def public_additional_attributes_for(value)
-    return value unless value.is_a?(Hash)
-
-    value.except(*INTERNAL_RUNTIME_ATTRIBUTE_KEYS, *INTERNAL_RUNTIME_ATTRIBUTE_KEYS.map(&:to_sym))
+    filter_attributes_object(value, INTERNAL_RUNTIME_ATTRIBUTE_KEYS)
   end
 
   def external_attributes(value)
-    return value unless value.is_a?(Hash)
-
     excluded = INTERNAL_AI_ATTRIBUTE_KEYS + Conversations::EventDataPresenter::INTERNAL_CACHE_ATTRIBUTE_KEYS
-    value.except(*excluded, *excluded.map(&:to_sym))
+    filter_attributes_object(value, excluded)
+  end
+
+  def filter_attributes_object(value, excluded_keys)
+    parsed = self.class.parse_attributes_object(value)
+    return value unless parsed
+
+    parsed.except(*excluded_keys, *excluded_keys.map(&:to_sym))
   end
 
   def external_conversation_push_event_data(conv_data)
@@ -747,12 +764,7 @@ class Message < ApplicationRecord
   end
 
   def message_attributes_hash(attributes)
-    attributes = JSON.parse(attributes) if attributes.is_a?(String)
-    return attributes.with_indifferent_access if attributes.respond_to?(:with_indifferent_access)
-
-    {}.with_indifferent_access
-  rescue JSON::ParserError
-    {}.with_indifferent_access
+    self.class.attributes_hash(attributes).with_indifferent_access
   end
 
   def bot_response?

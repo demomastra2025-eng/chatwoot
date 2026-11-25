@@ -133,7 +133,7 @@ class Captain::Playground::Scenario
 
       previous = data.fetch(key)
       data[key] = records.map do |record|
-        if (record['id']) && !previous.any? { |item| item['id'] == record['id'] }
+        if record['id'] && previous.none? { |item| item['id'] == record['id'] }
           raise ArgumentError, 'Synthetic record is not available in this session'
         end
 

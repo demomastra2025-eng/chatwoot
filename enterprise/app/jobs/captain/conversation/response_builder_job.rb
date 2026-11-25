@@ -290,27 +290,57 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   end
 
   def remember_pending_handoff_snapshot!(message)
-    marker = message&.additional_attributes.to_h[PENDING_POST_REPLY_HANDOFF_KEY]
-    return unless marker.is_a?(Hash)
+    marker = pending_handoff_marker_from(message&.additional_attributes)
+    return unless marker
 
     @pending_handoff_snapshot = { 'message_id' => message.id, 'marker' => marker.deep_dup }
+  end
+
+  def pending_handoff_marker_from(raw_attrs)
+    marker = Message.attributes_hash(raw_attrs)[PENDING_POST_REPLY_HANDOFF_KEY]
+    marker if marker.is_a?(Hash)
   end
 
   def hand_off_after_agent_reply
     return unless authorized_v2_handoff_after_reply?
 
     @current_handoff_token ||= pending_handoff_token_for(@created_outgoing_message)
-    process_action('v2_handoff_after_reply')
-    clear_pending_post_reply_handoff_marker!(@created_outgoing_message)
+    applied = process_action('v2_handoff_after_reply')
+    settle_or_retry_post_reply_handoff!(@created_outgoing_message, applied: applied)
   rescue Captain::Conversation::ControlGenerationStaleError => e
     Rails.logger.info("[CAPTAIN][RunFence] Skipped post-reply handoff conversation_id=#{@conversation.id}: #{e.message}")
-    clear_pending_post_reply_handoff_marker!(@created_outgoing_message)
+    settle_stale_post_reply_handoff!(@created_outgoing_message, e.message)
+  rescue PostReplyHandoffError
+    raise
   rescue StandardError => e
     log_error(e)
     next_step = apply_fallback_post_reply_handoff_transition!(@created_outgoing_message)
-    return if next_step == :settled
+    return clear_pending_post_reply_handoff_marker!(@created_outgoing_message) if next_step == :settled
 
     raise PostReplyHandoffError, e.message
+  end
+
+  def settle_or_retry_post_reply_handoff!(message, applied:)
+    return clear_pending_post_reply_handoff_marker!(message) if applied || !@conversation.reload.pending?
+    return false if handoff_turn_superseded?
+
+    raise PostReplyHandoffError, 'Post-reply handoff remained unapplied while conversation stayed pending'
+  end
+
+  def settle_stale_post_reply_handoff!(message, reason)
+    return clear_pending_post_reply_handoff_marker!(message) unless @conversation.reload.pending?
+    return false if handoff_turn_superseded?
+
+    raise PostReplyHandoffError, reason
+  end
+
+  def handoff_turn_superseded?
+    return true if Captain::Conversation::ControlService.human_response_after?(@conversation, @expected_last_message_id)
+    return false if @expected_last_message_id.blank?
+
+    latest_id = Captain::Conversation::ControlService.incoming_messages_scope(@conversation)
+                                                     .reorder(created_at: :desc, id: :desc).pick(:id)
+    latest_id.to_i > @expected_last_message_id.to_i
   end
 
   def apply_fallback_post_reply_handoff_transition!(message)
@@ -324,12 +354,10 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       return :retry_note
     end
 
-    clear_pending_post_reply_handoff_marker!(message)
-    :settled
+    @conversation.reload.pending? ? :unapplied : :settled
   rescue Captain::Conversation::ControlGenerationStaleError => e
     Rails.logger.info("[CAPTAIN][RunFence] Skipped fallback post-reply handoff conversation_id=#{@conversation.id}: #{e.message}")
-    clear_pending_post_reply_handoff_marker!(message)
-    :settled
+    @conversation.reload.pending? ? :unapplied : :settled
   rescue StandardError => e
     log_error(e)
     :retry_all
@@ -351,8 +379,11 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     scope = @conversation.messages.outgoing.where(private: false)
                          .where("#{attrs_sql} ? :key", key: PENDING_POST_REPLY_HANDOFF_KEY)
                          .reorder(id: :desc)
-    msg = scope.find { |candidate| matching_pending_post_reply_handoff?(candidate.additional_attributes.to_h[PENDING_POST_REPLY_HANDOFF_KEY]) }
-    msg ? [msg, msg.additional_attributes.to_h[PENDING_POST_REPLY_HANDOFF_KEY].to_h] : nil
+    scope.each do |candidate|
+      marker = pending_handoff_marker_from(candidate.additional_attributes)
+      return [candidate, marker.deep_dup] if matching_pending_post_reply_handoff?(marker)
+    end
+    nil
   end
 
   def fallback_snapshot_pending_handoff
@@ -387,14 +418,40 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
   def resume_pending_post_reply_handoff!
     message, marker = locate_pending_post_reply_handoff(reload: true)
+    return finish_already_completed_post_reply_handoff! if marker.blank?
+
     hydrate_context_from_pending_handoff_marker!(marker, message: message)
-    complete_pending_post_reply_handoff!(message, marker)
-    settle_resumed_post_reply_handoff!(message, result: true)
+    outcome = complete_pending_post_reply_handoff!(message, marker)
+    return finish_already_completed_post_reply_handoff! if outcome == :already_completed
+
+    finish_resumed_post_reply_handoff!(message, outcome: outcome)
   rescue Captain::Conversation::ControlGenerationStaleError => e
     Rails.logger.info("[CAPTAIN][RunFence] Skipped resumed post-reply handoff conversation_id=#{@conversation.id}: #{e.message}")
-    settle_resumed_post_reply_handoff!(message, result: false)
+    finish_stale_resumed_post_reply_handoff!(message, e.message)
+  rescue PostReplyHandoffError
+    raise
   rescue StandardError => e
     handle_resumed_post_reply_handoff_error!(e, message, marker)
+  end
+
+  def finish_already_completed_post_reply_handoff!
+    @pending_handoff_snapshot = nil
+    clear_buffer_state_if_current
+    true
+  end
+
+  def finish_resumed_post_reply_handoff!(message, outcome:)
+    return settle_resumed_post_reply_handoff!(message, result: true) if outcome == true || !@conversation.reload.pending?
+    return false if handoff_turn_superseded?
+
+    raise PostReplyHandoffError, 'Resumed post-reply handoff remained unapplied while conversation stayed pending'
+  end
+
+  def finish_stale_resumed_post_reply_handoff!(message, reason)
+    return settle_resumed_post_reply_handoff!(message, result: false) unless @conversation.reload.pending?
+    return false if handoff_turn_superseded?
+
+    raise PostReplyHandoffError, reason
   end
 
   def settle_resumed_post_reply_handoff!(message, result:)
@@ -405,12 +462,11 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
   def handle_resumed_post_reply_handoff_error!(error, message, marker)
     log_error(error)
-    fresh_marker = fresh_pending_handoff_marker(message, marker) || marker.to_h
+    fresh_marker = fresh_pending_handoff_marker(message, marker)
+    return finish_already_completed_post_reply_handoff! if fresh_marker.blank?
+
     next_step = fresh_marker['transition_applied'] == true ? :retry_note : apply_fallback_post_reply_handoff_transition!(message)
-    if next_step == :settled
-      clear_buffer_state_if_current
-      return false
-    end
+    return settle_resumed_post_reply_handoff!(message, result: false) if next_step == :settled
 
     raise PostReplyHandoffError, error.message
   end
@@ -434,17 +490,20 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   def pending_handoff_token_for(message)
     return unless message
 
-    marker = message.additional_attributes.to_h[PENDING_POST_REPLY_HANDOFF_KEY]
-    (marker.is_a?(Hash) && marker['handoff_token'].presence) || "msg:#{message.id}"
+    marker = pending_handoff_marker_from(message.additional_attributes)
+    (marker && marker['handoff_token'].presence) || "msg:#{message.id}"
   end
 
   def complete_pending_post_reply_handoff!(message, marker)
     @conversation.with_lock do
       active_marker = fresh_pending_handoff_marker(message, marker)
-      return if active_marker.blank?
+      next :already_completed if active_marker.blank?
 
       hydrate_context_from_pending_handoff_marker!(active_marker, message: message)
-      next complete_pending_handoff_note_only! if active_marker['transition_applied'] == true
+      if active_marker['transition_applied'] == true
+        complete_pending_handoff_note_only!
+        next true
+      end
 
       process_action('v2_handoff_after_reply')
     end
@@ -456,8 +515,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     attrs = Message.where(id: message.id).pick(:additional_attributes)
     return fallback_marker if attrs.nil? && !Message.exists?(id: message.id)
 
-    marker = attrs.to_h[PENDING_POST_REPLY_HANDOFF_KEY]
-    marker if marker.is_a?(Hash)
+    pending_handoff_marker_from(attrs)
   end
 
   def complete_pending_handoff_note_only!
@@ -516,7 +574,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     return unless message&.persisted?
 
     message.with_lock do
-      attrs = message.additional_attributes.to_h.deep_dup
+      attrs = Message.attributes_hash(message.additional_attributes).deep_dup
       next unless yield(attrs)
 
       message.update_columns(additional_attributes: attrs) # rubocop:disable Rails/SkipsModelValidations
@@ -530,9 +588,11 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     return if @conversation.blank?
 
     msg, marker = locate_pending_post_reply_handoff(reload: true)
+    return finish_already_completed_post_reply_handoff! if marker.blank? && !@conversation.reload.pending?
+
     hydrate_context_from_pending_handoff_marker!(marker, message: msg) if marker.present?
-    attempt_final_post_reply_handoff!(msg)
-    settle_or_escalate_exhausted_handoff!(msg, error)
+    outcome = attempt_final_post_reply_handoff!(msg, marker)
+    settle_or_escalate_exhausted_handoff!(msg, outcome, error)
   end
 
   def ensure_context_from_arguments!
@@ -545,29 +605,34 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     initialize_response_context(conv, kw[:buffer_token], kw[:expected_last_message_id], kw[:expected_control_generation])
   end
 
-  def attempt_final_post_reply_handoff!(msg)
-    apply_fallback_post_reply_handoff_transition!(msg) if @conversation.reload.pending?
-    return if @conversation.reload.pending? || @current_handoff_token.blank?
+  def attempt_final_post_reply_handoff!(msg, marker)
+    step = apply_fallback_post_reply_handoff_transition!(msg) if @conversation.reload.pending?
+    return :pending if @conversation.reload.pending?
+    return :settled unless final_handoff_note_required?(marker, step)
 
     @conversation.with_lock { complete_pending_handoff_note_only! }
+    :settled
   rescue StandardError => e
     log_error(e)
+    :note_failed
   end
 
-  def settle_or_escalate_exhausted_handoff!(msg, error)
-    if @conversation.reload.pending?
-      escalate_unapplied_post_reply_handoff!(error)
-    else
-      clear_pending_post_reply_handoff_marker!(msg)
-      clear_buffer_state_if_current
-    end
+  def final_handoff_note_required?(marker, step)
+    @current_handoff_token.present? && (marker.to_h['transition_applied'] == true || step == :retry_note)
   end
 
-  def escalate_unapplied_post_reply_handoff!(error)
-    err = error || PostReplyHandoffError.new('Post-reply handoff retries exhausted while conversation remained pending')
+  def settle_or_escalate_exhausted_handoff!(msg, outcome, error)
+    return escalate_unapplied_post_reply_handoff!(error, outcome) unless outcome == :settled
+
+    clear_pending_post_reply_handoff_marker!(msg)
+    clear_buffer_state_if_current
+  end
+
+  def escalate_unapplied_post_reply_handoff!(error, outcome)
+    err = error || PostReplyHandoffError.new("Post-reply handoff retries exhausted (#{outcome})")
     log_error(err)
     Rails.logger.error(
-      "[CAPTAIN][Handoff] Exhausted post-reply handoff while still pending conversation_id=#{@conversation.id}: #{err.class}: #{err.message}"
+      "[CAPTAIN][Handoff] Exhausted post-reply handoff (#{outcome}) conversation_id=#{@conversation.id}: #{err.class}: #{err.message}"
     )
     raise err
   end
@@ -720,7 +785,7 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
   def required_history_messages(scope)
     latest_inbound = scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
-    reply_id = latest_inbound&.content_attributes.to_h&.dig('in_reply_to')
+    reply_id = Message.attributes_hash(latest_inbound&.content_attributes)['in_reply_to']
     reply_message = scope.find_by(id: reply_id) if reply_id.present?
     [latest_inbound, reply_message]
   end
@@ -1497,11 +1562,12 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   end
 
   def message_agent_name_for_history(message)
-    explicit_agent_name = message.additional_attributes&.dig('agent_name').presence
+    attrs = Message.attributes_hash(message.additional_attributes)
+    explicit_agent_name = attrs['agent_name'].presence
     return explicit_agent_name if explicit_agent_name.present?
     return unless message.sender_type == 'Captain::Assistant'
 
-    inferred_agent_name_from_trace(message.additional_attributes&.dig('captain_trace')) || "assistant_#{message.sender_id}"
+    inferred_agent_name_from_trace(attrs['captain_trace']) || "assistant_#{message.sender_id}"
   end
 
   def display_agent_name_for(agent_name)
@@ -1791,8 +1857,9 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   def message_fence_attributes
     return {} if @expected_last_message_id.blank?
 
-    @message_fence_attributes ||= Message.where(id: @expected_last_message_id, conversation_id: @conversation.id)
-                                         .pick(:additional_attributes).to_h
+    @message_fence_attributes ||= Message.attributes_hash(
+      Message.where(id: @expected_last_message_id, conversation_id: @conversation.id).pick(:additional_attributes)
+    )
   end
 end
 # rubocop:enable Metrics/ClassLength
