@@ -95,23 +95,31 @@ class Message < ApplicationRecord
     SQL
   end
 
+  def self.uint32_jsonb_word_sql(word_expr, default_zero: false)
+    missing_clause = default_zero ? "WHEN w_val IS NULL OR w_val IN ('null'::jsonb, 'false'::jsonb) THEN 0::bigint" : ''
+    signed_expr = "CASE WHEN LENGTH(mag) <= 10 THEN (CASE WHEN is_neg AND mag <> '0' THEN ('-' || mag) ELSE mag END)::bigint END"
+    format(<<~'SQL'.squish, word: word_expr, missing_clause: missing_clause, signed_expr: signed_expr)
+      (SELECT CASE
+        %<missing_clause>s
+        WHEN jsonb_typeof(w_val) IN ('number', 'string') AND w_txt ~ '\A-?[0-9]+\Z' THEN (
+          SELECT CASE WHEN LENGTH(mag) <= 10 AND s_num BETWEEN -2147483648 AND 4294967295 THEN (s_num & 4294967295) END
+          FROM (
+            SELECT mag, (%<signed_expr>s) AS s_num
+            FROM (SELECT (LEFT(w_txt, 1) = '-') AS is_neg, COALESCE(NULLIF(LTRIM(LTRIM(w_txt, '-'), '0'), ''), '0') AS mag) norm_w
+          ) parsed_w
+        )
+      END FROM (SELECT %<word>s AS w_val, (%<word>s #>> '{}') AS w_txt) raw_w)
+    SQL
+  end
+
   def self.long_hash_timestamp_sql(val_expr)
-    low_val = "(#{val_expr} -> 'low')"
-    high_val = "(#{val_expr} -> 'high')"
-    low_txt = "(#{val_expr} ->> 'low')"
-    high_txt = "COALESCE(#{val_expr} ->> 'high', '0')"
-    format(<<~'SQL'.squish, low_val: low_val, high_val: high_val, low_txt: low_txt, high_txt: high_txt)
-      (CASE
-        WHEN jsonb_typeof(%<low_val>s) IN ('number', 'string') AND %<low_txt>s ~ '\A-?[0-9]{1,10}\Z'
-          AND (%<high_val>s IS NULL OR %<high_val>s = 'null'::jsonb
-               OR (jsonb_typeof(%<high_val>s) IN ('number', 'string') AND %<high_txt>s ~ '\A-?[0-9]{1,10}\Z'))
-        THEN (CASE
-          WHEN (%<low_txt>s::bigint) BETWEEN -2147483648 AND 4294967295
-            AND (%<high_txt>s::bigint) BETWEEN -2147483648 AND 4294967295
-          THEN ((((%<high_txt>s::bigint) & 4294967295)::numeric * 4294967296)
-                + (((%<low_txt>s::bigint) & 4294967295)::numeric))::text
-        END)
-      END)
+    low_sql = uint32_jsonb_word_sql("(#{val_expr} -> 'low')", default_zero: false)
+    high_sql = uint32_jsonb_word_sql("(#{val_expr} -> 'high')", default_zero: true)
+    format(<<~SQL.squish, low_sql: low_sql, high_sql: high_sql)
+      (SELECT CASE
+        WHEN low_u32 IS NOT NULL AND high_u32 IS NOT NULL
+        THEN ((high_u32::numeric * 4294967296) + low_u32::numeric)::text
+      END FROM (SELECT %<low_sql>s AS low_u32, %<high_sql>s AS high_u32) long_parts)
     SQL
   end
 
@@ -128,15 +136,15 @@ class Message < ApplicationRecord
 
   def self.parsed_attribute_epoch_sql(val_expr, now_epoch)
     min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
-    max_ts = now_epoch.to_i + 86_400
     ms_threshold = Whatsapp::ProviderTimestamp::MILLISECOND_THRESHOLD
-    norm_num = "CASE WHEN ABS(raw_ts::numeric) >= #{ms_threshold} THEN DIV(raw_ts::numeric, 1000) ELSE (raw_ts::numeric) END"
-    format(<<~'SQL'.squish, raw: attribute_raw_timestamp_sql(val_expr), norm_num: norm_num, min_ts: min_ts, max_ts: max_ts)
+    norm_num = "CASE WHEN trimmed_ts::numeric >= #{ms_threshold} THEN DIV(trimmed_ts::numeric, 1000) ELSE trimmed_ts::numeric END"
+    format(<<~'SQL'.squish, raw: attribute_raw_timestamp_sql(val_expr), norm_num: norm_num, min_ts: min_ts, max_ts: now_epoch.to_i + 86_400)
       (SELECT CASE
         WHEN raw_ts IS NULL OR REGEXP_REPLACE(raw_ts, '[[:space:]]+', '', 'g') = '' THEN NULL
         WHEN raw_ts ~ '\A[0-9]+\Z' THEN (
-          SELECT CASE WHEN norm_ts BETWEEN %<min_ts>d AND %<max_ts>d THEN norm_ts::double precision END
-          FROM (SELECT %<norm_num>s AS norm_ts) num_src
+          SELECT CASE WHEN LENGTH(trimmed_ts) <= 20 AND norm_ts BETWEEN %<min_ts>d AND %<max_ts>d THEN norm_ts::double precision END
+          FROM (SELECT trimmed_ts, (CASE WHEN LENGTH(trimmed_ts) <= 20 THEN (%<norm_num>s) END) AS norm_ts
+                FROM (SELECT COALESCE(NULLIF(LTRIM(raw_ts, '0'), ''), '0') AS trimmed_ts) trim_src) num_src
         )
         WHEN LOWER(BTRIM(raw_ts)) NOT IN ('epoch', 'today', 'tomorrow', 'yesterday', 'now', 'allballs')
           AND pg_input_is_valid(raw_ts, 'timestamptz') THEN (CASE
@@ -821,12 +829,36 @@ class Message < ApplicationRecord
       Rails.configuration.dispatcher.dispatch(
         REPLY_CREATED, Time.zone.now, waiting_since: conversation.waiting_since, message: self
       )
-      conversation.update(waiting_since: nil)
+      clear_conversation_waiting_since_atomically!
       return
     end
 
     # Bot responses also clear waiting_since (simpler than checking on next customer message)
-    conversation.update(waiting_since: nil) if bot_response? && !preserve_waiting_since
+    clear_conversation_waiting_since_atomically! if bot_response? && !preserve_waiting_since
+  end
+
+  def clear_conversation_waiting_since_atomically!
+    initial_waiting = conversation.waiting_since
+    now = Time.current
+    skew_at = clock_skew_clearable_waiting_since(initial_waiting, initial_waiting)
+    rows = clearable_waiting_since_scope(skew_at).update_all(waiting_since: nil, updated_at: now) # rubocop:disable Rails/SkipsModelValidations
+    return sync_preserved_conversation_waiting_since unless rows.positive?
+
+    apply_in_memory_conversation_changes({ waiting_since: nil, updated_at: now }, notify: true)
+  end
+
+  def clearable_waiting_since_scope(skew_at)
+    scope = Conversation.where(id: conversation.id).where.not(waiting_since: nil)
+    return scope if created_at.blank?
+    return scope.where('waiting_since <= ? OR waiting_since = ?', created_at, skew_at) if skew_at.present?
+
+    scope.where('waiting_since <= ?', created_at)
+  end
+
+  def sync_preserved_conversation_waiting_since
+    live_waiting = Conversation.uncached { Conversation.where(id: conversation.id).pick(:waiting_since) }
+    conversation.assign_attributes(waiting_since: live_waiting)
+    conversation.clear_attribute_changes([:waiting_since])
   end
 
   def clear_waiting_since_allowed?(waiting_since = conversation.waiting_since)
@@ -883,50 +915,98 @@ class Message < ApplicationRecord
     return false unless valid_first_reply?
 
     initial_waiting_since = conversation.waiting_since
-    claimed = false
+    applied_changes = nil
     Conversation.transaction do
       acquire_first_reply_advisory_lock!
-      current_first_reply, current_waiting_since = Conversation.where(id: conversation.id).pick(:first_reply_created_at, :waiting_since)
+      current_first_reply, current_waiting_since = locked_conversation_first_reply_state
       sync_in_memory_conversation_first_reply(current_first_reply, current_waiting_since)
       next if current_first_reply.present?
       next unless clear_waiting_since_allowed?(current_waiting_since) && !prior_eligible_first_reply_exists?
 
-      claimed = persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
+      applied_changes = persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
     end
-    claimed
+    finalize_conversation_update_side_effects(applied_changes) if applied_changes
+    !applied_changes.nil?
+  end
+
+  def locked_conversation_first_reply_state
+    Conversation.uncached { Conversation.where(id: conversation.id).pick(:first_reply_created_at, :waiting_since) }
   end
 
   def persist_claimed_first_reply!(current_waiting_since, initial_waiting_since)
-    clear_waiting = should_clear_claimed_waiting_since?(current_waiting_since, initial_waiting_since)
-    attrs = clear_waiting ? { first_reply_created_at: created_at, waiting_since: nil } : { first_reply_created_at: created_at }
-    return false unless conversation.update(attrs)
+    now = Time.current
+    skew_at = clock_skew_clearable_waiting_since(current_waiting_since, initial_waiting_since)
+    updated, final_waiting = execute_atomic_first_reply_update(now, skew_at)
+    return nil unless updated
 
-    clear_concurrent_older_waiting_since! if current_waiting_since.nil?
-    final_waiting = clear_waiting ? nil : Conversation.where(id: conversation.id).pick(:waiting_since)
-    sync_in_memory_conversation_first_reply(created_at, final_waiting)
-    true
+    sync_in_memory_conversation_first_reply(conversation.first_reply_created_at, final_waiting) if final_waiting.present?
+    apply_in_memory_conversation_changes(
+      { first_reply_created_at: created_at, waiting_since: final_waiting, updated_at: now },
+      notify: false
+    )
   end
 
-  def clear_concurrent_older_waiting_since!
-    scope = Conversation.where(id: conversation.id).where.not(waiting_since: nil)
-    scope = scope.where('waiting_since <= ?', created_at) if created_at.present?
-    scope.update_all(waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
+  def execute_atomic_first_reply_update(now, skew_at)
+    query = <<~SQL.squish
+      UPDATE conversations
+      SET first_reply_created_at = ?, waiting_since = #{atomic_waiting_since_case_sql(skew_at)}, updated_at = ?
+      WHERE id = ? AND first_reply_created_at IS NULL
+      RETURNING waiting_since
+    SQL
+    sql = self.class.send(:sanitize_sql_array, [query, created_at, now, conversation.id])
+    row = Conversation.uncached { Conversation.connection.select_one(sql) }
+    Conversation.connection.clear_query_cache
+    return [false, nil] if row.nil?
+
+    [true, Conversation.type_for_attribute(:waiting_since).deserialize(row['waiting_since'])]
   end
 
-  def should_clear_claimed_waiting_since?(current_waiting_since, initial_waiting_since)
-    return false if current_waiting_since.blank?
-    return true if created_at.blank? || current_waiting_since <= created_at
+  def atomic_waiting_since_case_sql(skew_at)
+    return 'NULL' if created_at.blank?
 
-    prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
+    if skew_at.present?
+      return self.class.send(:sanitize_sql_array,
+                             ['CASE WHEN waiting_since <= ? OR waiting_since = ? THEN NULL ELSE waiting_since END',
+                              created_at, skew_at])
+    end
+
+    self.class.send(:sanitize_sql_array, ['CASE WHEN waiting_since <= ? THEN NULL ELSE waiting_since END', created_at])
+  end
+
+  def apply_in_memory_conversation_changes(attrs, notify: true)
+    conversation.assign_attributes(attrs)
+    applied_changes = conversation.changes
+    conversation.send(:changes_applied)
+    finalize_conversation_update_side_effects(applied_changes) if notify && applied_changes.present?
+    applied_changes
+  end
+
+  def finalize_conversation_update_side_effects(applied_changes)
+    return if applied_changes.blank?
+
+    if conversation.send(:communication_threads_enabled?) && !conversation.skip_communication_thread_refresh
+      conversation.refresh_communication_thread!
+    end
+    conversation.dispatch_conversation_updated_event(applied_changes) unless conversation.send(:runtime_events_suppressed?)
+  end
+
+  def clock_skew_clearable_waiting_since(current_waiting_since, initial_waiting_since)
+    return if created_at.blank? || current_waiting_since.blank? || current_waiting_since <= created_at
+
+    current_waiting_since if prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
   end
 
   def prior_clock_skewed_incoming_waiting_since?(current_waiting_since, initial_waiting_since)
-    return false if id.blank? || initial_waiting_since.blank? || initial_waiting_since != current_waiting_since
+    return false if id.blank? || initial_waiting_since.blank? || !same_db_timestamp?(initial_waiting_since, current_waiting_since)
     return false if echo_or_imported_attributes?(content_attributes)
 
     skew_window = (current_waiting_since - 1.second)..(current_waiting_since + 1.second)
     conversation.messages.incoming.where('id < ?', id).exists?(created_at: skew_window) &&
       !conversation.messages.incoming.exists?(['id > ?', id])
+  end
+
+  def same_db_timestamp?(left, right)
+    left.present? && right.present? && left.to_i == right.to_i && left.usec == right.usec
   end
 
   def acquire_first_reply_advisory_lock!

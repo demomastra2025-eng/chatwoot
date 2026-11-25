@@ -14,6 +14,10 @@ class WhatsappWeb::PendingMessageRevokeCache
     [DEFAULT_TTL, (lookback_days + age_days).days.to_i].max.clamp(DEFAULT_TTL, MAX_TTL)
   end
 
+  def self.revoked?(inbox_id:, source_id:, account_id: nil)
+    new(inbox_id: inbox_id, source_id: source_id, account_id: account_id).peek.present?
+  end
+
   def write
     return if inbox_id.blank? || normalized_source_id.blank?
 

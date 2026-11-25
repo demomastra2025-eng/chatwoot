@@ -18,7 +18,7 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
 
   def backfill(channel_id, source_id, record_payload, attempt_number)
     channel = eligible_channel(channel_id)
-    return if channel.blank?
+    return if channel.blank? || source_revoked?(channel, source_id)
 
     message = find_backfill_message(channel, source_id, record_payload, attempt_number)
     return if message.blank?
@@ -37,6 +37,8 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
   end
 
   def find_backfill_message(channel, source_id, record_payload, attempt_number)
+    return if source_revoked?(channel, source_id)
+
     message = Message.find_by(source_id: source_id.to_s, inbox_id: channel.inbox.id)
     return retry_later(channel, source_id, record_payload, attempt_number) && nil if message.blank?
 
@@ -156,6 +158,10 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
     WhatsappWeb::MessageSoftDeleteService.revoked_for?(message)
   end
 
+  def source_revoked?(channel, source_id)
+    WhatsappWeb::MessageSoftDeleteService.revoked?(inbox_id: channel.inbox.id, account_id: channel.account_id, source_id: source_id)
+  end
+
   def attach_provider_media!(context, attachment_payload, provider_payload)
     payload = provider_payload.to_h.deep_symbolize_keys
     media_kind = attachment_payload[:media_kind]
@@ -183,16 +189,16 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
   end
 
   def file_from_provider_payload(provider_payload, attachment_payload)
-    tempfile = Tempfile.new(['whatsapp-web-media-backfill', File.extname(attachment_payload[:file_name].to_s)])
-    tempfile.binmode
-    tempfile.write(Base64.decode64(provider_payload[:base64]))
-    tempfile.rewind
-    tempfile.define_singleton_method(:original_filename) { attachment_payload[:file_name] }
-    tempfile.define_singleton_method(:content_type) { attachment_payload[:mimetype] }
-    tempfile
+    Tempfile.new(['whatsapp-web-media-backfill', File.extname(attachment_payload[:file_name].to_s)]).tap do |tf|
+      tf.binmode && tf.write(Base64.decode64(provider_payload[:base64])) && tf.rewind
+      tf.define_singleton_method(:original_filename) { attachment_payload[:file_name] }
+      tf.define_singleton_method(:content_type) { attachment_payload[:mimetype] }
+    end
   end
 
   def retry_later(channel, source_id, record_payload, attempt_number)
+    return if source_revoked?(channel, source_id)
+
     if attempt_number.to_i < MAX_ATTEMPTS
       return self.class.set(wait: RETRY_DELAY).perform_later(channel.id, source_id.to_s, record_payload.to_h.deep_stringify_keys,
                                                              attempt_number.to_i + 1)
@@ -202,18 +208,14 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
   end
 
   def extract_attachment_payload(record)
-    node_info = WhatsappWeb::MediaMimeNormalizer.extract_media_node(record)
-    return {} if node_info.blank?
+    node, media_kind = WhatsappWeb::MediaMimeNormalizer.extract_media_node(record)&.values_at(:node, :media_kind)
+    return {} if node.blank?
 
-    node = node_info[:node]
-    media_kind = node_info[:media_kind]
     raw_name = node[:fileName] || node[:name]
-    normalized_mime = WhatsappWeb::MediaMimeNormalizer.normalize_mime_type(node[:mimetype], filename: raw_name, media_kind: media_kind)
-
-    file_type = WhatsappWeb::MediaMimeNormalizer.file_type_for(media_kind: media_kind, mime_type: normalized_mime).to_sym
-    file_name = WhatsappWeb::MediaMimeNormalizer.sanitize_filename(raw_name, mime_type: normalized_mime, media_kind: media_kind)
-    { media_kind: media_kind, raw_file_name: raw_name, raw_mimetype: node[:mimetype],
-      file_type: file_type, file_name: file_name, mimetype: normalized_mime }
+    mime = WhatsappWeb::MediaMimeNormalizer.normalize_mime_type(node[:mimetype], filename: raw_name, media_kind: media_kind)
+    { media_kind: media_kind, raw_file_name: raw_name, raw_mimetype: node[:mimetype], mimetype: mime,
+      file_type: WhatsappWeb::MediaMimeNormalizer.file_type_for(media_kind: media_kind, mime_type: mime).to_sym,
+      file_name: WhatsappWeb::MediaMimeNormalizer.sanitize_filename(raw_name, mime_type: mime, media_kind: media_kind) }
   end
 
   def provider_attachment_available?(provider_payload)

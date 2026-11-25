@@ -201,7 +201,7 @@ RSpec.describe WhatsappWeb::IncomingEventService do
 
       expect(persisted.reload.content).to eq(I18n.t('conversations.messages.deleted'))
       expect(persisted.content_attributes['deleted']).to be(true)
-      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RACEREVOKE01').peek).to be_nil
+      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RACEREVOKE01').peek).to eq('1')
     end
 
     it 'preserves pending revoke tombstone if soft_delete! deadlocks so retry still deletes the message' do
@@ -225,7 +225,7 @@ RSpec.describe WhatsappWeb::IncomingEventService do
 
       persisted = channel.inbox.messages.find_by!(source_id: '3EB0RETRYREVOKE02')
       expect(persisted.content_attributes['deleted']).to be(true)
-      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RETRYREVOKE02').peek).to be_nil
+      expect(WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: '3EB0RETRYREVOKE02').peek).to eq('1')
     end
 
     it 'applies pending revoke on OutgoingEchoJob retry when postcommit soft_delete! deadlocks after echo commit' do
@@ -260,7 +260,7 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       Channels::WhatsappWeb::OutgoingEchoJob.perform_now(channel.id, echo_payload)
       expect(persisted.reload.content).to eq(I18n.t('conversations.messages.deleted'))
       expect(persisted.content_attributes['deleted']).to be(true)
-      expect(cache.peek).to be_nil
+      expect(cache.peek).to eq('1')
     end
   end
 end

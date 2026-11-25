@@ -317,4 +317,55 @@ RSpec.describe Channels::WhatsappWeb::MediaAttachmentBackfillJob do
   ensure
     fixture[:tempfile].close!
   end
+
+  it 'R5 P2-2a: enqueues zero retries and makes zero provider calls when a revoke tombstone exists without a Message row' do
+    missing_source_id = 'REVOKED_BEFORE_MESSAGE_ROW_1'
+    WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: missing_source_id)
+    expect(Message.find_by(inbox_id: channel.inbox.id, source_id: missing_source_id)).to be_nil
+    expect(WhatsappWeb::PendingMessageRevokeCache.revoked?(inbox_id: channel.inbox.id, source_id: missing_source_id)).to be(true)
+
+    provider_calls = 0
+    provider_service = instance_double(WhatsappWeb::Providers::EvolutionService)
+    allow(provider_service).to receive(:fetch_message_by_source_id) { provider_calls += 1 }
+    allow(provider_service).to receive(:fetch_message_media) { provider_calls += 1 }
+    allow(Down).to receive(:download) { provider_calls += 1 }
+    allow(WhatsappWeb::MediaDecryptor).to receive(:decrypt_remote_media) { provider_calls += 1 }
+    allow(WhatsappWeb::Providers::EvolutionService).to receive(:new).and_return(provider_service)
+
+    expect do
+      described_class.perform_now(
+        channel.id, missing_source_id,
+        { 'key' => { 'id' => missing_source_id, 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => false } }, 1
+      )
+    end.not_to have_enqueued_job(described_class)
+
+    expect(provider_calls).to eq(0)
+  end
+
+  it 'R5 P2-2b: enqueues zero retries when revoke tombstone lands right after missing Message lookup before retry_later' do
+    missing_source_id = 'REVOKED_DURING_MISSING_LOOKUP_2'
+    provider_calls = 0
+    allow(WhatsappWeb::Providers::EvolutionService).to receive(:new) do
+      provider_calls += 1
+      instance_double(WhatsappWeb::Providers::EvolutionService)
+    end
+    allow(Message).to receive(:find_by).and_wrap_original do |orig, *args|
+      res = orig.call(*args)
+      if args.first.is_a?(Hash) && args.first[:source_id] == missing_source_id
+        WhatsappWeb::PendingMessageRevokeCache.new(
+          inbox_id: channel.inbox.id, account_id: channel.account_id, source_id: missing_source_id
+        ).write
+      end
+      res
+    end
+
+    expect do
+      described_class.perform_now(
+        channel.id, missing_source_id,
+        { 'key' => { 'id' => missing_source_id, 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => false } }, 1
+      )
+    end.not_to have_enqueued_job(described_class)
+
+    expect(provider_calls).to eq(0)
+  end
 end

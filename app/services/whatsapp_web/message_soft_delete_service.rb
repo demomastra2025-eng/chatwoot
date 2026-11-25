@@ -22,12 +22,11 @@ class WhatsappWeb::MessageSoftDeleteService
     return false if inbox_id.blank? || normalized_source_id.blank?
     return true if deleted_attributes?(message&.content_attributes)
 
-    cache = WhatsappWeb::PendingMessageRevokeCache.new(
+    return true if WhatsappWeb::PendingMessageRevokeCache.revoked?(
       inbox_id: inbox_id,
       account_id: account_id,
       source_id: normalized_source_id
     )
-    return true if cache.peek.present?
 
     deleted_message_in_db?(inbox_id, normalized_source_id)
   end

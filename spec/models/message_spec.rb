@@ -2048,5 +2048,126 @@ RSpec.describe Message do
       expect(fresh_conv.first_reply_created_at).to eq(reply_time)
       expect(fresh_conv.waiting_since).to eq(later_wait_at)
     end
+
+    it 'R5 P2-1b: preserves concurrent later waiting_since > created_at when initial waiting_since was non-nil T-10s on first and next replies' do
+      agent = create(:user, account: account, role: :agent)
+      reply_time = Time.current.change(usec: 0)
+      earlier_wait = reply_time - 10.seconds
+      later_wait = reply_time + 10.seconds
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: earlier_wait) # rubocop:disable Rails/SkipsModelValidations
+
+      reply = create(:message, account: account, inbox: inbox, conversation: Conversation.find(conv.id), created_at: reply_time,
+                               message_type: :outgoing, sender: agent, content: 'First reply', skip_runtime_events: true, skip_send_reply: true)
+      stale_conv = reply.conversation
+      cached_inbox = stale_conv.inbox
+      allow(stale_conv).to receive(:reload).and_call_original
+      allow(reply).to receive(:persist_claimed_first_reply!).and_wrap_original do |orig, *args|
+        Conversation.where(id: conv.id).update_all(waiting_since: later_wait) # rubocop:disable Rails/SkipsModelValidations
+        orig.call(*args)
+      end
+
+      expect(reply.send(:claim_first_reply!)).to be(true)
+      expect(stale_conv).not_to have_received(:reload)
+      expect(stale_conv.inbox).to be(cached_inbox)
+      expect(Conversation.find(conv.id)).to have_attributes(first_reply_created_at: reply_time, waiting_since: later_wait)
+
+      Conversation.where(id: conv.id).update_all(waiting_since: earlier_wait) # rubocop:disable Rails/SkipsModelValidations
+      stale_next = Conversation.find(conv.id)
+      Conversation.where(id: conv.id).update_all(waiting_since: later_wait) # rubocop:disable Rails/SkipsModelValidations
+      create(:message, account: account, inbox: inbox, conversation: stale_next, created_at: reply_time,
+                       message_type: :outgoing, sender: agent, content: 'Second reply', skip_send_reply: true)
+      expect(Conversation.find(conv.id).waiting_since).to eq(later_wait)
+    end
+
+    it 'R5 P2-3: matches Ruby and PG16 eligibility on Protobuf Long low/high strings with leading zeros and 32-bit bounds in 1 SELECT' do
+      operator = create(:user, account: account, role: :agent)
+      now = Time.zone.parse('2026-11-25 03:00:00 UTC')
+      fresh_sec = (now - 2.minutes).to_i
+      long_cases = [
+        { low: '00001700000000', high: 0 },
+        { low: '00001700000000', high: '000000000000' },
+        { low: '00001700000000' },
+        { low: "0000#{fresh_sec}", high: '000000000000' },
+        { low: '00003487918080', high: '00000000000395' },
+        { low: '-0000807049216', high: '00000000000395' },
+        { low: '000000000000', high: '000000000000' },
+        { low: '-000000000000', high: '-000000000000' },
+        { low: '00004294967295', high: '000000000000' },
+        { low: '00004294967296', high: '000000000000' },
+        { low: '00001700000000', high: '00004294967296' },
+        { low: '-00002147483648', high: '000000000000' },
+        { low: '-00002147483649', high: '000000000000' },
+        { low: "#{'0' * 1000}1700000000", high: "#{'0' * 1000}0" },
+        { low: '9' * 1000, high: 0 },
+        { low: '0000170000abc', high: 0 }
+      ]
+
+      travel_to(now) do
+        mismatches = long_cases.filter_map do |long_ts|
+          attrs = { external_echo: true, external_created_at: long_ts, whatsapp_ingested_at: now.iso8601 }
+          conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+          prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing,
+                                   sender: nil, content: 'Prior Long', content_attributes: attrs,
+                                   created_at: now - 1.minute, skip_runtime_events: true, skip_send_reply: true)
+          probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now)
+          selects = []
+          sub = ->(*, payload) { selects << payload[:sql] if payload[:name] != 'SCHEMA' && payload[:sql].to_s.start_with?('SELECT') }
+          sql_val = ActiveSupport::Notifications.subscribed(sub, 'sql.active_record') { probe.send(:prior_eligible_first_reply_exists?) }
+          ruby_val = prior.send(:first_reply_eligible_message?)
+          [long_ts, ruby_val, sql_val, selects.size] if ruby_val != sql_val || selects.size != 1
+        end
+
+        expect(mismatches).to be_empty
+        expect(Whatsapp::ProviderTimestamp.normalize({ low: '00001700000000', high: '000000000000' }, now: now)).to eq(1_700_000_000)
+      end
+    end
+  end
+
+  context 'with real 2-connection PG16 commits for waiting_since concurrency' do
+    self.use_transactional_tests = false
+
+    it 'R5 P2-1a: preserves concurrent Session 2 waiting_since=T+10s when Session 1 starts from non-nil waiting_since=T-10s' do
+      acc = create(:account)
+      inb = create(:inbox, account: acc)
+      con = create(:contact, account: acc)
+      ci = create(:contact_inbox, contact: con, inbox: inb)
+      agent = create(:user, account: acc, role: :agent)
+      reply_time = Time.current.change(usec: 0)
+      earlier_wait = reply_time - 10.seconds
+      later_wait = reply_time + 10.seconds
+      conv = create(:conversation, account: acc, inbox: inb, contact: con, contact_inbox: ci)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: earlier_wait) # rubocop:disable Rails/SkipsModelValidations
+
+      session1_conv = Conversation.find(conv.id)
+      cached_inbox = session1_conv.inbox
+      allow(session1_conv).to receive(:reload).and_call_original
+      reply = create(:message, account: acc, inbox: inb, conversation: session1_conv, created_at: reply_time,
+                               message_type: :outgoing, sender: agent, content: 'Session 1 reply',
+                               skip_runtime_events: true, skip_send_reply: true)
+      session1_pid = Conversation.connection.select_value('SELECT pg_backend_pid()')
+      session2_pid = nil
+
+      allow(reply).to receive(:execute_atomic_first_reply_update).and_wrap_original do |orig, *args|
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do |conn|
+            session2_pid = conn.select_value('SELECT pg_backend_pid()')
+            Conversation.where(id: conv.id).update_all(waiting_since: later_wait) # rubocop:disable Rails/SkipsModelValidations
+          end
+        end.value
+        orig.call(*args)
+      end
+
+      expect(Conversation.cache { reply.send(:claim_first_reply!) }).to be(true)
+      expect(session2_pid).not_to eq(session1_pid)
+      expect(session1_conv).not_to have_received(:reload)
+      expect(session1_conv.inbox).to be(cached_inbox)
+      expect(session1_conv.waiting_since).to eq(later_wait)
+      expect(Conversation.uncached { Conversation.find(conv.id) }).to have_attributes(
+        first_reply_created_at: reply_time, waiting_since: later_wait
+      )
+    ensure
+      acc&.destroy!
+    end
   end
 end
