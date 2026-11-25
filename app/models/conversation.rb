@@ -506,6 +506,7 @@ class Conversation < ApplicationRecord
     obj_from_db = self.class.find(id)
     self[:display_id] = obj_from_db[:display_id]
     self[:uuid] = obj_from_db[:uuid]
+    clear_attribute_changes(%w[display_id uuid])
   end
 
   def runtime_events_suppressed?
