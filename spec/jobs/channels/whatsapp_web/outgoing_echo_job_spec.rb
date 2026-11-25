@@ -83,4 +83,43 @@ RSpec.describe Channels::WhatsappWeb::OutgoingEchoJob do
 
     expect(channel.inbox.messages.where("source_id LIKE 'job-bad-ts-%'")).to be_empty
   end
+
+  it 'R3 P2-5: preserves nested messageTimestamp across routing, OutgoingEchoJob, IncomingMessageService, and waiting_since check' do
+    channel = create(:channel_whatsapp_web, conversation_pending: false)
+    channel.update!(created_at: 2.days.ago)
+    now = Time.current.change(usec: 0)
+    echo_ts = (now - 90.seconds).to_i
+    customer_ts = (now - 30.seconds).to_i
+
+    travel_to(now) do
+      WhatsappWeb::IncomingMessageService.new(
+        inbox: channel.inbox,
+        params: {
+          key: { id: 'r3-p2-5-in', remoteJid: '15553334444@s.whatsapp.net', fromMe: false },
+          messageTimestamp: customer_ts,
+          message: { conversation: 'Newer customer message' }
+        }
+      ).perform
+
+      mixed_data = {
+        'key' => { 'id' => 'r3-p2-5-mixed-echo', 'remoteJid' => '15553334444@s.whatsapp.net', 'fromMe' => true },
+        'messageTimestamp' => {},
+        'message' => { 'messageTimestamp' => echo_ts, 'conversation' => 'Earlier phone echo with empty top ts' }
+      }
+      event_service = WhatsappWeb::IncomingEventService.new(
+        channel: channel,
+        payload: { 'event' => 'messages.upsert', 'data' => mixed_data }
+      )
+      expect(event_service.send(:upsert_message_time).to_i).to eq(echo_ts)
+
+      perform_enqueued_jobs { event_service.perform }
+
+      echo_msg = channel.inbox.messages.find_by!(source_id: 'r3-p2-5-mixed-echo')
+      conv = Conversation.find(echo_msg.conversation_id)
+      expect(echo_msg.created_at.to_i).to eq(echo_ts)
+      expect(echo_msg.content_attributes['external_created_at']).to eq(Time.zone.at(echo_ts).iso8601)
+      expect(conv.waiting_since.to_i).to eq(customer_ts)
+      expect(conv.first_reply_created_at).to be_nil
+    end
+  end
 end

@@ -14,6 +14,14 @@ class Whatsapp::ProviderTimestamp
       timestamp
     end
 
+    def normalize_any(*values, now: Time.current)
+      values.each do |value|
+        normalized = normalize(value, now: now)
+        return normalized if normalized.present?
+      end
+      nil
+    end
+
     def time(value, now: Time.current)
       timestamp = normalize(value, now: now)
       Time.zone.at(timestamp) if timestamp.present?
@@ -21,11 +29,39 @@ class Whatsapp::ProviderTimestamp
       nil
     end
 
+    def time_any(*values, now: Time.current)
+      timestamp = normalize_any(*values, now: now)
+      Time.zone.at(timestamp) if timestamp.present?
+    rescue ArgumentError, RangeError
+      nil
+    end
+
+    def record_candidates(record)
+      return [] unless record.is_a?(Hash)
+
+      candidates = []
+      append_hash_candidate(candidates, record, :timestamp)
+      append_hash_candidate(candidates, record, :messageTimestamp)
+      nested = hash_entry_value(record, :message)
+      append_hash_candidate(candidates, nested, :messageTimestamp) if nested.is_a?(Hash)
+      candidates
+    end
+
     def invalid_supplied?(value, now: Time.current)
       !value.nil? && value != '' && normalize(value, now: now).nil?
     end
 
     private
+
+    def append_hash_candidate(candidates, hash, key)
+      return unless hash.key?(key) || hash.key?(key.to_s)
+
+      candidates << hash_entry_value(hash, key)
+    end
+
+    def hash_entry_value(hash, key)
+      hash.key?(key) ? hash[key] : hash[key.to_s]
+    end
 
     def extract_raw_value(value)
       return extract_long_hash_value(value) if value.is_a?(Hash)

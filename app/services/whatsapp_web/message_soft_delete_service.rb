@@ -3,28 +3,45 @@ class WhatsappWeb::MessageSoftDeleteService
     normalized_source_id = source_id.to_s.strip
     return if inbox.blank? || normalized_source_id.blank?
 
-    # Write tombstone before DB lookup so concurrent OutgoingEchoJob cannot commit an undeleted message unobserved.
-    cache = WhatsappWeb::PendingMessageRevokeCache.new(
+    # Write durable tombstone before DB lookup so concurrent workers cannot commit or fetch media unobserved.
+    WhatsappWeb::PendingMessageRevokeCache.new(
       inbox_id: inbox.id,
+      account_id: inbox.account_id,
       source_id: normalized_source_id,
       ttl: WhatsappWeb::PendingMessageRevokeCache.ttl_for(inbox)
-    )
-    cache.write
+    ).write
 
     message = Message.find_by(source_id: normalized_source_id, inbox_id: inbox.id)
     return nil if message.blank?
 
-    soft_delete!(message).tap { cache.consume }
+    soft_delete!(message)
   end
 
-  def self.apply_pending_revoke!(message, consume: false)
+  def self.revoked?(inbox_id:, source_id:, account_id: nil, message: nil)
+    normalized_source_id = source_id.to_s.strip
+    return false if inbox_id.blank? || normalized_source_id.blank?
+    return true if deleted_attributes?(message&.content_attributes)
+
+    cache = WhatsappWeb::PendingMessageRevokeCache.new(
+      inbox_id: inbox_id,
+      account_id: account_id,
+      source_id: normalized_source_id
+    )
+    return true if cache.peek.present?
+
+    deleted_message_in_db?(inbox_id, normalized_source_id)
+  end
+
+  def self.revoked_for?(message)
     return false if message.blank? || message.inbox_id.blank? || message.source_id.blank?
 
-    cache = WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: message.inbox_id, source_id: message.source_id)
-    return false if cache.peek.blank?
+    revoked?(inbox_id: message.inbox_id, account_id: message.account_id, source_id: message.source_id, message: message)
+  end
+
+  def self.apply_pending_revoke!(message, **_options)
+    return false unless revoked_for?(message)
 
     soft_delete!(message)
-    cache.consume if consume
     true
   end
 
@@ -37,6 +54,22 @@ class WhatsappWeb::MessageSoftDeleteService
     end
     message
   end
+
+  def self.deleted_message_in_db?(inbox_id, normalized_source_id)
+    attrs = Message.where(inbox_id: inbox_id, source_id: normalized_source_id).pick(:content_attributes)
+    deleted_attributes?(attrs)
+  end
+  private_class_method :deleted_message_in_db?
+
+  def self.deleted_attributes?(raw_attrs)
+    attrs = raw_attrs.is_a?(String) ? JSON.parse(raw_attrs) : raw_attrs
+    return false unless attrs.is_a?(Hash)
+
+    ActiveModel::Type::Boolean.new.cast(attrs['deleted'] || attrs[:deleted]) == true
+  rescue JSON::ParserError
+    false
+  end
+  private_class_method :deleted_attributes?
 
   def self.purge_attachments!(message)
     return false unless message.attachments.any?

@@ -180,15 +180,19 @@ class WhatsappWeb::IncomingEventService
   end
 
   def event_name
-    @event_name ||= payload[:event].to_s
+    @event_name ||= (payload[:event] || payload['event']).to_s
+  end
+
+  def raw_event_data
+    payload.key?(:data) ? payload[:data] : payload['data']
   end
 
   def event_data
-    @event_data ||= payload[:data].is_a?(Hash) ? payload[:data].to_h.deep_symbolize_keys : {}
+    @event_data ||= raw_event_data.is_a?(Hash) ? raw_event_data.to_h.deep_symbolize_keys : {}
   end
 
   def event_records
-    @event_records ||= Array.wrap(payload[:data]).map { |entry| entry.to_h.deep_symbolize_keys }
+    @event_records ||= Array.wrap(raw_event_data).map { |entry| entry.to_h.deep_symbolize_keys }
   end
 
   def message_update_records
@@ -326,20 +330,15 @@ class WhatsappWeb::IncomingEventService
   end
 
   def append_upsert_sync?
-    (event_data[:upsertType] || payload[:upsertType]).to_s == 'append'
+    (event_data[:upsertType] || payload[:upsertType] || payload['upsertType']).to_s == 'append'
   end
 
   def upsert_message_time
-    Whatsapp::ProviderTimestamp.time(event_data[:messageTimestamp]) ||
-      Whatsapp::ProviderTimestamp.time(nested_upsert_timestamp)
+    Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(event_data))
   end
 
   def supplied_upsert_timestamp?
-    !event_data[:messageTimestamp].nil? || !nested_upsert_timestamp.nil?
-  end
-
-  def nested_upsert_timestamp
-    event_data[:message].is_a?(Hash) ? event_data[:message][:messageTimestamp] : nil
+    Whatsapp::ProviderTimestamp.record_candidates(event_data).any? { |value| !value.nil? }
   end
 
   def stale_upsert_message_time?(msg_time)
@@ -360,7 +359,7 @@ class WhatsappWeb::IncomingEventService
   end
 
   def process_message_delete
-    WhatsappWeb::ProviderPayloadNormalizer.extract_delete_source_ids(payload[:data]).each do |source_id|
+    WhatsappWeb::ProviderPayloadNormalizer.extract_delete_source_ids(raw_event_data).each do |source_id|
       soft_delete_message_by_source_id!(source_id)
     end
   end
@@ -795,7 +794,7 @@ class WhatsappWeb::IncomingEventService
     nested_ts = update[:update].is_a?(Hash) ? update[:update][:messageTimestamp] : nil
     return false if update[:messageTimestamp].nil? && nested_ts.nil?
 
-    update_time = Whatsapp::ProviderTimestamp.time(update[:messageTimestamp]) || Whatsapp::ProviderTimestamp.time(nested_ts)
+    update_time = Whatsapp::ProviderTimestamp.time_any(update[:messageTimestamp], nested_ts)
     return true if update_time.blank?
 
     update_time < LIVE_BACKFILL_MAX_AGE.ago || pre_channel_message_time?(update_time)

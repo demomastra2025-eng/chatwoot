@@ -92,7 +92,7 @@ class WhatsappWeb::HistoryImportService
     return if source_id.blank?
 
     existing = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
-    WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(existing, consume: false) if existing.present?
+    WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(existing) if existing.present?
     nil
   end
 
@@ -100,12 +100,26 @@ class WhatsappWeb::HistoryImportService
     raw_text = extract_text(record)
     raw_attachment = extract_attachment_payload(record)
     return revoked_payload_context(raw_text, raw_attachment) if pending_revoke?(source_id)
+    return handle_existing_history_message(source_id) if duplicate_message?(source_id)
 
     attachment_file = prepare_attachment_file(raw_attachment, source_id: source_id, record: record)
+    return cleanup_and_revoked_context(attachment_file, raw_text, raw_attachment) if pending_revoke?(source_id)
+    return cleanup_and_existing_message(attachment_file, source_id) if duplicate_message?(source_id)
+
     content = resolve_content(raw_text, attachment_payload: raw_attachment, attachment_file: attachment_file)
     return if skip_empty_history_record?(record, content: content, attachment_payload: raw_attachment, attachment_file: attachment_file)
 
     { content: content, attachment_payload: raw_attachment, attachment_file: attachment_file, revoked: false }
+  end
+
+  def cleanup_and_revoked_context(attachment_file, raw_text, raw_attachment)
+    attachment_file.close! if attachment_file.respond_to?(:close!)
+    revoked_payload_context(raw_text, raw_attachment)
+  end
+
+  def cleanup_and_existing_message(attachment_file, source_id)
+    attachment_file.close! if attachment_file.respond_to?(:close!)
+    handle_existing_history_message(source_id)
   end
 
   def revoked_payload_context(raw_text, raw_attachment)
@@ -149,7 +163,7 @@ class WhatsappWeb::HistoryImportService
     return if revoked
 
     if pending_revoke?(source_id)
-      WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: false)
+      WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message)
       return
     end
 
@@ -339,18 +353,26 @@ class WhatsappWeb::HistoryImportService
   end
 
   def prepare_attachment_file(attachment_payload, source_id:, record:)
-    return if attachment_payload.blank? || attachment_payload[:kind] == :location
-    return if WhatsappWeb::HistoryMediaPolicy.deferred?(message_time_for(record))
+    return if skip_history_media_preparation?(attachment_payload, source_id: source_id, record: record)
 
-    attachment_file = file_from_base64_payload(attachment_payload)
-    return attachment_file if attachment_file.present?
+    file_from_base64_payload(attachment_payload) || fetch_history_attachment_file(record, attachment_payload, source_id)
+  rescue StandardError => e
+    Rails.logger.warn("[WHATSAPP WEB] Failed to import history attachment #{source_id}: #{e.message}")
+    nil
+  end
+
+  def skip_history_media_preparation?(attachment_payload, source_id:, record:)
+    attachment_payload.blank? ||
+      attachment_payload[:kind] == :location ||
+      abort_media_fetch?(source_id) ||
+      WhatsappWeb::HistoryMediaPolicy.deferred?(message_time_for(record))
+  end
+
+  def fetch_history_attachment_file(record, attachment_payload, source_id)
     return prepare_provider_first_history_file(record, attachment_payload, source_id) if provider_first_history?(record, attachment_payload)
 
     download_remote_attachment(attachment_payload, source_id: source_id, record: record) ||
       download_provider_attachment(record, attachment_payload, source_id: source_id)[:file]
-  rescue StandardError => e
-    Rails.logger.warn("[WHATSAPP WEB] Failed to import history attachment #{source_id}: #{e.message}")
-    nil
   end
 
   def provider_first_history?(record, attachment_payload)
@@ -381,9 +403,11 @@ class WhatsappWeb::HistoryImportService
   end
 
   def decrypt_encrypted_history_attachment(record, source_id, provider_result = {})
+    return if abort_media_fetch?(source_id)
+
     raw_meta = WhatsappWeb::MediaDecryptor.extract_encryption_metadata(record: record)
     meta = merged_history_encryption_metadata(record, raw_meta, provider_result)
-    return if meta[:url].blank? || meta[:media_key].blank?
+    return if meta[:url].blank? || meta[:media_key].blank? || abort_media_fetch?(source_id)
 
     WhatsappWeb::MediaDecryptor.decrypt_remote_media(url: meta[:url], media_key: meta[:media_key], metadata: meta)
   rescue WhatsappWeb::MediaDecryptor::DecryptionError, Down::Error => e
@@ -416,7 +440,7 @@ class WhatsappWeb::HistoryImportService
 
   def download_remote_attachment(attachment_payload, source_id:, record: nil, fallback: false)
     media_url = attachment_payload[:media_url]
-    return if media_url.blank? || encrypted_history_attachment?(record, attachment_payload)
+    return if media_url.blank? || abort_media_fetch?(source_id) || encrypted_history_attachment?(record, attachment_payload)
 
     file = reject_encrypted_history_download(Down.download(media_url), media_url, source_id)
     return if file.blank?
@@ -508,6 +532,8 @@ class WhatsappWeb::HistoryImportService
   end
 
   def fetch_provider_attachment_payload(record, source_id:, refreshed: false)
+    return if abort_media_fetch?(source_id)
+
     channel.provider_service.fetch_message_media(record: record)
   rescue StandardError => e
     stage = refreshed ? 'refreshed provider media fetch' : 'provider media fetch'
@@ -546,6 +572,8 @@ class WhatsappWeb::HistoryImportService
   def refetch_provider_message(record)
     key = record[:key].to_h.deep_symbolize_keys
     source_id = key[:id].to_s
+    return if abort_media_fetch?(source_id)
+
     remote_jid = provider_lookup_remote_jid(key)
     from_me = ActiveModel::Type::Boolean.new.cast(key[:fromMe])
 
@@ -650,8 +678,7 @@ class WhatsappWeb::HistoryImportService
   end
 
   def record_normalized_timestamp(record)
-    Whatsapp::ProviderTimestamp.normalize(record[:messageTimestamp]) ||
-      Whatsapp::ProviderTimestamp.normalize(record[:message].is_a?(Hash) ? record[:message][:messageTimestamp] : nil)
+    Whatsapp::ProviderTimestamp.normalize_any(*Whatsapp::ProviderTimestamp.record_candidates(record))
   end
 
   def provider_message_time(record)
@@ -692,12 +719,16 @@ class WhatsappWeb::HistoryImportService
     provider_message_time(record) || Time.current
   end
 
-  def pending_revoke?(source_id)
-    pending_revoke_cache(source_id).peek.present?
+  def abort_media_fetch?(source_id)
+    pending_revoke?(source_id) || duplicate_message?(source_id)
   end
 
-  def pending_revoke_cache(source_id)
-    WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: source_id)
+  def pending_revoke?(source_id)
+    WhatsappWeb::MessageSoftDeleteService.revoked?(
+      inbox_id: channel.inbox.id,
+      account_id: channel.account_id,
+      source_id: source_id
+    )
   end
 
   def ignored_remote_jid?(remote_jid)

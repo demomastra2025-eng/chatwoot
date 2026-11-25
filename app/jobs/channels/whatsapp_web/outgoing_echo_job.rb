@@ -51,16 +51,11 @@ class Channels::WhatsappWeb::OutgoingEchoJob < ApplicationJob
   end
 
   def extract_echo_time(params)
-    Whatsapp::ProviderTimestamp.time(params[:messageTimestamp]) ||
-      Whatsapp::ProviderTimestamp.time(nested_echo_timestamp(params))
+    Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(params))
   end
 
   def supplied_echo_timestamp?(params)
-    !params[:messageTimestamp].nil? || !nested_echo_timestamp(params).nil?
-  end
-
-  def nested_echo_timestamp(params)
-    params[:message].is_a?(Hash) ? params[:message][:messageTimestamp] : nil
+    Whatsapp::ProviderTimestamp.record_candidates(params).any? { |value| !value.nil? }
   end
 
   def pre_channel_outside_lookback?(channel, msg_time)

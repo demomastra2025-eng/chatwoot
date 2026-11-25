@@ -397,7 +397,7 @@ class Whatsapp::IncomingMessageBaseService
   end
 
   def provider_message_time(message)
-    Whatsapp::ProviderTimestamp.time(message[:timestamp])
+    Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(message))
   end
 
   def record_meta_ad_referral(message)

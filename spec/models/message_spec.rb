@@ -1898,5 +1898,73 @@ RSpec.describe Message do
       expect(conv.waiting_since).to be_nil
       expect(first_reply_events.size).to eq(1)
     end
+
+    it 'R3 P2-3: maintains 100% parity between Ruby first_reply_eligible_message? and PG16 prior_eligible_first_reply_exists? in 1 query' do
+      operator = create(:user, account: account, role: :agent)
+      now = Time.zone.parse('2026-11-25 03:00:00 UTC')
+      stale_sec = (now - 2.hours).to_i
+      fresh_sec = (now - 2.minutes).to_i
+      ingested_iso = now.iso8601
+      edge_cases = [
+        [{ external_echo: true, external_created_at: (now - 2.hours).iso8601, whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: stale_sec, whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: stale_sec.to_s, whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: stale_sec * 1000, whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: { low: stale_sec, high: 0 }, whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: { low: fresh_sec, high: 0 }, whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: 'dddddd', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: 'bad', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: '20261125', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: 'Infinity', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ external_echo: true, external_created_at: '-Infinity', whatsapp_ingested_at: ingested_iso }, {}],
+        [{ imported_history: 'legacy' }, {}], [{ imported_history: true }, {}], [{ imported_history: 'no' }, {}],
+        [{ imported_history: false }, {}], [{ imported_history: nil }, {}], [{ imported_history: '' }, {}], [{ imported_history: 'false' }, {}],
+        [{ touch_id: "\t" }, {}], [{ touch_id: " \r\n\t " }, {}], [{}, { touch_id: "\t" }], [{ touch_id: '42' }, {}]
+      ]
+
+      travel_to(now) do
+        mismatches = edge_cases.filter_map do |content_attrs, add_attrs|
+          conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+          prior = create(:message, account: account, inbox: inbox, conversation: conv, message_type: :outgoing,
+                                   sender: content_attrs[:external_echo] ? nil : operator, content: 'Prior',
+                                   content_attributes: content_attrs, additional_attributes: add_attrs,
+                                   created_at: now - 1.minute, skip_runtime_events: true, skip_send_reply: true)
+          probe = conv.messages.build(account: account, inbox: inbox, message_type: :outgoing, sender: operator, created_at: now)
+          sql_queries = []
+          sub = lambda do |*, payload|
+            sql = payload[:sql].to_s
+            sql_queries << sql unless payload[:name] == 'SCHEMA' || sql.match?(/\A(BEGIN|COMMIT|SAVEPOINT|RELEASE)/i)
+          end
+          sql_result = ActiveSupport::Notifications.subscribed(sub, 'sql.active_record') { probe.send(:prior_eligible_first_reply_exists?) }
+          ruby_result = prior.send(:first_reply_eligible_message?)
+          [content_attrs, add_attrs, ruby_result, sql_result, sql_queries.size] if ruby_result != sql_result || sql_queries.size != 1
+        end
+
+        expect(mismatches).to be_empty
+      end
+    end
+
+    it 'R3 P2-4: clears concurrent DB waiting_since when claiming first reply from a stale in-memory conversation with waiting_since=nil' do
+      agent = create(:user, account: account, role: :agent)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+      Conversation.where(id: conv.id).update_all(first_reply_created_at: nil, waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
+
+      stale_conv = Conversation.find(conv.id)
+      cached_inbox = stale_conv.inbox
+      allow(stale_conv).to receive(:reload).and_call_original
+      expect(stale_conv.waiting_since).to be_nil
+
+      concurrent_wait_at = 30.seconds.ago.change(usec: 0)
+      Conversation.find(conv.id).update!(waiting_since: concurrent_wait_at)
+
+      reply = create(:message, account: account, inbox: inbox, conversation: stale_conv,
+                               message_type: :outgoing, sender: agent, content: 'First reply', skip_send_reply: true)
+
+      fresh_conv = Conversation.find(conv.id)
+      expect(stale_conv).not_to have_received(:reload)
+      expect(stale_conv.inbox).to be(cached_inbox)
+      expect(fresh_conv.first_reply_created_at).to be_within(1.second).of(reply.created_at)
+      expect(fresh_conv.waiting_since).to be_nil
+    end
   end
 end

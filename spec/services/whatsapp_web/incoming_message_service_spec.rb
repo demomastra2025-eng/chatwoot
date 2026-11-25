@@ -836,5 +836,25 @@ RSpec.describe WhatsappWeb::IncomingMessageService do
         end
       end
     end
+
+    it 'R3 P2-5: extracts nested messageTimestamp in both IncomingMessageService and IncomingMessageBaseService when top-level is {}' do
+      nested_epoch = 90.seconds.ago.to_i
+      mixed_params = {
+        key: { id: 'ECHO_MIXED_TS', remoteJid: '15558889999@s.whatsapp.net', fromMe: true },
+        messageTimestamp: {},
+        message: { messageTimestamp: nested_epoch, conversation: 'Mixed payload echo' }
+      }.with_indifferent_access
+
+      service = described_class.new(inbox: inbox, params: mixed_params, outgoing_echo: true)
+      base_service = Whatsapp::IncomingMessageBaseService.new(inbox: inbox, params: mixed_params, outgoing_echo: true)
+      expect(service.send(:raw_message_timestamp)).to eq(nested_epoch.to_s)
+      expect(base_service.send(:provider_message_time, mixed_params).to_i).to eq(nested_epoch)
+
+      service.perform
+
+      persisted = inbox.messages.find_by!(source_id: 'ECHO_MIXED_TS')
+      expect(persisted.created_at.to_i).to eq(nested_epoch)
+      expect(persisted.content_attributes['external_created_at']).to eq(Time.zone.at(nested_epoch).iso8601)
+    end
   end
 end

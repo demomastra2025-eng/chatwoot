@@ -75,28 +75,74 @@ class Message < ApplicationRecord
   end
 
   def self.jsonb_blank_sql(jsonb_expr, key)
-    "((#{jsonb_expr} -> '#{key}') IS NULL OR (#{jsonb_expr} -> '#{key}') IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
-      "OR BTRIM(COALESCE(#{jsonb_expr} ->> '#{key}', '')) = '')"
+    val = "(#{jsonb_expr} -> '#{key}')"
+    "(#{val} IS NULL OR #{val} IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
+      "OR (jsonb_typeof(#{val}) = 'string' AND REGEXP_REPLACE(#{jsonb_expr} ->> '#{key}', '[[:space:]]+', '', 'g') = ''))"
   end
 
   def self.jsonb_present_sql(jsonb_expr, key)
-    "((#{jsonb_expr} -> '#{key}') IS NOT NULL AND (#{jsonb_expr} -> '#{key}') NOT IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) " \
-      "AND BTRIM(COALESCE(#{jsonb_expr} ->> '#{key}', '')) <> '')"
+    "(NOT #{jsonb_blank_sql(jsonb_expr, key)})"
   end
 
-  def self.parsed_attribute_epoch_sql(raw_expr, now_epoch)
-    min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
-    max_ts = now_epoch + 86_400
+  def self.not_imported_history_jsonb_sql(content)
+    val = "(#{content} -> 'imported_history')"
     <<~SQL.squish
+      (#{val} IS NULL
+        OR #{val} IN ('null'::jsonb, 'false'::jsonb, '0'::jsonb)
+        OR (jsonb_typeof(#{val}) = 'string' AND LOWER(#{content} ->> 'imported_history') IN ('', '0', 'f', 'false', 'off')))
+    SQL
+  end
+
+  def self.long_hash_timestamp_sql(val_expr)
+    low_val = "(#{val_expr} -> 'low')"
+    high_val = "(#{val_expr} -> 'high')"
+    low_txt = "(#{val_expr} ->> 'low')"
+    high_txt = "COALESCE(#{val_expr} ->> 'high', '0')"
+    format(<<~'SQL'.squish, low_val: low_val, high_val: high_val, low_txt: low_txt, high_txt: high_txt)
       (CASE
-        WHEN #{raw_expr} ~ '^\d{1,12}$' AND (#{raw_expr}::bigint) BETWEEN #{min_ts} AND #{max_ts}
-          THEN (#{raw_expr}::bigint)::double precision
-        WHEN #{raw_expr} ~ '^\d{13,15}$' AND ((#{raw_expr}::bigint) / 1000) BETWEEN #{min_ts} AND #{max_ts}
-          THEN ((#{raw_expr}::bigint) / 1000)::double precision
-        WHEN #{raw_expr} IS NOT NULL AND #{raw_expr} <> '' AND pg_input_is_valid(#{raw_expr}, 'timestamptz') AND isfinite(#{raw_expr}::timestamptz)
-          THEN EXTRACT(EPOCH FROM (#{raw_expr}::timestamptz))
+        WHEN jsonb_typeof(%<low_val>s) IN ('number', 'string') AND %<low_txt>s ~ '\A-?[0-9]{1,10}\Z'
+          AND (%<high_val>s IS NULL OR %<high_val>s = 'null'::jsonb
+               OR (jsonb_typeof(%<high_val>s) IN ('number', 'string') AND %<high_txt>s ~ '\A-?[0-9]{1,10}\Z'))
+        THEN (CASE
+          WHEN (%<low_txt>s::bigint) BETWEEN -2147483648 AND 4294967295
+            AND (%<high_txt>s::bigint) BETWEEN -2147483648 AND 4294967295
+          THEN ((((%<high_txt>s::bigint) & 4294967295)::numeric * 4294967296)
+                + (((%<low_txt>s::bigint) & 4294967295)::numeric))::text
+        END)
+      END)
+    SQL
+  end
+
+  def self.attribute_raw_timestamp_sql(val_expr)
+    format(<<~'SQL'.squish, val: val_expr, long_sql: long_hash_timestamp_sql(val_expr))
+      (CASE jsonb_typeof(%<val>s)
+        WHEN 'object' THEN %<long_sql>s
+        WHEN 'number' THEN (CASE WHEN (%<val>s #>> '{}') ~ '\A[0-9]+\Z' THEN (%<val>s #>> '{}') END)
+        WHEN 'string' THEN (%<val>s #>> '{}')
         ELSE NULL
       END)
+    SQL
+  end
+
+  def self.parsed_attribute_epoch_sql(val_expr, now_epoch)
+    min_ts = Whatsapp::ProviderTimestamp::MINIMUM_TIMESTAMP
+    max_ts = now_epoch.to_i + 86_400
+    format(<<~'SQL'.squish, raw: attribute_raw_timestamp_sql(val_expr), min_ts: min_ts, max_ts: max_ts)
+      (SELECT CASE
+        WHEN raw_ts IS NULL OR REGEXP_REPLACE(raw_ts, '[[:space:]]+', '', 'g') = '' THEN NULL
+        WHEN raw_ts ~ '\A[0-9]+\Z' THEN (CASE
+          WHEN LENGTH(raw_ts) <= 12 THEN (CASE
+            WHEN (raw_ts::bigint) BETWEEN %<min_ts>d AND %<max_ts>d THEN (raw_ts::bigint)::double precision
+          END)
+          WHEN LENGTH(raw_ts) BETWEEN 13 AND 15 THEN (CASE
+            WHEN ((raw_ts::bigint) / 1000) BETWEEN %<min_ts>d AND %<max_ts>d THEN ((raw_ts::bigint) / 1000)::double precision
+          END)
+        END)
+        WHEN LOWER(BTRIM(raw_ts)) NOT IN ('epoch', 'today', 'tomorrow', 'yesterday', 'now', 'allballs')
+          AND pg_input_is_valid(raw_ts, 'timestamptz') THEN (CASE
+            WHEN isfinite(raw_ts::timestamptz) THEN EXTRACT(EPOCH FROM (raw_ts::timestamptz))
+          END)
+      END FROM (SELECT %<raw>s AS raw_ts) ts_src)
     SQL
   end
 
@@ -119,7 +165,7 @@ class Message < ApplicationRecord
 
   def self.eligible_first_reply_non_automated_sql(content, additional)
     <<~SQL.squish
-      LOWER(BTRIM(COALESCE(#{content} ->> 'imported_history', ''))) NOT IN ('true', '1', 't', 'yes', 'y', 'on')
+      #{not_imported_history_jsonb_sql(content)}
       AND #{jsonb_blank_sql(content, 'automation_rule_id')}
       AND #{jsonb_blank_sql(additional, 'campaign_id')}
       AND #{jsonb_blank_sql(content, 'touch_id')}
@@ -128,8 +174,8 @@ class Message < ApplicationRecord
   end
 
   def self.eligible_first_reply_fresh_echo_sql(content, echo, now_epoch)
-    ext_epoch = parsed_attribute_epoch_sql("(#{content} ->> 'external_created_at')", now_epoch.to_i)
-    ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} ->> 'whatsapp_ingested_at')", now_epoch.to_i)}, #{now_epoch})"
+    ext_epoch = parsed_attribute_epoch_sql("(#{content} -> 'external_created_at')", now_epoch.to_i)
+    ing_epoch = "COALESCE(#{parsed_attribute_epoch_sql("(#{content} -> 'whatsapp_ingested_at')", now_epoch.to_i)}, #{now_epoch})"
     "(NOT #{echo} OR #{ext_epoch} IS NULL OR #{ext_epoch} >= (#{ing_epoch} - #{LIVE_ECHO_MAX_AGE.to_i}.0))"
   end
 
@@ -840,15 +886,23 @@ class Message < ApplicationRecord
     Conversation.transaction do
       acquire_first_reply_advisory_lock!
       current_first_reply, current_waiting_since = Conversation.where(id: conversation.id).pick(:first_reply_created_at, :waiting_since)
-      if current_first_reply.present?
-        sync_in_memory_conversation_first_reply(current_first_reply, current_waiting_since)
-        next
-      end
+      sync_in_memory_conversation_first_reply(current_first_reply, current_waiting_since)
+      next if current_first_reply.present?
       next unless clear_waiting_since_allowed?(current_waiting_since) && !prior_eligible_first_reply_exists?
 
-      claimed = conversation.update(first_reply_created_at: created_at, waiting_since: nil)
+      claimed = persist_claimed_first_reply!(current_waiting_since)
     end
     claimed
+  end
+
+  def persist_claimed_first_reply!(current_waiting_since)
+    return false unless conversation.update(first_reply_created_at: created_at, waiting_since: nil)
+
+    if current_waiting_since.nil?
+      Conversation.where(id: conversation.id).where.not(waiting_since: nil).update_all(waiting_since: nil) # rubocop:disable Rails/SkipsModelValidations
+    end
+    sync_in_memory_conversation_first_reply(created_at, nil)
+    true
   end
 
   def acquire_first_reply_advisory_lock!
@@ -972,11 +1026,16 @@ class Message < ApplicationRecord
 
   def parse_message_attribute_time(value)
     return if value.blank?
-    return Whatsapp::ProviderTimestamp.time(value) if value.is_a?(Numeric) || value.is_a?(Hash) || value.to_s.match?(/\A\d+\z/)
+    return Whatsapp::ProviderTimestamp.time(value) if provider_epoch_attribute_value?(value)
+    return value.in_time_zone if value.respond_to?(:in_time_zone)
 
-    Time.zone.parse(value.to_s)
+    Time.zone.parse(value) if value.is_a?(String)
   rescue ArgumentError, TypeError
     nil
+  end
+
+  def provider_epoch_attribute_value?(value)
+    value.is_a?(Numeric) || value.is_a?(Hash) || value.to_s.match?(/\A\d+\z/)
   end
 
   def recent_in_flight_unsourced_outgoing?
@@ -1041,10 +1100,10 @@ class Message < ApplicationRecord
   def activate_captain_human_control_for_human_response; end
 
   def scheduled_touch_message?
-    touch_content_attributes = content_attributes.to_h.with_indifferent_access
-    touch_additional_attributes = additional_attributes.to_h.with_indifferent_access
+    touch_content_attributes = message_attributes_hash(content_attributes)
+    touch_additional_attributes = message_attributes_hash(additional_attributes)
 
-    touch_content_attributes[:touch_id].present? || touch_additional_attributes[:touch_id].present?
+    touch_content_attributes['touch_id'].present? || touch_additional_attributes['touch_id'].present?
   end
 
   def captain_pending_conversation?

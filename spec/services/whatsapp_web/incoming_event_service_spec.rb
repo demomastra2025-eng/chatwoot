@@ -1850,5 +1850,112 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       expect(channel.inbox.messages.find_by(source_id: 'r2-p2-4-undated-new')).to be_nil
       expect(channel.inbox.conversations.joins(:contact).where(contacts: { phone_number: '+15554004001' })).to be_empty
     end
+
+    it 'R3 P1-1: preserves revoked tombstone across Redis flush/expiry and 31-day advance on full history import' do
+      base_time = Time.current.change(usec: 0)
+      media_fetches = 0
+      provider = instance_double(
+        WhatsappWeb::Providers::EvolutionService,
+        fetch_contacts: [], fetch_chats: [], prefer_provider_media_for_history?: true,
+        fetch_messages: {
+          'messages' => {
+            'pages' => 1,
+            'records' => [{
+              'key' => { 'id' => 'r3-p1-1-day31', 'remoteJid' => '15554005001@s.whatsapp.net', 'fromMe' => false },
+              'messageTimestamp' => (base_time - 5.minutes).to_i,
+              'message' => {
+                'imageMessage' => { 'caption' => 'Secret revoked text', 'mimetype' => 'image/png', 'url' => 'https://example.com/revoked.png' }
+              }
+            }]
+          }
+        }
+      )
+      allow(provider).to receive(:fetch_message_media) { media_fetches += 1 }
+      allow(Down).to receive(:download) { media_fetches += 1 }
+      allow(channel).to receive(:provider_service).and_return(provider)
+      allow(channel).to receive(:record_history_sync!)
+      allow(channel).to receive(:preferred_history_sync_mode).and_return('incremental')
+
+      2.times { WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'r3-p1-1-day31') }
+      redis_key = format(Redis::Alfred::WHATSAPP_WEB_PENDING_MESSAGE_REVOKE, inbox_id: channel.inbox.id, source_id: 'r3-p1-1-day31')
+      Redis::Alfred.delete(redis_key)
+      $alfred.with { |conn| conn.respond_to?(:redis) ? conn.redis.flushdb : conn.flushdb } # rubocop:disable Style/GlobalVars
+      expect($alfred.with { |conn| conn.get(redis_key) }).to be_nil # rubocop:disable Style/GlobalVars
+
+      travel_to(base_time + 31.days) do
+        Whatsapp::PendingMessageMutationSweepJob.perform_now
+        WhatsappWeb::HistorySyncService.new(channel: channel, mode: 'full').perform
+      end
+
+      persisted = channel.inbox.messages.find_by!(source_id: 'r3-p1-1-day31').reload
+      tombstone_count = Whatsapp::PendingMessageMutation.where(inbox_id: channel.inbox.id, target_source_id: 'r3-p1-1-day31').count
+      expect(media_fetches).to eq(0)
+      expect(tombstone_count).to eq(1)
+      expect(persisted.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes['deleted']).to be(true)
+      expect(persisted.attachments).to be_empty
+    end
+
+    it 'R3 P1-2a: performs zero media downloads when repeat messages.delete arrives between duplicate check and loser media prep' do
+      WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'r3-p1-2-repeat-del')
+      record = {
+        key: { id: 'r3-p1-2-repeat-del', remoteJid: '15554005002@s.whatsapp.net', fromMe: false },
+        messageTimestamp: 5.minutes.ago.to_i,
+        message: { imageMessage: { caption: 'Revoked file', mimetype: 'image/png', mediaUrl: 'https://example.com/file.png' } }
+      }
+      media_downloads = 0
+      allow(Down).to receive(:download) { media_downloads += 1 }
+      allow(channel.provider_service).to receive(:fetch_message_media) { media_downloads += 1 }
+
+      winner = WhatsappWeb::HistoryImportService.new(channel: channel, records: [record])
+      loser = WhatsappWeb::HistoryImportService.new(channel: channel, records: [record])
+      interleaved = false
+      allow(loser).to receive(:import_new_history_record).and_wrap_original do |orig, *args|
+        unless interleaved
+          interleaved = true
+          winner.perform
+          WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'r3-p1-2-repeat-del')
+        end
+        orig.call(*args)
+      end
+
+      loser.perform
+
+      persisted = channel.inbox.messages.find_by!(source_id: 'r3-p1-2-repeat-del').reload
+      expect(media_downloads).to eq(0)
+      expect(persisted.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes['deleted']).to be(true)
+      expect(persisted.attachments).to be_empty
+    end
+
+    it 'R3 P1-2b: performs zero media downloads when history import races live IncomingMessageService after revoke' do
+      WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: 'r3-p1-2-live-race')
+      payload = {
+        key: { id: 'r3-p1-2-live-race', remoteJid: '15554005003@s.whatsapp.net', fromMe: false },
+        messageTimestamp: 2.minutes.ago.to_i,
+        message: { imageMessage: { caption: 'Live+history revoked', mimetype: 'image/png', url: 'https://example.com/live.png' } }
+      }
+      media_downloads = 0
+      allow(Down).to receive(:download) { media_downloads += 1 }
+      allow(channel.provider_service).to receive(:fetch_message_media) { media_downloads += 1 }
+
+      importer = WhatsappWeb::HistoryImportService.new(channel: channel, records: [payload])
+      live_ran = false
+      allow(importer).to receive(:import_new_history_record).and_wrap_original do |orig, *args|
+        unless live_ran
+          live_ran = true
+          WhatsappWeb::IncomingMessageService.new(inbox: channel.inbox, params: payload, outgoing_echo: false).perform
+        end
+        orig.call(*args)
+      end
+
+      importer.perform
+
+      persisted = channel.inbox.messages.find_by!(source_id: 'r3-p1-2-live-race').reload
+      expect(media_downloads).to eq(0)
+      expect(persisted.content).to eq(I18n.t('conversations.messages.deleted'))
+      expect(persisted.content_attributes['deleted']).to be(true)
+      expect(persisted.attachments).to be_empty
+    end
   end
 end

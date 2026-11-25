@@ -24,7 +24,7 @@ class Channels::WhatsappWeb::MediaAttachmentBackfillJob < MutexApplicationJob
 
     message = Message.find_by(source_id: source_id.to_s, inbox_id: channel.inbox.id)
     return retry_later(channel, source_id, record_payload, attempt_number) if message.blank?
-    return if message.attachments.any? || message.content_attributes.to_h['deleted'].present?
+    return if message.attachments.any? || WhatsappWeb::MessageSoftDeleteService.revoked_for?(message)
 
     identity = Messages::HistoryMediaIdentity.new(message)
     return unless identity.current?(message)

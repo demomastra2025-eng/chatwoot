@@ -78,15 +78,10 @@ class Channels::WhatsappWeb::MessageUpdateBackfillJob < ApplicationJob
   end
 
   def fresh_provider_message?(channel, provider_message)
-    provider_time = Whatsapp::ProviderTimestamp.time(extract_provider_timestamp(provider_message))
+    provider_time = Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(provider_message.to_h))
     return false if provider_time.blank? || provider_time < LIVE_BACKFILL_MAX_AGE.ago
 
     channel.created_at.blank? || provider_time >= channel.created_at.change(usec: 0)
-  end
-
-  def extract_provider_timestamp(provider_message)
-    msg = provider_message.to_h.with_indifferent_access
-    msg[:messageTimestamp] || msg.dig(:message, :messageTimestamp)
   end
 
   def import_provider_message!(channel, provider_message)

@@ -36,4 +36,17 @@ RSpec.describe Whatsapp::ProviderTimestamp do
       expect(described_class.invalid_supplied?(false)).to be(true)
     end
   end
+
+  describe '.time_any and .record_candidates' do
+    it 'skips invalid top-level messageTimestamp={} and extracts valid nested messageTimestamp' do
+      travel_to(Time.zone.at(1_800_000_000)) do
+        payload = { messageTimestamp: {}, message: { messageTimestamp: 1_799_999_910, conversation: 'Mixed' } }
+        candidates = described_class.record_candidates(payload)
+
+        expect(candidates).to eq([{}, 1_799_999_910])
+        expect(described_class.normalize_any(*candidates)).to eq(1_799_999_910)
+        expect(described_class.time_any(*candidates)).to eq(Time.zone.at(1_799_999_910))
+      end
+    end
+  end
 end

@@ -25,7 +25,7 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
     @persisted_messages = []
     super
-    Array(@persisted_messages).each { |msg| WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(msg, consume: true) if msg&.persisted? }
+    Array(@persisted_messages).each { |msg| WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(msg) if msg&.persisted? }
   end
 
   private
@@ -36,7 +36,7 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     return if message.blank? || message.source_id.blank?
 
     track_message_for_pending_revoke(message)
-    return if WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message, consume: false)
+    return if WhatsappWeb::MessageSoftDeleteService.apply_pending_revoke!(message)
 
     pending_status = WhatsappWeb::PendingMessageStatusCache.new(
       inbox_id: inbox.id,
@@ -383,22 +383,26 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
     matched_key ? INCOMING_MESSAGE_TYPE_BY_KEY.fetch(matched_key) : 'unsupported'
   end
 
-  def raw_message_timestamp
-    normalize_raw_timestamp(params[:messageTimestamp] || params.dig(:message, :messageTimestamp))
+  def provider_message_time(message)
+    super || Whatsapp::ProviderTimestamp.time_any(*Whatsapp::ProviderTimestamp.record_candidates(params))
   end
 
-  def normalize_raw_timestamp(raw_value)
-    return if raw_value.blank?
+  def raw_message_timestamp
+    normalize_raw_timestamp(*Whatsapp::ProviderTimestamp.record_candidates(params))
+  end
 
-    Whatsapp::ProviderTimestamp.normalize(raw_value)&.to_s || raw_value.to_s
+  def normalize_raw_timestamp(*candidates)
+    normalized = Whatsapp::ProviderTimestamp.normalize_any(*candidates)
+    return normalized.to_s if normalized.present?
+
+    candidates.find(&:present?)&.to_s
   end
 
   def reaction_payload
     payload = unwrapped_message[:reactionMessage].to_h.deep_symbolize_keys
-    raw_timestamp = payload[:senderTimestampMs] || params[:messageTimestamp]
 
     {
-      timestamp: normalize_raw_timestamp(raw_timestamp),
+      timestamp: normalize_raw_timestamp(payload[:senderTimestampMs], *Whatsapp::ProviderTimestamp.record_candidates(params)),
       reaction: {
         message_id: payload.dig(:key, :id).to_s,
         emoji: payload[:text].to_s
@@ -416,12 +420,14 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
   def download_attachment_file(attachment_payload)
     @pending_media_attachment_backfill = false
-    result = WhatsappWeb::MediaAttachmentResolver.new(
-      channel: inbox.channel,
-      record: params,
-      source_id: messages_data.first[:id]
-    ).resolve(attachment_payload)
+    source_id = messages_data.first[:id]
+    return if WhatsappWeb::MessageSoftDeleteService.revoked?(
+      inbox_id: inbox.id,
+      account_id: inbox.account_id,
+      source_id: source_id
+    )
 
+    result = WhatsappWeb::MediaAttachmentResolver.new(channel: inbox.channel, record: params, source_id: source_id).resolve(attachment_payload)
     @pending_media_attachment_backfill = result.pending_backfill
     result.file
   end
