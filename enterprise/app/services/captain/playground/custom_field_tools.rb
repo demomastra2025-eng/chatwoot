@@ -32,14 +32,22 @@ module Captain::Playground::CustomFieldTools
 
   def resolve_appointment_custom_attributes(incoming, record:, context:)
     upsert = Scheduling::Appointments::UpsertService
-    effective_context = context || (record.nil? || !incoming.nil? ? upsert::APPOINTMENT_BOOKING_INTAKE_CONTEXT : nil)
     stripped_keys = upsert::DERIVED_SYSTEM_CUSTOM_ATTRIBUTE_KEYS + upsert::INTAKE_SYSTEM_CUSTOM_ATTRIBUTE_KEYS
-    resolved = field_catalog('appointment', context: effective_context).resolve_custom_attributes(
-      current_attributes: record.to_h['custom_attributes'].to_h.deep_stringify_keys,
-      incoming_attributes: incoming&.to_h&.deep_stringify_keys&.except(*stripped_keys),
-      apply_defaults: record.nil?
+    current = record.to_h['custom_attributes'].to_h.deep_stringify_keys
+    catalog = field_catalog('appointment', context: appointment_field_context(incoming, record, context))
+    preserved = current.except(*catalog.definitions.map(&:key), *upsert::DERIVED_SYSTEM_CUSTOM_ATTRIBUTE_KEYS)
+    incoming_fields = incoming.to_h.deep_stringify_keys.except(*stripped_keys) if incoming
+    resolved = preserved.merge(
+      catalog.resolve_custom_attributes(current_attributes: current, incoming_attributes: incoming_fields, apply_defaults: record.nil?)
     )
     merge_intake_system_attributes!(resolved, incoming, upsert::INTAKE_SYSTEM_CUSTOM_ATTRIBUTE_KEYS)
+  end
+
+  def appointment_field_context(incoming, record, context)
+    return context if context
+    return Scheduling::Appointments::UpsertService::APPOINTMENT_BOOKING_INTAKE_CONTEXT if record.nil? || !incoming.nil?
+
+    nil
   end
 
   def merge_intake_system_attributes!(resolved, incoming, keys)

@@ -11,14 +11,9 @@ class Captain::Knowledge::Graph::UpsertService
     normalized_key = Captain::Knowledge::Graph::Stemmer.normalize_key(canonical_name)
     return if normalized_key.blank?
 
-    node = find_or_build_node(node_type, normalized_key)
+    node = find_or_build_node(node_type, normalized_key, options)
     apply_node_attributes!(node, canonical_name, options)
-    merge_observation!(
-      node,
-      source_key: source_key,
-      response_id: options[:response_id],
-      attributes: options[:attributes].to_h.deep_stringify_keys
-    )
+    merge_observation!(node, source_key: source_key, canonical_name: canonical_name, options: options)
     node.save!
     node
   end
@@ -47,9 +42,31 @@ class Captain::Knowledge::Graph::UpsertService
     end
   end
 
+  def remove_catalog_source!(node)
+    meta = node.metadata.to_h.deep_dup
+    obs = Array(meta['source_observations']).reject { |item| item['source_key'].to_s.start_with?('scheduling_') }
+    ids = Array(meta['evidence_response_ids']).map(&:to_i)
+    node.outgoing_edges.where(evidence_response_id: nil).delete_all
+
+    if obs.empty? && ids.empty?
+      node.destroy!
+    else
+      node.source_type = nil
+      node.source_id = nil
+      rebuild_node_from_observations!(node, obs, ids, refresh_aliases: true)
+      node.save!
+    end
+  end
+
   private
 
-  def find_or_build_node(node_type, normalized_key)
+  def catalog_source?(options)
+    options[:source_type].present? && options[:source_id].present?
+  end
+
+  def find_or_build_node(node_type, normalized_key, options)
+    return find_or_build_catalog_node(node_type, normalized_key, options) if catalog_source?(options)
+
     Captain::KnowledgeNode.find_or_initialize_by(
       account_id: @account.id,
       node_type: node_type.to_s,
@@ -57,13 +74,38 @@ class Captain::Knowledge::Graph::UpsertService
     )
   end
 
+  def find_or_build_catalog_node(node_type, normalized_key, options)
+    source_type = options[:source_type].to_s
+    source_id = options[:source_id]
+    node = Captain::KnowledgeNode.find_by(account_id: @account.id, node_type: node_type.to_s, source_type: source_type, source_id: source_id) ||
+           adoptable_unowned_node(node_type, normalized_key) ||
+           Captain::KnowledgeNode.new(account_id: @account.id, node_type: node_type.to_s)
+    node.normalized_key = resolved_normalized_key(node, node_type, normalized_key, source_type, source_id)
+    node
+  end
+
+  def adoptable_unowned_node(node_type, normalized_key)
+    by_key = Captain::KnowledgeNode.find_by(account_id: @account.id, node_type: node_type.to_s, normalized_key: normalized_key)
+    by_key if by_key&.source_type.blank?
+  end
+
+  def resolved_normalized_key(node, node_type, normalized_key, source_type, source_id)
+    collision_scope = Captain::KnowledgeNode.where(account_id: @account.id, node_type: node_type.to_s, normalized_key: normalized_key)
+    collision_scope = collision_scope.where.not(id: node.id) if node.persisted?
+    return normalized_key unless collision_scope.exists?
+
+    "#{normalized_key}##{source_type.underscore.tr('/', '_')}:#{source_id}"
+  end
+
   def apply_node_attributes!(node, canonical_name, options)
     node.assistant_id = @assistant_id if node.new_record?
     node.visibility = :general if @visibility.to_s == 'general' || node.new_record?
-    node.canonical_name = canonical_name if node.new_record? || canonical_name.length > node.canonical_name.to_s.length
-    node.aliases = normalized_aliases(node.aliases, options[:aliases], canonical_name)
-    node.search_stems = Captain::Knowledge::Graph::Stemmer.extract_stems(node.canonical_name, node.aliases)
+    node.canonical_name = canonical_name if update_canonical_name?(node, canonical_name, options)
     assign_source_reference!(node, options[:source_type], options[:source_id])
+  end
+
+  def update_canonical_name?(node, canonical_name, options)
+    catalog_source?(options) || node.new_record? || canonical_name.length > node.canonical_name.to_s.length
   end
 
   def normalized_aliases(existing, incoming, canonical_name)
@@ -79,37 +121,66 @@ class Captain::Knowledge::Graph::UpsertService
 
   def prune_node_observation!(node, response_id, source_key)
     meta = node.metadata.to_h.deep_dup
-    obs = Array(meta['source_observations']).reject { |item| item['source_key'] == source_key || item['response_id'] == response_id }
+    obs = remaining_observations(meta, response_id, source_key)
     ids = Array(meta['evidence_response_ids']).map(&:to_i) - [response_id]
+    return node.destroy! if obs.empty? && ids.empty? && node.source_type.blank?
 
-    if obs.empty? && ids.empty? && node.source_type.blank?
-      node.destroy!
-    else
-      rebuild_node_from_observations!(node, obs, ids)
-      node.save!
-    end
+    rebuild_node_from_observations!(node, obs, ids, refresh_aliases: obs.any? { |item| item.key?('aliases') })
+    node.save!
   end
 
-  def merge_observation!(node, source_key:, response_id:, attributes:)
+  def remaining_observations(meta, response_id, source_key)
+    Array(meta['source_observations']).reject { |item| item['source_key'] == source_key || item['response_id'] == response_id }
+  end
+
+  def merge_observation!(node, source_key:, canonical_name:, options:)
     meta = node.metadata.to_h.deep_dup
-    observations = Array(meta['source_observations']).reject { |item| item['source_key'] == source_key }
-    observations << { 'source_key' => source_key, 'response_id' => response_id, 'attributes' => attributes.compact }.compact
-    ids = (Array(meta['evidence_response_ids']) + [response_id]).compact.map(&:to_i).uniq
-    rebuild_node_from_observations!(node, observations, ids)
+    kept_observations = Array(meta['source_observations']).reject { |item| item['source_key'] == source_key }
+    legacy_aliases = legacy_untracked_aliases_for(node, kept_observations, catalog_source?(options))
+    observations = kept_observations + [build_observation_entry(source_key, canonical_name, options)]
+    ids = (Array(meta['evidence_response_ids']) + [options[:response_id]]).compact.map(&:to_i).uniq
+    rebuild_node_from_observations!(node, observations, ids, refresh_aliases: true, extra_aliases: legacy_aliases)
   end
 
-  def rebuild_node_from_observations!(node, observations, evidence_ids)
-    merged_attrs = observations.each_with_object({}) do |obs, acc|
-      obs['attributes'].to_h.each do |k, v|
-        acc[k] = v unless v.nil? || (v.respond_to?(:empty?) && v.empty?)
-      end
-    end
-    conflicts = Captain::Knowledge::Graph::ConflictDetectorService.detect_for_observations(observations)
-    node.attributes_data = merged_attrs
+  def legacy_untracked_aliases_for(node, kept_observations, catalog_backed)
+    return [] if catalog_backed || kept_observations.all? { |item| item.key?('aliases') }
+
+    node.aliases
+  end
+
+  def build_observation_entry(source_key, canonical_name, options)
+    {
+      'source_key' => source_key,
+      'canonical_name' => canonical_name,
+      'aliases' => normalized_aliases([], options[:aliases], canonical_name),
+      'response_id' => options[:response_id],
+      'attributes' => options[:attributes].to_h.deep_stringify_keys.compact
+    }.compact
+  end
+
+  def rebuild_node_from_observations!(node, observations, evidence_ids, refresh_aliases: false, extra_aliases: [])
+    refresh_node_aliases!(node, observations, extra_aliases) if refresh_aliases
+    node.search_stems = Captain::Knowledge::Graph::Stemmer.extract_stems(node.canonical_name, node.aliases)
+    node.attributes_data = merged_observation_attributes(observations)
     node.metadata = node.metadata.to_h.merge(
       'source_observations' => observations,
       'evidence_response_ids' => evidence_ids,
-      'conflicts' => conflicts
+      'conflicts' => Captain::Knowledge::Graph::ConflictDetectorService.detect_for_observations(observations)
     )
+  end
+
+  def refresh_node_aliases!(node, observations, extra_aliases)
+    latest_name = observations.reverse_each.filter_map { |obs| obs['canonical_name'].presence }.first
+    node.canonical_name = latest_name if node.canonical_name.blank? && latest_name.present?
+    obs_aliases = observations.flat_map { |obs| Array(obs['aliases']) }
+    node.aliases = normalized_aliases(extra_aliases, obs_aliases, node.canonical_name)
+  end
+
+  def merged_observation_attributes(observations)
+    observations.each_with_object({}) do |obs, acc|
+      obs['attributes'].to_h.each do |key, val|
+        acc[key] = val unless val.nil? || (val.respond_to?(:empty?) && val.empty?)
+      end
+    end
   end
 end

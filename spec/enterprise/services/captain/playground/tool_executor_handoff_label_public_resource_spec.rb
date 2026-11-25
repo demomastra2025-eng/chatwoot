@@ -33,6 +33,7 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
               get_scheduling_resource_availability
               get_scheduling_resource_schedule
               create_appointment
+              update_appointment
               get_appointment
               search_appointments
               list_my_appointments
@@ -420,6 +421,101 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
 
         expect(bad_cabinet_booking).to include('success' => false, 'reason' => 'validation_error')
         expect(bad_field_booking).to include('success' => false, 'reason' => 'validation_error')
+      end
+    end
+
+    it 'P1-7: never merges a child/namesake with birth_date 2015-01-01 onto caller card with medelement_birth_date 1980-01-01' do
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+
+      session.with_lock do |workspace|
+        workspace.activate_agent!(assistant)
+        workspace.set_permissions!(read: true, write: false)
+        caller_record = workspace.scenario.data['contacts'].first
+        caller_record['name'] = 'Серик'
+        caller_record['last_name'] = 'Ахметов'
+        caller_record['custom_attributes'] = { 'medelement_birth_date' => '1980-01-01' }
+
+        Captain::Playground::RealToolExecutor.new(workspace).execute(
+          'search_available_slots',
+          { from: slot_start.beginning_of_day.iso8601, to: slot_start.end_of_day.iso8601, resource_ids: [zangar.id.to_s] }
+        )
+
+        booking = execute_sim(
+          workspace, 'create_appointment',
+          resource_id: zangar.id, starts_at: (slot_start + 30.minutes).strftime('%Y-%m-%dT%H:%M'), duration_min: 30,
+          patient: { first_name: 'Серик', last_name: 'Ахметов', birth_date: '2015-01-01' },
+          custom_attributes: { 'medelement_cabinet_code' => '84791382874815' }
+        )
+
+        expect(booking['success']).to be(true)
+        caller_encoded_id = workspace.namespace.encode({ id: caller_record['id'] })[:id]
+        expect(booking.dig('appointment', 'patient_contact_id')).not_to eq(caller_encoded_id)
+        expect(caller_record['custom_attributes']).to eq({ 'medelement_birth_date' => '1980-01-01' })
+      end
+    end
+
+    it 'P2-8 & P2-9: enforces strict cabinet validation and preserves cabinet on partial custom_attributes update' do
+      empty_cab_doc = create(:scheduling_resource, account: account, name: 'Врач без кабинета', specialty: 'Терапевт', timezone: 'Asia/Almaty',
+                                                   slot_duration_min: 30, active: true,
+                                                   custom_attributes: { 'medelement_specialist_code' => 'spec-empty', 'medelement_cabinets' => [] })
+      multi_cab_doc = create(:scheduling_resource, account: account, name: 'Врач двух кабинетов', specialty: 'Ортопед', timezone: 'Asia/Almaty',
+                                                   slot_duration_min: 30, active: true,
+                                                   custom_attributes: { 'medelement_specialist_code' => 'spec-multi',
+                                                                        'medelement_cabinets' => [{ 'companyCabinetCode' => 'CAB-1' },
+                                                                                                  { 'companyCabinetCode' => 'CAB-2' }] })
+      [empty_cab_doc, multi_cab_doc].each do |res|
+        Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(res)
+        Integrations::Medelement::ScheduleDay.create!(account: account, hook: hook, resource: res, date: target_date, status: 'confirmed',
+                                                      specialist_code: res.custom_attributes['medelement_specialist_code'],
+                                                      source_checked_at: Time.current, windows: [{ start_minute: 600, end_minute: 840 }])
+      end
+      offered_start = (slot_start + 30.minutes).strftime('%Y-%m-%dT%H:%M')
+
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+      session.with_lock do |workspace|
+        workspace.activate_agent!(assistant)
+        workspace.set_permissions!(read: true, write: false)
+        Captain::Playground::RealToolExecutor.new(workspace).execute(
+          'search_available_slots',
+          { from: slot_start.beginning_of_day.iso8601, to: slot_start.end_of_day.iso8601,
+            resource_ids: [empty_cab_doc.id.to_s, multi_cab_doc.id.to_s] }
+        )
+
+        unknown_on_empty = execute_sim(workspace, 'create_appointment', resource_id: empty_cab_doc.id, starts_at: offered_start, duration_min: 30,
+                                                                        custom_attributes: { 'medelement_cabinet_code' => 'UNKNOWN' })
+        missing_on_multi = execute_sim(workspace, 'create_appointment', resource_id: multi_cab_doc.id, starts_at: offered_start, duration_min: 30)
+        created = execute_sim(workspace, 'create_appointment', resource_id: multi_cab_doc.id, starts_at: offered_start, duration_min: 30,
+                                                               custom_attributes: { 'medelement_cabinet_code' => 'CAB-2', 'visit_source' => 'wa' })
+        updated = execute_sim(workspace, 'update_appointment', appointment_id: created.dig('appointment', 'id'),
+                                                               custom_attributes: { 'visit_source' => 'instagram' })
+
+        expect(unknown_on_empty).to include('success' => false, 'reason' => 'validation_error')
+        expect(missing_on_multi).to include('success' => false, 'reason' => 'validation_error')
+        expect(created['success']).to be(true)
+        expect(updated['success']).to be(true)
+        expect(updated.dig('appointment', 'custom_attributes')).to include('medelement_cabinet_code' => 'CAB-2', 'visit_source' => 'instagram')
+      end
+    end
+
+    it 'P2-10 & P2-11: deduplicates case-variant labels (VIP vs vip) and rejects clinic_related=false handoff in Playground' do
+      create(:label, account: account, title: 'vip')
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+
+      session.with_lock do |workspace|
+        workspace.activate_agent!(assistant)
+        workspace.scenario.data['conversation']['status'] = 'pending'
+        workspace.scenario.data['conversation']['label_list'] = ['VIP']
+
+        deduped = execute_sim(workspace, 'add_label_to_conversation', label_name: 'vip')
+        expect(deduped).to include('already_applied' => true, 'labels' => ['VIP'])
+
+        ctx = playground_context(workspace)
+        ctx.context[:captain_v2_current_input] = 'Решите задачку по физике'
+        denied_handoff = execute_sim(workspace, 'handoff', clinic_related: false, reason: 'Off-topic')
+        expect(denied_handoff).to include('success' => false, 'error' => 'Handoff requires a clinic-related request')
+        expect(workspace.scenario.data.dig('conversation', 'status')).to eq('pending')
+        expect(ctx.context[:pending_human_handoff]).to be_nil
+        expect(ctx.context[Captain::Tools::HandoffTool::AUTHORIZED_CONTEXT_KEY]).to be_nil
       end
     end
   end

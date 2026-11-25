@@ -21,7 +21,7 @@ module Captain::Playground::SchedulingTools
       'id' => @scenario.next_id!,
       'contact_id' => caller['id'], 'patient_contact_id' => patient['id'], 'conversation_id' => @data['conversation']['id'],
       'client_name' => full_patient_name(patient), 'client_phone' => patient_phone(patient), 'client_identifier' => patient['identifier'],
-      'client_birth_date' => patient['custom_attributes'].to_h['birth_date']
+      'client_birth_date' => patient['custom_attributes'].to_h['medelement_birth_date'].presence || patient['custom_attributes'].to_h['birth_date']
     }
   end
 

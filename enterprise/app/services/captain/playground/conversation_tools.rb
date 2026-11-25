@@ -51,11 +51,11 @@ module Captain::Playground::ConversationTools
                status: 'label_not_found', labels: labels.deep_dup, simulated: true }
     end
 
-    already_applied = @tool_id == 'add_label_to_conversation' && labels.include?(name)
+    already_applied = @tool_id == 'add_label_to_conversation' && labels.any? { |item| item.to_s.casecmp?(name) }
     if @tool_id == 'add_label_to_conversation'
       labels << name unless already_applied
     else
-      labels.delete(name)
+      labels.reject! { |item| item.to_s.casecmp?(name) }
     end
     { action: @tool_id, conversation_id: @data['conversation']['display_id'], label_name: name,
       already_applied: already_applied, labels: labels.deep_dup, simulated: true }
@@ -128,6 +128,10 @@ module Captain::Playground::ConversationTools
   end
 
   def simulate_handoff
+    context_hash = @context&.context.is_a?(Hash) ? @context.context : {}
+    clinic_related = @args.key?('clinic_related') ? @args['clinic_related'] : nil
+    return Captain::Tools::HandoffTool.clinical_refusal unless Captain::Tools::HandoffTool.clinical_eligible?(context_hash, clinic_related)
+
     @data['conversation']['status'] = 'open'
     reason = @args['reason'].presence
     if @context&.context.is_a?(Hash)

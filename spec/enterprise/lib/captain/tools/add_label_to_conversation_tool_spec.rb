@@ -64,6 +64,19 @@ RSpec.describe Captain::Tools::AddLabelToConversationTool, type: :model do
           result = tool.perform(tool_context, label_name: '  urgent  ')
           expect(JSON.parse(result)).to include('label_name' => 'urgent')
         end
+
+        it 'restores a missing label onto conversation when contact already has it, then marks subsequent calls already_applied' do
+          conversation.contact.update_labels(['urgent'])
+          expect(conversation.reload.label_list).not_to include('urgent')
+
+          first = JSON.parse(tool.perform(tool_context, label_name: 'urgent'))
+          expect(first).to include('already_applied' => false, 'label_name' => 'urgent')
+          expect(conversation.reload.label_list).to include('urgent')
+
+          expect(tool).not_to receive(:log_tool_usage)
+          second = JSON.parse(tool.perform(tool_context, label_name: 'urgent'))
+          expect(second).to include('already_applied' => true, 'label_name' => 'urgent')
+        end
       end
 
       context 'with label that does not exist' do

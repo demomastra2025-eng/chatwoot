@@ -48,8 +48,8 @@ module Captain::Playground::PatientTools
         raise ArgumentError, 'Patient name does not match the recorded IIN'
       end
     end
-    recorded_birth_date = names['birth_date']
-    return if patient['birth_date'].blank? || recorded_birth_date.blank? || patient['birth_date'] == recorded_birth_date
+    recorded_birth_date = recorded_card_birth_date(record)
+    return if patient['birth_date'].blank? || recorded_birth_date.blank? || same_iso_birth_date?(patient['birth_date'], recorded_birth_date)
 
     raise ArgumentError, 'Patient birth date does not match the recorded card'
   end
@@ -90,8 +90,19 @@ module Captain::Playground::PatientTools
     caller_iin = caller['identifier'].to_s.presence || caller.dig('custom_attributes', 'iin').to_s.presence
     return true if patient['iin'].present? && caller_iin.present? && patient['iin'] != caller_iin
 
-    caller_birth_date = caller.dig('custom_attributes', 'birth_date').to_s.presence
-    patient['birth_date'].present? && caller_birth_date.present? && patient['birth_date'] != caller_birth_date
+    caller_birth_date = recorded_card_birth_date(caller)
+    patient['birth_date'].present? && caller_birth_date.present? && !same_iso_birth_date?(patient['birth_date'], caller_birth_date)
+  end
+
+  def recorded_card_birth_date(record)
+    attrs = record['custom_attributes'].to_h
+    attrs['medelement_birth_date'].to_s.presence || attrs['birth_date'].to_s.presence
+  end
+
+  def same_iso_birth_date?(left, right)
+    Date.iso8601(left.to_s) == Date.iso8601(right.to_s)
+  rescue Date::Error
+    left.to_s == right.to_s
   end
 
   def caller_full_name_match?(patient)

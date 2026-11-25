@@ -16,7 +16,7 @@ class Captain::Playground::SimulationCatalog
     authorize_operator!(tool_id)
     import_arguments!(result)
     decoded = @session.namespace.decode(result)
-    bind_appointment!(decoded)
+    bind_appointment!(result, decoded, tool_id: tool_id)
     infer_duration!(result, decoded) if tool_id == 'create_appointment'
     result
   end
@@ -48,7 +48,7 @@ class Captain::Playground::SimulationCatalog
     end
   end
 
-  def bind_appointment!(decoded)
+  def bind_appointment!(result, decoded, tool_id:)
     resource_id, service_id = appointment_references(decoded)
     real_resource = real_id_for('resources', resource_id)
     if real_resource
@@ -56,27 +56,48 @@ class Captain::Playground::SimulationCatalog
       import('services', real_id_for('services', service_id)) if real_id_for('services', service_id)
       resource = @session.account.scheduling_resources.available_for_scheduling.find(real_resource)
       resolve_service(resource, service_id)
-      validate_simulated_medelement_cabinet!(resource, decoded['custom_attributes'])
+      validate_simulated_medelement_cabinet!(resource, result, decoded, tool_id: tool_id)
     elsif real_id_for('services', service_id)
       raise ArgumentError, 'Real and synthetic catalogue references cannot be mixed'
     end
   end
 
-  def validate_simulated_medelement_cabinet!(resource, raw_custom_attributes)
-    cabinet_code = requested_medelement_cabinet_code(resource, raw_custom_attributes)
-    return if cabinet_code.blank?
+  def validate_simulated_medelement_cabinet!(resource, result, decoded, tool_id:)
+    attrs = resource.custom_attributes.to_h
+    incoming = parse_simulated_custom_attributes(decoded['custom_attributes'])
+    return unless medelement_cabinet_check_required?(attrs, decoded, incoming, tool_id)
 
-    valid_codes = Array(resource.custom_attributes.to_h['medelement_cabinets']).filter_map do |payload|
-      Integrations::Medelement::CabinetAttributes.code(payload).to_s.presence
-    end
-    raise ArgumentError, 'Medelement cabinet does not belong to specialist' if valid_codes.any? && !cabinet_code.in?(valid_codes)
+    valid_codes = Array(attrs['medelement_cabinets']).filter_map { |c| Integrations::Medelement::CabinetAttributes.code(c).to_s.presence }.uniq
+    cabinet_code = effective_simulated_cabinet_code!(result, incoming, decoded, valid_codes, tool_id: tool_id)
+    raise ArgumentError, 'Medelement cabinet must be selected' if cabinet_code.blank?
+    raise ArgumentError, 'Medelement cabinet must belong to the selected specialist' unless cabinet_code.in?(valid_codes)
   end
 
-  def requested_medelement_cabinet_code(resource, raw_custom_attributes)
-    return if resource.custom_attributes.to_h['medelement_specialist_code'].blank?
+  def medelement_cabinet_check_required?(attrs, decoded, incoming, tool_id)
+    attrs['medelement_specialist_code'].present? &&
+      [tool_id == 'create_appointment', decoded.key?('resource_id'), incoming.key?('medelement_cabinet_code')].any?
+  end
+
+  def effective_simulated_cabinet_code!(result, incoming, decoded, valid_codes, tool_id:)
+    code = if incoming.key?('medelement_cabinet_code')
+             incoming['medelement_cabinet_code'].to_s.strip.presence
+           else
+             @scenario.data['appointments'].find { |item| item['id'] == decoded['appointment_id'] }
+                      .to_h.dig('custom_attributes', 'medelement_cabinet_code').to_s.strip.presence
+           end
+    return code unless code.blank? && tool_id == 'create_appointment' && valid_codes.one?
+
+    result['custom_attributes'] = incoming.merge('medelement_cabinet_code' => valid_codes.first)
+    valid_codes.first
+  end
+
+  def parse_simulated_custom_attributes(raw_custom_attributes)
+    return {} if raw_custom_attributes.nil?
 
     attrs = raw_custom_attributes.is_a?(String) ? JSON.parse(raw_custom_attributes) : raw_custom_attributes
-    attrs.with_indifferent_access[:medelement_cabinet_code].to_s.strip.presence if attrs.is_a?(Hash)
+    raise ArgumentError, 'Custom attributes must be an object' unless attrs.is_a?(Hash)
+
+    attrs.deep_stringify_keys
   rescue JSON::ParserError
     raise ArgumentError, 'Custom attributes must be valid JSON'
   end
@@ -140,11 +161,8 @@ class Captain::Playground::SimulationCatalog
   end
 
   def import(collection, real_id)
-    relation = if collection == 'resources'
-                 @session.account.scheduling_resources.available_for_scheduling
-               else
-                 @session.account.scheduling_services.active
-               end
+    acct = @session.account
+    relation = collection == 'resources' ? acct.scheduling_resources.available_for_scheduling : acct.scheduling_services.active
     record = relation.find(real_id)
     local_id = local_id_for!(collection, real_id)
     save_snapshot(collection, local_id, record)
@@ -155,9 +173,8 @@ class Captain::Playground::SimulationCatalog
     existing = @bindings.fetch(collection)[real_id.to_s]
     return existing if existing
 
-    if @scenario.data.fetch(collection).size >= Captain::Playground::Scenario::MAX_RECORDS
-      raise ArgumentError, 'The session catalogue is full; reset Playground'
-    end
+    full = @scenario.data.fetch(collection).size >= Captain::Playground::Scenario::MAX_RECORDS
+    raise ArgumentError, 'The session catalogue is full; reset Playground' if full
 
     @bindings.fetch(collection)[real_id.to_s] = @scenario.next_id!
   end

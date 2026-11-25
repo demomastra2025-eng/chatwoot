@@ -1,6 +1,6 @@
 # Posts the public text for a handoff that the system applies because Captain
-# could not answer by itself (quota used up, no valid reply, an unfinished
-# conversation). The text comes from Captain::CustomerNoticeService: nothing
+# could not answer by itself (quota used up, safety policy, an unfinished
+# conversation; provider/runtime error handoffs stay silent). The text comes from Captain::CustomerNoticeService: nothing
 # while the workspace handoff message is disabled or has no text, the fixed
 # text, or, in AI mode, a text written by the separate notice model (with the
 # fixed text, then a neutral sentence, as the fallback). The model can take

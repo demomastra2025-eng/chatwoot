@@ -17,12 +17,9 @@ class Captain::Tools::AddLabelToConversationTool < Captain::Tools::BasePublicToo
   private
 
   def apply_conversation_label(conversation, label_name)
-    already_applied = conversation_labels(conversation).map { |item| item.to_s.downcase }.include?(label_name)
-    return [conversation, true] if already_applied
-
-    updated = add_label_to_conversation(conversation, label_name)
-    log_tool_usage('added_label', conversation_id: updated.id, label: label_name)
-    [updated, false]
+    updated, changed = add_label_to_conversation(conversation, label_name)
+    log_tool_usage('added_label', conversation_id: updated.id, label: label_name) if changed
+    [updated, !changed]
   end
 
   def label_success_result(conversation, label_name, already_applied)
@@ -47,8 +44,20 @@ class Captain::Tools::AddLabelToConversationTool < Captain::Tools::BasePublicToo
   end
 
   def add_label_to_conversation(conversation, label_name)
-    Labels::UnifiedAssignmentService.add(contact: conversation.contact, labels: [label_name], conversation: conversation)
-    conversation.reload
+    changed = false
+    if conversation.contact.present?
+      service = Labels::UnifiedAssignmentService.new(contact: conversation.contact, conversation: conversation, add: [label_name])
+      service.perform
+      changed = service.changed?
+    else
+      conversation.with_lock do
+        unless conversation.label_list.any? { |item| item.to_s.casecmp?(label_name) }
+          conversation.update_labels(conversation.label_list.to_a + [label_name])
+          changed = true
+        end
+      end
+    end
+    [conversation.reload, changed]
   rescue StandardError => e
     Rails.logger.error "Failed to add label to conversation: #{e.message}"
     raise

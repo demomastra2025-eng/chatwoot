@@ -179,5 +179,35 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
         )
       )
     end
+
+    it 'updates specialist node in place when public_display_name is set without leaving old stems' do
+      resource = create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'гигиенист', active: true)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      initial_node = account.captain_knowledge_nodes.find_by(source_type: 'Scheduling::Resource', source_id: resource.id)
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Валиева Айдана')[:matched]).to be(true)
+
+      resource.update!(custom_attributes: resource.custom_attributes.to_h.merge('public_display_name' => 'Эльмира'))
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      expect(account.captain_knowledge_nodes.where(source_type: 'Scheduling::Resource', source_id: resource.id).count).to eq(1)
+      expect(initial_node.reload).to have_attributes(canonical_name: 'Эльмира', aliases: ['Эльмира'])
+      expect(initial_node.search_stems.join(' ')).not_to include('валиев', 'айдан')
+      expect(described_class.new(account: account, assistant: assistant).call(query: 'Валиева Айдана')[:matched]).to be(false)
+      elmira_hit = described_class.new(account: account, assistant: assistant).call(query: 'Эльмира')
+      expect(elmira_hit[:matched_nodes].pluck(:canonical_name)).to include('Эльмира')
+    end
+
+    it 'keeps distinct specialist nodes when two resources share the same public_display_name' do
+      first = create(:scheduling_resource, account: account, name: 'Валиева Айдана', custom_attributes: { 'public_display_name' => 'Эльмира' })
+      second = create(:scheduling_resource, account: account, name: 'Сейтказина Гульнара', custom_attributes: { 'public_display_name' => 'Эльмира' })
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      first_node = account.captain_knowledge_nodes.find_by(source_type: 'Scheduling::Resource', source_id: first.id)
+      second_node = account.captain_knowledge_nodes.find_by(source_type: 'Scheduling::Resource', source_id: second.id)
+      expect(first_node).to have_attributes(canonical_name: 'Эльмира')
+      expect(second_node).to have_attributes(canonical_name: 'Эльмира')
+      expect(second_node.id).not_to eq(first_node.id)
+    end
   end
 end

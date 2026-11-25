@@ -7,6 +7,7 @@
 # two different targets are two operations: one agent books a parent and a child, or cancels two appointments, in one message. The
 # target is part of the claim; the same target with other arguments is refused as before.
 module Captain::Runtime::OperationTarget
+  APPOINTMENT_TOOLS = %w[update_appointment cancel_appointment].freeze
   PERSON_FIELDS = %i[first_name last_name middle_name birth_date iin].freeze
 
   EXTRACTORS = {

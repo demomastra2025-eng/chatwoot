@@ -905,6 +905,56 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     expect(context_wrapper.context[:captain_v2_current_tool_batch_id]).to eq('human-handoff-batch')
   end
 
+  it 'blocks resolve_conversation after handoff while still allowing annotations and idempotent handoff' do
+    account = create(:account)
+    Captain::AccountSettings.new(account).update!('handoff' => { 'auto_completion_enabled' => true })
+    assistant = create(
+      :captain_assistant,
+      account: account,
+      config: { 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => %w[handoff resolve_conversation add_private_note] } } }
+    )
+    conversation = create(:conversation, account: account, status: :pending)
+    context_wrapper.context[:state].merge!(account_id: account.id, assistant_id: assistant.id, conversation: { id: conversation.id })
+    handoff_wrapper = described_class.new(Captain::Tools::HandoffTool.new(assistant), context_wrapper)
+    resolve_wrapper = described_class.new(Captain::Tools::ResolveConversationTool.new(assistant), context_wrapper)
+    note_wrapper = described_class.new(Captain::Tools::AddPrivateNoteTool.new(assistant), context_wrapper)
+
+    handoff_wrapper.call(reason: 'Operator requested', clinic_related: true)
+    resolve_result = resolve_wrapper.call(reason: 'Done')
+    note_result = note_wrapper.call(note: 'Context note for operator')
+    second_handoff = handoff_wrapper.call(reason: 'Operator requested', clinic_related: true)
+
+    expect(JSON.parse(resolve_result)).to include('data' => include('status' => 'skipped_after_handoff'))
+    expect(conversation.reload.status).to eq('pending')
+    expect(note_result).not_to be_a(RubyLLM::Tool::Halt)
+    expect(conversation.messages.where(private: true).pluck(:content)).to include('Context note for operator')
+    expect(JSON.parse(second_handoff)).to include('data' => include('action' => 'handoff', 'status' => 'handoff_queued'))
+  end
+
+  it 'counts skipped_after_handoff calls against the loop guard and halts repeated blocked calls without losing handoff' do
+    assistant = create(:captain_assistant, config: { 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['handoff'] } } })
+    conversation = create(:conversation, account: assistant.account, status: :pending)
+    context_wrapper.context[:state].merge!(account_id: assistant.account_id, assistant_id: assistant.id, conversation: { id: conversation.id })
+    handoff_wrapper = described_class.new(Captain::Tools::HandoffTool.new(assistant), context_wrapper)
+    later_tool = ToolWrapperSpecMutatingTool.new
+    later_wrapper = described_class.new(later_tool, context_wrapper)
+
+    handoff_wrapper.call(reason: 'Escalate to staff', clinic_related: true)
+    results = []
+    20.times do |idx|
+      context_wrapper.context[:captain_v2_current_tool_batch_id] = "post-handoff-batch-#{idx}"
+      res = later_wrapper.call(title: "blocked-#{idx}")
+      results << res
+      break if res.is_a?(RubyLLM::Tool::Halt)
+    end
+
+    expect(results.last).to be_a(RubyLLM::Tool::Halt)
+    expect(results.size).to be <= 7
+    expect(later_tool.calls).to eq(0)
+    expect(context_wrapper.context[:pending_human_handoff]).to include(reason: 'Escalate to staff')
+    expect(context_wrapper.context[Captain::Tools::HandoffTool::AUTHORIZED_CONTEXT_KEY]).to be(true)
+  end
+
   it 'reuses successful mutating tool results for repeated identical calls instead of executing twice' do
     mutating_tool = ToolWrapperSpecMutatingTool.new
     mutating_wrapper = described_class.new(mutating_tool, context_wrapper)

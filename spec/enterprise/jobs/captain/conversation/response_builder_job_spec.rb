@@ -113,7 +113,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         expect(Llm::EventBus).to have_received(:publish).with('captain.response.suppressed', hash_including(assistant_id: nil))
       end
 
-      it 'tells the customer about the handoff as the AI itself, with no agent named, when the router failed and nobody holds the conversation' do
+      it 'hands off silently without sending a fixed customer notice when the router failed and nobody holds the conversation' do
         save_account_handoff_message(mode: 'fixed', text: 'Staff will answer you soon')
         allow(agent_runner_service).to receive(:generate_response)
           .and_return('response' => Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE)
@@ -121,9 +121,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         described_class.perform_now(conversation)
 
         expect(conversation.reload).to be_open
-        notice = conversation.messages.outgoing.where(private: false).last
-        expect(notice).to have_attributes(content: 'Staff will answer you soon', sender: nil)
-        expect(notice.additional_attributes.to_h).not_to include('agent_name', 'agentName')
+        expect(conversation.messages.outgoing.where(private: false)).to be_empty
         expect(conversation.messages.where(private: true).where.not(sender_id: nil)).to be_empty
       end
 
@@ -1858,13 +1856,13 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         expect(conversation.messages.where(private: true).pluck(:content)).to eq([note])
       end
 
-      it 'sends the configured notice after a failed turn' do
+      it 'hands off silently without sending the configured fixed notice after a failed turn' do
         save_account_handoff_message(text: 'Сотрудник продолжит диалог с вами.')
 
         described_class.perform_now(conversation, assistant)
 
-        expect(conversation.reload.messages.outgoing.where(private: false).pluck(:content))
-          .to eq(['Сотрудник продолжит диалог с вами.'])
+        expect(conversation.reload.status).to eq('open')
+        expect(conversation.messages.outgoing.where(private: false)).to be_empty
       end
 
       it 'records the staff handoff like any other handoff' do
@@ -2082,14 +2080,14 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         end
       end
 
-      it 'hands the conversation to staff once with one note and the configured notice' do
+      it 'hands the conversation to staff silently with one private note and no configured customer notice' do
         save_account_handoff_message(text: notice)
 
         described_class.perform_now(conversation, assistant)
 
         conversation.reload
         expect(conversation.status).to eq('open')
-        expect(conversation.messages.outgoing.where(private: false).pluck(:content)).to eq([notice])
+        expect(conversation.messages.outgoing.where(private: false)).to be_empty
         notes = conversation.messages.outgoing.where(private: true).order(:id).pluck(:content)
         expect(notes.size).to eq(1)
         expect(notes.sole).to include('Automatic reply was stopped by a technical error (create_appointment')
@@ -2711,6 +2709,116 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         end
 
         job.perform_now
+      end
+    end
+
+    context 'when P1-3 & P1-4 post-reply handoff fault tolerance and provider_error parity apply' do
+      it 'transitions to open when private note fails after saving reply, and completes note on retry without duplicating reply' do
+        trigger_message = conversation.messages.incoming.last
+        expected_generation = conversation.captain_control_generation
+        allow(agent_runner_service).to receive(:generate_response).and_return(
+          {
+            'response' => 'Сейчас передам ваш вопрос администратору.',
+            'agent_id' => assistant.id,
+            'handoff_tool_called' => true,
+            'handoff_authorized' => true,
+            'handoff_reason' => 'Нужен расчёт рассрочки'
+          }
+        )
+
+        note_calls = 0
+        allow_any_instance_of(described_class).to receive(:create_private_note).and_wrap_original do |method, *args|
+          note_calls += 1
+          raise ActiveRecord::StatementInvalid, 'simulated private note DB error' if note_calls == 1
+
+          method.call(*args)
+        end
+
+        expect do
+          described_class.perform_now(
+            conversation, assistant,
+            expected_last_message_id: trigger_message.id,
+            expected_control_generation: expected_generation
+          )
+        end.to have_enqueued_job(described_class)
+        expect(conversation.reload.status).to eq('open')
+
+        described_class.perform_now(
+          conversation, assistant,
+          expected_last_message_id: trigger_message.id,
+          expected_control_generation: expected_generation
+        )
+
+        conversation.reload
+        expect(agent_runner_service).to have_received(:generate_response).once
+        replies = conversation.messages.outgoing.where(private: false)
+        expect(replies.pluck(:content)).to eq(['Сейчас передам ваш вопрос администратору.'])
+        expect(replies.sole.additional_attributes).not_to have_key('captain_pending_handoff')
+        expect(conversation.messages.where(private: true).pluck(:content)).to eq(['Нужен расчёт рассрочки'])
+      end
+
+      it 'completes full post-reply handoff on retry without duplicating reply even if initial status transition also failed' do
+        trigger_message = conversation.messages.incoming.last
+        expected_generation = conversation.captain_control_generation
+        allow(agent_runner_service).to receive(:generate_response).and_return(
+          {
+            'response' => 'Переключаю на старшего администратора.',
+            'agent_id' => assistant.id,
+            'handoff_tool_called' => true,
+            'handoff_authorized' => true,
+            'handoff_reason' => 'Сложный кейс'
+          }
+        )
+
+        handoff_calls = 0
+        allow_any_instance_of(described_class).to receive(:bot_handoff_with_activity_reason).and_wrap_original do |method, *args, **kwargs, &blk|
+          handoff_calls += 1
+          raise ActiveRecord::ConnectionNotEstablished, 'transient DB drop' if handoff_calls <= 2
+
+          method.call(*args, **kwargs, &blk)
+        end
+
+        expect do
+          described_class.perform_now(
+            conversation, assistant,
+            expected_last_message_id: trigger_message.id,
+            expected_control_generation: expected_generation
+          )
+        end.to have_enqueued_job(described_class)
+
+        described_class.perform_now(
+          conversation, assistant,
+          expected_last_message_id: trigger_message.id,
+          expected_control_generation: expected_generation
+        )
+
+        conversation.reload
+        expect(agent_runner_service).to have_received(:generate_response).once
+        expect(conversation.status).to eq('open')
+        expect(conversation.messages.outgoing.where(private: false).pluck(:content)).to eq(['Переключаю на старшего администратора.'])
+        expect(conversation.messages.where(private: true).pluck(:content)).to eq(['Сложный кейс'])
+      end
+
+      it 'keeps 1-to-1 silent parity between live ResponseBuilderJob and PlaygroundController on provider_error even with fixed TEST notice' do
+        save_account_handoff_message(mode: 'fixed', text: 'TEST')
+        sentinel = {
+          'response' => Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE,
+          Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_AUTHORIZED_KEY => true,
+          'error_class' => 'RubyLLM::ServiceUnavailableError'
+        }
+        allow(agent_runner_service).to receive(:generate_response).and_return(sentinel)
+
+        described_class.perform_now(conversation, assistant)
+
+        controller = Api::V1::Accounts::Captain::PlaygroundController.allocate
+        Current.account = account
+        pg_enriched = controller.send(:enrich_handoff_status, sentinel, 'Привет')
+
+        expect(conversation.reload.status).to eq('open')
+        expect(conversation.messages.outgoing.where(private: false)).to be_empty
+        expect(pg_enriched).to include('human_needed' => true, 'response' => nil)
+      ensure
+        Current.account = nil
       end
     end
   end
