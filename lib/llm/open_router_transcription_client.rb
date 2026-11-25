@@ -7,17 +7,16 @@ require 'uri'
 
 class Llm::OpenRouterTranscriptionClient
   DEFAULT_API_BASE = 'https://openrouter.ai/api/v1'
-  REQUEST_TIMEOUT_SECONDS = 120
+  REQUEST_TIMEOUT_SECONDS = 90
+  UNSUPPORTED_FORMAT_PATTERN = /response_format|verbose_json|json_schema|strict|timestamp_granularities|unsupported parameter/i
 
   class << self
     def transcribe(file_path, **options)
       model = options[:model]
-      api_key = options[:api_key]
-      raise RubyLLM::ConfigurationError, 'OpenRouter API key is not configured for transcription.' if api_key.blank?
+      raise RubyLLM::ConfigurationError, 'OpenRouter API key is not configured for transcription.' if options[:api_key].blank?
 
       uri = transcription_uri(options[:api_base])
-      request = transcription_request(uri, file_path, options)
-      response = perform_request(uri, request)
+      response = perform_with_format_fallback(uri, file_path, options)
       parse_response(response, model: model)
     rescue JSON::ParserError => e
       raise RubyLLM::Error, "OpenRouter transcription returned invalid JSON: #{e.message}"
@@ -27,7 +26,25 @@ class Llm::OpenRouterTranscriptionClient
 
     private
 
+    def perform_with_format_fallback(uri, file_path, options)
+      response = perform_request(uri, transcription_request(uri, file_path, options))
+      return response unless fallback_to_basic_json?(response, options)
+
+      fallback_options = options.merge(response_format: 'json', timestamp_granularities: nil)
+      perform_request(uri, transcription_request(uri, file_path, fallback_options))
+    end
+
+    def fallback_to_basic_json?(response, options)
+      return false unless [400, 422].include?(response.code.to_i)
+      return false if (options[:response_format].presence || 'verbose_json') == 'json'
+
+      body = parse_body(response.body, strict: false)
+      openrouter_error_message(body, response).match?(UNSUPPORTED_FORMAT_PATTERN)
+    end
+
     def transcription_request(uri, file_path, options)
+      response_format = (options[:response_format].presence || 'verbose_json')
+      granularities = options.fetch(:timestamp_granularities, response_format == 'verbose_json' ? ['segment'] : nil)
       Net::HTTP::Post.new(uri).tap do |request|
         request['Authorization'] = "Bearer #{options[:api_key]}"
         request['Content-Type'] = 'application/json'
@@ -37,8 +54,8 @@ class Llm::OpenRouterTranscriptionClient
           {
             model: options[:model],
             input_audio: { data: Base64.strict_encode64(File.binread(file_path)), format: Llm::OpenRouterAudioInput.format_for(file_path) },
-            response_format: options.fetch(:response_format, 'verbose_json'),
-            timestamp_granularities: options.fetch(:timestamp_granularities, ['segment']),
+            response_format: response_format,
+            timestamp_granularities: granularities.presence,
             language: options[:language].presence,
             temperature: options[:temperature],
             provider: provider_payload(options)

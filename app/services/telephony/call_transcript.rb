@@ -1,9 +1,25 @@
 # frozen_string_literal: true
 
 class Telephony::CallTranscript
-  LINE = /\A(?:\[(?<time>\d{1,2}:\d{2}(?::\d{2})?)\]\s*)?(?<role>Сотрудник|Оператор|Клиент|Говорящий|Operator|Client):\s*(?<text>.+)\z/i
+  LINE = /\A(?:\[(?<time>\d{2}:\d{2})\]\s*)?(?<role>Сотрудник|Оператор|Клиент|Говорящий|Operator|Agent|Client|Customer|Patient):\s*(?<text>.+)\z/i
   LABELS = { 'operator' => 'Сотрудник', 'client' => 'Клиент', 'unknown' => 'Говорящий' }.freeze
-  GUARD_METADATA_KEYS = %w[guard_reason rejected_reason rejected_stats].freeze
+  OPERATOR_ROLES = %w[user_audio operator agent employee].freeze
+  CLIENT_ROLES = %w[peer_audio customer client patient contact].freeze
+  CLIENT_SPEAKER_PATTERN = /\A(?:cl|client|customer|patient|contact|user|клиент|пациент)\z/i
+  OPERATOR_SPEAKER_PATTERN = /\A(?:op|operator|agent|employee|staff|receptionist|assistant|сотрудник|оператор)\z/i
+  CALLER_SPEAKER_PATTERN = /\A(?:caller|звонящий|инициатор)\z/i
+  CALLEE_SPEAKER_PATTERN = /\A(?:callee|получатель|вызываемый)\z/i
+  RECOGNIZED_SPEAKER_PATTERN = Regexp.union(
+    /\A(?:unknown|говорящий)\z/i,
+    CLIENT_SPEAKER_PATTERN,
+    OPERATOR_SPEAKER_PATTERN,
+    CALLER_SPEAKER_PATTERN,
+    CALLEE_SPEAKER_PATTERN
+  ).freeze
+
+  class << self
+    delegate :response_format, :parse_structured, to: :'Telephony::CallTranscriptSchema'
+  end
 
   def self.probe(path)
     return {} unless File.file?(path.to_s)
@@ -56,30 +72,31 @@ class Telephony::CallTranscript
     o1 > o0 ? roles.last : roles.first
   end
 
-  def self.parse(raw)
-    data = decode(raw)
-    items = Array(data['transcript_items']).filter_map { |item| normalize_item(item) }
+  def self.parse(raw = nil, direction: 'inbound', **extra_hash)
+    raw = extra_hash if raw.nil? && extra_hash.any?
+    data = Telephony::CallTranscriptSchema.decode(raw, direction: direction)
+    return Telephony::CallTranscriptSchema.invalid_json_payload if data['invalid_json']
+
+    items = Array(data['transcript_items']).filter_map { |item| normalize_item(item, direction: direction) }
     items = parse_lines(data['text'].to_s) if items.empty?
-    merge_guard_metadata(parsed_payload(data, items), data)
+    payload = merge_guard_metadata(parsed_payload(data, items), data)
+    Telephony::CallTranscriptSchema.artifact_violation(payload) ? Telephony::CallTranscriptSchema.invalid_json_payload : payload
   end
 
   def self.parsed_payload(data, items)
-    { 'text' => items.any? ? format(items) : data['text'].to_s.strip, 'transcript_items' => items,
-      'summary' => data['summary'].to_s.strip, 'outcome' => data['outcome'].to_s.strip,
-      'topics' => Array(data['topics']).first(5).map(&:to_s).reject(&:blank?) }
+    text = sanitize_field(data['text'])
+    { 'text' => items.any? ? format(items) : text, 'transcript_items' => items,
+      'summary' => sanitize_field(data['summary']), 'outcome' => data['outcome'].to_s.strip,
+      'topics' => Array(data['topics']).first(5).map(&:to_s).reject { |t| t.blank? || Telephony::CallTranscriptSchema.raw_json_artifact?(t) } }
+  end
+
+  def self.sanitize_field(value)
+    str = value.to_s.strip
+    Telephony::CallTranscriptSchema.raw_json_artifact?(str) ? '' : str
   end
 
   def self.merge_guard_metadata(payload, data)
-    data.is_a?(Hash) ? payload.merge(data.slice(*GUARD_METADATA_KEYS).compact) : payload
-  end
-
-  def self.decode(raw)
-    cleaned = raw.to_s.strip.sub(/\A```(?:json)?\s*/, '').sub(/\s*```\z/, '')
-    parsed = cleaned.start_with?('{') ? JSON.parse(cleaned) : { 'text' => cleaned }
-    parsed['transcript_items'] ||= parsed['items'] if parsed.is_a?(Hash) && parsed['items'].present?
-    parsed
-  rescue JSON::ParserError
-    { 'text' => raw.to_s.strip }
+    data.is_a?(Hash) ? payload.merge(data.slice(*Telephony::CallTranscriptSchema::GUARD_METADATA_KEYS).compact) : payload
   end
 
   def self.parse_lines(text)
@@ -90,50 +107,87 @@ class Telephony::CallTranscript
 
   def self.parse_line(line)
     match = LINE.match(line.strip)
-    return unless match
+    return if !match || Telephony::CallTranscriptSchema.raw_json_artifact?(match[:text])
 
-    speaker = match[:role].match?(/Клиент|Client/i) ? 'client' : 'operator'
-    speaker = 'unknown' if match[:role].casecmp?('Говорящий')
+    speaker = line_speaker(match[:role])
     timestamp = match[:time]
     { 'speaker' => speaker, 'speaker_label' => LABELS.fetch(speaker), 'timestamp' => timestamp,
-      'start_sec' => timestamp && timestamp.split(':').map(&:to_i).reduce(0) { |seconds, part| (seconds * 60) + part },
-      'text' => match[:text].strip }.compact
+      'start_sec' => timestamp_to_seconds(timestamp), 'text' => match[:text].strip }.compact
   end
 
-  def self.normalize_item(raw)
-    return normalize_array_item(raw) if raw.is_a?(Array)
+  def self.line_speaker(role)
+    return 'unknown' if role.casecmp?('Говорящий')
 
-    item = raw.to_h.stringify_keys
-    text = item['text'].to_s.strip
+    role.match?(/Клиент|Client|Customer|Patient/i) ? 'client' : 'operator'
+  end
+
+  def self.normalize_item(raw = nil, direction: 'inbound', **extra_hash)
+    raw = extra_hash if raw.nil? && extra_hash.any?
+    return normalize_array_item(raw, direction: direction) if raw.is_a?(Array)
+    return unless raw.respond_to?(:to_h)
+
+    build_normalized_item(raw.to_h.stringify_keys, direction: direction)
+  end
+
+  def self.build_normalized_item(item, direction:)
+    text = sanitize_field(item['text'])
     return if text.blank?
 
-    speaker = speaker_for(item['speaker'])
+    speaker = speaker_for(item['speaker'], direction: direction)
     seconds = seconds_for(item)
     timestamp = item['timestamp'].presence || timestamp_for(seconds)
     { 'speaker' => speaker, 'speaker_label' => LABELS.fetch(speaker), 'timestamp' => timestamp,
       'start_sec' => seconds, 'end_sec' => item['end_sec'], 'channel' => item['channel'], 'text' => text }.compact
   end
 
-  def self.normalize_array_item(raw)
+  def self.normalize_array_item(raw, direction: 'inbound')
     sec = raw[0].is_a?(Array) ? raw[0].first : raw[0]
-    normalize_item('start_sec' => sec.to_i, 'speaker' => raw[1], 'text' => raw[2])
+    normalize_item({ 'start_sec' => sec.to_i, 'speaker' => raw[1], 'text' => raw[2] }, direction: direction)
   end
 
-  def self.speaker_for(value)
-    return 'unknown' if value.to_s == 'unknown'
+  def self.speaker_for(value, direction: 'inbound')
+    token = value.to_s.strip
+    return 'unknown' if token.casecmp?('unknown') || token.casecmp?('говорящий')
 
-    value.to_s.match?(/\Acl\z|client|caller|customer|contact|user|клиент/i) ? 'client' : 'operator'
+    directional = directional_role(token, direction: direction)
+    return directional if directional
+
+    token.match?(/\Acl\z|client|customer|patient|contact|user|клиент|пациент/i) ? 'client' : 'operator'
+  end
+
+  def self.directional_role(token, direction: 'inbound')
+    outbound = direction.to_s == 'outbound'
+    return (outbound ? 'operator' : 'client') if token.match?(CALLER_SPEAKER_PATTERN)
+    return (outbound ? 'client' : 'operator') if token.match?(CALLEE_SPEAKER_PATTERN)
+
+    nil
+  end
+
+  def self.channel_role_for(role, direction: 'inbound')
+    normalized = role.to_s.strip.downcase
+    return 'operator' if OPERATOR_ROLES.include?(normalized)
+    return 'client' if CLIENT_ROLES.include?(normalized)
+
+    directional_role(normalized, direction: direction)
+  end
+
+  def self.recognized_speaker?(value)
+    value.to_s.strip.match?(RECOGNIZED_SPEAKER_PATTERN)
   end
 
   def self.seconds_for(item)
     if item['start_sec'].present?
       val = item['start_sec']
-      val = val.first if val.is_a?(Array)
-      return numeric_seconds(val)
+      return numeric_seconds(val.is_a?(Array) ? val.first : val)
     end
-    return if item['timestamp'].blank?
 
-    item['timestamp'].to_s.split(':').map(&:to_i).reduce(0) { |total, part| (total * 60) + part }
+    timestamp_to_seconds(item['timestamp'])
+  end
+
+  def self.timestamp_to_seconds(timestamp)
+    return if timestamp.blank?
+
+    timestamp.to_s.split(':').map(&:to_i).reduce(0) { |total, part| (total * 60) + part }
   end
 
   def self.numeric_seconds(value)

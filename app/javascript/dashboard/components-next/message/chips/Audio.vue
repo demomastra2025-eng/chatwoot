@@ -27,6 +27,7 @@ import {
   clearAudioPlaybackState,
   setAudioPlaybackState,
 } from '../audioPlaybackState';
+import { guardAudioTranscript } from '../helpers/callTranscriptGuard';
 
 const props = defineProps({
   attachment: {
@@ -135,8 +136,11 @@ const { uid } = getCurrentInstance();
 // Per-message UI state only: not persisted, a remounted chip starts collapsed.
 const isTranscriptOpen = ref(false);
 const transcriptId = `audio-transcript-${uid}`;
+const guardedTranscript = computed(() =>
+  guardAudioTranscript(attachmentRef.value.transcribedText)
+);
 const hasTranscript = computed(
-  () => !!attachmentRef.value.transcribedText && props.showTranscribedText
+  () => guardedTranscript.value.hasContent && props.showTranscribedText
 );
 const isTranscriptVisible = computed(
   () => !props.collapseTranscript || isTranscriptOpen.value
@@ -696,7 +700,11 @@ watchEffect(() => {
         class="text-ds-caption italic text-n-slate-11 w-full break-words"
         data-testid="audio-transcript"
       >
-        {{ attachmentRef.transcribedText }}
+        {{
+          guardedTranscript.isCorrupted
+            ? t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE')
+            : guardedTranscript.text
+        }}
       </div>
     </div>
   </div>

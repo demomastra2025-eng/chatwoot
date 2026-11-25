@@ -155,7 +155,8 @@
           "POLITE_CONFIDENT_TONE": "Polite and confident tone",
           "CLOSING_COURTESY": "Polite closing"
         }
-      }
+      },
+      "TRANSCRIPT_UNAVAILABLE": "Transcript is unavailable due to a formatting error."
     },
     "HEADER": {
       "BACK": "Back",

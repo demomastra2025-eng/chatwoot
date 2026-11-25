@@ -18,6 +18,7 @@ import Icon from 'dashboard/components-next/icon/Icon.vue';
 import BaseBubble from 'next/message/bubbles/Base.vue';
 import AudioChip from 'next/message/chips/Audio.vue';
 import { formatToolTraceDetail } from 'dashboard/components-next/message/helpers/captainToolTrace';
+import { guardCallTranscript } from 'dashboard/components-next/message/helpers/callTranscriptGuard';
 
 const LABEL_MAP = {
   [VOICE_CALL_STATUS.IN_PROGRESS]: 'CONVERSATION.VOICE_CALL.CALL_IN_PROGRESS',
@@ -156,17 +157,35 @@ const transcriptItems = computed(() =>
     ? data.value.transcriptItems
     : recordingTranscription.value?.transcriptItems || []
 );
+const guardedTranscript = computed(() =>
+  guardCallTranscript({
+    transcript: transcript.value,
+    transcriptItems: transcriptItems.value,
+    summary:
+      data.value?.transcriptSummary || recordingTranscription.value?.summary,
+    topics:
+      data.value?.transcriptTopics ||
+      recordingTranscription.value?.topics ||
+      [],
+    isOutbound: isOutbound.value,
+    isAiVoice: Boolean(data.value?.aiVoice?.enabled),
+  })
+);
+const dialogueTurns = computed(() => guardedTranscript.value.dialogueTurns);
+const plainTranscript = computed(() => guardedTranscript.value.plainTranscript);
+const isTranscriptCorrupted = computed(
+  () => guardedTranscript.value.isCorrupted
+);
 const hasSpeechAnalysis = computed(
   () =>
-    (Boolean(transcript.value?.trim()) ||
-      transcriptItems.value.some(item => item.text?.trim())) &&
+    !isTranscriptCorrupted.value &&
+    (Boolean(plainTranscript.value?.trim()) ||
+      dialogueTurns.value.some(item => item.text?.trim())) &&
     (data.value?.transcriptOutcome || recordingTranscription.value?.outcome) !==
       'no_answer'
 );
 const transcriptSummary = computed(() =>
-  hasSpeechAnalysis.value
-    ? data.value?.transcriptSummary || recordingTranscription.value?.summary
-    : ''
+  hasSpeechAnalysis.value ? guardedTranscript.value.summary : ''
 );
 const CALL_QUALITY_KEYS = new Set([
   'GREETING_AND_CLINIC',
@@ -183,34 +202,7 @@ const CALL_QUALITY_KEYS = new Set([
 ]);
 
 const transcriptTopics = computed(() =>
-  hasSpeechAnalysis.value
-    ? data.value?.transcriptTopics || recordingTranscription.value?.topics || []
-    : []
-);
-const dialogueTurns = computed(() => {
-  if (transcriptItems.value.length) return transcriptItems.value;
-  const lines = (transcript.value || '')
-    .split('\n')
-    .filter(line => line.trim());
-  const turns = lines.flatMap(line => {
-    const match = line
-      .trim()
-      .match(
-        /^(?:\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s*)?(Сотрудник|Оператор|Клиент):\s*(.+)$/i
-      );
-    if (!match) return [];
-    return [
-      {
-        timestamp: match[1],
-        speaker: match[2] === 'Клиент' ? 'client' : 'operator',
-        text: match[3],
-      },
-    ];
-  });
-  return turns.length === lines.length ? turns : [];
-});
-const plainTranscript = computed(() =>
-  dialogueTurns.value.length ? '' : transcript.value
+  hasSpeechAnalysis.value ? guardedTranscript.value.topics : []
 );
 const turnLabelKey = turn => {
   if (turn.speaker === 'ai') return 'CONVERSATION.VOICE_CALL.AI_AGENT';
@@ -614,8 +606,9 @@ const recordingExtension = computed(() => {
 });
 
 const transcriptFallback = computed(() => {
-  if (transcript.value) return transcript.value;
-  return transcriptItems.value
+  if (isTranscriptCorrupted.value) return '';
+  if (plainTranscript.value) return plainTranscript.value;
+  return dialogueTurns.value
     .map(item => `${speakerName(item)}: ${item.text}`)
     .join('\n');
 });
@@ -980,7 +973,11 @@ const handleJoinCall = async () => {
         <div class="px-2 pb-2">
           <AudioChip
             :attachment="recordingAttachment"
-            :show-transcribed-text="!dialogueTurns.length && !plainTranscript"
+            :show-transcribed-text="
+              !dialogueTurns.length &&
+              !plainTranscript &&
+              !isTranscriptCorrupted
+            "
             :collapse-transcript="false"
             class="!w-full rounded-xl px-2 py-2 text-n-slate-12 skip-context-menu"
           />
@@ -1108,6 +1105,13 @@ const handleJoinCall = async () => {
             class="whitespace-pre-wrap break-words px-2 pb-2 text-xs text-n-slate-12"
           >
             {{ plainTranscript }}
+          </div>
+          <div
+            v-else-if="!timelineMessagesEnabled && isTranscriptCorrupted"
+            class="px-2 pb-2 text-xs italic text-n-slate-11"
+            data-testid="voice-call-transcript-fallback"
+          >
+            {{ $t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE') }}
           </div>
         </div>
       </details>

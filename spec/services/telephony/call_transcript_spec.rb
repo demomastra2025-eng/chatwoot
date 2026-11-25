@@ -175,4 +175,106 @@ RSpec.describe Telephony::CallTranscript do
       expect(described_class.physical_violation(dense_monologue, duration_seconds: 3.66)).to include('reason' => 'impossible_speech_density')
     end
   end
+
+  describe 'strict JSON schema, raw JSON rejection, and direction-aware speaker mapping' do
+    it 'exposes a single strict json_schema response_format that passes StrictStructuredOutputSchemaValidator' do
+      rf = described_class.response_format
+      expect(rf[:type]).to eq('json_schema')
+      expect(rf.dig(:json_schema, :name)).to eq('call_transcript')
+      expect(rf.dig(:json_schema, :strict)).to be(true)
+      expect(rf.dig(:json_schema, :schema, :additionalProperties)).to be(false)
+      expect(rf.dig(:json_schema, :schema, :properties, :transcript_items, :items, :additionalProperties)).to be(false)
+
+      strict_definition = JSON.parse(rf[:json_schema][:schema].merge(strict: rf.dig(:json_schema, :strict)).to_json)
+      expect { Llm::StrictStructuredOutputSchemaValidator.validate!(strict_definition) }.not_to raise_error
+    end
+
+    it 'strips benign markdown fences only when valid schema JSON parses into real utterances' do
+      fenced_valid = <<~RAW
+        ```json
+        {"summary":"Пациент записался.","outcome":"booked","topics":["УЗИ"],"transcript_items":[{"speaker":"operator","start_sec":1,"text":"Добрый день"},{"speaker":"client","start_sec":4,"text":"Хочу на УЗИ"}]}
+        ```
+      RAW
+      parsed = described_class.parse_structured(fenced_valid)
+      expect(parsed).to include(
+        'text' => "[00:01] Сотрудник: Добрый день\n[00:04] Клиент: Хочу на УЗИ",
+        'outcome' => 'booked',
+        'summary' => 'Пациент записался.',
+        'topics' => ['УЗИ']
+      )
+
+      fenced_empty = "```json\n{\"summary\":\"\",\"outcome\":\"no_answer\",\"topics\":[],\"transcript_items\":[]}\n```"
+      expect(described_class.parse_structured(fenced_empty)).to be_nil
+      expect(described_class.parse(fenced_empty)).to include('text' => '', 'invalid_json' => true)
+    end
+
+    it 'never leaks raw JSON objects, arrays, code fences, or segment-level JSON blobs as transcript text' do
+      prose_fenced = "Here is the transcript:\n```json\n" \
+                     '{"summary":"x","outcome":"booked","topics":[],"transcript_items":[{"speaker":"operator","start_sec":0,"text":"Алло"}]}' \
+                     "\n```"
+      segment_fenced = '{"summary":"Ок","outcome":"consultation","topics":[],' \
+                       '"transcript_items":[{"speaker":"operator","start_sec":0,"text":"```json {\"nested\":1} ```"}]}'
+      corrupted_samples = [
+        '{"segments":[{"id":0,"text":"Алло"}]}',
+        '{"transcript":"Алло, здравствуйте"}',
+        "```json\n{\"segments\":[{\"text\":\"Алло\"}]}\n```",
+        prose_fenced,
+        "```json\n{\"summary\":\"truncated",
+        '[{"speaker":"operator","start_sec":0,"text":"Алло"}]',
+        segment_fenced
+      ]
+
+      corrupted_samples.each do |raw|
+        expect(described_class.parse_structured(raw)).to be_nil
+        parsed = described_class.parse(raw)
+        expect(parsed).to include('text' => '', 'transcript_items' => [], 'invalid_json' => true)
+        expect(Telephony::CallTranscriptValidator.physical_violation(raw)).to include('reason' => 'raw_json_artifact')
+        expect(Telephony::CallTranscriptValidator.physical_violation(parsed)).to include('reason' => 'raw_json_artifact')
+      end
+    end
+
+    it 'rejects raw JSON and code fences inside individual segment texts in CallTranscriptValidator' do
+      top_level_violation = Telephony::CallTranscriptValidator.physical_violation(
+        { 'text' => "```json\n{\"transcript\":\"hello\"}\n```", 'transcript_items' => [] }
+      )
+      expect(top_level_violation).to eq('reason' => 'raw_json_artifact', 'stats' => { 'source' => 'text' })
+
+      segment_violation = Telephony::CallTranscriptValidator.physical_violation(
+        {
+          'text' => '[00:01] Сотрудник: Добрый день',
+          'transcript_items' => [
+            { 'speaker' => 'operator', 'start_sec' => 1, 'text' => '{"segments":[{"text":"Добрый день"}]}' }
+          ]
+        }
+      )
+      expect(segment_violation).to eq('reason' => 'raw_json_artifact', 'stats' => { 'source' => 'segment_text' })
+    end
+
+    it 'maps caller/callee speaker and channel roles accurately for inbound vs outbound calls' do
+      payload = {
+        summary: 'Уточнение визита.',
+        outcome: 'consultation',
+        topics: ['визит'],
+        transcript_items: [
+          { speaker: 'caller', start_sec: 1, text: 'Здравствуйте, звоню из клиники' },
+          { speaker: 'callee', start_sec: 5, text: 'Алло, слушаю вас' }
+        ]
+      }.to_json
+
+      outbound = described_class.parse(payload, direction: 'outbound')
+      expect(outbound).to include(
+        'text' => "[00:01] Сотрудник: Здравствуйте, звоню из клиники\n[00:05] Клиент: Алло, слушаю вас"
+      )
+      expect(outbound['transcript_items'].pluck('speaker')).to eq(%w[operator client])
+
+      inbound = described_class.parse(payload, direction: 'inbound')
+      expect(inbound['transcript_items'].pluck('speaker')).to eq(%w[client operator])
+
+      channel_meta = { 'channel_map' => { 'channel_1' => 'caller', 'channel_2' => 'callee' } }
+      expect(Telephony::CallTranscriptValidator.explicit_channel_roles(channel_meta, direction: 'outbound')).to eq(%w[operator client])
+      expect(Telephony::CallTranscriptValidator.explicit_channel_roles(channel_meta, direction: 'inbound')).to eq(%w[client operator])
+      expect(Telephony::CallTranscriptValidator.channel_role_label(channel_meta, 0, default: 'Client', direction: 'outbound')).to eq('Operator')
+      expect(Telephony::CallTranscriptValidator.channel_role_label(channel_meta, 1, default: 'Operator', direction: 'outbound')).to eq('Client')
+    end
+  end
 end
