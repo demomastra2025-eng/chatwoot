@@ -162,5 +162,61 @@ RSpec.describe Captain::ShadowTraining::MonthlySpend do
 
       expect(slow_result).to be(false)
     end
+
+    it 'retains the reservation fail-closed when PostgreSQL times out during release! so stale reads cannot overspend' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.85')
+
+      stale_spend = described_class.new(account, now: now)
+      fast_spend = described_class.new(account, now: now)
+      stale_started = Queue.new
+      allow_stale_continue = Queue.new
+
+      allow(stale_spend).to receive(:current_usd) do
+        stale_started << true
+        allow_stale_continue.pop
+        BigDecimal('0.85')
+      end
+
+      stale_result = nil
+      stale_thread = Thread.new do
+        stale_result = stale_spend.reserve_inflight!('req-stale-timeout', estimated_cost_usd: 0.10, now: now)
+      end
+
+      stale_started.pop
+      expect(fast_spend.reserve_inflight!('req-fast-timeout', estimated_cost_usd: 0.10, now: now)).to be(true)
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.10')
+
+      allow(fast_spend).to receive(:current_usd).and_raise(ActiveRecord::QueryCanceled, 'canceling statement due to statement timeout')
+      expect(fast_spend.release_inflight!('req-fast-timeout', now: now)).to be(false)
+      expect(fast_spend.reserved_usd(now: now)).to eq(BigDecimal('0.10'))
+
+      allow_stale_continue << true
+      stale_thread.join
+
+      expect(stale_result).to be(false)
+
+      allow(fast_spend).to receive(:current_usd).and_call_original
+      expect(fast_spend.release_inflight!('req-fast-timeout', now: now)).to be(true)
+      expect(fast_spend.reserved_usd(now: now)).to eq(BigDecimal(0))
+    end
+
+    it 'safely releases a reservation without DB lookup when cost_incurred is false' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.85')
+
+      spend = described_class.new(account, now: now)
+      expect(spend.reserve_inflight!('req-aborted', estimated_cost_usd: 0.10, now: now)).to be(true)
+
+      allow(spend).to receive(:current_usd).and_raise(ActiveRecord::QueryCanceled, 'statement timeout')
+      expect(spend.release_inflight!('req-aborted', now: now, cost_incurred: false)).to be(true)
+      expect(spend.reserved_usd(now: now)).to eq(BigDecimal(0))
+
+      allow(spend).to receive(:current_usd).and_call_original
+      expect(spend.reserve_inflight!('req-next', estimated_cost_usd: 0.10, now: now)).to be(true)
+    end
   end
 end

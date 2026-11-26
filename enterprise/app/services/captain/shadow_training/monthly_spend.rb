@@ -94,12 +94,8 @@ class Captain::ShadowTraining::MonthlySpend
     false
   end
 
-  def release_inflight!(reservation_id, now: Time.current)
-    actual_microusd = begin
-      to_microusd(current_usd)
-    rescue StandardError
-      0
-    end
+  def release_inflight!(reservation_id, now: Time.current, cost_incurred: true)
+    actual_microusd = read_actual_microusd_for_release(cost_incurred: cost_incurred)
     Redis::Alfred.release_shadow_budget(
       inflight_key,
       reservation_id: reservation_id.to_s,
@@ -107,8 +103,9 @@ class Captain::ShadowTraining::MonthlySpend
       ttl: INFLIGHT_TTL_SECONDS,
       now_i: now.to_i
     )
-  rescue StandardError
-    nil
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] inflight budget release retained reservation (fail closed): #{e.class}: #{e.message}")
+    false
   end
 
   def call
@@ -118,6 +115,17 @@ class Captain::ShadowTraining::MonthlySpend
   end
 
   private
+
+  def read_actual_microusd_for_release(cost_incurred:)
+    return 0 unless cost_incurred
+
+    to_microusd(current_usd)
+  rescue StandardError => e
+    Rails.logger.warn(
+      "[CAPTAIN][ShadowTraining] inflight budget release retained reservation after DB error (fail closed): #{e.class}: #{e.message}"
+    )
+    nil
+  end
 
   def read_inflight_hash
     raw = Redis::Alfred.hgetall(inflight_key)

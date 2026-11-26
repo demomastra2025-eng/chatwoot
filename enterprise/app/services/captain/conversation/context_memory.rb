@@ -349,7 +349,7 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
     return if clean.nil? || clean.match?(Captain::Conversation::FactCardExtractor::PII_PLACEHOLDER_PATTERN)
     return branch_directory.canonical_match(clean) if key == 'branch'
 
-    clean
+    Captain::Conversation::ClinicBranchDirectory.strip_home_addresses(clean).presence
   end
 
   def branch_directory

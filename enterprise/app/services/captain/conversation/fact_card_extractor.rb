@@ -186,11 +186,14 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
     end
 
     def extract_structured_facts(facts, text, source_tag:, branch_directory:)
-      extract_branches(facts, text, source_tag: source_tag, branch_directory: branch_directory)
-      extract_doctors(facts, text, source_tag: source_tag)
-      extract_entity_patterns(facts, text, source_tag: source_tag)
-      extract_intent_and_status(facts, text, source_tag: source_tag)
-      extract_language(facts, text)
+      cleaned = Captain::Conversation::ClinicBranchDirectory.strip_home_addresses(text)
+      return if cleaned.blank?
+
+      extract_branches(facts, cleaned, source_tag: source_tag, branch_directory: branch_directory)
+      extract_doctors(facts, cleaned, source_tag: source_tag)
+      extract_entity_patterns(facts, cleaned, source_tag: source_tag)
+      extract_intent_and_status(facts, cleaned, source_tag: source_tag)
+      extract_language(facts, cleaned)
     end
 
     def extract_branches(facts, text, source_tag:, branch_directory:)

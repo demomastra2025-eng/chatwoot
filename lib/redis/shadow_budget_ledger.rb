@@ -5,6 +5,7 @@
 class Redis::ShadowBudgetLedger
   RESERVATION_FIELD_PREFIX = 'res:'
   FLOOR_FIELD = '__floor__'
+  UNKNOWN_ACTUAL_MICROUSD = -1
   MOCK_LOCK = Mutex.new
 
   RESERVE_SCRIPT = <<~LUA
@@ -49,6 +50,17 @@ class Redis::ShadowBudgetLedger
     local key, res_field = KEYS[1], ARGV[1]
     local actual, now = tonumber(ARGV[2]), tonumber(ARGV[3])
     local floor_expires_at, ttl, floor_field = tonumber(ARGV[4]), tonumber(ARGV[5]), ARGV[6]
+    if actual < 0 then
+      local existing = redis.call('HGET', key, res_field)
+      local sep = existing and string.find(existing, ':', 1, true)
+      local amount = sep and tonumber(string.sub(existing, 1, sep - 1)) or 0
+      local exp = sep and tonumber(string.sub(existing, sep + 1)) or 0
+      if amount > 0 and exp > now then
+        redis.call('HSET', key, res_field, tostring(amount) .. ':' .. tostring(floor_expires_at))
+        if redis.call('TTL', key) < ttl then redis.call('EXPIRE', key, ttl) end
+      end
+      return 0
+    end
     redis.call('HDEL', key, res_field)
     local raw, active_count, floor_val = redis.call('HGETALL', key), 0, 0
     for i = 1, #raw, 2 do
@@ -78,40 +90,32 @@ class Redis::ShadowBudgetLedger
     def reserve(connection_pool, key, params)
       now_i = params.fetch(:now_i).to_i
       ttl = params.fetch(:ttl).to_i
-      argv = [
-        reservation_field(params.fetch(:reservation_id)), params.fetch(:cost_microusd).to_i,
-        params.fetch(:actual_microusd).to_i, params.fetch(:limit_microusd).to_i,
-        now_i, now_i + ttl, ttl, FLOOR_FIELD
-      ]
-      result = connection_pool.with do |connection|
-        next reserve_mock(connection, key, argv) if mock_redis?(connection)
-
-        eval_lua(connection, RESERVE_SCRIPT, keys: [key], argv: argv)
-      end
-      result.to_i == 1
+      argv = [reservation_field(params.fetch(:reservation_id)), params.fetch(:cost_microusd).to_i,
+              params.fetch(:actual_microusd).to_i, params.fetch(:limit_microusd).to_i, now_i, now_i + ttl, ttl, FLOOR_FIELD]
+      execute_script(connection_pool, key, RESERVE_SCRIPT, argv, :reserve_mock) == 1
     end
 
     def release(connection_pool, key, params)
       now_i = params.fetch(:now_i).to_i
       ttl = params.fetch(:ttl).to_i
-      argv = [reservation_field(params.fetch(:reservation_id)), params.fetch(:actual_microusd).to_i, now_i, now_i + ttl, ttl, FLOOR_FIELD]
-      connection_pool.with do |connection|
-        next release_mock(connection, key, argv) if mock_redis?(connection)
-
-        eval_lua(connection, RELEASE_SCRIPT, keys: [key], argv: argv)
-      end
+      actual_i = params[:actual_microusd].nil? ? UNKNOWN_ACTUAL_MICROUSD : params[:actual_microusd].to_i
+      argv = [reservation_field(params.fetch(:reservation_id)), actual_i, now_i, now_i + ttl, ttl, FLOOR_FIELD]
+      execute_script(connection_pool, key, RELEASE_SCRIPT, argv, :release_mock) == 1
     end
 
-    def parse_entry(raw_value)
-      amount_str, exp_str = raw_value.to_s.split(':', 2)
-      [amount_str.to_i, exp_str.to_i]
-    end
+    def parse_entry(raw_value) = raw_value.to_s.split(':', 2).then { |a, e| [a.to_i, e.to_i] }
 
     private
 
-    def reservation_field(reservation_id)
-      "#{RESERVATION_FIELD_PREFIX}#{reservation_id}"
+    def execute_script(connection_pool, key, script, argv, mock_method)
+      connection_pool.with do |conn|
+        next send(mock_method, conn, key, argv) if mock_redis?(conn)
+
+        eval_lua(conn, script, keys: [key], argv: argv)
+      end.to_i
     end
+
+    def reservation_field(reservation_id) = "#{RESERVATION_FIELD_PREFIX}#{reservation_id}"
 
     def reserve_mock(connection, key, argv)
       res_field, cost, actual, limit, now_i, expires_at, ttl, floor_field = argv
@@ -131,17 +135,27 @@ class Redis::ShadowBudgetLedger
 
     def release_mock(connection, key, argv)
       res_field, actual, now_i, expires_at, ttl, floor_field = argv
+      opts = { now_i: now_i, expires_at: expires_at, ttl: ttl }
       MOCK_LOCK.synchronize do
+        return retain_mock_reservation(connection, key, res_field, opts) if actual.negative?
+
         connection.hdel(key, res_field)
         state = inspect_mock_hash(connection, key, now_i: now_i, skip_field: nil, floor_field: floor_field)
-        persist_mock_floor(connection, key, [state[:floor], actual].max, state[:active], { expires_at: expires_at, ttl: ttl })
+        persist_mock_floor(connection, key, [state[:floor], actual].max, state[:active], opts)
         1
       end
     end
 
-    def exceeded?(committed, cost, limit)
-      committed >= limit || (committed + cost) > limit
+    def retain_mock_reservation(connection, key, res_field, opts)
+      amount, exp = parse_entry(connection.hget(key, res_field))
+      if amount.positive? && exp > opts[:now_i]
+        connection.hset(key, res_field, "#{amount}:#{opts[:expires_at]}")
+        connection.expire(key, opts[:ttl]) if connection.ttl(key).to_i < opts[:ttl]
+      end
+      0
     end
+
+    def exceeded?(committed, cost, limit) = committed >= limit || (committed + cost) > limit
 
     def write_mock_reservation(connection, key, res_field, payload, opts)
       connection.hset(key, res_field, payload)
@@ -174,18 +188,14 @@ class Redis::ShadowBudgetLedger
       end
     end
 
-    def mock_redis?(connection)
-      return false unless defined?(::MockRedis)
-
-      connection.instance_of?(::MockRedis) || (connection.respond_to?(:redis) && connection.redis.instance_of?(::MockRedis))
+    def mock_redis?(conn)
+      defined?(::MockRedis) && (conn.instance_of?(::MockRedis) || (conn.respond_to?(:redis) && conn.redis.instance_of?(::MockRedis)))
     end
 
     def eval_lua(connection, script, keys:, argv:)
-      if connection.respond_to?(:call_with_namespace)
-        connection.call_with_namespace(:eval, script, keys: keys, argv: argv)
-      else
-        connection.eval(script, keys: keys, argv: argv)
-      end
+      return connection.call_with_namespace(:eval, script, keys: keys, argv: argv) if connection.respond_to?(:call_with_namespace)
+
+      connection.eval(script, keys: keys, argv: argv)
     end
   end
 end

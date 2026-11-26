@@ -31,14 +31,19 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   def reserve_shadow_budget!
     reserved = Captain::ShadowTraining::MonthlySpend.new(@run.account).reserve_inflight!(shadow_budget_reservation_id)
-    @shadow_budget_reserved = true if reserved
+    if reserved
+      @shadow_budget_reserved = true
+      @shadow_budget_cost_incurred = false
+    end
     reserved
   end
 
   def release_shadow_budget_reservation!
     return unless @shadow_budget_reserved && @run&.account
 
-    Captain::ShadowTraining::MonthlySpend.new(@run.account).release_inflight!(shadow_budget_reservation_id)
+    Captain::ShadowTraining::MonthlySpend.new(@run.account).release_inflight!(
+      shadow_budget_reservation_id, cost_incurred: @shadow_budget_cost_incurred != false
+    )
     @shadow_budget_reserved = false
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][ShadowTraining] shadow budget release skipped: #{e.class}")
@@ -109,6 +114,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     return unless reserve_or_skip_budget!
     return unless ready_for_actual_comparison?
 
+    @shadow_budget_cost_incurred = true
     comparison = Captain::ShadowTraining::Decider.compare(@run)
     complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
   rescue Llm::DecisionChain::ExhaustedError
@@ -143,8 +149,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def semantic_substantive?
-    @run.shadow_reply.present? || @run.comparison['capture_reason'].present? ||
-      Captain::ShadowTraining::Decider.substantive?(@run.inbound_message)
+    return true if @run.shadow_reply.present? || @run.comparison['capture_reason'].present?
+
+    @shadow_budget_cost_incurred = true
+    Captain::ShadowTraining::Decider.substantive?(@run.inbound_message)
   end
 
   def run_pipeline(judge)
@@ -155,6 +163,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     return unless @run.shadow_reply || generate
 
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
+    @shadow_budget_cost_incurred = true
     complete(judge.compare(@run))
   end
 
@@ -191,6 +200,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def generate
+    @shadow_budget_cost_incurred = true
     text = Captain::ShadowTraining::Generator.new(@run).call
     update_owned!(shadow_reply: text, status: 'comparing', phase_started_at: Time.current)
   end
@@ -204,6 +214,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
       return false
     end
 
+    @shadow_budget_cost_incurred = true
     actor, reason = Captain::ShadowTraining::Routing.select(@run)
     if actor.nil?
       update_owned!(status: 'pending_routing', error_code: reason || 'routing_agent_unavailable')

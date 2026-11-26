@@ -381,5 +381,76 @@ RSpec.describe Captain::Conversation::ContextMemory do
         expect(assembled.recent_messages.map { |entry| entry[:content] }.join("\n")).to include('16:45')
       end
     end
+
+    it 'strips patient home addresses before all fact extraction so doctor-named and branch-named streets never leak into Redis' do
+      history = [
+        { role: 'user', content: 'Я живу на ул. Доктора Пирогова, д. 15, кв. 4, нужен кардиолог.' },
+        { role: 'user', content: 'Мой адрес: пр. Абая, 42, подъезд 2, кв. 10. Подскажите цену УЗИ.' },
+        { role: 'user', content: 'Мен Доктор Асанов көшесі 15, пәтер 4-те тұрамын, консультация керек.' },
+        { role: 'assistant', content: 'Хорошо, подскажу по УЗИ и кардиологу.' }
+      ]
+      5.times do |idx|
+        history << { role: 'user', content: "Уточнение #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: conversation, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{account.id}:#{conversation.id}")
+      parsed = JSON.parse(cached_raw)
+
+      expect(parsed['facts']).not_to have_key('doctor')
+      expect(parsed['facts']).not_to have_key('branch')
+      %w[Пирогова Асанов Абая].each do |leaked|
+        [cached_raw, result.fact_card, result.rolling_summary, result.prompt_text].each do |blob|
+          expect(blob.to_s).not_to include(leaked)
+        end
+      end
+      expect(result.fact_card).to include('кардиолог', 'УЗИ')
+    end
+
+    it 'still extracts explicit clinic branch and doctor requests alongside a stripped patient home address' do
+      history = [
+        { role: 'user', content: 'Живу на ул. Абая 15, кв. 4, запишите в филиал Достык к врачу Петровой.' },
+        { role: 'assistant', content: 'Запишем в филиал Достык к врачу Петровой.' }
+      ]
+      5.times do |idx|
+        history << { role: 'user', content: "Вопрос #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: conversation, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{account.id}:#{conversation.id}")
+      parsed = JSON.parse(cached_raw)
+
+      expect(parsed.dig('facts', 'branch')).to eq(['Достык'])
+      expect(parsed.dig('facts', 'doctor')).to eq(['врачу Петровой'])
+      expect(cached_raw).not_to include('Абая')
+      expect(result.fact_card).to include('Достык', 'врачу Петровой')
+    end
+
+    it 'preserves a verified canonical clinic branch with full street and house address in Redis cache when chosen by alias' do
+      branch_account = create(:account)
+      branch_account.update!(
+        settings: { 'clinic_branches' => [{ 'canonical' => 'ул. Абая, д. 150', 'aliases' => ['Центральный'] }] }
+      )
+      branch_inbox = create(:inbox, account: branch_account)
+      branch_contact = create(:contact, account: branch_account)
+      branch_conv = create(:conversation, account: branch_account, inbox: branch_inbox, contact: branch_contact)
+      history = [
+        { role: 'user', content: 'Запишите в Центральный филиал к кардиологу.' },
+        { role: 'assistant', content: 'Хорошо, оформим запись.' }
+      ]
+      5.times do |idx|
+        history << { role: 'user', content: "Уточнение #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: branch_conv, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{branch_account.id}:#{branch_conv.id}")
+      parsed = JSON.parse(cached_raw)
+
+      expect(parsed.dig('facts', 'branch')).to eq(['ул. Абая, д. 150'])
+      expect(result.fact_card).to include('ул. Абая, д. 150')
+    end
   end
 end

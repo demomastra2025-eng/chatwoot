@@ -59,7 +59,10 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     return true unless background_shadow_run?
 
     reserved = Captain::ShadowTraining::MonthlySpend.new(account).reserve_inflight!(@request_id)
-    @shadow_budget_reserved = true if reserved
+    if reserved
+      @shadow_budget_reserved = true
+      @shadow_budget_cost_incurred = false
+    end
     reserved
   end
 
@@ -75,7 +78,9 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
   def release_shadow_budget_reservation!
     return unless @shadow_budget_reserved && account
 
-    Captain::ShadowTraining::MonthlySpend.new(account).release_inflight!(@request_id)
+    Captain::ShadowTraining::MonthlySpend.new(account).release_inflight!(
+      @request_id, cost_incurred: @shadow_budget_cost_incurred != false
+    )
     @shadow_budget_reserved = false
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][ReplySuggestion] shadow budget release skipped: #{e.class}")
@@ -114,6 +119,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
                                                 on_shorten: method(:deadline_shortened)) do |control|
         @control = control
         Captain::ReplySuggestion::HardCut.run(control, grace: Captain::ReplySuggestion::HARD_GRACE_SECONDS) do
+          @shadow_budget_cost_incurred = true
           Outcome.normalize(service.perform)
         end
       end

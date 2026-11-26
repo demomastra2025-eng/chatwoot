@@ -21,17 +21,86 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
     /(?:(?:левый|правый)\s+берег\p{L}*)/iu
   ].freeze
 
-  HOME_ADDRESS_CLAUSE = /
-    (?:(?:я\s+)?(?:жив[уёе]\p{L}*|прожива\p{L}*|нахожусь\s+по\s+адресу)|
-       домашн\p{L}*\s+адрес\p{L}*|мой\s+адрес|адрес\s+проживан\p{L}*|мекенжайым|тұрамын)
-    .*?(?=,?\s+(?:нужн\p{L}*|хоч\p{L}*|запи\p{L}*|в\s+филиал\p{L}*|филиал\p{L}*|к\s+врач\p{L}*|на\s+узи|на\s+при|branch\b)|[.!?\n;]|\z)
+  ADDRESS_ABBREV_DOT = /(?<!\p{L})(?:ул|пр|мкр|пер|корп|стр|под|эт|кв|д|г|dr|st|ave|rd|blvd|apt)\./iu
+
+  HOME_CLAUSE_STOP = /
+    (?=,?\s+(?:(?:и|но|а|мне|нам|and|but)\s+)?
+       (?:нуж(?:ен|н\p{L}*)|хоч\p{L}*|хотел\p{L}*|запи\p{L}*|подскаж\p{L}*|узна\p{L}*|можн\p{L}*|могу|можем|интересу\p{L}*|
+          в\s+филиал\p{L}*|филиал\p{L}*|в\s+клиник\p{L}*|клиник\p{L}*|к\s+врач\p{L}*|к\s+доктор\p{L}*|
+          на\s+узи|на\s+при[её]м|на\s+консультац|на\s+осмотр|на\s+анализ|керек|жазыл\p{L}*|жазың\p{L}*|
+          need\b|want\b|book\b|branch\b|clinic\b)|
+       [.!?\n;]|\z)
   /xiu
 
+  HOME_ADDRESS_LEAD = /
+    (?:(?:я|мы|пациент|реб[её]нок)\s+)?
+    (?:жив[уёеи]\p{L}*|прожива\p{L}*|прописан\p{L}*|нахож\p{L}*\s+по\s+адресу|выезд\s+на\s+дом|вызов\s+на\s+дом)|
+    (?:мой|наш|свой|домашн\p{L}*|личный|фактическ\p{L}*)\s+адрес\p{L}*|
+    адрес\p{L}*\s+(?:проживан\p{L}*|пациент\p{L}*|дома|доставки|выезда)|
+    (?:мекенжай\p{L}*|тұратын\s+(?:жер\p{L}*|мекенжай\p{L}*))|
+    (?:(?:i|we)\s+live\s+(?:at|on|in)|(?:my|our|home|residential)\s+address(?:\s+is)?)
+  /xiu
+
+  HOME_ADDRESS_CLAUSE = /(?:#{HOME_ADDRESS_LEAD})(?:#{ADDRESS_ABBREV_DOT}|[^.!?\n;])*?#{HOME_CLAUSE_STOP}/iu
+
+  LABELED_ADDRESS_CLAUSE = /(?<!\p{L})(?:адрес|address)\s*:(?:#{ADDRESS_ABBREV_DOT}|[^.!?\n;])*?#{HOME_CLAUSE_STOP}/iu
+
+  KK_HOME_ADDRESS_CLAUSE = /
+    (?:\A|[.!?\n;,])\s*
+    [^.!?\n;,]{0,80}?
+    (?:көшес\p{L}*|даңғыл\p{L}*|ықшам\s*аудан\p{L}*|мкр\.?|ул\.?|улиц\p{L}*|пр\.?|үй\p{L}*|пәтер\p{L}*)
+    [^.!?\n;]{0,60}?
+    \bтұрам\p{L}*
+  /xiu
+
+  CLINIC_CONTEXT_PREFIX = /
+    (?:филиал\p{L}*|клиник\p{L}*|отделени\p{L}*|медцентр\p{L}*|центр\p{L}*|бөлімше\p{L}*|branch|clinic|location)
+    (?:\s+(?:на|в|по|по\s+адресу|у|at|on|in))?\s*\z
+  /xiu
+
+  CLINIC_KEYWORD_PATTERN = /\b(?:филиал\p{L}*|клиник\p{L}*|отделени\p{L}*|медцентр\p{L}*|бөлімше\p{L}*|branch|clinic)\b/iu
+  RESIDENTIAL_UNIT_PATTERN = /(?<!\p{L})(?:кв\.?|квартира|подъезд|под\.|этаж|эт\.|пәтер|apt\.?)\s*№?\s*\d/iu
+
+  UNIT_MARKER = %r{(?:дом|д\.?|корп\.?|стр\.?|кв\.?|квартира|подъезд|под\.|этаж|эт\.|пәтер|үй|apt\.?)\s*№?\s*\d+[\p{L}\d/-]*}iu
+  STRICT_UNIT_MARKER = %r{(?:дом|д\.|корп\.|стр\.|кв\.?|квартира|подъезд|под\.|этаж|эт\.|пәтер|үй|apt\.?)\s*№?\s*\d+[\p{L}\d/-]*}iu
+
   RESIDENTIAL_ADDRESS_SPAN = %r{
-    (?<!филиал\s)(?<!филиале\s)(?<!филиала\s)(?<!филиалу\s)
-    (?:ул\.?|улиц\p{L}*|пр\.?|проспект\p{L}*|мкр\.?|микрорайон\p{L}*)
-    \s+[\p{L}\p{N}\s.-]{2,40}?
-    (?:,?\s*(?:дом|д\.?|корп\.?|кв\.?|квартира|подъезд|этаж)\s*№?\s*\d+[\p{L}\d/-]*)+
+    (?<!\p{L})
+    (?:ул\.?|улиц\p{L}*|пр\.?|пр-т\.?|проспект\p{L}*|мкр\.?|микрорайон\p{L}*|пер\.?|переул\p{L}*|б-р\.?|бульвар\p{L}*|жк)
+    \s+[\p{L}\p{N}.-]+(?:\s+[\p{L}\p{N}.-]+){0,3}
+    (?:
+      (?:,?\s*#{UNIT_MARKER})+
+      |
+      (?:,\s*|\s+)№?\s*\d+[\p{L}\d/-]*(?:,?\s*#{UNIT_MARKER})*
+    )
+  }xiu
+
+  STREET_DOCTOR_SPAN = /
+    (?<!\p{L})
+    (?:ул\.?|улиц\p{L}*|пр\.?|пр-т\.?|проспект\p{L}*|пер\.?|переул\p{L}*|бульвар\p{L}*)
+    \s+(?:врач\p{L}*|доктор\p{L}*|дәрігер\p{L}*|doctor|dr\.?)\s+[\p{L}-]+
+  /xiu
+
+  KK_STREET_ADDRESS_SPAN = %r{
+    (?<!\p{L})
+    (?:[\p{L}-]+\s+){1,3}(?:көшес\p{L}*|даңғыл\p{L}*)
+    (?:(?:,?\s*№?\s*\d+[\p{L}\d/-]*(?:-?(?:үй|пәтер)\p{L}*)?)|(?:,?\s*(?:үй|пәтер|д\.?|кв\.?)\s*№?\s*\d+[\p{L}\d/-]*))*
+  }xiu
+
+  BARE_RESIDENTIAL_UNIT_SPAN = %r{
+    (?:\A|[,;.!?\n:]\s*)
+    (?:[\p{L}-]+\s+){1,3}
+    (?:,?\s*№?\s*\d+[\p{L}\d/-]*\s*,?\s*)?
+    #{STRICT_UNIT_MARKER}
+    (?:,?\s*#{STRICT_UNIT_MARKER})*
+  }xiu
+
+  EN_STREET_ADDRESS_SPAN = %r{
+    (?<!\p{L})
+    \d+[\p{L}\d/-]*\s+(?:(?:dr\.?|doctor)\s+)?(?:[A-Za-z-]+\s+){1,3}
+    (?:st\.?|street|ave\.?|avenue|rd\.?|road|blvd\.?|boulevard|ln\.?|lane)
+    (?:,?\s*(?:apt\.?|unit|suite|ste\.?|fl\.?|floor)\s*\#?\s*\d+[\p{L}\d/-]*)?
+    \b
   }xiu
 
   GENERIC_TOKENS = %w[
@@ -47,6 +116,19 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
   SOURCE_TAG_PREFIX = /\A(\[[^\]]+\]\s*)(.*)\z/
 
   class << self
+    def strip_home_addresses(text)
+      cleaned = text.to_s
+      return '' if cleaned.blank?
+
+      cleaned = cleaned.gsub(HOME_ADDRESS_CLAUSE, ' ').gsub(KK_HOME_ADDRESS_CLAUSE, ' ')
+      cleaned = strip_non_clinic_span(cleaned, LABELED_ADDRESS_CLAUSE)
+      cleaned = strip_non_clinic_span(cleaned, RESIDENTIAL_ADDRESS_SPAN)
+      cleaned = cleaned.gsub(STREET_DOCTOR_SPAN, ' ')
+      cleaned = strip_non_clinic_span(cleaned, KK_STREET_ADDRESS_SPAN)
+      cleaned = strip_non_clinic_span(cleaned, BARE_RESIDENTIAL_UNIT_SPAN, check_match_keyword: true)
+      strip_non_clinic_span(cleaned, EN_STREET_ADDRESS_SPAN).squish
+    end
+
     def for(account_id: nil, conversation: nil, known_branches: nil)
       return known_branches if known_branches.is_a?(self)
 
@@ -151,6 +233,22 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
       CONTEXT_BRANCH_PATTERNS.flat_map { |pattern| line.scan(pattern).filter_map { |raw| clean_branch_label(raw) } }
     end
 
+    def strip_non_clinic_span(text, pattern, check_match_keyword: false)
+      text.gsub(pattern) do |match|
+        pre = Regexp.last_match.pre_match.to_s
+        next match if preserve_clinic_span?(pre, match, check_match_keyword: check_match_keyword)
+
+        ' '
+      end
+    end
+
+    def preserve_clinic_span?(pre, match, check_match_keyword:)
+      return false if match.match?(RESIDENTIAL_UNIT_PATTERN)
+      return true if pre.match?(CLINIC_CONTEXT_PREFIX)
+
+      check_match_keyword && match.match?(CLINIC_KEYWORD_PATTERN)
+    end
+
     def clean_branch_label(raw)
       raw.to_s.tr('«»"\'“”', ' ').sub(/\A[\s\-•*]+/, '').sub(/[\s.,;:!?]+\z/, '').squish.presence
     end
@@ -175,7 +273,7 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
     return nil if empty? || value.blank?
 
     prefix, body = split_source_tag(value.to_s.squish)
-    matched = match_all(body).first
+    matched = exact_canonical_match(body) || match_all(body).first
     return nil if matched.blank?
 
     prefix.present? ? "#{prefix}#{matched}" : matched
@@ -231,8 +329,15 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
     [canonical, aliases]
   end
 
+  def exact_canonical_match(body)
+    normalized = body.to_s.squish.downcase
+    return nil if normalized.blank?
+
+    @entries.find { |entry| entry.canonical.downcase == normalized }&.canonical
+  end
+
   def strip_home_addresses(text)
-    text.to_s.gsub(HOME_ADDRESS_CLAUSE, ' ').gsub(RESIDENTIAL_ADDRESS_SPAN, ' ').squish
+    self.class.strip_home_addresses(text)
   end
 
   def entry_matches_tokens?(entry, text_tokens)
