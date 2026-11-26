@@ -1623,3 +1623,165 @@ def test_r13_p1_6_protocol_named_keys_in_json_utterances_and_compact_json_p2_3()
         "tool_call_id": "call_123",
         "operator_agent_aor": "sip:101@clinic.kz",
     }
+
+
+def test_r14_p1_1_tight_number_signs_call_for_parens_and_directive_shifts() -> None:
+    """QA R14 P1 #1: tight №/#/No., EN Call-for parens, and directive-shifted service IDs."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r14-p1-1",
+        public_phones=["+77272509988"],
+    )
+    must_mask = [
+        "Телефон №7270000137",
+        "Phone #7270000137",
+        "Phone No.7270000137",
+        "Phone No. 7270000137",
+        "Тел. №7270000137",
+        "Call for appointment confirmation (order number, verification code): 7270000137",
+        "Call for appointment confirmation (order number, verification code): 727-000-01-37",
+        "Call for appointment confirmation (order number, verification code) 7270000137",
+    ]
+    for phrase in must_mask:
+        masked = vault.mask_transcript(phrase)
+        assert "[PII_PHONE_" in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "7270000137" not in masked and "727-000-01-37" not in masked
+
+    must_keep = [
+        "Телефон для проверки записи, теперь продиктуйте номер заказа: 7270000137",
+        "Телефон для проверки записи, сейчас назовите номер заказа: 7270000137",
+        "Телефон для проверки записи, далее сообщите код подтверждения: 7270000137",
+        "Phone for appointment confirmation, now read out your tracking number: 7270000137",
+        "Call for appointment confirmation, now read out your tracking number: 7270000137",
+        "Phone for appointment confirmation, then provide your order number: 7270000137",
+        "Phone for appointment confirmation, next state your confirmation code: 7270000137",
+        "Phone for appointment confirmation, now give your tracking number: 7270000137",
+        "Байланыс нөмірі тапсырысты тексеру үшін, енді тапсырыс нөмірін айтыңыз: 7270000137",
+        "Заказ №7270000137",
+        "Order #7270000137",
+        "Order No.7270000137",
+        "Телефон №7272509988",
+    ]
+    for safe_phrase in must_keep:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+
+def test_r14_p1_2_nested_contact_profile_and_serialized_service() -> None:
+    """QA R14 P1 #2: mask profile.name on contact_id/kind=contact, keep serialized service."""
+    import json as _json
+
+    vault = VoicePiiSessionVault(session_salt="acc:r14-p1-2")
+    by_id = vault.mask_tool_result({"contact_id": 51, "profile": {"name": "Мадина Рахимова"}})
+    assert "Мадина" not in by_id["profile"]["name"] and "[PII_NAME_" in by_id["profile"]["name"]
+
+    by_kind = vault.mask_tool_result({"kind": "contact", "profile": {"name": "Дана Омарова"}})
+    assert "Дана" not in by_kind["profile"]["name"] and "[PII_NAME_" in by_kind["profile"]["name"]
+
+    with_service = vault.mask_tool_result(
+        {
+            "contact": {
+                "name": "Мадина Рахимова",
+                "service": _json.dumps({"name": "УЗИ сердца"}, ensure_ascii=False),
+            }
+        }
+    )
+    assert with_service["contact"]["name"] == by_id["profile"]["name"]
+    assert _json.loads(with_service["contact"]["service"])["name"] == "УЗИ сердца"
+
+
+def test_r14_p1_3_resources_items_truncated_and_kind_resource_split_names() -> None:
+    """QA R14 P1 #3: keep doctor in resources.items, truncated JSON, kind=resource, late."""
+    import json as _json
+
+    from app.pipeline.tool_dialogue import _deferred_result_instruction, _late_result_instruction
+
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r14-p1-3",
+        token_map={
+            "[PII_NAME_11111111]": "Сарсенов",
+            "[PII_NAME_22222222]": "Алмас",
+            "[PII_NAME_22222222] [PII_NAME_11111111]": "Алмас Сарсенов",
+        },
+        public_names=["Сарсенов Ерлан", "Сарсенов"],
+    )
+    wrapped = vault.mask_tool_result(
+        {
+            "resources": _json.dumps(
+                {"items": [{"name": "Сарсенов", "specialty": "Кардиолог"}]}, ensure_ascii=False
+            )
+        }
+    )
+    assert _json.loads(wrapped["resources"])["items"][0]["name"] == "Сарсенов"
+
+    resource_split = vault.mask_tool_result(
+        {"kind": "resource", "name": "Сарсенов", "first_name": "Ерлан", "last_name": "Сарсенов"}
+    )
+    assert resource_split == {
+        "kind": "resource",
+        "name": "Сарсенов",
+        "first_name": "Ерлан",
+        "last_name": "Сарсенов",
+    }
+
+    mixed_contact = vault.mask_tool_result(
+        {"kind": "resource", "contact_id": 51, "first_name": "Алмас", "last_name": "Сарсенов"}
+    )
+    assert mixed_contact["first_name"] == "[PII_NAME_22222222]"
+    assert mixed_contact["last_name"] == "[PII_NAME_11111111]"
+
+    truncated = (
+        '{"status":"ok","resources":[{"id":1,"name":"Сарсенов","specialty":"Кардиолог"},'
+        '{"id":2,"name":"Сарсенов","slots":["10:00…'
+    )
+    assert vault._mask_json_or_text(truncated).count('"name":"Сарсенов"') == 2
+
+    long_schedule = {
+        "status": "ok",
+        "resources": [
+            {
+                "id": idx,
+                "name": "Сарсенов" if idx == 1 else f"Специалист {idx}",
+                "specialty": "Кардиолог",
+                "slots": [f"2026-11-27T{hour:02d}:00:00+05:00" for hour in range(8, 20)],
+                "description": "Подробное описание приёма " * 15,
+            }
+            for idx in range(1, 15)
+        ],
+    }
+    late_msg = _late_result_instruction("scheduling_list_resources", long_schedule)
+    deferred_msg = _deferred_result_instruction("scheduling_list_resources", long_schedule)
+    llm_context = LLMContext(
+        [{"role": "user", "content": late_msg}, {"role": "user", "content": deferred_msg}]
+    )
+    vault.sanitize_llm_context(llm_context)
+    for msg in llm_context.get_messages():
+        assert '"name":"Сарсенов"' in msg["content"] or '"name": "Сарсенов"' in msg["content"]
+
+
+def test_r14_p1_4_operator_agent_aor_requires_protocol_origin_and_sip_scheme() -> None:
+    """QA R14 P1 #4: mask plain email in operator_agent_aor; allow only top-level sip:/sips:."""
+    import json as _json
+
+    vault = VoicePiiSessionVault(session_salt="acc:r14-p1-4")
+    utterance = _json.dumps({"operator_agent_aor": "patient.r14@example.test"})
+    llm_context = LLMContext(
+        [
+            {"role": "user", "content": utterance},
+            {
+                "role": "user",
+                "content": 'Текст {"operator_agent_aor":"patient.r14@example.test"} ок',
+            },
+            {"role": "user", "content": '{"operator_agent_aor":"sip:patient.r14@example.test"}'},
+        ]
+    )
+    vault.sanitize_llm_context(llm_context)
+    for msg in llm_context.get_messages():
+        assert "patient.r14@example.test" not in msg["content"]
+        assert "[PII_EMAIL_" in msg["content"]
+
+    top_email = vault.mask_tool_result({"operator_agent_aor": "patient.r14@example.test"})
+    assert "[PII_EMAIL_" in top_email["operator_agent_aor"]
+
+    top_sip = vault.mask_tool_result({"operator_agent_aor": "sip:101@clinic.kz"})
+    top_sips = vault.mask_tool_result({"operator_agent_aor": "sips:101@clinic.kz"})
+    assert top_sip["operator_agent_aor"] == "sip:101@clinic.kz"
+    assert top_sips["operator_agent_aor"] == "sips:101@clinic.kz"

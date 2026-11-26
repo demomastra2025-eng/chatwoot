@@ -92,7 +92,7 @@ _PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
 )
 _PHONE_CONTEXT_PURPOSE_PAREN_PATTERN = re.compile(
     r"\A\(\s*(?:"
-    r"(?:[а-яёәіңғүұқөһa-z0-9'\u2019-]+\.?\s*(?:,\s*)?){0,3}"
+    r"(?:[а-яёәіңғүұқөһa-z0-9'\u2019-]+\.?(?:\s*,\s*|\s+)){0,3}"
     r"(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|чтобы|на\s+случай|"
     r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
     r"for|about|regarding|concerning|on|to|verifying|checking|confirming)\s+.*|"
@@ -142,6 +142,7 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
     r"номер(?:а|у|ом)?\s+(?:записи|документа)|"
+    r"трек-?номер(?:а|у|ом)?(?:\s*(?:№|#|(?<![^\W\d_])no\.))?|"
     r"(?:номер(?:а|у|ом)?\s+)?"
     r"(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула(?:\s+товара)?|"
     r"накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|документа|лицевого\s+сч[её]та|"
@@ -150,7 +151,7 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|документ|"
     r"артикул(?:\s+товара)?|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|"
     r"код(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|(?:из\s+)?(?:смс|sms)))?)"
-    r"(?:\s*(?:№|#))?|"
+    r"(?:\s*(?:№|#|(?<![^\W\d_])no\.))?|"
     r"(?:заказу|договору|сч[её]ту|заявке|обращению|талону|полису|карте|квитанции|артикулу|"
     r"накладной|посылке|отправлению|брони(?:рованию)?|билету|чеку|акту|инвойсу|коду|документу)"
     r"\s*(?:№|#|(?<![^\W\d_])no\.)|"
@@ -225,9 +226,9 @@ _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = re.compile(
 )
 _PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY = re.compile(
     r"\s*(?:,|—|–)\s*"
-    r"(?:(?:и|а|но|затем|потом|далее|дальше|также|дополнительно|после\s+этого|после\s+чего|"
-    r"and|but|then|next|also|after\s+that|afterwards?|"
-    r"содан\s+кейін|одан\s+кейін|кейін|сосын)(?:\s*,\s*|\s+)){0,2}",
+    r"(?:(?:и|а|но|затем|потом|далее|дальше|теперь|сейчас|также|дополнительно|после\s+этого|после\s+чего|"
+    r"and|but|then|next|now|also|after\s+that|afterwards?|"
+    r"содан\s+кейін|одан\s+кейін|кейін|сосын|енді|қазір)(?:\s*,\s*|\s+)){0,2}",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_SIBLING_LEADING_PREFIX = re.compile(
@@ -251,9 +252,9 @@ _PHONE_PURPOSE_SIBLING_FIELD_START = re.compile(
 _PHONE_PURPOSE_SEQUENCER_SHIFT = re.compile(
     r"(?:\s*(?:,|—|–)\s*|\s+(?:и|а|но|and|but|және|мен)\s+)"
     r"(?:(?:и|а|но|and|but|және|мен)(?:\s*,\s*|\s+))?"
-    r"(?:затем|потом|далее|дальше|после\s+этого|после\s+чего|при\s+этом|"
-    r"then|after\s+that|afterwards?|next|"
-    r"содан\s+кейін|одан\s+кейін|кейін|сосын|сонан\s+соң|одан\s+соң|сонымен\s+қатар)"
+    r"(?:затем|потом|далее|дальше|теперь|сейчас|после\s+этого|после\s+чего|при\s+этом|"
+    r"then|after\s+that|afterwards?|next|now|right\s+now|"
+    r"содан\s+кейін|одан\s+кейін|кейін|сосын|сонан\s+соң|одан\s+соң|сонымен\s+қатар|енді|қазір)"
     r"(?:\s*(?:,|—|–)\s*|\s+)",
     re.IGNORECASE | re.UNICODE,
 )
@@ -265,11 +266,11 @@ _PHONE_REINTRO_KEYWORD = re.compile(
 )
 _PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
     r"(?:\s*(?:,|—|–)\s*|\s+(?:и|а|но|and|but|және|мен)\s+)"
-    r"(?:(?:и|а|но|затем|потом|далее|дальше|после\s+этого|после\s+чего|при\s+этом|"
+    r"(?:(?:и|а|но|затем|потом|далее|дальше|теперь|сейчас|после\s+этого|после\s+чего|при\s+этом|"
     r"также|дополнительно|пожалуйста|сразу|обязательно|заранее|предварительно|сначала|"
-    r"and|then|next|after\s+that|afterwards?|also|please|first|finally|"
+    r"and|then|next|now|right\s+now|after\s+that|afterwards?|also|please|first|finally|"
     r"содан\s+кейін|одан\s+кейін|кейін|сосын|сонан\s+соң|одан\s+соң|"
-    r"сонымен\s+қатар)(?:\s*,\s*|\s+)){0,3}"
+    r"сонымен\s+қатар|енді|қазір)(?:\s*,\s*|\s+)){0,3}"
     r"(?:(?:оператору|менеджеру|специалисту|администратору|сотруднику|нам|мне)\s+)?"
     r"(?:назовите|назвать|назвав|укажите|указать|указав|сообщите|сообщить|сообщив|"
     r"скажите|сказать|сказав|покажите|показать|прочитайте|прочитать|перечислите|найдите|"
@@ -278,7 +279,7 @@ _PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
     r"возьмите|используйте|используя|подтвердите|уточните|озвучьте|прикрепите|добавьте|"
     r"впишите|вбейте|нужен|понадобится|потребуется|"
     r"provide|give|enter|state|send|share|tell|mention|specify|confirm|check|verify|"
-    r"submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read|"
+    r"submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read(?:\s+(?:out|back|aloud))?|"
     r"айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз|қажет|керек)\s+",
     re.IGNORECASE | re.UNICODE,
 )
@@ -327,8 +328,8 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     rf"(?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup)\s+)?(?:tele)?phone{_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:(?:emergency|work|home|personal|backup)\s+)?contact{_PHONE_CONTEXT_MODIFIERS}|"
     r"tel|mobile"
-    r")(?:\s*(?:№|#|no\.))?[\s:;,—–-]{1,6}|"
-    rf"(?:тел|tel)\.{_PHONE_CONTEXT_MODIFIERS}(?:\s*(?:№|#|no\.))?[\s:;,—–-]{{0,6}}"
+    r")(?:\s*(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–-]{0,6}|[\s:;,—–-]{1,6})|"
+    rf"(?:тел|tel)\.{_PHONE_CONTEXT_MODIFIERS}(?:\s*(?:№|#|(?<![^\W\d_])no\.))?[\s:;,—–-]{{0,6}}"
     r")\Z",
     re.IGNORECASE | re.UNICODE,
 )
@@ -446,7 +447,7 @@ _TOOL_RESULT_SKIP_MASK_KEYS: frozenset[str] = frozenset(
         "appointment_id",
     }
 )
-_SIP_AOR_VALUE_PATTERN = re.compile(r"\A(?:sip:)?[^\s@]+@[^\s@]+\Z", re.IGNORECASE)
+_SIP_AOR_VALUE_PATTERN = re.compile(r"\Asips?:[^\s@]+@[^\s@]+\Z", re.IGNORECASE)
 _NAME_HSPACE = r"[ \t\u00A0\u2000-\u200A\u202F\u205F\u3000]"
 _NAME_TOKEN_SEPARATOR = rf"(?:{_NAME_HSPACE}*,{_NAME_HSPACE}*|{_NAME_HSPACE}+)"
 _MAX_EMBEDDED_JSON_SCAN_ATTEMPTS = 64
@@ -497,7 +498,7 @@ _PATIENT_CONTACT_CONTAINER_KEYS: frozenset[str] = frozenset(
     }
 )
 _PATIENT_CONTAINER_NESTED_DATA_KEYS: frozenset[str] = frozenset(
-    {"data", "profile", "attributes", "details", "info"}
+    {"data", "profile", "attributes", "details", "info", "person", "metadata"}
 )
 _PATIENT_REF_PREFIXES: tuple[str, ...] = ("contact:", "patient:", "client:", "customer:")
 _PATIENT_CONTAINER_NAME_KEYS: frozenset[str] = frozenset(
@@ -538,8 +539,39 @@ _PATIENT_CONTACT_ENTITY_INDICATOR_KEYS: frozenset[str] = frozenset(
         "customer_name",
     }
 )
+_GENERIC_PERSON_NAME_INDICATOR_KEYS: frozenset[str] = frozenset(
+    {"first_name", "last_name", "middle_name", "patronymic", "full_name"}
+)
+_STRICT_PATIENT_CONTACT_INDICATOR_KEYS: frozenset[str] = (
+    _PATIENT_CONTACT_ENTITY_INDICATOR_KEYS - _GENERIC_PERSON_NAME_INDICATOR_KEYS
+)
+_TRUNCATED_JSON_NAME_FIELD_PATTERN = re.compile(
+    r'"(name|first_name|last_name|middle_name|patronymic|full_name)"\s*:\s*"([^"\\…\r\n]{2,120})(["…])?',
+    re.IGNORECASE,
+)
 _DOCTOR_RESOURCE_CONTAINER_KEYS: frozenset[str] = frozenset(
     {
+        "resource",
+        "resources",
+        "specialist",
+        "specialists",
+        "doctor",
+        "doctors",
+        "physician",
+        "physicians",
+    }
+)
+_DOCTOR_RESOURCE_NESTED_WRAPPER_KEYS: frozenset[str] = frozenset(
+    {
+        "items",
+        "data",
+        "results",
+        "list",
+        "records",
+        "entries",
+        "rows",
+        "nodes",
+        "values",
         "resource",
         "resources",
         "specialist",
@@ -599,6 +631,9 @@ _PATIENT_OR_CONTACT_INDICATOR_KEYS: frozenset[str] = frozenset(
         "ends_at",
         "scheduled_at",
     }
+)
+_STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS: frozenset[str] = (
+    _PATIENT_OR_CONTACT_INDICATOR_KEYS - _GENERIC_PERSON_NAME_INDICATOR_KEYS
 )
 _SINGLE_NAME_TOKEN_PATTERN = re.compile(r"\A\[PII_NAME_[0-9A-F]{8}\]\Z")
 _COMPOSITE_NAME_TOKEN_PATTERN = re.compile(
@@ -1006,6 +1041,16 @@ class VoicePiiSessionVault:
             return {k: self.unmask_tool_arguments(v) for k, v in value.items()}
         return value
 
+    @staticmethod
+    def _is_protocol_skip_entry(key_lower: str, value: Any) -> bool:
+        if (
+            key_lower == "operator_agent_aor"
+            and isinstance(value, str)
+            and bool(_SIP_AOR_VALUE_PATTERN.match(value.strip()))
+        ):
+            return True
+        return not isinstance(value, (dict, list)) and key_lower in _TOOL_RESULT_SKIP_MASK_KEYS
+
     def mask_tool_result(
         self,
         value: Any,
@@ -1017,13 +1062,7 @@ class VoicePiiSessionVault:
     ) -> Any:
         """Ensure Rails tool results returned to the LLM never expose raw PII."""
         key_lower = _key.strip().lower()
-        if (
-            key_lower == "operator_agent_aor"
-            and isinstance(value, str)
-            and _SIP_AOR_VALUE_PATTERN.match(value.strip())
-        ):
-            return value
-        if _protocol_skips and key_lower in _TOOL_RESULT_SKIP_MASK_KEYS:
+        if _protocol_skips and self._is_protocol_skip_entry(key_lower, value):
             return value
         if isinstance(value, str):
             if key_lower in _PATIENT_NAME_KEYS or (
@@ -1031,7 +1070,8 @@ class VoicePiiSessionVault:
             ):
                 return self._tokenize_patient_name_value(value)
             if (
-                key_lower in _DOCTOR_ROLE_KEYS or (_doctor_resource and key_lower == "name")
+                key_lower in _DOCTOR_ROLE_KEYS
+                or (_doctor_resource and key_lower in _PATIENT_CONTAINER_NAME_KEYS)
             ) and self._confirmed_clinic_doctor_name(value):
                 return value
             return self._mask_json_or_text(
@@ -1050,15 +1090,14 @@ class VoicePiiSessionVault:
                 for item in value
             ]
         if isinstance(value, dict):
+            explicit_resource = self._is_doctor_resource_dict(value, inherited=_doctor_resource)
             is_patient_contact = (
                 _patient_contact
                 or self._is_explicit_patient_entity_dict(value)
-                or self._is_patient_contact_entity_dict(value)
+                or self._is_strict_patient_contact_entity_dict(value)
+                or (not explicit_resource and self._is_generic_person_name_dict(value))
             )
-            is_doctor_resource = not is_patient_contact and self._is_doctor_resource_dict(
-                value,
-                inherited=_doctor_resource,
-            )
+            is_doctor_resource = not is_patient_contact and explicit_resource
             ref_lower = str(value.get("ref") or "").strip().lower()
             is_resource_ref = ref_lower.startswith("resource:")
             is_patient_ref = ref_lower.startswith(_PATIENT_REF_PREFIXES)
@@ -1066,31 +1105,35 @@ class VoicePiiSessionVault:
             for k, v in value.items():
                 k_str = str(k)
                 k_lower = k_str.strip().lower()
+                if _protocol_skips and self._is_protocol_skip_entry(k_lower, v):
+                    result[k] = v
+                    continue
+                if isinstance(v, str):
+                    if k_lower in _PATIENT_NAME_KEYS or (
+                        is_patient_contact and k_lower in _PATIENT_CONTAINER_NAME_KEYS
+                    ):
+                        result[k] = self._tokenize_patient_name_value(v)
+                        continue
+                    if (
+                        k_lower in _DOCTOR_ROLE_KEYS
+                        or (is_doctor_resource and k_lower in _PATIENT_CONTAINER_NAME_KEYS)
+                    ) and self._confirmed_clinic_doctor_name(v):
+                        result[k] = v
+                        continue
                 child_patient = (
                     k_lower in _PATIENT_CONTACT_CONTAINER_KEYS
                     or (is_patient_ref and k_lower == "data")
-                    or (_patient_contact and k_lower in _PATIENT_CONTAINER_NESTED_DATA_KEYS)
+                    or (is_patient_contact and k_lower in _PATIENT_CONTAINER_NESTED_DATA_KEYS)
                 )
                 child_doctor = not child_patient and (
                     k_lower in _DOCTOR_RESOURCE_CONTAINER_KEYS
                     or (is_resource_ref and k_lower == "data")
+                    or (is_doctor_resource and k_lower in _DOCTOR_RESOURCE_NESTED_WRAPPER_KEYS)
                 )
-                if isinstance(v, (dict, list)) or (
-                    isinstance(v, str) and (child_patient or child_doctor)
-                ):
-                    result[k] = self.mask_tool_result(
-                        v,
-                        _key=k_str,
-                        _patient_contact=child_patient,
-                        _doctor_resource=child_doctor,
-                        _protocol_skips=_protocol_skips,
-                    )
-                    continue
                 result[k] = self.mask_tool_result(
                     v,
-                    _key=k_str,
-                    _patient_contact=is_patient_contact,
-                    _doctor_resource=is_doctor_resource,
+                    _patient_contact=child_patient,
+                    _doctor_resource=child_doctor,
                     _protocol_skips=_protocol_skips,
                 )
             return result
@@ -1122,12 +1165,10 @@ class VoicePiiSessionVault:
                     return text
                 return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
         if "{" in text or "[" in text:
-            embedded = self._mask_embedded_json_text(text)
-            if embedded is not None:
-                return embedded
+            return self._mask_embedded_json_text(text)
         return self.mask_transcript(text)
 
-    def _mask_embedded_json_text(self, text: str) -> str | None:
+    def _mask_embedded_json_text(self, text: str) -> str:
         decoder = json.JSONDecoder()
         parts: list[str] = []
         pos = 0
@@ -1147,11 +1188,12 @@ class VoicePiiSessionVault:
                 continue
             if isinstance(parsed, (dict, list)):
                 if idx > pos:
-                    parts.append(self.mask_transcript(text[pos:idx]))
+                    parts.append(self._mask_text_with_truncated_json_context(text, pos, idx))
+                patient_ctx, doctor_ctx = self._json_context_roles_at(text, idx)
                 redacted = self.mask_tool_result(
                     parsed,
-                    _patient_contact=False,
-                    _doctor_resource=False,
+                    _patient_contact=patient_ctx,
+                    _doctor_resource=doctor_ctx,
                     _protocol_skips=False,
                 )
                 if redacted == parsed:
@@ -1164,10 +1206,189 @@ class VoicePiiSessionVault:
             else:
                 cursor = idx + 1
         if not found:
-            return None
+            return self._mask_text_with_truncated_json_context(text, 0, length)
         if pos < length:
-            parts.append(self.mask_transcript(text[pos:]))
+            parts.append(self._mask_text_with_truncated_json_context(text, pos, length))
         return "".join(parts)
+
+    def _mask_text_with_truncated_json_context(
+        self, full_text: str, slice_start: int, slice_end: int
+    ) -> str:
+        text_slice = full_text[slice_start:slice_end]
+        if '"' not in text_slice:
+            return self.mask_transcript(text_slice)
+        preserved: list[tuple[int, int]] = []
+        for match in _TRUNCATED_JSON_NAME_FIELD_PATTERN.finditer(text_slice):
+            if not self._confirmed_clinic_doctor_name(match.group(2)):
+                continue
+            patient_ctx, doctor_ctx = self._json_context_roles_at(
+                full_text, slice_start + match.start()
+            )
+            if (
+                doctor_ctx
+                and not patient_ctx
+                and not self._truncated_object_has_patient_key_after(
+                    full_text, slice_start + match.end()
+                )
+            ):
+                preserved.append((match.start(), match.end()))
+        if not preserved:
+            return self.mask_transcript(text_slice)
+        parts: list[str] = []
+        cursor = 0
+        for s_start, s_end in preserved:
+            if s_start > cursor:
+                parts.append(self.mask_transcript(text_slice[cursor:s_start]))
+            parts.append(text_slice[s_start:s_end])
+            cursor = s_end
+        if cursor < len(text_slice):
+            parts.append(self.mask_transcript(text_slice[cursor:]))
+        return "".join(parts)
+
+    @classmethod
+    def _advance_past_json_string(cls, text: str, quote_idx: int) -> int | None:
+        i = quote_idx + 1
+        length = len(text)
+        while i < length:
+            ch = text[i]
+            if ch == '"':
+                return i + 1
+            i += 2 if ch == "\\" else 1
+        return None
+
+    @classmethod
+    def _json_context_roles_at(cls, text: str, target_idx: int) -> tuple[bool, bool]:
+        stack: list[dict[str, Any]] = []
+        i = 0
+        while i < target_idx:
+            ch = text[i]
+            if ch == '"' and stack:
+                end_idx = cls._advance_past_json_string(text, i)
+                if end_idx is None or end_idx > target_idx:
+                    break
+                next_idx = end_idx
+                while next_idx < target_idx and text[next_idx].isspace():
+                    next_idx += 1
+                is_key = next_idx < target_idx and text[next_idx] == ":"
+                if stack[-1]["open"] == "{":
+                    cls._apply_json_context_token(stack[-1], text[i + 1 : end_idx - 1], is_key)
+                i = next_idx + 1 if is_key else end_idx
+                continue
+            if ch in "{[":
+                if ch == "[" and text[i : i + 5] in {"[PII_", "[IIN_"}:
+                    i += 1
+                    continue
+                child_patient, child_doctor = cls._resolve_json_stack_roles(stack)
+                stack.append(
+                    {
+                        "open": ch,
+                        "patient": child_patient,
+                        "doctor": child_doctor,
+                        "key": None,
+                        "expect_value": False,
+                        "resource_ref": False,
+                        "patient_ref": False,
+                    }
+                )
+                i += 1
+                continue
+            if stack:
+                if ch in "}]":
+                    if (ch == "}" and stack[-1]["open"] == "{") or (
+                        ch == "]" and stack[-1]["open"] == "["
+                    ):
+                        stack.pop()
+                    if stack:
+                        stack[-1]["expect_value"] = False
+                elif ch == "," and stack[-1]["open"] == "{":
+                    stack[-1]["key"] = None
+                    stack[-1]["expect_value"] = False
+            i += 1
+        return cls._resolve_json_stack_roles(stack)
+
+    @staticmethod
+    def _apply_json_context_token(frame: dict[str, Any], raw: str, is_key: bool) -> None:
+        norm = raw.strip().lower()
+        if is_key:
+            frame["key"] = norm
+            frame["expect_value"] = True
+            if norm in _STRICT_PATIENT_CONTACT_INDICATOR_KEYS:
+                frame["patient"] = True
+                frame["doctor"] = False
+            elif norm in _STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS:
+                frame["doctor"] = False
+            elif norm == "resource_id" and not frame["patient"]:
+                frame["doctor"] = True
+            return
+        if not frame["expect_value"]:
+            return
+        key = frame["key"]
+        if key in {"kind", "type", "entity_type"}:
+            if norm == "resource" and not frame["patient"]:
+                frame["doctor"] = True
+            elif norm in _PATIENT_ENTITY_KIND_VALUES:
+                frame["patient"] = True
+                frame["doctor"] = False
+            elif norm in _NON_RESOURCE_KIND_VALUES:
+                frame["doctor"] = False
+        elif key == "role" and norm in _NON_RESOURCE_KIND_VALUES:
+            frame["doctor"] = False
+        elif key == "ref":
+            if norm.startswith("resource:"):
+                frame["resource_ref"] = True
+            if norm.startswith(_PATIENT_REF_PREFIXES):
+                frame["patient_ref"] = True
+        frame["expect_value"] = False
+
+    @staticmethod
+    def _resolve_json_stack_roles(stack: list[dict[str, Any]]) -> tuple[bool, bool]:
+        if not stack:
+            return (False, False)
+        top = stack[-1]
+        if not (top["open"] == "{" and top["expect_value"] and top["key"]):
+            return (bool(top["patient"]), bool(top["doctor"]))
+        key = top["key"]
+        child_patient = (
+            key in _PATIENT_CONTACT_CONTAINER_KEYS
+            or (top["patient_ref"] and key == "data")
+            or (top["patient"] and key in _PATIENT_CONTAINER_NESTED_DATA_KEYS)
+        )
+        child_doctor = not child_patient and (
+            key in _DOCTOR_RESOURCE_CONTAINER_KEYS
+            or (top["resource_ref"] and key == "data")
+            or (top["doctor"] and key in _DOCTOR_RESOURCE_NESTED_WRAPPER_KEYS)
+        )
+        return (child_patient, child_doctor)
+
+    @classmethod
+    def _truncated_object_has_patient_key_after(cls, text: str, start_idx: int) -> bool:
+        depth = 0
+        i = start_idx
+        length = len(text)
+        while i < length:
+            ch = text[i]
+            if ch == '"':
+                end_idx = cls._advance_past_json_string(text, i)
+                if end_idx is None:
+                    return False
+                if depth == 0:
+                    next_idx = end_idx
+                    while next_idx < length and text[next_idx].isspace():
+                        next_idx += 1
+                    if next_idx < length and text[next_idx] == ":":
+                        key = text[i + 1 : end_idx - 1].strip().lower()
+                        if key in _STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS:
+                            return True
+                i = end_idx
+                continue
+            if ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                if depth < 0:
+                    return False
+            i += 1
+        return False
 
     @staticmethod
     def _next_json_start_index(text: str, start: int) -> int:
@@ -1198,23 +1419,29 @@ class VoicePiiSessionVault:
         )
 
     @staticmethod
-    def _is_patient_contact_entity_dict(value: dict[Any, Any]) -> bool:
+    def _is_strict_patient_contact_entity_dict(value: dict[Any, Any]) -> bool:
         return any(
-            str(k).strip().lower() in _PATIENT_CONTACT_ENTITY_INDICATOR_KEYS for k in value
+            str(k).strip().lower() in _STRICT_PATIENT_CONTACT_INDICATOR_KEYS for k in value
         )
 
     @staticmethod
-    def _is_patient_or_contact_dict(value: dict[Any, Any]) -> bool:
+    def _is_generic_person_name_dict(value: dict[Any, Any]) -> bool:
+        return any(str(k).strip().lower() in _GENERIC_PERSON_NAME_INDICATOR_KEYS for k in value)
+
+    @staticmethod
+    def _is_strict_patient_or_contact_dict(value: dict[Any, Any]) -> bool:
         if any(
             str(value.get(k) or "").strip().lower() in _NON_RESOURCE_KIND_VALUES
             for k in ("kind", "type", "entity_type", "role")
         ):
             return True
-        return any(str(k).strip().lower() in _PATIENT_OR_CONTACT_INDICATOR_KEYS for k in value)
+        return any(
+            str(k).strip().lower() in _STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS for k in value
+        )
 
     @classmethod
     def _is_doctor_resource_dict(cls, value: dict[Any, Any], *, inherited: bool = False) -> bool:
-        if cls._is_patient_or_contact_dict(value):
+        if cls._is_strict_patient_or_contact_dict(value):
             return False
         if inherited:
             return True

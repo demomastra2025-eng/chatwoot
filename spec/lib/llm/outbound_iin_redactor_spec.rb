@@ -304,4 +304,32 @@ RSpec.describe Llm::OutboundIinRedactor do
       expect(override.hidden_params).not_to include('iin')
     end
   end
+
+  describe 'QA R14 structured entity and SIP protocol boundaries' do
+    let(:account) { create(:account) }
+
+    it 'masks nested profile.name on contact_id/kind=contact, keeps serialized service open, and gates operator_agent_aor to protocol sip:' do
+      create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан', custom_attributes: { 'public_display_name' => 'Сарсенов' })
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+      patient = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов')
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r14-redactor:#{patient.id}", contact: patient) do
+        contact_profile = described_class.redact_payload(
+          { 'contact_id' => 51, 'profile' => { 'name' => 'Мадина Рахимова' }, 'service' => JSON.generate({ 'name' => 'УЗИ сердца' }) }
+        )
+        expect(contact_profile.dig('profile', 'name')).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+        expect(JSON.parse(contact_profile['service'])['name']).to eq('УЗИ сердца')
+
+        catalog = described_class.redact_payload({ 'resources' => { 'items' => [{ 'name' => 'Сарсенов' }] } })
+        expect(catalog.dig('resources', 'items', 0, 'name')).to eq('Сарсенов')
+
+        email_in_sip = described_class.redact_payload(
+          { 'messages' => [{ 'role' => 'user', 'content' => '{"operator_agent_aor":"patient.r14@example.test"}' }],
+            'operator_agent_aor' => 'sips:101@clinic.kz' }
+        )
+        expect(email_in_sip['operator_agent_aor']).to eq('sips:101@clinic.kz')
+        expect(email_in_sip.dig('messages', 0, 'content')).to match(/"operator_agent_aor":"\[PII_EMAIL_[0-9A-F]{8}\]"/)
+      end
+    end
+  end
 end

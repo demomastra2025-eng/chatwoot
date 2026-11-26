@@ -1982,3 +1982,26 @@ async def test_stale_gemini_pending_result_is_delivered_without_running_llm():
     assert callback_properties[0] is not None
     assert callback_properties[0].run_llm is False
     assert coordinator.awaiting_continuation is False
+
+
+def test_long_scheduling_resources_projection_preserves_structured_resources_for_pii() -> None:
+    long_schedule = {
+        "status": "ok",
+        "resources": [
+            {
+                "id": idx,
+                "name": "Сарсенов" if idx == 1 else f"Специалист {idx}",
+                "specialty": "Кардиолог",
+                "slots": [f"2026-11-27T{hour:02d}:00:00+05:00" for hour in range(8, 20)],
+                "description": "Подробное описание приёма " * 15,
+            }
+            for idx in range(1, 15)
+        ],
+    }
+
+    projected = _voice_result_projection("scheduling_list_resources", long_schedule)
+
+    assert "resources" in projected
+    assert projected["resources"][0]["name"] == "Сарсенов"
+    assert projected["truncated"] is True
+    assert len(json.dumps(projected, ensure_ascii=False)) <= 2_400

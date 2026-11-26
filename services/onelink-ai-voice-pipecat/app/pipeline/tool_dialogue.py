@@ -1743,10 +1743,19 @@ def _tool_progress_phrase(tool_name: str, stage: str, fallback: str) -> str:
     return phrases.get(activity, fallback)
 
 
-def _late_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
+def _serialize_voice_result_for_instruction(tool_name: str, result: dict[str, Any]) -> str:
     serialized = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
+    if len(serialized) <= VOICE_RESULT_MAX_CHARS:
+        return serialized
+    projected = _voice_result_projection(tool_name, result)
+    serialized = json.dumps(projected, ensure_ascii=False, sort_keys=True, default=str)
     if len(serialized) > VOICE_RESULT_MAX_CHARS:
-        serialized = f"{serialized[:VOICE_RESULT_MAX_CHARS]}…"
+        return f"{serialized[:VOICE_RESULT_MAX_CHARS]}…"
+    return serialized
+
+
+def _late_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
+    serialized = _serialize_voice_result_for_instruction(tool_name, result)
     return (
         f"Фоновая операция «{_tool_activity_label(tool_name)}» завершилась. "
         f"Её результат: {serialized}\n"
@@ -1757,9 +1766,7 @@ def _late_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
 
 
 def _deferred_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
-    serialized = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
-    if len(serialized) > VOICE_RESULT_MAX_CHARS:
-        serialized = f"{serialized[:VOICE_RESULT_MAX_CHARS]}…"
+    serialized = _serialize_voice_result_for_instruction(tool_name, result)
     return (
         f"Результат предыдущей операции «{_tool_activity_label(tool_name)}» ещё не был "
         f"надёжно озвучен клиенту. Результат: {serialized}\n"
@@ -1834,6 +1841,10 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
     if len(serialized) <= VOICE_RESULT_MAX_CHARS:
         return projected
 
+    structured_resources = _project_doctor_resources(normalized)
+    if structured_resources is not None:
+        return structured_resources
+
     return {
         "status": projected.get("status", "ok"),
         "action": projected.get("action"),
@@ -1841,6 +1852,100 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
         "summary": f"{serialized[: VOICE_RESULT_MAX_CHARS - 300]}…",
         "truncated": True,
     }
+
+
+_RESOURCE_LIST_KEYS = ("resources", "specialists", "doctors", "physicians")
+_RESOURCE_WRAPPER_KEYS = ("items", "data", "results", "list", "records")
+_RESOURCE_ITEM_FIELDS = (
+    "id",
+    "resource_id",
+    "kind",
+    "type",
+    "name",
+    "full_name",
+    "first_name",
+    "last_name",
+    "middle_name",
+    "patronymic",
+    "resource_name",
+    "doctor_name",
+    "specialist_name",
+    "specialty",
+    "specialties",
+    "branch",
+    "branch_name",
+    "clinic",
+    "title",
+    "next_available_slot",
+    "available_slots",
+    "slots",
+)
+
+
+def _extract_resource_list(result: dict[str, Any]) -> tuple[str, list[Any]] | None:
+    for key in _RESOURCE_LIST_KEYS:
+        val = result.get(key)
+        if isinstance(val, list):
+            return key, val
+        if isinstance(val, dict):
+            for wrap_key in _RESOURCE_WRAPPER_KEYS:
+                if isinstance(val.get(wrap_key), list):
+                    return key, val[wrap_key]
+    for container_key in ("data", "payload"):
+        nested = result.get(container_key)
+        if isinstance(nested, dict):
+            extracted = _extract_resource_list(nested)
+            if extracted is not None:
+                return extracted
+    return None
+
+
+def _project_doctor_resources(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    extracted = _extract_resource_list(result)
+    if extracted is None:
+        return None
+    list_key, raw_items = extracted
+    projected_items: list[Any] = []
+    for item in raw_items[:12]:
+        if not isinstance(item, dict):
+            projected_items.append(_compact_voice_value(item))
+            continue
+        fields = {
+            field: _compact_voice_value(item[field], depth=1)
+            for field in _RESOURCE_ITEM_FIELDS
+            if field in item and item[field] not in (None, "")
+        }
+        if fields:
+            projected_items.append(fields)
+    projected: dict[str, Any] = {
+        "status": result.get("status", "ok"),
+        "total_count": result.get("total_count", len(raw_items)),
+        "returned_count": len(projected_items),
+        list_key: projected_items,
+        "truncated": len(projected_items) < len(raw_items),
+    }
+    if result.get("action") is not None:
+        projected["action"] = result.get("action")
+    if result.get("error"):
+        projected["error"] = _compact_voice_value(result["error"])
+    def _serialized_len() -> int:
+        return len(json.dumps(projected, ensure_ascii=False, sort_keys=True, default=str))
+
+    if _serialized_len() > VOICE_RESULT_MAX_CHARS:
+        for item in projected_items:
+            if isinstance(item, dict):
+                item.pop("slots", None)
+                item.pop("available_slots", None)
+        projected["truncated"] = True
+    while projected_items and _serialized_len() > VOICE_RESULT_MAX_CHARS:
+        projected_items.pop()
+        projected["returned_count"] = len(projected_items)
+        projected["truncated"] = True
+    if _serialized_len() <= VOICE_RESULT_MAX_CHARS:
+        return projected
+    return None
 
 
 def _project_deals(result: dict[str, Any]) -> dict[str, Any]:

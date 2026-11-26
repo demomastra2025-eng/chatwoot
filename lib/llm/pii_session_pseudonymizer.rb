@@ -73,7 +73,7 @@ module Llm::PiiSessionPseudonymizer
   PHONE_CONTEXT_PURPOSE_PAREN_PATTERN = /
     \A\([[:space:]]*
     (?:
-      (?:[а-яёәіңғүұқөһa-z0-9'\u2019-]+\.?[[:space:]]*(?:,[[:space:]]*)?){0,3}
+      (?:[а-яёәіңғүұқөһa-z0-9'\u2019-]+\.?(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,3}
       (?:для|по|о|об|про|насч[её]т|касательно|относительно|при|чтобы|на[[:space:]]+случай|
          уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|
          for|about|regarding|concerning|on|to|verifying|checking|confirming)[[:space:]]+.* |
@@ -121,6 +121,7 @@ module Llm::PiiSessionPseudonymizer
     (?:\A|[^[:alpha:]])
     (?:
       номер(?:а|у|ом)?[[:space:]]+(?:записи|документа) |
+      трек-?номер(?:а|у|ом)?(?:[[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.))? |
       (?:номер(?:а|у|ом)?[[:space:]]+)?
       (?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула(?:[[:space:]]+товара)?|
          накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|документа|лицевого[[:space:]]+сч[её]та|
@@ -130,7 +131,7 @@ module Llm::PiiSessionPseudonymizer
       (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|документ|
          артикул(?:[[:space:]]+товара)?|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|
          код(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|(?:из[[:space:]]+)?(?:смс|sms)))?)
-      (?:[[:space:]]*(?:№|\#))? |
+      (?:[[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.))? |
       (?:заказу|договору|сч[её]ту|заявке|обращению|талону|полису|карте|квитанции|артикулу|
          накладной|посылке|отправлению|брони(?:рованию)?|билету|чеку|акту|инвойсу|коду|документу)
       [[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.) |
@@ -206,9 +207,9 @@ module Llm::PiiSessionPseudonymizer
   /xiu
   PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY = /
     [[:space:]]*(?:,|—|–)[[:space:]]*
-    (?:(?:и|а|но|затем|потом|далее|дальше|также|дополнительно|после[[:space:]]+этого|после[[:space:]]+чего|
-          and|but|then|next|also|after[[:space:]]+that|afterwards?|
-          содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,2}
+    (?:(?:и|а|но|затем|потом|далее|дальше|теперь|сейчас|также|дополнительно|после[[:space:]]+этого|после[[:space:]]+чего|
+          and|but|then|next|now|also|after[[:space:]]+that|afterwards?|
+          содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|енді|қазір)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,2}
   /xiu
   PHONE_PURPOSE_SIBLING_LEADING_PREFIX = /
     \A(?:(?:ваш|свой|наш|мой|его|е[её]|их|your|the|my|our|сіздің)[[:space:]]+|(?:№|\#)[[:space:]]*)+
@@ -229,9 +230,9 @@ module Llm::PiiSessionPseudonymizer
   PHONE_PURPOSE_SEQUENCER_SHIFT = /
     (?:[[:space:]]*(?:,|—|–)[[:space:]]*|[[:space:]]+(?:и|а|но|and|but|және|мен)[[:space:]]+)
     (?:(?:и|а|но|and|but|және|мен)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+))?
-    (?:затем|потом|далее|дальше|после[[:space:]]+этого|после[[:space:]]+чего|при[[:space:]]+этом|
-       then|after[[:space:]]+that|afterwards?|next|
-       содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|сонан[[:space:]]+соң|одан[[:space:]]+соң|сонымен[[:space:]]+қатар)
+    (?:затем|потом|далее|дальше|теперь|сейчас|после[[:space:]]+этого|после[[:space:]]+чего|при[[:space:]]+этом|
+       then|after[[:space:]]+that|afterwards?|next|now|right[[:space:]]+now|
+       содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|сонан[[:space:]]+соң|одан[[:space:]]+соң|сонымен[[:space:]]+қатар|енді|қазір)
     (?:[[:space:]]*(?:,|—|–)[[:space:]]*|[[:space:]]+)
   /xiu
   PHONE_REINTRO_KEYWORD = /
@@ -241,11 +242,11 @@ module Llm::PiiSessionPseudonymizer
   /xiu
   PHONE_PURPOSE_DIRECTIVE_SHIFT = /
     (?:[[:space:]]*(?:,|—|–)[[:space:]]*|[[:space:]]+(?:и|а|но|and|but|және|мен)[[:space:]]+)
-    (?:(?:и|а|но|затем|потом|далее|дальше|после[[:space:]]+этого|после[[:space:]]+чего|при[[:space:]]+этом|
+    (?:(?:и|а|но|затем|потом|далее|дальше|теперь|сейчас|после[[:space:]]+этого|после[[:space:]]+чего|при[[:space:]]+этом|
           также|дополнительно|пожалуйста|сразу|обязательно|заранее|предварительно|сначала|
-          and|then|next|after[[:space:]]+that|afterwards?|also|please|first|finally|
+          and|then|next|now|right[[:space:]]+now|after[[:space:]]+that|afterwards?|also|please|first|finally|
           содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|сонан[[:space:]]+соң|одан[[:space:]]+соң|
-          сонымен[[:space:]]+қатар)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,3}
+          сонымен[[:space:]]+қатар|енді|қазір)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,3}
     (?:(?:оператору|менеджеру|специалисту|администратору|сотруднику|нам|мне)[[:space:]]+)?
     (?:назовите|назвать|назвав|укажите|указать|указав|сообщите|сообщить|сообщив|
        скажите|сказать|сказав|покажите|показать|прочитайте|прочитать|перечислите|найдите|
@@ -254,7 +255,7 @@ module Llm::PiiSessionPseudonymizer
        возьмите|используйте|используя|подтвердите|уточните|озвучьте|прикрепите|добавьте|
        впишите|вбейте|нужен|понадобится|потребуется|
        provide|give|enter|state|send|share|tell|mention|specify|confirm|check|verify|
-       submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read|
+       submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read(?:[[:space:]]+(?:out|back|aloud))?|
        айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз|қажет|керек)
     [[:space:]]+
   /xiu
@@ -309,10 +310,12 @@ module Llm::PiiSessionPseudonymizer
         (?:(?:emergency|work|home|personal|backup)[[:space:]]+)?contact#{PHONE_CONTEXT_MODIFIERS} |
         tel | mobile
       )
-      (?:[[:space:]]*(?:№|\#|no\.))?
-      [[:space:]:;,—–-]{1,6} |
+      (?:
+        [[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.)[[:space:]:;,—–-]{0,6} |
+        [[:space:]:;,—–-]{1,6}
+      ) |
       (?:тел|tel)\.#{PHONE_CONTEXT_MODIFIERS}
-      (?:[[:space:]]*(?:№|\#|no\.))?
+      (?:[[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.))?
       [[:space:]:;,—–-]{0,6}
     )
     \z

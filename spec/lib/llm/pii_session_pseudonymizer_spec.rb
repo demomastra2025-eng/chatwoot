@@ -1190,4 +1190,110 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(masked).to include('к врачу Сарсенову.')
     end
   end
+
+  it 'QA R14 P1 #1: masks tight number-sign labels and EN Call-for parentheticals while keeping directive-shifted service numbers open' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r14-p1-1:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988')
+
+      [
+        'Телефон №7270000137',
+        'Phone #7270000137',
+        'Phone No.7270000137',
+        'Phone No. 7270000137',
+        'Тел. №7270000137',
+        'Call for appointment confirmation (order number, verification code): 7270000137',
+        'Call for appointment confirmation (order number, verification code): 727-000-01-37',
+        'Call for appointment confirmation (order number, verification code) 7270000137'
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_'), "Expected masked phone in #{phrase.inspect}, got #{masked.inspect}"
+        expect(masked).not_to include('7270000137', '727-000-01-37')
+      end
+
+      [
+        'Телефон для проверки записи, теперь продиктуйте номер заказа: 7270000137',
+        'Телефон для проверки записи, сейчас назовите номер заказа: 7270000137',
+        'Телефон для проверки записи, далее сообщите код подтверждения: 7270000137',
+        'Phone for appointment confirmation, now read out your tracking number: 7270000137',
+        'Call for appointment confirmation, now read out your tracking number: 7270000137',
+        'Phone for appointment confirmation, then provide your order number: 7270000137',
+        'Phone for appointment confirmation, next state your confirmation code: 7270000137',
+        'Phone for appointment confirmation, now give your tracking number: 7270000137',
+        'Байланыс нөмірі тапсырысты тексеру үшін, енді тапсырыс нөмірін айтыңыз: 7270000137',
+        'Заказ №7270000137',
+        'Order #7270000137',
+        'Order No.7270000137',
+        'Телефон №7272509988'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+    end
+  end
+
+  it 'QA R14 P1 #2: masks nested profile.name of new contacts and keeps serialized service names open' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r14-p1-2:#{conversation.id}") do
+      by_id = Llm::OutboundIinRedactor.redact_payload({ 'contact_id' => 51, 'profile' => { 'name' => 'Мадина Рахимова' } })
+      expect(by_id.dig('profile', 'name')).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+
+      by_kind = Llm::OutboundIinRedactor.redact_payload({ 'kind' => 'contact', 'profile' => { 'name' => 'Дана Омарова' } })
+      expect(by_kind.dig('profile', 'name')).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+
+      with_service = Llm::OutboundIinRedactor.redact_payload(
+        {
+          'contact' => {
+            'name' => 'Мадина Рахимова',
+            'service' => JSON.generate({ 'name' => 'УЗИ сердца' })
+          }
+        }
+      )
+      expect(with_service.dig('contact', 'name')).to eq(by_id.dig('profile', 'name'))
+      expect(JSON.parse(with_service.dig('contact', 'service'))['name']).to eq('УЗИ сердца')
+    end
+  end
+
+  it 'QA R14 P1 #3: preserves confirmed doctor in resources.items, truncated resources JSON, and kind=resource with first/last name' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан', custom_attributes: { 'public_display_name' => 'Сарсенов' })
+    described_class.clear_whitelist_cache!
+    patient = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов')
+    described_class.with_session_scope(account_id: account.id, scope_id: "r14-p1-3:#{patient.id}", contact: patient) do
+      wrapped = Llm::OutboundIinRedactor.redact_payload(
+        { 'resources' => JSON.generate({ 'items' => [{ 'name' => 'Сарсенов', 'specialty' => 'Кардиолог' }] }) }
+      )
+      expect(JSON.parse(wrapped['resources']).dig('items', 0, 'name')).to eq('Сарсенов')
+
+      resource_split = Llm::OutboundIinRedactor.redact_payload(
+        { 'kind' => 'resource', 'name' => 'Сарсенов', 'first_name' => 'Ерлан', 'last_name' => 'Сарсенов' }
+      )
+      expect(resource_split).to eq({ 'kind' => 'resource', 'name' => 'Сарсенов', 'first_name' => 'Ерлан', 'last_name' => 'Сарсенов' })
+
+      mixed_contact = Llm::OutboundIinRedactor.redact_payload(
+        { 'kind' => 'resource', 'contact_id' => 51, 'first_name' => 'Алмас', 'last_name' => 'Сарсенов' }
+      )
+      expect(mixed_contact['first_name']).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+      expect(mixed_contact['last_name']).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+
+      truncated = '{"status":"ok","resources":[{"id":1,"name":"Сарсенов","specialty":"Кардиолог"},{"id":2,"name":"Сарсенов","slots":["10:00…'
+      redacted_trunc = Llm::OutboundIinRedactor.redact_payload(truncated)
+      expect(redacted_trunc.scan('"name":"Сарсенов"').size).to eq(2)
+    end
+  end
+
+  it 'QA R14 P1 #4: masks plain email in operator_agent_aor across user JSON, embedded JSON, and top-level while keeping top-level sip URI' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r14-p1-4:#{conversation.id}") do
+      utterance = JSON.generate({ 'operator_agent_aor' => 'patient.r14@example.test' })
+      expect(Llm::OutboundIinRedactor.redact_payload(utterance)).to match(/"operator_agent_aor":"\[PII_EMAIL_[0-9A-F]{8}\]"/)
+
+      embedded = 'Данные: {"operator_agent_aor":"patient.r14@example.test"} готово.'
+      expect(Llm::OutboundIinRedactor.redact_payload(embedded)).to match(/"operator_agent_aor":"\[PII_EMAIL_[0-9A-F]{8}\]"/)
+
+      top_email = Llm::OutboundIinRedactor.redact_payload({ 'operator_agent_aor' => 'patient.r14@example.test' })
+      expect(top_email['operator_agent_aor']).to match(/\A\[PII_EMAIL_[0-9A-F]{8}\]\z/)
+
+      user_sip = JSON.generate({ 'operator_agent_aor' => 'sip:patient.r14@example.test' })
+      expect(Llm::OutboundIinRedactor.redact_payload(user_sip)).not_to include('patient.r14@example.test')
+
+      top_sip = Llm::OutboundIinRedactor.redact_payload({ 'operator_agent_aor' => 'sip:101@clinic.kz' })
+      expect(top_sip['operator_agent_aor']).to eq('sip:101@clinic.kz')
+    end
+  end
 end
