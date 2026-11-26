@@ -92,6 +92,55 @@ describe Whatsapp::CloudErrorLogFormatter do
       expect(structured_formatted).to include('code=', 'error_subcode=')
       expect(structured_formatted).not_to include(channel_token, '+77015550101', channel_phone)
     end
+
+    it 'handles raw 0xFF bytes in UTF-8 and ASCII-8BIT error fields and fallback bodies without raising' do
+      utf8_formatted = described_class.format(
+        error: {
+          code: "bad\xFFcode".dup.force_encoding(Encoding::UTF_8),
+          error_subcode: "sub\xFFcode".b,
+          message: "err\xFF Bearer #{channel_token}".force_encoding(Encoding::UTF_8),
+          error_data: { details: "detail\xFF #{channel_phone}".b }
+        },
+        channel: whatsapp_channel,
+        context: { event: 'api_error', message_id: 101 }
+      )
+      fallback = described_class.format_fallback("raw\xFF Bearer #{channel_token}".b, channel: whatsapp_channel)
+
+      expect(utf8_formatted.valid_encoding?).to be(true)
+      expect(utf8_formatted).to include('code="badcode"', 'error_subcode="subcode"', '[FILTERED]', '[FILTERED_PHONE]')
+      expect(utf8_formatted).not_to include(channel_token, channel_phone)
+      expect(fallback.valid_encoding?).to be(true)
+      expect(fallback).to include('body="raw Bearer [FILTERED]"')
+      expect(fallback).not_to include(channel_token)
+    end
+
+    it 'handles JSON-decoded lone surrogates without raising' do
+      surrogate_json = %q({"error":{"code":"sur\uDFFFcode","error_subcode":"sub\uDFFF","message":"msg\uDFFF","error_data":{"details":"det\uDFFF"}}})
+      surrogate_payload = JSON.parse(surrogate_json)
+
+      surrogate_formatted = described_class.format(
+        error: surrogate_payload['error'],
+        channel: whatsapp_channel,
+        context: { event: 'api_error', message_id: 102 }
+      )
+
+      expect(surrogate_formatted.valid_encoding?).to be(true)
+      expect(surrogate_formatted).to include('code="surcode"', 'error_subcode="sub"', 'message="msg"', 'details="det"')
+    end
+
+    it 'masks tokens and phones straddling the 500-character truncation boundary without leaking any prefix' do
+      formatted = described_class.format(
+        error: { code: "#{'a' * 485}#{channel_token}", message: "#{'b' * 485}Bearer #{channel_token}" },
+        channel: whatsapp_channel,
+        context: { event: 'api_error', message_id: 103 }
+      )
+      sanitized_phone = described_class.sanitize_text("#{'c' * 495}+77015550101", channel: whatsapp_channel)
+
+      expect(formatted).not_to include(channel_token, channel_token[0, 15], channel_token[0, 6])
+      expect(formatted).to include('[FILTERED]')
+      expect(sanitized_phone.length).to eq(500)
+      expect(sanitized_phone).not_to include('7701555', '+7701')
+    end
   end
 
   describe '.parse_error_code' do
@@ -99,7 +148,15 @@ describe Whatsapp::CloudErrorLogFormatter do
       expect(described_class.parse_error_code(131_053)).to eq(131_053)
       expect(described_class.parse_error_code('131016')).to eq(131_016)
 
-      [true, false, {}, { 'nested' => 1 }, [], nil, '', 'abc', '131016abc', 131_016.5].each do |invalid_code|
+      lone_surrogate = JSON.parse(%q({"code":"131016\uDFFF"}))['code']
+      invalid_codes = [
+        true, false, {}, { 'nested' => 1 }, [], nil, '', 'abc', '131016abc', 131_016.5,
+        "bad\xFFcode".dup.force_encoding(Encoding::UTF_8),
+        "190\xFF".dup.force_encoding(Encoding::UTF_8),
+        "190\xFF".b,
+        lone_surrogate
+      ]
+      invalid_codes.each do |invalid_code|
         expect(described_class.parse_error_code(invalid_code)).to be_nil
       end
     end
@@ -139,6 +196,17 @@ describe Whatsapp::CloudErrorLogFormatter do
 
       results = cases.map { |payload, _expected| described_class.extract_error_message(payload) }
       expect(results).to eq(cases.map(&:last))
+    end
+
+    it 'normalizes invalid UTF-8 and lone surrogates in message and error_data to valid UTF-8 strings' do
+      surrogate = JSON.parse(%q({"error":{"message":"\uDFFF","error_data":{"details":"det\uDFFFok"}}}))
+      raw_msg = { 'error' => { 'message' => "bad\xFFmsg".dup.force_encoding(Encoding::UTF_8) } }
+      raw_binary = { 'error' => { 'message' => "bin\xFFmsg".b } }
+
+      expect(described_class.extract_error_message(surrogate)).to eq('detok')
+      expect(described_class.extract_error_message(raw_msg)).to eq('badmsg')
+      expect(described_class.extract_error_message(raw_binary)).to eq('binmsg')
+      expect(described_class.extract_error_message(raw_msg).valid_encoding?).to be(true)
     end
   end
 

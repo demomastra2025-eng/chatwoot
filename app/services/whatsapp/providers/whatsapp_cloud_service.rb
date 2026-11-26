@@ -393,7 +393,7 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   def safe_parsed_response(response)
     parsed = response.parsed_response
     parsed.is_a?(Hash) ? parsed : nil
-  rescue JSON::ParserError, HTTParty::Error, TypeError
+  rescue JSON::ParserError, HTTParty::Error, TypeError, EncodingError
     nil
   end
 
@@ -405,13 +405,14 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
 
     whatsapp_channel.record_provider_authorization_error!(error)
   rescue StandardError => e
-    Rails.logger.error "[WHATSAPP] Failed to record authorization error: #{sanitized_provider_data(e.message)}"
+    safe_message = Whatsapp::CloudErrorLogFormatter.sanitize_text(e.message, channel: whatsapp_channel)
+    Rails.logger.error "[WHATSAPP] Failed to record authorization error: #{safe_message}"
   end
 
   def sanitize_authorization_error(error)
     return {} unless error.is_a?(Hash)
 
-    sanitized = error.except('error')
+    sanitized = Whatsapp::CloudErrorLogFormatter.deep_safe_utf8(error.except('error'))
     sanitized['code'] = parse_error_code(error['code'])
     sanitized['error_subcode'] = parse_error_code(error['error_subcode'])
     sanitized.compact
@@ -449,7 +450,7 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     content_attributes.merge!(
       TRANSIENT_SEND_RETRY_COUNT_KEY => retry_count,
       TRANSIENT_SEND_RETRY_ERROR_CODE_KEY => error_code,
-      TRANSIENT_SEND_RETRY_ERROR_MESSAGE_KEY => error['message'],
+      TRANSIENT_SEND_RETRY_ERROR_MESSAGE_KEY => Whatsapp::CloudErrorLogFormatter.safe_utf8(error['message']).presence,
       TRANSIENT_SEND_RETRY_NEXT_AT_KEY => retry_at.iso8601
     )
 
@@ -667,7 +668,7 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
 
   def process_media_upload_response(response, message)
     parsed = safe_parsed_response(response)
-    if response.success? && parsed.is_a?(Hash) && parsed['error'].blank?
+    if response.success? && parsed.is_a?(Hash) && blank_payload_value?(parsed['error'])
       media_id = parsed['id']
       return { status: :uploaded, media_id: media_id } if valid_media_id?(media_id)
 
@@ -680,8 +681,23 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     { status: :failed }
   end
 
+  def blank_payload_value?(value)
+    return value.blank? unless value.is_a?(String)
+    return false unless value.valid_encoding?
+
+    safe_value = Whatsapp::CloudErrorLogFormatter.safe_utf8(value)
+    safe_value == value && safe_value.blank?
+  rescue Encoding::CompatibilityError
+    false
+  end
+
   def valid_media_id?(media_id)
-    media_id.is_a?(String) && media_id.strip.present?
+    return false unless media_id.is_a?(String) && media_id.valid_encoding?
+
+    safe_id = Whatsapp::CloudErrorLogFormatter.safe_utf8(media_id)
+    safe_id == media_id && safe_id.strip.present?
+  rescue Encoding::CompatibilityError
+    false
   end
 
   def handle_media_upload_error(response, message)
@@ -693,7 +709,8 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   end
 
   def mark_media_upload_failed!(message, reason)
-    message&.update!(status: :failed, external_error: reason)
+    safe_reason = Whatsapp::CloudErrorLogFormatter.safe_utf8(reason).presence || 'WhatsApp media upload failed'
+    message&.update!(status: :failed, external_error: safe_reason)
   end
 
   def media_upload_fallback_error(response)
