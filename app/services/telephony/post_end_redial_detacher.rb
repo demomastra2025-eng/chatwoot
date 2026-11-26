@@ -7,8 +7,8 @@ class Telephony::PostEndRedialDetacher
   END_REASON = Telephony::SiblingLegCloser::END_REASON
   LONG_RING_WINDOW = Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW
   PHYSICAL_KEYS = Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS
-  STALE_ROUTE_KEYS = %w[answered_call_ref logical_call_root_ref bridge_call_ref
-                        browser_terminal_report original_end_reason reconciled_from_terminal].freeze
+  STALE_ROUTE_KEYS = %w[answered_call_ref logical_call_root_ref bridge_call_ref browser_terminal_report
+                        original_end_reason reconciled_from_terminal reconciled_group_membership].freeze
   TERMINAL_EVENT_TYPES = {
     'no_answer' => 'operator_no_answer', 'missed' => 'missed', 'cancelled' => 'caller_hangup',
     'rejected' => 'rejected', 'busy' => 'busy', 'failed' => 'operator_failed'
@@ -66,7 +66,7 @@ class Telephony::PostEndRedialDetacher
     def owner_group_legs(owner) = (owner.logical_group_sessions(window: LONG_RING_WINDOW) + answered_ref_candidates(owner)).uniq(&:id)
 
     def owner_physical_ids(owner, legs = owner_group_legs(owner))
-      legs.filter_map { |m| leg_physical_id(m) if m.id == owner.id || session_start(m)&.<(owner.ended_at) }.to_set
+      Telephony::OverlappingAnsweredSiblingMatcher.confirmed_group_physical_call_ids(legs, owner: owner)
     end
 
     def suppressed_post_end_candidates(owner, group_legs: owner_group_legs(owner), owner_ids: nil)

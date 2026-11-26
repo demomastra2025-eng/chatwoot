@@ -40,8 +40,8 @@ module Telephony::CallSession::LogicalGrouping
   end
 
   # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
-  def logical_group_sessions(window: LOGICAL_GROUP_WINDOW)
-    candidates = logical_group_candidate_scope(window: window).to_a
+  def logical_group_sessions(window: LOGICAL_GROUP_WINDOW, candidates: nil)
+    candidates = candidates.nil? ? logical_group_candidate_scope(window: window).to_a : filter_logical_group_candidates(candidates, window: window)
     candidates << self unless candidates.any? { |candidate| candidate.id == id }
 
     selected_ids = [id].compact.to_set
@@ -98,6 +98,23 @@ module Telephony::CallSession::LogicalGrouping
   def logical_session_sort_key(session)
     root_rank = session.logical_call_group_ref.blank? || session.logical_call_group_ref == session.external_call_ref ? 0 : 1
     [root_rank, session.started_at || session.created_at || Time.zone.at(0), session.id || 0]
+  end
+
+  def filter_logical_group_candidates(candidates, window:)
+    reference_time = started_at || created_at || Time.current
+    range = (reference_time - window)..(reference_time + window)
+    candidates.select { |candidate| candidate_in_logical_scope?(candidate, range) }
+  end
+
+  def candidate_in_logical_scope?(candidate, range)
+    same_logical_channel?(candidate) &&
+      candidate.created_at.present? && candidate.created_at.between?(range.begin, range.end) &&
+      (number_binding_id.blank? || candidate.number_binding_id == number_binding_id)
+  end
+
+  def same_logical_channel?(candidate)
+    [candidate.account_id, candidate.provider, candidate.direction] == [account_id, provider, direction] &&
+      (inbox_id.blank? || candidate.inbox_id == inbox_id)
   end
 
   def logical_group_candidate_scope(window:)

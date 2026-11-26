@@ -308,20 +308,22 @@ class Telephony::LogicalCallHistoryQuery
 
   def union_overlapping_answered_sibling_legs!(disjoint_set, sessions)
     answered_roots = answered_group_roots(disjoint_set, sessions)
-    physical_ids_by_root = group_physical_ids_by_root(disjoint_set, sessions)
+    id_context = build_overlap_id_context(disjoint_set, sessions)
     overlap_buckets(sessions).each_value do |bucket|
       answered_legs = bucket.select { |session| Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(session) }
       next if answered_legs.empty?
 
-      union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, physical_ids_by_root)
+      union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, id_context)
     end
   end
 
-  def group_physical_ids_by_root(disjoint_set, sessions)
-    sessions.each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) do |session, map|
-      physical_id = Telephony::OverlappingAnsweredSiblingMatcher.physical_call_id(session)
-      map[root_id(disjoint_set, session.id)].add(physical_id) if physical_id.present?
-    end
+  def build_overlap_id_context(disjoint_set, sessions)
+    original_roots = sessions.to_h { |session| [session.id, root_id(disjoint_set, session.id)] }
+    {
+      original_roots: original_roots,
+      sessions_by_root: sessions.group_by { |session| original_roots.fetch(session.id) },
+      answered_ids_by_id: {}
+    }
   end
 
   def answered_group_roots(disjoint_set, sessions)
@@ -341,37 +343,38 @@ class Telephony::LogicalCallHistoryQuery
     end
   end
 
-  def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, physical_ids_by_root)
+  def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, id_context)
     bucket.each do |candidate|
       next unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(candidate)
 
       candidate_root = root_id(disjoint_set, candidate.id)
       next if answered_roots.include?(candidate_root)
 
-      match = find_matching_answered_leg(candidate, candidate_root, answered_legs, disjoint_set, physical_ids_by_root)
+      match = find_matching_answered_leg(candidate, answered_legs, id_context)
       next if match.blank?
 
-      merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots, physical_ids_by_root)
+      merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots)
     end
   end
 
-  def find_matching_answered_leg(candidate, candidate_root, answered_legs, disjoint_set, physical_ids_by_root)
-    candidate_ids = physical_ids_by_root[candidate_root]
+  def find_matching_answered_leg(candidate, answered_legs, id_context)
+    candidate_ids = confirmed_ids_for_session(candidate, id_context)
     answered_legs.find do |answered|
-      answered_ids = physical_ids_by_root[root_id(disjoint_set, answered.id)]
+      answered_ids = id_context[:answered_ids_by_id][answered.id] ||= confirmed_ids_for_session(answered, id_context)
       Telephony::OverlappingAnsweredSiblingMatcher.match?(
         candidate, answered, candidate_group_ids: candidate_ids, answered_group_ids: answered_ids
       )
     end
   end
 
-  def merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots, physical_ids_by_root)
-    candidate_root = root_id(disjoint_set, candidate.id)
-    match_root = root_id(disjoint_set, match.id)
+  def confirmed_ids_for_session(session, id_context)
+    group_sessions = id_context[:sessions_by_root].fetch(id_context[:original_roots].fetch(session.id), [session])
+    Telephony::OverlappingAnsweredSiblingMatcher.confirmed_group_physical_call_ids(group_sessions, owner: session)
+  end
+
+  def merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots)
     union!(disjoint_set, candidate.id, match.id)
-    merged_root = root_id(disjoint_set, candidate.id)
-    physical_ids_by_root[merged_root] = physical_ids_by_root[candidate_root] | physical_ids_by_root[match_root]
-    answered_roots.add(merged_root)
+    answered_roots.add(root_id(disjoint_set, candidate.id))
   end
 
   def build_group(sessions)

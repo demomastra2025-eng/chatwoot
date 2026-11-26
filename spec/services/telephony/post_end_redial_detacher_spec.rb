@@ -175,5 +175,24 @@ RSpec.describe Telephony::PostEndRedialDetacher do
       expect(redial1.reload.logical_call_key).to eq(redial2.reload.logical_call_key)
       expect(redial1.logical_call_key).not_to eq(group_key)
     end
+
+    it 'ignores a pre-end heuristically reconciled leg when resolving owner_physical_ids so post-end ID_2 still detaches (QA R6 P1 #1)' do
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      create_suppressed_leg(
+        'beeline:janus:110:pre-end-heur',
+        started_at: ended_at - 0.1.seconds, profile_id: 110, physical_call_id: 'phys-call-2',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic' }
+      )
+      post_end_c = create_suppressed_leg(
+        'beeline:janus:111:post-end-id2-c',
+        started_at: ended_at + 0.15.seconds, profile_id: 111, physical_call_id: 'phys-call-2'
+      )
+
+      detached = described_class.detach!(owner)
+
+      expect(detached.map { |entry| entry[:session].id }).to eq([post_end_c.id])
+      expect(post_end_c.reload).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(post_end_c.logical_call_key).not_to eq(group_key)
+    end
   end
 end

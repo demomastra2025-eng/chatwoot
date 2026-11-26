@@ -676,5 +676,97 @@ RSpec.describe Reports::CallsQuery do
       report = call_report_for(account: account, date: '2026-11-26')
       expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
     end
+
+    it 'keeps history, report (2/1/1), matcher (cached/uncached), and callback tracker aligned on boundary ID_2 legs (QA R6 P1 #2)' do
+      beeline_inbox = create(:inbox, account: account)
+      beeline_conv = create(:conversation, account: account, inbox: beeline_inbox)
+      t0 = Time.zone.parse('2026-11-26 07:20:00 UTC')
+      answered_at = t0 + 2.seconds
+      ended_at = t0 + 10.seconds
+      common = { account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+                 from_number: '+77015556677', to_number: '+77085012233' }
+
+      answered = create_call(
+        **common, external_call_ref: 'beeline:janus:401:r6-a', started_at: t0, created_at: t0,
+                  status: 'completed', answered_at: answered_at, ended_at: ended_at, duration_seconds: 8,
+                  metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-p2-a', 'logical_call_group_ref' => 'beeline:janus:401:r6-a' } }
+      )
+      orig_sib = create_call(
+        **common, external_call_ref: 'beeline:janus:402:r6-orig-id1', started_at: t0, created_at: t0, status: 'no_answer',
+                  end_reason: Telephony::SiblingLegCloser::END_REASON, answered_at: nil, ended_at: answered_at, duration_seconds: 0,
+                  metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-p2-a',
+                                              'logical_call_group_ref' => 'beeline:janus:401:r6-a', 'physical_call_id' => 'phys-r6-id1' } }
+      )
+      missed_id2 = create_call(
+        **common, external_call_ref: 'beeline:janus:403:r6-missed-id2', started_at: t0 + 8.seconds, created_at: t0 + 8.seconds,
+                  status: 'no_answer', end_reason: 'remote_hangup', answered_at: nil, ended_at: t0 + 8.116.seconds, duration_seconds: 0,
+                  metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-p2-b',
+                                              'logical_call_group_ref' => 'beeline:janus:403:r6-missed-id2', 'physical_call_id' => 'phys-r6-id2' } }
+      )
+      boundary_id2 = create_call(
+        **common, external_call_ref: 'beeline:janus:404:r6-boundary-id2', started_at: ended_at, created_at: ended_at, status: 'no_answer',
+                  end_reason: Telephony::SiblingLegCloser::END_REASON, answered_at: nil, ended_at: ended_at, duration_seconds: 0,
+                  metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-p2-a',
+                                              'logical_call_group_ref' => 'beeline:janus:401:r6-a', 'physical_call_id' => 'phys-r6-id2' } }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      history = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call
+      ans_ids = Telephony::OverlappingAnsweredSiblingMatcher.confirmed_group_physical_call_ids([answered, orig_sib, boundary_id2], owner: answered)
+
+      expect(report[:summary]).to include(logical_call_count: 2, answered_count: 1, unanswered_count: 1)
+      expect(history.map(&:id)).to contain_exactly(answered.id, missed_id2.id)
+      expect(Telephony::OverlappingAnsweredSiblingMatcher.match?(missed_id2, answered)).to be(false)
+      expect(
+        Telephony::OverlappingAnsweredSiblingMatcher.match?(
+          missed_id2, answered, candidate_group_ids: Set['phys-r6-id2'], answered_group_ids: ans_ids
+        )
+      ).to be(false)
+      expect(Telephony::MissedCallCallbackTracker.unanswered_inbound_terminal?(missed_id2)).to be(true)
+    end
+
+    it 'never lets a heuristically reconciled ID_2 leg expand the overlap window to merge a separate +8s missed call (QA R6 P1 #2 heuristic)' do
+      beeline_inbox = create(:inbox, account: account)
+      beeline_conv = create(:conversation, account: account, inbox: beeline_inbox)
+      t0 = Time.zone.parse('2026-11-26 07:30:00 UTC')
+      answered_at = t0 + 2.seconds
+      ended_at = t0 + 12.seconds
+
+      answered = create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:501:r6-no-id-ans',
+        started_at: t0, created_at: t0, status: 'completed', answered_at: answered_at, ended_at: ended_at, duration_seconds: 10,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-h-a', 'logical_call_group_ref' => 'beeline:janus:501:r6-no-id-ans' } }
+      )
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:502:r6-heur-id2',
+        started_at: answered_at + 1.second, created_at: answered_at + 1.second, status: 'no_answer',
+        end_reason: Telephony::SiblingLegCloser::END_REASON, answered_at: nil, ended_at: answered_at + 1.1.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-h-a',
+                                    'logical_call_group_ref' => 'beeline:janus:501:r6-no-id-ans',
+                                    'physical_call_id' => 'phys-r6-h-id2', 'reconciled_from_terminal' => true,
+                                    'reconciled_group_membership' => 'heuristic' } }
+      )
+      missed_id2 = create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:503:r6-late-8s-id2',
+        started_at: answered_at + 8.seconds, created_at: answered_at + 8.seconds, status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: answered_at + 8.116.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r6-h-b',
+                                    'logical_call_group_ref' => 'beeline:janus:503:r6-late-8s-id2', 'physical_call_id' => 'phys-r6-h-id2' } }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      history = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call
+
+      expect(report[:summary]).to include(logical_call_count: 2, answered_count: 1, unanswered_count: 1)
+      expect(history.map(&:id)).to contain_exactly(answered.id, missed_id2.id)
+      expect(Telephony::OverlappingAnsweredSiblingMatcher.match?(missed_id2, answered)).to be(false)
+      expect(Telephony::MissedCallCallbackTracker.unanswered_inbound_terminal?(missed_id2)).to be(true)
+    end
   end
 end

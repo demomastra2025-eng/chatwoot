@@ -106,11 +106,12 @@ class Telephony::SiblingLegGrouping
     def group_filter_context(window_legs, call_ref, profile_id, physical_call_id)
       others = window_legs.reject { |leg| leg.external_call_ref == call_ref }
       existing = window_legs.select { |leg| leg.external_call_ref == call_ref }
-      confirmed = group_tokens_for(others.select { |leg| matching_physical_call_id?(leg, physical_call_id) })
+      id_sources = others.reject { |leg| heuristically_reconciled_leg?(leg) }
+      confirmed = group_tokens_for(id_sources.select { |leg| matching_physical_call_id?(leg, physical_call_id) })
       {
         existing_groups: group_tokens_for(existing),
         confirmed_groups: confirmed,
-        conflicting_groups: group_tokens_for(others.select { |leg| conflicting_physical_call_id?(leg, physical_call_id) }),
+        conflicting_groups: group_tokens_for(id_sources.select { |leg| conflicting_physical_call_id?(leg, physical_call_id) }),
         owned_groups: group_tokens_for(others.select { |leg| owning_leg?(leg) }),
         taken_groups: profile_taken_groups(others, profile_id, confirmed)
       }
@@ -134,9 +135,7 @@ class Telephony::SiblingLegGrouping
     end
 
     def preferred_candidates(legs, call_ref, confirmed_groups)
-      return legs if confirmed_groups.empty?
-
-      legs.select { |leg| leg.external_call_ref == call_ref || leg_in_groups?(leg, confirmed_groups) }.presence || legs
+      confirmed_groups.empty? ? legs : (legs.select { |l| l.external_call_ref == call_ref || leg_in_groups?(l, confirmed_groups) }.presence || legs)
     end
 
     def wazo_cdr_lookup?(number_binding, physical_call_id) = number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
@@ -149,22 +148,36 @@ class Telephony::SiblingLegGrouping
       matches = base.where(clauses, id: wanted).where(
         '(status IN (:statuses) AND ended_at IS NULL) OR created_at >= :since',
         statuses: OWNING_STATUSES, since: now - LONG_RING_OWNER_WINDOW
-      ).to_a
-      matches.flat_map { |leg| owned_group_legs_for_match(leg) }.uniq(&:id)
+      ).to_a.reject { |leg| heuristically_reconciled_leg?(leg) }
+      direct_owners, non_owners = matches.partition { |leg| owning_leg?(leg) }
+      (direct_owners + batched_owned_groups(base, non_owners, now)).uniq(&:id)
     end
 
-    def owned_group_legs_for_match(leg)
-      return [leg] if owning_leg?(leg)
+    def batched_owned_groups(base, non_owners, now)
+      return [] if non_owners.empty?
 
-      group = leg.logical_group_sessions(window: LONG_RING_OWNER_WINDOW)
+      pool = load_group_pool(base, non_owners, now)
+      visited = Set.new
+      non_owners.flat_map { |seed| owned_group_for_seed(seed, pool, visited) }
+    end
+
+    def load_group_pool(base, legs, now)
+      times = legs.map { |leg| leg.started_at || leg.created_at || now }
+      base.where(created_at: (times.min - LONG_RING_OWNER_WINDOW)..(times.max + LONG_RING_OWNER_WINDOW)).to_a
+    end
+
+    def owned_group_for_seed(seed, pool, visited)
+      return [] if visited.include?(seed.id)
+
+      group = seed.logical_group_sessions(window: LONG_RING_OWNER_WINDOW, candidates: pool)
+      visited.merge(group.map(&:id))
       group.any? { |member| owning_leg?(member) } ? group : []
     end
 
     def missing_group_siblings_for(legs)
       present_refs = legs.to_set(&:external_call_ref)
-      roots = legs.select { |leg| (ref = leg.logical_call_group_ref).present? && present_refs.exclude?(ref) }
-      roots.uniq { |leg| [leg.logical_call_key, leg.logical_call_group_ref] }
-           .flat_map { |leg| leg.logical_group_sessions(window: LONG_RING_OWNER_WINDOW) }
+      roots = legs.select { |leg| !heuristically_reconciled_leg?(leg) && (ref = leg.logical_call_group_ref).present? && present_refs.exclude?(ref) }
+      roots.uniq { |l| [l.logical_call_key, l.logical_call_group_ref] }.flat_map { |l| l.logical_group_sessions(window: LONG_RING_OWNER_WINDOW) }
     end
 
     def find_owner_in_group(leg, except, window: nil)
@@ -204,19 +217,11 @@ class Telephony::SiblingLegGrouping
     end
 
     def matching_physical_call_id?(leg, id) = (wanted = id.to_s.strip.presence).present? && wanted == leg_physical_call_id(leg)
-
-    def conflicting_physical_call_id?(leg, physical_call_id)
-      (wanted = physical_call_id.to_s.strip.presence).present? && (actual = leg_physical_call_id(leg)).present? && wanted != actual
-    end
-
-    def leg_physical_call_id(leg)
-      route = leg.metadata.to_h['metadata']
-      return unless route.is_a?(Hash)
-
-      PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
-    end
+    def conflicting_physical_call_id?(leg, id) = (w = id.to_s.strip.presence).present? && (a = leg_physical_call_id(leg)).present? && w != a
+    def leg_physical_call_id(leg) = Telephony::OverlappingAnsweredSiblingMatcher.physical_call_id(leg)
 
     def owning_leg?(leg) = !leg.terminal? && OWNING_STATUSES.include?(leg.canonical_status)
+    def heuristically_reconciled_leg?(leg) = Telephony::OverlappingSiblingReconciler.heuristically_reconciled?(leg)
 
     def sibling_candidate?(leg, digits, number_binding, destination_number, context)
       phone_digits(leg.from_number) == digits &&
@@ -257,10 +262,7 @@ class Telephony::SiblingLegGrouping
     def leg_in_groups?(leg, group_tokens) = group_tokens.any? && leg_group_tokens(leg).any? { |token| group_tokens.include?(token) }
 
     def leg_profile_id(leg)
-      route = leg.metadata.to_h['metadata']
-      return unless route.is_a?(Hash)
-
-      (route['target_sip_profile_id'].presence || route['telephony_sip_profile_id'].presence)&.to_s
+      (r = leg.metadata.to_h['metadata']).is_a?(Hash) ? (r['target_sip_profile_id'].presence || r['telephony_sip_profile_id'].presence)&.to_s : nil
     end
   end
 end

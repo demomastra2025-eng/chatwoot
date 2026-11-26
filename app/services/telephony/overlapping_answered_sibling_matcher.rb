@@ -86,6 +86,15 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
     end
 
+    def confirmed_group_physical_call_ids(sessions, owner:, except: nil)
+      Array(sessions).each_with_object(Set.new) do |member, ids|
+        next unless confirmed_group_physical_id_member?(member, owner: owner, except: except)
+
+        id = physical_call_id(member)
+        ids.add(id) if id.present?
+      end
+    end
+
     private
 
     def base_sibling_scope(session)
@@ -157,7 +166,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       return direct if direct
 
       answered_sessions = answered_group_ids.nil? ? logical_group_members(answered) : nil
-      right_ids = answered_group_ids || physical_ids_for_members(answered_sessions, owner: answered, except: candidate)
+      right_ids = answered_group_ids || confirmed_group_physical_call_ids(answered_sessions, owner: answered, except: candidate)
       left_ids = candidate_group_ids || candidate_physical_call_ids(candidate, answered, answered_sessions)
       [left_ids, right_ids]
     end
@@ -171,7 +180,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
     def candidate_physical_call_ids(candidate, answered, answered_sessions)
       return Array(physical_call_id(candidate)).to_set if member_in_sessions?(candidate, answered_sessions)
 
-      physical_ids_for_members(logical_group_members(candidate), owner: candidate, except: answered)
+      confirmed_group_physical_call_ids(logical_group_members(candidate), owner: candidate, except: answered)
     end
 
     def member_in_sessions?(candidate, sessions) = candidate.id.present? && sessions&.any? { |member| member.id == candidate.id }
@@ -182,20 +191,22 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       session.persisted? ? session.logical_group_sessions(window: Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW) : [session]
     end
 
-    def physical_ids_for_members(sessions, owner:, except: nil)
-      sessions.each_with_object(Set.new) do |member, ids|
-        next if (except.present? && member.id == except.id) || post_end_suppressed_member?(member, owner)
+    def confirmed_group_physical_id_member?(member, owner:, except: nil)
+      return false if member.blank? || same_session?(member, except)
+      return true if same_session?(member, owner)
+      return false if Telephony::OverlappingSiblingReconciler.heuristically_reconciled?(member)
 
-        id = physical_call_id(member)
-        ids.add(id) if id.present?
-      end
+      !post_end_member?(member, owner)
     end
 
-    def post_end_suppressed_member?(member, owner)
-      return false if member.id == owner.id || owner.ended_at.blank? || owner.answered_at.blank?
-      return false unless member.answered_at.blank? && member.end_reason.to_s == Telephony::SiblingLegCloser::END_REASON
+    def same_session?(left, right)
+      left.present? && right.present? && (left.equal?(right) || (left.id.present? && left.id == right.id))
+    end
 
-      (member_start = session_start(member)).present? && member_start >= owner.ended_at
+    def post_end_member?(member, owner)
+      return false if owner.blank? || owner.answered_at.blank? || owner.ended_at.blank? || member.answered_at.present?
+
+      (member_start = session_start(member)).blank? || member_start >= owner.ended_at
     end
 
     def overlapping_times?(candidate, answered, matched_physical_id: false)

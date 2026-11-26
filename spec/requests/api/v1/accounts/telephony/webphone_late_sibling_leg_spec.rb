@@ -996,5 +996,109 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       expect(winner.reload.status).to eq('in_progress')
       expect(other_call.reload.status).to eq('in_progress')
     end
+
+    def two_answered_report_summary
+      Reports::CallsQuery.new(
+        account: account, params: { from: t0.beginning_of_day.iso8601, to: (t0 + 1.hour).iso8601 }
+      ).perform[:summary]
+    end
+
+    def seed_heuristically_reconciled_id2!(answer_time:, leg_b_offset:, key_prefix:)
+      travel_to(t0) { report_leg(profiles[0], "#{key_prefix}-a") }
+      winner = leg_session(profiles[0], "#{key_prefix}-a")
+      travel_to(answer_time) { claim!(0, winner) && answer!(0, winner) }
+      travel_to(answer_time + leg_b_offset) { report_leg(profiles[1], "#{key_prefix}-b", physical_call_id: "#{key_prefix}-id-2") }
+      leg_b = leg_session(profiles[1], "#{key_prefix}-b")
+      reject_redial!(1, leg_b, at: answer_time + leg_b_offset + 0.116.seconds)
+      [winner, leg_b.reload]
+    end
+
+    def complete_both_calls!(winner, leg_c, answer_time:, key_prefix:)
+      ingest_delayed_completion!(
+        winner, arrived_at: answer_time + 3.seconds, actual_ended_at: answer_time + 1.second, event_key: "#{key_prefix}-delayed-end"
+      )
+      travel_to(answer_time + 10.seconds) { end_call!(2, leg_c.reload, 'completed') }
+    end
+
+    it 'keeps a second live INVITE with ID_2 ringing after a heuristically reconciled leg on a >20s call (QA R6 P1 #1 main)' do
+      winner, leg_b = seed_heuristically_reconciled_id2!(answer_time: answered_at, leg_b_offset: 2.seconds, key_prefix: 'r6-p1-main')
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('heuristic')
+
+      travel_to(answered_at + 2.25.seconds) { report_leg(profiles[2], 'r6-p1-main-c', physical_call_id: 'r6-p1-main-id-2') }
+      leg_c = leg_session(profiles[2], 'r6-p1-main-c')
+      expect(response.parsed_body['payload']).to include('call_ref' => leg_c.external_call_ref, 'status' => 'ringing')
+      expect(logical_key(leg_c)).not_to eq(logical_key(winner))
+
+      travel_to(answered_at + 2.35.seconds) do
+        expect(claim!(2, leg_c)).to include(claimed: true, user_id: operators[2].id)
+        answer!(2, leg_c)
+      end
+
+      complete_both_calls!(winner, leg_c, answer_time: answered_at, key_prefix: 'r6-p1-main')
+      expect(two_answered_report_summary).to include(logical_call_count: 2, answered_count: 2, unanswered_count: 0)
+    end
+
+    it 'keeps a parallel call INVITE with ID_2 ringing when leg B started 100ms before actual call end (QA R6 P1 #1 parallel)' do
+      winner, leg_b = seed_heuristically_reconciled_id2!(answer_time: answered_at, leg_b_offset: 0.9.seconds, key_prefix: 'r6-p1-par')
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('heuristic')
+
+      travel_to(answered_at + 1.15.seconds) { report_leg(profiles[2], 'r6-p1-par-c', physical_call_id: 'r6-p1-par-id-2') }
+      leg_c = leg_session(profiles[2], 'r6-p1-par-c')
+      expect(response.parsed_body['payload']).to include('call_ref' => leg_c.external_call_ref, 'status' => 'ringing')
+      expect(logical_key(leg_c)).not_to eq(logical_key(winner))
+
+      travel_to(answered_at + 1.25.seconds) do
+        expect(claim!(2, leg_c)).to include(claimed: true, user_id: operators[2].id)
+        answer!(2, leg_c)
+      end
+
+      complete_both_calls!(winner, leg_c, answer_time: answered_at, key_prefix: 'r6-p1-par')
+      expect(two_answered_report_summary).to include(logical_call_count: 2, answered_count: 2, unanswered_count: 0)
+    end
+
+    it 'keeps a second live INVITE with ID_2 ringing inside the 20-second window (QA R6 P1 #1 short)' do
+      short_answer = t0 + 2.seconds
+      winner, leg_b = seed_heuristically_reconciled_id2!(answer_time: short_answer, leg_b_offset: 2.seconds, key_prefix: 'r6-p1-short')
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('heuristic')
+
+      travel_to(short_answer + 2.25.seconds) { report_leg(profiles[2], 'r6-p1-short-c', physical_call_id: 'r6-p1-short-id-2') }
+      leg_c = leg_session(profiles[2], 'r6-p1-short-c')
+      expect(response.parsed_body['payload']).to include('call_ref' => leg_c.external_call_ref, 'status' => 'ringing')
+      expect(logical_key(leg_c)).not_to eq(logical_key(winner))
+
+      travel_to(short_answer + 2.35.seconds) do
+        expect(claim!(2, leg_c)).to include(claimed: true, user_id: operators[2].id)
+        answer!(2, leg_c)
+      end
+
+      complete_both_calls!(winner, leg_c, answer_time: short_answer, key_prefix: 'r6-p1-short')
+      expect(two_answered_report_summary).to include(logical_call_count: 2, answered_count: 2, unanswered_count: 0)
+    end
+
+    it 'still uses confirmed ID_1 from an original sibling that went no_answer before operator A answered (QA R6 control #4)' do
+      travel_to(t0) do
+        report_leg(profiles[0], 'r6-c4-winner')
+        report_leg(profiles[1], 'r6-c4-orig-sib', physical_call_id: 'phys-r6-orig-1')
+      end
+      winner = leg_session(profiles[0], 'r6-c4-winner')
+      orig_sib = leg_session(profiles[1], 'r6-c4-orig-sib')
+      reject_redial!(1, orig_sib, at: t0 + 1.second)
+
+      travel_to(t0 + 2.seconds) do
+        expect(claim!(0, winner)).to include(claimed: true, user_id: operators[0].id)
+        answer!(0, winner)
+      end
+      expect(orig_sib.reload.metadata.dig('metadata', 'reconciled_group_membership')).to eq('original')
+
+      travel_to(t0 + 8.seconds) { report_leg(profiles[2], 'r6-c4-late-id1', physical_call_id: 'phys-r6-orig-1') }
+      late_id1 = leg_session(profiles[2], 'r6-c4-late-id1')
+      expect(late_id1).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON)
+      expect(logical_key(late_id1)).to eq(logical_key(winner))
+
+      travel_to(t0 + 8.2.seconds) { report_leg(profiles[1], 'r6-c4-other-id2', physical_call_id: 'phys-r6-other-2') }
+      other_id2 = leg_session(profiles[1], 'r6-c4-other-id2')
+      expect(other_id2).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(other_id2)).not_to eq(logical_key(winner))
+    end
   end
 end

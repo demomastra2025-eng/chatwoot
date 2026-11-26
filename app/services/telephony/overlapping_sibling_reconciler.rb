@@ -7,8 +7,21 @@
 # callback markers referencing this leg.
 class Telephony::OverlappingSiblingReconciler
   END_REASON = Telephony::SiblingLegCloser::END_REASON
+  HEURISTIC_MEMBERSHIP = 'heuristic'
+  ORIGINAL_MEMBERSHIP = 'original'
+  CONFIRMED_PHYSICAL_ID_MEMBERSHIP = 'confirmed_physical_id'
 
   class << self
+    def heuristically_reconciled?(session)
+      return false if session.blank?
+
+      route = session_route(session)
+      membership = route['reconciled_group_membership'].to_s.strip
+      return membership == HEURISTIC_MEMBERSHIP if membership.present?
+
+      ActiveModel::Type::Boolean.new.cast(route['reconciled_from_terminal']) == true
+    end
+
     def reconcile_leg!(sibling, owner)
       return if sibling.blank? || owner.blank? || sibling.id == owner.id
 
@@ -30,17 +43,49 @@ class Telephony::OverlappingSiblingReconciler
       return false if already_reconciled?(sibling, owner, group_key: group_key, group_ref: group_ref)
 
       metadata = (sibling.metadata || {}).deep_dup
-      route = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
-      route['original_end_reason'] ||= sibling.end_reason if sibling.end_reason.present? && sibling.end_reason != END_REASON
-      route['reconciled_from_terminal'] = true
-      route['logical_call_key'] = group_key
-      route['call_group_key'] = group_key
-      route['logical_call_group_ref'] = group_ref
-      route['answered_call_ref'] = owner.external_call_ref
-      metadata['metadata'] = route
-
+      metadata['metadata'] = reconciled_route(sibling, owner, group_key: group_key, group_ref: group_ref)
       sibling.update!(end_reason: END_REASON, duration_seconds: 0, metadata: metadata)
       true
+    end
+
+    def reconciled_route(sibling, owner, group_key:, group_ref:)
+      route = session_route(sibling).deep_dup
+      membership = reconciled_group_membership(sibling, owner, route: route, group_key: group_key, group_ref: group_ref)
+      route['original_end_reason'] ||= sibling.end_reason if sibling.end_reason.present? && sibling.end_reason != END_REASON
+      route.merge(
+        'reconciled_from_terminal' => true, 'reconciled_group_membership' => membership,
+        'logical_call_key' => group_key, 'call_group_key' => group_key,
+        'logical_call_group_ref' => group_ref, 'answered_call_ref' => owner.external_call_ref
+      )
+    end
+
+    def reconciled_group_membership(sibling, owner, route:, group_key:, group_ref:)
+      existing = route['reconciled_group_membership'].to_s.strip
+      return existing if [HEURISTIC_MEMBERSHIP, ORIGINAL_MEMBERSHIP].include?(existing)
+      return ORIGINAL_MEMBERSHIP if original_group_member?(sibling, owner, route: route, group_key: group_key, group_ref: group_ref)
+      return CONFIRMED_PHYSICAL_ID_MEMBERSHIP if Telephony::OverlappingAnsweredSiblingMatcher.matching_physical_call_id?(sibling, owner)
+
+      HEURISTIC_MEMBERSHIP
+    end
+
+    def original_group_member?(sibling, owner, route:, group_key:, group_ref:)
+      return false if ActiveModel::Type::Boolean.new.cast(route['reconciled_from_terminal']) == true
+
+      same_group_key?(sibling, group_key) || same_group_ref?(sibling, owner, group_ref)
+    end
+
+    def same_group_key?(sibling, group_key) = group_key.present? && sibling.logical_call_key == group_key
+
+    def same_group_ref?(sibling, owner, group_ref)
+      sibling_refs = [sibling.logical_call_group_ref, sibling.external_call_ref].compact_blank
+      owner_refs = [group_ref, owner.logical_call_group_ref].compact_blank
+      sibling_refs.intersect?(owner_refs)
+    end
+
+    def session_route(session)
+      top = session.metadata.is_a?(Hash) ? session.metadata : session.metadata.to_h
+      route = top['metadata'] || top[:metadata]
+      route.is_a?(Hash) ? route.deep_stringify_keys : {}
     end
 
     def already_reconciled?(sibling, owner, group_key:, group_ref:)

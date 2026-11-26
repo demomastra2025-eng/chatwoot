@@ -376,4 +376,36 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     expect(described_class.find_unanswered_for(answered_leg)).to include(late_matching)
     expect(described_class.match?(late_no_id, answered_leg)).to be(false)
   end
+
+  it 'excludes heuristically reconciled and post-end legs from confirmed_group_physical_call_ids (QA R6 P1 #1/#2)' do
+    answered_leg.update!(status: 'completed', answered_at: t0 + 2.seconds, ended_at: t0 + 10.seconds)
+    orig_sib = build_session(
+      'beeline:janus:102:r6-orig', status: 'no_answer', created_at: t0, started_at: t0, ended_at: t0 + 2.seconds,
+                                   end_reason: Telephony::SiblingLegCloser::END_REASON,
+                                   metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-a',
+                                                               'logical_call_group_ref' => answered_leg.external_call_ref,
+                                                               'physical_call_id' => 'phys-id-1',
+                                                               'reconciled_from_terminal' => true,
+                                                               'reconciled_group_membership' => 'original' } }
+    )
+    heur_sib = build_session(
+      'beeline:janus:103:r6-heur', status: 'no_answer', created_at: t0 + 4.seconds, started_at: t0 + 4.seconds, ended_at: t0 + 4.1.seconds,
+                                   end_reason: Telephony::SiblingLegCloser::END_REASON,
+                                   metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-a',
+                                                               'logical_call_group_ref' => answered_leg.external_call_ref,
+                                                               'physical_call_id' => 'phys-id-2',
+                                                               'reconciled_from_terminal' => true,
+                                                               'reconciled_group_membership' => 'heuristic' } }
+    )
+    boundary_sib = build_session(
+      'beeline:janus:104:r6-boundary', status: 'no_answer', created_at: t0 + 10.seconds, started_at: t0 + 10.seconds, ended_at: t0 + 10.seconds,
+                                       end_reason: Telephony::SiblingLegCloser::END_REASON,
+                                       metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-a',
+                                                                   'logical_call_group_ref' => answered_leg.external_call_ref,
+                                                                   'physical_call_id' => 'phys-id-3' } }
+    )
+
+    ids = described_class.confirmed_group_physical_call_ids([answered_leg, orig_sib, heur_sib, boundary_sib], owner: answered_leg)
+    expect(ids).to eq(Set['phys-id-1'])
+  end
 end

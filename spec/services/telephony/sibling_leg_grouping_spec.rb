@@ -482,6 +482,90 @@ RSpec.describe Telephony::SiblingLegGrouping do
         expect(root_leg(operator_profile_id: 103, physical_call_id: 'phys-call-B')).to be_nil
       end
     end
+
+    context 'when a leg with ID_2 was heuristically reconciled to an active no-ID answered group (QA R6 P1 #1)' do
+      let(:group_key) { 'janus-inbound:qa-r6-heur' }
+      let(:answered_ref) { 'beeline:janus:109:qa-r6-ans' }
+
+      def create_heuristically_reconciled_leg(ref, membership: 'heuristic', created_offset: 2.seconds)
+        route = {
+          'target_sip_profile_id' => 110, 'logical_call_key' => group_key,
+          'logical_call_group_ref' => answered_ref, 'answered_call_ref' => answered_ref,
+          'physical_call_id' => 'phys-r6-id2', 'reconciled_from_terminal' => true
+        }
+        route['reconciled_group_membership'] = membership if membership.present?
+        create_leg(
+          ref, created_at: now - created_offset, status: 'no_answer', ended_at: now - created_offset + 0.1.seconds,
+               end_reason: Telephony::SiblingLegCloser::END_REASON, metadata: { 'metadata' => route }
+        )
+      end
+
+      it 'never treats a heuristically reconciled leg as a confirmed ID source beyond 20s or within 20s' do
+        create_leg(
+          answered_ref, created_at: now - 46.seconds, status: 'in_progress', answered_at: now - 2.25.seconds,
+                        metadata: { 'metadata' => { 'target_sip_profile_id' => 109, 'logical_call_key' => group_key,
+                                                    'logical_call_group_ref' => answered_ref } }
+        )
+        create_heuristically_reconciled_leg('beeline:janus:110:qa-r6-heur-b', membership: 'heuristic', created_offset: 0.25.seconds)
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-r6-id2')).to be_nil
+
+        # Legacy reconciled_from_terminal without membership key is also treated as heuristic inside 20s
+        short_ref = 'beeline:janus:108:qa-r6-short-ans'
+        create_leg(
+          short_ref, created_at: now - 5.seconds, status: 'in_progress', answered_at: now - 2.seconds,
+                     metadata: { 'metadata' => { 'target_sip_profile_id' => 108, 'logical_call_key' => 'janus-inbound:short-r6',
+                                                 'logical_call_group_ref' => short_ref } }
+        )
+        create_leg(
+          'beeline:janus:112:qa-r6-legacy-heur', created_at: now - 1.second, status: 'no_answer', ended_at: now - 0.9.seconds,
+                                                 end_reason: Telephony::SiblingLegCloser::END_REASON,
+                                                 metadata: { 'metadata' => { 'target_sip_profile_id' => 112,
+                                                                             'logical_call_key' => 'janus-inbound:short-r6',
+                                                                             'logical_call_group_ref' => short_ref,
+                                                                             'physical_call_id' => 'phys-r6-short-id2',
+                                                                             'reconciled_from_terminal' => true } }
+        )
+        expect(root_leg(operator_profile_id: 113, physical_call_id: 'phys-r6-short-id2')).to be_nil
+      end
+
+      it 'still uses an original sibling marked reconciled_group_membership=original as a confirmed ID source' do
+        answered = create_leg(
+          answered_ref, created_at: now - 46.seconds, status: 'in_progress', answered_at: now - 6.seconds,
+                        metadata: { 'metadata' => { 'target_sip_profile_id' => 109, 'logical_call_key' => group_key,
+                                                    'logical_call_group_ref' => answered_ref } }
+        )
+        create_heuristically_reconciled_leg('beeline:janus:110:qa-r6-orig-sib', membership: 'original', created_offset: 46.seconds)
+
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-r6-id2')).to eq(answered)
+      end
+
+      it 'loads confirmed owner groups in a single batched query regardless of closed sibling count (QA R6 P2 #1)' do
+        answered = create_leg(
+          answered_ref, created_at: now - 50.seconds, status: 'in_progress', answered_at: now - 6.seconds,
+                        metadata: { 'metadata' => { 'target_sip_profile_id' => 109, 'logical_call_key' => group_key,
+                                                    'logical_call_group_ref' => answered_ref } }
+        )
+        8.times do |idx|
+          create_leg(
+            "beeline:janus:#{120 + idx}:batch-sib", created_at: now - 50.seconds, status: 'no_answer', ended_at: now - 6.seconds,
+                                                    end_reason: Telephony::SiblingLegCloser::END_REASON,
+                                                    metadata: { 'metadata' => { 'target_sip_profile_id' => 120 + idx,
+                                                                                'logical_call_key' => group_key,
+                                                                                'logical_call_group_ref' => answered_ref,
+                                                                                'physical_call_id' => 'phys-batch-1' } }
+          )
+        end
+
+        selects = 0
+        counter = ->(_n, _s, _f, _id, payload) { selects += 1 if payload[:sql].include?('telephony_call_sessions') && payload[:name] != 'SCHEMA' }
+        found = ActiveSupport::Notifications.subscribed(counter, 'sql.active_record') do
+          root_leg(operator_profile_id: 130, physical_call_id: 'phys-batch-1')
+        end
+
+        expect(found).to eq(answered)
+        expect(selects).to be <= 3
+      end
+    end
   end
 
   describe '.group_key and .group_ref' do
