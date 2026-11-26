@@ -92,11 +92,17 @@ _PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
 )
 _PHONE_CONTEXT_PURPOSE_PAREN_PATTERN = re.compile(
     r"\A\(\s*(?:"
+    r"(?:[а-яёәіңғүұқөһa-z0-9'\u2019-]+\.?\s*(?:,\s*)?){0,3}"
     r"(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|чтобы|на\s+случай|"
     r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
     r"for|about|regarding|concerning|on|to|verifying|checking|confirming)\s+.*|"
     r".*\s+(?:бойынша|үшін|туралы)"
     r")\s*\)\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_CONTEXT_TRAILING_PURPOSE_PAREN_PATTERN = re.compile(
+    r"\A\([^)]*(?:\s*[—–-]\s*|\s+)"
+    r"(?:уточнение|сверка|проверка|вопросы|verification|check|checking)\s*\)\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_ABBREV_END_PATTERN = re.compile(
@@ -119,30 +125,35 @@ _PHONE_CONTEXT_NON_PHONE_KEYWORD = re.compile(
 )
 _PHONE_CONTEXT_MODIFIER_WORD = (
     r"(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен|"
-    r"заказ|заказа|договор|договора|сч[её]т|сч[её]та|артикул|артикула|промокод|промокода|"
-    r"пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|инвойс|инвойса|"
-    r"талон|талона|полис|полиса|квитанция|квитанции|накладная|накладной|заявка|заявки|обращение|обращения|"
-    r"карта|карты|бронь|брони|бронирования|билет|билета|чек|чека|акт|акта|посылка|посылки|отправление|отправления|"
+    r"заказ|заказа|заказу|договор|договора|договору|сч[её]т|сч[её]та|сч[её]ту|артикул|артикула|артикулу|промокод|промокода|"
+    r"пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|коду|инвойс|инвойса|инвойсу|документ|документа|документу|"
+    r"талон|талона|талону|полис|полиса|полису|квитанция|квитанции|накладная|накладной|заявка|заявки|заявке|обращение|обращения|обращению|"
+    r"карта|карты|карте|бронь|брони|бронирования|билет|билета|билету|чек|чека|чеку|акт|акта|акту|посылка|посылки|отправление|отправления|"
     r"лицевого|иин|жсн|инн|бин|снилс|"
     r"order|contract|invoice|article|sku|code|ticket|policy|tracking|receipt|iin|bin|"
     r"тапсырыс|шарт|шот|түбіртек)"
-    r"(?:[\s:;,—–)-]|\Z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}"
+    r"(?:[\s:;,—–)-]|\Z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}\.?"
 )
+_PHONE_CONTEXT_SLOT_INDEX = r"(?:\s*(?:№|#)\s*\d{1,2})"
 _PHONE_CONTEXT_MODIFIERS = (
-    rf"(?:(?:\s*[:—–-])?(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{1,8}})?"
+    rf"(?:(?:\s*[:—–-])?(?:{_PHONE_CONTEXT_SLOT_INDEX}|\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{1,8}})?"
 )
 _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
+    r"номер(?:а|у|ом)?\s+(?:записи|документа)|"
     r"(?:номер(?:а|у|ом)?\s+)?"
     r"(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула(?:\s+товара)?|"
-    r"накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого\s+сч[её]та|"
+    r"накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|документа|лицевого\s+сч[её]та|"
     r"промокода|пин-?кода|штрих-?кода|"
-    r"кода(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms))?)|"
-    r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|"
+    r"кода(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|(?:из\s+)?(?:смс|sms)))?)|"
+    r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|документ|"
     r"артикул(?:\s+товара)?|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|"
-    r"код(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms))?)"
+    r"код(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|(?:из\s+)?(?:смс|sms)))?)"
     r"(?:\s*(?:№|#))?|"
+    r"(?:заказу|договору|сч[её]ту|заявке|обращению|талону|полису|карте|квитанции|артикулу|"
+    r"накладной|посылке|отправлению|брони(?:рованию)?|билету|чеку|акту|инвойсу|коду|документу)"
+    r"\s*(?:№|#|(?<![^\W\d_])no\.)|"
     r"(?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|article|id)"
     r"\s+(?:number|no\.?|#|id)|"
     r"(?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference|article)\s*(?:no\.?|#)|"
@@ -156,10 +167,10 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_TAIL_TOKEN = (
-    r"(?:(?:№|#)[0-9а-яёәіңғүұқөһa-z-]{1,20}|№|#|no\.|"
-    r"[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?)"
+    r"(?:(?:№|#)[0-9а-яёәіңғүұқөһa-z-]{1,20}(?:\.[0-9]{1,8})?|№|#|no\.|"
+    r"[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?(?:\.[0-9]{1,8})?)"
 )
-_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/]\s*|\s+)"
+_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/()—–\"«»“”][\s(),/—–\"«»“”]*|\s+|(?=[№#]))"
 _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
@@ -180,6 +191,7 @@ _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"ватсап[ае]?|вотсап[ае]?|whatsapp|"
     r"(?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional)\s+)?"
     r"(?:(?:tele)?phone|contact)(?:\s+number)?|"
+    r"(?:mobile|cell|contact|callback|emergency|work|home|office|personal|backup|additional|my|our)\s+number|"
     r"number\s+for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching)|"
     r"mobile|cell|"
     r"call(?:\s+(?:me|us))?(?:\s+back)?|"
@@ -188,18 +200,18 @@ _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"байланыс(?:\s+үшін)?|"
     r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?"
     r")"
-    rf"(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,4}}"
+    rf"(?:{_PHONE_CONTEXT_SLOT_INDEX}|\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,4}}"
     r"(?:"
-    r"(?:\s*(?:,|—|–|-)\s*|\s+)"
+    r"(?:\s*[:,—–-]\s*|\s+)"
     r"(?:для(?:\s+того,?\s*чтобы)?|чтобы|на\s+случай|"
     r"по|о|об|про|насч[её]т|касательно|относительно|при|"
     r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
     r"for|about|regarding|concerning|on|to|verifying|checking|confirming)"
-    rf"\s+{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,19}}|"
-    rf"\s+{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,15}}"
-    r"\s+(?:бойынша|үшін|туралы)"
+    rf"\s+(?:[(\"«“]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,19}}|"
+    rf"\s+(?:\(\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,15}}"
+    r"\s*(?:\)\s*)?(?:бойынша|үшін|туралы)"
     r")"
-    r"[\s:;,—–\"'»”-]{1,6}\Z",
+    r"[\s:;,—–\"'»”)-]{1,6}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = re.compile(
@@ -211,9 +223,22 @@ _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = re.compile(
     r"(?:\s*,\s*|\s+(?:и|а|но|либо|and|or|және|мен)\s+)",
     re.IGNORECASE | re.UNICODE,
 )
+_PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY = re.compile(
+    r"\s*(?:,|—|–)\s*"
+    r"(?:(?:и|а|но|затем|потом|далее|дальше|также|дополнительно|после\s+этого|после\s+чего|"
+    r"and|but|then|next|also|after\s+that|afterwards?|"
+    r"содан\s+кейін|одан\s+кейін|кейін|сосын)(?:\s*,\s*|\s+)){0,2}",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_SIBLING_LEADING_PREFIX = re.compile(
+    r"\A(?:(?:ваш|свой|наш|мой|его|е[её]|их|your|the|my|our|сіздің)\s+|(?:№|#)\s*)+",
+    re.IGNORECASE | re.UNICODE,
+)
 _PHONE_PURPOSE_SIBLING_FIELD_START = re.compile(
-    r"\A(?:"
-    r"номер\s+(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула|"
+    r"\A"
+    r"(?:(?:ваш|свой|наш|мой|его|е[её]|их|your|the|my|our|сіздің)\s+)?"
+    r"(?:"
+    r"(?:номер\s+|(?:№|#)\s*)(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула|"
     r"накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого|кода)|"
     r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|"
     r"артикул|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|код)(?:\s|\Z|[:;,—–№#-])|"
@@ -223,13 +248,49 @@ _PHONE_PURPOSE_SIBLING_FIELD_START = re.compile(
     r")",
     re.IGNORECASE | re.UNICODE,
 )
-_PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
-    r"(?:\s*,\s*|\s+(?:и|а|но|and|және|мен)\s+)"
-    r"(?:назовите|укажите|сообщите|продиктуйте|введите|пришлите|отправьте|передайте|"
-    r"provide|give|enter|state|send|share|tell|айтыңыз|көрсетіңіз)\s+",
+_PHONE_PURPOSE_SEQUENCER_SHIFT = re.compile(
+    r"(?:\s*(?:,|—|–)\s*|\s+(?:и|а|но|and|but|және|мен)\s+)"
+    r"(?:(?:и|а|но|and|but|және|мен)(?:\s*,\s*|\s+))?"
+    r"(?:затем|потом|далее|дальше|после\s+этого|после\s+чего|при\s+этом|"
+    r"then|after\s+that|afterwards?|next|"
+    r"содан\s+кейін|одан\s+кейін|кейін|сосын|сонан\s+соң|одан\s+соң|сонымен\s+қатар)"
+    r"(?:\s*(?:,|—|–)\s*|\s+)",
     re.IGNORECASE | re.UNICODE,
 )
-_PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = re.compile(r"(?:№|#)[\s;,—–-]{1,6}\Z", re.UNICODE)
+_PHONE_REINTRO_KEYWORD = re.compile(
+    r"(?:\A|[\W\d_])"
+    r"(?:телефон[а-яёәіңғүұқөһ]*|(?:тел|tel)\.|phone|звон[а-яёәіңғүұқөһ]*|набер[а-яёәіңғүұқөһ]*|"
+    r"байланыс[а-яёәіңғүұқөһ]*|қоңырау|номер\s+телефона)",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
+    r"(?:\s*(?:,|—|–)\s*|\s+(?:и|а|но|and|but|және|мен)\s+)"
+    r"(?:(?:и|а|но|затем|потом|далее|дальше|после\s+этого|после\s+чего|при\s+этом|"
+    r"также|дополнительно|пожалуйста|сразу|обязательно|заранее|предварительно|сначала|"
+    r"and|then|next|after\s+that|afterwards?|also|please|first|finally|"
+    r"содан\s+кейін|одан\s+кейін|кейін|сосын|сонан\s+соң|одан\s+соң|"
+    r"сонымен\s+қатар)(?:\s*,\s*|\s+)){0,3}"
+    r"(?:(?:оператору|менеджеру|специалисту|администратору|сотруднику|нам|мне)\s+)?"
+    r"(?:назовите|назвать|назвав|укажите|указать|указав|сообщите|сообщить|сообщив|"
+    r"скажите|сказать|сказав|покажите|показать|прочитайте|прочитать|перечислите|найдите|"
+    r"продиктуйте|продиктовать|введите|ввести|введя|пришлите|прислать|отправьте|отправить|"
+    r"передайте|передать|напишите|написать|запишите|подготовьте|приготовьте|проверьте|сверьте|"
+    r"возьмите|используйте|используя|подтвердите|уточните|озвучьте|прикрепите|добавьте|"
+    r"впишите|вбейте|нужен|понадобится|потребуется|"
+    r"provide|give|enter|state|send|share|tell|mention|specify|confirm|check|verify|"
+    r"submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read|"
+    r"айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз|қажет|керек)\s+",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_KK_DIRECTIVE_END = re.compile(
+    r"(?:айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз)"
+    r"[\s:;,—–\"'»”)-]{0,6}\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = re.compile(
+    r"(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–\"'»”)-]{0,6}\Z",
+    re.IGNORECASE | re.UNICODE,
+)
 _PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
@@ -266,8 +327,8 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     rf"(?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup)\s+)?(?:tele)?phone{_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:(?:emergency|work|home|personal|backup)\s+)?contact{_PHONE_CONTEXT_MODIFIERS}|"
     r"tel|mobile"
-    r")[\s:;,—–-]{1,6}|"
-    rf"(?:тел|tel)\.{_PHONE_CONTEXT_MODIFIERS}[\s:;,—–-]{{0,6}}"
+    r")(?:\s*(?:№|#|no\.))?[\s:;,—–-]{1,6}|"
+    rf"(?:тел|tel)\.{_PHONE_CONTEXT_MODIFIERS}(?:\s*(?:№|#|no\.))?[\s:;,—–-]{{0,6}}"
     r")\Z",
     re.IGNORECASE | re.UNICODE,
 )
@@ -362,7 +423,8 @@ _DOCTOR_CLINICAL_PRE_CONTEXT_SUFFIX = re.compile(
     r"(?:appointment|booking|consultation|visit|schedule|slots?|book|booked|reschedule|cancel(?:led)?|see)"
     r"\s+(?:with|for)|"
     r"қабылдау(?:ға|ына|ы)"
-    r")\s+\Z",
+    r")\s+\Z|"
+    r'"(?:specialist|specialist_name|doctor|doctor_name|resource_name|physician|physician_name)"\s*:\s*"\Z',
     re.IGNORECASE | re.UNICODE,
 )
 _DOCTOR_POST_CONTEXT_PREFIX = re.compile(
@@ -376,13 +438,6 @@ _DOCTOR_POST_CONTEXT_PREFIX = re.compile(
 )
 _TOOL_RESULT_SKIP_MASK_KEYS: frozenset[str] = frozenset(
     {
-        "action",
-        "status",
-        "operator_agent_aor",
-        "fallback_action",
-        "code",
-        "error",
-        "reason",
         "id",
         "message_id",
         "conversation_id",
@@ -391,6 +446,10 @@ _TOOL_RESULT_SKIP_MASK_KEYS: frozenset[str] = frozenset(
         "appointment_id",
     }
 )
+_SIP_AOR_VALUE_PATTERN = re.compile(r"\A(?:sip:)?[^\s@]+@[^\s@]+\Z", re.IGNORECASE)
+_NAME_HSPACE = r"[ \t\u00A0\u2000-\u200A\u202F\u205F\u3000]"
+_NAME_TOKEN_SEPARATOR = rf"(?:{_NAME_HSPACE}*,{_NAME_HSPACE}*|{_NAME_HSPACE}+)"
+_MAX_EMBEDDED_JSON_SCAN_ATTEMPTS = 64
 _DOCTOR_ROLE_KEYS: frozenset[str] = frozenset(
     {
         "specialist",
@@ -407,23 +466,77 @@ _PATIENT_NAME_KEYS: frozenset[str] = frozenset(
         "client_name",
         "patient_name",
         "contact_name",
+        "customer_name",
         "display_full_name",
         "client_first_name",
         "client_last_name",
         "client_middle_name",
+        "client_patronymic",
         "patient_first_name",
         "patient_last_name",
         "patient_middle_name",
+        "patient_patronymic",
         "contact_first_name",
         "contact_last_name",
         "contact_middle_name",
+        "contact_patronymic",
     }
 )
 _PATIENT_CONTACT_CONTAINER_KEYS: frozenset[str] = frozenset(
-    {"contact", "patient", "patient_contact"}
+    {
+        "contact",
+        "contacts",
+        "patient",
+        "patients",
+        "patient_contact",
+        "patient_contacts",
+        "client",
+        "clients",
+        "customer",
+        "customers",
+    }
 )
+_PATIENT_CONTAINER_NESTED_DATA_KEYS: frozenset[str] = frozenset(
+    {"data", "profile", "attributes", "details", "info"}
+)
+_PATIENT_REF_PREFIXES: tuple[str, ...] = ("contact:", "patient:", "client:", "customer:")
 _PATIENT_CONTAINER_NAME_KEYS: frozenset[str] = frozenset(
-    {"name", "first_name", "last_name", "middle_name", "full_name"}
+    {"name", "first_name", "last_name", "middle_name", "patronymic", "full_name"}
+)
+_PATIENT_CONTACT_ENTITY_INDICATOR_KEYS: frozenset[str] = frozenset(
+    {
+        "contact_id",
+        "patient_id",
+        "patient_contact_id",
+        "client_id",
+        "customer_id",
+        "lead_id",
+        "subscriber_id",
+        "phone_number",
+        "client_phone",
+        "patient_phone",
+        "contact_phone",
+        "caller_number",
+        "client_email",
+        "patient_email",
+        "contact_email",
+        "iin",
+        "medelement_iin",
+        "client_identifier",
+        "birth_date",
+        "date_of_birth",
+        "dob",
+        "first_name",
+        "last_name",
+        "middle_name",
+        "patronymic",
+        "full_name",
+        "client_name",
+        "patient_name",
+        "contact_name",
+        "display_full_name",
+        "customer_name",
+    }
 )
 _DOCTOR_RESOURCE_CONTAINER_KEYS: frozenset[str] = frozenset(
     {
@@ -627,8 +740,8 @@ def _seeded_name_pattern(cleaned: str) -> re.Pattern[str]:
             rf"(?<![\w\[])(?:{re.escape(cleaned)})(?![\w\]])",
             re.IGNORECASE | re.UNICODE,
         )
-    flex_parts = [_seeded_word_pattern(word) for word in words]
-    joined = r"[ \t\u00A0]+".join(flex_parts)
+    flex_parts = [f"(?:{_seeded_word_pattern(word)})" for word in words]
+    joined = f"({_NAME_TOKEN_SEPARATOR})".join(flex_parts)
     return re.compile(rf"(?<![\w\[])(?:{joined})(?![\w\]])", re.IGNORECASE | re.UNICODE)
 
 
@@ -900,10 +1013,17 @@ class VoicePiiSessionVault:
         _key: str = "",
         _patient_contact: bool = False,
         _doctor_resource: bool = False,
+        _protocol_skips: bool = True,
     ) -> Any:
         """Ensure Rails tool results returned to the LLM never expose raw PII."""
         key_lower = _key.strip().lower()
-        if key_lower in _TOOL_RESULT_SKIP_MASK_KEYS:
+        if (
+            key_lower == "operator_agent_aor"
+            and isinstance(value, str)
+            and _SIP_AOR_VALUE_PATTERN.match(value.strip())
+        ):
+            return value
+        if _protocol_skips and key_lower in _TOOL_RESULT_SKIP_MASK_KEYS:
             return value
         if isinstance(value, str):
             if key_lower in _PATIENT_NAME_KEYS or (
@@ -914,45 +1034,56 @@ class VoicePiiSessionVault:
                 key_lower in _DOCTOR_ROLE_KEYS or (_doctor_resource and key_lower == "name")
             ) and self._confirmed_clinic_doctor_name(value):
                 return value
-            return self._mask_json_or_text(value)
+            return self._mask_json_or_text(
+                value,
+                _patient_contact=_patient_contact,
+                _doctor_resource=_doctor_resource,
+            )
         if isinstance(value, list):
             return [
                 self.mask_tool_result(
                     item,
                     _patient_contact=_patient_contact,
                     _doctor_resource=_doctor_resource,
+                    _protocol_skips=_protocol_skips,
                 )
                 for item in value
             ]
         if isinstance(value, dict):
-            is_patient_contact = _patient_contact or self._is_explicit_patient_entity_dict(value)
+            is_patient_contact = (
+                _patient_contact
+                or self._is_explicit_patient_entity_dict(value)
+                or self._is_patient_contact_entity_dict(value)
+            )
             is_doctor_resource = not is_patient_contact and self._is_doctor_resource_dict(
                 value,
                 inherited=_doctor_resource,
             )
-            is_resource_ref = str(value.get("ref") or "").strip().startswith("resource:")
+            ref_lower = str(value.get("ref") or "").strip().lower()
+            is_resource_ref = ref_lower.startswith("resource:")
+            is_patient_ref = ref_lower.startswith(_PATIENT_REF_PREFIXES)
             result: dict[Any, Any] = {}
             for k, v in value.items():
                 k_str = str(k)
                 k_lower = k_str.strip().lower()
-                if isinstance(v, dict) and k_lower in _PATIENT_CONTACT_CONTAINER_KEYS:
+                child_patient = (
+                    k_lower in _PATIENT_CONTACT_CONTAINER_KEYS
+                    or (is_patient_ref and k_lower == "data")
+                    or (_patient_contact and k_lower in _PATIENT_CONTAINER_NESTED_DATA_KEYS)
+                )
+                child_doctor = not child_patient and (
+                    k_lower in _DOCTOR_RESOURCE_CONTAINER_KEYS
+                    or (is_resource_ref and k_lower == "data")
+                )
+                if isinstance(v, (dict, list)) or (
+                    isinstance(v, str) and (child_patient or child_doctor)
+                ):
                     result[k] = self.mask_tool_result(
                         v,
                         _key=k_str,
-                        _patient_contact=True,
-                        _doctor_resource=False,
-                    )
-                    continue
-                if isinstance(v, (dict, list)):
-                    child_doctor = not is_patient_contact and (
-                        k_lower in _DOCTOR_RESOURCE_CONTAINER_KEYS
-                        or (is_resource_ref and k_lower == "data")
-                    )
-                    result[k] = self.mask_tool_result(
-                        v,
-                        _key=k_str,
-                        _patient_contact=is_patient_contact,
+                        _patient_contact=child_patient,
                         _doctor_resource=child_doctor,
+                        _protocol_skips=_protocol_skips,
                     )
                     continue
                 result[k] = self.mask_tool_result(
@@ -960,11 +1091,18 @@ class VoicePiiSessionVault:
                     _key=k_str,
                     _patient_contact=is_patient_contact,
                     _doctor_resource=is_doctor_resource,
+                    _protocol_skips=_protocol_skips,
                 )
             return result
         return value
 
-    def _mask_json_or_text(self, text: str) -> str:
+    def _mask_json_or_text(
+        self,
+        text: str,
+        *,
+        _patient_contact: bool = False,
+        _doctor_resource: bool = False,
+    ) -> str:
         stripped = text.strip()
         if (stripped.startswith("{") and stripped.endswith("}")) or (
             stripped.startswith("[") and stripped.endswith("]")
@@ -974,17 +1112,95 @@ class VoicePiiSessionVault:
             except (json.JSONDecodeError, ValueError):
                 parsed = None
             if isinstance(parsed, (dict, list)):
-                redacted = self.mask_tool_result(parsed)
+                redacted = self.mask_tool_result(
+                    parsed,
+                    _patient_contact=_patient_contact,
+                    _doctor_resource=_doctor_resource,
+                    _protocol_skips=False,
+                )
                 if redacted == parsed:
                     return text
-                return json.dumps(redacted, ensure_ascii=False)
+                return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+        if "{" in text or "[" in text:
+            embedded = self._mask_embedded_json_text(text)
+            if embedded is not None:
+                return embedded
         return self.mask_transcript(text)
+
+    def _mask_embedded_json_text(self, text: str) -> str | None:
+        decoder = json.JSONDecoder()
+        parts: list[str] = []
+        pos = 0
+        cursor = 0
+        attempts = 0
+        found = False
+        length = len(text)
+        while cursor < length and attempts < _MAX_EMBEDDED_JSON_SCAN_ATTEMPTS:
+            idx = self._next_json_start_index(text, cursor)
+            if idx < 0:
+                break
+            attempts += 1
+            try:
+                parsed, end_idx = decoder.raw_decode(text, idx)
+            except (json.JSONDecodeError, ValueError):
+                cursor = idx + 1
+                continue
+            if isinstance(parsed, (dict, list)):
+                if idx > pos:
+                    parts.append(self.mask_transcript(text[pos:idx]))
+                redacted = self.mask_tool_result(
+                    parsed,
+                    _patient_contact=False,
+                    _doctor_resource=False,
+                    _protocol_skips=False,
+                )
+                if redacted == parsed:
+                    parts.append(text[idx:end_idx])
+                else:
+                    parts.append(json.dumps(redacted, ensure_ascii=False, separators=(",", ":")))
+                pos = end_idx
+                cursor = end_idx
+                found = True
+            else:
+                cursor = idx + 1
+        if not found:
+            return None
+        if pos < length:
+            parts.append(self.mask_transcript(text[pos:]))
+        return "".join(parts)
+
+    @staticmethod
+    def _next_json_start_index(text: str, start: int) -> int:
+        length = len(text)
+        idx = start
+        while idx < length:
+            brace = text.find("{", idx)
+            bracket = text.find("[", idx)
+            if brace < 0 and bracket < 0:
+                return -1
+            if brace < 0:
+                cand = bracket
+            elif bracket < 0:
+                cand = brace
+            else:
+                cand = min(brace, bracket)
+            if text[cand : cand + 5] in {"[PII_", "[IIN_"}:
+                idx = cand + 1
+                continue
+            return cand
+        return -1
 
     @staticmethod
     def _is_explicit_patient_entity_dict(value: dict[Any, Any]) -> bool:
         return any(
             str(value.get(k) or "").strip().lower() in _PATIENT_ENTITY_KIND_VALUES
             for k in ("kind", "type", "entity_type")
+        )
+
+    @staticmethod
+    def _is_patient_contact_entity_dict(value: dict[Any, Any]) -> bool:
+        return any(
+            str(k).strip().lower() in _PATIENT_CONTACT_ENTITY_INDICATOR_KEYS for k in value
         )
 
     @staticmethod
@@ -1045,15 +1261,29 @@ class VoicePiiSessionVault:
             return matched
         if self._part_of_clinic_doctor_mention(pre_match, matched, post_match):
             return matched
+        replacement = self._join_name_token_with_separators(token, match.groups())
         if not self._clinic_doctor_words_match(matched):
-            return token
+            return replacement
         if (
             not self._patient_name_words_overlap(matched)
             or _DOCTOR_CLINICAL_PRE_CONTEXT_SUFFIX.search(pre_match[-64:])
             or _DOCTOR_POST_CONTEXT_PREFIX.search(post_match[:48])
         ):
             return matched
-        return token
+        return replacement
+
+    @staticmethod
+    def _join_name_token_with_separators(token: str, separators: tuple[Any, ...]) -> str:
+        if not separators:
+            return token
+        token_parts = token.split(" ")
+        if len(token_parts) != len(separators) + 1:
+            return token
+        out = [token_parts[0]]
+        for sep, tok in zip(separators, token_parts[1:], strict=True):
+            out.append(str(sep))
+            out.append(tok)
+        return "".join(out)
 
     def _confirmed_clinic_doctor_name(self, value: str) -> bool:
         cleaned = " ".join(value.split())
@@ -1222,23 +1452,45 @@ class VoicePiiSessionVault:
         return re.sub(r" {2,}", " ", cls._trim_phone_context_sentences(collapsed))
 
     @classmethod
+    def _sibling_boundary_tails(cls, clause: str) -> list[str]:
+        tails: list[str] = []
+        for pattern in (
+            _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING,
+            _PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY,
+        ):
+            for match in pattern.finditer(clause):
+                tails.append(clause[match.end() :].lstrip())
+        return tails
+
+    @classmethod
     def _has_phone_purpose_context_prefix(cls, clause: str) -> bool:
         if not _PHONE_PURPOSE_CONTEXT_PREFIX.search(clause):
             return False
         if _PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN.search(clause):
             return False
-        sibling_match = _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING.search(clause)
-        if sibling_match:
-            tail = clause[sibling_match.end() :].lstrip()
-            if _PHONE_PURPOSE_SIBLING_FIELD_START.search(tail) and (
-                _NON_PHONE_CONTEXT_PREFIX.search(tail)
-            ):
+        tails = cls._sibling_boundary_tails(clause)
+        for tail in tails:
+            if tail.count(")") > tail.count("("):
+                continue
+            if not _PHONE_PURPOSE_SIBLING_FIELD_START.search(tail):
+                continue
+            core = _PHONE_PURPOSE_SIBLING_LEADING_PREFIX.sub("", tail)
+            non_phone_match = _NON_PHONE_CONTEXT_PREFIX.search(core)
+            if non_phone_match and non_phone_match.start() == 0:
                 return False
-        directive_match = _PHONE_PURPOSE_DIRECTIVE_SHIFT.search(clause)
-        if directive_match:
-            tail = clause[directive_match.end() :].lstrip()
-            if _NON_PHONE_CONTEXT_PREFIX.search(tail):
-                return False
+        for shift_pattern in (_PHONE_PURPOSE_DIRECTIVE_SHIFT, _PHONE_PURPOSE_SEQUENCER_SHIFT):
+            for directive_match in shift_pattern.finditer(clause):
+                tail = clause[directive_match.end() :].lstrip()
+                if _NON_PHONE_CONTEXT_PREFIX.search(tail) and not _PHONE_REINTRO_KEYWORD.search(
+                    tail
+                ):
+                    return False
+        if _PHONE_PURPOSE_KK_DIRECTIVE_END.search(clause):
+            for tail in tails:
+                if _PHONE_CONTEXT_NON_PHONE_KEYWORD.search(
+                    tail
+                ) and _PHONE_PURPOSE_KK_DIRECTIVE_END.search(tail):
+                    return False
         return True
 
     @classmethod
@@ -1268,6 +1520,8 @@ class VoicePiiSessionVault:
             paren = m.group(0)
             if _PHONE_CONTEXT_PURPOSE_PAREN_PATTERN.search(paren):
                 return f" {paren[1:-1]} "
+            if _PHONE_CONTEXT_TRAILING_PURPOSE_PAREN_PATTERN.search(paren):
+                return " "
             if _PHONE_CONTEXT_NON_PHONE_KEYWORD.search(paren):
                 return paren
             return " "
@@ -1281,6 +1535,13 @@ class VoicePiiSessionVault:
         last_split = -1
         for m in re.finditer(r"\.", clause):
             idx = m.start()
+            if (
+                idx > 0
+                and idx + 1 < len(clause)
+                and clause[idx - 1].isdigit()
+                and clause[idx + 1].isdigit()
+            ):
+                continue
             if not _PHONE_CONTEXT_ABBREV_END_PATTERN.search(clause[:idx]):
                 last_split = idx
         return clause[last_split + 1 :] if last_split >= 0 else clause

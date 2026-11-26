@@ -73,11 +73,18 @@ module Llm::PiiSessionPseudonymizer
   PHONE_CONTEXT_PURPOSE_PAREN_PATTERN = /
     \A\([[:space:]]*
     (?:
+      (?:[а-яёәіңғүұқөһa-z0-9'\u2019-]+\.?[[:space:]]*(?:,[[:space:]]*)?){0,3}
       (?:для|по|о|об|про|насч[её]т|касательно|относительно|при|чтобы|на[[:space:]]+случай|
          уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|
          for|about|regarding|concerning|on|to|verifying|checking|confirming)[[:space:]]+.* |
       .*[[:space:]]+(?:бойынша|үшін|туралы)
     )
+    [[:space:]]*\)\z
+  /xiu
+  PHONE_CONTEXT_TRAILING_PURPOSE_PAREN_PATTERN = /
+    \A\([^)]*
+    (?:[[:space:]]*[—–-][[:space:]]*|[[:space:]]+)
+    (?:уточнение|сверка|проверка|вопросы|verification|check|checking)
     [[:space:]]*\)\z
   /xiu
   PHONE_CONTEXT_ABBREV_END_PATTERN = /(?:\A|[^[:alpha:]])(?:тел|tel|no|доп|конт|моб|раб|дом|гор)\z/iu
@@ -98,29 +105,35 @@ module Llm::PiiSessionPseudonymizer
   /xiu
   PHONE_CONTEXT_MODIFIER_WORD = [
     '(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен|',
-    'заказ|заказа|договор|договора|сч[её]т|сч[её]та|артикул|артикула|промокод|промокода|',
-    'пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|инвойс|инвойса|',
-    'талон|талона|полис|полиса|квитанция|квитанции|накладная|накладной|заявка|заявки|обращение|обращения|',
-    'карта|карты|бронь|брони|бронирования|билет|билета|чек|чека|акт|акта|посылка|посылки|отправление|отправления|',
+    'заказ|заказа|заказу|договор|договора|договору|сч[её]т|сч[её]та|сч[её]ту|артикул|артикула|артикулу|промокод|промокода|',
+    'пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|коду|инвойс|инвойса|инвойсу|документ|документа|документу|',
+    'талон|талона|талону|полис|полиса|полису|квитанция|квитанции|накладная|накладной|заявка|заявки|заявке|обращение|обращения|обращению|',
+    'карта|карты|карте|бронь|брони|бронирования|билет|билета|билету|чек|чека|чеку|акт|акта|акту|посылка|посылки|отправление|отправления|',
     'лицевого|иин|жсн|инн|бин|снилс|',
     'order|contract|invoice|article|sku|code|ticket|policy|tracking|receipt|iin|bin|',
     'тапсырыс|шарт|шот|түбіртек)',
-    "(?:[[:space:]:;,—–)-]|\\z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}"
+    "(?:[[:space:]:;,—–)-]|\\z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}\\.?"
   ].join.freeze
+  PHONE_CONTEXT_SLOT_INDEX = '(?:[[:space:]]*(?:№|\#)[[:space:]]*\d{1,2})'
   PHONE_CONTEXT_MODIFIERS =
-    "(?:(?:[[:space:]]*[:—–-])?(?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){1,8})?".freeze
+    "(?:(?:[[:space:]]*[:—–-])?(?:#{PHONE_CONTEXT_SLOT_INDEX}|[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){1,8})?".freeze
   NON_PHONE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
+      номер(?:а|у|ом)?[[:space:]]+(?:записи|документа) |
       (?:номер(?:а|у|ом)?[[:space:]]+)?
       (?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула(?:[[:space:]]+товара)?|
-         накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого[[:space:]]+сч[её]та|
+         накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|документа|лицевого[[:space:]]+сч[её]та|
          промокода|пин-?кода|штрих-?кода|
-         кода(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms))?) |
-      (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|
+         кода(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|
+            брони|записи|клиента|пациента|(?:из[[:space:]]+)?(?:смс|sms)))?) |
+      (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|документ|
          артикул(?:[[:space:]]+товара)?|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|
-         код(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms))?)
+         код(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|(?:из[[:space:]]+)?(?:смс|sms)))?)
       (?:[[:space:]]*(?:№|\#))? |
+      (?:заказу|договору|сч[её]ту|заявке|обращению|талону|полису|карте|квитанции|артикулу|
+         накладной|посылке|отправлению|брони(?:рованию)?|билету|чеку|акту|инвойсу|коду|документу)
+      [[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.) |
       (?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|article|id)
       [[:space:]]+(?:number|no\.?|\#|id) |
       (?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference|article)[[:space:]]*(?:no\.?|\#) |
@@ -135,10 +148,10 @@ module Llm::PiiSessionPseudonymizer
     \z
   /xiu
   PHONE_PURPOSE_TAIL_TOKEN = [
-    '(?:(?:№|\#)[0-9а-яёәіңғүұқөһa-z-]{1,20}|№|\#|no\.|',
-    "[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?)"
+    '(?:(?:№|\#)[0-9а-яёәіңғүұқөһa-z-]{1,20}(?:\.[0-9]{1,8})?|№|\#|no\.|',
+    "[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?(?:\\.[0-9]{1,8})?)"
   ].join.freeze
-  PHONE_PURPOSE_TAIL_SEP = '(?:[[:space:]]*[,/][[:space:]]*|[[:space:]]+)'
+  PHONE_PURPOSE_TAIL_SEP = '(?:[[:space:]]*[,/()—–"«»“”][[:space:](),/—–"«»“”]*|[[:space:]]+|(?=[№\#]))'
   PHONE_PURPOSE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
@@ -160,6 +173,7 @@ module Llm::PiiSessionPseudonymizer
       ватсап[ае]?|вотсап[ае]?|whatsapp |
       (?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional)[[:space:]]+)?
          (?:(?:tele)?phone|contact)(?:[[:space:]]+number)? |
+      (?:mobile|cell|contact|callback|emergency|work|home|office|personal|backup|additional|my|our)[[:space:]]+number |
       number[[:space:]]+for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?|reaching) |
       mobile|cell |
       call(?:[[:space:]]+(?:me|us))?(?:[[:space:]]+back)? |
@@ -168,18 +182,18 @@ module Llm::PiiSessionPseudonymizer
       байланыс(?:[[:space:]]+үшін)? |
       қоңырау(?:[[:space:]]+шал(?:ыңыз|саңыз|у))?
     )
-    (?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,4}
+    (?:#{PHONE_CONTEXT_SLOT_INDEX}|[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,4}
     (?:
-      (?:[[:space:]]*(?:,|—|–|-)[[:space:]]*|[[:space:]]+)
+      (?:[[:space:]]*[:,—–-][[:space:]]*|[[:space:]]+)
          (?:для(?:[[:space:]]+того,?[[:space:]]*чтобы)?|чтобы|на[[:space:]]+случай|
             по|о|об|про|насч[её]т|касательно|относительно|при|
             уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|
             for|about|regarding|concerning|on|to|verifying|checking|confirming)
-         [[:space:]]+#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,19} |
-      [[:space:]]+#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,15}
-         [[:space:]]+(?:бойынша|үшін|туралы)
+         [[:space:]]+(?:[("«“][[:space:]]*)?#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,19} |
+      [[:space:]]+(?:\([[:space:]]*)?#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,15}
+         [[:space:]]*(?:\)[[:space:]]*)?(?:бойынша|үшін|туралы)
     )
-    [[:space:]:;,—–"'»”-]{1,6}
+    [[:space:]:;,—–"'»”)-]{1,6}
     \z
   /xiu
   PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = /
@@ -190,9 +204,20 @@ module Llm::PiiSessionPseudonymizer
     )
     (?:[[:space:]]*,[[:space:]]*|[[:space:]]+(?:и|а|но|либо|and|or|және|мен)[[:space:]]+)
   /xiu
+  PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY = /
+    [[:space:]]*(?:,|—|–)[[:space:]]*
+    (?:(?:и|а|но|затем|потом|далее|дальше|также|дополнительно|после[[:space:]]+этого|после[[:space:]]+чего|
+          and|but|then|next|also|after[[:space:]]+that|afterwards?|
+          содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,2}
+  /xiu
+  PHONE_PURPOSE_SIBLING_LEADING_PREFIX = /
+    \A(?:(?:ваш|свой|наш|мой|его|е[её]|их|your|the|my|our|сіздің)[[:space:]]+|(?:№|\#)[[:space:]]*)+
+  /xiu
   PHONE_PURPOSE_SIBLING_FIELD_START = /
-    \A(?:
-      номер[[:space:]]+(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула|
+    \A
+    (?:(?:ваш|свой|наш|мой|его|е[её]|их|your|the|my|our|сіздің)[[:space:]]+)?
+    (?:
+      (?:номер[[:space:]]+|(?:№|\#)[[:space:]]*)(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула|
          накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого|кода) |
       (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|
          артикул|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|код)(?:[[:space:]]|\z|[:;,—–№\#-]) |
@@ -201,13 +226,43 @@ module Llm::PiiSessionPseudonymizer
       (?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек|артикул|растау|код)(?:[[:space:]]|\z|[:;,—–№\#-])
     )
   /xiu
+  PHONE_PURPOSE_SEQUENCER_SHIFT = /
+    (?:[[:space:]]*(?:,|—|–)[[:space:]]*|[[:space:]]+(?:и|а|но|and|but|және|мен)[[:space:]]+)
+    (?:(?:и|а|но|and|but|және|мен)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+))?
+    (?:затем|потом|далее|дальше|после[[:space:]]+этого|после[[:space:]]+чего|при[[:space:]]+этом|
+       then|after[[:space:]]+that|afterwards?|next|
+       содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|сонан[[:space:]]+соң|одан[[:space:]]+соң|сонымен[[:space:]]+қатар)
+    (?:[[:space:]]*(?:,|—|–)[[:space:]]*|[[:space:]]+)
+  /xiu
+  PHONE_REINTRO_KEYWORD = /
+    (?:\A|[^[:alpha:]])
+    (?:телефон[а-яёәіңғүұқөһ]*|(?:тел|tel)\.|phone|звон[а-яёәіңғүұқөһ]*|набер[а-яёәіңғүұқөһ]*|
+       байланыс[а-яёәіңғүұқөһ]*|қоңырау|номер[[:space:]]+телефона)
+  /xiu
   PHONE_PURPOSE_DIRECTIVE_SHIFT = /
-    (?:[[:space:]]*,[[:space:]]*|[[:space:]]+(?:и|а|но|and|және|мен)[[:space:]]+)
-    (?:назовите|укажите|сообщите|продиктуйте|введите|пришлите|отправьте|передайте|
-       provide|give|enter|state|send|share|tell|айтыңыз|көрсетіңіз)
+    (?:[[:space:]]*(?:,|—|–)[[:space:]]*|[[:space:]]+(?:и|а|но|and|but|және|мен)[[:space:]]+)
+    (?:(?:и|а|но|затем|потом|далее|дальше|после[[:space:]]+этого|после[[:space:]]+чего|при[[:space:]]+этом|
+          также|дополнительно|пожалуйста|сразу|обязательно|заранее|предварительно|сначала|
+          and|then|next|after[[:space:]]+that|afterwards?|also|please|first|finally|
+          содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|сонан[[:space:]]+соң|одан[[:space:]]+соң|
+          сонымен[[:space:]]+қатар)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,3}
+    (?:(?:оператору|менеджеру|специалисту|администратору|сотруднику|нам|мне)[[:space:]]+)?
+    (?:назовите|назвать|назвав|укажите|указать|указав|сообщите|сообщить|сообщив|
+       скажите|сказать|сказав|покажите|показать|прочитайте|прочитать|перечислите|найдите|
+       продиктуйте|продиктовать|введите|ввести|введя|пришлите|прислать|отправьте|отправить|
+       передайте|передать|напишите|написать|запишите|подготовьте|приготовьте|проверьте|сверьте|
+       возьмите|используйте|используя|подтвердите|уточните|озвучьте|прикрепите|добавьте|
+       впишите|вбейте|нужен|понадобится|потребуется|
+       provide|give|enter|state|send|share|tell|mention|specify|confirm|check|verify|
+       submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read|
+       айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз|қажет|керек)
     [[:space:]]+
   /xiu
-  PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = /(?:№|\#)[[:space:];,—–-]{1,6}\z/u
+  PHONE_PURPOSE_KK_DIRECTIVE_END = /
+    (?:айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз)
+    [[:space:]:;,—–"'»”)-]{0,6}\z
+  /xiu
+  PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = /(?:№|\#|(?<![[:alpha:]])no\.)[[:space:]:;,—–"'»”)-]{0,6}\z/iu
   PHONE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
@@ -254,8 +309,10 @@ module Llm::PiiSessionPseudonymizer
         (?:(?:emergency|work|home|personal|backup)[[:space:]]+)?contact#{PHONE_CONTEXT_MODIFIERS} |
         tel | mobile
       )
+      (?:[[:space:]]*(?:№|\#|no\.))?
       [[:space:]:;,—–-]{1,6} |
       (?:тел|tel)\.#{PHONE_CONTEXT_MODIFIERS}
+      (?:[[:space:]]*(?:№|\#|no\.))?
       [[:space:]:;,—–-]{0,6}
     )
     \z
@@ -338,7 +395,8 @@ module Llm::PiiSessionPseudonymizer
       [[:space:]]+(?:with|for) |
       қабылдау(?:ға|ына|ы)
     )
-    [[:space:]]+\z
+    [[:space:]]+\z |
+    "(?:specialist|specialist_name|doctor|doctor_name|resource_name|physician|physician_name)"[[:space:]]*:[[:space:]]*"\z
   /xiu
   DOCTOR_POST_CONTEXT_PREFIX = /
     \A(?:\s+|\s*[—–-]\s*)
@@ -349,6 +407,9 @@ module Llm::PiiSessionPseudonymizer
        лор[ауеоміңғ]*)
     (?:\z|[^[:alpha:]])
   /xiu
+
+  NAME_HSPACE = '[ \t\u00A0\u2000-\u200A\u202F\u205F\u3000]'
+  NAME_TOKEN_SEPARATOR = "(?:#{NAME_HSPACE}*,#{NAME_HSPACE}*|#{NAME_HSPACE}+)".freeze
 
   STATIC_STOPWORDS = %w[
     узи мрт кт экг эхо ээг фгдс лор оак оам пцр ифа осмс гобмп иин жсн фио
@@ -942,7 +1003,7 @@ module Llm::PiiSessionPseudonymizer
 
     scope[:seeded_appointment_contact_ids] << contact_id
     acct_id = scope[:account_id].presence || contact.account_id
-    seed_appointment_rows!(scope, acct_id, query_linked_appointment_rows(acct_id, contact_id: contact_id))
+    seed_appointment_rows!(scope, acct_id, query_contact_appointment_rows(acct_id, contact_id))
   end
 
   def record_account_mismatch?(scope, record)
@@ -970,6 +1031,18 @@ module Llm::PiiSessionPseudonymizer
       .distinct
       .limit(LINKED_APPOINTMENTS_DISTINCT_LIMIT)
       .pluck(*APPOINTMENT_SEED_COLUMNS)
+  end
+
+  def query_contact_appointment_rows(account_id, contact_id)
+    return [] if account_id.blank? || contact_id.blank?
+
+    base = Scheduling::Appointment.where(account_id: account_id.to_i)
+    cid = contact_id.to_i
+    base.where(contact_id: cid)
+        .or(base.where(patient_contact_id: cid))
+        .distinct
+        .limit(LINKED_APPOINTMENTS_DISTINCT_LIMIT)
+        .pluck(*APPOINTMENT_SEED_COLUMNS)
   end
 
   def seed_appointment_rows!(scope, account_id, rows)
@@ -1074,17 +1147,27 @@ module Llm::PiiSessionPseudonymizer
     scope[:seeded_names] << "#{words[1]} #{words[0]}" if words.size == 2
   end
 
-  def register_name_words_in_scope(scope, words, fallback_cleaned = nil)
+  def register_name_words_in_scope(scope, words, fallback_cleaned = nil, separators: nil)
     tokens = words.filter_map do |word|
       cleaned_word = word.to_s.squish
       next if cleaned_word.blank?
 
       register_in_scope(scope, 'NAME', normalize_name_key(cleaned_word), cleaned_word)
     end
-    return tokens.join(' ') if tokens.any?
+    return join_name_tokens(tokens, separators) if tokens.any?
 
     cleaned = fallback_cleaned.to_s.squish
     register_in_scope(scope, 'NAME', normalize_name_key(cleaned), cleaned)
+  end
+
+  def join_name_tokens(tokens, separators)
+    return tokens.join(' ') unless separators.is_a?(Array) && separators.any? && tokens.size == separators.size + 1
+
+    out = +tokens.first.dup
+    separators.each_with_index do |sep, idx|
+      out << sep << tokens[idx + 1]
+    end
+    out
   end
 
   def hydrate_scope_names_from_redis!(scope)
@@ -1109,15 +1192,16 @@ module Llm::PiiSessionPseudonymizer
     decrypted = read_redis_entry(scope, s_key, 'NAME', token_id)
     return false if decrypted.blank?
 
-    add_hydrated_name_candidate!(scope, decrypted)
+    add_hydrated_name_candidate!(scope, decrypted, from_patient: true)
   end
 
-  def add_hydrated_name_candidate!(scope, raw_name)
+  def add_hydrated_name_candidate!(scope, raw_name, from_patient: false)
     cleaned = raw_name.to_s.squish
     return false if invalid_seeded_name_string?(cleaned)
 
+    record_patient_name_words!(scope, [cleaned]) if from_patient
     words = cleaned.scan(/[[:alpha:]-]+/)
-    allow_overlap = words.one? && patient_name_word?(words.first, scope)
+    allow_overlap = from_patient || (words.one? && patient_name_word?(words.first, scope))
     return false unless seedable_name_words?(words, scope[:whitelist], allow_single: true, allow_doctor_overlap: allow_overlap)
 
     scope[:seeded_names] << cleaned
@@ -1164,7 +1248,7 @@ module Llm::PiiSessionPseudonymizer
     end
     return false unless token_str.match?(/\A\[PII_NAME_[0-9A-F]{8}\](?: \[PII_NAME_[0-9A-F]{8}\])+\z/)
 
-    add_hydrated_name_candidate!(scope, value)
+    add_hydrated_name_candidate!(scope, value, from_patient: true)
   end
 
   def store_imported_external_token!(scope, s_key, kind, token_id, value)
@@ -1207,7 +1291,7 @@ module Llm::PiiSessionPseudonymizer
 
   def register_external_name!(scope, token_id, value)
     scope[:external_tokens]["NAME:#{normalize_name_key(value)}"] = token_id
-    add_hydrated_name_candidate!(scope, value)
+    add_hydrated_name_candidate!(scope, value, from_patient: true)
   end
 
   def invalid_seeded_name_string?(cleaned)
@@ -1310,18 +1394,47 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def phone_purpose_disqualified_sibling?(clause)
-    match = clause.match(PHONE_PURPOSE_GENERIC_CONTACT_SIBLING)
-    return false unless match
+    sibling_boundary_tails(clause).any? do |tail|
+      next false if tail.count(')') > tail.count('(')
+      next false unless tail.match?(PHONE_PURPOSE_SIBLING_FIELD_START)
 
-    tail = clause[match.end(0)..].to_s.lstrip
-    tail.match?(PHONE_PURPOSE_SIBLING_FIELD_START) && tail.match?(NON_PHONE_CONTEXT_PREFIX)
+      core = tail.sub(PHONE_PURPOSE_SIBLING_LEADING_PREFIX, '')
+      m = core.match(NON_PHONE_CONTEXT_PREFIX)
+      m&.begin(0)&.zero? || false
+    end
+  end
+
+  def sibling_boundary_tails(clause)
+    tails = []
+    [PHONE_PURPOSE_GENERIC_CONTACT_SIBLING, PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY].each do |pattern|
+      clause.scan(pattern) { tails << clause[Regexp.last_match.end(0)..].to_s.lstrip }
+    end
+    tails
   end
 
   def phone_purpose_disqualified_directive?(clause)
-    match = clause.match(PHONE_PURPOSE_DIRECTIVE_SHIFT)
-    return false unless match
+    return true if directive_shift_matches_non_phone?(clause)
 
-    clause[match.end(0)..].to_s.lstrip.match?(NON_PHONE_CONTEXT_PREFIX)
+    kk_directive_shift_matches_non_phone?(clause)
+  end
+
+  def directive_shift_matches_non_phone?(clause)
+    [PHONE_PURPOSE_DIRECTIVE_SHIFT, PHONE_PURPOSE_SEQUENCER_SHIFT].any? do |pattern|
+      matched = false
+      clause.scan(pattern) do
+        tail = clause[Regexp.last_match.end(0)..].to_s.lstrip
+        matched = true if tail.match?(NON_PHONE_CONTEXT_PREFIX) && !tail.match?(PHONE_REINTRO_KEYWORD)
+      end
+      matched
+    end
+  end
+
+  def kk_directive_shift_matches_non_phone?(clause)
+    return false unless clause.match?(PHONE_PURPOSE_KK_DIRECTIVE_END)
+
+    sibling_boundary_tails(clause).any? do |tail|
+      tail.match?(PHONE_CONTEXT_NON_PHONE_KEYWORD) && tail.match?(PHONE_PURPOSE_KK_DIRECTIVE_END)
+    end
   end
 
   def phone_context_raw_clause(prefix)
@@ -1339,7 +1452,8 @@ module Llm::PiiSessionPseudonymizer
     text.gsub(PHONE_CONTEXT_SAFE_PAREN_PATTERN) do |paren|
       if paren.match?(PHONE_CONTEXT_PURPOSE_PAREN_PATTERN)
         " #{paren[1...-1]} "
-      elsif paren.match?(PHONE_CONTEXT_NON_PHONE_KEYWORD)
+      elsif !paren.match?(PHONE_CONTEXT_TRAILING_PURPOSE_PAREN_PATTERN) &&
+            paren.match?(PHONE_CONTEXT_NON_PHONE_KEYWORD)
         paren
       else
         ' '
@@ -1353,9 +1467,15 @@ module Llm::PiiSessionPseudonymizer
     last_split = nil
     clause.scan('.') do
       idx = Regexp.last_match.begin(0)
-      last_split = idx unless clause[0...idx].match?(PHONE_CONTEXT_ABBREV_END_PATTERN)
+      last_split = idx if phone_context_sentence_dot?(clause, idx)
     end
     last_split ? clause[(last_split + 1)..] : clause
+  end
+
+  def phone_context_sentence_dot?(clause, idx)
+    return false if idx.positive? && clause[idx - 1].match?(/\d/) && clause[idx + 1]&.match?(/\d/)
+
+    !clause[0...idx].match?(PHONE_CONTEXT_ABBREV_END_PATTERN)
   end
 
   def mask_emails(text, scope)
@@ -1386,7 +1506,7 @@ module Llm::PiiSessionPseudonymizer
         if excluded_name_match?(matched, m, scope)
           matched
         else
-          register_name_words_in_scope(scope, seeded.scan(/[[:alpha:]-]+/), seeded)
+          register_name_words_in_scope(scope, seeded.scan(/[[:alpha:]-]+/), seeded, separators: m.captures)
         end
       end
     end
@@ -1415,8 +1535,8 @@ module Llm::PiiSessionPseudonymizer
     if words.empty?
       /(?<![[:alpha:]])#{Regexp.escape(seeded)}(?![[:alpha:]])/iu
     else
-      flex_parts = words.map { |w| seeded_word_pattern(w) }
-      /(?<![[:alpha:]\[])#{flex_parts.join('[ \t\u00A0]+')}(?![[:alpha:]\]])/iu
+      flex_parts = words.map { |w| "(?:#{seeded_word_pattern(w)})" }
+      /(?<![[:alpha:]\[])#{flex_parts.join("(#{NAME_TOKEN_SEPARATOR})")}(?![[:alpha:]\]])/iu
     end
   end
 
@@ -2030,10 +2150,10 @@ module Llm::PiiSessionPseudonymizer
                        :seed_conversation_appointments!, :seed_conversation_appointment_records!,
                        :seed_contact_appointments!, :record_account_mismatch?,
                        :conversation_record?, :contact_record?, :fetch_stub_appointments,
-                       :query_linked_appointment_rows, :seed_appointment_rows!, :seed_contacts_by_ids!,
+                       :query_linked_appointment_rows, :query_contact_appointment_rows, :seed_appointment_rows!, :seed_contacts_by_ids!,
                        :seed_loaded_appointments!, :seed_tokenized_patient_name!, :seed_appointment_fields!, :record_patient_name_words!,
                        :seed_phone_candidate!, :seed_email_candidate!,
-                       :seed_name_candidate!, :register_name_words_in_scope, :hydrate_scope_names_from_redis!,
+                       :seed_name_candidate!, :register_name_words_in_scope, :join_name_tokens, :hydrate_scope_names_from_redis!,
                        :hydrate_redis_name_key!, :add_hydrated_name_candidate!, :append_multi_word_name_phrases_to_token_map!, :phrase_token_key,
                        :build_memory_name_token_lookup, :import_single_external_token!,
                        :store_imported_external_token!, :register_external_token_lookup!, :register_external_phone!,
@@ -2041,8 +2161,11 @@ module Llm::PiiSessionPseudonymizer
                        :seedable_name_words?, :seedable_single_word?, :data_uri_base64?, :mask_phones,
                        :replace_phones, :skip_phone_match?, :replace_contextual_geo_phones, :phone_context_prefix?,
                        :non_phone_context_prefix?, :phone_purpose_context_prefix?, :phone_purpose_disqualified_sibling?,
-                       :phone_purpose_disqualified_directive?, :phone_context_raw_clause, :normalize_phone_context_clause,
-                       :collapse_safe_phone_parentheticals, :trim_phone_context_sentences, :mask_emails, :replace_emails,
+                       :sibling_boundary_tails, :phone_purpose_disqualified_directive?,
+                       :directive_shift_matches_non_phone?, :kk_directive_shift_matches_non_phone?,
+                       :phone_context_raw_clause, :normalize_phone_context_clause,
+                       :collapse_safe_phone_parentheticals, :trim_phone_context_sentences, :phone_context_sentence_dot?,
+                       :mask_emails, :replace_emails,
                        :mask_seeded_names, :excluded_name_match?, :excluded_clinic_doctor_word?,
                        :seeded_name_pattern, :seeded_word_pattern, :special_short_name_pattern,
                        :inflected_cyrillic_word_pattern, :adjectival_cyrillic_surname?, :adjectival_surname_pattern,

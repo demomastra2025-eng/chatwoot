@@ -573,4 +573,27 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(user_json.fetch('message')).to include('к врачу Сарсенову')
     expect(JSON.parse(captured_judge_body).fetch('prompt')).to include('"name":"Сарсенов"')
   end
+
+  it 'QA R13 P1 #6: masks PII inside protocol-named keys of JSON user utterance in Shadow Training' do
+    contact.update!(name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77270000137')
+    inbound.update!(content: JSON.generate({ 'status' => 'Перезвоните +77270000137, Алмас Сарсенов',
+                                             'error' => 'Перезвоните +77270000137, Алмас Сарсенов' }))
+    run = capture
+    captured_wire_payload = nil
+    captured_judge_body = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_wire_payload = Llm::OutboundIinRedactor.redact_payload(request.fetch(:messages))
+      Struct.new(:content).new({ 'response' => 'Принято.' })
+    end
+    stub_request(:get, 'http://127.0.0.1:18080/health').to_return(status: 200, body: '{"status":"ok"}')
+    stub_request(:post, 'http://127.0.0.1:18080/completion').to_return do |request|
+      captured_judge_body = request.body
+      { status: 200, body: { content: judge_json }.to_json, headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    described_class.perform_now(run.id)
+
+    expect(captured_wire_payload.last[:content]).not_to include('77270000137', 'Алмас', 'Сарсенов')
+    expect(captured_judge_body).not_to include('77270000137', 'Алмас', 'Сарсенов')
+  end
 end

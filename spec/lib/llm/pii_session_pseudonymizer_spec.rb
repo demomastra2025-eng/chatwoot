@@ -1035,4 +1035,159 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.session_token_map.values).not_to include('Чужак', 'Скрытый')
     end
   end
+
+  it 'QA R13 P1 #1: masks phone captions with parentheticals and number signs while preserving public phones' do
+    clinic_phone = '+77273123456'
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-1-phones:#{account.id}") do
+      described_class.send(:current_scope)[:clinic_phones] = Set.new([clinic_phone])
+      phone_probes = [
+        'Телефон для сверки номера заказа (или кода подтверждения): 7270000137',
+        'Телефон для сверки заказа (код, номер договора): 7270000137',
+        'Телефон №1 (основной, по заказу №45): 7270000137',
+        'Телефон № 7270000137',
+        'Phone #: 7270000137',
+        'Callback number regarding order number (or verification code): 7270000137',
+        'Байланыс телефоны тапсырыс нөмірі (немесе растау коды) бойынша: 7270000137'
+      ]
+      phone_probes.each do |probe|
+        masked = described_class.mask_text(probe)
+        expect(masked).not_to include('7270000137')
+        expect(masked).to match(/\[PII_PHONE_[0-9A-F]{8}\]/)
+      end
+      public_probe = 'Телефон клиники для сверки номера заказа (или кода подтверждения): 7273123456'
+      expect(described_class.mask_text(public_probe)).to include('7273123456')
+    end
+  end
+
+  it 'QA R13 P1 #1: keeps service numbers unmasked across comma sequencer/directive shifts and trailing number signs' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-1-service:#{account.id}") do
+      service_controls = [
+        'Позвоните для проверки записи, затем назовите номер заказа: 7270000137',
+        'Позвоните для проверки записи, а затем скажите оператору код из смс: 7270000137',
+        'Позвоните для проверки записи, при этом укажите номер счёта: 7270000137',
+        'Телефон по заказу № 7270000137',
+        'Телефон для сверки по заказу № 7270000137',
+        'Call to check your appointment, then provide order number: 7270000137',
+        'Тексеру үшін қоңырау шалыңыз, содан кейін тапсырыс нөмірін айтыңыз: 7270000137'
+      ]
+      service_controls.each do |control|
+        expect(described_class.mask_text(control)).to eq(control)
+      end
+    end
+  end
+
+  it 'QA R13 P1 #2: pseudonymizes unseeded new contact names in contact/patient containers and serialized JSON' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов', specialty: 'Кардиолог')
+    described_class.clear_whitelist_cache!
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-2:#{account.id}") do
+      flat = Llm::OutboundIinRedactor.redact_payload(
+        { 'contact_id' => 123, 'name' => 'Нурлан Садыков', 'resource_id' => 7, 'specialty' => 'Кардиолог' }
+      )
+      expect(flat['name']).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+      list = Llm::OutboundIinRedactor.redact_payload({ 'contacts' => [{ 'name' => 'Нурлан Садыков' }] })
+      expect(list.dig('contacts', 0, 'name')).to eq(flat['name'])
+      nested = Llm::OutboundIinRedactor.redact_payload(
+        { 'patient' => JSON.generate({ 'name' => 'Нурлан Садыков', 'specialty' => 'Кардиолог' }) }
+      )
+      expect(JSON.parse(nested['patient'])['name']).to eq(flat['name'])
+    end
+  end
+
+  it 'QA R13 P1 #3: preserves confirmed doctor role inside nested resources JSON string and embedded JSON text' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов', specialty: 'Кардиолог')
+    described_class.clear_whitelist_cache!
+    patient = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов')
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-3:#{patient.id}", contact: patient) do
+      nested = Llm::OutboundIinRedactor.redact_payload(
+        { 'resources' => JSON.generate([{ 'name' => 'Сарсенов', 'specialty' => 'Кардиолог' }]) }
+      )
+      expect(JSON.parse(nested['resources']).first['name']).to eq('Сарсенов')
+      delayed = 'Результат: {"ok":true,"resource_name":"Сарсенов","patient_name":"Алмас Сарсенов"}. Готово.'
+      redacted_delayed = Llm::OutboundIinRedactor.redact_payload(delayed)
+      expect(redacted_delayed).to include('"resource_name":"Сарсенов"')
+      expect(redacted_delayed).not_to include('Алмас')
+      expect(redacted_delayed).to match(/"patient_name":"\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]"/)
+    end
+  end
+
+  it 'QA R13 P1 #4: matches reversed full name across comma and narrow NBSP in original and imported sessions' do
+    male = create(:contact, account: account, name: 'Марат', last_name: 'Ахметов')
+    female = create(:contact, account: account, name: 'Айгерим', last_name: 'Ахметова')
+    token_map = nil
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-4-orig:#{male.id}", contact: male) do
+      described_class.seed_contact!(female)
+      token_map = described_class.session_token_map
+      expect(described_class.unmask_text(described_class.mask_text('Ахметова, Марата'))).to eq('Ахметов, Марат')
+      expect(described_class.unmask_text(described_class.mask_text("Ахметова\u202fМарата"))).to eq("Ахметов\u202fМарат")
+    end
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-4-imp:#{male.id}") do
+      described_class.import_external_token_map!(token_map)
+      expect(described_class.unmask_text(described_class.mask_text('Ахметова, Марата'))).to eq('Ахметов, Марат')
+      expect(described_class.unmask_text(described_class.mask_text("Ахметова\u202fМарата"))).to eq("Ахметов\u202fМарат")
+    end
+  end
+
+  it 'QA R13 P1 #5: seeds appointment names when current contact is patient_contact booked by another contact' do
+    other_account = create(:account)
+    booker = create(:contact, account: account, name: 'Бахыт', last_name: 'Калиев')
+    patient = create(:contact, account: account, name: 'Раиса', last_name: 'Лайтова')
+    other_conversation = create(:conversation, account: account, contact: booker)
+    current_conversation = create(:conversation, account: account, contact: patient)
+    resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+    create(
+      :scheduling_appointment,
+      account: account, contact: booker, patient_contact: patient, conversation: other_conversation,
+      resource: resource, client_name: 'Раиса Озернова', client_first_name: 'Раиса', client_last_name: 'Озернова',
+      starts_at: 2.days.from_now, ends_at: 2.days.from_now + 30.minutes
+    )
+    foreign_conv = create(:conversation, account: other_account)
+    create(
+      :scheduling_appointment,
+      account: other_account, conversation: foreign_conv,
+      resource: create(:scheduling_resource, account: other_account, name: 'Врач Чужой'),
+      client_name: 'Чужак Зарубежный', starts_at: 2.days.from_now, ends_at: 2.days.from_now + 30.minutes
+    )
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-5:#{current_conversation.id}",
+                                       conversation: current_conversation) do
+      masked = described_class.mask_text('Проверьте визит Раисы Озерновой и Чужак Зарубежный.')
+      expect(masked).to match(/Проверьте визит \[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\] и Чужак Зарубежный\./)
+    end
+  end
+
+  it 'QA R13 P1 #6: masks PII inside protocol-named keys of JSON utterances while keeping top-level protocol metadata' do
+    patient = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77270000137')
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-6:#{patient.id}", contact: patient) do
+      utterance = JSON.generate(
+        {
+          'status' => 'Перезвоните +77270000137, Алмас Сарсенов',
+          'error' => 'Перезвоните +77270000137, Алмас Сарсенов',
+          'id' => 'Перезвоните +77270000137, Алмас Сарсенов'
+        }
+      )
+      redacted_str = Llm::OutboundIinRedactor.redact_payload(utterance)
+      expect(redacted_str).not_to include('77270000137', 'Алмас', 'Сарсенов')
+      top = Llm::OutboundIinRedactor.redact_payload(
+        { 'status' => 'ok', 'tool_call_id' => 'call_123', 'operator_agent_aor' => 'sip:101@clinic.kz' }
+      )
+      expect(top).to eq({ 'status' => 'ok', 'tool_call_id' => 'call_123', 'operator_agent_aor' => 'sip:101@clinic.kz' })
+    end
+  end
+
+  it 'QA R13 P1 #7: masks standalone imported patient surname colliding with clinic doctor in fresh Ruby session' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан', custom_attributes: { 'public_display_name' => 'Сарсенов' })
+    described_class.clear_whitelist_cache!
+    patient = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов')
+    exported_map = nil
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-7-src:#{patient.id}", contact: patient) do
+      exported_map = described_class.session_token_map
+    end
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r13-p1-7-imp:#{patient.id}") do
+      described_class.import_external_token_map!(exported_map)
+      masked = described_class.mask_text('У Сарсенова температура; Алмас Сарсенов дома. Запишите к врачу Сарсенову.')
+      expect(masked).to match(/У \[PII_NAME_[0-9A-F]{8}\] температура; \[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\] дома\./)
+      expect(masked).to include('к врачу Сарсенову.')
+    end
+  end
 end

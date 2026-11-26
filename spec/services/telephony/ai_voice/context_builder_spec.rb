@@ -199,5 +199,26 @@ RSpec.describe Telephony::AiVoice::ContextBuilder do
       expect(payload[:pii_token_map].values).to include('Данияр', 'Тулегенов', '+77018880001')
       expect(payload[:pii_token_map].values).not_to include('Чужак', 'Скрытый')
     end
+
+    it 'QA R13 P1 #5: includes appointment surname when calling contact is patient_contact booked by another contact' do
+      resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+      booker = create(:contact, account: account, name: 'Бахыт', last_name: 'Калиев')
+      other_conversation = create(:conversation, account: account, contact: booker)
+      conversation.contact.update!(name: 'Раиса', last_name: 'Лайтова')
+      create(
+        :scheduling_appointment,
+        account: account, contact: booker, patient_contact: conversation.contact, conversation: other_conversation,
+        resource: resource, client_name: 'Раиса Озернова', client_first_name: 'Раиса', client_last_name: 'Озернова',
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 30.minutes
+      )
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-r13-patient-contact:#{conversation.id}"
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:pii_token_map].values).to include('Раиса', 'Лайтова', 'Озернова')
+    end
   end
 end

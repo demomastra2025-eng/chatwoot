@@ -1449,3 +1449,177 @@ def test_full_name_takes_priority_over_opposite_gender_surname_in_both_orders_r1
     female_reversed = vault.mask_transcript("Запишите Ахметовой Айгерим на завтра")
     assert female_forward == "Запишите [PII_NAME_33333333] [PII_NAME_44444444] на завтра"
     assert female_reversed == "Запишите [PII_NAME_44444444] [PII_NAME_33333333] на завтра"
+
+
+def test_r13_p1_1_phone_captions_parentheticals_and_directive_shifts() -> None:
+    """QA R13 P1 #1: mask parenthetical/# phone captions and keep comma-shifted controls."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r13-p1-1",
+        public_phones=["+77273123456"],
+    )
+    phone_probes = [
+        "Телефон для сверки номера заказа (или кода подтверждения): 7270000137",
+        "Телефон для сверки заказа (код, номер договора): 7270000137",
+        "Телефон №1 (основной, по заказу №45): 7270000137",
+        "Телефон № 7270000137",
+        "Phone #: 7270000137",
+        "Callback number regarding order number (or verification code): 7270000137",
+        "Байланыс телефоны тапсырыс нөмірі (немесе растау коды) бойынша: 7270000137",
+    ]
+    for probe in phone_probes:
+        masked = vault.mask_transcript(probe)
+        assert "7270000137" not in masked, f"Phone leaked: {probe} -> {masked}"
+        assert "[PII_PHONE_" in masked
+
+    service_controls = [
+        "Позвоните для проверки записи, затем назовите номер заказа: 7270000137",
+        "Позвоните для проверки записи, а затем скажите оператору код из смс: 7270000137",
+        "Позвоните для проверки записи, при этом укажите номер счёта: 7270000137",
+        "Телефон по заказу № 7270000137",
+        "Телефон для сверки по заказу № 7270000137",
+        "Call to check your appointment, then provide order number: 7270000137",
+        "Тексеру үшін қоңырау шалыңыз, содан кейін тапсырыс нөмірін айтыңыз: 7270000137",
+    ]
+    for control in service_controls:
+        assert vault.mask_transcript(control) == control
+
+    public_probe = "Телефон клиники для сверки номера заказа (или кода подтверждения): 7273123456"
+    assert vault.mask_transcript(public_probe) == public_probe
+
+
+def test_r13_p1_2_unseeded_new_contact_name_in_contact_containers() -> None:
+    """QA R13 P1 #2: pseudonymize unseeded contact names in contact dicts, lists, and JSON."""
+    import json as _json
+
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r13-p1-2",
+        public_names=["Сарсенов"],
+    )
+    flat = vault.mask_tool_result(
+        {"contact_id": 123, "name": "Нурлан Садыков", "resource_id": 7, "specialty": "Кардиолог"}
+    )
+    assert "Нурлан" not in flat["name"] and "Садыков" not in flat["name"]
+    assert flat["name"].count("[PII_NAME_") == 2
+
+    contacts_list = vault.mask_tool_result({"contacts": [{"name": "Нурлан Садыков"}]})
+    assert contacts_list["contacts"][0]["name"] == flat["name"]
+
+    nested = vault.mask_tool_result(
+        {
+            "patient": _json.dumps(
+                {"name": "Нурлан Садыков", "specialty": "Кардиолог"}, ensure_ascii=False
+            )
+        }
+    )
+    assert _json.loads(nested["patient"])["name"] == flat["name"]
+
+
+def test_r13_p1_3_confirmed_doctor_preserved_in_nested_json_and_delayed_tool_text() -> None:
+    """QA R13 P1 #3: keep confirmed doctor in nested resources JSON and late tool results."""
+    import json as _json
+
+    from app.pipeline.tool_dialogue import _deferred_result_instruction, _late_result_instruction
+
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r13-p1-3",
+        token_map={
+            "[PII_NAME_11111111]": "Сарсенов",
+            "[PII_NAME_22222222]": "Алмас",
+            "[PII_NAME_22222222] [PII_NAME_11111111]": "Алмас Сарсенов",
+        },
+        public_names=["Сарсенов Ерлан", "Сарсенов"],
+    )
+    nested = vault.mask_tool_result(
+        {
+            "resources": _json.dumps(
+                [{"name": "Сарсенов", "specialty": "Кардиолог"}], ensure_ascii=False
+            )
+        }
+    )
+    assert _json.loads(nested["resources"])[0]["name"] == "Сарсенов"
+
+    late_msg = _late_result_instruction(
+        "scheduling_get_slots",
+        {"ok": True, "resource_name": "Сарсенов", "patient_name": "Алмас Сарсенов"},
+    )
+    deferred_msg = _deferred_result_instruction(
+        "scheduling_get_slots",
+        {"ok": True, "resource_name": "Сарсенов", "patient_name": "Алмас Сарсенов"},
+    )
+    truncated_msg = (
+        'Фоновая операция завершилась. Её результат: {"ok": true, "resource_name": "Сарсенов", '
+        '"patient_name": "Алмас Сарсенов"…'
+    )
+    llm_context = LLMContext(
+        [
+            {"role": "user", "content": late_msg},
+            {"role": "user", "content": deferred_msg},
+            {"role": "user", "content": truncated_msg},
+        ]
+    )
+    vault.sanitize_llm_context(llm_context)
+    msgs = llm_context.get_messages()
+    for msg in msgs[:2]:
+        assert '"resource_name":"Сарсенов"' in msg["content"]
+        assert '"patient_name":"[PII_NAME_22222222] [PII_NAME_11111111]"' in msg["content"]
+    assert '"resource_name": "Сарсенов"' in msgs[2]["content"]
+    assert '"patient_name": "[PII_NAME_22222222] [PII_NAME_11111111]"' in msgs[2]["content"]
+
+
+def test_r13_p1_4_comma_and_narrow_nbsp_in_reversed_names() -> None:
+    """QA R13 P1 #4: comma and narrow NBSP separators preserve full-name match and round-trip."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r13-p1-4",
+        token_map={
+            "[PII_NAME_11111111]": "Марат",
+            "[PII_NAME_22222222]": "Ахметов",
+            "[PII_NAME_33333333]": "Айгерим",
+            "[PII_NAME_44444444]": "Ахметова",
+            "[PII_NAME_11111111] [PII_NAME_22222222]": "Марат Ахметов",
+            "[PII_NAME_22222222] [PII_NAME_11111111]": "Ахметов Марат",
+            "[PII_NAME_33333333] [PII_NAME_44444444]": "Айгерим Ахметова",
+            "[PII_NAME_44444444] [PII_NAME_33333333]": "Ахметова Айгерим",
+        },
+    )
+    comma_masked = vault.mask_transcript("Ахметова, Марата")
+    nbsp_masked = vault.mask_transcript("Ахметова\u202fМарата")
+    assert comma_masked == "[PII_NAME_22222222], [PII_NAME_11111111]"
+    assert nbsp_masked == "[PII_NAME_22222222]\u202f[PII_NAME_11111111]"
+    assert vault.unmask_for_tts(comma_masked) == "Ахметов, Марат"
+    assert vault.unmask_for_tts(nbsp_masked) == "Ахметов\u202fМарат"
+
+
+def test_r13_p1_6_protocol_named_keys_in_json_utterances_and_compact_json_p2_3() -> None:
+    """QA R13 P1 #6 & P2 #3: mask PII in status/error/id JSON utterances as compact JSON."""
+    import json as _json
+
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r13-p1-6",
+        token_map={
+            "[PII_NAME_11111111]": "Алмас",
+            "[PII_NAME_22222222]": "Сарсенов",
+            "[PII_PHONE_33333333]": "+77270000137",
+        },
+    )
+    utterance = _json.dumps(
+        {
+            "status": "Перезвоните +77270000137, Алмас Сарсенов",
+            "error": "Перезвоните +77270000137, Алмас Сарсенов",
+            "id": "Перезвоните +77270000137, Алмас Сарсенов",
+        },
+        ensure_ascii=False,
+    )
+    llm_context = LLMContext([{"role": "user", "content": utterance}])
+    vault.sanitize_llm_context(llm_context)
+    out = llm_context.get_messages()[0]["content"]
+    assert "77270000137" not in out and "Алмас" not in out and "Сарсенов" not in out
+    assert '":"' in out and '","' in out  # compact JSON parity with Ruby JSON.generate
+
+    top = vault.mask_tool_result(
+        {"status": "ok", "tool_call_id": "call_123", "operator_agent_aor": "sip:101@clinic.kz"}
+    )
+    assert top == {
+        "status": "ok",
+        "tool_call_id": "call_123",
+        "operator_agent_aor": "sip:101@clinic.kz",
+    }
