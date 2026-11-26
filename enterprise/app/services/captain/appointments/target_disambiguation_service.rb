@@ -157,9 +157,7 @@ module Captain
         return false if booker_words.blank?
 
         extra_words = appointment_words - contact_words
-        (contact_words - booker_words).empty? ||
-          (appointment_words - booker_words).empty? ||
-          extra_words.intersect?(booker_words)
+        (appointment_words - booker_words).empty? || extra_words.intersect?(booker_words)
       end
 
       def strict_name_superset?(candidate_words, base_words)

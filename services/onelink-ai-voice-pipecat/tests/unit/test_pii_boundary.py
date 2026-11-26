@@ -759,3 +759,77 @@ async def test_vault_and_cascade_mask_geo_phones_after_natural_modifiers_parity(
     for text in transcripts:
         assert "7272123456" not in text
         assert "[PII_PHONE_" in text
+
+
+@pytest.mark.asyncio
+async def test_vault_and_cascade_mask_geo_phones_after_extended_natural_phrases_r7_parity():
+    vault = VoicePiiSessionVault(session_salt="42:409", public_phones=["+77272509988"])
+
+    for phrase in [
+        "Телефон для связи с мамой: 7272123456",
+        "Контактный номер мамы: 7272123456",
+        "Телефон для экстренной связи ребёнка: 7272123456",
+        "Телефон для экстренной связи с мамой: 7272123456",
+        "Контактный номер для экстренной связи с представителем: 7272123456",
+        "Дополнительный номер телефона для экстренной связи с представителем: 7272123456",
+        "Рабочий номер мужа: 7272123456",
+        "Домашний номер ребёнка: 7272123456",
+        "Личный номер пациента: 7272123456",
+        "Запасной номер для связи с папой: 7272123456",
+        "Экстренный номер представителя: 7272123456",
+        "Номер телефона для связи с мамой: 7272123456",
+        "Номер для связи с мамой: 7272123456",
+        "Номер экстренной связи с мамой: 7272123456",
+        "Контакт для связи с мамой: 7272123456",
+        "Ватсап мамы: 7272123456",
+        "Телефон (мама): 7272123456",
+        "Контактный номер (мама): 7272123456",
+        "Contact number of mom: 7272123456",
+        "Emergency contact number for child: 7272123456",
+        "Байланыс нөмірі анасының: 7272123456",
+        "Телефон\u00A0для\u00A0связи\u00A0с\u00A0мамой:\u202F7272123456",
+        "Контактный\u00A0номер\u202Fмамы:\u00A07272123456",
+    ]:
+        masked = vault.mask_transcript(phrase)
+        assert "7272123456" not in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "[PII_PHONE_" in masked
+
+    for safe_phrase in [
+        "Контактный номер и номер заказа: 7272123456",
+        "Контактный номер и артикул товара: 7272123456",
+        "Контактный номер и код подтверждения: 7272123456",
+        "Телефон и промокод: 7272123456",
+        "Телефон (артикул): 7272123456",
+        "Мой номер заказа: 7272123456",
+        "Contact number and order number: 7272123456",
+        "Байланыс нөмірі және тапсырыс нөмірі: 7272123456",
+        "Телефон для связи с мамой: 7272509988",
+        "Контактный номер мамы: 7272509988",
+        "Телефон для экстренной связи ребёнка: 7272509988",
+    ]:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    emitted: list[Frame] = []
+
+    class _Collector(FrameProcessor):
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            emitted.append(frame)
+            await self.push_frame(frame, direction)
+
+    pipeline = Pipeline([CascadePiiMaskingProcessor(vault), _Collector()])
+    task = PipelineTask(pipeline, enable_rtvi=False)
+    for utterance in [
+        "Телефон для связи с мамой: 7272123456",
+        "Контактный номер мамы: 7272123456",
+        "Телефон для экстренной связи ребёнка: 7272123456",
+    ]:
+        await task.queue_frame(TranscriptionFrame(text=utterance, user_id="u1", timestamp="0"))
+    await task.queue_frame(EndFrame())
+    await PipelineRunner(handle_sigint=False).run(task)
+
+    transcripts = [f.text for f in emitted if isinstance(f, TranscriptionFrame)]
+    assert len(transcripts) == 3
+    for text in transcripts:
+        assert "7272123456" not in text
+        assert "[PII_PHONE_" in text

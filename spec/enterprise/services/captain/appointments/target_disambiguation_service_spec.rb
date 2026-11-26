@@ -516,4 +516,79 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(captured[:input].to_json).not_to include('Иван', 'Петрович', 'Иванов')
     end
   end
+
+  describe 'Legacy single-field patronymics for separate patients sharing booker first and last name (QA R7 P1 #1)' do
+    let(:booker_father) { create(:contact, account: account, name: 'Иван', middle_name: 'Петрович', last_name: 'Иванов') }
+    let(:shared_name_conversation) { create(:conversation, account: account, contact: booker_father) }
+
+    def create_legacy_shared_name_appointment(patient:, full_name:, hour:, resource:, service:)
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: booker_father,
+        patient_contact: patient,
+        conversation: shared_name_conversation,
+        resource: resource,
+        service: service,
+        client_name: full_name,
+        client_first_name: nil,
+        client_middle_name: nil,
+        client_last_name: nil,
+        starts_at: 1.day.from_now.change(hour: hour, min: 0),
+        ends_at: 1.day.from_now.change(hour: hour, min: 30)
+      )
+    end
+
+    it 'preserves 3 distinct 3-token FIO signatures across candidates, criteria, recent_messages, and clarification' do
+      patient_a = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      patient_b = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      apt_booker = create_legacy_shared_name_appointment(
+        patient: booker_father, full_name: 'Иван Петрович Иванов', hour: 9, resource: therapist, service: therapy_service
+      )
+      apt_serg = create_legacy_shared_name_appointment(
+        patient: patient_a, full_name: 'Иван Сергеевич Иванов', hour: 11, resource: pediatrician, service: pediatric_service
+      )
+      apt_alex = create_legacy_shared_name_appointment(
+        patient: patient_b, full_name: 'Иван Александрович Иванов', hour: 15, resource: therapist, service: therapy_service
+      )
+      create(:message, account: account, inbox: shared_name_conversation.inbox, conversation: shared_name_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Сергеевича Иванова')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(shared_name_conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: scope_id, conversation: shared_name_conversation
+      ) do
+        described_class.new(
+          account: account,
+          conversation: shared_name_conversation,
+          target_appointment: apt_serg,
+          action_type: :cancel
+        ).perform
+      end
+
+      appointments = [apt_booker, apt_serg, apt_alex]
+      candidates = appointments.map { |apt| captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt.id}" } }
+      signatures = candidates.map { |c| c['patient_name'] }
+      customer_msg = captured[:input]['recent_messages'].reverse.find { |m| m['role'] == 'customer' }
+
+      expect(signatures.map { |sig| sig.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([3, 3, 3])
+      expect(signatures.uniq.size).to eq(3)
+      expect(appointments.zip(signatures).all? { |apt, sig| captured[:criteria]["apt_#{apt.id}"].include?(sig) }).to be(true)
+      expect(customer_msg['text']).to include(signatures[1])
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(9)
+      expect(signatures.all? { |sig| result.clarification_message.include?(sig) }).to be(true)
+      expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Сергеевич', 'Сергеевича', 'Александрович', 'Иванов', 'Иванова')
+    end
+  end
 end
