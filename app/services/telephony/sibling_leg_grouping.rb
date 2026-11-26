@@ -95,7 +95,10 @@ class Telephony::SiblingLegGrouping
 
       base = base_candidate_scope(number_binding)
       legs = base.where(created_at: (now - SIBLING_LEG_WINDOW)..).to_a
-      legs.concat(physical_call_owned_legs(base, physical_call_id)) if physical_call_id.to_s.strip.present?
+      if physical_call_id.to_s.strip.present?
+        legs.concat(physical_call_owned_legs(base, physical_call_id, now))
+        legs.concat(missing_group_siblings_for(legs))
+      end
       legs.concat(recent_wazo_cdr_legs(base, now)) if wazo_cdr_lookup?(number_binding, physical_call_id)
       legs.uniq(&:id)
     end
@@ -133,32 +136,44 @@ class Telephony::SiblingLegGrouping
     def preferred_candidates(legs, call_ref, confirmed_groups)
       return legs if confirmed_groups.empty?
 
-      matched = legs.select { |leg| leg.external_call_ref == call_ref || leg_in_groups?(leg, confirmed_groups) }
-      matched.presence || legs
+      legs.select { |leg| leg.external_call_ref == call_ref || leg_in_groups?(leg, confirmed_groups) }.presence || legs
     end
 
     def wazo_cdr_lookup?(number_binding, physical_call_id) = number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
 
-    def physical_call_owned_legs(base, physical_call_id)
+    def physical_call_owned_legs(base, physical_call_id, now)
       wanted = physical_call_id.to_s.strip.presence
       return [] if wanted.blank?
 
-      owned = base.where(status: OWNING_STATUSES, ended_at: nil)
       clauses = PHYSICAL_CALL_ID_KEYS.map { |key| "metadata -> 'metadata' ->> '#{key}' = :id" }.join(' OR ')
-      owned.where(clauses, id: wanted).to_a
+      matches = base.where(clauses, id: wanted).where(
+        '(status IN (:statuses) AND ended_at IS NULL) OR created_at >= :since',
+        statuses: OWNING_STATUSES, since: now - LONG_RING_OWNER_WINDOW
+      ).to_a
+      matches.flat_map { |leg| owned_group_legs_for_match(leg) }.uniq(&:id)
+    end
+
+    def owned_group_legs_for_match(leg)
+      return [leg] if owning_leg?(leg)
+
+      group = leg.logical_group_sessions(window: LONG_RING_OWNER_WINDOW)
+      group.any? { |member| owning_leg?(member) } ? group : []
+    end
+
+    def missing_group_siblings_for(legs)
+      present_refs = legs.to_set(&:external_call_ref)
+      roots = legs.select { |leg| (ref = leg.logical_call_group_ref).present? && present_refs.exclude?(ref) }
+      roots.uniq { |leg| [leg.logical_call_key, leg.logical_call_group_ref] }
+           .flat_map { |leg| leg.logical_group_sessions(window: LONG_RING_OWNER_WINDOW) }
     end
 
     def find_owner_in_group(leg, except, window: nil)
-      sessions = window ? leg.logical_group_sessions(window: window) : leg.logical_group_sessions
-      sessions.find { |candidate| candidate.id != except&.id && owning_leg?(candidate) }
+      (window ? leg.logical_group_sessions(window: window) : leg.logical_group_sessions).find { |c| c.id != except&.id && owning_leg?(c) }
     end
 
     def base_candidate_scope(number_binding)
       Telephony::CallSession.where(
-        account_id: number_binding.account_id,
-        inbox_id: number_binding.inbox_id,
-        provider: number_binding.provider,
-        direction: 'inbound'
+        account_id: number_binding.account_id, inbox_id: number_binding.inbox_id, provider: number_binding.provider, direction: 'inbound'
       ).where.not('external_call_ref LIKE ?', '%:janus-server:%')
     end
 
@@ -185,20 +200,13 @@ class Telephony::SiblingLegGrouping
     end
 
     def unanswered_wazo_cdr_leg?(leg)
-      leg.provider.to_s == 'wazo' && leg.external_call_ref.to_s.start_with?('wazo:cdr:') &&
-        leg.status == 'missed' && leg.answered_at.blank?
+      leg.provider.to_s == 'wazo' && leg.external_call_ref.to_s.start_with?('wazo:cdr:') && leg.status == 'missed' && leg.answered_at.blank?
     end
 
-    def matching_physical_call_id?(leg, physical_call_id)
-      wanted = physical_call_id.to_s.strip.presence
-      actual = leg_physical_call_id(leg)
-      wanted.present? && actual.present? && wanted == actual
-    end
+    def matching_physical_call_id?(leg, id) = (wanted = id.to_s.strip.presence).present? && wanted == leg_physical_call_id(leg)
 
     def conflicting_physical_call_id?(leg, physical_call_id)
-      wanted = physical_call_id.to_s.strip.presence
-      actual = leg_physical_call_id(leg)
-      wanted.present? && actual.present? && wanted != actual
+      (wanted = physical_call_id.to_s.strip.presence).present? && (actual = leg_physical_call_id(leg)).present? && wanted != actual
     end
 
     def leg_physical_call_id(leg)

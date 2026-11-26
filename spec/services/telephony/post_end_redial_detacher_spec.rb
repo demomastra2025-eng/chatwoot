@@ -146,5 +146,34 @@ RSpec.describe Telephony::PostEndRedialDetacher do
       expect(leg1.reload.logical_call_key).to eq(leg2.reload.logical_call_key)
       expect(leg1.logical_call_key).not_to eq(group_key)
     end
+
+    it 'keeps a post-end suppressed leg attached when its physical_call_id matches a pre-end closed sibling of a no-ID owner (QA R5 P1)' do
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      create_suppressed_leg('beeline:janus:110:pre-end-sib', started_at: t0, profile_id: 110, physical_call_id: 'phys-r5-group')
+      late_same_id = create_suppressed_leg(
+        'beeline:janus:110:post-end-same-id', started_at: answered_at + 6.seconds, profile_id: 110, physical_call_id: 'phys-r5-group'
+      )
+
+      expect(described_class.detach!(owner)).to eq([])
+      expect(late_same_id.reload.end_reason).to eq(Telephony::SiblingLegCloser::END_REASON)
+      expect(late_same_id.logical_call_key).to eq(group_key)
+    end
+
+    it 'still detaches post-end redial legs carrying a different or blank physical_call_id, and never lets post-end legs self-confirm' do
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      create_suppressed_leg('beeline:janus:110:pre-end-no-id', started_at: t0, profile_id: 110)
+      redial1 = create_suppressed_leg(
+        'beeline:janus:111:post-end-id2-a', started_at: answered_at + 2.seconds, profile_id: 111, physical_call_id: 'phys-call-2'
+      )
+      redial2 = create_suppressed_leg(
+        'beeline:janus:112:post-end-id2-b', started_at: answered_at + 2.1.seconds, profile_id: 112, physical_call_id: 'phys-call-2'
+      )
+
+      detached = described_class.detach!(owner)
+
+      expect(detached.map { |entry| entry[:session].id }).to contain_exactly(redial1.id, redial2.id)
+      expect(redial1.reload.logical_call_key).to eq(redial2.reload.logical_call_key)
+      expect(redial1.logical_call_key).not_to eq(group_key)
+    end
   end
 end

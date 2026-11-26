@@ -396,6 +396,92 @@ RSpec.describe Telephony::SiblingLegGrouping do
         expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-call-1')).to eq(answered)
       end
     end
+
+    context 'when confirmed physical_call_id is only on a closed sibling of an active no-ID answered leg (QA R5 P1)' do
+      let(:group_key) { 'janus-inbound:qa-r5-group' }
+      let(:answered_ref) { 'beeline:janus:109:qa-r5-answered' }
+
+      let!(:answered) do
+        create_leg(
+          answered_ref,
+          created_at: now - 50.066.seconds,
+          status: 'in_progress',
+          answered_at: now - 6.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 109,
+              'logical_call_key' => group_key,
+              'logical_call_group_ref' => answered_ref
+            }
+          }
+        )
+      end
+
+      let!(:closed_sibling) do
+        create_leg(
+          'beeline:janus:110:qa-r5-closed-sib',
+          created_at: now - 50.066.seconds,
+          status: 'no_answer',
+          ended_at: now - 6.seconds,
+          end_reason: Telephony::SiblingLegCloser::END_REASON,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 110,
+              'logical_call_key' => group_key,
+              'logical_call_group_ref' => answered_ref,
+              'answered_call_ref' => answered_ref,
+              'physical_call_id' => 'phys-r5-1'
+            }
+          }
+        )
+      end
+
+      it 'joins a late leg on an already-participating profile beyond 20s when physical_call_id matches the closed sibling' do
+        expect(closed_sibling).to be_present
+        expect(root_leg(operator_profile_id: 110, physical_call_id: 'phys-r5-1')).to eq(answered)
+      end
+
+      it 'does not join a late leg carrying a different physical_call_id or no physical_call_id' do
+        expect(closed_sibling).to be_present
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-r5-other')).to be_nil
+        expect(root_leg(operator_profile_id: 111)).to be_nil
+      end
+    end
+
+    context 'when a ringing group spans across the 20-second window boundary' do
+      let(:group_key) { 'janus-inbound:cross-boundary-r5' }
+      let(:root_ref) { 'beeline:janus:101:old-phys-a' }
+
+      it 'does not bridge a conflicting physical_call_id into a no-ID leg whose older root carries another ID' do
+        create_leg(
+          root_ref,
+          created_at: now - 25.seconds,
+          status: 'ringing',
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 101,
+              'logical_call_key' => group_key,
+              'logical_call_group_ref' => root_ref,
+              'physical_call_id' => 'phys-call-A'
+            }
+          }
+        )
+        create_leg(
+          'beeline:janus:102:recent-no-id',
+          created_at: now - 10.seconds,
+          status: 'ringing',
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 102,
+              'logical_call_key' => group_key,
+              'logical_call_group_ref' => root_ref
+            }
+          }
+        )
+
+        expect(root_leg(operator_profile_id: 103, physical_call_id: 'phys-call-B')).to be_nil
+      end
+    end
   end
 
   describe '.group_key and .group_ref' do

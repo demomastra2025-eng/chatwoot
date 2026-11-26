@@ -324,4 +324,56 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     expect(described_class.find_for(phys_b_missed)).to be_nil
     expect(described_class.find_unanswered_for(answered_leg)).not_to include(phys_b_missed)
   end
+
+  it 'uses a closed sibling confirmed physical_call_id to match a +6s late leg against a no-ID answered leg (QA R5 P1)' do
+    answered_leg.update!(status: 'in_progress', ended_at: nil, duration_seconds: nil)
+    build_session(
+      'beeline:janus:102:qa-r5-closed-sib',
+      status: 'no_answer',
+      created_at: t0,
+      started_at: t0,
+      ended_at: answered_at,
+      end_reason: Telephony::SiblingLegCloser::END_REASON,
+      metadata: {
+        'metadata' => {
+          'logical_call_key' => 'janus-inbound:group-a',
+          'logical_call_group_ref' => 'beeline:janus:108:session-51097',
+          'physical_call_id' => 'phys-r5-1'
+        }
+      }
+    )
+    late_matching = build_session(
+      'beeline:janus:102:qa-r5-late-match',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 6.seconds,
+      started_at: answered_at + 6.seconds,
+      ended_at: answered_at + 6.116.seconds,
+      duration_seconds: 0,
+      metadata: {
+        'metadata' => {
+          'logical_call_key' => 'janus-inbound:late-separate',
+          'logical_call_group_ref' => 'beeline:janus:102:qa-r5-late-match',
+          'physical_call_id' => 'phys-r5-1'
+        }
+      }
+    )
+    late_no_id = build_session(
+      'beeline:janus:103:qa-r5-late-no-id',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 6.seconds,
+      started_at: answered_at + 6.seconds,
+      ended_at: answered_at + 6.116.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.match?(late_matching, answered_leg)).to be(true)
+    expect(described_class.match?(late_matching, answered_leg,
+                                  candidate_group_ids: Set['phys-r5-1'],
+                                  answered_group_ids: Set['phys-r5-1'])).to be(true)
+    expect(described_class.find_for(late_matching)).to eq(answered_leg)
+    expect(described_class.find_unanswered_for(answered_leg)).to include(late_matching)
+    expect(described_class.match?(late_no_id, answered_leg)).to be(false)
+  end
 end

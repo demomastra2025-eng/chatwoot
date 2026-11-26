@@ -5,6 +5,7 @@
 # reveals `owner.ended_at <= leg.started_at`.
 class Telephony::PostEndRedialDetacher
   END_REASON = Telephony::SiblingLegCloser::END_REASON
+  LONG_RING_WINDOW = Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW
   PHYSICAL_KEYS = Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS
   STALE_ROUTE_KEYS = %w[answered_call_ref logical_call_root_ref bridge_call_ref
                         browser_terminal_report original_end_reason reconciled_from_terminal].freeze
@@ -29,10 +30,12 @@ class Telephony::PostEndRedialDetacher
     def detach!(owner)
       return [] unless eligible_owner?(owner)
 
-      candidates = suppressed_post_end_candidates(owner)
+      group_legs = owner_group_legs(owner)
+      ids = owner_physical_ids(owner, group_legs)
+      candidates = suppressed_post_end_candidates(owner, group_legs: group_legs, owner_ids: ids)
       return [] if candidates.empty?
 
-      partition_detached_groups(candidates).flat_map { |group| detach_group!(group, owner) }
+      partition_detached_groups(candidates).flat_map { |group| detach_group!(group, owner, owner_ids: ids) }
     end
 
     def finalize!(entries)
@@ -46,25 +49,29 @@ class Telephony::PostEndRedialDetacher
     private
 
     def build_terminal_report(status, reason, ended_at, ended_by)
-      { 'status' => Telephony::CallSession.normalize_status(status) || 'no_answer',
-        'reason' => reason.presence || 'remote_hangup', 'ended_at' => (ended_at || Time.current).iso8601(3),
-        'ended_by' => ended_by.presence || 'caller' }
+      { 'status' => Telephony::CallSession.normalize_status(status) || 'no_answer', 'reason' => reason.presence || 'remote_hangup',
+        'ended_at' => (ended_at || Time.current).iso8601(3), 'ended_by' => ended_by.presence || 'caller' }
     end
 
-    def recordable_suppressed_terminal?(call_session, status)
-      call_session.present? && call_session.end_reason.to_s == END_REASON &&
+    def recordable_suppressed_terminal?(session, status)
+      session&.end_reason.to_s == END_REASON &&
         Telephony::CallSession::UNANSWERED_TERMINAL_STATUSES.include?(Telephony::CallSession.normalize_status(status).to_s)
     end
 
     def eligible_owner?(owner)
-      owner.present? && owner.terminal? && owner.ended_at.present? && owner.answered_at.present? &&
+      owner&.terminal? && owner.ended_at.present? && owner.answered_at.present? &&
         Telephony::SiblingLegGrouping.applies?(provider: owner.provider, direction: owner.direction)
     end
 
-    def suppressed_post_end_candidates(owner)
-      group_legs = owner.logical_group_sessions(window: Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW)
-      (group_legs + answered_ref_candidates(owner)).uniq(&:id).select { |leg| post_end_redial_candidate?(leg, owner) }
-                                                   .sort_by { |leg| [session_start(leg) || Time.zone.at(0), leg.id] }
+    def owner_group_legs(owner) = (owner.logical_group_sessions(window: LONG_RING_WINDOW) + answered_ref_candidates(owner)).uniq(&:id)
+
+    def owner_physical_ids(owner, legs = owner_group_legs(owner))
+      legs.filter_map { |m| leg_physical_id(m) if m.id == owner.id || session_start(m)&.<(owner.ended_at) }.to_set
+    end
+
+    def suppressed_post_end_candidates(owner, group_legs: owner_group_legs(owner), owner_ids: nil)
+      group_legs.select { |leg| post_end_redial_candidate?(leg, owner, owner_ids: owner_ids) }
+                .sort_by { |leg| [session_start(leg) || Time.zone.at(0), leg.id] }
     end
 
     def answered_ref_candidates(owner)
@@ -75,34 +82,32 @@ class Telephony::PostEndRedialDetacher
       ).where("metadata -> 'metadata' ->> 'answered_call_ref' = ?", owner.external_call_ref).to_a
     end
 
-    def post_end_redial_candidate?(leg, owner)
+    def post_end_redial_candidate?(leg, owner, owner_ids: nil)
       return false unless suppressed_unanswered_sibling?(leg, owner)
-      return false if Telephony::OverlappingAnsweredSiblingMatcher.matching_physical_call_id?(leg, owner)
+      return false if matching_owner_physical_id?(leg, owner, owner_ids)
 
-      leg_start = session_start(leg)
-      leg_start.present? && leg_start >= owner.ended_at
+      (leg_start = session_start(leg)).present? && leg_start >= owner.ended_at
     end
+
+    def matching_owner_physical_id?(leg, owner, ids) = (id = leg_physical_id(leg)).present? && (ids || owner_physical_ids(owner)).include?(id)
 
     def suppressed_unanswered_sibling?(leg, owner)
       return false if leg.id == owner.id || leg.answered_at.present? || leg.end_reason.to_s != END_REASON
 
-      answered_ref = leg_route(leg)['answered_call_ref'].to_s.strip.presence
-      answered_ref.blank? || answered_ref == owner.external_call_ref
+      (answered_ref = leg_route(leg)['answered_call_ref'].to_s.strip.presence).blank? || answered_ref == owner.external_call_ref
     end
 
-    def partition_detached_groups(candidates)
-      Telephony::PostEndRedialDetacher::GroupPartitioner.partition(candidates)
-    end
+    def partition_detached_groups(candidates) = Telephony::PostEndRedialDetacher::GroupPartitioner.partition(candidates)
 
-    def detach_group!(group, owner)
+    def detach_group!(group, owner, owner_ids: nil)
       root = group.first
       group_key = Telephony::SiblingLegGrouping.standalone_group_key(root)
-      group.filter_map { |leg| detach_leg!(leg, owner, group_key: group_key, group_ref: root.external_call_ref) }
+      group.filter_map { |leg| detach_leg!(leg, owner, group_key: group_key, group_ref: root.external_call_ref, owner_ids: owner_ids) }
     end
 
-    def detach_leg!(leg, owner, group_key:, group_ref:)
+    def detach_leg!(leg, owner, group_key:, group_ref:, owner_ids: nil)
       leg.lock!
-      return unless post_end_redial_candidate?(leg, owner)
+      return unless post_end_redial_candidate?(leg, owner, owner_ids: owner_ids)
 
       terminal_report = extract_terminal_report(leg)
       leg.update!(
@@ -136,8 +141,7 @@ class Telephony::PostEndRedialDetacher
     end
 
     def finalize_entry!(entry)
-      session = entry[:session]&.reload
-      return if session.blank?
+      return if (session = entry[:session]&.reload).blank?
       return reingest_terminal_redial!(session, entry[:terminal_report]) if entry[:state] == :terminal
 
       broadcast_restored_incoming!(session) if entry[:state] == :ringing
@@ -215,8 +219,7 @@ class Telephony::PostEndRedialDetacher
 
     def parse_interval_time(value)
       value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone) ? value : (Time.zone.parse(value.to_s) if value.present?)
-    rescue ArgumentError
-      nil
+    rescue ArgumentError then nil
     end
   end
 end

@@ -897,5 +897,104 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       expect(leg_a.reload.status).to eq('in_progress')
       expect(leg_b.reload.status).to eq('in_progress')
     end
+
+    def assert_single_answered_without_missed_card!(winner, late_leg)
+      expect(late_leg.reload).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON)
+      expect(logical_key(late_leg)).to eq(logical_key(winner))
+      assert_single_answered_report!
+      assert_no_missed_card_or_callback!(winner.reload.conversation.reload)
+    end
+
+    def assert_single_answered_report!
+      report = Reports::CallsQuery.new(
+        account: account, params: { from: t0.beginning_of_day.iso8601, to: (t0 + 1.hour).iso8601 }
+      ).perform
+      expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+      expect(Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call.size).to eq(1)
+    end
+
+    def assert_no_missed_card_or_callback!(conversation)
+      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards).to be_empty
+      expect(conversation.custom_attributes['waiting_for_callback']).not_to be(true)
+      expect(conversation.additional_attributes['waiting_for_callback']).not_to be(true)
+    end
+
+    it 'closes a +6s late leg immediately during an active call when confirmed physical_call_id is only on a closed sibling (QA R5 P1 Case 1)' do
+      travel_to(t0) do
+        report_leg(profiles[0], 'call-r5-c1-winner')
+        report_leg(profiles[1], 'call-r5-c1-sib', physical_call_id: 'phys-r5-case-1')
+      end
+      winner = leg_session(profiles[0], 'call-r5-c1-winner')
+      sibling = leg_session(profiles[1], 'call-r5-c1-sib')
+      expect(logical_key(sibling)).to eq(logical_key(winner))
+
+      travel_to(answered_at) do
+        expect(claim!(0, winner)).to include(claimed: true, user_id: operators[0].id)
+        answer!(0, winner)
+      end
+      expect(sibling.reload).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON)
+
+      travel_to(answered_at + 6.seconds) { report_leg(profiles[1], 'call-r5-c1-late', physical_call_id: 'phys-r5-case-1') }
+      late_leg = leg_session(profiles[1], 'call-r5-c1-late')
+      expect(response.parsed_body['payload']).to include('call_ref' => late_leg.external_call_ref, 'status' => 'no_answer')
+      expect(late_leg).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON)
+
+      reject_redial!(1, late_leg, at: answered_at + 6.116.seconds)
+      assert_single_answered_without_missed_card!(winner, late_leg)
+    end
+
+    it 'keeps a +6s late leg attached after delayed call end when confirmed physical_call_id is only on a closed sibling (QA R5 P1 Case 2)' do
+      travel_to(t0) do
+        report_leg(profiles[0], 'call-r5-c2-winner')
+        report_leg(profiles[1], 'call-r5-c2-sib', physical_call_id: 'phys-r5-case-2')
+      end
+      winner = leg_session(profiles[0], 'call-r5-c2-winner')
+      fast_answer_at = t0 + 2.seconds
+      actual_end_at = fast_answer_at + 1.second
+
+      travel_to(fast_answer_at) do
+        expect(claim!(0, winner)).to include(claimed: true, user_id: operators[0].id)
+        answer!(0, winner)
+      end
+
+      travel_to(fast_answer_at + 6.seconds) { report_leg(profiles[1], 'call-r5-c2-late', physical_call_id: 'phys-r5-case-2') }
+      late_leg = leg_session(profiles[1], 'call-r5-c2-late')
+      expect(response.parsed_body['payload']).to include('call_ref' => late_leg.external_call_ref, 'status' => 'no_answer')
+      expect(late_leg).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON)
+
+      reject_redial!(1, late_leg, at: fast_answer_at + 6.116.seconds)
+      ingest_delayed_completion!(
+        winner, arrived_at: fast_answer_at + 7.seconds, actual_ended_at: actual_end_at, event_key: 'qa-r5-case2-delayed-end'
+      )
+
+      assert_single_answered_without_missed_card!(winner, late_leg)
+    end
+
+    it 'keeps a different physical_call_id ringing independently when a no-ID answered leg has a closed sibling with ID_1 (QA R5 R4#3 guard)' do
+      travel_to(t0) do
+        report_leg(profiles[0], 'call-r5-g-winner')
+        report_leg(profiles[1], 'call-r5-g-sib', physical_call_id: 'phys-r5-id-1')
+      end
+      winner = leg_session(profiles[0], 'call-r5-g-winner')
+
+      travel_to(t0 + 2.seconds) do
+        expect(claim!(0, winner)).to include(claimed: true, user_id: operators[0].id)
+        answer!(0, winner)
+      end
+
+      travel_to(t0 + 8.seconds) { report_leg(profiles[2], 'call-r5-g-other', physical_call_id: 'phys-r5-id-2') }
+      other_call = leg_session(profiles[2], 'call-r5-g-other')
+      expect(response.parsed_body['payload']).to include('call_ref' => other_call.external_call_ref, 'status' => 'ringing')
+      expect(logical_key(other_call)).not_to eq(logical_key(winner))
+
+      travel_to(t0 + 9.seconds) do
+        expect(claim!(2, other_call)).to include(claimed: true, user_id: operators[2].id)
+        answer!(2, other_call)
+      end
+
+      expect(winner.reload.status).to eq('in_progress')
+      expect(other_call.reload.status).to eq('in_progress')
+    end
   end
 end

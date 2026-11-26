@@ -630,5 +630,51 @@ RSpec.describe Reports::CallsQuery do
       report = call_report_for(account: account, date: '2026-11-26')
       expect(report[:summary]).to include(logical_call_count: 2, answered_count: 1, unanswered_count: 1)
     end
+
+    it 'merges a +6s post-answer leg carrying physical_call_id A into a no-ID answered group whose closed sibling holds A (QA R5 P1)' do
+      beeline_inbox = create(:inbox, account: account)
+      beeline_conv = create(:conversation, account: account, inbox: beeline_inbox)
+      t0 = Time.zone.parse('2026-11-26 07:10:00 UTC')
+      answered_at = t0 + 44.066.seconds
+
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:301:no-id-ans',
+        started_at: t0, created_at: t0, status: 'in_progress', answered_at: answered_at, ended_at: nil, duration_seconds: nil,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r5-rep-a', 'logical_call_group_ref' => 'beeline:janus:301:no-id-ans' } }
+      )
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:302:closed-sib-id-a',
+        started_at: t0, created_at: t0, status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON,
+        answered_at: nil, ended_at: answered_at, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:r5-rep-a',
+            'logical_call_group_ref' => 'beeline:janus:301:no-id-ans',
+            'physical_call_id' => 'phys-r5-A'
+          }
+        }
+      )
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:302:late-6s-id-a',
+        started_at: answered_at + 6.seconds, created_at: answered_at + 6.seconds, status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: answered_at + 6.116.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:r5-rep-late-unmerged',
+            'logical_call_group_ref' => 'beeline:janus:302:late-6s-id-a',
+            'physical_call_id' => 'phys-r5-A'
+          }
+        }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+    end
   end
 end
