@@ -363,4 +363,107 @@ RSpec.describe Llm::OutboundIinRedactor do
       end
     end
   end
+
+  describe 'QA R16 remediation: lone UTF-16 surrogates, O(N) truncated JSON perf, bare local phones, and AOR email parity' do
+    let(:account) { create(:account) }
+
+    it 'emits valid UTF-8 and masks patient names without crashing on lone surrogates in truncated JSON' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r16-surrogates:#{account.id}") do
+        patient_repros = [
+          '{"patient":{"contact_id":9,"name":"Нурлан \uD83D',
+          '{"patient":{"note":"\uD83D","name":"Нурлан Садыков"',
+          '{"patient":{"\uD83D":"x","contact_id":9,"name":"Нурлан Садыков"',
+          '{"patient":{"contact_id":9,"name":"Нурлан \uDC00',
+          '{"patient":{"note":"\uDC00","name":"Нурлан Садыков"}}'
+        ]
+
+        patient_repros.each do |raw|
+          out = described_class.redact_payload({ 'content' => raw })['content']
+          expect(out.encoding).to eq(Encoding::UTF_8)
+          expect(out.valid_encoding?).to be(true)
+          expect(out).not_to include('Нурлан')
+          expect(out).not_to include('Садыков')
+          expect(out).to include('[PII_NAME_')
+        end
+      end
+    end
+
+    it 'handles lone surrogates in role values and decodes valid UTF-16 surrogate pairs cleanly' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r16-surrogates-2:#{account.id}") do
+        role_repro = described_class.redact_payload(
+          { 'content' => '{"resources":[{"name":"Нурлан Садыков","role":"\uD83D' }
+        )['content']
+        expect(role_repro.encoding).to eq(Encoding::UTF_8)
+        expect(role_repro.valid_encoding?).to be(true)
+
+        valid_pair = described_class.redact_payload(
+          { 'content' => '{"patient":{"contact_id":9,"name":"Нурлан \uD83D\uDE00' }
+        )['content']
+        expect(valid_pair.valid_encoding?).to be(true)
+        expect(valid_pair).not_to include('Нурлан')
+        expect(valid_pair).to include('[PII_NAME_')
+      end
+    end
+
+    it 'redacts 40KB unclosed and closed truncated JSON arrays in linear time well under 500ms' do
+      items = (1..300).map { |i| %({"resource_id":#{i},"name":"Алия Нуртаева","bio":"#{'x' * 80}"}) }.join(',')
+      unclosed = %({"resources":[#{items},"patient":{"contact_id":9,"name":"Нурлан Садыков")
+      closed = %({"resources":[#{items}],"patient":{"contact_id":9,"name":"Нурлан Садыков")
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r16-perf:#{account.id}") do
+        allow(Llm::PiiSessionPseudonymizer).to receive(:fetch_clinic_doctor_names).and_return(['Алия Нуртаева'])
+
+        [unclosed, closed].each do |raw|
+          t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          out = described_class.redact_payload({ 'content' => raw })['content']
+          elapsed_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
+
+          expect(elapsed_ms).to be < 500.0
+          expect(out).to include('Алия Нуртаева')
+          expect(out).not_to include('Нурлан')
+          expect(out).not_to include('Садыков')
+          expect(out).to include('[PII_NAME_')
+        end
+      end
+    end
+
+    it 'masks bare 10-digit Kazakh/Russian geo phones in structured phone keys while preserving clinic phones and order_id' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r16-phones:#{account.id}") do
+        Llm::PiiSessionPseudonymizer.register_clinic_phones!('+77270009999')
+
+        nested = described_class.redact_payload({ 'contact' => { 'profile' => { 'name' => 'Нурлан Садыков', 'phone' => '7270000137' } } })
+        expect(nested.dig('contact', 'profile', 'phone')).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+
+        flat = described_class.redact_payload({ 'client_phone' => '7270000137', 'contact_phone' => '7172550199', 'mobile' => '9161234567' })
+        expect(flat.values).to all(match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/))
+
+        json_phone = described_class.redact_payload({ 'text' => '{"contact":{"phone":"7270000137"}}' })
+        expect(json_phone['text']).not_to include('7270000137')
+        expect(json_phone['text']).to include('[PII_PHONE_')
+
+        clinic_and_order = described_class.redact_payload({ 'clinic' => { 'phone' => '7270009999' }, 'order_id' => '7270000137' })
+        expect(clinic_and_order.dig('clinic', 'phone')).to eq('7270009999')
+        expect(clinic_and_order['order_id']).to eq('7270000137')
+      end
+    end
+
+    it 'masks public clinic emails inside JSON-string operator_agent_aor without poisoning clinic FAQ' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r16-aor:#{account.id}") do
+        Llm::PiiSessionPseudonymizer.register_clinic_emails!('info@clinic.kz')
+
+        [
+          '{"email":"info@clinic.kz"}',
+          '{"note":"Contact info@clinic.kz"}',
+          '{"email":"info@clinic.kz"'
+        ].each do |raw_aor|
+          res = described_class.redact_payload({ 'operator_agent_aor' => raw_aor })
+          expect(res['operator_agent_aor']).not_to include('info@clinic.kz')
+          expect(res['operator_agent_aor']).to include('[PII_EMAIL_')
+        end
+
+        faq = described_class.redact_payload({ 'faq' => 'Пишите на info@clinic.kz' })
+        expect(faq['faq']).to include('info@clinic.kz')
+      end
+    end
+  end
 end

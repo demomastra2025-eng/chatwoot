@@ -1909,3 +1909,123 @@ def test_r15_p1_2_3_4_6_roles_mixed_names_truncated_json_and_sip_scope() -> None
     assert "[PII_EMAIL_" in invalid_sip["operator_agent_aor"]
     public_email = vault.mask_tool_result({"operator_agent_aor": "info@dostarmed.kz"})
     assert "[PII_EMAIL_" in public_email["operator_agent_aor"]
+
+
+def test_qa_r16_p0_1_lone_utf16_surrogates_in_truncated_json_do_not_crash() -> None:
+    patient_repros = [
+        '{"patient":{"contact_id":9,"name":"Нурлан \\uD83D',
+        '{"patient":{"note":"\\uD83D","name":"Нурлан Садыков"',
+        '{"patient":{"\\uD83D":"x","contact_id":9,"name":"Нурлан Садыков"',
+        '{"patient":{"contact_id":9,"name":"Нурлан \\uDC00',
+        '{"patient":{"note":"\\uDC00","name":"Нурлан Садыков"}}',
+    ]
+    for raw in patient_repros:
+        vault = VoicePiiSessionVault(session_salt="acc:r16-surrogates")
+        out = vault.mask_tool_result({"content": raw})["content"]
+        out.encode("utf-8")
+        assert "Нурлан" not in out
+        assert "Садыков" not in out
+        assert "[PII_NAME_" in out
+
+    role_out = VoicePiiSessionVault(session_salt="acc:r16-surrogates-role").mask_tool_result(
+        {"content": '{"resources":[{"name":"Нурлан Садыков","role":"\\uD83D'}
+    )["content"]
+    role_out.encode("utf-8")
+
+    valid_pair_vault = VoicePiiSessionVault(session_salt="acc:r16-surrogates-pair")
+    valid_out = valid_pair_vault.mask_tool_result(
+        {"content": '{"patient":{"contact_id":9,"name":"Нурлан \\uD83D\\uDE00'}
+    )["content"]
+    valid_out.encode("utf-8")
+    assert "Нурлан" not in valid_out
+    assert "[PII_NAME_" in valid_out
+
+
+def test_qa_r16_p0_2_truncated_json_40kb_linear_latency() -> None:
+    import time
+
+    items = ",".join(
+        f'{{"resource_id":{i},"name":"Айгуль Искакова","bio":"{"x" * 80}"}}'
+        for i in range(1, 301)
+    )
+    unclosed = '{"resources":[' + items + ',"patient":{"contact_id":9,"name":"Нурлан Садыков"'
+    closed = '{"resources":[' + items + '],"patient":{"contact_id":9,"name":"Нурлан Садыков"'
+
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r16-perf",
+        public_names=["Айгуль Искакова"],
+    )
+    for raw in (unclosed, closed):
+        t0 = time.perf_counter()
+        out = vault.mask_tool_result({"content": raw})["content"]
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 500.0, f"expected linear <500ms, got {elapsed_ms:.2f}ms"
+        assert "Айгуль Искакова" in out
+        assert "Нурлан" not in out
+        assert "Садыков" not in out
+        assert "[PII_NAME_" in out
+
+
+def test_qa_r16_p1_2_p1_3_p1_4_bare_phones_reference_code_curly_quotes_and_aor_email() -> None:
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r16-p1",
+        public_phones=["+77270009999"],
+    )
+
+    nested = vault.mask_tool_result(
+        {"contact": {"profile": {"name": "Нурлан Садыков", "phone": "7270000137"}}}
+    )
+    assert nested["contact"]["profile"]["phone"].startswith("[PII_PHONE_")
+
+    flat = vault.mask_tool_result(
+        {"client_phone": "7270000137", "contact_phone": "7172550199", "mobile": "9161234567"}
+    )
+    assert flat["client_phone"].startswith("[PII_PHONE_")
+    assert flat["contact_phone"].startswith("[PII_PHONE_")
+    assert flat["mobile"].startswith("[PII_PHONE_")
+
+    json_phone = vault.mask_tool_result({"text": '{"contact":{"phone":"7270000137"}}'})
+    assert "7270000137" not in json_phone["text"]
+    assert "[PII_PHONE_" in json_phone["text"]
+
+    untouched = vault.mask_tool_result(
+        {"clinic": {"phone": "7270009999"}, "order_id": "7270000137"}
+    )
+    assert untouched["clinic"]["phone"] == "7270009999"
+    assert untouched["order_id"] == "7270000137"
+
+    positive_texts = [
+        "My direct line for confirming booking no. 42 and reference code: 7270000137",
+        "My landline for confirming booking no. 42 and reference code: 7270000137",
+        "My phone for checking booking no. 42 and reference number: 7270000137",
+        "My landline for confirming booking no. 42 and reference no. 99: 7270000137",
+        "Phone: \u20187270000137\u2019",
+        "Телефон: \u201a7270000137\u2019",
+        "Телефон: \u20397270000137\u203a",
+        "Phone:\n\u20187270000137\u2019",
+    ]
+    for raw in positive_texts:
+        masked = vault.mask_transcript(raw)
+        assert "7270000137" not in masked, raw
+        assert "[PII_PHONE_" in masked
+
+    negative_texts = [
+        "My direct line for confirming booking no. 42 and reference order 7270000137",
+        "My direct line for confirming booking no. 42 and quote order 7270000137",
+        "My direct line for confirming booking no. 42, by the way order 7270000137",
+        "Мой телефон для проверки заказа, кстати код 7270000137",
+    ]
+    for raw in negative_texts:
+        assert "7270000137" in vault.mask_transcript(raw), raw
+
+    for raw_aor in (
+        '{"email":"info@clinic.kz"}',
+        '{"note":"Contact info@clinic.kz"}',
+        '{"email":"info@clinic.kz"',
+    ):
+        res = vault.mask_tool_result({"operator_agent_aor": raw_aor})
+        assert "info@clinic.kz" not in res["operator_agent_aor"]
+        assert "[PII_EMAIL_" in res["operator_agent_aor"]
+
+    valid_sip = vault.mask_tool_result({"operator_agent_aor": "sip:agent1@pbx.clinic.kz:5060"})
+    assert valid_sip["operator_agent_aor"] == "sip:agent1@pbx.clinic.kz:5060"

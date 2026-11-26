@@ -2049,3 +2049,71 @@ def test_r15_p1_5_nested_doctor_catalogs_preserve_names_across_all_three_voice_p
             assert isinstance(parsed, dict), shape_name
             assert "Доктор Имя1 Фамилия1" in extracted, shape_name
             assert "[details omitted]" not in extracted, shape_name
+
+
+def test_qa_r16_p1_1_small_responses_preserve_metadata_slots_and_appointments() -> None:
+    from app.pipeline.tool_dialogue import (
+        _deferred_result_instruction,
+        _late_result_instruction,
+    )
+
+    small_resources = {
+        "resources": [{"id": 1, "name": "Доктор Айгуль", "specialty": "Терапевт"}],
+        "has_more": True,
+        "next_offset": 10,
+        "search_status": "partial",
+        "instruction": "Спроси, нужен ли следующий список.",
+    }
+    proj_res = _voice_result_projection("search_scheduling_resources", small_resources)
+    assert proj_res["has_more"] is True
+    assert proj_res["next_offset"] == 10
+    assert proj_res["search_status"] == "partial"
+    assert proj_res["instruction"] == "Спроси, нужен ли следующий список."
+
+    small_slots = {
+        "resource_name": "Доктор Айгуль",
+        "days": [{"date": "2026-11-27", "times": ["10:00", "11:00"]}],
+        "times_note": "Алматы",
+    }
+    proj_slots = _voice_result_projection("search_available_slots", small_slots)
+    assert proj_slots["days"][0]["times"] == ["10:00", "11:00"]
+    assert proj_slots["times_note"] == "Алматы"
+    for fn in (_late_result_instruction, _deferred_result_instruction):
+        text = fn("search_available_slots", small_slots)
+        assert "10:00" in text and "11:00" in text
+
+    small_appts = {
+        "appointments": [
+            {
+                "appointment_id": 501,
+                "name": "Доктор Айгуль",
+                "starts_at": "2026-11-27T10:00:00+05:00",
+                "ends_at": "2026-11-27T10:30:00+05:00",
+                "status": "confirmed",
+            }
+        ],
+        "has_more": False,
+    }
+    proj_appts = _voice_result_projection("search_appointments", small_appts)
+    assert proj_appts["appointments"][0]["appointment_id"] == 501
+    assert proj_appts["appointments"][0]["starts_at"] == "2026-11-27T10:00:00+05:00"
+    assert proj_appts["appointments"][0]["status"] == "confirmed"
+    assert proj_appts["has_more"] is False
+
+    large_appts = {
+        "appointments": [
+            {
+                "appointment_id": 600 + i,
+                "name": f"Доктор Имя{i}",
+                "starts_at": f"2026-11-27T{9 + (i % 8):02d}:00:00+05:00",
+                "status": "confirmed",
+                "notes": "Запись на первичный приём к врачу в клинике. " * 3,
+            }
+            for i in range(30)
+        ]
+    }
+    assert len(json.dumps(large_appts, ensure_ascii=False)) > 2400
+    proj_large_appts = _voice_result_projection("search_appointments", large_appts)
+    serialized = json.dumps(proj_large_appts, ensure_ascii=False)
+    assert "appointment_id" in serialized
+    assert "starts_at" in serialized

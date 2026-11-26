@@ -1833,6 +1833,13 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
             include_stages=False,
         )
     else:
+        cleaned = _strip_voice_noise_keys(normalized)
+        cleaned_dict = cleaned if isinstance(cleaned, dict) else {"result": cleaned}
+        cleaned_serialized = json.dumps(
+            cleaned_dict, ensure_ascii=False, sort_keys=True, default=str
+        )
+        if len(cleaned_serialized) <= VOICE_RESULT_MAX_CHARS:
+            return cleaned_dict
         structured_resources = _project_doctor_resources(normalized, tool_name=normalized_name)
         if structured_resources is not None:
             return structured_resources
@@ -1880,6 +1887,15 @@ _RESOURCE_ITEM_SIGNAL_KEYS = frozenset(
 )
 _RESOURCE_ITEM_SIGNAL_KINDS = frozenset({"resource", "doctor", "specialist", "physician"})
 _RESOURCE_TOOL_NAME_TOKENS = ("resource", "doctor", "specialist", "physician", "schedul", "slot")
+_APPOINTMENT_ITEM_EXCLUSION_KEYS = frozenset(
+    {"appointment_id", "starts_at", "ends_at", "scheduled_at", "booking_id"}
+)
+_CONTACT_ITEM_EXCLUSION_KEYS = frozenset(
+    {"contact_id", "patient_id", "patient_contact_id", "client_id", "customer_id", "lead_id"}
+)
+_VOICE_NOISE_KEYS = frozenset(
+    {"_runtime_suppressed", "debug", "embedding", "embeddings", "raw", "schema", "trace"}
+)
 _RESOURCE_ITEM_FIELDS = (
     "id",
     "resource_id",
@@ -1934,12 +1950,32 @@ def _unwrap_resource_container(
     return None
 
 
+def _strip_voice_noise_keys(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_strip_voice_noise_keys(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _strip_voice_noise_keys(item)
+            for key, item in value.items()
+            if str(key).lower() not in _VOICE_NOISE_KEYS
+        }
+    return value
+
+
 def _looks_like_resource_items(items: list[Any], *, tool_name: str = "") -> bool:
     if not items:
         return False
+    sample = [item for item in items[:5] if isinstance(item, dict)]
+    if not sample:
+        return False
+    if any(
+        any(k in item for k in _APPOINTMENT_ITEM_EXCLUSION_KEYS)
+        for item in sample
+    ):
+        return False
     is_resource_tool = any(tok in tool_name for tok in _RESOURCE_TOOL_NAME_TOKENS)
-    for item in items[:5]:
-        if not isinstance(item, dict):
+    for item in sample:
+        if any(k in item for k in _CONTACT_ITEM_EXCLUSION_KEYS):
             continue
         if any(k in item for k in _RESOURCE_ITEM_SIGNAL_KEYS):
             return True
@@ -2209,16 +2245,7 @@ def _compact_voice_value(value: Any, *, depth: int = 0) -> Any:
         return {
             str(key): _compact_voice_value(item, depth=depth + 1)
             for key, item in list(value.items())[:16]
-            if str(key).lower()
-            not in {
-                "_runtime_suppressed",
-                "debug",
-                "embedding",
-                "embeddings",
-                "raw",
-                "schema",
-                "trace",
-            }
+            if str(key).lower() not in _VOICE_NOISE_KEYS
         }
     return value
 

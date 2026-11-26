@@ -86,10 +86,10 @@ _EXPLICIT_PHONE_PATTERNS = _PHONE_PATTERNS[:2]
 _LOCAL_TEN_DIGIT_PHONE_PATTERNS = _PHONE_PATTERNS[2:]
 _PHONE_CONTEXT_LOOKBACK_CHARS = 260
 _PHONE_CONTEXT_TRAILING_COLON_NEWLINE = re.compile(
-    r': *(?:\r?\n) *(?=(?:["\x27«“„(\[] *){0,2}\Z)'
+    r': *(?:\r?\n) *(?=(?:["\x27«“„‘‚‹(\[] *){0,2}\Z)'
 )
-_PHONE_CONTEXT_OPEN_WRAPPER = r'(?:["\x27«“„(\[]\s*){0,2}'
-_PHONE_CONTEXT_CLOSE_WRAPPER = r'["\x27»”]?'
+_PHONE_CONTEXT_OPEN_WRAPPER = r'(?:["\x27«“„‘‚‹(\[]\s*){0,2}'
+_PHONE_CONTEXT_CLOSE_WRAPPER = r'["\x27»”’›]?'
 _PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
     r"\([а-яёәіңғүұқөһa-z0-9 ,./№#'\u2019—–-]{1,100}\)",
     re.IGNORECASE | re.UNICODE,
@@ -176,7 +176,7 @@ _PHONE_PURPOSE_TAIL_TOKEN = (
     r"(?:(?:№|#)[0-9а-яёәіңғүұқөһa-z-]{1,20}(?:\.[0-9]{1,8})?|№|#|no\.|"
     r"[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?(?:\.[0-9]{1,8})?)"
 )
-_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/&()—–\"«»“”„][\s(),/&—–\"«»“”„]*|\s+|(?=[№#]))"
+_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/&()—–\"«»“”„‘’‚‹›][\s(),/&—–\"«»“”„‘’‚‹›]*|\s+|(?=[№#]))"
 _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
@@ -227,12 +227,12 @@ _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
     r"for|about|regarding|concerning|on|to|verifying|checking|confirming|"
     r"in\s+case\s+of|related\s+to|with\s+regard\s+to)"
-    rf"\s+(?:[(\"«“„]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,29}}|"
+    rf"\s+(?:[(\"«“„‘‚‹]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,29}}|"
     r"(?:\s*[:,—–-]\s*|\s+)"
-    rf"(?:[(\"«“„]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,24}}"
-    r"\s*(?:[)\"»”]\s*)?(?:бойынша|үшін|туралы|арналған|тексеруге|растауға|нақтылауға)"
+    rf"(?:[(\"«“„‘‚‹]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,24}}"
+    r"\s*(?:[)\"»”’›]\s*)?(?:бойынша|үшін|туралы|арналған|тексеруге|растауға|нақтылауға)"
     r")"
-    rf"[\s:;,—–\"'»”)-]{{1,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
+    rf"[\s:;,—–\"'»”’›)-]{{1,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = re.compile(
@@ -302,17 +302,18 @@ _PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
     r"возьмите|используйте|используя|подтвердите|уточните|озвучьте|прикрепите|добавьте|"
     r"впишите|вбейте|нужен|понадобится|потребуется|"
     r"provide|give|enter|state|send|share|tell|mention|specify|confirm|check|verify|"
-    r"submit|input|type|write|use|quote|reference|prepare|need|include|attach|say|read(?:\s+(?:out|back|aloud))?|"
+    r"submit|input|type|write|use|quote|reference(?!\s+(?:(?:codes?|numbers?|ids?)\b|no\.?(?![^\W\d_])))|"
+    r"prepare|need|include|attach|say|read(?:\s+(?:out|back|aloud))?|"
     r"айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз|қажет|керек)\s+",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_KK_DIRECTIVE_END = re.compile(
     r"(?:айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз)"
-    rf"[\s:;,—–\"'»”)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
+    rf"[\s:;,—–\"'»”’›)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = re.compile(
-    rf"(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–\"'»”)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
+    rf"(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–\"'»”’›)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_PREFIX = re.compile(
@@ -567,6 +568,74 @@ _PATIENT_REF_PREFIXES: tuple[str, ...] = ("contact:", "patient:", "client:", "cu
 _PATIENT_CONTAINER_NAME_KEYS: frozenset[str] = frozenset(
     {"name", "first_name", "last_name", "middle_name", "patronymic", "full_name"}
 )
+_SENSITIVE_PHONE_KEYS: frozenset[str] = frozenset(
+    {
+        "phone",
+        "phone_number",
+        "client_phone",
+        "patient_phone",
+        "contact_phone",
+        "customer_phone",
+        "client_phone_number",
+        "patient_phone_number",
+        "contact_phone_number",
+        "customer_phone_number",
+        "caller_number",
+        "from_number",
+        "to_number",
+        "mobile",
+        "mobile_phone",
+        "mobile_number",
+        "cell",
+        "cell_phone",
+        "tel",
+        "telephone",
+        "telephone_number",
+        "whatsapp",
+        "whatsapp_phone",
+        "whatsapp_number",
+    }
+)
+_PATIENT_SCOPED_PHONE_KEYS: frozenset[str] = frozenset(
+    {
+        "client_phone",
+        "patient_phone",
+        "contact_phone",
+        "customer_phone",
+        "client_phone_number",
+        "patient_phone_number",
+        "contact_phone_number",
+        "customer_phone_number",
+        "caller_number",
+    }
+)
+_JSON_STRING_ESCAPE_PATTERN = re.compile(
+    r'\\(?:u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})'
+    r'|u([0-9a-fA-F]{4})|(["\\/bfnrt]))'
+)
+_JSON_UNESCAPE_MAP = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_SURROGATE_CHAR_PATTERN = re.compile(r"[\ud800-\udfff]")
+_JSON_CTX_OPEN_RE = re.compile(r"[{[]")
+_JSON_CTX_TOKEN_RE = re.compile(r'["{}\[\],]')
+_TRUNCATED_VAL_STOP_RE = re.compile(r'["\\\r\n…]')
+_TRUNCATED_ROLES_TOKEN_RE = re.compile(r'["{}\[\]]')
+_PURE_PHONE_VALUE_RE = re.compile(r"^[\s+\d().\u00A0\u202F\u2010-\u2015-]+$")
+
+
+def _sanitize_surrogates(text: str) -> str:
+    if not text or text.isascii():
+        return text
+    return _SURROGATE_CHAR_PATTERN.sub("\ufffd", text)
+
+
+def _contains_surrogate(value: Any) -> bool:
+    if isinstance(value, str):
+        return not value.isascii() and bool(_SURROGATE_CHAR_PATTERN.search(value))
+    if isinstance(value, list):
+        return any(_contains_surrogate(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_surrogate(k) or _contains_surrogate(v) for k, v in value.items())
+    return False
 _PATIENT_CONTACT_ENTITY_INDICATOR_KEYS: frozenset[str] = frozenset(
     {
         "contact_id",
@@ -849,13 +918,14 @@ def _seeded_name_pattern(cleaned: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w\[])(?:{joined})(?![\w\]])", re.IGNORECASE | re.UNICODE)
 
 
-def _canonical_phone(raw: str) -> str | None:
+def _canonical_phone(raw: str, *, allow_bare_local: bool = False) -> str | None:
     stripped = raw.strip()
     digits = re.sub(r"\D", "", stripped)
     if len(digits) == 11 and digits[0] in {"7", "8"} and digits[1] in {"3", "4", "7", "8", "9"}:
         return f"+7{digits[1:]}"
     if len(digits) == 10 and (
-        digits[0] == "9"
+        (allow_bare_local and digits[0] in {"3", "4", "7", "8", "9"})
+        or digits[0] == "9"
         or digits[:3] in {"747", "750", "751", "771", "775", "776", "777", "778"}
         or digits[:2] in {"70", "76"}
         or (
@@ -908,6 +978,7 @@ class VoicePiiSessionVault:
         self._iin_to_token: dict[str, str] = {}
         self._name_patterns: list[tuple[int, int, re.Pattern[str], str]] = []
         self._name_pattern_keys: set[tuple[str, str]] = set()
+        self._name_union_pattern: re.Pattern[str] | None = None
         self._public_phones: set[str] = set()
         self._excluded_public_phones: set[str] = set()
         self._doctor_sets: list[list[frozenset[str]]] = []
@@ -1050,36 +1121,47 @@ class VoicePiiSessionVault:
 
     def _sort_name_patterns(self) -> None:
         self._name_patterns.sort(key=lambda item: (-item[0], -item[1]))
+        if not self._name_patterns:
+            self._name_union_pattern = None
+        elif len(self._name_patterns) == 1:
+            self._name_union_pattern = self._name_patterns[0][2]
+        else:
+            joined = "|".join(f"(?:{item[2].pattern})" for item in self._name_patterns)
+            self._name_union_pattern = re.compile(joined, re.IGNORECASE | re.UNICODE)
 
     def token_map_snapshot(self) -> dict[str, str]:
         return dict(self._token_to_value)
 
     def _local_token(self, kind: str, canonical: str, hex_len: int = 8) -> str:
-        raw_key = f"{self._session_salt}:{kind}:{canonical}".encode()
+        safe_canonical = _sanitize_surrogates(canonical)
+        raw_key = f"{self._session_salt}:{kind}:{safe_canonical}".encode()
         digest = hashlib.sha256(raw_key).hexdigest()[:hex_len].upper()
         if kind == "IIN":
             token = f"[IIN_TOKEN_{digest}]"
         else:
             token = f"[PII_{kind}_{digest}]"
-        self._token_to_value.setdefault(token, canonical)
+        self._token_to_value.setdefault(token, safe_canonical)
         return token
 
     def mask_transcript(self, text: str) -> str:
         if not text:
             return text
 
-        out = _IIN_PATTERN.sub(self._replace_iin, text)
-        for pattern in _EXPLICIT_PHONE_PATTERNS:
-            out = pattern.sub(self._replace_phone, out)
-        for pattern in _LOCAL_TEN_DIGIT_PHONE_PATTERNS:
-            out = pattern.sub(self._replace_local_phone, out)
-        out = _BARE_GEO_TEN_DIGIT_PHONE_PATTERN.sub(self._replace_contextual_geo_phone, out)
+        out = _sanitize_surrogates(text)
+        if sum(ch.isdigit() for ch in out) >= 10:
+            out = _IIN_PATTERN.sub(self._replace_iin, out)
+            for pattern in _EXPLICIT_PHONE_PATTERNS:
+                out = pattern.sub(self._replace_phone, out)
+            for pattern in _LOCAL_TEN_DIGIT_PHONE_PATTERNS:
+                out = pattern.sub(self._replace_local_phone, out)
+            out = _BARE_GEO_TEN_DIGIT_PHONE_PATTERN.sub(self._replace_contextual_geo_phone, out)
         if "@" in out:
             out = _EMAIL_PATTERN.sub(self._replace_email, out)
             if "@" in out and _SIP_SCHEME_CHECK.search(out):
                 out = _SIP_URI_HOST_PATTERN.sub(self._replace_sip_uri_host, out)
-        for _word_count, _length, pattern, token in self._name_patterns:
-            out = pattern.sub(lambda m, tok=token: self._replace_name(m, tok), out)
+        if self._name_union_pattern is not None and self._name_union_pattern.search(out):
+            for _word_count, _length, pattern, token in self._name_patterns:
+                out = pattern.sub(lambda m, tok=token: self._replace_name(m, tok), out)
         return out
 
     def unmask_for_tts(self, text: str) -> str:
@@ -1151,18 +1233,30 @@ class VoicePiiSessionVault:
             is_patient_contact=_patient_contact,
         ):
             return value
+        if (
+            key_lower in _SENSITIVE_PHONE_KEYS
+            and isinstance(value, (str, int))
+            and not isinstance(value, bool)
+        ):
+            masked_phone = self._mask_sensitive_phone_value(
+                value,
+                force_patient=_patient_contact or key_lower in _PATIENT_SCOPED_PHONE_KEYS,
+            )
+            if masked_phone is not None:
+                return masked_phone
         if isinstance(value, str):
+            safe_value = _sanitize_surrogates(value)
             if key_lower in _PATIENT_NAME_KEYS or (
                 _patient_contact and key_lower in _PATIENT_CONTAINER_NAME_KEYS
             ):
-                return self._tokenize_patient_name_value(value)
+                return self._tokenize_patient_name_value(safe_value)
             if (
                 key_lower in _DOCTOR_ROLE_KEYS
                 or (_doctor_resource and key_lower in _PATIENT_CONTAINER_NAME_KEYS)
-            ) and self._confirmed_clinic_doctor_name(value):
-                return value
+            ) and self._confirmed_clinic_doctor_name(safe_value):
+                return safe_value
             return self._mask_json_or_text(
-                value,
+                safe_value,
                 _patient_contact=_patient_contact,
                 _doctor_resource=_doctor_resource,
             )
@@ -1203,17 +1297,30 @@ class VoicePiiSessionVault:
                 ):
                     result[k] = v
                     continue
+                if (
+                    k_lower in _SENSITIVE_PHONE_KEYS
+                    and isinstance(v, (str, int))
+                    and not isinstance(v, bool)
+                ):
+                    masked_phone = self._mask_sensitive_phone_value(
+                        v,
+                        force_patient=is_patient_contact or k_lower in _PATIENT_SCOPED_PHONE_KEYS,
+                    )
+                    if masked_phone is not None:
+                        result[k] = masked_phone
+                        continue
                 if isinstance(v, str):
+                    safe_v = _sanitize_surrogates(v)
                     if k_lower in _PATIENT_NAME_KEYS or (
                         is_patient_contact and k_lower in _PATIENT_CONTAINER_NAME_KEYS
                     ):
-                        result[k] = self._tokenize_patient_name_value(v)
+                        result[k] = self._tokenize_patient_name_value(safe_v)
                         continue
                     if (
                         k_lower in _DOCTOR_ROLE_KEYS
                         or (is_doctor_resource and k_lower in _PATIENT_CONTAINER_NAME_KEYS)
-                    ) and self._confirmed_clinic_doctor_name(v):
-                        result[k] = v
+                    ) and self._confirmed_clinic_doctor_name(safe_v):
+                        result[k] = safe_v
                         continue
                 child_patient = (
                     k_lower in _PATIENT_CONTACT_CONTAINER_KEYS
@@ -1250,7 +1357,7 @@ class VoicePiiSessionVault:
                 parsed = json.loads(stripped)
             except (json.JSONDecodeError, ValueError):
                 parsed = None
-            if isinstance(parsed, (dict, list)):
+            if isinstance(parsed, (dict, list)) and not _contains_surrogate(parsed):
                 redacted = self.mask_tool_result(
                     parsed,
                     _patient_contact=_patient_contact,
@@ -1265,6 +1372,33 @@ class VoicePiiSessionVault:
             return self._mask_embedded_json_text(text)
         return self.mask_transcript(text)
 
+    def _mask_sensitive_phone_value(
+        self, value: str | int, *, force_patient: bool
+    ) -> str | int | None:
+        if isinstance(value, str):
+            if "[PII_" in value or "[IIN_" in value:
+                return None
+            raw_str = value.strip()
+            allow_bare = bool(_PURE_PHONE_VALUE_RE.match(raw_str))
+        else:
+            raw_str = str(value).strip()
+            allow_bare = True
+        if not raw_str:
+            return None
+        canonical = _canonical_phone(raw_str, allow_bare_local=allow_bare)
+        if not canonical:
+            return None
+        if force_patient:
+            self._excluded_public_phones.add(canonical)
+            self._public_phones.discard(canonical)
+        elif canonical in self._public_phones:
+            return value
+        token = self._phone_to_token.get(canonical)
+        if token is None:
+            token = self._local_token("PHONE", canonical)
+            self._phone_to_token[canonical] = token
+        return token
+
     def _mask_embedded_json_text(self, text: str) -> str:
         decoder = json.JSONDecoder()
         parts: list[str] = []
@@ -1273,6 +1407,8 @@ class VoicePiiSessionVault:
         attempts = 0
         found = False
         length = len(text)
+        seg_ctx = self._new_json_context_cursor()
+        slice_ctx = self._new_json_context_cursor()
         while cursor < length and attempts < _MAX_EMBEDDED_JSON_SCAN_ATTEMPTS:
             idx = self._next_json_start_index(text, cursor)
             if idx < 0:
@@ -1283,10 +1419,14 @@ class VoicePiiSessionVault:
             except (json.JSONDecodeError, ValueError):
                 cursor = idx + 1
                 continue
-            if isinstance(parsed, (dict, list)):
+            if isinstance(parsed, (dict, list)) and not _contains_surrogate(parsed):
                 if idx > pos:
-                    parts.append(self._mask_text_with_truncated_json_context(text, pos, idx))
-                patient_ctx, doctor_ctx = self._json_context_roles_at(text, idx)
+                    parts.append(
+                        self._mask_text_with_truncated_json_context(text, pos, idx, slice_ctx)
+                    )
+                self._skip_balanced_json_in_cursor(text, slice_ctx, idx, end_idx)
+                patient_ctx, doctor_ctx = self._advance_json_context_to(text, seg_ctx, idx)
+                self._skip_balanced_json_in_cursor(text, seg_ctx, idx, end_idx)
                 redacted = self.mask_tool_result(
                     parsed,
                     _patient_contact=patient_ctx,
@@ -1304,52 +1444,50 @@ class VoicePiiSessionVault:
             else:
                 cursor = idx + 1
         if not found:
-            return self._mask_text_with_truncated_json_context(text, 0, length)
+            return self._mask_text_with_truncated_json_context(text, 0, length, slice_ctx)
         if pos < length:
-            parts.append(self._mask_text_with_truncated_json_context(text, pos, length))
+            parts.append(self._mask_text_with_truncated_json_context(text, pos, length, slice_ctx))
         return "".join(parts)
 
     @classmethod
     def _decode_json_string_literal(cls, raw_with_quotes: str) -> str:
-        if "\\" not in raw_with_quotes:
-            return raw_with_quotes[1:-1]
-        try:
-            decoded = json.loads(raw_with_quotes)
-            return str(decoded)
-        except (json.JSONDecodeError, ValueError):
-            return cls._decode_json_string_content(raw_with_quotes[1:-1])
+        return cls._decode_json_string_content(raw_with_quotes[1:-1])
 
     @staticmethod
     def _decode_json_string_content(raw_content: str) -> str:
         if "\\" not in raw_content:
-            return raw_content
-        try:
-            decoded = json.loads(f'"{raw_content}"')
-            return str(decoded)
-        except (json.JSONDecodeError, ValueError):
-            unescaped = re.sub(
-                r"\\u([0-9a-fA-F]{4})",
-                lambda m: chr(int(m.group(1), 16)),
-                raw_content,
-            )
-            escape_map = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-            return re.sub(
-                r'\\(["\\/bfnrt])',
-                lambda m: escape_map.get(m.group(1), m.group(1)),
-                unescaped,
-            )
+            return _sanitize_surrogates(raw_content)
+
+        def _replace(match: re.Match[str]) -> str:
+            hi_hex = match.group(1)
+            if hi_hex is not None:
+                hi = int(hi_hex, 16)
+                lo = int(match.group(2), 16)
+                return chr(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+            hex4 = match.group(3)
+            if hex4 is not None:
+                cp = int(hex4, 16)
+                return "\ufffd" if 0xD800 <= cp <= 0xDFFF else chr(cp)
+            ch = match.group(4)
+            return _JSON_UNESCAPE_MAP.get(ch, ch)
+
+        return _sanitize_surrogates(_JSON_STRING_ESCAPE_PATTERN.sub(_replace, raw_content))
 
     @staticmethod
     def _scan_truncated_json_value_bounds(text_slice: str, quote_idx: int) -> tuple[int, int]:
         i = quote_idx + 1
         length = len(text_slice)
         while i < length:
-            ch = text_slice[i]
+            m = _TRUNCATED_VAL_STOP_RE.search(text_slice, i)
+            if m is None:
+                return (length, length)
+            hit = m.start()
+            ch = text_slice[hit]
             if ch in {'"', "…"}:
-                return (i, i + 1)
+                return (hit, hit + 1)
             if ch in {"\n", "\r"}:
-                return (i, i)
-            i += 2 if ch == "\\" else 1
+                return (hit, hit)
+            i = hit + 2
         return (length, length)
 
     @classmethod
@@ -1363,11 +1501,11 @@ class VoicePiiSessionVault:
             if key_end is None:
                 return None
             colon_idx = key_end
-            while colon_idx < length and text_slice[colon_idx].isspace():
+            while colon_idx < length and text_slice[colon_idx] in " \t\r\n":
                 colon_idx += 1
             if colon_idx < length and text_slice[colon_idx] == ":":
                 val_start = colon_idx + 1
-                while val_start < length and text_slice[val_start].isspace():
+                while val_start < length and text_slice[val_start] in " \t\r\n":
                     val_start += 1
                 if val_start < length and text_slice[val_start] == '"':
                     val_content_end, val_full_end = cls._scan_truncated_json_value_bounds(
@@ -1378,11 +1516,17 @@ class VoicePiiSessionVault:
         return None
 
     def _mask_text_with_truncated_json_context(
-        self, full_text: str, slice_start: int, slice_end: int
+        self,
+        full_text: str,
+        slice_start: int,
+        slice_end: int,
+        ctx: dict[str, Any] | None = None,
     ) -> str:
         text_slice = full_text[slice_start:slice_end]
         if '"' not in text_slice:
             return self.mask_transcript(text_slice)
+        if ctx is None:
+            ctx = self._new_json_context_cursor()
         actions: list[tuple[int, int, str]] = []
         pos = 0
         while True:
@@ -1405,8 +1549,8 @@ class VoicePiiSessionVault:
             )
             if not decoded_val.strip():
                 continue
-            patient_ctx, doctor_ctx = self._json_context_roles_at(
-                full_text, slice_start + key_start
+            patient_ctx, doctor_ctx = self._advance_json_context_to(
+                full_text, ctx, slice_start + key_start
             )
             patient_after, non_doctor_after, doctor_after = self._truncated_object_roles_after(
                 full_text, slice_start + val_full_end
@@ -1451,36 +1595,75 @@ class VoicePiiSessionVault:
     @classmethod
     def _advance_past_json_string(cls, text: str, quote_idx: int) -> int | None:
         i = quote_idx + 1
-        length = len(text)
-        while i < length:
-            ch = text[i]
-            if ch == '"':
-                return i + 1
-            i += 2 if ch == "\\" else 1
-        return None
+        while True:
+            hit = text.find('"', i)
+            if hit < 0:
+                return None
+            if hit > quote_idx + 1 and text[hit - 1] == "\\":
+                bs = 0
+                j = hit - 1
+                while j > quote_idx and text[j] == "\\":
+                    bs += 1
+                    j -= 1
+                if bs & 1:
+                    i = hit + 1
+                    continue
+            return hit + 1
+
+    @staticmethod
+    def _new_json_context_cursor() -> dict[str, Any]:
+        return {"stack": [], "pos": 0}
 
     @classmethod
-    def _json_context_roles_at(cls, text: str, target_idx: int) -> tuple[bool, bool]:
-        stack: list[dict[str, Any]] = []
-        i = 0
+    def _skip_balanced_json_in_cursor(
+        cls, text: str, ctx: dict[str, Any], start_idx: int, end_idx: int
+    ) -> None:
+        if ctx["pos"] < start_idx:
+            cls._advance_json_context_to(text, ctx, start_idx)
+        if ctx["pos"] != start_idx:
+            return
+        if ctx["stack"]:
+            ctx["stack"][-1]["expect_value"] = False
+        ctx["pos"] = end_idx
+
+    @classmethod
+    def _advance_json_context_to(
+        cls, text: str, ctx: dict[str, Any], target_idx: int
+    ) -> tuple[bool, bool]:
+        stack: list[dict[str, Any]] = ctx["stack"]
+        i: int = ctx["pos"]
         while i < target_idx:
-            ch = text[i]
+            pattern = _JSON_CTX_TOKEN_RE if stack else _JSON_CTX_OPEN_RE
+            m = pattern.search(text, i, target_idx)
+            if m is None:
+                i = target_idx
+                break
+            hit = m.start()
+            ch = text[hit]
             if ch == '"' and stack:
-                end_idx = cls._advance_past_json_string(text, i)
+                end_idx = cls._advance_past_json_string(text, hit)
                 if end_idx is None or end_idx > target_idx:
+                    i = hit
                     break
                 next_idx = end_idx
-                while next_idx < target_idx and text[next_idx].isspace():
+                while next_idx < target_idx and text[next_idx] in " \t\r\n":
                     next_idx += 1
                 is_key = next_idx < target_idx and text[next_idx] == ":"
-                if stack[-1]["open"] == "{":
-                    decoded_tok = cls._decode_json_string_literal(text[i:end_idx])
-                    cls._apply_json_context_token(stack[-1], decoded_tok, is_key)
+                frame = stack[-1]
+                if frame["open"] == "{":
+                    if is_key or (
+                        frame["expect_value"]
+                        and (frame["key"] in _ENTITY_CLASSIFIER_KEYS or frame["key"] == "ref")
+                    ):
+                        decoded_tok = cls._decode_json_string_content(text[hit + 1 : end_idx - 1])
+                        cls._apply_json_context_token(frame, decoded_tok, is_key)
+                    elif frame["expect_value"]:
+                        frame["expect_value"] = False
                 i = next_idx + 1 if is_key else end_idx
                 continue
             if ch in "{[":
-                if ch == "[" and text[i : i + 5] in {"[PII_", "[IIN_"}:
-                    i += 1
+                if ch == "[" and text[hit : hit + 5] in {"[PII_", "[IIN_"}:
+                    i = hit + 1
                     continue
                 child_patient, child_doctor = cls._resolve_json_stack_roles(stack)
                 stack.append(
@@ -1494,7 +1677,7 @@ class VoicePiiSessionVault:
                         "patient_ref": False,
                     }
                 )
-                i += 1
+                i = hit + 1
                 continue
             if stack:
                 if ch in "}]":
@@ -1507,7 +1690,8 @@ class VoicePiiSessionVault:
                 elif ch == "," and stack[-1]["open"] == "{":
                     stack[-1]["key"] = None
                     stack[-1]["expect_value"] = False
-            i += 1
+            i = hit + 1
+        ctx["pos"] = i
         return cls._resolve_json_stack_roles(stack)
 
     @staticmethod
@@ -1571,17 +1755,21 @@ class VoicePiiSessionVault:
         i = start_idx
         length = len(text)
         while i < length:
-            ch = text[i]
+            m = _TRUNCATED_ROLES_TOKEN_RE.search(text, i)
+            if m is None:
+                break
+            hit = m.start()
+            ch = text[hit]
             if ch == '"':
-                end_idx = cls._advance_past_json_string(text, i)
+                end_idx = cls._advance_past_json_string(text, hit)
                 if end_idx is None:
                     break
                 if depth == 0:
                     colon_idx = end_idx
-                    while colon_idx < length and text[colon_idx].isspace():
+                    while colon_idx < length and text[colon_idx] in " \t\r\n":
                         colon_idx += 1
                     if colon_idx < length and text[colon_idx] == ":":
-                        key = cls._decode_json_string_literal(text[i:end_idx]).strip().lower()
+                        key = cls._decode_json_string_literal(text[hit:end_idx]).strip().lower()
                         if key in _STRICT_PATIENT_CONTACT_INDICATOR_KEYS:
                             patient = True
                             non_doctor = True
@@ -1590,9 +1778,13 @@ class VoicePiiSessionVault:
                         elif key == "resource_id":
                             doctor = True
                         val_start = colon_idx + 1
-                        while val_start < length and text[val_start].isspace():
+                        while val_start < length and text[val_start] in " \t\r\n":
                             val_start += 1
                         if val_start < length and text[val_start] == '"':
+                            if key not in _ENTITY_CLASSIFIER_KEYS and key != "ref":
+                                end_val = cls._advance_past_json_string(text, val_start)
+                                i = end_val if end_val is not None else length
+                                continue
                             val_content_end, val_full_end = cls._scan_truncated_json_value_bounds(
                                 text, val_start
                             )
@@ -1620,7 +1812,7 @@ class VoicePiiSessionVault:
                 depth -= 1
                 if depth < 0:
                     break
-            i += 1
+            i = hit + 1
         return (patient, non_doctor, doctor)
 
     @staticmethod

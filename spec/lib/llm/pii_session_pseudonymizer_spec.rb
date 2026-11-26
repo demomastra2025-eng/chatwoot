@@ -1400,4 +1400,35 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.mask_text('Почта клиники info@dostarmed.kz')).to include('info@dostarmed.kz')
     end
   end
+
+  it 'QA R16 P1 #3: masks bare 10-digit geo phones after reference code and inside Unicode single curly quotes without masking negative controls' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r16-p1-3:#{conversation.id}") do
+      positive_cases = [
+        'My direct line for confirming booking no. 42 and reference code: 7270000137',
+        'My landline for confirming booking no. 42 and reference code: 7270000137',
+        'My phone for checking booking no. 42 and reference number: 7270000137',
+        'My landline for confirming booking no. 42 and reference no. 99: 7270000137',
+        'Phone: ‘7270000137’',
+        'Телефон: ‚7270000137’',
+        'Телефон: ‹7270000137›',
+        "Phone:\n‘7270000137’"
+      ]
+      positive_cases.each do |raw|
+        masked = described_class.mask_text(raw)
+        expect(masked).not_to include('7270000137'), "expected masked: #{raw}"
+        expect(masked).to include('[PII_PHONE_')
+      end
+
+      negative_cases = [
+        'My direct line for confirming booking no. 42 and reference order 7270000137',
+        'My direct line for confirming booking no. 42 and quote order 7270000137',
+        'My direct line for confirming booking no. 42, by the way order 7270000137',
+        'Мой телефон для проверки заказа, кстати код 7270000137'
+      ]
+      negative_cases.each do |raw|
+        masked = described_class.mask_text(raw)
+        expect(masked).to include('7270000137'), "expected unmasked: #{raw}"
+      end
+    end
+  end
 end
