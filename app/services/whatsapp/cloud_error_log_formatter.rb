@@ -21,6 +21,41 @@ class Whatsapp::CloudErrorLogFormatter
       parts.join(' ')
     end
 
+    def extract_error_object(payload)
+      return {} unless payload.is_a?(Hash)
+
+      if payload.key?('error') || payload.key?(:error)
+        raw_error = payload.key?('error') ? payload['error'] : payload[:error]
+        return raw_error.is_a?(Hash) ? raw_error.stringify_keys : {}
+      end
+
+      Channel::Whatsapp.normalize_provider_error(payload)
+    end
+
+    def extract_error_message(payload)
+      return nil unless payload.is_a?(Hash)
+
+      if payload.key?('error') || payload.key?(:error)
+        raw_error = payload.key?('error') ? payload['error'] : payload[:error]
+        return non_blank_string(raw_error) unless raw_error.is_a?(Hash)
+
+        error = raw_error.stringify_keys
+      else
+        error = Channel::Whatsapp.normalize_provider_error(payload)
+      end
+
+      non_blank_string(error['message']) || extract_error_details(error['error_data'])
+    end
+
+    def extract_error_details(error_data)
+      if error_data.is_a?(Hash)
+        details = error_data.key?('details') ? error_data['details'] : error_data[:details]
+        non_blank_string(details)
+      else
+        non_blank_string(error_data)
+      end
+    end
+
     def sanitize_text(value, channel: nil)
       text = value.to_s.tr("\r\n", ' ').strip.first(MAX_TEXT_LENGTH)
       secrets = channel ? Meta::CredentialDataSanitizer.channel_secrets(channel) : []
@@ -30,12 +65,15 @@ class Whatsapp::CloudErrorLogFormatter
 
     private
 
+    def non_blank_string(value)
+      value.presence if value.is_a?(String)
+    end
+
     def extract_error_fields(error)
       return {} unless error.is_a?(Hash)
 
       normalized = error.deep_stringify_keys
-      error_data = normalized['error_data']
-      details = error_data.is_a?(Hash) ? error_data['details'] : nil
+      details = extract_error_details(normalized['error_data'])
 
       {
         code: normalized['code'].presence,
@@ -43,7 +81,7 @@ class Whatsapp::CloudErrorLogFormatter
         type: normalized['type'].presence,
         title: normalized['title'].presence,
         message: normalized['message'].presence,
-        details: details.presence
+        details: details
       }.compact
     end
 

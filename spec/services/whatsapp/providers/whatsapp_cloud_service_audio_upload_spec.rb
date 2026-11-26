@@ -319,6 +319,221 @@ describe Whatsapp::Providers::WhatsappCloudService do
       )
       expect(log_lines.join).not_to include(channel_token, recipient_phone)
     end
+
+    it 'marks message failed with fallback error on malformed JSON, HTML gateway errors, and empty error payloads' do
+      cases = [
+        [200, '{"id":"abc', { 'Content-Type' => 'application/json' }, 'WhatsApp media upload failed (HTTP 200)'],
+        [503, '{"error":', { 'Content-Type' => 'application/json' }, 'WhatsApp media upload failed (HTTP 503)'],
+        [502, '<html><body>502 Bad Gateway</body></html>', { 'Content-Type' => 'text/html' }, 'WhatsApp media upload failed (HTTP 502)'],
+        [400, { error: nil }.to_json, response_headers, 'WhatsApp media upload failed (HTTP 400)'],
+        [400, { error: '' }.to_json, response_headers, 'WhatsApp media upload failed (HTTP 400)'],
+        [400, { error: 'bad request' }.to_json, response_headers, 'bad request'],
+        [400, { error: { code: 131_053, error_data: nil } }.to_json, response_headers, 'WhatsApp media upload failed (HTTP 400)'],
+        [400, { error: { code: 131_053, message: '', error_data: 'plain string detail' } }.to_json, response_headers, 'plain string detail'],
+        [400, { error: { code: 131_053, message: '', error_data: ['a'] } }.to_json, response_headers, 'WhatsApp media upload failed (HTTP 400)']
+      ]
+
+      allow(Rails.logger).to receive(:error)
+
+      cases.each do |status, body, headers, expected_error|
+        msg = create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+        attachment = msg.attachments.new(account_id: msg.account_id, file_type: :audio)
+        attachment.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+        attachment.save!
+
+        stub_request(:post, media_url).to_return(status: status, body: body, headers: headers)
+
+        expect { expect(service.send_message(recipient_phone, msg)).to be_nil }.not_to raise_error
+        expect(a_request(:post, messages_url)).not_to have_been_made
+        expect(msg.reload).to have_attributes(status: 'failed', external_error: expected_error)
+      end
+    end
+
+    it 'rejects non-string or blank media ids on /media HTTP 200 responses' do
+      allow(Rails.logger).to receive(:error)
+
+      [true, 123, [], {}, '', '   '].each do |invalid_id|
+        msg = create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+        attachment = msg.attachments.new(account_id: msg.account_id, file_type: :audio)
+        attachment.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+        attachment.save!
+
+        stub_request(:post, media_url).to_return(status: 200, body: { id: invalid_id }.to_json, headers: response_headers)
+
+        expect(service.send_message(recipient_phone, msg)).to be_nil
+        expect(a_request(:post, messages_url)).not_to have_been_made
+        expect(msg.reload).to have_attributes(
+          status: 'failed',
+          external_error: 'WhatsApp media upload did not return a media id'
+        )
+      end
+    end
+
+    it 'handles network transport errors on /media upload without raising and skips /messages' do
+      transport_errors = [
+        Errno::ECONNREFUSED.new('Connection refused'),
+        SocketError.new("Failed to open TCP connection for #{recipient_phone} Bearer #{channel_token}"),
+        Errno::ECONNRESET.new('Connection reset'),
+        Errno::EHOSTUNREACH.new('No route to host'),
+        Errno::ENETUNREACH.new('Network is unreachable'),
+        EOFError.new('end of file reached'),
+        OpenSSL::SSL::SSLError.new('SSL_connect failed'),
+        Net::ProtocolError.new('bad protocol'),
+        HTTParty::Error.new('httparty failure')
+      ]
+
+      transport_errors.each do |error|
+        msg = create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+        attachment = msg.attachments.new(account_id: msg.account_id, file_type: :audio)
+        attachment.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+        attachment.save!
+
+        stub_request(:post, media_url).to_raise(error)
+        log_lines = []
+        allow(Rails.logger).to receive(:error) { |line| log_lines << line }
+
+        expect { expect(service.send_message(recipient_phone, msg)).to be_nil }.not_to raise_error
+        expect(a_request(:post, messages_url)).not_to have_been_made
+        expect(msg.reload).to have_attributes(
+          status: 'failed',
+          external_error: "WhatsApp media upload failed: #{error.class}"
+        )
+        expect(log_lines.join).not_to include(channel_token, recipient_phone)
+      end
+    end
+
+    it 'handles real closed local port ECONNREFUSED and real truncated JSON over TCP' do
+      attach_audio(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      allow(Rails.logger).to receive(:error)
+
+      # 1. Real closed local TCP port -> Errno::ECONNREFUSED
+      probe_socket = TCPServer.new('127.0.0.1', 0)
+      closed_port = probe_socket.addr[1]
+      probe_socket.close
+
+      # 2. Real local TCP server returning HTTP 503 with truncated JSON
+      truncated_server = TCPServer.new('127.0.0.1', 0)
+      truncated_port = truncated_server.addr[1]
+      server_thread = Thread.new do
+        client = truncated_server.accept
+        client.readpartial(8192)
+        raw_response = [
+          'HTTP/1.1 503 Service Unavailable',
+          'Content-Type: application/json',
+          'Content-Length: 9',
+          'Connection: close',
+          '',
+          '{"error":'
+        ].join("\r\n")
+        client.write(raw_response)
+        client.close
+      end
+
+      original_base_url = ENV.fetch('WHATSAPP_CLOUD_BASE_URL', nil)
+      WebMock.allow_net_connect!(net_http_connect_on_start: true)
+      begin
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = "http://127.0.0.1:#{closed_port}"
+        expect(service.send_message(recipient_phone, message)).to be_nil
+        expect(message.reload).to have_attributes(
+          status: 'failed',
+          external_error: 'WhatsApp media upload failed: Errno::ECONNREFUSED'
+        )
+
+        msg2 = create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+        attachment2 = msg2.attachments.new(account_id: msg2.account_id, file_type: :audio)
+        attachment2.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+        attachment2.save!
+
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = "http://127.0.0.1:#{truncated_port}"
+        expect(service.send_message(recipient_phone, msg2)).to be_nil
+        expect(msg2.reload).to have_attributes(
+          status: 'failed',
+          external_error: 'WhatsApp media upload failed (HTTP 503)'
+        )
+      ensure
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = original_base_url
+        WebMock.disable_net_connect!(allow_localhost: true)
+        server_thread.join(2)
+        truncated_server.close unless truncated_server.closed?
+      end
+    end
+
+    it 'preserves transient retry scheduling (60s/60s/15s) on /media and still fails on a subsequent 502 HTML retry' do
+      allow(Rails.logger).to receive(:warn)
+      allow(Rails.logger).to receive(:error)
+
+      [
+        [130_429, 60.seconds],
+        [131_056, 60.seconds],
+        [131_016, 15.seconds]
+      ].each do |code, expected_delay|
+        msg = create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+        attachment = msg.attachments.new(account_id: msg.account_id, file_type: :audio)
+        attachment.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+        attachment.save!
+
+        stub_request(:post, media_url).to_return(
+          status: 400,
+          body: { error: { code: code, message: 'Temporary failure' } }.to_json,
+          headers: response_headers
+        )
+
+        scheduled_job = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
+        expect(SendReplyJob).to receive(:set).with(wait: expected_delay).and_return(scheduled_job)
+
+        expect(service.send_message(recipient_phone, msg)).to be_nil
+        expect(a_request(:post, messages_url)).not_to have_been_made
+        expect(msg.reload.status).to eq('sent')
+        expect(described_class.transient_send_retry_scheduled?(msg)).to be(true)
+      end
+
+      # Verify a retry attempt with stale retry metadata still marks failed on non-retryable 502 HTML
+      stale_retry_msg = create(
+        :message,
+        conversation: conversation,
+        message_type: :outgoing,
+        content: '',
+        inbox: whatsapp_channel.inbox,
+        source_id: nil,
+        content_attributes: {
+          described_class::TRANSIENT_SEND_RETRY_COUNT_KEY => 1,
+          described_class::TRANSIENT_SEND_RETRY_NEXT_AT_KEY => 1.minute.ago.iso8601
+        }
+      )
+      attachment = stale_retry_msg.attachments.new(account_id: stale_retry_msg.account_id, file_type: :audio)
+      attachment.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      attachment.save!
+
+      stub_request(:post, media_url).to_return(status: 502, body: '<html>Bad Gateway</html>', headers: { 'Content-Type' => 'text/html' })
+
+      expect(service.send_message(recipient_phone, stale_retry_msg)).to be_nil
+      expect(stale_retry_msg.reload).to have_attributes(
+        status: 'failed',
+        external_error: 'WhatsApp media upload failed (HTTP 502)'
+      )
+    end
+  end
+
+  describe 'defensive error_message parsing on normal text /messages responses' do
+    it 'never raises TypeError or NoMethodError for malformed error or error_data shapes' do
+      allow(Rails.logger).to receive(:error)
+
+      cases = [
+        [{ error: { code: 131_053, message: '', error_data: 'plain string' } }, 'failed', 'plain string'],
+        [{ error: { code: 131_053, message: '', error_data: ['a'] } }, 'sent', nil],
+        [{ error: '' }, 'sent', nil],
+        [{ error: nil }, 'sent', nil],
+        [{ error: 'bad request' }, 'failed', 'bad request']
+      ]
+
+      cases.each do |payload, expected_status, expected_error|
+        msg = create(:message, conversation: conversation, message_type: :outgoing, content: 'hello', inbox: whatsapp_channel.inbox, source_id: nil)
+        stub_request(:post, messages_url).to_return(status: 400, body: payload.to_json, headers: response_headers)
+
+        expect { expect(service.send_message(recipient_phone, msg)).to be_nil }.not_to raise_error
+        expect(msg.reload).to have_attributes(status: expected_status, external_error: expected_error)
+      end
+    end
   end
 
   describe '131053 error_data logging on /messages responses' do

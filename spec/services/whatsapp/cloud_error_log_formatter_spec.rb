@@ -50,6 +50,59 @@ describe Whatsapp::CloudErrorLogFormatter do
       )
       expect(formatted).not_to include(channel_token, '+77015550101', '77015550101', channel_phone)
     end
+
+    it 'safely handles string, array, and nil error_data without raising' do
+      string_formatted = described_class.format(
+        error: { code: 131_053, message: '', error_data: "bad mime for #{channel_phone} Bearer #{channel_token}" },
+        channel: whatsapp_channel
+      )
+      expect(string_formatted).to include('code=131053', 'details="bad mime for [FILTERED_PHONE]')
+      expect(string_formatted).not_to include(channel_phone, channel_token)
+
+      array_formatted = described_class.format(
+        error: { code: 131_053, message: '', error_data: ['a'] },
+        channel: whatsapp_channel
+      )
+      expect(array_formatted).to include('code=131053')
+      expect(array_formatted).not_to include('details=')
+    end
+  end
+
+  describe '.extract_error_object' do
+    it 'returns empty hash for non-hash payloads and non-hash error values' do
+      invalid_payloads = [
+        nil,
+        '<html>502</html>',
+        { 'error' => nil },
+        { 'error' => '' },
+        { 'error' => 'plain error' },
+        { 'error' => ['a'] }
+      ]
+
+      expect(invalid_payloads.map { |payload| described_class.extract_error_object(payload) })
+        .to all(eq({}))
+    end
+  end
+
+  describe '.extract_error_message' do
+    it 'returns nil for blank or non-string error payloads and extracts safe string details' do
+      cases = [
+        [nil, nil],
+        ['<html>502</html>', nil],
+        [{ 'error' => nil }, nil],
+        [{ 'error' => '' }, nil],
+        [{ 'error' => '   ' }, nil],
+        [{ 'error' => 'plain error' }, 'plain error'],
+        [{ 'error' => ['a'] }, nil],
+        [{ 'error' => { 'code' => 131_053, 'error_data' => nil } }, nil],
+        [{ 'error' => { 'code' => 131_053, 'message' => '', 'error_data' => 'plain detail' } }, 'plain detail'],
+        [{ 'error' => { 'code' => 131_053, 'message' => '', 'error_data' => ['a'] } }, nil],
+        [{ 'error' => { 'code' => 131_053, 'message' => '', 'error_data' => { 'details' => 'nested' } } }, 'nested']
+      ]
+
+      results = cases.map { |payload, _expected| described_class.extract_error_message(payload) }
+      expect(results).to eq(cases.map(&:last))
+    end
   end
 
   describe 'IncomingMessageWhatsappCloudService failed status webhook logging' do
