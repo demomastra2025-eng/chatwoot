@@ -328,4 +328,115 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       it_behaves_like 'a new call that rings'
     end
   end
+
+  describe 'Case #977 late ring-group leg arriving 44.8s after ring start and 807ms after answer' do
+    let(:t0) { Time.zone.parse('2026-11-26 06:34:19 UTC') }
+    let(:answered_at) { Time.zone.parse('2026-11-26 06:35:03.066 UTC') }
+    let(:late_leg_at) { Time.zone.parse('2026-11-26 06:35:03.873 UTC') }
+    let(:late_hangup_at) { Time.zone.parse('2026-11-26 06:35:03.989 UTC') }
+
+    def report_initial_ring_group!
+      travel_to(t0) do
+        report_leg(profiles[0], 'call-51097')
+        report_leg(profiles[1], 'call-51098')
+        report_leg(profiles[2], 'call-51099')
+      end
+    end
+
+    def answer_winning_leg!
+      travel_to(answered_at) do
+        claim!(2, leg_session(profiles[2], 'call-51099'))
+        answer!(2, leg_session(profiles[2], 'call-51099'))
+      end
+    end
+
+    it 'closes the late repeating-profile leg as answered_by_other_operator with zero fake missed card or callback flag' do
+      report_initial_ring_group!
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+
+      travel_to(late_leg_at) { report_leg(profiles[1], 'call-51102') }
+      late_leg = leg_session(profiles[1], 'call-51102')
+
+      expect(logical_key(late_leg)).to eq(logical_key(winner))
+      expect(late_leg).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
+      expect(ActionCable.server).not_to have_broadcast_incoming(late_leg)
+
+      travel_to(late_hangup_at) do
+        Telephony::OperatorCallRejectService.new(
+          account: account, user: operators[1], call_ref: late_leg.external_call_ref,
+          status: 'no_answer', reason: 'remote_hangup'
+        ).perform
+      end
+
+      conversation = winner.reload.conversation
+      expect(conversation).to be_present
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards).to be_empty
+    end
+
+    it 'reconciles an ungrouped late leg ending with remote_hangup while the sibling call is active' do
+      report_initial_ring_group!
+      travel_to(answered_at - 0.5.seconds) { report_leg(profiles[1], 'call-51102-pre') }
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+      late_leg = leg_session(profiles[1], 'call-51102-pre')
+
+      travel_to(late_hangup_at) do
+        Telephony::OperatorCallRejectService.new(
+          account: account, user: operators[1], call_ref: late_leg.external_call_ref,
+          status: 'no_answer', reason: 'remote_hangup'
+        ).perform
+      end
+
+      expect(late_leg.reload).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
+      expect(logical_key(late_leg)).to eq(logical_key(winner))
+      conversation = winner.reload.conversation
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards).to be_empty
+    end
+
+    it 'still creates a missed call card and sets waiting_for_callback for a genuine missed call after hangup' do
+      report_initial_ring_group!
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+      travel_to(Time.zone.parse('2026-11-26 06:38:38.545 UTC')) { end_call!(2, winner, 'completed') }
+
+      travel_to(Time.zone.parse('2026-11-26 06:40:38 UTC')) do
+        report_leg(profiles[1], 'call-real-missed')
+        missed_leg = leg_session(profiles[1], 'call-real-missed')
+        Telephony::OperatorCallRejectService.new(
+          account: account, user: operators[1], call_ref: missed_leg.external_call_ref,
+          status: 'no_answer', reason: 'remote_hangup'
+        ).perform
+
+        expect(missed_leg.reload.end_reason).to eq('remote_hangup')
+        conversation = winner.reload.conversation
+        expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(true)
+        expect(conversation.additional_attributes['last_missed_call_ref']).to eq(missed_leg.external_call_ref)
+      end
+    end
+
+    it 'still creates exactly one missed call card and sets waiting_for_callback when all ring-group legs go unanswered' do
+      report_initial_ring_group!
+      travel_to(t0 + 25.seconds) do
+        [['call-51097', 0], ['call-51098', 1], ['call-51099', 2]].each do |call_id, idx|
+          leg = leg_session(profiles[idx], call_id)
+          Telephony::OperatorCallRejectService.new(
+            account: account, user: operators[idx], call_ref: leg.external_call_ref,
+            status: 'no_answer', reason: 'remote_hangup'
+          ).perform
+        end
+      end
+
+      conversation = leg_session(profiles[0], 'call-51097').reload.conversation
+      expect(conversation).to be_present
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(true)
+      expect(conversation.messages.voice_calls.count).to eq(1)
+    end
+  end
 end

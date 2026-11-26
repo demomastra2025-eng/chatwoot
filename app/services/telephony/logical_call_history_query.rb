@@ -145,12 +145,17 @@ class Telephony::LogicalCallHistoryQuery
     ).where.not(id: sessions_by_id.keys)
 
     if windows.size <= MAX_SQL_WINDOW_CLAUSES
-      base_scope.where(windows.map { 'created_at BETWEEN ? AND ?' }.join(' OR '), *windows.flatten).to_a
+      clauses = windows.map { '(created_at BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?)' }.join(' OR ')
+      binds = windows.flat_map { |from, to| [from, to, from, to] }
+      base_scope.where(clauses, *binds).to_a
     else
       min_from = windows.first[0]
       max_to = windows.last[1]
-      base_scope.where(created_at: min_from..max_to).to_a.select do |session|
-        in_any_window?(session.created_at, windows)
+      base_scope.where(
+        'created_at BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?',
+        min_from, max_to, min_from, max_to
+      ).to_a.select do |session|
+        in_any_window?(session.created_at, windows) || in_any_window?(session.answered_at, windows)
       end
     end
   end
@@ -169,9 +174,7 @@ class Telephony::LogicalCallHistoryQuery
     return [] if signatures.empty?
 
     timestamps = batch.filter_map(&:created_at)
-    time_range = if timestamps.any?
-                   (timestamps.min - CANONICAL_SIBLING_TIME_PADDING)..(timestamps.max + CANONICAL_SIBLING_TIME_PADDING)
-                 end
+    time_range = ((timestamps.min - CANONICAL_SIBLING_TIME_PADDING)..(timestamps.max + CANONICAL_SIBLING_TIME_PADDING) if timestamps.any?)
 
     scopes = signatures.group_by { |provider, inbox_id, key_type, _logical_key| [provider, inbox_id, key_type] }
     scoped_relations = scopes.map do |(provider, inbox_id, key_type), scoped_signatures|
@@ -261,6 +264,7 @@ class Telephony::LogicalCallHistoryQuery
     disjoint_set = sessions.to_h { |session| [session.id, session.id] }
     union_matching_logical_keys!(disjoint_set, sessions)
     union_parent_chains!(disjoint_set, sessions)
+    union_overlapping_answered_sibling_legs!(disjoint_set, sessions)
 
     sessions.group_by { |session| root_id(disjoint_set, session.id) }.values.map do |group_sessions|
       build_group(group_sessions)
@@ -283,6 +287,46 @@ class Telephony::LogicalCallHistoryQuery
     sessions.each do |session|
       parent = sessions_by_ref[session.logical_call_group_ref]
       union!(disjoint_set, session.id, parent.id) if parent.present? && groupable_together?(session, parent)
+    end
+  end
+
+  def union_overlapping_answered_sibling_legs!(disjoint_set, sessions)
+    answered_roots = answered_group_roots(disjoint_set, sessions)
+    overlap_buckets(sessions).each_value do |bucket|
+      answered_legs = bucket.select { |session| Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(session) }
+      next if answered_legs.empty?
+
+      union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots)
+    end
+  end
+
+  def answered_group_roots(disjoint_set, sessions)
+    sessions.each_with_object(Set.new) do |session, roots|
+      roots.add(root_id(disjoint_set, session.id)) if session.answered_at.present?
+    end
+  end
+
+  def overlap_buckets(sessions)
+    sessions.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |session, buckets|
+      next unless Telephony::SiblingLegGrouping.applies?(provider: session.provider, direction: session.direction)
+
+      digits = Telephony::SiblingLegGrouping.phone_digits(session.from_number)
+      next if digits.blank?
+
+      buckets[[session.provider, session.inbox_id, digits]] << session
+    end
+  end
+
+  def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots)
+    bucket.each do |candidate|
+      next unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(candidate)
+      next if answered_roots.include?(root_id(disjoint_set, candidate.id))
+
+      match = answered_legs.find { |answered| Telephony::OverlappingAnsweredSiblingMatcher.match?(candidate, answered) }
+      next if match.blank?
+
+      union!(disjoint_set, candidate.id, match.id)
+      answered_roots.add(root_id(disjoint_set, candidate.id))
     end
   end
 

@@ -114,6 +114,31 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
       expect(described_class.waiting_for_callback?(conversation.reload)).to be(false)
     end
 
+    it 'does not mark waiting_for_callback for an ungrouped late ring-group leg overlapping an answered call (Case #977)' do
+      t0 = Time.zone.parse('2026-11-26 06:34:19 UTC')
+      answered_at = Time.zone.parse('2026-11-26 06:35:03.066 UTC')
+      Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:109:51099', direction: 'inbound',
+        status: 'in_progress', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: t0, started_at: t0, answered_at: answered_at,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-a' } }
+      )
+      late_leg = Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:111:51102', direction: 'inbound',
+        status: 'no_answer', end_reason: 'remote_hangup', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: answered_at + 0.807.seconds, started_at: answered_at + 0.807.seconds,
+        ended_at: answered_at + 0.923.seconds, duration_seconds: 0,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-b' } }
+      )
+
+      expect(described_class.unanswered_inbound_terminal?(late_leg)).to be(false)
+      expect(described_class.sync_for_call_session!(late_leg)).to eq(:noop)
+      expect(described_class.waiting_for_callback?(conversation.reload)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+    end
+
     it 'clears waiting_for_callback across all conversations of the contact when an operator sends a non-private outgoing message, but ignores private notes and auto-followup messages' do
       conversation.update!(
         custom_attributes: { 'waiting_for_callback' => true },

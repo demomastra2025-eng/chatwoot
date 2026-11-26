@@ -250,6 +250,7 @@ class Telephony::EventsIngestionService
         end
 
         call_session = upsert_call_session!(call_session, account)
+        reconcile_late_overlapping_answered_sibling!(call_session)
         linked_runtime_call_sessions = reconcile_linked_runtime_call_sessions!(account, call_session)
         close_unanswered_beeline_sibling_legs!(call_session)
         event.update!(call_session: call_session, status: 'processed', processed_at: Time.current, error_message: nil)
@@ -842,6 +843,34 @@ class Telephony::EventsIngestionService
 
     session.update_column(:provider_call_sid, nil) if session.provider_call_sid.present?
     winner
+  end
+
+  def reconcile_late_overlapping_answered_sibling!(call_session)
+    return if answered_by_other_operator_leg?(call_session)
+    return unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(call_session)
+
+    owner = Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session)
+    return if owner.blank?
+
+    metadata = (call_session.metadata || {}).deep_dup
+    route = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
+    route['logical_call_key'] = Telephony::SiblingLegGrouping.group_key(owner)
+    route['logical_call_group_ref'] = Telephony::SiblingLegGrouping.group_ref(owner)
+    route['answered_call_ref'] = owner.external_call_ref
+    metadata['metadata'] = route
+
+    call_session.update!(end_reason: Telephony::SiblingLegCloser::END_REASON, metadata: metadata)
+    destroy_stray_late_sibling_voice_message!(call_session, owner)
+  end
+
+  def destroy_stray_late_sibling_voice_message!(call_session, owner)
+    message = exact_voice_message_for(call_session)
+    return if message.blank? || message.id == owner.logical_group_voice_message&.id
+
+    msg_status = Telephony::CallSession.normalize_status(normalized_content_attributes(message).dig('data', 'status'))
+    return if %w[in_progress completed].include?(msg_status)
+
+    message.destroy!
   end
 
   def close_unanswered_beeline_sibling_legs!(call_session)

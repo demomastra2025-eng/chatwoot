@@ -21,6 +21,9 @@
 # identical non-blank provider physical-call ID (`wazo_conversation_id`).
 class Telephony::SiblingLegGrouping
   SIBLING_LEG_WINDOW = 20.seconds
+  OWNED_LEG_WINDOW = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
+  OWNED_LEG_ANSWER_GRACE = 30.seconds
+  LONG_RING_OWNER_WINDOW = 10.minutes
   WAZO_CDR_CORRELATION_WINDOW = 90.seconds
   WAZO_CDR_POST_END_GRACE = 15.seconds
   # Providers whose legs are per-operator browser registrations.
@@ -66,7 +69,13 @@ class Telephony::SiblingLegGrouping
     # answered it), nil while the call still rings for everybody. A leg that is
     # over owns nothing. `except` is a leg that is being admitted right now.
     def owner_leg(leg, except: nil)
-      leg.logical_group_sessions.find { |candidate| candidate.id != except&.id && owning_leg?(candidate) }
+      owner = find_owner_in_group(leg, except)
+      return owner if owner.present?
+
+      ref = leg.logical_call_group_ref.presence
+      return if ref.blank? || ref == leg.external_call_ref
+
+      find_owner_in_group(leg, except, window: LONG_RING_OWNER_WINDOW)
     end
 
     def group_key(root_leg)
@@ -89,12 +98,24 @@ class Telephony::SiblingLegGrouping
       return [] if number_binding.inbox_id.blank?
 
       base = base_candidate_scope(number_binding)
-      legs = base.where(created_at: (now - SIBLING_LEG_WINDOW)..).to_a
-      if number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
-        cdr_legs = recent_wazo_cdr_legs(base, now)
-        legs = (legs + cdr_legs).uniq(&:id)
-      end
+      legs = (base.where(created_at: (now - SIBLING_LEG_WINDOW)..).to_a + recent_owned_legs(base, now)).uniq(&:id)
+      legs = (legs + recent_wazo_cdr_legs(base, now)).uniq(&:id) if wazo_cdr_lookup?(number_binding, physical_call_id)
       legs.select { |leg| candidate_active_for_join?(leg, now, physical_call_id) }
+    end
+
+    def wazo_cdr_lookup?(number_binding, physical_call_id)
+      number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
+    end
+
+    def recent_owned_legs(base, now)
+      base.where(status: OWNING_STATUSES, ended_at: nil)
+          .where('created_at >= ? OR answered_at >= ?', now - OWNED_LEG_WINDOW, now - OWNED_LEG_ANSWER_GRACE)
+          .to_a
+    end
+
+    def find_owner_in_group(leg, except, window: nil)
+      sessions = window ? leg.logical_group_sessions(window: window) : leg.logical_group_sessions
+      sessions.find { |candidate| candidate.id != except&.id && owning_leg?(candidate) }
     end
 
     def base_candidate_scope(number_binding)
@@ -180,13 +201,22 @@ class Telephony::SiblingLegGrouping
     end
 
     # A group that already has a leg of this operator profile is a call that
-    # went to the profile already: a new leg of the profile is another call.
+    # went to the profile already: a new leg of the profile is another call,
+    # unless that group is already owned (connecting / in_progress), where a
+    # late re-ring leg for the same caller must join and be suppressed.
     def without_groups_of_profile(legs, call_ref, profile_id)
       return legs if profile_id.blank?
 
       others = legs.reject { |leg| leg.external_call_ref == call_ref }
-      taken_groups = others.select { |leg| leg_profile_id(leg) == profile_id.to_s }.map(&:logical_call_group_ref)
+      taken_groups = unowned_taken_groups(others, profile_id)
       legs.reject { |leg| others.include?(leg) && taken_groups.include?(leg.logical_call_group_ref) }
+    end
+
+    def unowned_taken_groups(others, profile_id)
+      owned = others.select { |leg| owning_leg?(leg) }.to_set(&:logical_call_group_ref)
+      others.select { |leg| leg_profile_id(leg) == profile_id.to_s }
+            .map(&:logical_call_group_ref)
+            .reject { |group_ref| owned.include?(group_ref) }
     end
 
     def leg_profile_id(leg)

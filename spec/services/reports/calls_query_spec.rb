@@ -411,4 +411,116 @@ RSpec.describe Reports::CallsQuery do
     expect(report.dig(:coverage, :complete)).to be(false)
     expect(report.dig(:coverage, :sampled_calls)).to eq(1)
   end
+
+  describe 'Case #977 late ring-group leg grouping in LogicalCallHistoryQuery and CallsQuery' do
+    let(:inbox) { create(:inbox, account: account) }
+    let(:conversation) { create(:conversation, account: account, inbox: inbox) }
+    let(:t0) { Time.iso8601('2026-11-26T06:34:19Z') }
+    let(:answered_at) { Time.iso8601('2026-11-26T06:35:03.066Z') }
+    let(:completed_at) { Time.iso8601('2026-11-26T06:38:38.545Z') }
+    let(:group_meta) do
+      { 'metadata' => { 'logical_call_key' => 'janus-inbound:case977-a', 'logical_call_group_ref' => 'beeline:janus:108:51097' } }
+    end
+
+    def create_case977_ring_group!
+      [51_097, 51_098, 51_100, 51_101].each_with_index do |leg_id, idx|
+        create_call(
+          account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+          external_call_ref: "beeline:janus:#{108 + idx}:#{leg_id}",
+          started_at: t0 + idx.seconds, created_at: t0 + idx.seconds,
+          status: 'no_answer', end_reason: 'answered_by_other_operator',
+          answered_at: nil, ended_at: answered_at, duration_seconds: 0,
+          from_number: '+77015556677', to_number: '+77085012233', metadata: group_meta
+        )
+      end
+
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:109:51099',
+        started_at: t0, created_at: t0,
+        status: 'completed', answered_at: answered_at, ended_at: completed_at, duration_seconds: 215,
+        from_number: '+77015556677', to_number: '+77085012233', metadata: group_meta
+      )
+    end
+
+    it 'counts one answered call (zero missed) for newly fixed late leg with answered_by_other_operator' do
+      winner = create_case977_ring_group!
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:111:51102',
+        started_at: answered_at + 0.807.seconds, created_at: answered_at + 0.807.seconds,
+        status: 'no_answer', end_reason: 'answered_by_other_operator',
+        answered_at: nil, ended_at: answered_at + 0.923.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233', metadata: group_meta
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+      expect(report[:rows].map { |row| row[:id] }).to eq([winner.id])
+    end
+
+    it 'merges legacy ungrouped DB row 51102 (no_answer/remote_hangup/0s) into 51099 in both CallsQuery and LogicalCallHistoryQuery' do
+      winner = create_case977_ring_group!
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:111:51102-legacy',
+        started_at: answered_at + 0.807.seconds, created_at: answered_at + 0.807.seconds,
+        status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: answered_at + 0.923.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:case977-separate',
+            'logical_call_group_ref' => 'beeline:janus:111:51102-legacy'
+          }
+        }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+      expect(report[:rows].map { |row| row[:id] }).to eq([winner.id])
+
+      missed_history = Telephony::LogicalCallHistoryQuery.new(
+        relation: account.telephony_call_sessions, limit: 20, status: 'no_answer'
+      ).call
+      expect(missed_history).to be_empty
+    end
+
+    it 'preserves genuine separate missed calls (before answered call, after hangup, all-legs-missed, and different caller)' do
+      create_case977_ring_group!
+      # 1. Genuine 0s missed call BEFORE the answered call started (Case #977 control msg 1988658)
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:111:before-missed',
+        started_at: t0 - 10.seconds, created_at: t0 - 10.seconds,
+        status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: t0 - 9.9.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:before-missed' } }
+      )
+      # 2. Genuine missed call 2 minutes AFTER hangup
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:111:after-missed',
+        started_at: completed_at + 2.minutes, created_at: completed_at + 2.minutes,
+        status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: completed_at + 2.minutes + 15.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:after-missed' } }
+      )
+      # 3. Simultaneous missed call from a DIFFERENT caller
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:111:other-caller',
+        started_at: answered_at + 0.5.seconds, created_at: answered_at + 0.5.seconds,
+        status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: answered_at + 0.7.seconds, duration_seconds: 0,
+        from_number: '+77019998877', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:other-caller' } }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 4, answered_count: 1, unanswered_count: 3)
+    end
+  end
 end

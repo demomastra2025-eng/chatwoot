@@ -28,11 +28,8 @@ class Telephony::MissedCallCallbackTracker
       return false if call_session.end_reason.to_s == Telephony::SiblingLegCloser::END_REASON
       return false unless UNANSWERED_TERMINAL_STATUSES.include?(call_session.canonical_status.to_s)
 
-      if call_session.respond_to?(:logical_group_sessions)
-        group_sessions = Array(call_session.logical_group_sessions)
-        return false if group_sessions.any? { |session| session_answered?(session) }
-        return false unless group_sessions.all?(&:terminal?)
-      end
+      return false unless unanswered_logical_group_terminal?(call_session)
+      return false if Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session).present?
 
       true
     end
@@ -162,6 +159,13 @@ class Telephony::MissedCallCallbackTracker
     # by itself when it was marked.
     def settle_thread_after_call!(call_session)
       refresh_thread_if_present!(call_session.conversation) if call_session.terminal?
+    end
+
+    def unanswered_logical_group_terminal?(call_session)
+      return true unless call_session.respond_to?(:logical_group_sessions)
+
+      group_sessions = Array(call_session.logical_group_sessions)
+      group_sessions.none? { |session| session_answered?(session) } && group_sessions.all?(&:terminal?)
     end
 
     def session_answered?(session)

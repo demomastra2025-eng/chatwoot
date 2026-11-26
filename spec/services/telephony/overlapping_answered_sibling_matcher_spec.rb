@@ -1,0 +1,178 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+
+RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
+  let(:account) { create(:account) }
+  let(:inbox) { create(:inbox, account: account) }
+  let(:number_binding) { create(:telephony_number_binding, account: account, inbox: inbox, provider: 'beeline') }
+  let(:caller_number) { '+77015556677' }
+  let(:destination_number) { '+77085012233' }
+  let(:t0) { Time.zone.parse('2026-11-26 06:34:19 UTC') }
+  let(:answered_at) { Time.zone.parse('2026-11-26 06:35:03.066 UTC') }
+  let(:completed_at) { Time.zone.parse('2026-11-26 06:38:38.545 UTC') }
+
+  let!(:answered_leg) do
+    build_session(
+      'beeline:janus:109:session-51099',
+      status: 'completed',
+      created_at: t0,
+      started_at: t0,
+      answered_at: answered_at,
+      ended_at: completed_at,
+      duration_seconds: 215,
+      metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-a', 'logical_call_group_ref' => 'beeline:janus:108:session-51097' } }
+    )
+  end
+
+  def build_session(ref, **attrs)
+    create(
+      :telephony_call_session,
+      {
+        account: account,
+        inbox: inbox,
+        number_binding: number_binding,
+        conversation: nil,
+        contact: nil,
+        provider: 'beeline',
+        direction: 'inbound',
+        external_call_ref: ref,
+        from_number: caller_number,
+        to_number: destination_number
+      }.merge(attrs)
+    )
+  end
+
+  it 'matches the exact Case #977 late ring-group leg (created 807ms after answer, ended 116ms later)' do
+    late_leg = build_session(
+      'beeline:janus:111:session-51102',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 0.807.seconds,
+      started_at: answered_at + 0.807.seconds,
+      answered_at: nil,
+      ended_at: answered_at + 0.923.seconds,
+      duration_seconds: 0,
+      metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-b', 'logical_call_group_ref' => 'beeline:janus:111:session-51102' } }
+    )
+
+    expect(described_class.match?(late_leg, answered_leg)).to be(true)
+    expect(described_class.find_for(late_leg)).to eq(answered_leg)
+  end
+
+  it 'matches while the answered leg is still in_progress (ended_at nil)' do
+    answered_leg.update!(status: 'in_progress', ended_at: nil, duration_seconds: nil)
+    late_leg = build_session(
+      'beeline:janus:111:session-51102-live',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 0.807.seconds,
+      started_at: answered_at + 0.807.seconds,
+      ended_at: answered_at + 0.923.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.find_for(late_leg)).to eq(answered_leg)
+  end
+
+  it 'does not match a genuine 0s missed call that ended BEFORE the answered call started (Case #977 control)' do
+    prior_missed = build_session(
+      'beeline:janus:111:prior-missed',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: t0 - 5.seconds,
+      started_at: t0 - 5.seconds,
+      ended_at: t0 - 4.9.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.match?(prior_missed, answered_leg)).to be(false)
+    expect(described_class.find_for(prior_missed)).to be_nil
+  end
+
+  it 'does not match a genuine subsequent missed call AFTER the completed call hung up' do
+    later_missed = build_session(
+      'beeline:janus:111:later-missed',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: completed_at + 2.minutes,
+      started_at: completed_at + 2.minutes,
+      ended_at: completed_at + 2.minutes + 15.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.match?(later_missed, answered_leg)).to be(false)
+    expect(described_class.find_for(later_missed)).to be_nil
+  end
+
+  it 'does not match a simultaneous missed call from a different caller or different destination' do
+    other_caller = build_session(
+      'beeline:janus:111:other-caller',
+      from_number: '+77019998877',
+      status: 'no_answer',
+      created_at: answered_at + 0.5.seconds,
+      started_at: answered_at + 0.5.seconds,
+      ended_at: answered_at + 0.7.seconds,
+      duration_seconds: 0
+    )
+    other_destination = build_session(
+      'beeline:janus:111:other-dest',
+      to_number: '+77089990000',
+      status: 'no_answer',
+      created_at: answered_at + 0.5.seconds,
+      started_at: answered_at + 0.5.seconds,
+      ended_at: answered_at + 0.7.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.find_for(other_caller)).to be_nil
+    expect(described_class.find_for(other_destination)).to be_nil
+  end
+
+  it 'matches an unanswered late leg even when ring duration_seconds is non-zero' do
+    late_leg = build_session(
+      'beeline:janus:111:session-ring-duration',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at - 0.5.seconds,
+      started_at: answered_at - 0.5.seconds,
+      answered_at: nil,
+      ended_at: answered_at + 0.923.seconds,
+      duration_seconds: 1
+    )
+
+    expect(described_class.match?(late_leg, answered_leg)).to be(true)
+    expect(described_class.find_for(late_leg)).to eq(answered_leg)
+  end
+
+  it 'never matches wazo:cdr:* sessions heuristically' do
+    wazo_inbox = create(:inbox, account: account)
+    wazo_binding = create(:telephony_number_binding, account: account, inbox: wazo_inbox, provider: 'wazo')
+    wazo_answered = build_session(
+      'wazo:janus:109:a',
+      provider: 'wazo',
+      inbox: wazo_inbox,
+      number_binding: wazo_binding,
+      status: 'completed',
+      created_at: t0,
+      started_at: t0,
+      answered_at: answered_at,
+      ended_at: completed_at,
+      duration_seconds: 215
+    )
+    wazo_cdr = build_session(
+      'wazo:cdr:late-1',
+      provider: 'wazo',
+      inbox: wazo_inbox,
+      number_binding: wazo_binding,
+      status: 'missed',
+      created_at: answered_at + 0.5.seconds,
+      started_at: answered_at + 0.5.seconds,
+      ended_at: answered_at + 0.7.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.match?(wazo_cdr, wazo_answered)).to be(false)
+    expect(described_class.find_for(wazo_cdr)).to be_nil
+  end
+end
