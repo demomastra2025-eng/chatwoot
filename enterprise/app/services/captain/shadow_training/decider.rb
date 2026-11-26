@@ -5,26 +5,23 @@ require 'digest'
 # Both gates use the existing bounded Decisions transport, never a second chat generator.
 class Captain::ShadowTraining::Decider
   SUBSTANTIVE_CACHE_TTL = 6.hours.to_i
-  TRAILING_ACK = '[.,!\s\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z'
-  THANK_SUFFIX = '(?:[,\s]+(?:спасибо(?:\s+(?:большое|огромное|вам))?|благодарю(?:\s+вас)?|спс|' \
-                 '(?:көп\s+|коп\s+)?(?:рахмет|рақмет)|thanks|thank\s+you))?'
-  CLOSING = /\A(?:спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию))?|благодарю(?:\s+вас)?|спс|
-    (?:спасибо|рахмет|рақмет)[,\s]+(?:до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз)|
-    (?:көп|коп|үлкен|улкен)\s+(?:рахмет|рақмет)|(?:рахмет|рақмет)(?:\s+(?:көп|коп|үлкен|улкен|сізге|сизге))?|ок|okay|ok|
-    до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|
-    thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+so\s+much)?|thx|ty|see\s+you|bye|goodbye)#{TRAILING_ACK}/ix
-  PASSIVE_ACK = /\A(?:хорошо|понял(?:а)?|понятно|ясно|ладно|принял(?:а)?|угу|ага|отлично|супер|жақсы|жаксы|
-    түсіндім|тусиндим|түсінікті|тусиникти|жарайды|got\s+it|understood|noted)#{THANK_SUFFIX}#{TRAILING_ACK}/ix
-  CLINIC_ACTION_PROMPT = /(?<![[:alpha:]])(?:подтверд(?:ите|и|ить)|жд(?:е|ё)м\s+(?:вашего\s+)?подтверждения|требуется\s+подтверждение|
-    напишите|уточните|сообщите|пришлите|отправьте|выберите|подскажите|укажите|ответьте|дайте\s+знать|
-    просим\s+(?:подтвердить|сообщить|уточнить|написать|ответить)|удобно\s+ли|подходит\s+ли|подойд(?:е|ё)т\s+ли|
-    записать\s+вас|оформить\s+запись|раста(?:ңыз|ныз)|жазы(?:ңыз|ныз)|нақтыла(?:ңыз|ныз)|нактыла(?:ңыз|ныз)|хабарла(?:ңыз|ныз)|
-    жібері(?:ңіз|низ)|жибери(?:ңіз|низ)|таңда(?:ңыз|ныз)|танда(?:ңыз|ныз)|көрсеті(?:ңіз|низ)|корсети(?:ңіз|низ)|
-    жауап\s+бері(?:ңіз|низ)|жауап\s+бери(?:ңіз|низ)|ыңғайлы\s+ма|ынгайлы\s+ма|жазайын\s+ба|жазайық\s+па|
-    please\s+(?:confirm|let\s+us\s+know|reply|send|choose|specify|provide|share)|
-    confirm\s+(?:your|the)\s+(?:appointment|booking|visit|time|slot)|let\s+us\s+know|would\s+you\s+like)/ix
+  TRAILING_ACK = '[.,!\s\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]*\z'
+  THANKS_PHRASE = '(?:спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию))?|благодарю(?:\s+вас)?|спс|' \
+                  '(?:(?:көп|коп|үлкен|улкен)\s+)?(?:рахмет|рақмет)(?:\s+(?:көп|коп|үлкен|улкен|сізге|сизге))?|' \
+                  'thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+so\s+much)?|thx|ty)'
+  ACK_WORD = '(?:ок|окей|okay|ok|хорошо|понял(?:а)?|понятно|ясно|ладно|принял(?:а)?|принято|угу|ага|отлично|супер|' \
+             'класс|круто|жақсы|жаксы|түсіндім|тусиндим|түсінікті|тусиникти|жарайды|got\s+it|understood|noted)'
+  CLOSING = /\A(?:(?:#{THANKS_PHRASE}[,\s]+)?(?:до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|
+    спокойной\s+ночи|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|аман\s+болыныз|қайырлы\s+түн|кайырлы\s+тун|
+    see\s+you|bye(?:\s+bye)?|goodbye|good\s+night))#{TRAILING_ACK}/ix
+  PASSIVE_ACK = /\A(?:#{ACK_WORD}(?:[,\s]+#{THANKS_PHRASE})?|#{THANKS_PHRASE}(?:[,\s]+#{ACK_WORD})?)#{TRAILING_ACK}/ix
+  CLINIC_ACTION_PROMPT = /[?？]|\b\d{1,2}[:.]\d{2}\b|(?<![[:alpha:]])(?:запис|приня|при[её]м|окошк|слот|врем(?:я|ен)|
+    удобн|подтверд|назовит|напишит|уточнит|сообщит|пришлит|отправ|выберит|подскаж|укажит|ответьт|дайте\s+знать|
+    подход(?:ит|ят)|подойд[её]т|жд[её]м|завтра|сегодня|послезавтра|приход|прийт|подойт|свободн|жаз|қабылда|кабылда|
+    уақыт|уакыт|ыңғайлы|ынгайлы|раста|ертең|ертен|бүгін|бугин|нақтыла|нактыла|хабарла|жібер|жибер|таңда|танда|көрсет|
+    корсет|жауап\s+бер|book|appoint|slot|confirm|schedule|tomorrow|today|let\s+us\s+know|please)/ix
   REACTION_TEXT = /\A(?:отреагировал(?:\(а\)|а)?\b|поставил(?:\(а\)|а)?\s+реакцию\b|понравилось\s+сообщение\b|
-                     reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау|супер|класс|круто|ура)[.!?\s]*\z)/ix
+                     reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау)[.!?\s]*\z)/ix
   SPAM_OR_LINK = %r{https?://|www\.|\b(?:t\.me|wa\.me|bit\.ly|vk\.cc)/\S+|
                     (?<![[:alpha:]])(?:заработ|зарабатыв|миллион|инвестиц|крипт|казино|ставк|таргет|продвижени|рассылк|реклам|
                     подписчик|раскрут|лидогенерац|лид(?:ы|ов)|маркетинг|сотрудничеств|ваканси|кредит|займ|выигрыш|розыгрыш|
@@ -77,54 +74,60 @@ class Captain::ShadowTraining::Decider
     text = message.content.to_s.strip
     return false if non_substantive_prefilter?(message, text)
 
-    cached = cached_substantive(message)
+    prev_msg = last_clinic_message(message)
+    cached = cached_substantive(message, prev_msg)
     return cached unless cached.nil?
 
-    clinic_text = last_clinic_text(message)
-    if passive_acknowledgement?(text, clinic_text)
-      write_cached_substantive(message, false)
-      return false
-    end
-
-    choice = decide(message.conversation, { message: text.first(2000), last_clinic: clinic_text.first(800) }, GATE_CRITERIA)
-    result = case choice
-             when 'prepare' then true
-             when 'veto' then false
-             else choice == 'skip' && short_client_followup?(text, clinic_text)
-             end
-    write_cached_substantive(message, result)
+    result = evaluate_substantive(message, text, prev_msg)
+    write_cached_substantive(message, result, prev_msg)
     result
   end
 
-  def self.passive_acknowledgement?(text, clinic_text)
-    !text.match?(/[?？]/) && text.match?(PASSIVE_ACK) && !clinic_text.to_s.match?(CLINIC_ACTION_PROMPT) && !clinic_text.to_s.match?(/[?？]/)
+  def self.evaluate_substantive(message, text, prev_msg)
+    clinic_text = prev_msg&.content.to_s
+    return false if passive_acknowledgement?(text, clinic_text)
+
+    choice = decide(message.conversation, { message: text.first(2000), last_clinic: clinic_text.first(800) }, GATE_CRITERIA)
+    choice == 'prepare' || (choice == 'skip' && short_client_followup?(text, clinic_text))
   end
 
-  def self.substantive_cache_key(message)
+  def self.passive_acknowledgement?(text, clinic_text)
+    !text.match?(/[?？]/) && text.match?(PASSIVE_ACK) && !clinic_text.to_s.match?(CLINIC_ACTION_PROMPT)
+  end
+
+  def self.substantive_cache_key(message, prev_msg = nil)
     return unless message.respond_to?(:id) && message.respond_to?(:account_id) && message.id.present? && message.account_id.present?
 
-    updated_stamp = message.respond_to?(:updated_at) ? message.updated_at&.to_i : nil
-    fingerprint = Digest::SHA256.hexdigest("#{updated_stamp}:#{message.content}")[0, 12]
+    fingerprint = Digest::SHA256.hexdigest("#{message_version(message)}\0#{message_version(prev_msg)}")[0, 12]
     "captain:shadow_training:substantive:#{message.account_id}:#{message.id}:#{fingerprint}"
   end
 
-  def self.cached_substantive(message)
-    key = substantive_cache_key(message)
+  def self.message_version(message)
+    return unless message
+
+    "#{message.id}\0#{message.respond_to?(:updated_at) ? message.updated_at&.to_i : nil}\0#{message.content}"
+  end
+
+  def self.cached_substantive(message, prev_msg = nil)
+    key = substantive_cache_key(message, prev_msg)
     raw = key.present? ? Redis::Alfred.get(key) : nil
     raw == '1' if raw.present?
   rescue StandardError
     nil
   end
 
-  def self.write_cached_substantive(message, value)
-    key = substantive_cache_key(message)
+  def self.write_cached_substantive(message, value, prev_msg = nil)
+    key = substantive_cache_key(message, prev_msg)
     Redis::Alfred.set(key, value ? '1' : '0', ex: SUBSTANTIVE_CACHE_TTL) if key.present?
   rescue StandardError
     nil
   end
 
-  def self.last_clinic_text(message)
-    message.conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).order(id: :desc).first&.content.to_s
+  def self.last_clinic_message(message)
+    conversation = message.respond_to?(:conversation) ? message.conversation : nil
+    return unless conversation && message.id.present?
+
+    conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).order(id: :desc).first
   end
 
   def self.non_substantive_prefilter?(message, text)
@@ -136,8 +139,9 @@ class Captain::ShadowTraining::Decider
     attrs.is_a?(Hash) && (attrs['reaction'].present? || attrs[:reaction].present? ||
       [true, 'true'].include?(attrs['is_reaction'] || attrs[:is_reaction]))
   end
-  private_class_method :passive_acknowledgement?, :substantive_cache_key, :cached_substantive, :write_cached_substantive,
-                       :last_clinic_text, :non_substantive_prefilter?, :reaction_attributes?
+  private_class_method :evaluate_substantive, :passive_acknowledgement?, :substantive_cache_key, :message_version,
+                       :cached_substantive, :write_cached_substantive, :last_clinic_message,
+                       :non_substantive_prefilter?, :reaction_attributes?
 
   def self.short_client_followup?(text, clinic_text = nil)
     return false unless text.match?(/[?？]/) && !text.match?(SPAM_OR_LINK)

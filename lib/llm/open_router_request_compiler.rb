@@ -180,7 +180,11 @@ class Llm::OpenRouterRequestCompiler
 
   def apply_feature_policy_params!(params, feature_policy, models: [])
     set_param_if_present(params, :service_tier, feature_policy.compiled_service_tier)
-    set_param_if_present(params, :prompt_cache_key, prompt_cache_key(feature_policy, models))
+    if prompt_cache_key_disabled?
+      omit_request_param!(params, :prompt_cache_key) if params.key?(:prompt_cache_key) || params.key?('prompt_cache_key')
+    else
+      set_param_if_present(params, :prompt_cache_key, prompt_cache_key(feature_policy, models))
+    end
   end
 
   def prompt_cache_key(feature_policy, models)
@@ -199,7 +203,8 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def prompt_cache_key_disabled?
-    return true if request_option(:prompt_cache_key) == false
+    option_value = request_option(:prompt_cache_key)
+    return true if !option_value.nil? && ActiveModel::Type::Boolean.new.cast(option_value) == false
 
     prefs = request_value(:runtime_preferences)
     return false unless prefs.respond_to?(:to_h)

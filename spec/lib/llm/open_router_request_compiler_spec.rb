@@ -907,4 +907,28 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
     expect(non_openai.params).not_to have_key(:prompt_cache_key)
     expect(mixed_fallback.params).not_to have_key(:prompt_cache_key)
   end
+
+  it 'strips caller-supplied prompt_cache_key when an explicit kill-switch is enabled' do
+    pref_disabled = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: 'llm:captain_agent:74:assistant_12',
+      runtime_preferences: { openrouter_prompt_cache_key: false },
+      base_params: { prompt_cache_key: 'caller-supplied-key' }
+    )
+    option_disabled = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: 'llm:captain_agent:74:assistant_12',
+      request_options: { prompt_cache_key: false },
+      base_params: { 'prompt_cache_key' => 'caller-supplied-key' }
+    )
+
+    expect(pref_disabled.params).not_to have_key(:prompt_cache_key)
+    expect(pref_disabled.params).not_to have_key('prompt_cache_key')
+    expect(pref_disabled.metadata[:openrouter_prompt_cache_key_enabled]).to be_nil
+    expect(option_disabled.params).not_to have_key(:prompt_cache_key)
+    expect(option_disabled.params).not_to have_key('prompt_cache_key')
+    expect(option_disabled.metadata[:openrouter_prompt_cache_key_enabled]).to be_nil
+  end
 end
