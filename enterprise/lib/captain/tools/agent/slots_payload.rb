@@ -85,28 +85,20 @@ module Captain::Tools::Agent::SlotsPayload
     fallback_rank = priority_index.size
     entries.sort_by { |item| [priority_index.fetch(item[:resource_id].to_i, fallback_rank), item[:date], item[:name].to_s, item[:resource_id].to_i] }
   end
-  private_class_method :sort_day_entries
 
   def normalized_priority_index(priority_resource_ids)
-    ids = Array(priority_resource_ids).filter_map do |value|
-      number = Integer(value, exception: false)
-      number if number&.positive?
-    end.uniq
-    ids.each_with_index.to_h
+    Array(priority_resource_ids).filter_map { |value| Integer(value, exception: false)&.then { |n| n if n.positive? } }.uniq.each_with_index.to_h
   end
-  private_class_method :normalized_priority_index
 
   def days_count(limit)
     limit.to_i.positive? ? [limit.to_i, MAX_DAYS].min : DEFAULT_DAYS
   end
-  private_class_method :days_count
 
   def row(slot)
     local = local_time(slot)
     { resource_id: slot[:resource_id], name: slot[:resource_name], date: local.strftime('%Y-%m-%d'), minute: minute_of_day(local),
       duration_min: slot[:duration_min] }
   end
-  private_class_method :row
 
   def entry(group)
     minutes = group.pluck(:minute).uniq.sort
@@ -115,7 +107,6 @@ module Captain::Tools::Agent::SlotsPayload
     { resource_id: first[:resource_id], name: first[:name], date: first[:date], times: picked.map { |minute| clock(minute) },
       more: minutes.size - picked.size, duration_min: first[:duration_min] }.compact
   end
-  private_class_method :entry
 
   # The one visit length of the answer, to be said once at the top; nil when the slots differ in length (each entry then keeps its own).
   def shared_duration(slots, payload)
@@ -124,7 +115,6 @@ module Captain::Tools::Agent::SlotsPayload
 
     durations.first if durations.one?
   end
-  private_class_method :shared_duration
 
   def degraded(payload)
     return {} unless payload.dig(:availability, :status) == 'degraded'
@@ -132,7 +122,6 @@ module Captain::Tools::Agent::SlotsPayload
     note = Array(payload[:slots]).empty? ? DEGRADED_NOTE : PARTIAL_DEGRADED_NOTE
     { availability: 'degraded', availability_note: note }
   end
-  private_class_method :degraded
 
   # The start as the clock of the specialist: the slot carries its timezone next to the ISO time.
   def local_time(slot)
@@ -140,15 +129,15 @@ module Captain::Tools::Agent::SlotsPayload
     zone = ActiveSupport::TimeZone[slot[:timezone].to_s]
     zone ? time.in_time_zone(zone) : time
   end
-  private_class_method :local_time
 
   def minute_of_day(time)
     (time.hour * 60) + time.min
   end
-  private_class_method :minute_of_day
 
   def clock(minute)
     format('%<hour>02d:%<minute>02d', hour: minute / 60, minute: minute % 60)
   end
-  private_class_method :clock
+
+  private_class_method :sort_day_entries, :normalized_priority_index, :days_count, :row, :entry,
+                       :shared_duration, :degraded, :local_time, :minute_of_day, :clock
 end

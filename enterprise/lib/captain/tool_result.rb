@@ -294,7 +294,7 @@ class Captain::ToolResult
     end
 
     def render_error(normalized, fallback_message)
-      return serialize_payload(normalized[:data]) if compact_reason_failure?(normalized[:data])
+      return serialize_payload(normalized[:data]) if normalized[:error].blank? && compact_reason_failure?(normalized[:data])
 
       message = normalized[:error].presence || normalized[:message].presence || fallback_message
       message = message.delete_prefix(ERROR_PREFIX).strip if message.is_a?(String)

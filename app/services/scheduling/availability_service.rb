@@ -78,25 +78,13 @@ class Scheduling::AvailabilityService
   def breaks_for_date(date, override)
     return override_breaks(date, override) if override.present?
 
-    active_break_rules.select { |rule| rule.weekday == date.wday }.map do |rule|
+    (@active_break_rules ||= active_rules(resource.break_rules)).select { |rule| rule.weekday == date.wday }.map do |rule|
       [local_time(date, rule.start_minute), local_time(date, rule.end_minute)]
     end
   end
 
-  def active_break_rules
-    @active_break_rules ||= if resource.break_rules.respond_to?(:loaded?) && resource.break_rules.loaded?
-                              resource.break_rules.select(&:active?)
-                            else
-                              resource.break_rules.active.to_a
-                            end
-  end
-
-  def active_work_rules
-    @active_work_rules ||= if resource.work_rules.respond_to?(:loaded?) && resource.work_rules.loaded?
-                             resource.work_rules.select(&:active?)
-                           else
-                             resource.work_rules.active.to_a
-                           end
+  def active_rules(association)
+    association.respond_to?(:loaded?) && association.loaded? ? association.select(&:active?) : association.active.to_a
   end
 
   # The slots of one local date: the grid starts (anchored at the cells of the day, not at the free interval) of each free interval.
@@ -210,7 +198,7 @@ class Scheduling::AvailabilityService
   def local_cells(date, override)
     return [[local_time(date, override.start_minute), local_time(date, override.end_minute)]] if override.present?
 
-    active_work_rules.select { |rule| rule.weekday == date.wday }.map do |rule|
+    (@active_work_rules ||= active_rules(resource.work_rules)).select { |rule| rule.weekday == date.wday }.map do |rule|
       [local_time(date, rule.start_minute), local_time(date, rule.end_minute)]
     end
   end
