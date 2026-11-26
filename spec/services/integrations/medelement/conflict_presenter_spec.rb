@@ -43,7 +43,7 @@ describe Integrations::Medelement::ConflictPresenter do
 
     resolution = described_class.new(conflict: conflict).payload[:contact_resolution]
 
-    expect(resolution).to include(can_merge: false, can_delete_primary: false)
+    expect(resolution).to include(can_merge: false, can_delete_primary: false, can_sync_fields: true, can_refresh_from_medelement: true)
   end
 
   it 'shows the legacy conflicting contact but does not allow destructive actions' do

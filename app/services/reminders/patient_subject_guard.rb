@@ -43,11 +43,16 @@ class Reminders::PatientSubjectGuard
     return Route.new(contact: patient, conversation: nil, kind: :own) if own_number?(appointment, patient)
 
     share = Contacts::SharedPhone.share_of(patient)
-    return if share.blank?
+    return unshared_patient_route(appointment, patient) if share.blank?
     return chatless_route(patient, share, inbox) if appointment.conversation.blank?
 
     holder_route(appointment, patient, share, inbox || appointment.conversation.inbox) || booking_route(appointment)
   end
+
+  def self.unshared_patient_route(appointment, patient)
+    UNROUTABLE if appointment.conversation.blank? && unresolved_phone_conflict_holder?(patient, appointment.contact)
+  end
+  private_class_method :unshared_patient_route
   private_class_method :patient_route
 
   # sc8rv1 round 3 H2c: without a booking chat there is no chat the family number was given in, and the latest chat
@@ -58,7 +63,7 @@ class Reminders::PatientSubjectGuard
   # holder's latest chat on the number. A hidden-number share (nobody holds it) and any other inbox fail closed.
   def self.chatless_route(patient, share, inbox)
     holder = Contacts::SharedPhone.primary_holder(account_id: patient.account_id, phone: share.phone, excluding: [patient.id])
-    return UNROUTABLE if holder.blank?
+    return UNROUTABLE if holder.blank? || unresolved_phone_conflict_holder?(patient, holder)
     return phone_inbox_route(holder, share.phone, inbox) if inbox
 
     conversation = holder_phone_conversation(holder, share.phone)
@@ -207,6 +212,18 @@ class Reminders::PatientSubjectGuard
 
   # The number is still the shared one when it is the communication owner's primary number or one of the owner's chat
   # identities (the owner may chat from the family number while its phone field holds another number).
+  # Unresolved phone_owned_by_another_contact conflicts on chatless MedElement imports fail closed so medical
+  # appointment notices never leak to a stranger before the clinic fixes MedElement or confirms shared usage.
+  def self.unresolved_phone_conflict_holder?(patient, holder)
+    return false if patient.blank? || holder.blank? || patient.id == holder.id
+
+    Integrations::Medelement::SyncConflict
+      .where(account_id: patient.account_id, status: 'open', conflict_type: 'phone_owned_by_another_contact')
+      .exists?(["details ->> 'contact_id' = :patient_id AND details ->> 'conflicting_contact_id' = :holder_id",
+                { patient_id: patient.id.to_s, holder_id: holder.id.to_s }])
+  end
+  private_class_method :unresolved_phone_conflict_holder?
+
   def self.shared_number?(owner, phone_number)
     return false if owner.blank?
     return true if owner.phone_number == phone_number

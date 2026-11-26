@@ -9,17 +9,15 @@ class Integrations::Medelement::PatientsSyncService
     )
   end
 
-  def sync_patient_codes(patient_codes, prefetched_patients: {}, preloaded_contacts: nil, require_verified_card: false)
+  def sync_patient_codes(patient_codes, prefetched_patients: {}, preloaded_contacts: nil, **options)
     codes = Array(patient_codes).filter_map { |code| code.to_s.presence }.uniq
     return {} if codes.empty?
 
     contacts_by_code = preloaded_contacts || preload_contacts_by_patient_code(codes)
+    forced_codes = forced_refresh_codes(options[:force_refresh_codes])
     codes.each_with_object({}) do |patient_code, result|
-      existing = contacts_by_code[patient_code]
-      prefetched = prefetched_patients.key?(patient_code) ? prefetched_patients[patient_code] : :not_prefetched
-      options = { preferred_contact: existing, prefetched_patient: prefetched }
-      options[:require_verified_card] = true if require_verified_card
-      result[patient_code] = resolver.sync_patient!(patient_code, **options)
+      sync_options = patient_sync_options(patient_code, contacts_by_code[patient_code], prefetched_patients, options, forced_codes)
+      result[patient_code] = resolver.sync_patient!(patient_code, **sync_options)
     end
   end
 
@@ -38,4 +36,16 @@ class Integrations::Medelement::PatientsSyncService
   private
 
   attr_reader :account, :resolver
+
+  def forced_refresh_codes(codes)
+    Array(codes).filter_map { |code| code.to_s.presence }.to_set
+  end
+
+  def patient_sync_options(patient_code, existing, prefetched_patients, options, forced_codes)
+    prefetched = prefetched_patients.key?(patient_code) ? prefetched_patients[patient_code] : :not_prefetched
+    sync_options = { preferred_contact: existing, prefetched_patient: prefetched }
+    sync_options[:require_verified_card] = true if options[:require_verified_card]
+    sync_options[:force_refresh] = true if options[:force_refresh] || forced_codes.include?(patient_code)
+    sync_options
+  end
 end
