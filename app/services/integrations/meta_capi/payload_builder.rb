@@ -176,7 +176,6 @@ class Integrations::MetaCapi::PayloadBuilder
     data = {
       currency: deal.currency.presence || default_currency,
       value: (deal.amount_minor.to_i / 100.0).round(2),
-      content_name: deal.title.to_s.truncate(120),
       order_id: "deal_#{deal.id}"
     }
     append_crm_source!(data) unless messaging_ctx[:active]
@@ -189,7 +188,6 @@ class Integrations::MetaCapi::PayloadBuilder
     data = {
       currency: default_currency,
       value: amount,
-      content_name: appointment.service&.name.presence || "Appointment ##{appointment.id}",
       order_id: "appointment_#{appointment.id}"
     }
     append_crm_source!(data) unless messaging_ctx[:active]
