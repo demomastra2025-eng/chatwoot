@@ -6,7 +6,8 @@
 class Telephony::PostEndRedialDetacher
   END_REASON = Telephony::SiblingLegCloser::END_REASON
   PHYSICAL_KEYS = Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS
-  STALE_ROUTE_KEYS = %w[answered_call_ref logical_call_root_ref bridge_call_ref browser_terminal_report original_end_reason].freeze
+  STALE_ROUTE_KEYS = %w[answered_call_ref logical_call_root_ref bridge_call_ref
+                        browser_terminal_report original_end_reason reconciled_from_terminal].freeze
   TERMINAL_EVENT_TYPES = {
     'no_answer' => 'operator_no_answer', 'missed' => 'missed', 'cancelled' => 'caller_hangup',
     'rejected' => 'rejected', 'busy' => 'busy', 'failed' => 'operator_failed'
@@ -62,8 +63,7 @@ class Telephony::PostEndRedialDetacher
 
     def suppressed_post_end_candidates(owner)
       group_legs = owner.logical_group_sessions(window: Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW)
-      (group_legs + answered_ref_candidates(owner)).uniq(&:id)
-                                                   .select { |leg| post_end_redial_candidate?(leg, owner) }
+      (group_legs + answered_ref_candidates(owner)).uniq(&:id).select { |leg| post_end_redial_candidate?(leg, owner) }
                                                    .sort_by { |leg| [session_start(leg) || Time.zone.at(0), leg.id] }
     end
 
@@ -135,7 +135,7 @@ class Telephony::PostEndRedialDetacher
     end
 
     def preserved_terminal_report?(leg, route)
-      route['original_end_reason'].present? || (leg.ended_by.present? && leg.ended_by != 'system')
+      route['original_end_reason'].present? || route['reconciled_from_terminal'] || (leg.ended_by.present? && leg.ended_by != 'system')
     end
 
     def detached_metadata(leg, owner, group_key:, group_ref:)
@@ -145,7 +145,7 @@ class Telephony::PostEndRedialDetacher
         'detached_from_ended_call_ref' => owner.external_call_ref
       )
       route['source'] = 'browser_janus_sip' if route['source'] == END_REASON
-      STALE_ROUTE_KEYS.each { |key| route.delete(key) }
+      route.except!(*STALE_ROUTE_KEYS)
       metadata.except('history_handoff').merge('metadata' => route)
     end
 

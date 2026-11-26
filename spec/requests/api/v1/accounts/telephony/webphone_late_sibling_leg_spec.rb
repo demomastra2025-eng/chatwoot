@@ -350,7 +350,27 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       end
     end
 
-    it 'closes the late repeating-profile leg as answered_by_other_operator with zero fake missed card or callback flag' do
+    def assert_case977_reconciled!(late_leg, winner)
+      expect(late_leg.reload).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator', duration_seconds: 0)
+      expect(logical_key(late_leg)).to eq(logical_key(winner.reload))
+      assert_case977_chat!(winner.conversation.reload)
+      assert_case977_report_and_history!
+    end
+
+    def assert_case977_chat!(conv)
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conv)).to be(false)
+      expect(conv.additional_attributes['last_missed_call_ref']).to be_nil
+      expect(conv.messages.voice_calls.map { |m| m.content_attributes.dig('data', 'status') }).to eq(['completed'])
+    end
+
+    def assert_case977_report_and_history!
+      report = Reports::CallsQuery.new(account: account, params: { from: t0.beginning_of_day.iso8601, to: (t0 + 1.hour).iso8601 }).perform
+      expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+      missed = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20, status: 'no_answer').call
+      expect(missed).to be_empty
+    end
+
+    it 'keeps the +807ms heuristic leg ringing without SIP decline and reconciles it on +923ms no_answer with zero fake missed call' do
       report_initial_ring_group!
       answer_winning_leg!
       winner = leg_session(profiles[2], 'call-51099')
@@ -358,23 +378,16 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       travel_to(late_leg_at) { report_leg(profiles[1], 'call-51102') }
       late_leg = leg_session(profiles[1], 'call-51102')
 
-      expect(logical_key(late_leg)).to eq(logical_key(winner))
-      expect(late_leg).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
-      expect(ActionCable.server).not_to have_broadcast_incoming(late_leg)
+      expect(response.parsed_body['payload']).to include('call_ref' => late_leg.external_call_ref, 'status' => 'ringing')
+      expect(late_leg).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(late_leg)).not_to eq(logical_key(winner))
 
-      travel_to(late_hangup_at) do
-        Telephony::OperatorCallRejectService.new(
-          account: account, user: operators[1], call_ref: late_leg.external_call_ref,
-          status: 'no_answer', reason: 'remote_hangup'
-        ).perform
-      end
+      reject_redial!(1, late_leg, at: late_hangup_at)
+      ingest_delayed_completion!(
+        winner, arrived_at: answered_at + 10.seconds, actual_ended_at: answered_at + 10.seconds, event_key: 'case-977-winner-done'
+      )
 
-      conversation = winner.reload.conversation
-      expect(conversation).to be_present
-      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(false)
-      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
-      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
-      expect(missed_cards).to be_empty
+      assert_case977_reconciled!(late_leg, winner)
     end
 
     it 'reconciles an ungrouped late leg ending with remote_hangup while the sibling call is active' do
@@ -625,25 +638,61 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       assert_preserved_missed_redial!(redial, winner)
     end
 
-    it 'retroactively detaches and restores to ringing an ultra-short +2s redial when Call 1 ended at +1s and hangup arrives at +3s' do
+    def report_leg_with_physical_id(profile, call_id, physical_call_id:)
+      post incoming_path,
+           params: leg_params(profile, call_id).merge(physical_call_id: physical_call_id),
+           headers: auth_headers(profile.user), as: :json
+      expect(response).to have_http_status(:ok), "leg #{call_id} was refused: #{response.body}"
+    end
+
+    it 'keeps an ultra-short +2s redial ringing for operator answer and creates a real missed call on +7s hangup (QA R3 P1)' do
       report_initial_ring_group!
       answer_winning_leg!
       winner = leg_session(profiles[2], 'call-51099')
 
       travel_to(answered_at + 2.seconds) { report_leg(profiles[1], 'call-redial-2s') }
       redial = leg_session(profiles[1], 'call-redial-2s')
-      expect(redial).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
+      expect(response.parsed_body['payload']).to include('call_ref' => redial.external_call_ref, 'status' => 'ringing')
+      expect(redial).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(redial)).not_to eq(logical_key(winner))
+      expect(ActionCable.server).to have_broadcast_incoming(redial, to: operators[1].pubsub_token)
 
       ingest_delayed_completion!(
         winner, arrived_at: answered_at + 3.seconds, actual_ended_at: answered_at + 1.second, event_key: 'delayed-hangup-ultra-1s'
       )
 
       expect(redial.reload).to have_attributes(status: 'ringing', end_reason: nil, ended_at: nil)
-      expect(logical_key(redial)).not_to eq(logical_key(winner.reload))
-      expect(ActionCable.server).to have_broadcast_incoming(redial, to: operators[1].pubsub_token)
-
       reject_redial!(1, redial, at: answered_at + 7.seconds)
       assert_preserved_missed_redial!(redial, winner)
+    end
+
+    it 'lets an operator answer a live +2s redial without physical_call_id before or after Call 1 delayed completion (QA R3 P1)' do
+      report_initial_ring_group!
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+
+      travel_to(answered_at + 2.seconds) { report_leg(profiles[1], 'call-redial-2s-answer') }
+      redial = leg_session(profiles[1], 'call-redial-2s-answer')
+      expect(response.parsed_body['payload']).to include('call_ref' => redial.external_call_ref, 'status' => 'ringing')
+      expect(logical_key(redial)).not_to eq(logical_key(winner))
+
+      travel_to(answered_at + 2.5.seconds) do
+        expect(claim!(1, redial)).to include(claimed: true, user_id: operators[1].id)
+        answer!(1, redial)
+      end
+
+      ingest_delayed_completion!(
+        winner, arrived_at: answered_at + 3.seconds, actual_ended_at: answered_at + 1.second, event_key: 'delayed-hangup-live-answer'
+      )
+      travel_to(answered_at + 12.seconds) { end_call!(1, redial.reload, 'completed') }
+
+      expect(winner.reload.status).to eq('completed')
+      expect(redial.reload.status).to eq('completed')
+      expect(logical_key(redial)).not_to eq(logical_key(winner))
+      report = Reports::CallsQuery.new(
+        account: account, params: { from: t0.beginning_of_day.iso8601, to: (t0 + 1.hour).iso8601 }
+      ).perform
+      expect(report[:summary]).to include(logical_call_count: 2, answered_count: 2, unanswered_count: 0)
     end
 
     it 'retroactively detaches and re-ingests an ultra-short +2s redial whose no_answer arrived at +2.5s before Call 1 hangup at +3s' do
@@ -653,13 +702,80 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
 
       travel_to(answered_at + 2.seconds) { report_leg(profiles[1], 'call-redial-2s-early-reject') }
       redial = leg_session(profiles[1], 'call-redial-2s-early-reject')
+      expect(response.parsed_body['payload']).to include('call_ref' => redial.external_call_ref, 'status' => 'ringing')
       reject_redial!(1, redial, at: answered_at + 2.5.seconds)
+      expect(redial.reload).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator', duration_seconds: 0)
 
       ingest_delayed_completion!(
         winner, arrived_at: answered_at + 3.seconds, actual_ended_at: answered_at + 1.second, event_key: 'delayed-hangup-ultra-early-reject'
       )
 
       assert_preserved_missed_redial!(redial, winner)
+      expect(redial.reload.ended_at).to eq((answered_at + 2.5.seconds).change(usec: 0))
+    end
+
+    it 'immediately closes a confirmed matching physical_call_id late leg while keeping a conflicting physical_call_id ringing' do
+      travel_to(t0) do
+        report_leg_with_physical_id(profiles[0], 'call-phys-0', physical_call_id: 'phys-call-1')
+        report_leg_with_physical_id(profiles[1], 'call-phys-1', physical_call_id: 'phys-call-1')
+        report_leg_with_physical_id(profiles[2], 'call-phys-2', physical_call_id: 'phys-call-1')
+      end
+      winner = leg_session(profiles[2], 'call-phys-2')
+      travel_to(answered_at) do
+        claim!(2, winner)
+        answer!(2, winner)
+      end
+
+      travel_to(answered_at + 6.seconds) { report_leg_with_physical_id(profiles[1], 'call-phys-late', physical_call_id: 'phys-call-1') }
+      late_same = leg_session(profiles[1], 'call-phys-late')
+      expect(late_same).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
+      expect(logical_key(late_same)).to eq(logical_key(winner))
+
+      travel_to(answered_at + 2.seconds) { report_leg_with_physical_id(profiles[1], 'call-phys-other', physical_call_id: 'phys-call-2') }
+      other_call = leg_session(profiles[1], 'call-phys-other')
+      expect(other_call).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(other_call)).not_to eq(logical_key(winner))
+    end
+
+    it 'keeps a +2s repeating-profile redial ringing even when Call 1 was answered within SIBLING_LEG_WINDOW (< 20s)' do
+      report_initial_ring_group!
+      winner = leg_session(profiles[2], 'call-51099')
+      travel_to(t0 + 2.seconds) do
+        claim!(2, winner)
+        answer!(2, winner)
+      end
+
+      travel_to(t0 + 4.seconds) { report_leg(profiles[1], 'call-short-redial-2s') }
+      redial = leg_session(profiles[1], 'call-short-redial-2s')
+      expect(response.parsed_body['payload']).to include('call_ref' => redial.external_call_ref, 'status' => 'ringing')
+      expect(redial).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(redial)).not_to eq(logical_key(winner))
+      travel_to(t0 + 4.seconds) { expect(claim!(1, redial)).to include(claimed: true, user_id: operators[1].id) }
+    end
+
+    it 'destroys any stray ringing voice card created during the 116ms window of Case #977 once no_answer reconciles' do
+      report_initial_ring_group!
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+
+      travel_to(late_leg_at) { report_leg(profiles[1], 'call-51102-ring-card') }
+      late_leg = leg_session(profiles[1], 'call-51102-ring-card')
+      travel_to(late_leg_at + 0.05.seconds) do
+        Telephony::EventsIngestionService.new(
+          payload: {
+            event_key: 'route_lookup:call-51102-ring-card:session_started', account_id: account.id,
+            call_ref: late_leg.external_call_ref, provider: 'beeline', event: 'session_started',
+            status: 'ringing', direction: 'inbound', occurred_at: (late_leg_at + 0.05.seconds).iso8601(3)
+          }
+        ).perform
+      end
+
+      reject_redial!(1, late_leg, at: late_hangup_at)
+      ingest_delayed_completion!(
+        winner, arrived_at: answered_at + 10.seconds, actual_ended_at: answered_at + 10.seconds, event_key: 'case-977-ring-card-done'
+      )
+
+      assert_case977_reconciled!(late_leg, winner)
     end
   end
 end

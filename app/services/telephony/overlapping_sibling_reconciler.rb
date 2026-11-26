@@ -17,7 +17,9 @@ class Telephony::OverlappingSiblingReconciler
       owner_message_id = owner.logical_group_voice_message&.id
 
       updated = update_suppressed_sibling!(sibling, owner, group_key: group_key, group_ref: group_ref)
-      destroyed = destroy_stray_unanswered_voice_message!(sibling, owner_message_id: owner_message_id)
+      destroyed = destroy_stray_unanswered_voice_message!(
+        sibling, owner_message_id: owner_message_id, owner_conversation: owner.conversation
+      )
       cleared = Telephony::MissedCallCallbackTracker.clear_for_suppressed_missed_call!(sibling)
       sibling if [updated, destroyed, cleared].any?
     end
@@ -30,27 +32,29 @@ class Telephony::OverlappingSiblingReconciler
       metadata = (sibling.metadata || {}).deep_dup
       route = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
       route['original_end_reason'] ||= sibling.end_reason if sibling.end_reason.present? && sibling.end_reason != END_REASON
+      route['reconciled_from_terminal'] = true
       route['logical_call_key'] = group_key
       route['call_group_key'] = group_key
       route['logical_call_group_ref'] = group_ref
       route['answered_call_ref'] = owner.external_call_ref
       metadata['metadata'] = route
 
-      sibling.update!(end_reason: END_REASON, metadata: metadata)
+      sibling.update!(end_reason: END_REASON, duration_seconds: 0, metadata: metadata)
       true
     end
 
     def already_reconciled?(sibling, owner, group_key:, group_ref:)
       route = sibling.metadata.to_h['metadata']
       sibling.end_reason.to_s == END_REASON &&
+        sibling.duration_seconds.to_i.zero? &&
         route.is_a?(Hash) &&
         route['logical_call_key'] == group_key &&
         route['logical_call_group_ref'] == group_ref &&
         route['answered_call_ref'] == owner.external_call_ref
     end
 
-    def destroy_stray_unanswered_voice_message!(sibling, owner_message_id:)
-      message = stray_unanswered_voice_message_for(sibling)
+    def destroy_stray_unanswered_voice_message!(sibling, owner_message_id:, owner_conversation: nil)
+      message = stray_unanswered_voice_message_for(sibling, owner_conversation: owner_conversation)
       return false if message.blank? || message.id == owner_message_id
 
       msg_status = Telephony::CallSession.normalize_status(message_data(message)['status'])
@@ -60,11 +64,11 @@ class Telephony::OverlappingSiblingReconciler
       true
     end
 
-    def stray_unanswered_voice_message_for(sibling)
+    def stray_unanswered_voice_message_for(sibling, owner_conversation: nil)
       exact = sibling.exact_voice_message
       return exact if exact.present?
 
-      conversation_voice_message_for_ref(sibling.conversation, sibling.external_call_ref)
+      conversation_voice_message_for_ref(sibling.conversation || owner_conversation, sibling.external_call_ref)
     end
 
     def conversation_voice_message_for_ref(conversation, call_ref)

@@ -167,9 +167,9 @@ RSpec.describe Telephony::SiblingLegGrouping do
       expect(root_leg).to eq(first)
     end
 
-    context 'when an operator already claimed or answered a long-ringing call (Case #977)' do
-      it 'joins the active owned leg even when created_at is older than SIBLING_LEG_WINDOW' do
-        answered = create_leg(
+    context 'when an operator already claimed or answered a call without confirmed physical_call_id (Case #977 / QA R3)' do
+      it 'keeps a post-answer leg beyond SIBLING_LEG_WINDOW separate without physical_call_id so live redials stay ringing' do
+        create_leg(
           'beeline:janus:109:a',
           created_at: now - 44.873.seconds,
           status: 'in_progress',
@@ -177,34 +177,48 @@ RSpec.describe Telephony::SiblingLegGrouping do
           metadata: route(109, group_ref: 'beeline:janus:108:root')
         )
 
-        expect(root_leg(operator_profile_id: 111)).to eq(answered)
+        expect(root_leg(operator_profile_id: 111)).to be_nil
       end
 
-      it 'joins the active owned group even when the late leg repeats a profile already in the group' do
-        answered = create_leg(
-          'beeline:janus:111:a',
-          created_at: now - 44.873.seconds,
+      it 'keeps a repeating-profile leg separate without physical_call_id even when its prior leg in the group already closed' do
+        create_leg(
+          'beeline:janus:109:short-answered',
+          created_at: now - 4.seconds,
           status: 'in_progress',
-          answered_at: now - 0.807.seconds,
-          metadata: route(111, group_ref: 'beeline:janus:108:root')
+          answered_at: now - 2.seconds,
+          metadata: route(109, group_ref: 'beeline:janus:109:short-answered')
+        )
+        create_leg(
+          'beeline:janus:111:short-closed',
+          created_at: now - 4.seconds,
+          status: 'no_answer',
+          ended_at: now - 2.seconds,
+          end_reason: 'answered_by_other_operator',
+          metadata: route(111, group_ref: 'beeline:janus:109:short-answered')
         )
 
-        expect(root_leg(operator_profile_id: 111)).to eq(answered)
+        expect(root_leg(operator_profile_id: 111)).to be_nil
       end
 
-      it 'joins a recently answered leg even when the call rang longer than OWNED_LEG_WINDOW' do
+      it 'joins beyond SIBLING_LEG_WINDOW and for a repeating profile when physical_call_id matches' do
         answered = create_leg(
-          'beeline:janus:109:long-queue',
+          'beeline:janus:111:a',
           created_at: now - 3.minutes,
           status: 'in_progress',
           answered_at: now - 1.second,
-          metadata: route(109, group_ref: 'beeline:janus:109:long-queue')
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 111,
+              'logical_call_group_ref' => 'beeline:janus:108:root',
+              'physical_call_id' => 'phys-call-977'
+            }
+          }
         )
 
-        expect(root_leg(operator_profile_id: 111)).to eq(answered)
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-call-977')).to eq(answered)
       end
 
-      it 'does not merge a late leg into a call that has been in progress for many minutes' do
+      it 'does not merge a late leg into a call that has been in progress for many minutes without physical_call_id' do
         create_leg(
           'beeline:janus:109:old-active',
           created_at: now - 10.minutes,

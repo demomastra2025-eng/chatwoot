@@ -82,5 +82,20 @@ RSpec.describe Telephony::PostEndRedialDetacher do
       expect(detached.first[:terminal_report]).to include('status' => 'no_answer', 'reason' => 'remote_hangup', 'ended_by' => 'user:42')
       expect(leg.reload.logical_call_key).not_to eq(group_key)
     end
+
+    it 'returns :terminal for a leg reconciled from a terminal event even when original_end_reason is blank' do
+      leg = create_suppressed_leg(
+        'beeline:janus:111:reconciled-no-reason',
+        started_at: answered_at + 2.seconds,
+        extra_route: { 'reconciled_from_terminal' => true }
+      )
+      leg.update!(ended_at: answered_at + 2.5.seconds)
+
+      detached = described_class.detach!(owner)
+
+      expect(detached.size).to eq(1)
+      expect(detached.first).to include(session: leg, state: :terminal)
+      expect(detached.first[:terminal_report]).to include('status' => 'no_answer', 'ended_at' => (answered_at + 2.5.seconds).iso8601(3))
+    end
   end
 end
