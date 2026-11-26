@@ -84,8 +84,12 @@ _BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
 )
 _EXPLICIT_PHONE_PATTERNS = _PHONE_PATTERNS[:2]
 _LOCAL_TEN_DIGIT_PHONE_PATTERNS = _PHONE_PATTERNS[2:]
-_PHONE_CONTEXT_LOOKBACK_CHARS = 220
-_PHONE_CONTEXT_TRAILING_COLON_NEWLINE = re.compile(r": *(?:\r?\n) *\Z")
+_PHONE_CONTEXT_LOOKBACK_CHARS = 260
+_PHONE_CONTEXT_TRAILING_COLON_NEWLINE = re.compile(
+    r': *(?:\r?\n) *(?=(?:["\x27«“„(\[] *){0,2}\Z)'
+)
+_PHONE_CONTEXT_OPEN_WRAPPER = r'(?:["\x27«“„(\[]\s*){0,2}'
+_PHONE_CONTEXT_CLOSE_WRAPPER = r'["\x27»”]?'
 _PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
     r"\([а-яёәіңғүұқөһa-z0-9 ,./№#'\u2019—–-]{1,100}\)",
     re.IGNORECASE | re.UNICODE,
@@ -106,7 +110,7 @@ _PHONE_CONTEXT_TRAILING_PURPOSE_PAREN_PATTERN = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_ABBREV_END_PATTERN = re.compile(
-    r"(?:\A|[\W\d_])(?:тел|tel|no|доп|конт|моб|раб|дом|гор)\Z",
+    r"(?:\A|[\W\d_])(?:тел|tel|no|nr|num|ref|doc|ext|доп|конт|моб|раб|дом|гор)\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_NON_PHONE_KEYWORD = re.compile(
@@ -164,55 +168,71 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r"тапсырыс|"
     r"артикул(?:ы)?|"
     r"(?:(?:растау|тапсырыс)\s+)?код(?:ы)?"
-    r")[\s:;,—–№#)-]{0,6}\Z",
+    r")(?:\s+(?:is|are|was|это))?"
+    rf"{_PHONE_CONTEXT_CLOSE_WRAPPER}[\s:;,—–№#)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_TAIL_TOKEN = (
     r"(?:(?:№|#)[0-9а-яёәіңғүұқөһa-z-]{1,20}(?:\.[0-9]{1,8})?|№|#|no\.|"
     r"[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?(?:\.[0-9]{1,8})?)"
 )
-_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/()—–\"«»“”][\s(),/—–\"«»“”]*|\s+|(?=[№#]))"
+_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/&()—–\"«»“”„][\s(),/&—–\"«»“”„]*|\s+|(?=[№#]))"
 _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
     r"телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)?|"
     r"(?:тел|tel)\.?|"
-    r"(?:телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
-    r"домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|"
-    r"запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))"
-    r"\s+номер(?:а|у|ом)?|"
-    r"сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|"
-    r"номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|городского|домашнего|рабочего|"
-    r"ватсап[ае]?|вотсап[ае]?|whatsapp|"
+    r"(?:моб|гор|раб|дом|конт)\.(?:\s+(?:тел\.?|телефон[а-яёәіңғүұқөһ]*|номер[а-яёәіңғүұқөһ]*))?|"
+    r"(?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
+    r"стационарн(?:ый|ого|ому)|домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|"
+    r"основн(?:ой|ого|ому)|прям(?:ой|ого|ому)|запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|"
+    r"дополнительн(?:ый|ого|ому))"
+    r"\s+(?:номер(?:а|у|ом)?|телефон(?:а|у|е|ом|ы)?)|"
+    r"сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|стационарн(?:ый|ого|ому)|"
+    r"домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|"
+    r"номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|городского|стационарного|домашнего|рабочего|личного|"
+    r"основного|прямого|запасного|резервного|экстренного|дополнительного|ватсап[ае]?|вотсап[ае]?|whatsapp|"
     r"для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона)|"
-    r"(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+связи)|"
+    r"(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+связи|"
+    r"мамы|матери|папы|отца|реб[её]нка|сына|дочери|жены|супруги|мужа|супруга|"
+    r"родственника|родителя|родителей|опекуна|представителя|абонента|клиента|пациента)|"
+    r"для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона)|"
     r"контакт(?:а|ы|ов|ный|ного)?|"
     r"(?:пере|по)?звон(?:ите|ить|и|ок)?(?:\s+(?:пожалуйста|мне|нам))?|"
     r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?|"
     r"ватсап[ае]?|вотсап[ае]?|whatsapp|"
-    r"(?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional)\s+)?"
-    r"(?:(?:tele)?phone|contact)(?:\s+number)?|"
-    r"(?:mobile|cell|contact|callback|emergency|work|home|office|personal|backup|additional|my|our)\s+number|"
+    r"(?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional|direct|fixed|city|local)\s+)?"
+    r"(?:(?:tele)?phone|cellphone|landline|(?:land|fixed|direct|phone|contact)\s+line|contact)(?:\s+number)?|"
+    r"(?:mobile|cell|landline|contact|callback|emergency|work|home|office|personal|backup|additional|"
+    r"direct|fixed|city|local|my|our|your)\s+number|"
     r"number\s+for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching)|"
-    r"mobile|cell|"
+    r"for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching)|"
+    r"mobile|cell|landline|cellphone|callback|"
     r"call(?:\s+(?:me|us))?(?:\s+back)?|"
-    r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)"
-    r"\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)|"
+    r"reach(?:\s+(?:me|us))?|"
+    r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|стационарлық|үй|жұмыс|жеке|қосымша|"
+    r"негізгі|резервтік|тікелей|менің|біздің|сіздің)"
+    r"\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|телефон(?:ым|ы|ына|ыңыз|ға)?)|"
     r"байланыс(?:\s+үшін)?|"
-    r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?"
+    r"нөмір(?:ім|іңіз)|"
+    r"қалалық|ұялы|стационарлық|"
+    r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?|"
+    r"хабарлас(?:у|ыңыз)"
     r")"
-    rf"(?:{_PHONE_CONTEXT_SLOT_INDEX}|\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,4}}"
+    rf"(?:{_PHONE_CONTEXT_SLOT_INDEX}|\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,6}}"
     r"(?:"
     r"(?:\s*[:,—–-]\s*|\s+)"
     r"(?:для(?:\s+того,?\s*чтобы)?|чтобы|на\s+случай|"
     r"по|о|об|про|насч[её]т|касательно|относительно|при|"
     r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
-    r"for|about|regarding|concerning|on|to|verifying|checking|confirming)"
-    rf"\s+(?:[(\"«“]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,19}}|"
-    rf"\s+(?:\(\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,15}}"
-    r"\s*(?:\)\s*)?(?:бойынша|үшін|туралы)"
+    r"for|about|regarding|concerning|on|to|verifying|checking|confirming|"
+    r"in\s+case\s+of|related\s+to|with\s+regard\s+to)"
+    rf"\s+(?:[(\"«“„]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,29}}|"
+    r"(?:\s*[:,—–-]\s*|\s+)"
+    rf"(?:[(\"«“„]\s*)?{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,24}}"
+    r"\s*(?:[)\"»”]\s*)?(?:бойынша|үшін|туралы|арналған|тексеруге|растауға|нақтылауға)"
     r")"
-    r"[\s:;,—–\"'»”)-]{1,6}\Z",
+    rf"[\s:;,—–\"'»”)-]{{1,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = re.compile(
@@ -228,6 +248,7 @@ _PHONE_PURPOSE_CLAUSE_SIBLING_BOUNDARY = re.compile(
     r"\s*(?:,|—|–)\s*"
     r"(?:(?:и|а|но|затем|потом|далее|дальше|теперь|сейчас|также|дополнительно|после\s+этого|после\s+чего|"
     r"and|but|then|next|now|also|after\s+that|afterwards?|"
+    r"by\s+the\s+way|btw|кстати|а\s+ещ[её]|айта\s+кетейін|"
     r"содан\s+кейін|одан\s+кейін|кейін|сосын|енді|қазір)(?:\s*,\s*|\s+)){0,2}",
     re.IGNORECASE | re.UNICODE,
 )
@@ -260,7 +281,9 @@ _PHONE_PURPOSE_SEQUENCER_SHIFT = re.compile(
 )
 _PHONE_REINTRO_KEYWORD = re.compile(
     r"(?:\A|[\W\d_])"
-    r"(?:телефон[а-яёәіңғүұқөһ]*|(?:тел|tel)\.|phone|звон[а-яёәіңғүұқөһ]*|набер[а-яёәіңғүұқөһ]*|"
+    r"(?:телефон[а-яёәіңғүұқөһ]*|(?:тел|tel)\.|phone|landline|(?:land|fixed|direct)\s+line|"
+    r"cell(?:phone)?|mobile|звон[а-яёәіңғүұқөһ]*|набер[а-яёәіңғүұқөһ]*|"
+    r"стационарн[а-яёәіңғүұқөһ]*|городск[а-яёәіңғүұқөһ]*|сотов[а-яёәіңғүұқөһ]*|мобильн[а-яёәіңғүұқөһ]*|"
     r"байланыс[а-яёәіңғүұқөһ]*|қоңырау|номер\s+телефона)",
     re.IGNORECASE | re.UNICODE,
 )
@@ -285,11 +308,11 @@ _PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
 )
 _PHONE_PURPOSE_KK_DIRECTIVE_END = re.compile(
     r"(?:айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз)"
-    r"[\s:;,—–\"'»”)-]{0,6}\Z",
+    rf"[\s:;,—–\"'»”)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = re.compile(
-    r"(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–\"'»”)-]{0,6}\Z",
+    rf"(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–\"'»”)-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_PREFIX = re.compile(
@@ -301,41 +324,74 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     r"call(?:\s+(?:me|us))?(?:\s+back)?(?:\s+(?:on|at|to))?(?:\s+(?:number|phone))?|"
     r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?(?:\s+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))?|"
     r"(?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
-    r"домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|"
-    rf"запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))\s+номер(?:а|у|ом)?{_PHONE_CONTEXT_MODIFIERS}|"
+    r"стационарн(?:ый|ого|ому)|домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|"
+    r"основн(?:ой|ого|ому)|прям(?:ой|ого|ому)|запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|"
+    rf"дополнительн(?:ый|ого|ому))\s+номер(?:а|у|ом)?{_PHONE_CONTEXT_MODIFIERS}|"
     r"номер(?:а|у|ом)?\s+(?:"
-    rf"(?:телефона|сотового|мобильного|городского|домашнего|рабочего|ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|"
+    r"(?:телефона|сотового|мобильного|городского|стационарного|домашнего|рабочего|личного|основного|прямого|"
+    rf"запасного|резервного|экстренного|дополнительного|ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона)|(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+связи){_PHONE_CONTEXT_MODIFIERS}|"
     r"(?:мамы|матери|папы|отца|реб[её]нка|сына|дочери|жены|супруги|мужа|супруга|"
-    rf"родственника|родителя|родителей|опекуна|представителя|абонента){_PHONE_CONTEXT_MODIFIERS}"
+    rf"родственника|родителя|родителей|опекуна|представителя|абонента|клиента|пациента){_PHONE_CONTEXT_MODIFIERS}"
     r")|"
-    r"(?:phone|mobile|cell|contact|telephone|callback|emergency|work|home|office|personal|backup|additional|my|our)"
+    rf"для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона){_PHONE_CONTEXT_MODIFIERS}|"
+    r"(?:phone|mobile|cell|landline|contact|telephone|callback|emergency|work|home|office|personal|backup|additional|"
+    r"direct|fixed|city|local|my|our|your)"
     rf"\s+number{_PHONE_CONTEXT_MODIFIERS}|"
     rf"number\s+for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching){_PHONE_CONTEXT_MODIFIERS}|"
+    rf"for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching){_PHONE_CONTEXT_MODIFIERS}|"
     rf"тел{_PHONE_CONTEXT_MODIFIERS}|"
     rf"телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)?{_PHONE_CONTEXT_MODIFIERS}|"
-    r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)"
-    rf"\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?){_PHONE_CONTEXT_MODIFIERS}|"
+    r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|стационарлық|үй|жұмыс|жеке|қосымша|"
+    r"негізгі|резервтік|тікелей|менің|біздің|сіздің)"
+    rf"\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|телефон(?:ым|ы|ына|ыңыз|ға)?){_PHONE_CONTEXT_MODIFIERS}|"
     r"байланыс(?:\s+үшін)?|"
     r"нөмір(?:ім|іңіз)|"
-    r"(?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|"
+    r"қалалық|ұялы|стационарлық|"
+    r"хабарлас(?:у|ыңыз)|"
+    r"(?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|стационарн(?:ый|ого)|домашн(?:ий|его)|"
     r"рабоч(?:ий|его)|контактн(?:ый|ого)|запасн(?:ой|ого)|экстренн(?:ый|ого)|"
     r"резервн(?:ый|ого)|дополнительн(?:ый|ого))"
     r"(?:\s+телефон(?:а|у|е)?)?"
     rf"(?:\s+для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона){_PHONE_CONTEXT_MODIFIERS})?|"
     rf"контакт(?:а|ы|ов|ный|ного)?{_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|wa|"
-    rf"(?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup)\s+)?(?:tele)?phone{_PHONE_CONTEXT_MODIFIERS}|"
+    r"(?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional|direct|fixed|city|local)\s+)?"
+    rf"(?:(?:tele)?phone|cellphone|landline|(?:land|fixed|direct|phone|contact)\s+line){_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:(?:emergency|work|home|personal|backup)\s+)?contact{_PHONE_CONTEXT_MODIFIERS}|"
-    r"tel|mobile"
-    r")(?:\s*(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–-]{0,6}|[\s:;,—–-]{1,6})|"
-    rf"(?:тел|tel)\.{_PHONE_CONTEXT_MODIFIERS}(?:\s*(?:№|#|(?<![^\W\d_])no\.))?[\s:;,—–-]{{0,6}}"
+    r"tel|mobile|cell|landline|cellphone|callback"
+    rf"){_PHONE_CONTEXT_CLOSE_WRAPPER}(?:\s*(?:№|#|(?<![^\W\d_])no\.)[\s:;,—–-]{{0,6}}|[\s:;,—–-]{{1,6}}){_PHONE_CONTEXT_OPEN_WRAPPER}|"
+    rf"(?:тел|tel|моб|гор|раб|дом|конт)\.{_PHONE_CONTEXT_MODIFIERS}{_PHONE_CONTEXT_CLOSE_WRAPPER}"
+    rf"(?:\s*(?:№|#|(?<![^\W\d_])no\.))?[\s:;,—–-]{{0,6}}{_PHONE_CONTEXT_OPEN_WRAPPER}"
     r")\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _EMAIL_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_%+-])[A-Za-z0-9_%+-][A-Za-z0-9._%+-]*@"
     r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])"
+)
+_SIP_URI_HOST_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_%+-])(sips?:)("
+    r"(?:\[PII_PHONE_[0-9A-F]{8}\]|[A-Za-z0-9_%+-][A-Za-z0-9._!~*'()&=$+,\-;?/%]*)"
+    r"@(?:"
+    r"(?:\d{1,3}\.){3}\d{1,3}|"
+    r"\[[0-9A-Fa-f:]+\]|"
+    r"[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*"
+    r")(?::\d{1,5})?)"
+    r"(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_SIP_SCHEME_CHECK = re.compile(r"sips?:", re.IGNORECASE)
+_EXISTING_NAME_FIELD_TOKEN_PATTERN = re.compile(
+    r"\[(?:PII_(?:NAME|PHONE|EMAIL)_[0-9A-F]{8}|IIN_TOKEN_[0-9A-F]{10}|(?:PII|IIN|NAME|PHONE|EMAIL)_[A-Z0-9_]+)\]"
+)
+_EXISTING_NAME_FIELD_TOKEN_SPLIT_PATTERN = re.compile(
+    r"(\[(?:PII_(?:NAME|PHONE|EMAIL)_[0-9A-F]{8}|IIN_TOKEN_[0-9A-F]{10}|(?:PII|IIN|NAME|PHONE|EMAIL)_[A-Z0-9_]+)\])"
+)
+_NAME_FIELD_TOKEN_ONLY_STRIP_PATTERN = re.compile(r"[\s,;:.()\-–—/]+")
+_NAME_SEGMENT_EDGES_PATTERN = re.compile(
+    r"\A([\s,;:.()\-–—/]*)(.*?)([\s,;:.()\-–—/]*)\Z",
+    re.DOTALL,
 )
 _IIN_PATTERN = re.compile(
     r"(?<!\d)(\d{6}[ \t-]?\d{6}|\d{3}[ \t-]\d{3}[ \t-]\d{3}[ \t-]\d{3})(?!\d)"
@@ -447,7 +503,14 @@ _TOOL_RESULT_SKIP_MASK_KEYS: frozenset[str] = frozenset(
         "appointment_id",
     }
 )
-_SIP_AOR_VALUE_PATTERN = re.compile(r"\Asips?:[^\s@]+@[^\s@]+\Z", re.IGNORECASE)
+_SIP_AOR_VALUE_PATTERN = re.compile(
+    r"\Asips?:[A-Za-z0-9._!~*'()&=$+,\-;?/%]+@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*"
+    r"|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?\Z",
+    re.IGNORECASE,
+)
+_CHAT_MESSAGE_ROLES: frozenset[str] = frozenset({"user", "assistant", "system", "tool"})
+_ENTITY_CLASSIFIER_KEYS: tuple[str, ...] = ("kind", "type", "entity_type", "role")
 _NAME_HSPACE = r"[ \t\u00A0\u2000-\u200A\u202F\u205F\u3000]"
 _NAME_TOKEN_SEPARATOR = rf"(?:{_NAME_HSPACE}*,{_NAME_HSPACE}*|{_NAME_HSPACE}+)"
 _MAX_EMBEDDED_JSON_SCAN_ATTEMPTS = 64
@@ -583,10 +646,16 @@ _DOCTOR_RESOURCE_NESTED_WRAPPER_KEYS: frozenset[str] = frozenset(
     }
 )
 _PATIENT_ENTITY_KIND_VALUES: frozenset[str] = frozenset(
-    {"contact", "patient", "client", "customer"}
+    {"contact", "patient", "client", "customer", "caller", "user", "subscriber"}
 )
 _NON_RESOURCE_KIND_VALUES: frozenset[str] = frozenset(
-    {"contact", "patient", "client", "customer", "appointment", "user", "lead"}
+    {
+        "contact", "patient", "client", "customer",
+        "caller", "user", "subscriber", "appointment", "lead",
+    }
+)
+_DOCTOR_ENTITY_KIND_VALUES: frozenset[str] = frozenset(
+    {"resource", "doctor", "specialist", "physician"}
 )
 _PATIENT_OR_CONTACT_INDICATOR_KEYS: frozenset[str] = frozenset(
     {
@@ -1007,6 +1076,8 @@ class VoicePiiSessionVault:
         out = _BARE_GEO_TEN_DIGIT_PHONE_PATTERN.sub(self._replace_contextual_geo_phone, out)
         if "@" in out:
             out = _EMAIL_PATTERN.sub(self._replace_email, out)
+            if "@" in out and _SIP_SCHEME_CHECK.search(out):
+                out = _SIP_URI_HOST_PATTERN.sub(self._replace_sip_uri_host, out)
         for _word_count, _length, pattern, token in self._name_patterns:
             out = pattern.sub(lambda m, tok=token: self._replace_name(m, tok), out)
         return out
@@ -1042,11 +1113,21 @@ class VoicePiiSessionVault:
         return value
 
     @staticmethod
-    def _is_protocol_skip_entry(key_lower: str, value: Any) -> bool:
+    def _is_protocol_skip_entry(
+        key_lower: str,
+        value: Any,
+        *,
+        depth: int = 0,
+        is_patient_contact: bool = False,
+        is_chat_message: bool = False,
+    ) -> bool:
         if (
-            key_lower == "operator_agent_aor"
+            depth == 0
+            and not is_patient_contact
+            and not is_chat_message
+            and key_lower == "operator_agent_aor"
             and isinstance(value, str)
-            and bool(_SIP_AOR_VALUE_PATTERN.match(value.strip()))
+            and bool(_SIP_AOR_VALUE_PATTERN.match(value))
         ):
             return True
         return not isinstance(value, (dict, list)) and key_lower in _TOOL_RESULT_SKIP_MASK_KEYS
@@ -1059,10 +1140,16 @@ class VoicePiiSessionVault:
         _patient_contact: bool = False,
         _doctor_resource: bool = False,
         _protocol_skips: bool = True,
+        _depth: int = 0,
     ) -> Any:
         """Ensure Rails tool results returned to the LLM never expose raw PII."""
         key_lower = _key.strip().lower()
-        if _protocol_skips and self._is_protocol_skip_entry(key_lower, value):
+        if _protocol_skips and self._is_protocol_skip_entry(
+            key_lower,
+            value,
+            depth=_depth,
+            is_patient_contact=_patient_contact,
+        ):
             return value
         if isinstance(value, str):
             if key_lower in _PATIENT_NAME_KEYS or (
@@ -1086,6 +1173,7 @@ class VoicePiiSessionVault:
                     _patient_contact=_patient_contact,
                     _doctor_resource=_doctor_resource,
                     _protocol_skips=_protocol_skips,
+                    _depth=_depth + 1,
                 )
                 for item in value
             ]
@@ -1098,6 +1186,7 @@ class VoicePiiSessionVault:
                 or (not explicit_resource and self._is_generic_person_name_dict(value))
             )
             is_doctor_resource = not is_patient_contact and explicit_resource
+            is_chat_message = str(value.get("role") or "").strip().lower() in _CHAT_MESSAGE_ROLES
             ref_lower = str(value.get("ref") or "").strip().lower()
             is_resource_ref = ref_lower.startswith("resource:")
             is_patient_ref = ref_lower.startswith(_PATIENT_REF_PREFIXES)
@@ -1105,7 +1194,13 @@ class VoicePiiSessionVault:
             for k, v in value.items():
                 k_str = str(k)
                 k_lower = k_str.strip().lower()
-                if _protocol_skips and self._is_protocol_skip_entry(k_lower, v):
+                if _protocol_skips and self._is_protocol_skip_entry(
+                    k_lower,
+                    v,
+                    depth=_depth,
+                    is_patient_contact=is_patient_contact,
+                    is_chat_message=is_chat_message,
+                ):
                     result[k] = v
                     continue
                 if isinstance(v, str):
@@ -1135,6 +1230,7 @@ class VoicePiiSessionVault:
                     _patient_contact=child_patient,
                     _doctor_resource=child_doctor,
                     _protocol_skips=_protocol_skips,
+                    _depth=_depth + 1,
                 )
             return result
         return value
@@ -1160,6 +1256,7 @@ class VoicePiiSessionVault:
                     _patient_contact=_patient_contact,
                     _doctor_resource=_doctor_resource,
                     _protocol_skips=False,
+                    _depth=1,
                 )
                 if redacted == parsed:
                     return text
@@ -1195,6 +1292,7 @@ class VoicePiiSessionVault:
                     _patient_contact=patient_ctx,
                     _doctor_resource=doctor_ctx,
                     _protocol_skips=False,
+                    _depth=1,
                 )
                 if redacted == parsed:
                     parts.append(text[idx:end_idx])
@@ -1211,35 +1309,140 @@ class VoicePiiSessionVault:
             parts.append(self._mask_text_with_truncated_json_context(text, pos, length))
         return "".join(parts)
 
+    @classmethod
+    def _decode_json_string_literal(cls, raw_with_quotes: str) -> str:
+        if "\\" not in raw_with_quotes:
+            return raw_with_quotes[1:-1]
+        try:
+            decoded = json.loads(raw_with_quotes)
+            return str(decoded)
+        except (json.JSONDecodeError, ValueError):
+            return cls._decode_json_string_content(raw_with_quotes[1:-1])
+
+    @staticmethod
+    def _decode_json_string_content(raw_content: str) -> str:
+        if "\\" not in raw_content:
+            return raw_content
+        try:
+            decoded = json.loads(f'"{raw_content}"')
+            return str(decoded)
+        except (json.JSONDecodeError, ValueError):
+            unescaped = re.sub(
+                r"\\u([0-9a-fA-F]{4})",
+                lambda m: chr(int(m.group(1), 16)),
+                raw_content,
+            )
+            escape_map = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+            return re.sub(
+                r'\\(["\\/bfnrt])',
+                lambda m: escape_map.get(m.group(1), m.group(1)),
+                unescaped,
+            )
+
+    @staticmethod
+    def _scan_truncated_json_value_bounds(text_slice: str, quote_idx: int) -> tuple[int, int]:
+        i = quote_idx + 1
+        length = len(text_slice)
+        while i < length:
+            ch = text_slice[i]
+            if ch in {'"', "…"}:
+                return (i, i + 1)
+            if ch in {"\n", "\r"}:
+                return (i, i)
+            i += 2 if ch == "\\" else 1
+        return (length, length)
+
+    @classmethod
+    def _next_truncated_json_string_pair(
+        cls, text_slice: str, start: int
+    ) -> tuple[int, int, int, int, int] | None:
+        length = len(text_slice)
+        idx = text_slice.find('"', start)
+        while idx >= 0:
+            key_end = cls._advance_past_json_string(text_slice, idx)
+            if key_end is None:
+                return None
+            colon_idx = key_end
+            while colon_idx < length and text_slice[colon_idx].isspace():
+                colon_idx += 1
+            if colon_idx < length and text_slice[colon_idx] == ":":
+                val_start = colon_idx + 1
+                while val_start < length and text_slice[val_start].isspace():
+                    val_start += 1
+                if val_start < length and text_slice[val_start] == '"':
+                    val_content_end, val_full_end = cls._scan_truncated_json_value_bounds(
+                        text_slice, val_start
+                    )
+                    return (idx, key_end, val_start + 1, val_content_end, val_full_end)
+            idx = text_slice.find('"', key_end)
+        return None
+
     def _mask_text_with_truncated_json_context(
         self, full_text: str, slice_start: int, slice_end: int
     ) -> str:
         text_slice = full_text[slice_start:slice_end]
         if '"' not in text_slice:
             return self.mask_transcript(text_slice)
-        preserved: list[tuple[int, int]] = []
-        for match in _TRUNCATED_JSON_NAME_FIELD_PATTERN.finditer(text_slice):
-            if not self._confirmed_clinic_doctor_name(match.group(2)):
+        actions: list[tuple[int, int, str]] = []
+        pos = 0
+        while True:
+            pair = self._next_truncated_json_string_pair(text_slice, pos)
+            if pair is None:
+                break
+            key_start, key_end, val_content_start, val_content_end, val_full_end = pair
+            pos = val_full_end
+            key_norm = self._decode_json_string_literal(
+                text_slice[key_start:key_end]
+            ).strip().lower()
+            if (
+                key_norm not in _PATIENT_NAME_KEYS
+                and key_norm not in _PATIENT_CONTAINER_NAME_KEYS
+                and key_norm not in _DOCTOR_ROLE_KEYS
+            ):
+                continue
+            decoded_val = self._decode_json_string_content(
+                text_slice[val_content_start:val_content_end]
+            )
+            if not decoded_val.strip():
                 continue
             patient_ctx, doctor_ctx = self._json_context_roles_at(
-                full_text, slice_start + match.start()
+                full_text, slice_start + key_start
             )
+            patient_after, non_doctor_after, doctor_after = self._truncated_object_roles_after(
+                full_text, slice_start + val_full_end
+            )
+            any_doctor = doctor_ctx or doctor_after
+            effective_patient = (
+                patient_ctx
+                or patient_after
+                or (key_norm in _GENERIC_PERSON_NAME_INDICATOR_KEYS and not any_doctor)
+            )
+            effective_doctor = not effective_patient and not non_doctor_after and any_doctor
             if (
-                doctor_ctx
-                and not patient_ctx
-                and not self._truncated_object_has_patient_key_after(
-                    full_text, slice_start + match.end()
+                key_norm in _PATIENT_NAME_KEYS
+                or (effective_patient and key_norm in _PATIENT_CONTAINER_NAME_KEYS)
+            ) and not self._is_token_only_name_value(decoded_val):
+                masked = self._tokenize_patient_name_value(decoded_val)
+                escaped = json.dumps(masked, ensure_ascii=False)[1:-1]
+                replacement = (
+                    text_slice[key_start:val_content_start]
+                    + escaped
+                    + text_slice[val_content_end:val_full_end]
                 )
-            ):
-                preserved.append((match.start(), match.end()))
-        if not preserved:
+                actions.append((key_start, val_full_end, replacement))
+            elif (
+                key_norm in _DOCTOR_ROLE_KEYS
+                or (effective_doctor and key_norm in _PATIENT_CONTAINER_NAME_KEYS)
+            ) and self._confirmed_clinic_doctor_name(decoded_val):
+                actions.append((key_start, val_full_end, text_slice[key_start:val_full_end]))
+        if not actions:
             return self.mask_transcript(text_slice)
         parts: list[str] = []
         cursor = 0
-        for s_start, s_end in preserved:
+        for s_start, s_end, replacement in actions:
             if s_start > cursor:
                 parts.append(self.mask_transcript(text_slice[cursor:s_start]))
-            parts.append(text_slice[s_start:s_end])
+            parts.append(replacement)
             cursor = s_end
         if cursor < len(text_slice):
             parts.append(self.mask_transcript(text_slice[cursor:]))
@@ -1271,7 +1474,8 @@ class VoicePiiSessionVault:
                     next_idx += 1
                 is_key = next_idx < target_idx and text[next_idx] == ":"
                 if stack[-1]["open"] == "{":
-                    cls._apply_json_context_token(stack[-1], text[i + 1 : end_idx - 1], is_key)
+                    decoded_tok = cls._decode_json_string_literal(text[i:end_idx])
+                    cls._apply_json_context_token(stack[-1], decoded_tok, is_key)
                 i = next_idx + 1 if is_key else end_idx
                 continue
             if ch in "{[":
@@ -1323,16 +1527,14 @@ class VoicePiiSessionVault:
         if not frame["expect_value"]:
             return
         key = frame["key"]
-        if key in {"kind", "type", "entity_type"}:
-            if norm == "resource" and not frame["patient"]:
+        if key in _ENTITY_CLASSIFIER_KEYS:
+            if norm in _DOCTOR_ENTITY_KIND_VALUES and not frame["patient"]:
                 frame["doctor"] = True
             elif norm in _PATIENT_ENTITY_KIND_VALUES:
                 frame["patient"] = True
                 frame["doctor"] = False
             elif norm in _NON_RESOURCE_KIND_VALUES:
                 frame["doctor"] = False
-        elif key == "role" and norm in _NON_RESOURCE_KIND_VALUES:
-            frame["doctor"] = False
         elif key == "ref":
             if norm.startswith("resource:"):
                 frame["resource_ref"] = True
@@ -1361,7 +1563,10 @@ class VoicePiiSessionVault:
         return (child_patient, child_doctor)
 
     @classmethod
-    def _truncated_object_has_patient_key_after(cls, text: str, start_idx: int) -> bool:
+    def _truncated_object_roles_after(cls, text: str, start_idx: int) -> tuple[bool, bool, bool]:
+        patient = False
+        non_doctor = False
+        doctor = False
         depth = 0
         i = start_idx
         length = len(text)
@@ -1370,15 +1575,43 @@ class VoicePiiSessionVault:
             if ch == '"':
                 end_idx = cls._advance_past_json_string(text, i)
                 if end_idx is None:
-                    return False
+                    break
                 if depth == 0:
-                    next_idx = end_idx
-                    while next_idx < length and text[next_idx].isspace():
-                        next_idx += 1
-                    if next_idx < length and text[next_idx] == ":":
-                        key = text[i + 1 : end_idx - 1].strip().lower()
-                        if key in _STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS:
-                            return True
+                    colon_idx = end_idx
+                    while colon_idx < length and text[colon_idx].isspace():
+                        colon_idx += 1
+                    if colon_idx < length and text[colon_idx] == ":":
+                        key = cls._decode_json_string_literal(text[i:end_idx]).strip().lower()
+                        if key in _STRICT_PATIENT_CONTACT_INDICATOR_KEYS:
+                            patient = True
+                            non_doctor = True
+                        elif key in _STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS:
+                            non_doctor = True
+                        elif key == "resource_id":
+                            doctor = True
+                        val_start = colon_idx + 1
+                        while val_start < length and text[val_start].isspace():
+                            val_start += 1
+                        if val_start < length and text[val_start] == '"':
+                            val_content_end, val_full_end = cls._scan_truncated_json_value_bounds(
+                                text, val_start
+                            )
+                            val = cls._decode_json_string_content(
+                                text[val_start + 1 : val_content_end]
+                            ).strip().lower()
+                            if key in _ENTITY_CLASSIFIER_KEYS:
+                                if val in _PATIENT_ENTITY_KIND_VALUES:
+                                    patient = True
+                                    non_doctor = True
+                                elif val in _NON_RESOURCE_KIND_VALUES:
+                                    non_doctor = True
+                                elif val in _DOCTOR_ENTITY_KIND_VALUES:
+                                    doctor = True
+                            elif key == "ref" and val.startswith(_PATIENT_REF_PREFIXES):
+                                patient = True
+                                non_doctor = True
+                            i = val_full_end
+                            continue
                 i = end_idx
                 continue
             if ch in "{[":
@@ -1386,9 +1619,9 @@ class VoicePiiSessionVault:
             elif ch in "}]":
                 depth -= 1
                 if depth < 0:
-                    return False
+                    break
             i += 1
-        return False
+        return (patient, non_doctor, doctor)
 
     @staticmethod
     def _next_json_start_index(text: str, start: int) -> int:
@@ -1415,7 +1648,7 @@ class VoicePiiSessionVault:
     def _is_explicit_patient_entity_dict(value: dict[Any, Any]) -> bool:
         return any(
             str(value.get(k) or "").strip().lower() in _PATIENT_ENTITY_KIND_VALUES
-            for k in ("kind", "type", "entity_type")
+            for k in _ENTITY_CLASSIFIER_KEYS
         )
 
     @staticmethod
@@ -1432,7 +1665,7 @@ class VoicePiiSessionVault:
     def _is_strict_patient_or_contact_dict(value: dict[Any, Any]) -> bool:
         if any(
             str(value.get(k) or "").strip().lower() in _NON_RESOURCE_KIND_VALUES
-            for k in ("kind", "type", "entity_type", "role")
+            for k in _ENTITY_CLASSIFIER_KEYS
         ):
             return True
         return any(
@@ -1446,8 +1679,8 @@ class VoicePiiSessionVault:
         if inherited:
             return True
         if any(
-            str(value.get(k) or "").strip().lower() == "resource"
-            for k in ("kind", "type", "entity_type")
+            str(value.get(k) or "").strip().lower() in _DOCTOR_ENTITY_KIND_VALUES
+            for k in _ENTITY_CLASSIFIER_KEYS
         ):
             return True
         return any(str(k).strip().lower() == "resource_id" for k in value)
@@ -1467,16 +1700,13 @@ class VoicePiiSessionVault:
                 if masked != content:
                     message["content"] = masked
             elif isinstance(content, dict):
-                masked_dict = self.mask_tool_result(content)
+                masked_dict = self.mask_tool_result(content, _protocol_skips=False, _depth=1)
                 if masked_dict != content:
                     message["content"] = masked_dict
             elif isinstance(content, list):
-                for part in content:
-                    text = part.get("text") if isinstance(part, dict) else None
-                    if isinstance(text, str) and text:
-                        masked = self._mask_json_or_text(text)
-                        if masked != text:
-                            part["text"] = masked
+                masked_list = self.mask_tool_result(content, _protocol_skips=False, _depth=1)
+                if masked_list != content:
+                    message["content"] = masked_list
 
     def _replace_name(self, match: re.Match[str], token: str) -> str:
         matched = match.group(0)
@@ -1532,15 +1762,45 @@ class VoicePiiSessionVault:
             return self._clinic_doctor_words_match(cleaned)
         return self._exact_clinic_doctor_match(words)
 
+    @staticmethod
+    def _is_token_only_name_value(raw_value: str) -> bool:
+        if not _EXISTING_NAME_FIELD_TOKEN_PATTERN.search(raw_value):
+            return False
+        stripped = _EXISTING_NAME_FIELD_TOKEN_PATTERN.sub("", raw_value)
+        remainder = _NAME_FIELD_TOKEN_ONLY_STRIP_PATTERN.sub("", stripped)
+        return remainder == ""
+
     def _tokenize_patient_name_value(self, raw_value: str) -> str:
+        if not raw_value.strip() or self._is_token_only_name_value(raw_value):
+            return raw_value
+        if _EXISTING_NAME_FIELD_TOKEN_PATTERN.search(raw_value):
+            return self._tokenize_mixed_name_value(raw_value)
         cleaned = " ".join(raw_value.split())
+        return self._tokenize_plain_name_segment(cleaned, raw_fallback=raw_value)
+
+    def _tokenize_mixed_name_value(self, raw_value: str) -> str:
+        parts = _EXISTING_NAME_FIELD_TOKEN_SPLIT_PATTERN.split(raw_value)
+        out: list[str] = []
+        for part in parts:
+            if not part or _EXISTING_NAME_FIELD_TOKEN_PATTERN.fullmatch(part):
+                out.append(part)
+                continue
+            edge_match = _NAME_SEGMENT_EDGES_PATTERN.match(part)
+            if edge_match is None or not edge_match.group(2).strip():
+                out.append(part)
+                continue
+            core = " ".join(edge_match.group(2).split())
+            tokenized = self._tokenize_plain_name_segment(core, raw_fallback=core)
+            out.append(f"{edge_match.group(1)}{tokenized}{edge_match.group(3)}")
+        return "".join(out)
+
+    def _tokenize_plain_name_segment(self, cleaned: str, *, raw_fallback: str) -> str:
         if (
             not cleaned
             or cleaned.lower() in _IGNORED_PATIENT_NAMES
-            or "[PII_" in cleaned
-            or "[IIN_" in cleaned
+            or self._is_token_only_name_value(cleaned)
         ):
-            return raw_value
+            return raw_fallback
         words = _NAME_WORD_PATTERN.findall(cleaned)
         if len(words) >= 2 and re.fullmatch(
             r"[^\W\d_]+(?:-[^\W\d_]+)*(?:\s+[^\W\d_]+(?:-[^\W\d_]+)*)+",
@@ -1794,6 +2054,17 @@ class VoicePiiSessionVault:
             token = self._local_token("EMAIL", canonical)
             self._email_to_token[canonical] = token
         return token
+
+    def _replace_sip_uri_host(self, match: re.Match[str]) -> str:
+        scheme = match.group(1)
+        canonical = match.group(2).strip().lower()
+        if not canonical:
+            return match.group(0)
+        token = self._email_to_token.get(canonical)
+        if token is None:
+            token = self._local_token("EMAIL", canonical)
+            self._email_to_token[canonical] = token
+        return f"{scheme}{token}"
 
 
 class CascadePiiMaskingProcessor(FrameProcessor):

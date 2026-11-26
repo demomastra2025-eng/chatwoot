@@ -67,8 +67,10 @@ module Llm::PiiSessionPseudonymizer
     (?!\d)
   /x
   BARE_GEO_TEN_DIGIT_PHONE_PATTERN = /(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)/
-  PHONE_CONTEXT_LOOKBACK_CHARS = 220
-  PHONE_CONTEXT_TRAILING_COLON_NEWLINE = /: *(?:\r?\n) *\z/
+  PHONE_CONTEXT_LOOKBACK_CHARS = 260
+  PHONE_CONTEXT_TRAILING_COLON_NEWLINE = /: *(?:\r?\n) *(?=(?:["'«“„(\[] *){0,2}\z)/
+  PHONE_CONTEXT_OPEN_WRAPPER = '(?:["\'«“„(\[][[:space:]]*){0,2}'
+  PHONE_CONTEXT_CLOSE_WRAPPER = '["\'»”]?'
   PHONE_CONTEXT_SAFE_PAREN_PATTERN = %r{\([а-яёәіңғүұқөһa-z0-9 ,./№\#'\u2019—–-]{1,100}\)}iu
   PHONE_CONTEXT_PURPOSE_PAREN_PATTERN = /
     \A\([[:space:]]*
@@ -87,7 +89,7 @@ module Llm::PiiSessionPseudonymizer
     (?:уточнение|сверка|проверка|вопросы|verification|check|checking)
     [[:space:]]*\)\z
   /xiu
-  PHONE_CONTEXT_ABBREV_END_PATTERN = /(?:\A|[^[:alpha:]])(?:тел|tel|no|доп|конт|моб|раб|дом|гор)\z/iu
+  PHONE_CONTEXT_ABBREV_END_PATTERN = /(?:\A|[^[:alpha:]])(?:тел|tel|no|nr|num|ref|doc|ext|доп|конт|моб|раб|дом|гор)\z/iu
   PHONE_CONTEXT_NON_PHONE_KEYWORD = /
     (?:\A|[^[:alpha:]])
     (?:
@@ -145,56 +147,73 @@ module Llm::PiiSessionPseudonymizer
       артикул(?:ы)? |
       (?:(?:растау|тапсырыс)[[:space:]]+)?код(?:ы)?
     )
-    [[:space:]:;,—–№\#)-]{0,6}
+    (?:[[:space:]]+(?:is|are|was|это))?
+    #{PHONE_CONTEXT_CLOSE_WRAPPER}[[:space:]:;,—–№\#)-]{0,6}#{PHONE_CONTEXT_OPEN_WRAPPER}
     \z
   /xiu
   PHONE_PURPOSE_TAIL_TOKEN = [
     '(?:(?:№|\#)[0-9а-яёәіңғүұқөһa-z-]{1,20}(?:\.[0-9]{1,8})?|№|\#|no\.|',
     "[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?(?:\\.[0-9]{1,8})?)"
   ].join.freeze
-  PHONE_PURPOSE_TAIL_SEP = '(?:[[:space:]]*[,/()—–"«»“”][[:space:](),/—–"«»“”]*|[[:space:]]+|(?=[№\#]))'
+  PHONE_PURPOSE_TAIL_SEP = '(?:[[:space:]]*[,/&()—–"«»“”„][[:space:](),/&—–"«»“”„]*|[[:space:]]+|(?=[№\#]))'
   PHONE_PURPOSE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
       телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)? |
       (?:тел|tel)\.? |
-      (?:телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
-         домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|
-         запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))
-         [[:space:]]+номер(?:а|у|ом)? |
-      сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому) |
+      (?:моб|гор|раб|дом|конт)\.(?:[[:space:]]+(?:тел\.?|телефон[а-яёәіңғүұқөһ]*|номер[а-яёәіңғүұқөһ]*))? |
+      (?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
+         стационарн(?:ый|ого|ому)|домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|
+         основн(?:ой|ого|ому)|прям(?:ой|ого|ому)|запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|
+         дополнительн(?:ый|ого|ому))
+         [[:space:]]+(?:номер(?:а|у|ом)?|телефон(?:а|у|е|ом|ы)?) |
+      сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|стационарн(?:ый|ого|ому)|
+         домашн(?:ий|его|ему)|рабоч(?:ий|его|ему) |
       номер(?:а|у|ом)?[[:space:]]+(?:
-        телефона|сотового|мобильного|городского|домашнего|рабочего|ватсап[ае]?|вотсап[ае]?|whatsapp |
+        телефона|сотового|мобильного|городского|стационарного|домашнего|рабочего|личного|основного|прямого|
+        запасного|резервного|экстренного|дополнительного|ватсап[ае]?|вотсап[ае]?|whatsapp |
         для[[:space:]]+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+)?(?:связи|звонка|записи|перезвона) |
-        (?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+связи
+        (?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+связи |
+        мамы|матери|папы|отца|реб[её]нка|сына|дочери|жены|супруги|мужа|супруга|
+        родственника|родителя|родителей|опекуна|представителя|абонента|клиента|пациента
       ) |
+      для[[:space:]]+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+)?(?:связи|звонка|записи|перезвона) |
       контакт(?:а|ы|ов|ный|ного)? |
       (?:пере|по)?звон(?:ите|ить|и|ок)?(?:[[:space:]]+(?:пожалуйста|мне|нам))? |
       набер(?:ите|и)(?:[[:space:]]+(?:пожалуйста|мне|нам))? |
       ватсап[ае]?|вотсап[ае]?|whatsapp |
-      (?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional)[[:space:]]+)?
-         (?:(?:tele)?phone|contact)(?:[[:space:]]+number)? |
-      (?:mobile|cell|contact|callback|emergency|work|home|office|personal|backup|additional|my|our)[[:space:]]+number |
+      (?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional|direct|fixed|city|local)[[:space:]]+)?
+         (?:(?:tele)?phone|cellphone|landline|(?:land|fixed|direct|phone|contact)[[:space:]]+line|contact)(?:[[:space:]]+number)? |
+      (?:mobile|cell|landline|contact|callback|emergency|work|home|office|personal|backup|additional|
+         direct|fixed|city|local|my|our|your)[[:space:]]+number |
       number[[:space:]]+for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?|reaching) |
-      mobile|cell |
+      for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?|reaching) |
+      mobile|cell|landline|cellphone|callback |
       call(?:[[:space:]]+(?:me|us))?(?:[[:space:]]+back)? |
-      (?:(?:шұғыл[[:space:]]+)?байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)
-         [[:space:]]+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
+      reach(?:[[:space:]]+(?:me|us))? |
+      (?:(?:шұғыл[[:space:]]+)?байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|стационарлық|үй|жұмыс|жеке|қосымша|
+         негізгі|резервтік|тікелей|менің|біздің|сіздің)
+         [[:space:]]+(?:нөмір(?:ім|і|іңіз|іне|ге)?|телефон(?:ым|ы|ына|ыңыз|ға)?) |
       байланыс(?:[[:space:]]+үшін)? |
-      қоңырау(?:[[:space:]]+шал(?:ыңыз|саңыз|у))?
+      нөмір(?:ім|іңіз) |
+      қалалық|ұялы|стационарлық |
+      қоңырау(?:[[:space:]]+шал(?:ыңыз|саңыз|у))? |
+      хабарлас(?:у|ыңыз)
     )
-    (?:#{PHONE_CONTEXT_SLOT_INDEX}|[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,4}
+    (?:#{PHONE_CONTEXT_SLOT_INDEX}|[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,6}
     (?:
       (?:[[:space:]]*[:,—–-][[:space:]]*|[[:space:]]+)
          (?:для(?:[[:space:]]+того,?[[:space:]]*чтобы)?|чтобы|на[[:space:]]+случай|
             по|о|об|про|насч[её]т|касательно|относительно|при|
             уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|
-            for|about|regarding|concerning|on|to|verifying|checking|confirming)
-         [[:space:]]+(?:[("«“][[:space:]]*)?#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,19} |
-      [[:space:]]+(?:\([[:space:]]*)?#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,15}
-         [[:space:]]*(?:\)[[:space:]]*)?(?:бойынша|үшін|туралы)
+            for|about|regarding|concerning|on|to|verifying|checking|confirming|
+            in[[:space:]]+case[[:space:]]+of|related[[:space:]]+to|with[[:space:]]+regard[[:space:]]+to)
+         [[:space:]]+(?:[("«“„][[:space:]]*)?#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,29} |
+      (?:[[:space:]]*[:,—–-][[:space:]]*|[[:space:]]+)
+         (?:[("«“„][[:space:]]*)?#{PHONE_PURPOSE_TAIL_TOKEN}(?:#{PHONE_PURPOSE_TAIL_SEP}#{PHONE_PURPOSE_TAIL_TOKEN}){0,24}
+         [[:space:]]*(?:[)"»”][[:space:]]*)?(?:бойынша|үшін|туралы|арналған|тексеруге|растауға|нақтылауға)
     )
-    [[:space:]:;,—–"'»”)-]{1,6}
+    [[:space:]:;,—–"'»”)-]{1,6}#{PHONE_CONTEXT_OPEN_WRAPPER}
     \z
   /xiu
   PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = /
@@ -209,6 +228,7 @@ module Llm::PiiSessionPseudonymizer
     [[:space:]]*(?:,|—|–)[[:space:]]*
     (?:(?:и|а|но|затем|потом|далее|дальше|теперь|сейчас|также|дополнительно|после[[:space:]]+этого|после[[:space:]]+чего|
           and|but|then|next|now|also|after[[:space:]]+that|afterwards?|
+          by[[:space:]]+the[[:space:]]+way|btw|кстати|а[[:space:]]+ещ[её]|айта[[:space:]]+кетейін|
           содан[[:space:]]+кейін|одан[[:space:]]+кейін|кейін|сосын|енді|қазір)(?:[[:space:]]*,[[:space:]]*|[[:space:]]+)){0,2}
   /xiu
   PHONE_PURPOSE_SIBLING_LEADING_PREFIX = /
@@ -237,7 +257,9 @@ module Llm::PiiSessionPseudonymizer
   /xiu
   PHONE_REINTRO_KEYWORD = /
     (?:\A|[^[:alpha:]])
-    (?:телефон[а-яёәіңғүұқөһ]*|(?:тел|tel)\.|phone|звон[а-яёәіңғүұқөһ]*|набер[а-яёәіңғүұқөһ]*|
+    (?:телефон[а-яёәіңғүұқөһ]*|(?:тел|tel)\.|phone|landline|(?:land|fixed|direct)[[:space:]]+line|
+       cell(?:phone)?|mobile|звон[а-яёәіңғүұқөһ]*|набер[а-яёәіңғүұқөһ]*|
+       стационарн[а-яёәіңғүұқөһ]*|городск[а-яёәіңғүұқөһ]*|сотов[а-яёәіңғүұқөһ]*|мобильн[а-яёәіңғүұқөһ]*|
        байланыс[а-яёәіңғүұқөһ]*|қоңырау|номер[[:space:]]+телефона)
   /xiu
   PHONE_PURPOSE_DIRECTIVE_SHIFT = /
@@ -261,9 +283,10 @@ module Llm::PiiSessionPseudonymizer
   /xiu
   PHONE_PURPOSE_KK_DIRECTIVE_END = /
     (?:айтыңыз|көрсетіңіз|енгізіңіз|жіберіңіз|жазыңыз|беріңіз|растаңыз|тексеріңіз)
-    [[:space:]:;,—–"'»”)-]{0,6}\z
+    [[:space:]:;,—–"'»”)-]{0,6}#{PHONE_CONTEXT_OPEN_WRAPPER}\z
   /xiu
-  PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = /(?:№|\#|(?<![[:alpha:]])no\.)[[:space:]:;,—–"'»”)-]{0,6}\z/iu
+  PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN =
+    /(?:№|\#|(?<![[:alpha:]])no\.)[[:space:]:;,—–"'»”)-]{0,6}#{PHONE_CONTEXT_OPEN_WRAPPER}\z/iu
   PHONE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
@@ -274,30 +297,40 @@ module Llm::PiiSessionPseudonymizer
         call(?:[[:space:]]+(?:me|us))?(?:[[:space:]]+back)?(?:[[:space:]]+(?:on|at|to))?(?:[[:space:]]+(?:number|phone))? |
         қоңырау(?:[[:space:]]+шал(?:ыңыз|саңыз|у))?(?:[[:space:]]+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))? |
         (?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
-           домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|
-           запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))
+           стационарн(?:ый|ого|ому)|домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|
+           основн(?:ой|ого|ому)|прям(?:ой|ого|ому)|запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|
+           дополнительн(?:ый|ого|ому))
            [[:space:]]+номер(?:а|у|ом)?#{PHONE_CONTEXT_MODIFIERS} |
         номер(?:а|у|ом)?[[:space:]]+(?:
-          (?:телефона|сотового|мобильного|городского|домашнего|рабочего|ватсап[ае]?|вотсап[ае]?|whatsapp)
+          (?:телефона|сотового|мобильного|городского|стационарного|домашнего|рабочего|личного|основного|прямого|
+             запасного|резервного|экстренного|дополнительного|ватсап[ае]?|вотсап[ае]?|whatsapp)
           #{PHONE_CONTEXT_MODIFIERS} |
           (?:для[[:space:]]+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+)?(?:связи|звонка|записи|перезвона) |
              (?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+связи)
           #{PHONE_CONTEXT_MODIFIERS} |
           (?:мамы|матери|папы|отца|реб[её]нка|сына|дочери|жены|супруги|мужа|супруга|
-             родственника|родителя|родителей|опекуна|представителя|абонента)
+             родственника|родителя|родителей|опекуна|представителя|абонента|клиента|пациента)
           #{PHONE_CONTEXT_MODIFIERS}
         ) |
-        (?:phone|mobile|cell|contact|telephone|callback|emergency|work|home|office|personal|backup|additional|my|our)
+        для[[:space:]]+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))[[:space:]]+)?(?:связи|звонка|записи|перезвона)
+          #{PHONE_CONTEXT_MODIFIERS} |
+        (?:phone|mobile|cell|landline|contact|telephone|callback|emergency|work|home|office|personal|backup|additional|
+           direct|fixed|city|local|my|our|your)
           [[:space:]]+number#{PHONE_CONTEXT_MODIFIERS} |
         number[[:space:]]+for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?|reaching)
           #{PHONE_CONTEXT_MODIFIERS} |
+        for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?|reaching)
+          #{PHONE_CONTEXT_MODIFIERS} |
         тел#{PHONE_CONTEXT_MODIFIERS} |
         телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)?#{PHONE_CONTEXT_MODIFIERS} |
-        (?:(?:шұғыл[[:space:]]+)?байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)
-          [[:space:]]+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)#{PHONE_CONTEXT_MODIFIERS} |
+        (?:(?:шұғыл[[:space:]]+)?байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|стационарлық|үй|жұмыс|жеке|қосымша|
+           негізгі|резервтік|тікелей|менің|біздің|сіздің)
+          [[:space:]]+(?:нөмір(?:ім|і|іңіз|іне|ге)?|телефон(?:ым|ы|ына|ыңыз|ға)?)#{PHONE_CONTEXT_MODIFIERS} |
         байланыс(?:[[:space:]]+үшін)? |
         нөмір(?:ім|іңіз) |
-        (?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|
+        қалалық|ұялы|стационарлық |
+        хабарлас(?:у|ыңыз) |
+        (?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|стационарн(?:ый|ого)|домашн(?:ий|его)|
            рабоч(?:ий|его)|контактн(?:ый|ого)|запасн(?:ой|ого)|экстренн(?:ый|ого)|
            резервн(?:ый|ого)|дополнительн(?:ый|ого))
           (?:[[:space:]]+телефон(?:а|у|е)?)?
@@ -305,18 +338,22 @@ module Llm::PiiSessionPseudonymizer
              #{PHONE_CONTEXT_MODIFIERS})? |
         контакт(?:а|ы|ов|ный|ного)?#{PHONE_CONTEXT_MODIFIERS} |
         (?:ватсап[ае]?|вотсап[ае]?|whatsapp)#{PHONE_CONTEXT_MODIFIERS} | wa |
-        (?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup)[[:space:]]+)?
-           (?:tele)?phone#{PHONE_CONTEXT_MODIFIERS} |
+        (?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional|direct|fixed|city|local)[[:space:]]+)?
+           (?:(?:tele)?phone|cellphone|landline|(?:land|fixed|direct|phone|contact)[[:space:]]+line)#{PHONE_CONTEXT_MODIFIERS} |
         (?:(?:emergency|work|home|personal|backup)[[:space:]]+)?contact#{PHONE_CONTEXT_MODIFIERS} |
-        tel | mobile
+        tel | mobile | cell | landline | cellphone | callback
       )
+      #{PHONE_CONTEXT_CLOSE_WRAPPER}
       (?:
         [[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.)[[:space:]:;,—–-]{0,6} |
         [[:space:]:;,—–-]{1,6}
-      ) |
-      (?:тел|tel)\.#{PHONE_CONTEXT_MODIFIERS}
+      )
+      #{PHONE_CONTEXT_OPEN_WRAPPER} |
+      (?:тел|tel|моб|гор|раб|дом|конт)\.#{PHONE_CONTEXT_MODIFIERS}
+      #{PHONE_CONTEXT_CLOSE_WRAPPER}
       (?:[[:space:]]*(?:№|\#|(?<![[:alpha:]])no\.))?
       [[:space:]:;,—–-]{0,6}
+      #{PHONE_CONTEXT_OPEN_WRAPPER}
     )
     \z
   /xiu
@@ -363,6 +400,25 @@ module Llm::PiiSessionPseudonymizer
     @[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}
     (?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])
   /x
+  SIP_URI_HOST_PATTERN = %r{
+    (?<![A-Za-z0-9_%+-])
+    (sips?:)
+    (
+      (?:\[PII_PHONE_[0-9A-F]{8}\]|[A-Za-z0-9_%+-][A-Za-z0-9._!~*'()&=$+,\-;?/%]*)
+      @(?:
+        (?:\d{1,3}\.){3}\d{1,3} |
+        \[[0-9A-Fa-f:]+\] |
+        [A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*
+      )
+      (?::\d{1,5})?
+    )
+    (?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])
+  }xi
+  EXISTING_NAME_FIELD_TOKEN_PATTERN = /\[(?:PII_(?:NAME|PHONE|EMAIL)_[0-9A-F]{8}|IIN_TOKEN_[0-9A-F]{10}|(?:PII|IIN|NAME|PHONE|EMAIL)_[A-Z0-9_]+)\]/
+  EXISTING_NAME_FIELD_TOKEN_SPLIT_PATTERN = /(#{EXISTING_NAME_FIELD_TOKEN_PATTERN})/
+  EXISTING_NAME_FIELD_TOKEN_EXACT_PATTERN = /\A#{EXISTING_NAME_FIELD_TOKEN_PATTERN}\z/
+  NAME_FIELD_TOKEN_ONLY_STRIP_PATTERN = %r{[\s,;:.()\-–—/]+}
+  NAME_SEGMENT_EDGES_PATTERN = %r{\A([\s,;:.()\-–—/]*)(.*?)([\s,;:.()\-–—/]*)\z}m
 
   KAZAKH_SUFFIX_STRIP_PATTERN = /
     (?:дың|дің|тың|тің|ның|нің|нда|нде|нан|нен|дан|ден|тан|тен|мен|бен|пен|
@@ -665,9 +721,42 @@ module Llm::PiiSessionPseudonymizer
     imported
   end
 
+  def token_only_name_value?(raw_value)
+    safe = safe_utf8_text(raw_value.to_s)
+    return false unless safe.match?(EXISTING_NAME_FIELD_TOKEN_PATTERN)
+
+    remainder = safe.gsub(EXISTING_NAME_FIELD_TOKEN_PATTERN, '').gsub(NAME_FIELD_TOKEN_ONLY_STRIP_PATTERN, '')
+    remainder.empty?
+  end
+
   def tokenize_name(raw_value)
-    cleaned = safe_utf8_text(raw_value.to_s).squish
-    return raw_value if !active? || skip_name_tokenization?(cleaned)
+    return raw_value unless active?
+
+    safe = safe_utf8_text(raw_value.to_s)
+    return raw_value if safe.strip.blank? || token_only_name_value?(safe)
+    return tokenize_mixed_name_value(safe) if safe.match?(EXISTING_NAME_FIELD_TOKEN_PATTERN)
+
+    tokenize_plain_name_segment(safe.squish, raw_fallback: raw_value)
+  end
+
+  def tokenize_mixed_name_value(safe)
+    safe.split(EXISTING_NAME_FIELD_TOKEN_SPLIT_PATTERN).map do |part|
+      next part if part.empty? || part.match?(EXISTING_NAME_FIELD_TOKEN_EXACT_PATTERN)
+
+      tokenize_mixed_name_fragment(part)
+    end.join
+  end
+
+  def tokenize_mixed_name_fragment(part)
+    match = NAME_SEGMENT_EDGES_PATTERN.match(part)
+    return part if match.nil? || match[2].strip.empty?
+
+    core = match[2].squish
+    "#{match[1]}#{tokenize_plain_name_segment(core, raw_fallback: core)}#{match[3]}"
+  end
+
+  def tokenize_plain_name_segment(cleaned, raw_fallback:)
+    return raw_fallback if skip_name_tokenization?(cleaned)
 
     scope = current_scope
     words = cleaned.scan(/[[:alpha:]-]+/)
@@ -678,7 +767,7 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def skip_name_tokenization?(cleaned)
-    cleaned.blank? || IGNORED_CONTACT_NAMES.include?(cleaned.downcase) || cleaned.match?(/\[(?:PII|IIN)_/)
+    cleaned.blank? || IGNORED_CONTACT_NAMES.include?(cleaned.downcase) || token_only_name_value?(cleaned)
   end
 
   def multi_word_alpha_name?(cleaned, words)
@@ -705,7 +794,7 @@ module Llm::PiiSessionPseudonymizer
     register_token('EMAIL', canonical, canonical)
   end
 
-  def mask_text(text)
+  def mask_text(text, ignore_clinic_emails: false)
     return text unless active? && text.is_a?(String)
 
     safe = safe_utf8_text(text)
@@ -713,13 +802,13 @@ module Llm::PiiSessionPseudonymizer
 
     scope = current_scope
     out = mask_phones(safe, scope)
-    out = mask_emails(out, scope)
+    out = mask_emails(out, scope, ignore_clinic_emails: ignore_clinic_emails)
     masked = mask_seeded_names(out, scope)
     Llm::PiiShadowAuditor.record_mask_pass!(safe, masked, account_id: scope[:account_id]) if defined?(Llm::PiiShadowAuditor)
     masked
   end
 
-  def redact_text_stateless(text, account_id: nil)
+  def redact_text_stateless(text, account_id: nil, ignore_clinic_emails: false)
     return text unless text.is_a?(String)
 
     safe = safe_utf8_text(text)
@@ -727,7 +816,8 @@ module Llm::PiiSessionPseudonymizer
 
     whitelist = account_id.present? ? clinic_whitelist_for(account_id.to_i) : empty_whitelist
     out = replace_phones(safe, whitelist[:clinic_phones]) { REDACTED_PHONE_PLACEHOLDER }
-    replace_emails(out, whitelist[:clinic_emails]) { REDACTED_EMAIL_PLACEHOLDER }
+    clinic_emails = ignore_clinic_emails ? Set.new : whitelist[:clinic_emails]
+    replace_emails(out, clinic_emails) { REDACTED_EMAIL_PLACEHOLDER }
   end
 
   def unmask_text(text)
@@ -1481,18 +1571,32 @@ module Llm::PiiSessionPseudonymizer
     !clause[0...idx].match?(PHONE_CONTEXT_ABBREV_END_PATTERN)
   end
 
-  def mask_emails(text, scope)
-    replace_emails(text, all_clinic_emails(scope)) { |canonical| register_in_scope(scope, 'EMAIL', canonical, canonical) }
+  def mask_emails(text, scope, ignore_clinic_emails: false)
+    clinic_emails = ignore_clinic_emails ? Set.new : all_clinic_emails(scope)
+    replace_emails(text, clinic_emails) { |canonical| register_in_scope(scope, 'EMAIL', canonical, canonical) }
   end
 
-  def replace_emails(text, clinic_emails)
+  def replace_emails(text, clinic_emails, &)
     return text unless text.include?('@')
 
-    text.gsub(EMAIL_PATTERN) do |match|
+    replaced = text.gsub(EMAIL_PATTERN) do |match|
       canonical = canonical_email(match)
       next match if canonical.blank? || clinic_emails.include?(canonical)
 
       yield(canonical)
+    end
+    replace_sip_uri_hosts(replaced, clinic_emails, &)
+  end
+
+  def replace_sip_uri_hosts(text, clinic_emails)
+    return text unless text.include?('@') && text.match?(/sips?:/i)
+
+    text.gsub(SIP_URI_HOST_PATTERN) do |full|
+      scheme = Regexp.last_match(1)
+      target = Regexp.last_match(2).to_s.strip.downcase
+      next full if target.blank? || clinic_emails.include?(target)
+
+      "#{scheme}#{yield(target)}"
     end
   end
 
@@ -2168,7 +2272,8 @@ module Llm::PiiSessionPseudonymizer
                        :directive_shift_matches_non_phone?, :kk_directive_shift_matches_non_phone?,
                        :phone_context_raw_clause, :normalize_phone_context_clause,
                        :collapse_safe_phone_parentheticals, :trim_phone_context_sentences, :phone_context_sentence_dot?,
-                       :mask_emails, :replace_emails,
+                       :tokenize_mixed_name_value, :tokenize_mixed_name_fragment, :tokenize_plain_name_segment,
+                       :mask_emails, :replace_emails, :replace_sip_uri_hosts,
                        :mask_seeded_names, :excluded_name_match?, :excluded_clinic_doctor_word?,
                        :seeded_name_pattern, :seeded_word_pattern, :special_short_name_pattern,
                        :inflected_cyrillic_word_pattern, :adjectival_cyrillic_surname?, :adjectival_surname_pattern,

@@ -2005,3 +2005,47 @@ def test_long_scheduling_resources_projection_preserves_structured_resources_for
     assert projected["resources"][0]["name"] == "Сарсенов"
     assert projected["truncated"] is True
     assert len(json.dumps(projected, ensure_ascii=False)) <= 2_400
+def test_r15_p1_5_nested_doctor_catalogs_preserve_names_across_all_three_voice_paths() -> None:
+    """QA R15 P1 #5: all 6 large catalog shapes preserve doctor names without [details omitted]."""
+    from app.pipeline.tool_dialogue import _deferred_result_instruction, _late_result_instruction
+
+    doctors = [
+        {
+            "id": idx,
+            "resource_id": 100 + idx,
+            "name": f"Доктор Имя{idx} Фамилия{idx}",
+            "specialty": "Кардиолог",
+            "branch": "Алматы Центр",
+            "description": (
+                "Подробное описание врача, опыт работы более 15 лет, приём пациентов. " * 3
+            ),
+        }
+        for idx in range(1, 51)
+    ]
+    shapes = {
+        "direct": {"resources": doctors, "total_count": 50},
+        "nested_items": {"resources": {"items": doctors, "total_count": 50}},
+        "nested_data": {"resources": {"data": doctors, "total_count": 50}},
+        "nested_results": {"resources": {"results": doctors, "total_count": 50}},
+        "serialized_items": {
+            "resources": {"items": json.dumps(doctors, ensure_ascii=False), "total_count": 50}
+        },
+        "data_resources": {"data": {"resources": doctors, "total_count": 50}},
+    }
+    for shape_name, payload in shapes.items():
+        assert len(json.dumps(payload, ensure_ascii=False)) > 15_000
+
+        projected = _voice_result_projection("search_resources", payload)
+        proj_json = json.dumps(projected, ensure_ascii=False)
+        assert "Доктор Имя1 Фамилия1" in proj_json, shape_name
+        assert "[details omitted]" not in proj_json, shape_name
+
+        for fn in (_late_result_instruction, _deferred_result_instruction):
+            text = fn("search_resources", payload)
+            start = text.find("{")
+            end = text.rfind("}")
+            extracted = text[start : end + 1]
+            parsed = json.loads(extracted)
+            assert isinstance(parsed, dict), shape_name
+            assert "Доктор Имя1 Фамилия1" in extracted, shape_name
+            assert "[details omitted]" not in extracted, shape_name

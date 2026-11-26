@@ -332,4 +332,35 @@ RSpec.describe Llm::OutboundIinRedactor do
       end
     end
   end
+
+  describe 'QA R15 remediation: role contacts, mixed name tokens, truncated JSON, and strict SIP scope' do
+    let(:account) { create(:account) }
+
+    it 'masks role-based patient contacts, mixed token name fields, truncated patient JSON, and invalid or nested SIP AORs' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r15-redactor:#{account.id}") do
+        Llm::PiiSessionPseudonymizer.register_clinic_emails!('info@dostarmed.kz')
+
+        role_contact = described_class.redact_payload({ 'role' => 'contact', 'resource_id' => 7, 'name' => 'Нурлан Садыков' })
+        expect(role_contact['name']).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+
+        mixed = described_class.redact_payload({ 'client_name' => '[NAME_1] Садыков' })
+        expect(mixed['client_name']).to match(/\A\[NAME_1\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+
+        trunc = described_class.redact_payload(
+          { 'content' => '{"resources":[{"resource_id":1,"name":"Алия Нуртаева"}],"patient":{"contact_id":42,"name":"Нурлан Садыков"' }
+        )
+        expect(trunc['content']).to include('Алия Нуртаева')
+        expect(trunc['content']).not_to include('Нурлан')
+        expect(trunc['content']).not_to include('Садыков')
+
+        user_msg = described_class.redact_payload(
+          { 'role' => 'user', 'content' => [{ 'type' => 'text', 'operator_agent_aor' => 'sip:agent@pbx.example.com' }] }
+        )
+        expect(user_msg.dig('content', 0, 'operator_agent_aor')).to include('[PII_EMAIL_')
+
+        public_email_aor = described_class.redact_payload({ 'operator_agent_aor' => 'info@dostarmed.kz' })
+        expect(public_email_aor['operator_agent_aor']).to match(/\A\[PII_EMAIL_[0-9A-F]{8}\]\z/)
+      end
+    end
+  end
 end

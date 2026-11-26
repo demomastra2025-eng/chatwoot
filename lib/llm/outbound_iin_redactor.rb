@@ -17,7 +17,15 @@ module Llm::OutboundIinRedactor
     signature thought_signature input_audio format mime_type media_type
     audio_data image_data media_data content_base64 base64 bytes binary
   ].to_set.freeze
-  SIP_AOR_VALUE_PATTERN = /\Asips?:[^\s@]+@[^\s@]+\z/i
+  SIP_AOR_VALUE_PATTERN = %r{
+    \Asips?:[A-Za-z0-9._!~*'()&=$+,\-;?/%]+@
+    (?:
+      [A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)* |
+      \[[0-9A-Fa-f:]+\]
+    )
+    (?::\d{1,5})?\z
+  }xi
+  CHAT_MESSAGE_ROLES = %w[user assistant system tool].to_set.freeze
   MEDIA_CONTAINER_SKIP_KEYS = %w[input_audio audio].to_set.freeze
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze
   SENSITIVE_HASH_KEY_PATTERN = /\A(?:(?:medelement_)?iin|client_identifier|иин|жсн)\z/i
@@ -57,8 +65,10 @@ module Llm::OutboundIinRedactor
     items data results list records entries rows nodes values
     resource resources specialist specialists doctor doctors physician physicians
   ].to_set.freeze
-  PATIENT_ENTITY_KIND_VALUES = %w[contact patient client customer].to_set.freeze
-  NON_RESOURCE_KIND_VALUES = %w[contact patient client customer appointment user lead].to_set.freeze
+  ENTITY_CLASSIFIER_KEYS = %w[kind type entity_type role].freeze
+  PATIENT_ENTITY_KIND_VALUES = %w[contact patient client customer caller user subscriber].to_set.freeze
+  NON_RESOURCE_KIND_VALUES = %w[contact patient client customer caller user subscriber appointment lead].to_set.freeze
+  DOCTOR_ENTITY_KIND_VALUES = %w[resource doctor specialist physician].to_set.freeze
   STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS = %w[
     contact_id patient_id patient_contact_id client_id customer_id lead_id subscriber_id
     appointment_id conversation_id
@@ -91,7 +101,7 @@ module Llm::OutboundIinRedactor
 
   def redaction_enabled? = true
 
-  def redact_text(text)
+  def redact_text(text, ignore_clinic_emails: false)
     return text unless text.is_a?(String)
 
     safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(text)
@@ -99,9 +109,13 @@ module Llm::OutboundIinRedactor
 
     after_iin = Scheduling::IinValidator.tokenize_or_redact_text(safe)
     if Llm::PiiSessionPseudonymizer.active?
-      Llm::PiiSessionPseudonymizer.mask_text(after_iin)
+      Llm::PiiSessionPseudonymizer.mask_text(after_iin, ignore_clinic_emails: ignore_clinic_emails)
     else
-      Llm::PiiSessionPseudonymizer.redact_text_stateless(after_iin, account_id: resolve_account_id)
+      Llm::PiiSessionPseudonymizer.redact_text_stateless(
+        after_iin,
+        account_id: resolve_account_id,
+        ignore_clinic_emails: ignore_clinic_emails
+      )
     end
   end
 
@@ -115,17 +129,19 @@ module Llm::OutboundIinRedactor
   end
 
   def redact_payload(value)
-    redact_value(value, patient_contact: false, doctor_resource: false, protocol_skips: true)
+    redact_value(value, patient_contact: false, doctor_resource: false, protocol_skips: true, depth: 0)
   end
 
-  def redact_value(value, patient_contact: false, doctor_resource: false, protocol_skips: true)
+  def redact_value(value, patient_contact: false, doctor_resource: false, protocol_skips: true, depth: 0)
     case value
     when String
       redact_json_or_text(value, patient_contact: patient_contact, doctor_resource: doctor_resource)
     when Array
-      value.map { |item| redact_value(item, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: protocol_skips) }
+      value.map do |item|
+        redact_value(item, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: protocol_skips, depth: depth + 1)
+      end
     when Hash
-      redact_hash(value, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: protocol_skips)
+      redact_hash(value, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: protocol_skips, depth: depth)
     else
       value
     end
@@ -150,7 +166,7 @@ module Llm::OutboundIinRedactor
     parsed = parse_json_container(stripped)
     return nil unless parsed
 
-    redacted = redact_value(parsed, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: false)
+    redacted = redact_value(parsed, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: false, depth: 1)
     redacted == parsed ? safe : JSON.generate(redacted)
   end
 
@@ -189,7 +205,7 @@ module Llm::OutboundIinRedactor
   end
 
   def redact_embedded_json_object(parsed, original_slice, patient_contact: false, doctor_resource: false)
-    redacted = redact_value(parsed, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: false)
+    redacted = redact_value(parsed, patient_contact: patient_contact, doctor_resource: doctor_resource, protocol_skips: false, depth: 1)
     redacted == parsed ? original_slice : JSON.generate(redacted)
   end
 
@@ -197,35 +213,123 @@ module Llm::OutboundIinRedactor
     slice = full_text[slice_start...slice_end]
     return redact_text(slice) unless slice.include?('"')
 
-    preserved = collect_truncated_json_doctor_spans(full_text, slice, slice_start)
-    return redact_text(slice) if preserved.empty?
+    actions = collect_truncated_json_name_actions(full_text, slice, slice_start)
+    return redact_text(slice) if actions.empty?
 
-    rebuild_slice_with_preserved_spans(slice, preserved)
+    rebuild_slice_with_actions(slice, actions)
   end
 
-  def collect_truncated_json_doctor_spans(full_text, slice, slice_start)
-    spans = []
+  def collect_truncated_json_name_actions(full_text, slice, slice_start)
+    actions = []
     pos = 0
-    while (match = TRUNCATED_JSON_NAME_FIELD_PATTERN.match(slice, pos))
-      spans << [match.begin(0), match.end(0)] if preserved_truncated_json_doctor?(full_text, slice_start, match)
-      pos = match.end(0)
+    while (pair = next_truncated_json_string_pair(slice, pos))
+      action = truncated_json_pair_action(full_text, slice, slice_start, pair)
+      actions << action if action
+      pos = pair[:val_full_end]
     end
-    spans
+    actions
   end
 
-  def preserved_truncated_json_doctor?(full_text, slice_start, match)
-    return false unless Llm::PiiSessionPseudonymizer.confirmed_clinic_doctor_name?(match[2], account_id: resolve_account_id)
+  def next_truncated_json_string_pair(slice, from)
+    idx = slice.index('"', from)
+    while idx
+      key_end = advance_past_json_string(slice, idx)
+      return nil unless key_end
 
-    patient_ctx, doctor_ctx = json_context_roles_at(full_text, slice_start + match.begin(0))
-    doctor_ctx && !patient_ctx && !truncated_object_has_patient_key_after?(full_text, slice_start + match.end(0))
+      pair = parse_truncated_json_pair_value(slice, idx, key_end)
+      return pair if pair
+
+      idx = slice.index('"', key_end)
+    end
+    nil
   end
 
-  def rebuild_slice_with_preserved_spans(slice, spans)
+  def parse_truncated_json_pair_value(slice, key_start, key_end)
+    colon_idx = skip_json_ws(slice, key_end, slice.length)
+    return nil unless slice[colon_idx] == ':'
+
+    val_start = skip_json_ws(slice, colon_idx + 1, slice.length)
+    return nil unless slice[val_start] == '"'
+
+    val_content_end, val_full_end = scan_truncated_json_value_bounds(slice, val_start)
+    {
+      key_start: key_start, key_end: key_end,
+      val_content_start: val_start + 1, val_content_end: val_content_end, val_full_end: val_full_end
+    }
+  end
+
+  def scan_truncated_json_value_bounds(slice, quote_idx)
+    i = quote_idx + 1
+    while i < slice.length
+      ch = slice[i]
+      return [i, i + 1] if ch == '"'
+      return [i, i + 1] if ch == '…'
+      return [i, i] if ch == "\n" || ch == "\r"
+
+      i += ch == '\\' ? 2 : 1
+    end
+    [slice.length, slice.length]
+  end
+
+  def truncated_json_pair_action(full_text, slice, slice_start, pair)
+    key_norm = decode_json_string_literal(slice[pair[:key_start]...pair[:key_end]]).strip.downcase
+    return nil unless truncated_name_key?(key_norm)
+
+    decoded_val = decode_json_string_content(slice[pair[:val_content_start]...pair[:val_content_end]])
+    return nil if decoded_val.strip.empty?
+
+    roles = truncated_pair_effective_roles(full_text, slice_start, pair, key_norm)
+    build_truncated_name_action(slice, pair, key_norm, decoded_val, roles)
+  end
+
+  def truncated_name_key?(key_norm)
+    key_norm.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) ||
+      key_norm.match?(PATIENT_CONTAINER_NAME_KEY_PATTERN) ||
+      key_norm.match?(DOCTOR_ROLE_KEY_PATTERN)
+  end
+
+  def truncated_pair_effective_roles(full_text, slice_start, pair, key_norm)
+    patient_ctx, doctor_ctx = json_context_roles_at(full_text, slice_start + pair[:key_start])
+    after = truncated_object_roles_after(full_text, slice_start + pair[:val_full_end])
+    any_doctor = doctor_ctx || after[:doctor]
+    effective_patient = patient_ctx || after[:patient] || (GENERIC_PERSON_NAME_INDICATOR_KEYS.include?(key_norm) && !any_doctor)
+    [effective_patient, !effective_patient && !after[:non_doctor] && any_doctor]
+  end
+
+  def build_truncated_name_action(slice, pair, key_norm, decoded_val, roles)
+    effective_patient, effective_doctor = roles
+    if truncated_patient_name_pair?(key_norm, effective_patient, decoded_val)
+      return [pair[:key_start], pair[:val_full_end], masked_truncated_name_segment(slice, pair, decoded_val)]
+    end
+    return nil unless truncated_doctor_name_pair?(key_norm, effective_doctor, decoded_val)
+
+    [pair[:key_start], pair[:val_full_end], slice[pair[:key_start]...pair[:val_full_end]]]
+  end
+
+  def truncated_patient_name_pair?(key_norm, effective_patient, decoded_val)
+    matched = key_norm.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) ||
+              (effective_patient && key_norm.match?(PATIENT_CONTAINER_NAME_KEY_PATTERN))
+    matched && !Llm::PiiSessionPseudonymizer.token_only_name_value?(decoded_val)
+  end
+
+  def truncated_doctor_name_pair?(key_norm, effective_doctor, decoded_val)
+    matched = key_norm.match?(DOCTOR_ROLE_KEY_PATTERN) ||
+              (effective_doctor && key_norm.match?(PATIENT_CONTAINER_NAME_KEY_PATTERN))
+    matched && Llm::PiiSessionPseudonymizer.confirmed_clinic_doctor_name?(decoded_val, account_id: resolve_account_id)
+  end
+
+  def masked_truncated_name_segment(slice, pair, decoded_val)
+    masked = replace_sensitive_patient_name(decoded_val)
+    escaped = JSON.generate(masked)[1...-1]
+    "#{slice[pair[:key_start]...pair[:val_content_start]]}#{escaped}#{slice[pair[:val_content_end]...pair[:val_full_end]]}"
+  end
+
+  def rebuild_slice_with_actions(slice, actions)
     out = +''
     cursor = 0
-    spans.each do |s_start, s_end|
+    actions.each do |s_start, s_end, replacement|
       out << redact_text(slice[cursor...s_start]) if s_start > cursor
-      out << slice[s_start...s_end]
+      out << replacement
       cursor = s_end
     end
     out << redact_text(slice[cursor..]) if cursor < slice.length
@@ -276,10 +380,31 @@ module Llm::OutboundIinRedactor
     end_idx = advance_past_json_string(text, quote_idx)
     return limit if end_idx.nil? || end_idx > limit
 
-    raw = text[(quote_idx + 1)...(end_idx - 1)]
+    decoded = decode_json_string_literal(text[quote_idx...end_idx])
     next_idx = skip_json_ws(text, end_idx, limit)
-    apply_json_context_token(stack.last, raw, text[next_idx] == ':') if stack.last[:open] == '{'
+    apply_json_context_token(stack.last, decoded, text[next_idx] == ':') if stack.last[:open] == '{'
     text[next_idx] == ':' ? next_idx + 1 : end_idx
+  end
+
+  def decode_json_string_literal(raw_with_quotes)
+    return raw_with_quotes[1...-1] unless raw_with_quotes.include?('\\')
+
+    JSON.parse(raw_with_quotes).to_s
+  rescue JSON::ParserError
+    decode_json_string_content(raw_with_quotes[1...-1])
+  end
+
+  def decode_json_string_content(raw_content)
+    return raw_content unless raw_content.include?('\\')
+
+    JSON.parse(%("#{raw_content}")).to_s
+  rescue JSON::ParserError
+    raw_content.gsub(/\\u([0-9a-fA-F]{4})/) { [Regexp.last_match(1).to_i(16)].pack('U') }
+               .gsub(%r{\\(["\\/bfnrt])}) { unescape_json_char(Regexp.last_match(1)) }
+  end
+
+  def unescape_json_char(char)
+    { 'b' => "\b", 'f' => "\f", 'n' => "\n", 'r' => "\r", 't' => "\t" }.fetch(char, char)
   end
 
   def skip_json_ws(text, idx, limit)
@@ -311,12 +436,9 @@ module Llm::OutboundIinRedactor
   end
 
   def apply_json_context_value(frame, norm_val)
-    case frame[:key]
-    when 'kind', 'type', 'entity_type'
+    if ENTITY_CLASSIFIER_KEYS.include?(frame[:key])
       apply_json_kind_value(frame, norm_val)
-    when 'role'
-      frame[:doctor] = false if NON_RESOURCE_KIND_VALUES.include?(norm_val)
-    when 'ref'
+    elsif frame[:key] == 'ref'
       apply_json_ref_value(frame, norm_val)
     end
   end
@@ -327,7 +449,7 @@ module Llm::OutboundIinRedactor
   end
 
   def apply_json_kind_value(frame, norm_val)
-    if norm_val == 'resource' && !frame[:patient]
+    if DOCTOR_ENTITY_KIND_VALUES.include?(norm_val) && !frame[:patient]
       frame[:doctor] = true
     elsif PATIENT_ENTITY_KIND_VALUES.include?(norm_val)
       frame[:patient] = true
@@ -348,25 +470,76 @@ module Llm::OutboundIinRedactor
     [child_patient, !child_patient && doctor_resource_child?(top[:key], frame_ctx)]
   end
 
-  def truncated_object_has_patient_key_after?(text, start_idx)
+  def truncated_object_roles_after(text, start_idx)
+    state = { patient: false, non_doctor: false, doctor: false }
     depth = 0
     i = start_idx
     while i < text.length
-      ch = text[i]
-      if ch == '"'
-        end_idx = advance_past_json_string(text, i)
-        return false unless end_idx
-        return true if depth.zero? && truncated_key_is_patient?(text, i, end_idx)
-
-        i = end_idx
-      else
-        depth += truncated_bracket_delta(ch)
-        return false if depth.negative?
-
-        i += 1
-      end
+      i, depth = step_truncated_roles_scan(text, i, depth, state)
+      break if i.nil? || depth.negative?
     end
-    false
+    state
+  end
+
+  def step_truncated_roles_scan(text, idx, depth, state)
+    char = text[idx]
+    return [idx + 1, depth + truncated_bracket_delta(char)] unless char == '"'
+
+    end_idx = advance_past_json_string(text, idx)
+    return [nil, depth] unless end_idx
+
+    next_idx = depth.zero? ? inspect_truncated_sibling_key(text, idx, end_idx, state) : end_idx
+    [next_idx, depth]
+  end
+
+  def inspect_truncated_sibling_key(text, quote_idx, end_idx, state)
+    colon_idx = skip_json_ws(text, end_idx, text.length)
+    return end_idx unless text[colon_idx] == ':'
+
+    key = decode_json_string_literal(text[quote_idx...end_idx]).strip.downcase
+    apply_truncated_sibling_key(key, state)
+    inspect_truncated_sibling_value(text, colon_idx + 1, key, state)
+  end
+
+  def apply_truncated_sibling_key(key, state)
+    if STRICT_PATIENT_CONTACT_INDICATOR_KEYS.include?(key)
+      state[:patient] = true
+      state[:non_doctor] = true
+    elsif STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS.include?(key)
+      state[:non_doctor] = true
+    elsif key == 'resource_id'
+      state[:doctor] = true
+    end
+  end
+
+  def inspect_truncated_sibling_value(text, after_colon, key, state)
+    val_start = skip_json_ws(text, after_colon, text.length)
+    return after_colon unless text[val_start] == '"'
+
+    val_content_end, val_full_end = scan_truncated_json_value_bounds(text, val_start)
+    val = decode_json_string_content(text[(val_start + 1)...val_content_end]).strip.downcase
+    apply_truncated_sibling_value(key, val, state)
+    val_full_end
+  end
+
+  def apply_truncated_sibling_value(key, val, state)
+    if ENTITY_CLASSIFIER_KEYS.include?(key)
+      apply_truncated_classifier_value(val, state)
+    elsif key == 'ref' && PATIENT_REF_PREFIXES.any? { |prefix| val.start_with?(prefix) }
+      state[:patient] = true
+      state[:non_doctor] = true
+    end
+  end
+
+  def apply_truncated_classifier_value(val, state)
+    if PATIENT_ENTITY_KIND_VALUES.include?(val)
+      state[:patient] = true
+      state[:non_doctor] = true
+    elsif NON_RESOURCE_KIND_VALUES.include?(val)
+      state[:non_doctor] = true
+    elsif DOCTOR_ENTITY_KIND_VALUES.include?(val)
+      state[:doctor] = true
+    end
   end
 
   def truncated_bracket_delta(char)
@@ -374,14 +547,6 @@ module Llm::OutboundIinRedactor
     return -1 if char == '}' || char == ']'
 
     0
-  end
-
-  def truncated_key_is_patient?(text, quote_idx, end_idx)
-    next_idx = skip_json_ws(text, end_idx, text.length)
-    return false unless text[next_idx] == ':'
-
-    key = text[(quote_idx + 1)...(end_idx - 1)].strip.downcase
-    STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS.include?(key)
   end
 
   def next_json_start_index(text, from)
@@ -447,24 +612,35 @@ module Llm::OutboundIinRedactor
     nil
   end
 
-  def redact_hash(hash, patient_contact: false, doctor_resource: false, protocol_skips: true)
+  def redact_hash(hash, patient_contact: false, doctor_resource: false, protocol_skips: true, depth: 0)
     explicit_resource = doctor_resource_hash?(hash, inherited: doctor_resource)
     is_patient_contact = patient_contact ||
                          explicit_patient_entity_hash?(hash) ||
                          strict_patient_contact_entity_hash?(hash) ||
                          (!explicit_resource && generic_person_name_hash?(hash))
-    context = {
+    context = build_hash_context(hash, is_patient_contact, explicit_resource, protocol_skips, depth)
+    hash.each_with_object({}) do |(key, item), copy|
+      copy[key] = redact_hash_entry(key, item, context)
+    end
+  end
+
+  def build_hash_context(hash, is_patient_contact, explicit_resource, protocol_skips, depth)
+    {
       binary_media: binary_media_hash?(hash),
       func_call: function_call_hash?(hash),
       patient_contact: is_patient_contact,
       doctor_resource: !is_patient_contact && explicit_resource,
       resource_ref: resource_ref_hash?(hash),
       patient_ref: patient_ref_hash?(hash),
-      protocol_skips: protocol_skips
+      chat_message: chat_message_hash?(hash),
+      protocol_skips: protocol_skips,
+      depth: depth
     }
-    hash.each_with_object({}) do |(key, item), copy|
-      copy[key] = redact_hash_entry(key, item, context)
-    end
+  end
+
+  def chat_message_hash?(hash)
+    role = (hash['role'] || hash[:role]).to_s.strip.downcase
+    CHAT_MESSAGE_ROLES.include?(role)
   end
 
   def redact_hash_entry(key, item, context)
@@ -477,18 +653,29 @@ module Llm::OutboundIinRedactor
 
     child_patient = child_patient_contact?(key_str, context)
     child_doctor = !child_patient && doctor_resource_child?(key_str, context)
-    redact_value(item, patient_contact: child_patient, doctor_resource: child_doctor, protocol_skips: context[:protocol_skips])
+    redact_value(
+      item,
+      patient_contact: child_patient,
+      doctor_resource: child_doctor,
+      protocol_skips: context[:protocol_skips],
+      depth: context[:depth] + 1
+    )
   end
 
   def protocol_skip_entry?(key_str, item, context)
     return false unless context[:protocol_skips]
 
-    sip_aor_entry?(key_str, item) ||
+    sip_aor_entry?(key_str, item, context) ||
       skip_hash_entry?(key_str, item, binary_media: context[:binary_media], func_call: context[:func_call])
   end
 
-  def sip_aor_entry?(key_str, item)
-    key_str.strip.casecmp?('operator_agent_aor') && item.is_a?(String) && item.strip.match?(SIP_AOR_VALUE_PATTERN)
+  def sip_aor_entry?(key_str, item, context)
+    context[:depth].zero? &&
+      !context[:patient_contact] &&
+      !context[:chat_message] &&
+      key_str.strip.casecmp?('operator_agent_aor') &&
+      item.is_a?(String) &&
+      item.match?(SIP_AOR_VALUE_PATTERN)
   end
 
   def child_patient_contact?(key_str, context)
@@ -506,11 +693,23 @@ module Llm::OutboundIinRedactor
   end
 
   def sensitive_scalar_replacement(key_str, item, patient_contact: false)
+    return replace_non_sip_operator_agent_aor(item) if non_sip_operator_agent_aor?(key_str, item)
     return replace_sensitive_iin(item) if sensitive_iin_entry?(key_str, item)
     return replace_sensitive_phone(item, force_patient: patient_scoped_phone?(key_str, patient_contact)) if sensitive_phone_entry?(key_str, item)
     return replace_sensitive_email(item, force_patient: patient_scoped_email?(key_str, patient_contact)) if sensitive_email_entry?(key_str, item)
 
     replace_sensitive_patient_name(item) if sensitive_patient_name_entry?(key_str, item, patient_contact: patient_contact)
+  end
+
+  def non_sip_operator_agent_aor?(key_str, item)
+    key_str.strip.casecmp?('operator_agent_aor') && item.is_a?(String)
+  end
+
+  def replace_non_sip_operator_agent_aor(item)
+    safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(item)
+    return redact_json_or_text(safe) if json_container_string?(safe.strip)
+
+    redact_text(safe, ignore_clinic_emails: true)
   end
 
   def replace_sensitive_iin(item)
@@ -550,7 +749,21 @@ module Llm::OutboundIinRedactor
   end
 
   def replace_sensitive_patient_name(item)
-    Llm::PiiSessionPseudonymizer.active? ? Llm::PiiSessionPseudonymizer.tokenize_name(item.to_s) : Llm::PiiSessionPseudonymizer::REDACTED_PLACEHOLDER
+    return Llm::PiiSessionPseudonymizer.tokenize_name(item.to_s) if Llm::PiiSessionPseudonymizer.active?
+
+    redact_stateless_patient_name(item.to_s)
+  end
+
+  def redact_stateless_patient_name(raw_value)
+    safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(raw_value)
+    return Llm::PiiSessionPseudonymizer::REDACTED_PLACEHOLDER unless safe.match?(Llm::PiiSessionPseudonymizer::EXISTING_NAME_FIELD_TOKEN_PATTERN)
+
+    safe.split(Llm::PiiSessionPseudonymizer::EXISTING_NAME_FIELD_TOKEN_SPLIT_PATTERN).map do |part|
+      next part if part.empty? || part.match?(Llm::PiiSessionPseudonymizer::EXISTING_NAME_FIELD_TOKEN_EXACT_PATTERN)
+
+      m = Llm::PiiSessionPseudonymizer::NAME_SEGMENT_EDGES_PATTERN.match(part)
+      m.nil? || m[2].strip.empty? ? part : "#{m[1]}#{Llm::PiiSessionPseudonymizer::REDACTED_PLACEHOLDER}#{m[3]}"
+    end.join
   end
 
   def doctor_resource_hash?(hash, inherited: false)
@@ -568,7 +781,7 @@ module Llm::OutboundIinRedactor
   end
 
   def explicit_patient_entity_hash?(hash)
-    %w[kind type entity_type].any? do |k|
+    ENTITY_CLASSIFIER_KEYS.any? do |k|
       PATIENT_ENTITY_KIND_VALUES.include?((hash[k] || hash[k.to_sym]).to_s.strip.downcase)
     end
   end
@@ -587,14 +800,14 @@ module Llm::OutboundIinRedactor
   end
 
   def non_resource_kind?(hash)
-    %w[kind type entity_type role].any? do |k|
+    ENTITY_CLASSIFIER_KEYS.any? do |k|
       NON_RESOURCE_KIND_VALUES.include?((hash[k] || hash[k.to_sym]).to_s.strip.downcase)
     end
   end
 
   def explicit_resource_kind?(hash)
-    %w[kind type entity_type].any? do |k|
-      (hash[k] || hash[k.to_sym]).to_s.strip.casecmp?('resource')
+    ENTITY_CLASSIFIER_KEYS.any? do |k|
+      DOCTOR_ENTITY_KIND_VALUES.include?((hash[k] || hash[k.to_sym]).to_s.strip.downcase)
     end
   end
 
@@ -661,7 +874,7 @@ module Llm::OutboundIinRedactor
     return false unless matched_key
 
     safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(item)
-    safe.strip.present? && safe.exclude?('[PII_')
+    safe.strip.present? && !Llm::PiiSessionPseudonymizer.token_only_name_value?(safe)
   end
 
   def resolve_account_id
@@ -689,19 +902,27 @@ module Llm::OutboundIinRedactor
   end
   private_class_method :redact_value, :redact_json_or_text, :redact_whole_json_string,
                        :redact_embedded_json_text, :collect_embedded_json_segments, :redact_embedded_json_object,
-                       :redact_text_with_truncated_json_context, :collect_truncated_json_doctor_spans,
-                       :preserved_truncated_json_doctor?, :rebuild_slice_with_preserved_spans,
+                       :redact_text_with_truncated_json_context, :collect_truncated_json_name_actions,
+                       :next_truncated_json_string_pair, :parse_truncated_json_pair_value, :scan_truncated_json_value_bounds,
+                       :truncated_json_pair_action, :truncated_name_key?, :truncated_pair_effective_roles,
+                       :build_truncated_name_action, :truncated_patient_name_pair?, :truncated_doctor_name_pair?,
+                       :masked_truncated_name_segment, :rebuild_slice_with_actions,
                        :json_context_roles_at, :advance_json_context_stack, :push_json_context_frame,
-                       :update_json_stack_punctuation, :close_json_context_frame, :consume_json_context_string, :skip_json_ws,
+                       :update_json_stack_punctuation, :close_json_context_frame, :consume_json_context_string,
+                       :decode_json_string_literal, :decode_json_string_content, :unescape_json_char, :skip_json_ws,
                        :apply_json_context_token, :apply_json_context_key, :apply_json_context_value,
                        :apply_json_kind_value, :apply_json_ref_value, :resolve_json_stack_roles,
-                       :truncated_object_has_patient_key_after?, :truncated_bracket_delta, :truncated_key_is_patient?,
+                       :truncated_object_roles_after, :step_truncated_roles_scan, :inspect_truncated_sibling_key, :apply_truncated_sibling_key,
+                       :inspect_truncated_sibling_value, :apply_truncated_sibling_value, :apply_truncated_classifier_value,
+                       :truncated_bracket_delta,
                        :next_json_start_index, :extract_embedded_json_span, :find_balanced_json_end,
                        :advance_past_json_string, :json_bracket_delta, :json_container_string?, :parse_json_container,
-                       :redact_hash, :redact_hash_entry, :protocol_skip_entry?, :sip_aor_entry?,
+                       :redact_hash, :build_hash_context, :chat_message_hash?, :redact_hash_entry, :protocol_skip_entry?, :sip_aor_entry?,
                        :child_patient_contact?, :skip_hash_entry?,
-                       :sensitive_scalar_replacement, :replace_sensitive_iin, :patient_scoped_phone?, :patient_scoped_email?,
+                       :sensitive_scalar_replacement, :non_sip_operator_agent_aor?, :replace_non_sip_operator_agent_aor,
+                       :replace_sensitive_iin, :patient_scoped_phone?, :patient_scoped_email?,
                        :replace_sensitive_phone, :replace_sensitive_email, :replace_sensitive_patient_name,
+                       :redact_stateless_patient_name,
                        :doctor_resource_hash?, :strict_patient_or_contact_hash?, :explicit_patient_entity_hash?,
                        :strict_patient_contact_entity_hash?, :generic_person_name_hash?, :patient_ref_hash?,
                        :non_resource_kind?, :explicit_resource_kind?, :resource_ref_hash?, :doctor_resource_child?,

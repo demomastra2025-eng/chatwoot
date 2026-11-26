@@ -1785,3 +1785,127 @@ def test_r14_p1_4_operator_agent_aor_requires_protocol_origin_and_sip_scheme() -
     top_sips = vault.mask_tool_result({"operator_agent_aor": "sips:101@clinic.kz"})
     assert top_sip["operator_agent_aor"] == "sip:101@clinic.kz"
     assert top_sips["operator_agent_aor"] == "sips:101@clinic.kz"
+@pytest.mark.asyncio
+async def test_r15_p1_1_quoted_and_long_purpose_phones_and_cascade_parity() -> None:
+    """QA R15 P1 #1: mask quoted/wrapped phones and long labels in vault and voice frames."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r15-p1-1",
+        public_phones=["+77272223344"],
+    )
+    should_mask = [
+        "Телефон: «7270000137»",
+        'Телефон: "7270000137"',
+        "Телефон: '7270000137'",
+        "Телефон: (7270000137)",
+        "Телефон:\n«7270000137»",
+        "My landline for checking order no. 77 and confirmation code: 7270000137",
+        "Мой городской для проверки заказа № 77 и кода подтверждения: «7270000137»",
+        "Ұялы телефоным тапсырыс № 77 және растау кодын тексеруге: «7270000137»",
+    ]
+    for sample in should_mask:
+        masked = vault.mask_transcript(sample)
+        assert "7270000137" not in masked, f"leaked in: {sample} -> {masked}"
+        assert "[PII_PHONE_" in masked
+
+    assert vault.mask_transcript("Телефон: «7270000137»").startswith("Телефон: «[PII_PHONE_")
+    assert vault.mask_transcript("Телефон: «7270000137»").endswith("»")
+
+    controls = [
+        "Телефон для проверки записи, теперь продиктуйте номер заказа: 7270000137",
+        "Call for appointment confirmation, now read out your tracking number: 7270000137",
+        "Call me to confirm, by the way my order number is 7270000137",
+        "Номер заказа: «7270000137»",
+        "Телефон клиники: «7272223344»",
+    ]
+    for sample in controls:
+        assert vault.mask_transcript(sample) == sample
+
+    # Verify voice frame masking via CascadePiiMaskingProcessor
+    captured: list[str] = []
+
+    class _Collector(FrameProcessor):
+        async def process_frame(self, frame, direction):
+            await super().process_frame(frame, direction)
+            if isinstance(frame, TranscriptionFrame):
+                captured.append(frame.text)
+            await self.push_frame(frame, direction)
+
+    masker = CascadePiiMaskingProcessor(vault)
+    pipeline = Pipeline([masker, _Collector()])
+    task = PipelineTask(pipeline, enable_rtvi=False)
+    for text in (
+        "Телефон: «7270000137»",
+        "My landline for checking order no. 77 and confirmation code: 7270000137",
+    ):
+        await task.queue_frame(TranscriptionFrame(text=text, user_id="u1", timestamp="0"))
+    await task.queue_frame(EndFrame())
+    await PipelineRunner(handle_sigint=False).run(task)
+    assert len(captured) == 2
+    for text in captured:
+        assert "7270000137" not in text
+        assert "[PII_PHONE_" in text
+
+
+def test_r15_p1_2_3_4_6_roles_mixed_names_truncated_json_and_sip_scope() -> None:
+    """QA R15 P1 #2, #3, #4, #6: role contacts, mixed tokens, truncated JSON, and SIP scope."""
+    vault = VoicePiiSessionVault(session_salt="acc:r15-p1-all")
+
+    for role in ("contact", "patient", "client", "customer", "caller", "user", "subscriber"):
+        fresh = VoicePiiSessionVault(session_salt=f"acc:r15-role-{role}")
+        redacted = fresh.mask_tool_result(
+            {"role": role, "resource_id": 7, "name": "Нурлан Садыков"}
+        )
+        assert "Нурлан" not in redacted["name"]
+        assert "Садыков" not in redacted["name"]
+        assert redacted["name"].count("[PII_NAME_") == 2
+
+    doctor = vault.mask_tool_result({"role": "doctor", "resource_id": 7, "name": "Алия Нуртаева"})
+    assert doctor["name"] == "Алия Нуртаева"
+
+    mixed = vault.mask_tool_result(
+        {"client_name": "[NAME_1] Садыков", "patient_name": "Иван [PII_NAME_1234ABCD]"}
+    )
+    assert mixed["client_name"].startswith("[NAME_1] [PII_NAME_")
+    assert "Садыков" not in mixed["client_name"]
+    assert mixed["patient_name"].endswith(" [PII_NAME_1234ABCD]")
+    assert "Иван" not in mixed["patient_name"]
+    pure = vault.mask_tool_result({"client_name": "[PII_NAME_1234ABCD] [PII_NAME_5678EF01]"})
+    assert pure["client_name"] == "[PII_NAME_1234ABCD] [PII_NAME_5678EF01]"
+
+    trunc_cases = [
+        (
+            '{"resources":[{"resource_id":1,"name":"Алия Нуртаева"}],'
+            '"patient":{"contact_id":42,"name":"Нурлан Садыков"'
+        ),
+        '{"resources":[{"resource_id":1,"name":"Нурлан Садыков","kind":"patient"',
+        '{"resources":[{"resource_id":1,"\u0063ontact_id":99,"name":"Нурлан Садыков"',
+    ]
+    for raw in trunc_cases:
+        fresh = VoicePiiSessionVault(session_salt="acc:r15-trunc")
+        out = fresh.mask_tool_result({"content": raw})["content"]
+        assert "Нурлан" not in out
+        assert "Садыков" not in out
+        assert "[PII_NAME_" in out
+    assert "Алия Нуртаева" in VoicePiiSessionVault(session_salt="acc:r15-trunc").mask_tool_result(
+        {"content": trunc_cases[0]}
+    )["content"]
+
+    nested = vault.mask_tool_result(
+        {
+            "meta": {"operator_agent_aor": "sip:agent@pbx.example.com"},
+            "contacts": [{"operator_agent_aor": "sip:agent@pbx.example.com"}],
+            "role": "user",
+            "content": [{"type": "text", "operator_agent_aor": "sip:agent@pbx.example.com"}],
+            "text": '{"operator_agent_aor":"sip:1001@10.0.0.5"}',
+        }
+    )
+    assert "[PII_EMAIL_" in nested["meta"]["operator_agent_aor"]
+    assert "[PII_EMAIL_" in nested["contacts"][0]["operator_agent_aor"]
+    assert "[PII_EMAIL_" in nested["content"][0]["operator_agent_aor"]
+    assert "10.0.0.5" not in nested["text"]
+    assert "[PII_EMAIL_" in nested["text"]
+
+    invalid_sip = vault.mask_tool_result({"operator_agent_aor": "sip:agent@pbx.example.com>"})
+    assert "[PII_EMAIL_" in invalid_sip["operator_agent_aor"]
+    public_email = vault.mask_tool_result({"operator_agent_aor": "info@dostarmed.kz"})
+    assert "[PII_EMAIL_" in public_email["operator_agent_aor"]

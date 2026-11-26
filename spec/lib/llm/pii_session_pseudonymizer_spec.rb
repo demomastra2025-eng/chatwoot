@@ -1296,4 +1296,108 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(top_sip['operator_agent_aor']).to eq('sip:101@clinic.kz')
     end
   end
+
+  it 'QA R15 P1 #1: masks quoted/wrapped local phones and longer purpose labels while preserving directive shifts and public phones' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r15-p1-1:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272223344')
+
+      wrapped_cases = [
+        'Телефон: «7270000137»',
+        'Телефон: "7270000137"',
+        "Телефон: '7270000137'",
+        'Телефон: (7270000137)',
+        "Телефон:\n«7270000137»",
+        'My landline for checking order no. 77 and confirmation code: 7270000137',
+        'Мой городской для проверки заказа № 77 и кода подтверждения: «7270000137»',
+        'Ұялы телефоным тапсырыс № 77 және растау кодын тексеруге: «7270000137»'
+      ]
+      wrapped_cases.each do |sample|
+        masked = described_class.mask_text(sample)
+        expect(masked).not_to include('7270000137'), "expected masked: #{sample} -> #{masked}"
+        expect(masked).to include('[PII_PHONE_')
+      end
+
+      expect(described_class.mask_text('Телефон: «7270000137»')).to match(/\AТелефон: «\[PII_PHONE_[0-9A-F]{8}\]»\z/)
+
+      controls = [
+        'Телефон для проверки записи, теперь продиктуйте номер заказа: 7270000137',
+        'Call for appointment confirmation, now read out your tracking number: 7270000137',
+        'Call me to confirm, by the way my order number is 7270000137',
+        'Номер заказа: «7270000137»',
+        'Телефон клиники: «7272223344»'
+      ]
+      controls.each do |sample|
+        masked = described_class.mask_text(sample)
+        expect(masked).to eq(sample), "expected unchanged control: #{sample} -> #{masked}"
+      end
+    end
+  end
+
+  it 'QA R15 P1 #2: masks explicit patient/contact role even when resource_id is present while preserving doctors' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r15-p1-2:#{conversation.id}") do
+      %w[contact patient client customer caller user subscriber].each do |role|
+        res = Llm::OutboundIinRedactor.redact_payload({ 'role' => role, 'resource_id' => 7, 'name' => 'Нурлан Садыков' })
+        expect(res['name']).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+      end
+
+      doctor = Llm::OutboundIinRedactor.redact_payload({ 'role' => 'doctor', 'resource_id' => 7, 'name' => 'Алия Нуртаева' })
+      expect(doctor['name']).to eq('Алия Нуртаева')
+    end
+  end
+
+  it 'QA R15 P1 #3: masks plaintext parts in mixed token + name fields while preserving token-only values' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r15-p1-3:#{conversation.id}") do
+      mixed = Llm::OutboundIinRedactor.redact_payload(
+        { 'client_name' => '[NAME_1] Садыков', 'patient_name' => 'Иван [PII_NAME_1234ABCD]' }
+      )
+      expect(mixed['client_name']).to match(/\A\[NAME_1\] \[PII_NAME_[0-9A-F]{8}\]\z/)
+      expect(mixed['patient_name']).to match(/\A\[PII_NAME_[0-9A-F]{8}\] \[PII_NAME_1234ABCD\]\z/)
+
+      pure = Llm::OutboundIinRedactor.redact_payload({ 'client_name' => '[PII_NAME_1234ABCD] [PII_NAME_5678EF01]' })
+      expect(pure['client_name']).to eq('[PII_NAME_1234ABCD] [PII_NAME_5678EF01]')
+    end
+  end
+
+  it 'QA R15 P1 #4: masks unseeded patient names in truncated JSON including lookahead kind and escaped keys' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r15-p1-4:#{conversation.id}") do
+      trunc_cases = [
+        '{"resources":[{"resource_id":1,"name":"Алия Нуртаева"}],"patient":{"contact_id":42,"name":"Нурлан Садыков"',
+        '{"resources":[{"resource_id":1,"name":"Нурлан Садыков","kind":"patient"',
+        '{"resources":[{"resource_id":1,"\u0063ontact_id":99,"name":"Нурлан Садыков"'
+      ]
+      trunc_cases.each do |raw|
+        redacted = Llm::OutboundIinRedactor.redact_payload({ 'content' => raw })['content']
+        expect(redacted).not_to include('Нурлан')
+        expect(redacted).not_to include('Садыков')
+        expect(redacted).to include('[PII_NAME_')
+      end
+
+      first_out = Llm::OutboundIinRedactor.redact_payload({ 'content' => trunc_cases.first })['content']
+      expect(first_out).to include('Алия Нуртаева')
+    end
+  end
+
+  it 'QA R15 P1 #6: restricts SIP exemption to strict top-level protocol AORs and masks IPv4 SIP and clinic emails in operator_agent_aor' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r15-p1-6:#{conversation.id}") do
+      described_class.register_clinic_emails!('info@dostarmed.kz')
+
+      nested_sip = Llm::OutboundIinRedactor.redact_payload(
+        {
+          'meta' => { 'operator_agent_aor' => 'sip:agent@pbx.example.com' },
+          'contacts' => [{ 'operator_agent_aor' => 'sip:agent@pbx.example.com' }],
+          'text' => '{"operator_agent_aor":"sip:1001@10.0.0.5"}'
+        }
+      )
+      expect(nested_sip.dig('meta', 'operator_agent_aor')).to include('[PII_EMAIL_')
+      expect(nested_sip.dig('contacts', 0, 'operator_agent_aor')).to include('[PII_EMAIL_')
+      expect(nested_sip['text']).not_to include('10.0.0.5')
+
+      bad_sip = Llm::OutboundIinRedactor.redact_payload({ 'operator_agent_aor' => 'sip:agent@pbx.example.com>' })
+      expect(bad_sip['operator_agent_aor']).to include('[PII_EMAIL_')
+
+      clinic_in_aor = Llm::OutboundIinRedactor.redact_payload({ 'operator_agent_aor' => 'info@dostarmed.kz' })
+      expect(clinic_in_aor['operator_agent_aor']).to match(/\A\[PII_EMAIL_[0-9A-F]{8}\]\z/)
+      expect(described_class.mask_text('Почта клиники info@dostarmed.kz')).to include('info@dostarmed.kz')
+    end
+  end
 end

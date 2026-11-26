@@ -1833,6 +1833,9 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
             include_stages=False,
         )
     else:
+        structured_resources = _project_doctor_resources(normalized, tool_name=normalized_name)
+        if structured_resources is not None:
+            return structured_resources
         projected = _compact_voice_value(normalized)
 
     if not isinstance(projected, dict):
@@ -1840,10 +1843,6 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
     serialized = json.dumps(projected, ensure_ascii=False, sort_keys=True, default=str)
     if len(serialized) <= VOICE_RESULT_MAX_CHARS:
         return projected
-
-    structured_resources = _project_doctor_resources(normalized)
-    if structured_resources is not None:
-        return structured_resources
 
     return {
         "status": projected.get("status", "ok"),
@@ -1855,12 +1854,39 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
 
 
 _RESOURCE_LIST_KEYS = ("resources", "specialists", "doctors", "physicians")
-_RESOURCE_WRAPPER_KEYS = ("items", "data", "results", "list", "records")
+_RESOURCE_WRAPPER_KEYS = (
+    "items",
+    "data",
+    "results",
+    "list",
+    "records",
+    "entries",
+    "rows",
+    "nodes",
+    "values",
+)
+_RESOURCE_ITEM_SIGNAL_KEYS = frozenset(
+    {
+        "resource_id",
+        "resource_name",
+        "doctor_name",
+        "specialist_name",
+        "specialty",
+        "specialties",
+        "next_available_slot",
+        "available_slots",
+        "slots",
+    }
+)
+_RESOURCE_ITEM_SIGNAL_KINDS = frozenset({"resource", "doctor", "specialist", "physician"})
+_RESOURCE_TOOL_NAME_TOKENS = ("resource", "doctor", "specialist", "physician", "schedul", "slot")
 _RESOURCE_ITEM_FIELDS = (
     "id",
     "resource_id",
     "kind",
     "type",
+    "entity_type",
+    "role",
     "name",
     "full_name",
     "first_name",
@@ -1882,31 +1908,92 @@ _RESOURCE_ITEM_FIELDS = (
 )
 
 
-def _extract_resource_list(result: dict[str, Any]) -> tuple[str, list[Any]] | None:
-    for key in _RESOURCE_LIST_KEYS:
-        val = result.get(key)
-        if isinstance(val, list):
-            return key, val
-        if isinstance(val, dict):
-            for wrap_key in _RESOURCE_WRAPPER_KEYS:
-                if isinstance(val.get(wrap_key), list):
-                    return key, val[wrap_key]
-    for container_key in ("data", "payload"):
-        nested = result.get(container_key)
-        if isinstance(nested, dict):
-            extracted = _extract_resource_list(nested)
-            if extracted is not None:
-                return extracted
+def _unwrap_resource_container(
+    val: Any, *, max_depth: int = 4
+) -> tuple[list[Any], int | None] | None:
+    if max_depth <= 0:
+        return None
+    if isinstance(val, str):
+        stripped = val.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                val = json.loads(stripped)
+            except (TypeError, ValueError):
+                return None
+    if isinstance(val, list):
+        return val, None
+    if isinstance(val, dict):
+        nested_total = val.get("total_count")
+        for wrap_key in _RESOURCE_WRAPPER_KEYS:
+            if wrap_key not in val:
+                continue
+            unwrapped = _unwrap_resource_container(val[wrap_key], max_depth=max_depth - 1)
+            if unwrapped is not None:
+                items, inner_total = unwrapped
+                return items, (inner_total if inner_total is not None else nested_total)
     return None
 
 
-def _project_doctor_resources(result: Any) -> dict[str, Any] | None:
+def _looks_like_resource_items(items: list[Any], *, tool_name: str = "") -> bool:
+    if not items:
+        return False
+    is_resource_tool = any(tok in tool_name for tok in _RESOURCE_TOOL_NAME_TOKENS)
+    for item in items[:5]:
+        if not isinstance(item, dict):
+            continue
+        if any(k in item for k in _RESOURCE_ITEM_SIGNAL_KEYS):
+            return True
+        if any(
+            str(item.get(k) or "").strip().lower() in _RESOURCE_ITEM_SIGNAL_KINDS
+            for k in ("kind", "type", "entity_type", "role")
+        ):
+            return True
+        if is_resource_tool and any(
+            k in item for k in ("name", "full_name", "first_name", "last_name")
+        ):
+            return True
+    return False
+
+
+def _extract_resource_list(
+    result: dict[str, Any], *, tool_name: str = ""
+) -> tuple[str, list[Any], int | None] | None:
+    for key in _RESOURCE_LIST_KEYS:
+        if key not in result:
+            continue
+        unwrapped = _unwrap_resource_container(result[key])
+        if unwrapped is not None:
+            items, nested_total = unwrapped
+            return key, items, nested_total
+    for container_key in ("data", "payload", "result"):
+        nested = result.get(container_key)
+        if isinstance(nested, dict):
+            extracted = _extract_resource_list(nested, tool_name=tool_name)
+            if extracted is not None:
+                return extracted
+            nested_total = nested.get("total_count")
+            for wrap_key in _RESOURCE_WRAPPER_KEYS:
+                if wrap_key not in nested:
+                    continue
+                unwrapped = _unwrap_resource_container(nested[wrap_key])
+                if unwrapped is not None:
+                    items, inner_total = unwrapped
+                    if _looks_like_resource_items(items, tool_name=tool_name):
+                        return (
+                            "resources",
+                            items,
+                            (inner_total if inner_total is not None else nested_total),
+                        )
+    return None
+
+
+def _project_doctor_resources(result: Any, *, tool_name: str = "") -> dict[str, Any] | None:
     if not isinstance(result, dict):
         return None
-    extracted = _extract_resource_list(result)
+    extracted = _extract_resource_list(result, tool_name=tool_name)
     if extracted is None:
         return None
-    list_key, raw_items = extracted
+    list_key, raw_items, nested_total = extracted
     projected_items: list[Any] = []
     for item in raw_items[:12]:
         if not isinstance(item, dict):
@@ -1919,9 +2006,12 @@ def _project_doctor_resources(result: Any) -> dict[str, Any] | None:
         }
         if fields:
             projected_items.append(fields)
+    total_count = result.get("total_count")
+    if total_count is None:
+        total_count = nested_total if nested_total is not None else len(raw_items)
     projected: dict[str, Any] = {
         "status": result.get("status", "ok"),
-        "total_count": result.get("total_count", len(raw_items)),
+        "total_count": total_count,
         "returned_count": len(projected_items),
         list_key: projected_items,
         "truncated": len(projected_items) < len(raw_items),
