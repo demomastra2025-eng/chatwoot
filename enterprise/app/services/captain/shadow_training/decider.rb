@@ -2,7 +2,17 @@
 
 # Both gates use the existing bounded Decisions transport, never a second chat generator.
 class Captain::ShadowTraining::Decider
-  CLOSING = /\A(?:спасибо(?: большое| огромное)?|рахмет|рақмет|ок|okay|ok|до свидания|сау болыңыз)[.!\s]*\z/i
+  SUBSTANTIVE_CACHE_TTL = 6.hours.to_i
+  TRAILING_ACK = '[.,!\s\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z'
+  CLOSING = /\A(?:спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию|буду|приду|придем|придём))?|
+    благодарю(?:\s+вас)?|спс|(?:хорошо|понял(?:а)?|понятно|ясно|отлично|супер)[,\s]+(?:спасибо(?:\s+(?:большое|огромное))?|благодарю)|
+    (?:спасибо|рахмет|рақмет)[,\s]+(?:до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз)|
+    (?:көп|коп|үлкен|улкен)\s+(?:рахмет|рақмет)|(?:рахмет|рақмет)(?:\s+(?:көп|коп|үлкен|улкен|сізге|сизге|келемін|келемин|барамын))?|
+    (?:жақсы|жаксы|түсіндім|тусиндим|жарайды)[,\s]+(?:рахмет|рақмет)|ок|окей|оке|okay|ok|до\s+свидания|до\s+встречи|
+    всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|
+    thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+so\s+much)?|thx|ty|see\s+you|bye|goodbye)#{TRAILING_ACK}/ix
+  PASSIVE_ACK = /\A(?:хорошо|понял(?:а)?|понятно|ясно|ладно|принял(?:а)?|угу|ага|договорились|жақсы|жаксы|түсіндім|тусиндим|
+    түсінікті|тусиникти|жарайды|мақұл|макул|got\s+it|understood|noted|sounds\s+good)#{TRAILING_ACK}/ix
   REACTION_TEXT = /\A(?:отреагировал(?:\(а\)|а)?\b|поставил(?:\(а\)|а)?\s+реакцию\b|понравилось\s+сообщение\b|
                      reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау|супер|класс|круто|ура)[.!?\s]*\z)/ix
   SPAM_OR_LINK = %r{https?://|www\.|\b(?:t\.me|wa\.me|bit\.ly|vk\.cc)/\S+|
@@ -57,13 +67,54 @@ class Captain::ShadowTraining::Decider
     text = message.content.to_s.strip
     return false if non_substantive_prefilter?(message, text)
 
-    clinic_text = last_clinic_text(message)
-    choice = decide(message.conversation, { message: text.first(2000), last_clinic: clinic_text.first(800) }, GATE_CRITERIA)
-    return true if choice == 'prepare'
-    return false if choice == 'veto'
+    cached = cached_substantive(message)
+    return cached unless cached.nil?
 
-    choice == 'skip' && short_client_followup?(text, clinic_text)
+    clinic_text = last_clinic_text(message)
+    if passive_acknowledgement?(text, clinic_text)
+      write_cached_substantive(message, false)
+      return false
+    end
+
+    choice = decide(message.conversation, { message: text.first(2000), last_clinic: clinic_text.first(800) }, GATE_CRITERIA)
+    result = case choice
+             when 'prepare' then true
+             when 'veto' then false
+             else choice == 'skip' && short_client_followup?(text, clinic_text)
+             end
+    write_cached_substantive(message, result)
+    result
   end
+
+  def self.passive_acknowledgement?(text, clinic_text)
+    return false if text.match?(/[?？]/)
+    return false unless text.match?(PASSIVE_ACK)
+
+    !clinic_text.to_s.match?(/[?？]/)
+  end
+  private_class_method :passive_acknowledgement?
+
+  def self.substantive_cache_key(message)
+    return unless message.respond_to?(:id) && message.respond_to?(:account_id) && message.id.present? && message.account_id.present?
+
+    "captain:shadow_training:substantive:#{message.account_id}:#{message.id}"
+  end
+
+  def self.cached_substantive(message)
+    key = substantive_cache_key(message)
+    raw = key.present? ? Redis::Alfred.get(key) : nil
+    raw == '1' if raw.present?
+  rescue StandardError
+    nil
+  end
+
+  def self.write_cached_substantive(message, value)
+    key = substantive_cache_key(message)
+    Redis::Alfred.set(key, value ? '1' : '0', ex: SUBSTANTIVE_CACHE_TTL) if key.present?
+  rescue StandardError
+    nil
+  end
+  private_class_method :substantive_cache_key, :cached_substantive, :write_cached_substantive
 
   def self.last_clinic_text(message)
     message.conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).order(id: :desc).first&.content.to_s

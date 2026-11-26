@@ -136,10 +136,20 @@ class Captain::ShadowTraining::CaptureService
 
   def prefetch_draft(inbound, skip_id:)
     prefetch_id = inbound.shadow_training_prefetch_request_id
-    return if prefetch_id.blank? || prefetch_id == skip_id
+    if prefetch_id.present? && prefetch_id != skip_id
+      record = Captain::ReplySuggestion::RequestStore.fetch_raw(prefetch_id)
+      return record if draft_matches?(record, inbound)
+    end
 
-    record = Captain::ReplySuggestion::RequestStore.fetch_raw(prefetch_id)
-    record if draft_matches?(record, inbound)
+    assignee_background_draft(inbound)
+  end
+
+  def assignee_background_draft(inbound)
+    assignee_id = @message.conversation.assignee_id
+    return if assignee_id.blank? || assignee_id == @message.sender_id
+
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@message.conversation, assignee_id)&.fetch('record', nil)
+    cached if draft_matches?(cached, inbound)
   end
 
   def latest_user_draft(inbound)

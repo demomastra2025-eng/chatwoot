@@ -22,7 +22,9 @@ class CaptainListener < BaseListener
   def prefetch_reply(message)
     return unless message.incoming? && Captain::ShadowTraining::Eligibility.allowed?(message.account)
 
-    Captain::ReplySuggestion::PrefetchJob.perform_later(message.id)
+    Captain::ReplySuggestion::PrefetchJob.set(
+      wait: Captain::ReplySuggestion::PrefetchJob::BURST_DEBOUNCE_SECONDS
+    ).perform_later(message.id)
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][CaptainListener] prefetch skipped: #{e.class}")
   end

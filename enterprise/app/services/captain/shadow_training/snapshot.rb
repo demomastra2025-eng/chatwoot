@@ -3,6 +3,7 @@
 class Captain::ShadowTraining::Snapshot
   MAX_HISTORY = 20
   MAX_TEXT = 4000
+  MAX_FAQ_TEXT = 1200
   MAX_FACTS = 60
   MODE = 'canonical_prompt_without_tools'
   LIMITATIONS = %w[no_tool_choice_evaluation no_live_actions no_availability_snapshot after_reply_facts time_variance
@@ -100,7 +101,7 @@ class Captain::ShadowTraining::Snapshot
 
   def faq(assistant)
     Captain::AssistantResponse.where(account_id: account.id).approved.visible_to_assistant(assistant.id).order(:id).limit(MAX_FACTS).map do |row|
-      fact('faq', row, { question: row.question, answer: row.answer.first(MAX_TEXT) })
+      fact('faq', row, { question: row.question, answer: row.answer.to_s.first(MAX_FAQ_TEXT) })
     end
   end
 
@@ -111,11 +112,26 @@ class Captain::ShadowTraining::Snapshot
 
   def agent_contexts
     @assistants.to_h do |assistant|
-      [assistant.id.to_s, { system_prompt: assistant.agent_instructions(prompt_context), faq: faq(assistant) }]
+      parts = instruction_parts_for(assistant)
+      [assistant.id.to_s, {
+        system_prompt: parts.to_s,
+        stable_system_prompt: parts.stable,
+        volatile_system_prompt: parts.volatile,
+        faq: faq(assistant)
+      }]
+    end
+  end
+
+  def instruction_parts_for(assistant)
+    if assistant.respond_to?(:agent_instruction_parts)
+      assistant.agent_instruction_parts(prompt_context)
+    else
+      Captain::PromptParts.stable_only(assistant.agent_instructions(prompt_context))
     end
   end
 
   def fact(kind, row, data)
-    { ref: "#{kind}:#{row.id}", updated_at: row.updated_at.iso8601, data: data }
+    compact_data = data.reject { |_key, value| value.nil? || (value.is_a?(String) && value.strip.empty?) }
+    { ref: "#{kind}:#{row.id}", updated_at: row.updated_at.iso8601, data: compact_data }
   end
 end

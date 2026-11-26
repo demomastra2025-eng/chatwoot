@@ -89,6 +89,25 @@ RSpec.describe Captain::ReplySuggestion::RequestStore do
       expect(finished).to include('status' => 'failed', 'reason_code' => 'timeout', 'duration_ms' => 60_100)
       expect(described_class.fetch_raw(record['id'])).to eq(finished)
     end
+
+    it 'retains finished background drafts for the extended shadow prefetch TTL while interactive drafts keep TTL_SECONDS' do
+      bg = described_class.create!(
+        'account_id' => 1, 'user_id' => 2, 'conversation_id' => 3, 'conversation_display_id' => 4,
+        'engine' => 'agent', 'background' => true
+      )
+      interactive = described_class.create!(
+        'account_id' => 1, 'user_id' => 2, 'conversation_id' => 3, 'conversation_display_id' => 4,
+        'engine' => 'agent', 'background' => false
+      )
+
+      expect(Redis::Alfred).to receive(:set).with(described_class.key(bg['id']), anything, ex: described_class::SHADOW_PREFETCH_TTL).and_call_original
+      described_class.finish!(bg, status: 'draft', result: { 'message' => 'Draft reply' })
+
+      expect(Redis::Alfred).to receive(:set).with(
+        described_class.key(interactive['id']), anything, ex: Captain::ReplySuggestion::TTL_SECONDS
+      ).and_call_original
+      described_class.finish!(interactive, status: 'draft', result: { 'message' => 'Interactive reply' })
+    end
   end
 
   describe 'the flags' do

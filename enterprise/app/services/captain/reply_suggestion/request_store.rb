@@ -9,6 +9,7 @@ require 'securerandom'
 # the consumed flag and the progress snapshot are separate keys, so no endpoint ever rewrites the main record (no lost updates).
 module Captain::ReplySuggestion::RequestStore # rubocop:disable Metrics/ModuleLength
   FEEDBACK_TTL = 24.hours.to_i
+  SHADOW_PREFETCH_TTL = 6.hours.to_i
   PREFIX = 'captain:reply_suggestion'
   ACTIVE_STATUSES = %w[queued running].freeze
   TERMINAL_STATUSES = %w[draft no_reply human_needed failed cancelled].freeze
@@ -94,11 +95,13 @@ module Captain::ReplySuggestion::RequestStore # rubocop:disable Metrics/ModuleLe
 
     def finish!(record, status:, result: nil, reason_code: nil, duration_ms: nil)
       Captain::ReplySuggestion::Identity.register!(record) if status.to_s == 'draft'
+      ttl = record['background'] && status.to_s == 'draft' ? SHADOW_PREFETCH_TTL : Captain::ReplySuggestion::TTL_SECONDS
       write!(
         record.merge(
           'status' => status.to_s, 'result' => result, 'reason_code' => reason_code, 'duration_ms' => duration_ms,
           'finished_at' => Time.current.utc.iso8601(3)
-        )
+        ),
+        ttl: ttl
       )
     end
 
@@ -142,8 +145,8 @@ module Captain::ReplySuggestion::RequestStore # rubocop:disable Metrics/ModuleLe
 
     private
 
-    def write!(record)
-      Redis::Alfred.set(key(record['id']), JSON.generate(record), ex: Captain::ReplySuggestion::TTL_SECONDS)
+    def write!(record, ttl: Captain::ReplySuggestion::TTL_SECONDS)
+      Redis::Alfred.set(key(record['id']), JSON.generate(record), ex: ttl)
       record
     end
   end

@@ -44,4 +44,24 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(run.reload.status).to eq('skipped')
     expect(run.error_code).to eq('prefetch_unavailable_without_regeneration')
   end
+
+  it 'adopts an assignee BackgroundDraft in CaptureService when another operator replies' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
+    other_operator = create(:user, account: account)
+    conv = create(:conversation, account: account, assignee: user)
+    msg_in = create(:message, conversation: conv, sender: conv.contact, content: 'Какая цена?')
+    msg_out = create(:message, conversation: conv, sender: other_operator, message_type: :outgoing, content: '5000 тг')
+    draft_record = {
+      'id' => 'bg-draft-1', 'status' => 'draft', 'account_id' => account.id, 'conversation_id' => conv.id,
+      'based_on_message_id' => msg_in.id, 'last_message_id' => msg_in.id, 'history_cutoff' => true,
+      'result' => { 'message' => 'Цена 5000 тг', 'agent' => { 'id' => assistant.id } }
+    }
+    allow(Captain::ReplySuggestion::BackgroundDraft).to receive(:read).with(conv, other_operator.id).and_return(nil)
+    allow(Captain::ReplySuggestion::BackgroundDraft).to receive(:read).with(conv, user.id).and_return('record' => draft_record)
+    allow(described_class).to receive(:perform_later)
+
+    captured_run = Captain::ShadowTraining::CaptureService.call(msg_out)
+    expect(captured_run.shadow_reply).to eq('Цена 5000 тг')
+    expect(captured_run.comparison['source']).to eq('background_draft')
+  end
 end

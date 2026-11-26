@@ -1,7 +1,11 @@
 # frozen_string_literal: true
 
+require 'digest'
+
 class Llm::OpenRouterRequestCompiler
   RESPONSE_HEALING_PLUGIN_ID = Llm::OpenRouterRoutingProfile::RESPONSE_HEALING_PLUGIN_ID
+  PROMPT_CACHE_KEY_MAX_LENGTH = 64
+  PROMPT_CACHE_KEY_MODEL_PREFIXES = %w[openai/].freeze
   PROVIDER_CONTROL_KEYS = %w[
     order allow_fallbacks require_parameters data_collection zdr enforce_distillable_text only ignore
     quantizations sort preferred_min_throughput preferred_max_latency max_price
@@ -69,7 +73,7 @@ class Llm::OpenRouterRequestCompiler
     )
     apply_request_params!(params, provider_params: provider_params, models: models)
     apply_parallel_tool_call_params!(params, provider_params: provider_params, models: models)
-    apply_feature_policy_params!(params, feature_policy)
+    apply_feature_policy_params!(params, feature_policy, models: models)
     params[:models] = models if models.present?
     params[:provider] = provider_params if provider_params.present?
     params[:plugins] = plugins if plugins.present?
@@ -174,8 +178,28 @@ class Llm::OpenRouterRequestCompiler
     set_param_if_present(params, :user, request_value(:user_id))
   end
 
-  def apply_feature_policy_params!(params, feature_policy)
+  def apply_feature_policy_params!(params, feature_policy, models: [])
     set_param_if_present(params, :service_tier, feature_policy.compiled_service_tier)
+    set_param_if_present(params, :prompt_cache_key, prompt_cache_key(feature_policy, models))
+  end
+
+  def prompt_cache_key(feature_policy, models)
+    return unless feature_policy.cache_policy == 'session'
+    return unless prompt_cache_key_supported_model?(models)
+
+    base_key = request_value(:session_cache_key).to_s.strip.presence
+    return if base_key.blank?
+
+    scope = request_option(:prompt_cache_key_scope).to_s.strip.presence
+    key = scope ? "#{base_key}:#{scope}" : base_key
+    return key if key.length <= PROMPT_CACHE_KEY_MAX_LENGTH
+
+    "#{key.first(PROMPT_CACHE_KEY_MAX_LENGTH - 17)}:#{Digest::SHA256.hexdigest(key).first(16)}"
+  end
+
+  def prompt_cache_key_supported_model?(models)
+    primary_model = (@model.presence || Array(models).first).to_s
+    PROMPT_CACHE_KEY_MODEL_PREFIXES.any? { |prefix| primary_model.start_with?(prefix) }
   end
 
   def apply_parallel_tool_call_params!(params, provider_params:, models:)
@@ -400,6 +424,7 @@ class Llm::OpenRouterRequestCompiler
       openrouter_privacy_profile: feature_policy.privacy_profile,
       openrouter_guardrail_profile: feature_policy.guardrail_profile,
       openrouter_cache_policy: feature_policy.cache_policy,
+      openrouter_prompt_cache_key_enabled: (true if params[:prompt_cache_key].present? || params['prompt_cache_key'].present?),
       openrouter_plugin_policy: feature_policy.plugin_policy,
       openrouter_transform_policy: feature_policy.transform_policy,
       openrouter_budget_policy: feature_policy.budget_policy,

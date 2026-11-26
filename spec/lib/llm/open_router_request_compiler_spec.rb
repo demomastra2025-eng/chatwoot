@@ -16,6 +16,7 @@ OpenRouterRequestCompilerSpecRequest = Struct.new(
   :temperature,
   :parallel_tool_calls,
   :models,
+  :session_cache_key,
   keyword_init: true
 ) do
   def requires_tools? = tools_required == true || Array(tool_objects).present?
@@ -39,7 +40,8 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
       options: options[:request_options] || {},
       temperature: options[:temperature],
       parallel_tool_calls: options[:parallel_tool_calls],
-      models: options[:models]
+      models: options[:models],
+      session_cache_key: options[:session_cache_key]
     )
 
     described_class.call(
@@ -848,5 +850,47 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
     )
 
     expect(compiled.params[:service_tier]).to eq('flex')
+  end
+
+  it 'emits prompt_cache_key for session-cached OpenAI models and preserves ZDR' do
+    compiled = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: 'llm:captain_agent:74:assistant_12'
+    )
+    scoped = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: 'llm:captain_agent:74:assistant_12',
+      request_options: { prompt_cache_key_scope: 'shadow' }
+    )
+    long_key = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: "llm:captain_agent:74:#{'a' * 80}"
+    )
+
+    expect(compiled.params[:prompt_cache_key]).to eq('llm:captain_agent:74:assistant_12')
+    expect(compiled.params[:provider]).to include(zdr: true, data_collection: 'deny')
+    expect(compiled.metadata[:openrouter_prompt_cache_key_enabled]).to be(true)
+    expect(scoped.params[:prompt_cache_key]).to eq('llm:captain_agent:74:assistant_12:shadow')
+    expect(long_key.params[:prompt_cache_key].length).to eq(64)
+  end
+
+  it 'omits prompt_cache_key when cache policy is disabled or the primary model is non-OpenAI' do
+    disabled = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: 'llm:captain_agent:74:assistant_12',
+      runtime_preferences: { cache_policy: 'disabled' }
+    )
+    non_openai = compile(
+      feature: :captain_agent,
+      model: 'moonshotai/kimi-k2.6',
+      session_cache_key: 'llm:captain_agent:74:assistant_12'
+    )
+
+    expect(disabled.params).not_to have_key(:prompt_cache_key)
+    expect(non_openai.params).not_to have_key(:prompt_cache_key)
   end
 end

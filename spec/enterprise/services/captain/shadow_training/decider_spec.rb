@@ -115,4 +115,36 @@ RSpec.describe Captain::ShadowTraining::Decider do
       expect { Captain::ShadowTraining::Comparison.validate!(result, facts: []) }.not_to raise_error
     end
   end
+
+  it 'filters expanded RU/KK/EN closing acknowledgements without LLM tokens' do
+    expect(Llm::DecisionChain).not_to receive(:decide)
+    ['Благодарю вас!', 'Көп рахмет!', 'Хорошо, спасибо 👍', 'Түсіндім, рахмет', 'Thank you so much'].each do |text|
+      expect(described_class.substantive?(instance_double(Message, content: text))).to be(false)
+    end
+  end
+
+  it 'filters passive acknowledgements without LLM only when the last clinic message has no open question' do
+    account = create(:account)
+    info_conv = create(:conversation, account: account)
+    create(:message, conversation: info_conv, message_type: :outgoing, content: 'Приём стоит 10000 тг, работаем до 18:00.')
+    info_ack = create(:message, conversation: info_conv, content: 'Хорошо')
+
+    offer_conv = create(:conversation, account: account)
+    create(:message, conversation: offer_conv, message_type: :outgoing, content: 'Записать вас на завтра в 14:00?')
+    offer_ack = create(:message, conversation: offer_conv, content: 'Хорошо')
+
+    expect(Llm::DecisionChain).to receive(:decide).once.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    expect(described_class.substantive?(info_ack)).to be(false)
+    expect(described_class.substantive?(offer_ack)).to be(true)
+  end
+
+  it 'caches substantive verdicts in Redis per message so PrefetchJob and RunJob never call LLM twice' do
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    message = create(:message, conversation: conversation, content: 'Сколько стоит УЗИ щитовидной железы?')
+
+    expect(Llm::DecisionChain).to receive(:decide).once.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    expect(described_class.substantive?(message)).to be(true)
+    expect(described_class.substantive?(message)).to be(true)
+  end
 end

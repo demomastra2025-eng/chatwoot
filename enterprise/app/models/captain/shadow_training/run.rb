@@ -27,7 +27,12 @@ class Captain::ShadowTraining::Run < ApplicationRecord
 
   def evaluation_snapshot(actor_id = assistant_id)
     context = snapshot.fetch('agent_contexts').fetch(actor_id.to_s)
-    snapshot.merge('system_prompt' => context.fetch('system_prompt'), 'facts' => snapshot.fetch('facts') + context.fetch('faq'))
+    snapshot.merge(
+      'system_prompt' => context.fetch('system_prompt'),
+      'stable_system_prompt' => context['stable_system_prompt'],
+      'volatile_system_prompt' => context['volatile_system_prompt'],
+      'facts' => snapshot.fetch('facts') + context.fetch('faq')
+    )
   end
 
   private

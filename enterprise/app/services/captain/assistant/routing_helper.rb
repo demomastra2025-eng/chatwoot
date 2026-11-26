@@ -47,6 +47,7 @@ module Captain::Assistant::RoutingHelper
     return unless @routing_run
 
     decision = @routing_run.await
+    Captain::ShadowTraining::Routing.cache_from_suggestion(@conversation, @routing_snapshot, decision) if suggestion_run?
     publish_routed(context, decision)
     decision
   rescue Captain::Runtime::DecisionRouter::UnavailableError => e
