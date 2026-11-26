@@ -9,17 +9,13 @@ class Captain::ShadowTraining::Decider
   THANKS_PHRASE = '(?:спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию))?|благодарю(?:\s+вас)?|спс|' \
                   '(?:(?:көп|коп|үлкен|улкен)\s+)?(?:рахмет|рақмет)(?:\s+(?:көп|коп|үлкен|улкен|сізге|сизге))?|' \
                   'thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+so\s+much)?|thx|ty)'
-  ACK_WORD = '(?:ок|окей|okay|ok|хорошо|понял(?:а)?|понятно|ясно|ладно|принял(?:а)?|принято|угу|ага|отлично|супер|' \
-             'класс|круто|жақсы|жаксы|түсіндім|тусиндим|түсінікті|тусиникти|жарайды|got\s+it|understood|noted)'
   CLOSING = /\A(?:(?:#{THANKS_PHRASE}[,\s]+)?(?:до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|
     спокойной\s+ночи|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|аман\s+болыныз|қайырлы\s+түн|кайырлы\s+тун|
     see\s+you|bye(?:\s+bye)?|goodbye|good\s+night))#{TRAILING_ACK}/ix
-  PASSIVE_ACK = /\A(?:#{ACK_WORD}(?:[,\s]+#{THANKS_PHRASE})?|#{THANKS_PHRASE}(?:[,\s]+#{ACK_WORD})?)#{TRAILING_ACK}/ix
-  CLINIC_ACTION_PROMPT = /[?？]|\b\d{1,2}[:.]\d{2}\b|(?<![[:alpha:]])(?:запис|приня|при[её]м|окошк|слот|врем(?:я|ен)|
-    удобн|подтверд|назовит|напишит|уточнит|сообщит|пришлит|отправ|выберит|подскаж|укажит|ответьт|дайте\s+знать|
-    подход(?:ит|ят)|подойд[её]т|жд[её]м|завтра|сегодня|послезавтра|приход|прийт|подойт|свободн|жаз|қабылда|кабылда|
-    уақыт|уакыт|ыңғайлы|ынгайлы|раста|ертең|ертен|бүгін|бугин|нақтыла|нактыла|хабарла|жібер|жибер|таңда|танда|көрсет|
-    корсет|жауап\s+бер|book|appoint|slot|confirm|schedule|tomorrow|today|let\s+us\s+know|please)/ix
+  THANKS_ONLY = /\A#{THANKS_PHRASE}#{TRAILING_ACK}/ix
+  CLINIC_ACTION_PROMPT = /[?？]|(?<![[:alpha:]])(?:назовит|напишит|уточнит|сообщит|пришлит|отправ|выберит|подскаж|
+    укажит|ответьт|дайте\s+знать|подтверд|раста|нақтыла|нактыла|хабарла|жібер|жибер|таңда|танда|көрсет|корсет|
+    жауап\s+бер|confirm|let\s+us\s+know|please)/ix
   REACTION_TEXT = /\A(?:отреагировал(?:\(а\)|а)?\b|поставил(?:\(а\)|а)?\s+реакцию\b|понравилось\s+сообщение\b|
                      reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау)[.!?\s]*\z)/ix
   SPAM_OR_LINK = %r{https?://|www\.|\b(?:t\.me|wa\.me|bit\.ly|vk\.cc)/\S+|
@@ -92,7 +88,7 @@ class Captain::ShadowTraining::Decider
   end
 
   def self.passive_acknowledgement?(text, clinic_text)
-    !text.match?(/[?？]/) && text.match?(PASSIVE_ACK) && !clinic_text.to_s.match?(CLINIC_ACTION_PROMPT)
+    !text.match?(/[?？]/) && text.match?(THANKS_ONLY) && !clinic_text.to_s.match?(CLINIC_ACTION_PROMPT)
   end
 
   def self.substantive_cache_key(message, prev_msg = nil)

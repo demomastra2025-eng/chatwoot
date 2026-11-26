@@ -116,26 +116,32 @@ RSpec.describe Captain::ShadowTraining::Decider do
     end
   end
 
-  it 'filters RU/KK/EN passive acknowledgements without LLM when there is no clinic action prompt' do
+  it 'filters RU/KK/EN pure thanks without LLM when there is no clinic action prompt' do
     account = create(:account)
     conversation = create(:conversation, account: account)
     expect(Llm::DecisionChain).not_to receive(:decide)
 
-    ['спасибо', 'спасибо большое', 'рахмет', 'рақмет', 'ок', 'Благодарю вас!', 'Көп рахмет!',
-     'Спасибо 👍', 'Thank you so much'].each do |text|
+    ['спасибо', 'спасибо большое', 'рахмет', 'рақмет', 'Благодарю вас!', 'Көп рахмет!',
+     'Спасибо 👍', 'Thank you so much', 'Thanks'].each do |text|
       message = create(:message, conversation: conversation, content: text)
       expect(described_class.substantive?(message)).to be(false)
     end
   end
 
-  it 'sends short booking confirmations to the classifier across clinic booking and slot prompts' do
+  it 'sends agreement words and thanks on clinic prompts to the classifier regardless of clinic phrasing' do
     account = create(:account)
     scenarios = [
+      ['Есть окно в четверг', ['Хорошо']],
+      ['Есть окно в пятницу после обеда', ['Хорошо']],
+      ['Можно к врачу Иванову', %w[Ок Жақсы]],
+      ['В филиале на Абая', %w[Ладно Понял Жарайды]],
       ['Записать вас завтра на 14:00?', ['Спасибо приду', 'Хорошо, спасибо 👍']],
       ['Подтвердите запись на завтра в 14:00.', ['Договорились', 'Хорошо', 'Ок 👍']],
       ['Можем записать на завтра в 14:00.', ['Хорошо']],
       ['Могу вас записать завтра на 14:00.', ['Хорошо, спасибо 👍']],
-      ['Назовите удобное для вас время. Можем принять завтра в 14:00.', ['Хорошо']]
+      ['Назовите удобное для вас время. Можем принять завтра в 14:00.', ['Хорошо']],
+      ['Подтвердите запись, пожалуйста', ['Спасибо']],
+      ['Какой день удобен?', ['Спасибо']]
     ]
     replies = scenarios.flat_map do |clinic_prompt, patient_replies|
       conversation = create(:conversation, account: account)
@@ -150,19 +156,19 @@ RSpec.describe Captain::ShadowTraining::Decider do
     end
   end
 
-  it 'filters passive acknowledgements and pure farewells without LLM on plain clinic info' do
+  it 'filters pure thanks and pure farewells without LLM on plain clinic info' do
     account = create(:account)
     price_conv = create(:conversation, account: account)
-    create(:message, conversation: price_conv, message_type: :outgoing, content: 'Консультация стоит 10 000 тенге.')
+    create(:message, conversation: price_conv, message_type: :outgoing, content: 'Приём стоит 5000 тенге')
     address_conv = create(:conversation, account: account)
-    create(:message, conversation: address_conv, message_type: :outgoing, content: 'Вот адрес клиники: ул. Абая 10.')
+    create(:message, conversation: address_conv, message_type: :outgoing, content: 'Адрес: ул. Абая 10')
     booking_conv = create(:conversation, account: account)
     create(:message, conversation: booking_conv, message_type: :outgoing, content: 'Подтвердите запись на завтра в 14:00.')
 
     skipped = [
-      *['Хорошо', 'Спасибо 👍', 'Хорошо, спасибо 👍', 'Ок 👍'].map { |text| create(:message, conversation: price_conv, content: text) },
-      *['Спасибо 👍', 'Ок'].map { |text| create(:message, conversation: address_conv, content: text) },
-      *['До свидания', '👍'].map { |text| create(:message, conversation: booking_conv, content: text) }
+      *['Спасибо', 'Спасибо 👍'].map { |text| create(:message, conversation: price_conv, content: text) },
+      *['Рахмет', 'Спасибо большое'].map { |text| create(:message, conversation: address_conv, content: text) },
+      *['До свидания', 'Спасибо, до свидания', '👍'].map { |text| create(:message, conversation: booking_conv, content: text) }
     ]
 
     expect(Llm::DecisionChain).not_to receive(:decide)
@@ -190,8 +196,8 @@ RSpec.describe Captain::ShadowTraining::Decider do
   it 'invalidates cached substantive verdict when the previous outgoing clinic message is edited' do
     account = create(:account)
     conversation = create(:conversation, account: account)
-    clinic_message = create(:message, conversation: conversation, message_type: :outgoing, content: 'Консультация стоит 10 000 тенге.')
-    reply = create(:message, conversation: conversation, content: 'Хорошо')
+    clinic_message = create(:message, conversation: conversation, message_type: :outgoing, content: 'Приём стоит 5000 тенге.')
+    reply = create(:message, conversation: conversation, content: 'Спасибо')
 
     expect(described_class.substantive?(reply)).to be(false)
 
