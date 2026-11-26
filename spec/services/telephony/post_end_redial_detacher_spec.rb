@@ -194,5 +194,74 @@ RSpec.describe Telephony::PostEndRedialDetacher do
       expect(post_end_c.reload).to have_attributes(status: 'ringing', end_reason: nil)
       expect(post_end_c.logical_call_key).not_to eq(group_key)
     end
+
+    it 're-attaches a detached terminal leg with confirmed ID_2 to an existing answered redial group (QA R7 P1 #1)' do
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      leg_b = create_suppressed_leg(
+        'beeline:janus:111:r7-b',
+        started_at: answered_at + 2.seconds, profile_id: 111, physical_call_id: 'phys-r7-id-2',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic', 'original_end_reason' => 'remote_hangup' }
+      )
+      leg_b.update!(ended_at: answered_at + 2.116.seconds)
+
+      leg_c = create(
+        :telephony_call_session,
+        account: account, inbox: inbox, number_binding: binding, provider: 'beeline', direction: 'inbound',
+        status: 'in_progress', external_call_ref: 'beeline:janus:112:r7-c',
+        from_number: '+77015556677', to_number: '+77085012233',
+        created_at: answered_at + 2.25.seconds, started_at: answered_at + 2.25.seconds, answered_at: answered_at + 2.35.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'native-sip-group:r7-c', 'logical_call_group_ref' => 'beeline:janus:112:r7-c',
+                                    'physical_call_id' => 'phys-r7-id-2', 'target_sip_profile_id' => 112 } }
+      )
+
+      detached = described_class.detach!(owner)
+      described_class.finalize!(detached)
+
+      expect(detached.size).to eq(1)
+      expect(detached.first).to include(session: leg_b, state: :reattached_answered, target_owner: leg_c)
+      expect(leg_b.reload).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON, duration_seconds: 0)
+      expect(leg_b.logical_call_key).to eq('native-sip-group:r7-c')
+      expect(leg_b.logical_call_group_ref).to eq('beeline:janus:112:r7-c')
+      expect(leg_b.metadata.dig('metadata', 'answered_call_ref')).to eq(leg_c.external_call_ref)
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('confirmed_physical_id')
+    end
+
+    it 're-attaches a legacy reconciled_from_terminal leg with ID_2 and keeps different/blank IDs standalone (QA R7 P1 #1 controls)' do
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      legacy_b = create_suppressed_leg(
+        'beeline:janus:111:r7-legacy-b',
+        started_at: answered_at + 2.seconds, profile_id: 111, physical_call_id: 'phys-r7-leg-id-2',
+        extra_route: { 'reconciled_from_terminal' => true }
+      )
+      legacy_b.update!(ended_at: answered_at + 2.116.seconds)
+
+      other_id3 = create_suppressed_leg(
+        'beeline:janus:113:r7-other-id3',
+        started_at: answered_at + 2.02.seconds, profile_id: 113, physical_call_id: 'phys-r7-id-3',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic' }
+      )
+      other_id3.update!(ended_at: answered_at + 2.116.seconds)
+
+      create(
+        :telephony_call_session,
+        account: account, inbox: inbox, number_binding: binding, provider: 'beeline', direction: 'inbound',
+        status: 'completed', external_call_ref: 'beeline:janus:112:r7-leg-c',
+        from_number: '+77015556677', to_number: '+77085012233',
+        created_at: answered_at + 2.25.seconds, started_at: answered_at + 2.25.seconds,
+        answered_at: answered_at + 2.35.seconds, ended_at: answered_at + 8.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'native-sip-group:r7-leg-c', 'logical_call_group_ref' => 'beeline:janus:112:r7-leg-c',
+                                    'physical_call_id' => 'phys-r7-leg-id-2', 'target_sip_profile_id' => 112 } }
+      )
+
+      detached = described_class.detach!(owner)
+      by_id = detached.index_by { |entry| entry[:session].id }
+
+      expect(by_id[legacy_b.id][:state]).to eq(:reattached_answered)
+      expect(legacy_b.reload.logical_call_key).to eq('native-sip-group:r7-leg-c')
+      expect(legacy_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('confirmed_physical_id')
+      expect(by_id[other_id3.id][:state]).to eq(:terminal)
+      expect(other_id3.reload.logical_call_key).not_to eq('native-sip-group:r7-leg-c')
+      expect(other_id3.logical_call_key).not_to eq(group_key)
+    end
   end
 end

@@ -532,8 +532,8 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       expect(missed_cards).to be_empty
     end
 
-    def ingest_delayed_completion!(winner, arrived_at:, actual_ended_at:, event_key:)
-      travel_to(arrived_at) do
+    def ingest_delayed_completion!(winner, arrived_at:, actual_ended_at:, event_key:, with_usec: false)
+      travel_to(arrived_at, with_usec: with_usec) do
         Telephony::EventsIngestionService.new(
           payload: {
             event_key: event_key, account_id: account.id, call_ref: winner.external_call_ref,
@@ -544,8 +544,8 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       end
     end
 
-    def reject_redial!(operator_index, leg, at:)
-      travel_to(at) do
+    def reject_redial!(operator_index, leg, at:, with_usec: false)
+      travel_to(at, with_usec: with_usec) do
         Telephony::OperatorCallRejectService.new(
           account: account, user: operators[operator_index], call_ref: leg.external_call_ref,
           status: 'no_answer', reason: 'remote_hangup'
@@ -1099,6 +1099,213 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       other_id2 = leg_session(profiles[1], 'r6-c4-other-id2')
       expect(other_id2).to have_attributes(status: 'ringing', end_reason: nil)
       expect(logical_key(other_id2)).not_to eq(logical_key(winner))
+    end
+
+    def assert_clean_two_answered_calls!(winner, leg_c)
+      expect(two_answered_report_summary).to include(logical_call_count: 2, answered_count: 2, unanswered_count: 0)
+      history = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call
+      expect(history.map(&:id)).to contain_exactly(winner.id, leg_c.id)
+      assert_no_missed_call_artifacts!(leg_c.reload.conversation&.reload || winner.reload.conversation&.reload)
+    end
+
+    def assert_no_missed_call_artifacts!(conv)
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conv)).to be(false)
+      expect(conv.additional_attributes['last_missed_call_ref']).to be_nil
+      missed_cards = conv.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards).to be_empty
+    end
+
+    def start_answered_call_a!(answer_time, key_prefix)
+      travel_to(t0, with_usec: true) { report_leg(profiles[0], "#{key_prefix}-a") }
+      winner = leg_session(profiles[0], "#{key_prefix}-a")
+      travel_to(answer_time, with_usec: true) { claim!(0, winner) && answer!(0, winner) }
+      winner
+    end
+
+    def report_leg_at(profile_index, call_id, at:, physical_call_id: nil)
+      travel_to(at, with_usec: true) { report_leg(profiles[profile_index], call_id, physical_call_id: physical_call_id) }
+      leg_session(profiles[profile_index], call_id)
+    end
+
+    def claim_and_answer_leg!(operator_index, leg, at:)
+      travel_to(at, with_usec: true) do
+        expect(claim!(operator_index, leg.reload)).to include(claimed: true, user_id: operators[operator_index].id)
+        answer!(operator_index, leg.reload)
+      end
+    end
+
+    def ingest_r7_completion!(winner, answer_time, key_prefix)
+      ingest_delayed_completion!(
+        winner,
+        arrived_at: answer_time + 3.seconds,
+        actual_ended_at: answer_time + 1.second,
+        event_key: "#{key_prefix}-end",
+        with_usec: true
+      )
+    end
+
+    def strip_reconciled_membership!(leg)
+      meta = leg.reload.metadata.deep_dup
+      meta['metadata'].delete('reconciled_group_membership')
+      leg.update!(metadata: meta)
+    end
+
+    def seed_r7_p1_one!(answer_time:, key_prefix:, leg_b_id:, legacy: false)
+      winner = start_answered_call_a!(answer_time, key_prefix)
+      leg_b = report_leg_at(1, "#{key_prefix}-b", at: answer_time + 2.seconds, physical_call_id: leg_b_id)
+      reject_redial!(1, leg_b, at: answer_time + 2.116.seconds, with_usec: true)
+      strip_reconciled_membership!(leg_b) if legacy
+      [winner, leg_b.reload]
+    end
+
+    def run_r7_p1_one_redial!(winner, answer_time:, key_prefix:, leg_c_id:)
+      leg_c = report_leg_at(2, "#{key_prefix}-c", at: answer_time + 2.25.seconds, physical_call_id: leg_c_id)
+      expect(response.parsed_body['payload']).to include('call_ref' => leg_c.external_call_ref, 'status' => 'ringing')
+      claim_and_answer_leg!(2, leg_c, at: answer_time + 2.35.seconds)
+      ingest_r7_completion!(winner, answer_time, key_prefix)
+      travel_to(answer_time + 10.seconds, with_usec: true) { end_call!(2, leg_c.reload, 'completed') }
+      leg_c.reload
+    end
+
+    it 'reports 2/2/0 with 0 bogus missed calls at millisecond precision when B ended 134ms before C on +44.066s call (QA R7 P1 #1 long)' do
+      winner, leg_b = seed_r7_p1_one!(answer_time: answered_at, key_prefix: 'r7-p1-long', leg_b_id: 'phys-r7-long-id2')
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('heuristic')
+      leg_c = run_r7_p1_one_redial!(winner, answer_time: answered_at, key_prefix: 'r7-p1-long', leg_c_id: 'phys-r7-long-id2')
+
+      expect((leg_c.created_at - leg_b.reload.ended_at).round(3)).to eq(0.134)
+      expect(logical_key(leg_b)).to eq(logical_key(leg_c))
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('confirmed_physical_id')
+      assert_clean_two_answered_calls!(winner, leg_c)
+    end
+
+    it 'reports 2/2/0 with 0 bogus missed calls for +2.000s answer and legacy reconciled_from_terminal marker (QA R7 P1 #1 short/legacy)' do
+      short_answer = t0 + 2.seconds
+      winner, leg_b = seed_r7_p1_one!(answer_time: short_answer, key_prefix: 'r7-p1-short', leg_b_id: 'phys-r7-short-id2', legacy: true)
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to be_nil
+      expect(leg_b.metadata.dig('metadata', 'reconciled_from_terminal')).to be(true)
+      leg_c = run_r7_p1_one_redial!(winner, answer_time: short_answer, key_prefix: 'r7-p1-short', leg_c_id: 'phys-r7-short-id2')
+
+      expect((leg_c.created_at - leg_b.reload.ended_at).round(3)).to eq(0.134)
+      assert_clean_two_answered_calls!(winner, leg_c)
+    end
+
+    it 'preserves 3/2/1 when detached B carries a different physical_call_id ID_3 (QA R7 P1 #1 negative control)' do
+      winner, leg_b = seed_r7_p1_one!(answer_time: answered_at, key_prefix: 'r7-p1-neg-id3', leg_b_id: 'phys-r7-neg-id3')
+      leg_c = run_r7_p1_one_redial!(winner, answer_time: answered_at, key_prefix: 'r7-p1-neg-id3', leg_c_id: 'phys-r7-neg-id2')
+
+      expect(two_answered_report_summary).to include(logical_call_count: 3, answered_count: 2, unanswered_count: 1)
+      expect(leg_b.reload).to have_attributes(status: 'no_answer', end_reason: 'remote_hangup')
+      expect(logical_key(leg_b)).not_to eq(logical_key(leg_c))
+    end
+
+    it 'preserves 3/2/1 when detached B carries no physical_call_id (QA R7 P1 #1 blank negative control)' do
+      winner, leg_b = seed_r7_p1_one!(answer_time: answered_at, key_prefix: 'r7-p1-neg-blank', leg_b_id: nil)
+      leg_c = run_r7_p1_one_redial!(winner, answer_time: answered_at, key_prefix: 'r7-p1-neg-blank', leg_c_id: 'phys-r7-neg-blank-id2')
+
+      expect(two_answered_report_summary).to include(logical_call_count: 3, answered_count: 2, unanswered_count: 1)
+      expect(leg_b.reload).to have_attributes(status: 'no_answer', end_reason: 'remote_hangup')
+      expect(logical_key(leg_b)).not_to eq(logical_key(leg_c))
+    end
+
+    def setup_r7_p1_two_legs!(b_offset:, c_offset:, b_end_offset:, key_prefix:)
+      id2 = "#{key_prefix}-id2"
+      leg_b = report_leg_at(1, "#{key_prefix}-b", at: answered_at + b_offset, physical_call_id: id2)
+      leg_c = report_leg_at(2, "#{key_prefix}-c", at: answered_at + c_offset, physical_call_id: id2)
+      expect(leg_c).to have_attributes(status: 'ringing', logical_call_group_ref: leg_b.external_call_ref)
+      reject_redial!(1, leg_b, at: answered_at + b_end_offset, with_usec: true)
+      expect(leg_c.reload.status).to eq('ringing')
+      leg_c
+    end
+
+    def run_r7_p1_two_scenario!(b_offset:, c_offset:, b_end_offset:, claim_after_completion:, key_prefix:)
+      winner = start_answered_call_a!(answered_at, key_prefix)
+      leg_c = setup_r7_p1_two_legs!(b_offset: b_offset, c_offset: c_offset, b_end_offset: b_end_offset, key_prefix: key_prefix)
+      ingest_r7_completion!(winner, answered_at, key_prefix) if claim_after_completion
+      claim_time = claim_after_completion ? answered_at + 3.1.seconds : answered_at + b_end_offset + 0.1.seconds
+      claim_and_answer_leg!(2, leg_c, at: claim_time)
+      ingest_r7_completion!(winner, answered_at, key_prefix) unless claim_after_completion
+      travel_to(answered_at + 10.seconds, with_usec: true) { end_call!(2, leg_c.reload, 'completed') }
+      [winner, leg_c.reload]
+    end
+
+    it 'allows claiming & answering live C (HTTP 200) before and after A completion in Scenario 2a (+2.000/+2.100/+2.116s, QA R7 P1 #2)' do
+      winner, leg_c = run_r7_p1_two_scenario!(
+        b_offset: 2.seconds, c_offset: 2.1.seconds, b_end_offset: 2.116.seconds,
+        claim_after_completion: false, key_prefix: 'r7-p2-2a-before'
+      )
+      assert_clean_two_answered_calls!(winner, leg_c)
+    end
+
+    it 'allows claiming & answering live C after A completion in Scenario 2a (+2.000/+2.100/+2.116s, QA R7 P1 #2)' do
+      winner, leg_c = run_r7_p1_two_scenario!(
+        b_offset: 2.seconds, c_offset: 2.1.seconds, b_end_offset: 2.116.seconds,
+        claim_after_completion: true, key_prefix: 'r7-p2-2a-after'
+      )
+      assert_clean_two_answered_calls!(winner, leg_c)
+    end
+
+    it 'allows claiming & answering live C before A completion in Scenario 2b (+0.900/+1.150/+1.216s, QA R7 P1 #2)' do
+      winner, leg_c = run_r7_p1_two_scenario!(
+        b_offset: 0.9.seconds, c_offset: 1.15.seconds, b_end_offset: 1.216.seconds,
+        claim_after_completion: false, key_prefix: 'r7-p2-2b-before'
+      )
+      assert_clean_two_answered_calls!(winner, leg_c)
+    end
+
+    it 'allows claiming & answering live C after A completion in Scenario 2b (+0.900/+1.150/+1.216s, QA R7 P1 #2)' do
+      winner, leg_c = run_r7_p1_two_scenario!(
+        b_offset: 0.9.seconds, c_offset: 1.15.seconds, b_end_offset: 1.216.seconds,
+        claim_after_completion: true, key_prefix: 'r7-p2-2b-after'
+      )
+      assert_clean_two_answered_calls!(winner, leg_c)
+    end
+
+    it 'never returns CALL_ALREADY_CLAIMED even if B was already heuristically attached to A in legacy DB state (QA R7 P1 #2 defense in depth)' do
+      travel_to(t0, with_usec: true) { report_leg(profiles[0], 'r7-p2-dd-a') }
+      winner = leg_session(profiles[0], 'r7-p2-dd-a')
+      travel_to(answered_at, with_usec: true) { claim!(0, winner) && answer!(0, winner) }
+      travel_to(answered_at + 0.9.seconds, with_usec: true) { report_leg(profiles[1], 'r7-p2-dd-b', physical_call_id: 'r7-p2-dd-id2') }
+      leg_b = leg_session(profiles[1], 'r7-p2-dd-b')
+      travel_to(answered_at + 1.15.seconds, with_usec: true) { report_leg(profiles[2], 'r7-p2-dd-c', physical_call_id: 'r7-p2-dd-id2') }
+      leg_c = leg_session(profiles[2], 'r7-p2-dd-c')
+
+      # Simulate pre-existing legacy DB corruption: B heuristically rewritten to A while C still points to B
+      b_meta = leg_b.metadata.deep_dup
+      b_meta['metadata'].merge!(
+        'logical_call_key' => logical_key(winner), 'call_group_key' => logical_key(winner),
+        'logical_call_group_ref' => winner.external_call_ref, 'answered_call_ref' => winner.external_call_ref,
+        'reconciled_from_terminal' => true
+      )
+      leg_b.update!(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON, ended_at: answered_at + 1.216.seconds, metadata: b_meta)
+
+      travel_to(answered_at + 1.35.seconds, with_usec: true) do
+        expect(claim!(2, leg_c.reload)).to include(claimed: true, user_id: operators[2].id)
+        answer!(2, leg_c.reload)
+      end
+      ingest_delayed_completion!(
+        winner, arrived_at: answered_at + 3.seconds, actual_ended_at: answered_at + 1.second, event_key: 'r7-p2-dd-end', with_usec: true
+      )
+      travel_to(answered_at + 10.seconds, with_usec: true) { end_call!(2, leg_c.reload, 'completed') }
+      assert_clean_two_answered_calls!(winner, leg_c.reload)
+    end
+
+    it 'still closes late legs carrying confirmed ID_1 of call A cleanly at millisecond precision (QA R7 control)' do
+      travel_to(t0, with_usec: true) do
+        report_leg(profiles[0], 'r7-ctrl-a', physical_call_id: 'phys-r7-ctrl-id1')
+        report_leg(profiles[1], 'r7-ctrl-sib', physical_call_id: 'phys-r7-ctrl-id1')
+      end
+      winner = leg_session(profiles[0], 'r7-ctrl-a')
+      travel_to(answered_at, with_usec: true) { claim!(0, winner) && answer!(0, winner) }
+
+      travel_to(answered_at + 0.807.seconds, with_usec: true) { report_leg(profiles[2], 'r7-ctrl-late', physical_call_id: 'phys-r7-ctrl-id1') }
+      late = leg_session(profiles[2], 'r7-ctrl-late')
+      expect(late).to have_attributes(status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON)
+      expect(logical_key(late)).to eq(logical_key(winner))
+
+      ingest_delayed_completion!(
+        winner, arrived_at: answered_at + 3.seconds, actual_ended_at: answered_at + 1.second, event_key: 'r7-ctrl-end', with_usec: true
+      )
+      expect(two_answered_report_summary).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
     end
   end
 end

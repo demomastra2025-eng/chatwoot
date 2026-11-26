@@ -45,18 +45,19 @@ module Telephony::CallSession::LogicalGrouping
     candidates << self unless candidates.any? { |candidate| candidate.id == id }
 
     selected_ids = [id].compact.to_set
-    selected_refs = [external_call_ref].compact_blank.to_set
+    selected_refs = heuristically_reconciled_logical_session?(self) ? Set.new : [external_call_ref].compact_blank.to_set
     selected_keys = [logical_call_key].compact_blank.to_set
 
     loop do
+      group_refs = selected_group_refs(candidates, selected_ids)
       related = candidates.select do |candidate|
         selected_ids.include?(candidate.id) ||
           selected_keys.include?(candidate.logical_call_key) ||
           selected_refs.include?(candidate.logical_call_group_ref) ||
-          selected_group_refs(candidates, selected_ids).include?(candidate.external_call_ref)
+          (!heuristically_reconciled_logical_session?(candidate) && group_refs.include?(candidate.external_call_ref))
       end
       new_ids = related.filter_map(&:id).to_set
-      new_refs = related.filter_map(&:external_call_ref).to_set
+      new_refs = related.reject { |candidate| heuristically_reconciled_logical_session?(candidate) }.filter_map(&:external_call_ref).to_set
       new_keys = related.filter_map(&:logical_call_key).to_set
       break if new_ids.subset?(selected_ids) && new_refs.subset?(selected_refs) && new_keys.subset?(selected_keys)
 
@@ -128,6 +129,10 @@ module Telephony::CallSession::LogicalGrouping
     scope = scope.where(inbox_id: inbox_id) if inbox_id.present?
     scope = scope.where(number_binding_id: number_binding_id) if number_binding_id.present?
     scope
+  end
+
+  def heuristically_reconciled_logical_session?(session)
+    Telephony::OverlappingSiblingReconciler.heuristically_reconciled?(session)
   end
 
   def selected_group_refs(candidates, selected_ids)

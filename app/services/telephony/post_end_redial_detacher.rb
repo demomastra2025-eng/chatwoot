@@ -100,9 +100,7 @@ class Telephony::PostEndRedialDetacher
     def partition_detached_groups(candidates) = Telephony::PostEndRedialDetacher::GroupPartitioner.partition(candidates)
 
     def detach_group!(group, owner, owner_ids: nil)
-      root = group.first
-      group_key = Telephony::SiblingLegGrouping.standalone_group_key(root)
-      group.filter_map { |leg| detach_leg!(leg, owner, group_key: group_key, group_ref: root.external_call_ref, owner_ids: owner_ids) }
+      Telephony::PostEndRedialDetacher::ConfirmedGroupFinder.detach_group!(group, owner: owner, owner_ids: owner_ids)
     end
 
     def detach_leg!(leg, owner, group_key:, group_ref:, owner_ids: nil)
@@ -142,10 +140,13 @@ class Telephony::PostEndRedialDetacher
 
     def finalize_entry!(entry)
       return if (session = entry[:session]&.reload).blank?
+      return cleanup_reattached_answered!(session, entry[:target_owner]) if entry[:state] == :reattached_answered
       return reingest_terminal_redial!(session, entry[:terminal_report]) if entry[:state] == :terminal
 
       broadcast_restored_incoming!(session) if entry[:state] == :ringing
     end
+
+    def cleanup_reattached_answered!(session, target) = Telephony::OverlappingSiblingReconciler.cleanup_suppressed_sibling!(session, target)
 
     def reingest_terminal_redial!(session, report)
       status = Telephony::CallSession.normalize_status(report['status']) || 'no_answer'

@@ -10,6 +10,7 @@
 class Telephony::OverlappingAnsweredSiblingMatcher
   OVERLAP_GRACE = 30.seconds
   POST_ANSWER_START_GRACE = Telephony::SiblingLegGrouping::OWNED_LEG_ANSWER_GRACE
+  LONG_RING_WINDOW = Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW
   CLOCK_SKEW = 2.seconds
   ANSWER_EVENT_DELAY_GRACE = 3.seconds
   UNANSWERED_TERMINAL_STATUSES = Telephony::CallSession::UNANSWERED_TERMINAL_STATUSES
@@ -54,12 +55,9 @@ class Telephony::OverlappingAnsweredSiblingMatcher
     end
 
     def find_for(session)
-      return unless unanswered_candidate?(session)
+      return unless unanswered_candidate?(session) && (u_start = session_start(session)).present?
 
-      u_start = session_start(session)
-      return if u_start.blank?
-
-      answered_scope_for(session, u_start).detect { |answered| match?(session, answered) }
+      select_best_answered(session, answered_scope_for(session, u_start))
     end
 
     def find_unanswered_for(answered)
@@ -110,27 +108,23 @@ class Telephony::OverlappingAnsweredSiblingMatcher
 
     def answered_scope_for(session, u_start)
       u_end = [session.ended_at, u_start].compact.max
+      upper_grace = physical_call_id(session).present? ? LONG_RING_WINDOW : ANSWER_EVENT_DELAY_GRACE
       base_sibling_scope(session)
-        .where(status: ANSWERED_DB_STATUSES, answered_at: (u_start - OVERLAP_GRACE)..(u_end + ANSWER_EVENT_DELAY_GRACE))
+        .where(status: ANSWERED_DB_STATUSES, answered_at: (u_start - OVERLAP_GRACE)..(u_end + upper_grace))
         .order(answered_at: :desc, id: :desc)
     end
 
     def unanswered_scope_for(answered, a_start, a_answered)
+      min_end = [a_start - CLOCK_SKEW, a_answered - ANSWER_EVENT_DELAY_GRACE].min
       base_sibling_scope(answered)
         .where(answered_at: nil, status: UNANSWERED_DB_STATUSES)
         .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', a_start - CLOCK_SKEW, a_answered + OVERLAP_GRACE)
-        .where('COALESCE(ended_at, started_at, created_at) BETWEEN ? AND ?',
-               a_answered - ANSWER_EVENT_DELAY_GRACE, a_answered + OVERLAP_GRACE)
+        .where('COALESCE(ended_at, started_at, created_at) BETWEEN ? AND ?', min_end, a_answered + OVERLAP_GRACE)
         .order(id: :asc)
     end
 
-    def eligible_pair?(candidate, answered)
-      unanswered_candidate?(candidate) && answered_target?(answered) && (candidate.id.blank? || candidate.id != answered.id)
-    end
-
-    def same_call_scope?(candidate, answered)
-      same_channel?(candidate, answered) && same_caller?(candidate, answered) && same_destination?(candidate, answered)
-    end
+    def eligible_pair?(cand, ans) = unanswered_candidate?(cand) && answered_target?(ans) && (cand.id.blank? || cand.id != ans.id)
+    def same_call_scope?(cand, ans) = same_channel?(cand, ans) && same_caller?(cand, ans) && same_destination?(cand, ans)
 
     def per_operator_inbound?(session) = Telephony::SiblingLegGrouping.applies?(provider: session.provider, direction: session.direction)
     def excluded_ref?(call_ref) = (ref = call_ref.to_s).start_with?('wazo:cdr:') || ref.include?(':janus-server:')
@@ -145,9 +139,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
         digits == Telephony::SiblingLegGrouping.phone_digits(answered.from_number)
     end
 
-    def same_number_binding?(candidate, answered)
-      candidate.number_binding_id.blank? || answered.number_binding_id.blank? || candidate.number_binding_id == answered.number_binding_id
-    end
+    def same_number_binding?(left, right) = [left.number_binding_id, right.number_binding_id].compact.uniq.size <= 1
 
     def same_destination?(candidate, answered)
       left = confirmed_destination(candidate)
@@ -187,9 +179,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
     def disjoint_physical_id_sets?(left_ids, right_ids) = left_ids.present? && right_ids.present? && !left_ids.intersect?(right_ids)
     def matching_physical_id_sets?(left_ids, right_ids) = left_ids.present? && right_ids.present? && left_ids.intersect?(right_ids)
 
-    def logical_group_members(session)
-      session.persisted? ? session.logical_group_sessions(window: Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW) : [session]
-    end
+    def logical_group_members(sess) = sess.persisted? ? sess.logical_group_sessions(window: LONG_RING_WINDOW) : [sess]
 
     def confirmed_group_physical_id_member?(member, owner:, except: nil)
       return false if member.blank? || same_session?(member, except)
@@ -199,9 +189,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       !post_end_member?(member, owner)
     end
 
-    def same_session?(left, right)
-      left.present? && right.present? && (left.equal?(right) || (left.id.present? && left.id == right.id))
-    end
+    def same_session?(left, right) = left.present? && right.present? && (left.equal?(right) || (left.id.present? && left.id == right.id))
 
     def post_end_member?(member, owner)
       return false if owner.blank? || owner.answered_at.blank? || owner.ended_at.blank? || member.answered_at.present?
@@ -218,15 +206,24 @@ class Telephony::OverlappingAnsweredSiblingMatcher
 
       start_grace = matched_physical_id ? OVERLAP_GRACE : POST_ANSWER_START_GRACE
       started_during_answer_window?(u_start, a_start, a_answered, answered.ended_at, start_grace) &&
-        ended_around_answer?(u_end, a_start, a_answered)
+        ended_around_answer?(u_end, a_start, a_answered, matched_physical_id: matched_physical_id)
     end
 
     def started_during_answer_window?(u_start, a_start, a_answered, a_end, start_grace = POST_ANSWER_START_GRACE)
-      u_start >= a_start - CLOCK_SKEW && (a_end.blank? || u_start < a_end) && u_start <= a_answered + start_grace
+      u_start.between?(a_start - CLOCK_SKEW, a_answered + start_grace) && (a_end.blank? || u_start < a_end)
     end
 
-    def ended_around_answer?(u_end, a_start, a_answered)
-      u_end >= a_start && u_end >= a_answered - ANSWER_EVENT_DELAY_GRACE && u_end <= a_answered + OVERLAP_GRACE
+    def select_best_answered(session, candidates)
+      return candidates.detect { |answered| match?(session, answered) } if physical_call_id(session).blank?
+
+      matched = candidates.select { |answered| match?(session, answered) }
+      matched.find { |answered| matching_physical_call_id?(session, answered) } || matched.first
+    end
+
+    def ended_around_answer?(u_end, a_start, a_answered, matched_physical_id: false)
+      return u_end.between?(a_start - CLOCK_SKEW, a_answered + OVERLAP_GRACE) if matched_physical_id
+
+      u_end >= a_start && u_end.between?(a_answered - ANSWER_EVENT_DELAY_GRACE, a_answered + OVERLAP_GRACE)
     end
 
     def session_start(session) = session.started_at || session.created_at

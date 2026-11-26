@@ -699,4 +699,40 @@ RSpec.describe Telephony::SiblingLegGrouping do
       ).to be_nil
     end
   end
+
+  describe 'heuristic reconciliation traversal isolation (QA R7 P1 #2)' do
+    it 'never bridges a live sibling C to A through a heuristically reconciled leg B (new and legacy markers)' do
+      owner_a = create_leg(
+        'beeline:janus:1:r7-a',
+        status: 'in_progress', created_at: now - 44.seconds, started_at: now - 44.seconds, answered_at: now - 4.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r7-a', 'logical_call_group_ref' => 'beeline:janus:1:r7-a' } }
+      )
+      heur_b = create_leg(
+        'beeline:janus:2:r7-b',
+        status: 'no_answer', end_reason: Telephony::SiblingLegCloser::END_REASON,
+        created_at: now - 2.seconds, started_at: now - 2.seconds, ended_at: now - 1.884.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r7-a', 'logical_call_group_ref' => 'beeline:janus:1:r7-a',
+                                    'answered_call_ref' => owner_a.external_call_ref, 'physical_call_id' => 'phys-r7-p2',
+                                    'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic' } }
+      )
+      live_c = create_leg(
+        'beeline:janus:3:r7-c',
+        status: 'ringing', created_at: now - 1.9.seconds, started_at: now - 1.9.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r7-b', 'logical_call_group_ref' => heur_b.external_call_ref,
+                                    'physical_call_id' => 'phys-r7-p2' } }
+      )
+
+      expect(live_c.logical_group_sessions.map(&:id)).to eq([live_c.id])
+      expect(live_c.canonical_logical_call_session).to eq(live_c)
+      expect(owner_a.logical_group_sessions.map(&:id)).to contain_exactly(owner_a.id, heur_b.id)
+
+      # Legacy marker without reconciled_group_membership behaves identically
+      meta = heur_b.metadata.deep_dup
+      meta['metadata'].delete('reconciled_group_membership')
+      heur_b.update!(metadata: meta)
+
+      expect(live_c.reload.logical_group_sessions.map(&:id)).to eq([live_c.id])
+      expect(owner_a.reload.logical_group_sessions.map(&:id)).to contain_exactly(owner_a.id, heur_b.id)
+    end
+  end
 end

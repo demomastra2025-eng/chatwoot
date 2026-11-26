@@ -370,5 +370,38 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
       expect(described_class.waiting_for_callback?(conversation)).to be(true)
       expect(conversation.additional_attributes['last_missed_call_ref']).to eq(newer_missed.external_call_ref)
     end
+
+    it 'treats a confirmed ID_2 leg ended 134ms before answered C as non-missed, while preserving different/blank IDs (QA R7 P1 #1)' do
+      binding = voice_inbox.telephony_number_binding || create(:telephony_number_binding, account: account, inbox: voice_inbox, provider: 'beeline')
+      base = Time.zone.parse('2026-11-26 06:35:44.066 UTC')
+      create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'in_progress',
+        external_call_ref: 'beeline:janus:202:r7-c', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.25.seconds, started_at: base + 2.25.seconds, answered_at: base + 2.35.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'native-sip-group:r7-tc', 'logical_call_group_ref' => 'beeline:janus:202:r7-c',
+                                    'physical_call_id' => 'phys-r7-tr-id2' } }
+      )
+      same_id_b = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:201:r7-b', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.seconds, started_at: base + 2.seconds, ended_at: base + 2.116.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'native-sip-group:r7-tb', 'logical_call_group_ref' => 'beeline:janus:201:r7-b',
+                                    'physical_call_id' => 'phys-r7-tr-id2' } }
+      )
+      blank_id_b = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:203:r7-blank', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.seconds, started_at: base + 2.seconds, ended_at: base + 2.116.seconds
+      )
+
+      expect(described_class.unanswered_inbound_terminal?(same_id_b)).to be(false)
+      expect(described_class.unanswered_inbound_terminal?(blank_id_b)).to be(true)
+    end
   end
 end

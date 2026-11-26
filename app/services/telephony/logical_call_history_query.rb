@@ -302,7 +302,10 @@ class Telephony::LogicalCallHistoryQuery
     sessions_by_ref = sessions.index_by(&:external_call_ref)
     sessions.each do |session|
       parent = sessions_by_ref[session.logical_call_group_ref]
-      union!(disjoint_set, session.id, parent.id) if parent.present? && groupable_together?(session, parent)
+      next unless parent.present? && groupable_together?(session, parent)
+      next if Telephony::OverlappingSiblingReconciler.heuristically_reconciled?(parent)
+
+      union!(disjoint_set, session.id, parent.id)
     end
   end
 

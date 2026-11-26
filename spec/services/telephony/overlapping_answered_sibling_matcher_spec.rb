@@ -408,4 +408,42 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     ids = described_class.confirmed_group_physical_call_ids([answered_leg, orig_sib, heur_sib, boundary_sib], owner: answered_leg)
     expect(ids).to eq(Set['phys-id-1'])
   end
+
+  it 'matches a confirmed physical_call_id leg ended 134ms before the answered leg started, not different/blank IDs (QA R7 P1 #1)' do
+    redial_c = build_session(
+      'beeline:janus:112:r7-c',
+      status: 'completed',
+      created_at: answered_at + 2.25.seconds,
+      started_at: answered_at + 2.25.seconds,
+      answered_at: answered_at + 2.35.seconds,
+      ended_at: answered_at + 10.seconds,
+      duration_seconds: 8,
+      metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r7-c', 'logical_call_group_ref' => 'beeline:janus:112:r7-c',
+                                  'physical_call_id' => 'phys-r7-id-2' } }
+    )
+    same_id_b = build_session(
+      'beeline:janus:111:r7-b-same',
+      status: 'no_answer', end_reason: 'remote_hangup',
+      created_at: answered_at + 2.seconds, started_at: answered_at + 2.seconds, ended_at: answered_at + 2.116.seconds, duration_seconds: 0,
+      metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r7-b', 'logical_call_group_ref' => 'beeline:janus:111:r7-b-same',
+                                  'physical_call_id' => 'phys-r7-id-2' } }
+    )
+    other_id_b = build_session(
+      'beeline:janus:113:r7-b-id3',
+      status: 'no_answer', end_reason: 'remote_hangup',
+      created_at: answered_at + 2.seconds, started_at: answered_at + 2.seconds, ended_at: answered_at + 2.116.seconds, duration_seconds: 0,
+      metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:r7-id3', 'logical_call_group_ref' => 'beeline:janus:113:r7-b-id3',
+                                  'physical_call_id' => 'phys-r7-id-3' } }
+    )
+    blank_id_b = build_session(
+      'beeline:janus:114:r7-b-blank',
+      status: 'no_answer', end_reason: 'remote_hangup',
+      created_at: answered_at + 2.seconds, started_at: answered_at + 2.seconds, ended_at: answered_at + 2.116.seconds, duration_seconds: 0
+    )
+
+    expect(described_class.match?(same_id_b, redial_c)).to be(true)
+    expect(described_class.find_for(same_id_b)).to eq(redial_c)
+    expect(described_class.match?(other_id_b, redial_c)).to be(false)
+    expect(described_class.match?(blank_id_b, redial_c)).to be(false)
+  end
 end

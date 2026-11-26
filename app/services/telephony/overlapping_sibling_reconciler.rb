@@ -10,6 +10,7 @@ class Telephony::OverlappingSiblingReconciler
   HEURISTIC_MEMBERSHIP = 'heuristic'
   ORIGINAL_MEMBERSHIP = 'original'
   CONFIRMED_PHYSICAL_ID_MEMBERSHIP = 'confirmed_physical_id'
+  REASSIGN_STALE_ROUTE_KEYS = %w[logical_call_root_ref bridge_call_ref browser_terminal_report detached_from_ended_call_ref].freeze
 
   class << self
     def heuristically_reconciled?(session)
@@ -25,43 +26,90 @@ class Telephony::OverlappingSiblingReconciler
     def reconcile_leg!(sibling, owner)
       return if sibling.blank? || owner.blank? || sibling.id == owner.id
 
-      group_key = Telephony::SiblingLegGrouping.group_key(owner)
-      group_ref = Telephony::SiblingLegGrouping.group_ref(owner)
-      owner_message_id = owner.logical_group_voice_message&.id
+      group = { key: Telephony::SiblingLegGrouping.group_key(owner), ref: Telephony::SiblingLegGrouping.group_ref(owner) }
+      route = session_route(sibling)
+      membership = reconciled_group_membership(sibling, owner, route: route, group_key: group[:key], group_ref: group[:ref])
+      return unless reconcilable_leg?(sibling, owner, route: route, membership: membership, group: group)
 
-      updated = update_suppressed_sibling!(sibling, owner, group_key: group_key, group_ref: group_ref)
+      owner_message_id = owner_voice_message_id(owner, excluding: sibling)
+      updated = update_suppressed_sibling!(sibling, owner, group: group, membership: membership)
+      cleaned = cleanup_suppressed_sibling!(sibling, owner, owner_message_id: owner_message_id)
+      sibling if updated || cleaned
+    end
+
+    def cleanup_suppressed_sibling!(sibling, owner, owner_message_id: :lookup)
+      return false if sibling.blank?
+
+      resolved_id = owner_message_id == :lookup ? owner_voice_message_id(owner, excluding: sibling) : owner_message_id
       destroyed = destroy_stray_unanswered_voice_message!(
-        sibling, owner_message_id: owner_message_id, owner_conversation: owner.conversation
+        sibling, owner_message_id: resolved_id, owner_conversation: owner&.conversation
       )
       cleared = Telephony::MissedCallCallbackTracker.clear_for_suppressed_missed_call!(sibling)
-      sibling if [updated, destroyed, cleared].any?
+      destroyed || cleared
     end
 
     private
 
-    def update_suppressed_sibling!(sibling, owner, group_key:, group_ref:)
-      return false if already_reconciled?(sibling, owner, group_key: group_key, group_ref: group_ref)
+    def owner_voice_message_id(owner, excluding:)
+      return if owner.blank?
+
+      exact = owner.exact_voice_message
+      return exact.id if exact.present?
+
+      owner.logical_group_sessions.reject { |leg| leg.id == excluding.id }.filter_map(&:exact_voice_message).first&.id
+    end
+
+    def reconcilable_leg?(sibling, owner, route:, membership:, group:)
+      if attached_to_other_owner?(sibling, owner, route: route)
+        return heuristically_reconciled?(sibling) && membership == CONFIRMED_PHYSICAL_ID_MEMBERSHIP
+      end
+      return true unless membership == HEURISTIC_MEMBERSHIP
+      return true if already_reconciled?(sibling, owner, group_key: group[:key], group_ref: group[:ref])
+
+      !own_group_has_active_or_answered_sibling?(sibling, owner)
+    end
+
+    def attached_to_other_owner?(sibling, owner, route:)
+      return false unless sibling.end_reason.to_s == END_REASON
+
+      answered_ref = route['answered_call_ref'].to_s.strip
+      answered_ref.present? && answered_ref != owner.external_call_ref
+    end
+
+    def own_group_has_active_or_answered_sibling?(sibling, owner)
+      return false unless sibling.persisted?
+
+      sibling.logical_group_sessions(window: Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW).any? do |member|
+        member.id != sibling.id && member.id != owner.id && (!member.terminal? || member.answered_at.present?)
+      end
+    end
+
+    def update_suppressed_sibling!(sibling, owner, group:, membership:)
+      return false if already_reconciled?(sibling, owner, group_key: group[:key], group_ref: group[:ref])
 
       metadata = (sibling.metadata || {}).deep_dup
-      metadata['metadata'] = reconciled_route(sibling, owner, group_key: group_key, group_ref: group_ref)
+      switching_owner = attached_to_other_owner?(sibling, owner, route: session_route(sibling))
+      metadata.delete('history_handoff') if switching_owner
+      metadata['metadata'] = reconciled_route(sibling, owner, group: group, membership: membership, switching_owner: switching_owner)
       sibling.update!(end_reason: END_REASON, duration_seconds: 0, metadata: metadata)
       true
     end
 
-    def reconciled_route(sibling, owner, group_key:, group_ref:)
+    def reconciled_route(sibling, owner, group:, membership:, switching_owner: false)
       route = session_route(sibling).deep_dup
-      membership = reconciled_group_membership(sibling, owner, route: route, group_key: group_key, group_ref: group_ref)
+      route.except!(*REASSIGN_STALE_ROUTE_KEYS) if switching_owner
       route['original_end_reason'] ||= sibling.end_reason if sibling.end_reason.present? && sibling.end_reason != END_REASON
       route.merge(
         'reconciled_from_terminal' => true, 'reconciled_group_membership' => membership,
-        'logical_call_key' => group_key, 'call_group_key' => group_key,
-        'logical_call_group_ref' => group_ref, 'answered_call_ref' => owner.external_call_ref
+        'logical_call_key' => group[:key], 'call_group_key' => group[:key],
+        'logical_call_group_ref' => group[:ref], 'answered_call_ref' => owner.external_call_ref
       )
     end
 
     def reconciled_group_membership(sibling, owner, route:, group_key:, group_ref:)
+      same_owner = route['answered_call_ref'].to_s.strip == owner.external_call_ref
       existing = route['reconciled_group_membership'].to_s.strip
-      return existing if [HEURISTIC_MEMBERSHIP, ORIGINAL_MEMBERSHIP].include?(existing)
+      return existing if same_owner && [HEURISTIC_MEMBERSHIP, ORIGINAL_MEMBERSHIP, CONFIRMED_PHYSICAL_ID_MEMBERSHIP].include?(existing)
       return ORIGINAL_MEMBERSHIP if original_group_member?(sibling, owner, route: route, group_key: group_key, group_ref: group_ref)
       return CONFIRMED_PHYSICAL_ID_MEMBERSHIP if Telephony::OverlappingAnsweredSiblingMatcher.matching_physical_call_id?(sibling, owner)
 
