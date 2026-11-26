@@ -63,6 +63,15 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     reserved
   end
 
+  def exclude_promoted_events_from_shadow_spend!(request_id)
+    return if account.nil? || request_id.blank?
+
+    LlmEvent.where(account_id: account.id, request_id: request_id, project_case_id: Captain::ShadowTraining::MonthlySpend::PROJECT)
+            .update_all(project_case_id: nil) # rubocop:disable Rails/SkipsModelValidations
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ReplySuggestion] promoted spend exclusion skipped: #{e.class}")
+  end
+
   def release_shadow_budget_reservation!
     return unless @shadow_budget_reserved && account
 
@@ -178,6 +187,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
       result['pending_actions'] = activated['pending_actions']
       result['suggestion_meta'] = result['suggestion_meta'].to_h.merge(activated)
     end
+    exclude_promoted_events_from_shadow_spend!(record['id'])
     record = RequestStore.create!(record.merge('background' => false))
     @state = record
     apply_side_effects(outcome)
@@ -238,7 +248,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     Current.account_user = account.account_users.find_by(user_id: user.id)
     I18n.with_locale(account_locale) do
       context = { user_id: user.id, request_id: @request_id }
-      context[:project_case_id] = 'shadow_training' if @state['background']
+      context[:project_case_id] = 'shadow_training' if background_shadow_run?
       Llm::EventBus.with_context(context, &)
     end
   ensure

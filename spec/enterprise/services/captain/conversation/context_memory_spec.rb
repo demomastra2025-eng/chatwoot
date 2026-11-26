@@ -163,6 +163,76 @@ RSpec.describe Captain::Conversation::ContextMemory do
       expect(result.fact_card).to include('кардиологу', 'Бостандык')
     end
 
+    it 'stores only allowlisted structured clinical facts in Redis and strips all 5 synthetic PII variants' do
+      contact.update!(name: 'Профильный Пациент', phone_number: '+77010001122')
+      history = [
+        { role: 'user', content: 'Book John Smith for cardiologist at Bostandyk branch, consultation please.' },
+        { role: 'user', content: 'ИВАНОВ ИВАН ИВАНОВИЧ, запишите на УЗИ к врачу Петровой в филиале Абая.' },
+        { role: 'user', content: 'Нұрланды кардиологқа жазыңызшы, Достык филиалына, тексеру керек.' },
+        { role: 'user', content: 'Перезвоните на 8-705-987-65-43 или 7071234567 или +1 (415) 555-0199 по поводу МРТ.' },
+        { role: 'user', content: 'Мой ИИН 900101-300123 и запасной 900101 300 123, нужна консультация невролога.' },
+        { role: 'assistant', content: 'Приняли обращение.' }
+      ]
+      6.times do |idx|
+        history << { role: 'user', content: "Уточняющий вопрос #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ клиники #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: conversation, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{account.id}:#{conversation.id}")
+      expect(cached_raw).to be_present
+
+      parsed = JSON.parse(cached_raw)
+      expect(parsed.keys).to contain_exactly('older_count', 'prefix_digest', 'facts')
+      expect(parsed).not_to have_key('summary_lines')
+      expect(parsed['facts'].keys - Captain::Conversation::FactCardExtractor::ALLOWED_FACT_KEYS).to be_empty
+
+      forbidden_pii = [
+        'John', 'Smith',
+        'ИВАНОВ', 'ИВАН', 'ИВАНОВИЧ',
+        'Нұрланды', 'Нұрлан',
+        '705-987-65-43', '7071234567', '415', '555-0199',
+        '900101-300123', '900101 300 123', '900101', '300123'
+      ]
+      [cached_raw, result.fact_card, result.rolling_summary, result.prompt_text].each do |blob|
+        forbidden_pii.each { |pii| expect(blob.to_s).not_to include(pii) }
+      end
+
+      expect(cached_raw).to include('Bostandyk branch', 'врачу Петровой', 'кардиолог', 'УЗИ', 'МРТ')
+      expect(result.fact_card).to include('врачу Петровой', 'УЗИ')
+    end
+
+    it 'retains quoted 16:45 verbatim across a multi-message patient burst followed by unquoted confirmation in both builders' do
+      long_prefix = 'Подробные условия подготовки к обследованию и правила посещения клиники перед приёмом специалиста. ' * 2
+      quoted = create(:message, account: account, inbox: inbox, conversation: conversation,
+                                message_type: :outgoing, content: "#{long_prefix}Свободный слот на завтра подтверждён на 16:45.")
+      8.times do |idx|
+        create(:message, account: account, inbox: inbox, conversation: conversation,
+                         message_type: idx.even? ? :incoming : :outgoing, content: "Сообщение #{idx + 1}")
+      end
+      create(:message, account: account, inbox: inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Вот этот слот подходит',
+                       content_attributes: { 'in_reply_to' => quoted.id })
+      latest = create(:message, account: account, inbox: inbox, conversation: conversation,
+                                message_type: :incoming, content: 'Подтверждаю')
+
+      job = Captain::Conversation::ResponseBuilderJob.new
+      job.instance_variable_set(:@conversation, conversation)
+      job.instance_variable_set(:@input_assistant, create(:captain_assistant, account: account))
+      collected = job.send(:collect_previous_messages)
+
+      expect(collected.find { |entry| entry[:content].to_s.include?('16:45') }&.fetch(:protected, nil)).to be(true)
+
+      prior_history = collected.reject { |entry| entry[:content] == latest.content }
+      rb_result = described_class.new(conversation: conversation, history: prior_history, recent_limit: 7).assemble
+      expect(rb_result.recent_messages.map { |e| e[:content].to_s }.any? { |t| t.include?('16:45') }).to be(true)
+
+      suggestion_history = Captain::ReplySuggestion::HistoryBuilder.new(account: account, conversation: conversation).perform
+      expect(suggestion_history.find { |entry| entry[:content].to_s.include?('16:45') }&.fetch(:protected, nil)).to be(true)
+      sg_result = described_class.new(conversation: conversation, history: suggestion_history, recent_limit: 7).assemble
+      expect(sg_result.recent_messages.map { |e| e[:content].to_s }.any? { |t| t.include?('16:45') }).to be(true)
+    end
+
     it 'retains protected quoted messages verbatim past the recent-message cutoff without losing visit time' do
       long_prefix = 'Подробные условия подготовки к обследованию и правила посещения клиники перед приёмом специалиста. ' * 2
       quoted_content = "#{long_prefix}Свободный слот на завтра подтверждён на 16:45."

@@ -1,25 +1,69 @@
 # frozen_string_literal: true
 
-# Non-reversible PII scrubber for persistent conversation memory (fact cards, rolling summaries, Redis cache).
+# Non-reversible PII scrubber for persistent conversation memory (defense-in-depth over structured clinical facts).
 # Reuses public patterns and lexicons from Llm::PiiSessionPseudonymizer and Llm::PiiNameLexicon while preserving
-# clinic doctor/service names and never persisting raw patient names (FIO), phones, emails, or IINs.
-class Captain::Conversation::MemoryPiiScrubber
+# clinic doctor/branch/service names and never persisting raw patient names (FIO), phones, emails, or IINs.
+class Captain::Conversation::MemoryPiiScrubber # rubocop:disable Metrics/ClassLength
   EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i
   IIN_PATTERN = /(?<!\d)\d{12}(?!\d)/
+  IIN_SEPARATED_PATTERN = /
+    (?<!\d)
+    (?:\d{6}[\s.-]\d{6}|\d{6}[\s.-]\d{3}[\s.-]\d{3}|\d{3}[\s.-]\d{3}[\s.-]\d{3}[\s.-]\d{3}|\d{2}[\s.-]\d{2}[\s.-]\d{2}[\s.-]\d{6})
+    (?!\d)
+  /x
+  GENERIC_PHONE_PATTERN = /(?<![0-9A-Za-z_])\+?(?:\d[\s().-]*){9,11}\d(?!\d)/
+  ISO_DATE_PREFIX = %r{\A(?:19|20)\d{2}[./-]\d{2}[./-]\d{2}}
+  DMY_DATE_PREFIX = %r{\A\d{2}[./-]\d{2}[./-](?:19|20)\d{2}}
   PII_NAME_TOKEN = /\[PII_NAME_[0-9A-F]{8}\]/
   PII_PHONE_TOKEN = /\[PII_PHONE_[0-9A-F]{8}\]/
+
+  CYR_ALLCAPS_WORD = "[#{Llm::PiiSessionPseudonymizer::CYR_UPPER}]{2,24}(?:-[#{Llm::PiiSessionPseudonymizer::CYR_UPPER}]{2,24})?".freeze
+  LAT_CASED_WORD = '[A-Z][A-Za-z]{1,24}(?:-[A-Z][A-Za-z]{1,24})?'
+
   SURNAME_OR_PATRONYMIC_CYR = /
     (?:ова|ева|ёва|ина|ов|ев|ёв|ин|ская|ский|скую|ской|цкая|цкий|цкую|цкой|кызы|қызы|улы|ұлы|
        ович|евич|овна|евна|овну|евну|овны|евны|овне|евне|овной|евной|ична|ичну|ичны|ичне|ичной|
        тегі|оглы|угли|ко|дзе|швили|ян)
-    (?:а|у|ом|е|ой|ей|ым|ім|ға|ге|қа|ке|дан|ден|тан|тен)?\z
+    (?:а|у|ом|е|ой|ей|ым|ім|ға|ге|қа|ке|дан|ден|тан|тен|нан|нен|
+       ның|нің|дың|дің|тың|тің|ны|ні|ды|ді|ты|ті|да|де|та|те|нда|нде|мен|бен|пен|на|не|н)?\z
   /xiu
+
+  KK_CASE_SUFFIX = /
+    (?:ның|нің|дың|дің|тың|тің|нда|нде|нан|нен|дан|ден|тан|тен|
+       ға|ге|қа|ке|ны|ні|ды|ді|ты|ті|да|де|та|те|мен|бен|пен|на|не|н)\z
+  /xiu
+
+  ALLCAPS_CYRILLIC_FIO_CANDIDATE = /(?<![[:alpha:]\[])(#{CYR_ALLCAPS_WORD}(?:\s+#{CYR_ALLCAPS_WORD}){1,2})(?![[:alpha:]\]])/u
+
   BOOKING_FIO_CYRILLIC = /
     (?<![[:alpha:]])
-    ((?i:запишите|записать|запись\s+на|запись\s+для|для\s+пациента)\s+)
-    (#{Llm::PiiSessionPseudonymizer::CYR_ANYCASE_WORD}(?:\s+#{Llm::PiiSessionPseudonymizer::CYR_ANYCASE_WORD}){1,2})
+    ((?i:запишите|записать|запись\s+на|запись\s+для|для\s+пациента|жазыңызшы|жазып\s+қойыңыз|тіркеңізші)\s+)
+    (#{Llm::PiiSessionPseudonymizer::CYR_ANYCASE_WORD}(?:\s+#{Llm::PiiSessionPseudonymizer::CYR_ANYCASE_WORD}){0,2})
     (?![[:alpha:]])
   /xu
+
+  BOOKING_FIO_LATIN = /
+    (?<![[:alpha:]])
+    ((?i:book(?:\s+(?:for|patient|an?\s+appointment\s+for))?|schedule(?:\s+(?:for|patient))?|
+         register(?:\s+(?:for|patient))?|appointment\s+for|patient\s*:?)\s+)
+    (#{LAT_CASED_WORD}(?:\s+#{LAT_CASED_WORD}){1,2})
+    (?![[:alpha:]])
+  /x
+
+  LOCATION_CONTEXT_SUFFIX = /
+    (?:\A|[^[:alpha:]])
+    (?:филиал\p{L}*(?:\s+(?:на|в))?|адрес\p{L}*|ул\.?|улиц\p{L}*|пр\.?|проспект\p{L}*|мкр\.?|жк|branch(?:\s+(?:at|on))?)\s+\z
+  /xiu
+
+  EN_CLINICAL_STOPWORDS = %w[
+    branch clinic center hospital department office address location room
+    cardiologist pediatrician dentist therapist neurologist ophthalmologist gynecologist
+    dermatologist surgeon urologist endocrinologist orthopedist allergist gastroenterologist ent
+    ultrasound mri ct ecg eeg consultation checkup vaccination blood test cleaning massage examination procedure
+    appointment booking visit schedule reschedule cancel morning afternoon evening weekend weekday
+    today tomorrow monday tuesday wednesday thursday friday saturday sunday
+    for with at in on to by of the an and or please urgent allergy pregnant
+  ].to_set.freeze
 
   class << self
     def build_context(account_id: nil, conversation: nil)
@@ -43,16 +87,35 @@ class Captain::Conversation::MemoryPiiScrubber
     private
 
     def scrub_identifiers(text, seeded_phones)
-      cleaned = Llm::OutboundIinRedactor.redact_text(text).gsub(IIN_PATTERN, '[IIN]').gsub(PII_PHONE_TOKEN, '[PHONE]')
-      mask_seeded_phones(cleaned, seeded_phones)
-        .gsub(pii_mod::KZ_CIS_PHONE_PATTERN, '[PHONE]')
-        .gsub(pii_mod::INTL_PHONE_PATTERN, '[PHONE]')
-        .gsub(EMAIL_PATTERN, '[EMAIL]')
+      cleaned = Llm::OutboundIinRedactor.redact_text(text)
+                                        .gsub(IIN_PATTERN, '[IIN]')
+                                        .gsub(IIN_SEPARATED_PATTERN, '[IIN]')
+                                        .gsub(PII_PHONE_TOKEN, '[PHONE]')
+      cleaned = mask_seeded_phones(cleaned, seeded_phones)
+                .gsub(pii_mod::KZ_CIS_PHONE_PATTERN, '[PHONE]')
+                .gsub(pii_mod::INTL_PHONE_PATTERN, '[PHONE]')
+      mask_generic_phones(cleaned).gsub(EMAIL_PATTERN, '[EMAIL]')
+    end
+
+    def mask_generic_phones(text)
+      text.gsub(GENERIC_PHONE_PATTERN) do |matched|
+        next matched if date_like_number?(matched)
+
+        digits = matched.gsub(/\D/, '')
+        digits.length.between?(10, 12) ? '[PHONE]' : matched
+      end
+    end
+
+    def date_like_number?(value)
+      stripped = value.strip
+      stripped.match?(ISO_DATE_PREFIX) || stripped.match?(DMY_DATE_PREFIX)
     end
 
     def scrub_names(text, ctx)
       cleaned = mask_seeded_names(text.gsub(PII_NAME_TOKEN, '[PATIENT]'), ctx[:seeded_names])
-      cleaned = mask_booking_target_names(mask_self_intro_names(cleaned, ctx[:doctor_words]), ctx[:doctor_words])
+      cleaned = mask_self_intro_names(cleaned, ctx[:doctor_words])
+      cleaned = mask_booking_target_names(cleaned, ctx[:doctor_words])
+      cleaned = mask_latin_booking_names(cleaned, ctx[:doctor_words])
       mask_fio_phrases(cleaned, ctx[:doctor_words])
     end
 
@@ -67,7 +130,7 @@ class Captain::Conversation::MemoryPiiScrubber
         pattern = seeded_name_pattern(seeded)
         next acc unless acc.match?(pattern)
 
-        acc.gsub(pattern) { |matched| doctor_context?(Regexp.last_match.pre_match.last(32)) ? matched : '[PATIENT]' }
+        acc.gsub(pattern) { |matched| protected_context?(Regexp.last_match.pre_match.last(32)) ? matched : '[PATIENT]' }
       end
     end
 
@@ -90,17 +153,31 @@ class Captain::Conversation::MemoryPiiScrubber
       text.gsub(BOOKING_FIO_CYRILLIC) do |full|
         prefix = Regexp.last_match(1)
         lead, core, tail = trim_boundary_stopwords(Regexp.last_match(2).to_s.split(/\s+/), doctor_words)
-        next full if core.size < 2 || !valid_multiword_fio?(core, doctor_words, SURNAME_OR_PATRONYMIC_CYR)
+        valid = core.one? ? valid_single_person_word?(core.first, doctor_words) : valid_multiword_fio?(core, doctor_words, SURNAME_OR_PATRONYMIC_CYR)
+        next full unless core.any? && valid
+
+        "#{prefix}#{join_masked(lead, tail)}"
+      end
+    end
+
+    def mask_latin_booking_names(text, doctor_words)
+      text.gsub(BOOKING_FIO_LATIN) do |full|
+        prefix = Regexp.last_match(1)
+        lead, core, tail = trim_boundary_stopwords(Regexp.last_match(2).to_s.split(/\s+/), doctor_words)
+        next full unless core.size.between?(2, 3) && core.none? { |w| doctor_word?(w, doctor_words) }
 
         "#{prefix}#{join_masked(lead, tail)}"
       end
     end
 
     def mask_fio_phrases(text, doctor_words)
-      [[pii_mod::CYRILLIC_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_CYR], [pii_mod::LATIN_FIO_CANDIDATE, pii_mod::SURNAME_OR_PATRONYMIC_LAT]]
-        .reduce(text) do |acc, (pat, suf)|
-          acc.gsub(pat) { |phrase| replace_fio_candidate(phrase, Regexp.last_match.pre_match.last(32), doctor_words, suf) }
-        end
+      [
+        [ALLCAPS_CYRILLIC_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_CYR],
+        [pii_mod::CYRILLIC_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_CYR],
+        [pii_mod::LATIN_FIO_CANDIDATE, pii_mod::SURNAME_OR_PATRONYMIC_LAT]
+      ].reduce(text) do |acc, (pat, suf)|
+        acc.gsub(pat) { |phrase| replace_fio_candidate(phrase, Regexp.last_match.pre_match.last(32), doctor_words, suf) }
+      end
     end
 
     def replace_fio_candidate(phrase, prefix, doctor_words, suffix_pattern)
@@ -118,7 +195,7 @@ class Captain::Conversation::MemoryPiiScrubber
     end
 
     def valid_fio_phrase?(words, prefix, doctor_words, suffix_pattern)
-      return false if doctor_context?(prefix)
+      return false if protected_context?(prefix)
       return valid_single_person_word?(words.first, doctor_words) if words.one?
 
       valid_multiword_fio?(words, doctor_words, suffix_pattern)
@@ -137,13 +214,21 @@ class Captain::Conversation::MemoryPiiScrubber
     end
 
     def known_name_word?(word)
-      Llm::PiiNameLexicon.known_person_name_word?(word)
+      word_variants(word).any? { |variant| Llm::PiiNameLexicon.known_person_name_word?(variant) }
     end
 
     def valid_single_person_word?(word, doctor_words)
       return false if doctor_word?(word, doctor_words)
 
-      Llm::PiiNameLexicon.unambiguous_single_name?(word, stopwords: pii_mod::STATIC_STOPWORDS)
+      word_variants(word).any? do |variant|
+        Llm::PiiNameLexicon.unambiguous_single_name?(variant, stopwords: pii_mod::STATIC_STOPWORDS)
+      end
+    end
+
+    def word_variants(word)
+      norm = Llm::PiiNameLexicon.normalize_word(word)
+      stripped = norm.sub(KK_CASE_SUFFIX, '')
+      stripped.length >= 3 && stripped != norm ? [word, stripped] : [word]
     end
 
     def trim_boundary_stopwords(words, _doctor_words)
@@ -158,7 +243,10 @@ class Captain::Conversation::MemoryPiiScrubber
 
     def stopword?(word)
       norm = Llm::PiiNameLexicon.normalize_word(word)
-      norm.length < 2 || pii_mod::STATIC_STOPWORDS.include?(norm) || pii_mod::STATIC_STOPWORDS.include?(Llm::PiiNameLexicon.stem_word(norm))
+      norm.length < 2 ||
+        EN_CLINICAL_STOPWORDS.include?(norm) ||
+        pii_mod::STATIC_STOPWORDS.include?(norm) ||
+        pii_mod::STATIC_STOPWORDS.include?(Llm::PiiNameLexicon.stem_word(norm))
     end
 
     def doctor_word?(word, doctor_words)
@@ -168,8 +256,9 @@ class Captain::Conversation::MemoryPiiScrubber
       doctor_words.include?(norm) || doctor_words.include?(Llm::PiiNameLexicon.stem_word(norm))
     end
 
-    def doctor_context?(prefix)
-      prefix.to_s.match?(pii_mod::DOCTOR_CONTEXT_SUFFIX)
+    def protected_context?(prefix)
+      prefix_str = prefix.to_s
+      prefix_str.match?(pii_mod::DOCTOR_CONTEXT_SUFFIX) || prefix_str.match?(LOCATION_CONTEXT_SUFFIX)
     end
 
     def seeded_name_pattern(seeded)

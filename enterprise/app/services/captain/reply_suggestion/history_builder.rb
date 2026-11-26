@@ -13,14 +13,16 @@ class Captain::ReplySuggestion::HistoryBuilder
   PATIENT_VOICE_NOTE = '[Voice message of the patient; its words are not available to you]'
   STAFF_VOICE_NOTE = '[Voice note of a staff member; its words are not available to you]'
 
-  pattr_initialize [:account!, :conversation!]
+  pattr_initialize [:account!, :conversation!, :user, :account_user, :require_user_authorization]
 
   def perform
-    messages, quoted_reply_id = history_messages_with_quoted_id
+    messages, quoted_reply_ids = history_messages_with_quoted_ids
     descriptions = describe_images(messages)
     budget = Captain::Conversation::HistoryBudget.new
     # Newest first: the budget of the documents is spent on the latest messages. Then back to the order of the conversation.
-    history = messages.reverse.map { |message| history_entry(message, budget, descriptions, protected: message.id == quoted_reply_id) }.reverse
+    history = messages.reverse.map do |message|
+      history_entry(message, budget, descriptions, protected: quoted_reply_ids.include?(message.id))
+    end.reverse
     history << { role: 'user', content: FALLBACK_USER_PROMPT } if history.none? { |entry| entry[:role] == 'user' }
     history
   end
@@ -40,11 +42,10 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   private
 
-  def history_messages_with_quoted_id
+  def history_messages_with_quoted_ids
     limit = Captain::Assistant::HISTORY_MESSAGE_LIMIT
     scope = bounded_history(
-      Captain::Conversation::ControlService
-        .messages_scope(conversation)
+      authorized_messages_scope
         .where(message_type: [:incoming, :outgoing])
         .where(private: false)
     )
@@ -53,18 +54,42 @@ class Captain::ReplySuggestion::HistoryBuilder
                else
                  scope.reorder(created_at: :asc, id: :asc).to_a
                end
-    quoted_reply = quoted_reply_message(scope)
-    if quoted_reply && messages.none? { |msg| msg.id == quoted_reply.id }
-      messages << quoted_reply
-      messages.sort_by! { |msg| [msg.created_at, msg.id] }
-    end
-    [messages, quoted_reply&.id]
+    quoted_replies = Captain::Conversation::ContextMemory.quoted_reply_messages(scope, recent_messages: messages)
+    merge_quoted_replies!(messages, quoted_replies)
+    [messages, quoted_replies.to_set(&:id)]
   end
 
-  def quoted_reply_message(scope)
-    latest_inbound = scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
-    reply_id = Message.attributes_hash(latest_inbound&.content_attributes)['in_reply_to']
-    scope.find_by(id: reply_id) if reply_id.present?
+  def authorized_messages_scope
+    thread = conversation.communication_thread
+    candidates = if thread
+                   thread.conversations.where(account_id: conversation.account_id)
+                 else
+                   Conversation.where(account_id: conversation.account_id, id: conversation.id)
+                 end
+    permitted_ids = Captain::Conversation::ContextMemory.permitted_conversation_ids(
+      candidates,
+      conversation: conversation,
+      user: user,
+      account_user: account_user,
+      require_user_authorization: require_user_authorization == true,
+      include_current: true
+    )
+    return Message.none if permitted_ids.empty?
+
+    Message.where(account_id: conversation.account_id, conversation_id: permitted_ids)
+  end
+
+  def merge_quoted_replies!(messages, quoted_replies)
+    existing_ids = messages.to_set(&:id)
+    added = false
+    quoted_replies.each do |quoted_reply|
+      next if existing_ids.include?(quoted_reply.id)
+
+      messages << quoted_reply
+      existing_ids << quoted_reply.id
+      added = true
+    end
+    messages.sort_by! { |msg| [msg.created_at, msg.id] } if added
   end
 
   def bounded_history(scope)

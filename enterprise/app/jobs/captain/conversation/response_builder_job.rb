@@ -844,24 +844,23 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
 
   def history_messages
     scope = conversation_messages_scope
-    messages = scope.reorder(created_at: :desc, id: :desc).limit(history_message_limit).to_a
-    latest_inbound, reply_message = required_history_messages(scope)
-    ids = messages.map(&:id)
-    [latest_inbound, reply_message].compact.each do |message|
+    messages = scope.reorder(created_at: :desc, id: :desc).limit(history_message_limit).to_a.reverse
+    required = required_history_messages(scope, messages)
+    ids = messages.to_set(&:id)
+    required.each do |message|
       next if ids.include?(message.id)
 
       messages << message
       ids << message.id
     end
     messages.sort_by! { |message| [message.created_at, message.id] }
-    [messages, [latest_inbound&.id, reply_message&.id].compact]
+    [messages, required.map(&:id).uniq]
   end
 
-  def required_history_messages(scope)
+  def required_history_messages(scope, recent_messages)
     latest_inbound = scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
-    reply_id = Message.attributes_hash(latest_inbound&.content_attributes)['in_reply_to']
-    reply_message = scope.find_by(id: reply_id) if reply_id.present?
-    [latest_inbound, reply_message]
+    quoted_replies = Captain::Conversation::ContextMemory.quoted_reply_messages(scope, recent_messages: recent_messages)
+    ([latest_inbound] + quoted_replies).compact.uniq(&:id)
   end
 
   def history_entry(message, messages, index, budget, protected_ids)

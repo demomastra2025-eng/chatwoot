@@ -635,7 +635,7 @@ module Enterprise::Captain::ReplySuggestionService
   def perform_agent_reply_suggestion(scope)
     return Captain::ReplySuggestion::Outcome.failed('api_key_missing') unless api_key_configured?
 
-    history = Captain::ReplySuggestion::HistoryBuilder.new(account: account, conversation: conversation).perform
+    history = build_agent_history
     Captain::ReplySuggestion::RunControl.checkpoint!(:history)
     @trace_collector = TraceCollector.new(scope: scope, conversation: conversation, user: user, progress_context: @progress_context)
     @trace_collector.broadcast_initial!
@@ -646,6 +646,12 @@ module Enterprise::Captain::ReplySuggestionService
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][ReplySuggestionService] Agent suggestion failed: #{e.class}: #{e.message}")
     Captain::ReplySuggestion::Outcome.failed('internal_error', error_class: e.class.name, detail: e.message.to_s.truncate(200))
+  end
+
+  def build_agent_history
+    Captain::ReplySuggestion::HistoryBuilder.new(
+      account: account, conversation: conversation, user: user, account_user: Current.account_user, require_user_authorization: true
+    ).perform
   end
 
   def run_suggestion_agent(scope, history)

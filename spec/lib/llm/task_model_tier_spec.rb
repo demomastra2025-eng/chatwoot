@@ -60,6 +60,23 @@ RSpec.describe Llm::TaskModelTier do
         .to eq('google/gemini-2.5-flash-lite')
     end
 
+    it 'ignores disabled or negative-status ZDR endpoints and falls back to the verified feature default' do
+      upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+        {
+          'endpoints' => [
+            { 'provider_name' => 'Google', 'zdr' => true, 'status' => 'disabled', 'supported_parameters' => %w[response_format structured_outputs] },
+            { 'provider_name' => 'Vertex', 'zdr' => true, 'disabled' => true, 'supported_parameters' => %w[response_format structured_outputs] },
+            { 'provider_name' => 'Alt', 'zdr' => true, 'status' => '-2', 'supported_parameters' => %w[response_format structured_outputs] }
+          ]
+        }
+      )
+
+      expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account))
+        .to eq('openai/gpt-6-luna')
+    end
+
     it 'respects an explicitly pinned platform installation slot' do
       upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
       upsert_installation_config('CAPTAIN_LABEL_SUGGESTION_MODEL', 'openai/gpt-5.6-luna')

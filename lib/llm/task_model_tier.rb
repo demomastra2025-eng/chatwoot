@@ -10,6 +10,7 @@ class Llm::TaskModelTier
     typesafe/jev-1.14
   ].freeze
   FAST_ZDR_CHAT_MODEL = 'google/gemini-2.5-flash-lite'
+  DISABLED_ENDPOINT_STATUSES = %w[disabled inactive offline unavailable deprecated down].freeze
 
   class << self
     def fast_zdr_decision_models(models = nil)
@@ -62,9 +63,31 @@ class Llm::TaskModelTier
       return true unless policy.zdr_enforced?
 
       endpoints = Array(resolution.endpoint_metadata.to_h['endpoints'])
-      endpoints.any? { |endpoint| ActiveModel::Type::Boolean.new.cast(endpoint['zdr']) }
+      endpoints.any? { |endpoint| active_zdr_endpoint?(endpoint) }
     rescue StandardError
       false
+    end
+
+    def active_zdr_endpoint?(endpoint)
+      return false unless endpoint.is_a?(Hash)
+
+      attrs = endpoint.stringify_keys
+      return false unless ActiveModel::Type::Boolean.new.cast(attrs['zdr'])
+      return false if endpoint_disabled?(attrs)
+
+      status = attrs['status'].to_s.strip.downcase
+      return true if status.blank?
+
+      DISABLED_ENDPOINT_STATUSES.exclude?(status) && !status.match?(/\A-\d+\z/)
+    end
+
+    def endpoint_disabled?(attrs)
+      bool = ActiveModel::Type::Boolean.new
+      return true if bool.cast(attrs['disabled']) || bool.cast(attrs.dig('raw_payload', 'disabled'))
+      return true if attrs.key?('enabled') && bool.cast(attrs['enabled']) == false
+
+      raw = attrs['raw_payload']
+      raw.is_a?(Hash) && raw.key?('enabled') && bool.cast(raw['enabled']) == false
     end
 
     def env_fast_zdr_decision_models

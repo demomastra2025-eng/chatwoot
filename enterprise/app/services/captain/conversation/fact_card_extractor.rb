@@ -1,55 +1,139 @@
 # frozen_string_literal: true
 
-class Captain::Conversation::FactCardExtractor
-  MAX_FACTS_PER_CATEGORY = 3
-  MAX_FACT_VALUE_CHARS = 120
+class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLength
+  MAX_FACTS_PER_CATEGORY = 5
+  MAX_FACT_VALUE_CHARS = 80
   MAX_FACT_CARD_CHARS = 700
-  MAX_SUMMARY_LINE_CHARS = 150
-  MAX_SUMMARY_LINES = 10
   MAX_ROLLING_SUMMARY_CHARS = 1200
+
+  ALLOWED_FACT_KEYS = %w[
+    branch
+    doctor
+    specialty
+    service
+    patient_profile
+    preferred_time
+    preferred_date
+    constraints
+    booking_status
+    intent
+    language
+  ].freeze
 
   CATEGORY_LABELS = {
     'branch' => 'Preferred branch/location',
-    'doctor' => 'Preferred doctor/specialist',
-    'patient_profile' => 'Patient/child profile',
+    'doctor' => 'Preferred doctor',
+    'specialty' => 'Specialty',
     'service' => 'Service/clinical interest',
+    'patient_profile' => 'Patient/child profile',
+    'preferred_time' => 'Preferred time',
+    'preferred_date' => 'Preferred date',
     'constraints' => 'Constraints/preferences',
-    'prior_context' => 'Prior booking/call context'
+    'booking_status' => 'Booking status',
+    'intent' => 'Intent',
+    'language' => 'Language'
   }.freeze
 
-  CATEGORY_PATTERNS = {
-    'branch' => /(?:филиал\p{L}*|адрес\p{L}*|левый\s+берег|правый\s+берег|жк\s+[\p{L}\p{N}-]+|мкр\.?\s+[\p{L}\p{N}-]+|
-                 ул\.?\s+[\p{L}\p{N}-]+|пр\.?\s+[\p{L}\p{N}-]+|проспект\p{L}*|branch|location|мекенжай\p{L}*)/ix,
-    'doctor' => /(?:(?:к|у)\s+(?:врач\p{L}*|доктор\p{L}*|специалист\p{L}*|дәрігер\p{L}*)|
-                 педиатр\p{L}*|терапевт\p{L}*|лор(?:\b|[\s,.!?])|невролог\p{L}*|кардиолог\p{L}*|гинеколог\p{L}*|
-                 стоматолог\p{L}*|дерматолог\p{L}*|хирург\p{L}*|офтальмолог\p{L}*|окулист\p{L}*|узист\p{L}*|
-                 эндокринолог\p{L}*|ортопед\p{L}*|аллерголог\p{L}*|уролог\p{L}*|гастроэнтеролог\p{L}*|
-                 доктор\s+[\p{L}-]+|врач\s+[\p{L}-]+|дәрігер\s+[\p{L}-]+|doctor\s+[a-z-]+)/ix,
-    'patient_profile' => /(?:реб[её]нк\p{L}*|сын\p{L}*|доч\p{L}*|малыш\p{L}*|бала\p{L}*|ұлым\p{L}*|қызым\p{L}*|
-                          \b\d{1,2}\s*(?:год\p{L}*|лет|месяц\p{L}*|мес\.?|жас\p{L}*|ай\p{L}*|years?\s*old|months?\s*old)\b|
-                          для\s+(?:мамы|папы|мужа|жены|бабушки|дедушки|реб[её]нка|сына|дочери))/ix,
-    'service' => /(?:\bузи\b|\bмрт\b|\bкт\b|\bэкг\b|\bээг\b|\bфгдс\b|\bоак\b|\bоам\b|\bпцр\b|рентген\p{L}*|
-                  анализ\p{L}*|прививк\p{L}*|вакцин\p{L}*|чек-?ап\p{L}*|консультац\p{L}*|при[её]м\p{L}*|
-                  лечени\p{L}*|удалени\p{L}*|имплант\p{L}*|брекет\p{L}*|чистк\p{L}*|массаж\p{L}*|
-                  физио\p{L}*|осмотр\p{L}*|справк\p{L}*|обследован\p{L}*|процедур\p{L}*|тексеру\p{L}*)/ix,
-    'constraints' => /(?:(?:после|до)\s+\d{1,2}(?:[:.]\d{2})?|утром|вечером|дн[её]м|в\s+выходн\p{L}*|в\s+будн\p{L}*|
-                      суббот\p{L}*|воскресен\p{L}*|аллерг\p{L}*|беремен\p{L}*|только\s+(?:женщин\p{L}*|мужчин\p{L}*)|
-                      страховк\p{L}*|\bдмс\b|\bосмс\b|рассрочк\p{L}*|kaspi|каспи|срочно|острая\s+боль|не\s+могу\s+в|
-                      кешке|таңертең|демалыста|allergy|pregnant|after\s+\d{1,2}|weekends?)/ix,
-    'prior_context' => /(?:записа\p{L}*|перенес\p{L}*|отмен\p{L}*|звон\p{L}*|phone\s+call\s+transcript|
-                        жазыл\p{L}*|ауыстыр\p{L}*|appointment|booked|reschedul\p{L}*|cancel\p{L}*)/ix
+  PII_PLACEHOLDER_PATTERN = /\[(?:PATIENT|PHONE|IIN|EMAIL|СКРЫТО)\]/
+
+  BRANCH_PATTERNS = [
+    /(?:филиал\p{L}*(?:\s+(?:на|в))?\s+(?:(?:ул\.?|пр\.?|мкр\.?|жк)\s+)?[\p{L}\p{N}-]+)/iu,
+    /(?:[\p{L}\p{N}-]+\s+(?:филиал\p{L}*|branch\b))/iu,
+    /(?:\bbranch\s+(?:at\s+|on\s+|in\s+)?[A-Za-z0-9-]+)/i,
+    /(?:(?:левый|правый)\s+берег\p{L}*)/iu,
+    /(?:(?:жк|мкр\.?|ул\.?|пр\.?|проспект\p{L}*|мекенжай\p{L}*)\s+[\p{L}\p{N}-]+)/iu
+  ].freeze
+
+  DOCTOR_PATTERN = /(?:(?:врач\p{L}*|доктор\p{L}*|дәрігер\p{L}*|doctor|dr\.?)\s+[\p{L}-]+)/iu
+
+  SPECIALTY_PATTERN = /
+    (?:(?:детск\p{L}*\s+)?
+       (?:педиатр\p{L}*|терапевт\p{L}*|\bлор\p{L}*\b|невролог\p{L}*|кардиолог\p{L}*|гинеколог\p{L}*|
+          стоматолог\p{L}*|дерматолог\p{L}*|хирург\p{L}*|офтальмолог\p{L}*|окулист\p{L}*|узист\p{L}*|
+          эндокринолог\p{L}*|ортопед\p{L}*|аллерголог\p{L}*|уролог\p{L}*|гастроэнтеролог\p{L}*|
+          онколог\p{L}*|травматолог\p{L}*|маммолог\p{L}*|проктолог\p{L}*|психолог\p{L}*|психиатр\p{L}*|
+          логопед\p{L}*|массажист\p{L}*|
+          cardiologist|pediatrician|dentist|therapist|neurologist|ophthalmologist|gynecologist|
+          dermatologist|surgeon|urologist|endocrinologist|orthopedist|allergist|gastroenterologist|\bent\b))
+  /xiu
+
+  SERVICE_PATTERN = /
+    (?:\bузи(?:\s+(?:брюшной\s+полости|щитовидной\s+железы|малого\s+таза|молочных\s+желез|почек|печени|сердца|плода|сосудов))?|
+       \bмрт\b|\bкт\b|\bэкг\b|\bэхо\b|\bээг\b|\bфгдс\b|\bоак\b|\bоам\b|\bпцр\b|
+       рентген\p{L}*|анализ\p{L}*(?:\s+(?:крови|мочи))?|прививк\p{L}*|вакцин\p{L}*|чек-?ап\p{L}*|
+       консультац\p{L}*|при[её]м\p{L}*|лечени\p{L}*|удалени\p{L}*|имплант\p{L}*|брекет\p{L}*|
+       чистк\p{L}*|массаж\p{L}*|физио\p{L}*|осмотр\p{L}*|справк\p{L}*|обследован\p{L}*|
+       процедур\p{L}*|тексеру\p{L}*|
+       \bultrasound\b|\bmri\b|\bct\b|\becg\b|\bconsultation\b|\bcheck-?up\b|\bblood\s+test\b|
+       \bvaccination\b|\bcleaning\b|\bmassage\b|\bexamination\b|\bprocedure\b)
+  /xiu
+
+  PATIENT_PROFILE_PATTERN = /
+    (?:\b\d{1,2}\s*(?:год\p{L}*|лет|месяц\p{L}*|мес\.?|жас\p{L}*|ай\p{L}*|years?\s*old|months?\s*old)\b|
+       для\s+(?:мамы|папы|мужа|жены|бабушки|дедушки|реб[её]нка|сына|дочери)|
+       реб[её]нк\p{L}*|малыш\p{L}*|бала\p{L}*|ұлым\p{L}*|қызым\p{L}*)
+  /xiu
+
+  PREFERRED_TIME_PATTERN = /
+    (?:(?:после|до|в|к|after|before|at)\s+(?:[01]?\d|2[0-3])[:.][0-5]\d|
+       \b(?:после|до|after|before)\s+(?:[01]?\d|2[0-3])\b|
+       \b(?:утром|вечером|дн[её]м|кешке|таңертең|morning|afternoon|evening)\b)
+  /xiu
+
+  PREFERRED_DATE_PATTERN = /
+    \b(?:сегодня|завтра|послезавтра|в\s+выходн\p{L}*|в\s+будн\p{L}*|
+         понедельник\p{L}*|вторник\p{L}*|сред[ауе]|четверг\p{L}*|пятниц\p{L}*|суббот\p{L}*|воскресен\p{L}*|
+         бүгін|ертең\p{L}*|демалыста|
+         today|tomorrow|weekends?|weekdays?|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b
+  /xiu
+
+  CONSTRAINTS_PATTERN = /
+    (?:аллерг\p{L}*(?:\s+на\s+[\p{L}-]+)?|allergy(?:\s+to\s+[A-Za-z-]+)?|
+       беремен\p{L}*|\bpregnant\b|только\s+(?:женщин\p{L}*|мужчин\p{L}*)|
+       страховк\p{L}*|\bдмс\b|\bосмс\b|рассрочк\p{L}*|\bkaspi\b|\bкаспи\b|срочно|острая\s+боль)
+  /xiu
+
+  ENTITY_PATTERNS = {
+    'specialty' => SPECIALTY_PATTERN,
+    'service' => SERVICE_PATTERN,
+    'patient_profile' => PATIENT_PROFILE_PATTERN,
+    'preferred_time' => PREFERRED_TIME_PATTERN,
+    'preferred_date' => PREFERRED_DATE_PATTERN,
+    'constraints' => CONSTRAINTS_PATTERN
   }.freeze
 
-  TRIVIAL_TURN_PATTERN = /\A(?:\[[^\]]+\]\s*)?(?:спасибо(?:\s+большое)?|благодарю|спс|рахмет|рақмет|ок|окей|оке|ok|okay|
-    хорошо|понял(?:а)?|понятно|ясно|ладно|угу|ага|принял(?:а)?|жақсы|жаксы|түсіндім|жарайды|
-    здравствуйте|привет|добрый\s+(?:день|вечер)|доброе\s+утро|сәлеметсіз\s+бе|салеметсиз\s+бе|сәлем|
-    hello|hi|thanks|thank\s+you|bye|got\s+it)[\s.,!?\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z/ix
+  GENERIC_BRANCH_WORDS = %w[
+    филиал филиала филиале филиалу филиалов филиалы филиалына филиалға
+    branch address адрес мекенжай ул пр мкр жк проспект
+    на в к по у с из до от для при и или но а
+    этот этот-то эта это эти ваш наш мой какой какая какие другой другая
+    at on in to for by of the a an and or our your this that which any near
+  ].to_set.freeze
+
+  NON_DOCTOR_TAIL_WORDS = %w[
+    нужен нужна нужно нужны принимает работает сегодня завтра утром вечером
+    есть будет был была сказал сказала назначил назначила посоветуйте подскажите
+    пожалуйста можно хочу хотела хотел к в на по для у с и или но а
+    керек бар ма ме ба бе па пе қабылдайды
+    needed available today tomorrow morning evening please visit appointment consultation
+    for at in on to by of the a an is was will can with
+  ].to_set.freeze
 
   class << self
     def sanitize_for_memory(text, account_id: nil, conversation: nil, pii_context: nil)
       Captain::Conversation::MemoryPiiScrubber.scrub(
         text, account_id: account_id, conversation: conversation, context: pii_context
       )
+    end
+
+    def filter_allowed_facts(facts)
+      facts.to_h.each_with_object({}) do |(key, values), out|
+        key_str = key.to_s
+        next unless ALLOWED_FACT_KEYS.include?(key_str)
+
+        cleaned = Array(values).map { |v| v.to_s.squish }.compact_blank
+        out[key_str] = cleaned.first(MAX_FACTS_PER_CATEGORY) if cleaned.any?
+      end
     end
 
     def extract_facts(entries, existing_facts: {}, account_id: nil, conversation: nil)
@@ -59,33 +143,45 @@ class Captain::Conversation::FactCardExtractor
         text = sanitize_for_memory(entry_text(entry), pii_context: pii_context)
         next if text.blank?
 
-        extract_facts_from_text(facts, text, source_tag: entry_source_tag(entry))
+        extract_structured_facts(facts, text, source_tag: entry_source_tag(entry))
       end
       facts
     end
 
+    # Deterministic non-PII summary derived strictly from structured clinical facts (never verbatim patient text).
     def summarize_turns(entries, existing_lines: [], account_id: nil, conversation: nil)
-      lines = Array(existing_lines).dup
-      pii_context = Captain::Conversation::MemoryPiiScrubber.build_context(account_id: account_id, conversation: conversation)
-      Array(entries).each do |entry|
-        line = compact_turn_line(entry, pii_context: pii_context)
-        next if line.blank? || lines.last == line
-
-        lines << line
-      end
-      trim_summary_lines(lines)
+      facts = extract_facts(entries, account_id: account_id, conversation: conversation)
+      rendered = render_structured_summary(facts, compressed_count: Array(entries).size)
+      rendered.present? ? rendered.split("\n") : Array(existing_lines).reject { |line| line.to_s.match?(PII_PLACEHOLDER_PATTERN) }
     end
 
     def render_fact_card(facts)
-      return '' if facts.blank?
+      filtered = filter_allowed_facts(facts)
+      return '' if filtered.empty?
 
       lines = CATEGORY_LABELS.filter_map do |category, label|
-        values = Array(facts[category]).compact_blank
+        values = Array(filtered[category]).compact_blank
         next if values.empty?
 
         "- #{label}: #{values.join('; ')}"
       end
       truncate_lines(lines, MAX_FACT_CARD_CHARS)
+    end
+
+    def render_structured_summary(facts, compressed_count: nil)
+      filtered = filter_allowed_facts(facts)
+      return '' if filtered.empty?
+
+      parts = CATEGORY_LABELS.filter_map do |category, label|
+        values = Array(filtered[category]).compact_blank
+        next if values.empty?
+
+        "- #{label}: #{values.join(', ')}"
+      end
+      return '' if parts.empty?
+
+      header = compressed_count.to_i.positive? ? "- Compressed #{compressed_count} earlier turns" : '- Earlier structured context'
+      truncate_lines([header, *parts], MAX_ROLLING_SUMMARY_CHARS)
     end
 
     def render_rolling_summary(lines)
@@ -96,25 +192,92 @@ class Captain::Conversation::FactCardExtractor
 
     private
 
-    def extract_facts_from_text(facts, text, source_tag:)
-      clauses = split_clauses(text)
-      CATEGORY_PATTERNS.each do |category, pattern|
-        clauses.each do |clause|
-          next unless clause.match?(pattern)
+    def extract_structured_facts(facts, text, source_tag:)
+      extract_branches(facts, text, source_tag: source_tag)
+      extract_doctors(facts, text, source_tag: source_tag)
+      extract_entity_patterns(facts, text, source_tag: source_tag)
+      extract_intent_and_status(facts, text, source_tag: source_tag)
+      extract_language(facts, text)
+    end
 
-          value = format_fact_clause(clause, source_tag: source_tag)
-          append_fact(facts, category, value)
+    def extract_branches(facts, text, source_tag:)
+      BRANCH_PATTERNS.each do |pattern|
+        text.scan(pattern).each do |raw|
+          candidate = raw.to_s.squish
+          next unless valid_branch_candidate?(candidate)
+
+          append_fact(facts, 'branch', format_fact_value(candidate, source_tag: source_tag))
         end
       end
     end
 
-    def split_clauses(text)
-      text.split(/(?:\r?\n|[.!?]+)\s*/).map(&:squish).reject(&:blank?)
+    def valid_branch_candidate?(candidate)
+      return false if candidate.blank? || unsafe_fact_value?(candidate)
+
+      tokens = candidate.scan(/[\p{L}\p{N}-]+/).map(&:downcase)
+      meaningful = tokens.reject { |t| GENERIC_BRANCH_WORDS.include?(t) }
+      meaningful.any? && meaningful.none? { |t| t.match?(/\A\d{6,}\z/) }
     end
 
-    def format_fact_clause(clause, source_tag:)
-      stripped = clause.sub(/\A\[[^\]]+\]\s*/, '').sub(/\APhone call transcript[^:]*:\s*/i, '').squish
-      prefixed = source_tag.present? ? "[#{source_tag}] #{stripped}" : stripped
+    def extract_doctors(facts, text, source_tag:)
+      text.scan(DOCTOR_PATTERN).each do |raw|
+        candidate = raw.to_s.squish
+        next unless valid_doctor_candidate?(candidate)
+
+        append_fact(facts, 'doctor', format_fact_value(candidate, source_tag: source_tag))
+      end
+    end
+
+    def valid_doctor_candidate?(candidate)
+      return false if candidate.blank? || unsafe_fact_value?(candidate)
+
+      tail = candidate.split(/\s+/).last.to_s.downcase
+      return false if tail.length < 3 || NON_DOCTOR_TAIL_WORDS.include?(tail)
+
+      !tail.match?(SPECIALTY_PATTERN)
+    end
+
+    def extract_entity_patterns(facts, text, source_tag:)
+      ENTITY_PATTERNS.each do |category, pattern|
+        text.scan(pattern).each do |raw|
+          candidate = raw.to_s.squish
+          next if candidate.blank? || unsafe_fact_value?(candidate)
+
+          append_fact(facts, category, format_fact_value(candidate, source_tag: source_tag))
+        end
+      end
+    end
+
+    INTENT_PATTERNS = {
+      'reschedule' => /перенес\p{L}*|ауыстыр\p{L}*|reschedul\p{L}*/iu,
+      'cancel' => /отмен\p{L}*|cancel\p{L}*/iu,
+      'booking' => /записа\p{L}*|запис[ьи]\p{L}*|жазыл\p{L}*|жазың\p{L}*|\bbook(?:ing)?\b|appointment/iu,
+      'pricing' => /\bцен[ауеы]?\b|стоимост\p{L}*|баға\p{L}*|\bprice\b|\bcost\b/iu
+    }.freeze
+
+    def extract_intent_and_status(facts, text, source_tag:)
+      INTENT_PATTERNS.each { |intent, pattern| append_fact(facts, 'intent', intent) if text.match?(pattern) }
+      append_fact(facts, 'booking_status', 'booked') if text.match?(/\b(?:записан\p{L}*|подтвержд\p{L}*|booked|confirmed)\b/iu)
+      append_fact(facts, 'booking_status', 'prior_call') if source_tag.to_s.include?('call') || text.match?(/phone\s+call\s+transcript/i)
+    end
+
+    def extract_language(facts, text)
+      lang = if text.match?(/[әіңғүұқөһ]/iu)
+               'kk'
+             elsif text.match?(/[а-яё]/iu)
+               'ru'
+             elsif text.match?(/[a-z]/i)
+               'en'
+             end
+      append_fact(facts, 'language', lang) if lang
+    end
+
+    def unsafe_fact_value?(value)
+      value.match?(PII_PLACEHOLDER_PATTERN) || value.match?(/\d{6,}/)
+    end
+
+    def format_fact_value(value, source_tag:)
+      prefixed = source_tag.present? ? "[#{source_tag}] #{value}" : value
       prefixed.first(MAX_FACT_VALUE_CHARS)
     end
 
@@ -127,27 +290,6 @@ class Captain::Conversation::FactCardExtractor
 
       bucket << value
       bucket.shift while bucket.size > MAX_FACTS_PER_CATEGORY
-    end
-
-    def compact_turn_line(entry, pii_context: nil)
-      raw_text = entry_text(entry)
-      sanitized = sanitize_for_memory(raw_text, pii_context: pii_context)
-      return if sanitized.blank? || trivial_turn?(sanitized)
-
-      speaker = entry_role(entry) == 'assistant' ? 'Clinic' : 'Patient'
-      snippet = sanitized.sub(/\APhone call transcript[^:]*:\s*/i, '[call] ').first(MAX_SUMMARY_LINE_CHARS)
-      "- #{speaker}: #{snippet}"
-    end
-
-    def trivial_turn?(text)
-      !text.match?(/[\p{L}\p{N}]/) || text.match?(TRIVIAL_TURN_PATTERN)
-    end
-
-    def trim_summary_lines(lines)
-      deduped = lines.uniq
-      kept = deduped.last(MAX_SUMMARY_LINES)
-      kept.shift while kept.join("\n").length > MAX_ROLLING_SUMMARY_CHARS && kept.size > 1
-      kept
     end
 
     def truncate_lines(lines, max_chars)
@@ -164,9 +306,7 @@ class Captain::Conversation::FactCardExtractor
     end
 
     def deep_copy_facts(facts)
-      facts.to_h.each_with_object({}) do |(key, values), out|
-        out[key.to_s] = Array(values).map(&:to_s)
-      end
+      filter_allowed_facts(facts).transform_values(&:dup)
     end
 
     def entry_text(entry)
@@ -174,10 +314,6 @@ class Captain::Conversation::FactCardExtractor
       return content.to_s unless content.is_a?(Array)
 
       content.filter_map { |part| part[:text] || part['text'] if part.is_a?(Hash) }.join(' ')
-    end
-
-    def entry_role(entry)
-      entry.is_a?(Hash) ? (entry[:role] || entry['role']).to_s : 'user'
     end
 
     def entry_source_tag(entry)

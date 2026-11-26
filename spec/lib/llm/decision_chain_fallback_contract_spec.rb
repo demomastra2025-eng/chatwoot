@@ -67,7 +67,7 @@ RSpec.describe Llm::DecisionChain do
   %i[agent_routing reply_claim_check fact_check_gate inbound_triage outcome_classification custom_guardrail language_detection].each do |feature|
     (1..3).each do |position|
       it "selects the source defaults for #{feature} and stops after native multi-question answer #{position}" do
-        chain = feature == :language_detection ? %w[perplexity/pplx-decider-v1.2 liquid/d1 respan/span-02] : primary_chain
+        chain = primary_chain
         seen = []
         stub_request(:post, endpoint).to_return do |request|
           body = record_standard_wire(request, seen)
@@ -100,7 +100,7 @@ RSpec.describe Llm::DecisionChain do
 
       expect { decide(feature) }.to raise_error(error)
 
-      expected = feature == :language_detection ? %w[perplexity/pplx-decider-v1.2 liquid/d1 respan/span-02] : primary_chain
+      expected = primary_chain
       expect(seen).to eq(expected)
       expect(a_request(:post, endpoint)).to have_been_made.times(3)
     end
@@ -144,7 +144,7 @@ RSpec.describe Llm::DecisionChain do
     end
 
     expect { decide(:language_detection, privacy_profile: 'zdr_required') }.to raise_error(Llm::OpenRouterDecisionClient::Error)
-    expect(seen).to eq(%w[perplexity/pplx-decider-v1.2 liquid/d1 respan/span-02])
+    expect(seen).to eq(primary_chain)
   end
 
   it 'does not offer a model without endpoint ZDR evidence under mandatory ZDR' do

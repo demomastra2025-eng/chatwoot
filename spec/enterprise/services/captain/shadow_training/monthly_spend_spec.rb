@@ -79,5 +79,27 @@ RSpec.describe Captain::ShadowTraining::MonthlySpend do
       expect(spend.reserved_usd(now: now)).to eq(BigDecimal(0))
       expect(spend.budget_exceeded?).to be(false)
     end
+
+    it 'includes the new job estimated cost under lock so two concurrent jobs at $0.85/$1.00 cannot overspend to $1.05' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.85')
+
+      spend = described_class.new(account, now: now)
+      expect(spend.reserve_inflight!('req-1', estimated_cost_usd: 0.10, now: now)).to be(true)
+      expect(spend.effective_usd(now: now)).to eq(BigDecimal('0.95'))
+      expect(spend.reserve_inflight!('req-2', estimated_cost_usd: 0.10, now: now)).to be(false)
+      expect(spend.reserved_usd(now: now)).to eq(BigDecimal('0.10'))
+    end
+
+    it 'fails closed when Redis lock acquisition times out or errors' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      lock_manager = instance_double(Redis::LockManager, lock: false)
+      allow(Redis::LockManager).to receive(:new).and_return(lock_manager)
+      stub_const("#{described_class}::INFLIGHT_LOCK_WAIT_SECONDS", 0.02)
+
+      spend = described_class.new(account, now: now)
+      expect(spend.reserve_inflight!('req-lock-busy', estimated_cost_usd: 0.10, now: now)).to be(false)
+    end
   end
 end

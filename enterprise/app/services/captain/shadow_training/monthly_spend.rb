@@ -73,20 +73,10 @@ class Captain::ShadowTraining::MonthlySpend
     return true if limit.nil?
 
     cost = estimated_cost_usd.nil? ? default_estimated_run_cost_usd : BigDecimal(estimated_cost_usd.to_s)
-    with_inflight_lock do
-      entries = prune_expired_reservations(read_inflight_entries, now)
-      entries.delete(reservation_id.to_s)
-      if (current_usd + sum_reservations(entries)) >= limit
-        write_inflight_entries(entries, ttl: ttl)
-        return false
-      end
-
-      entries[reservation_id.to_s] = { 'usd' => cost.to_s('F'), 'expires_at' => (now + ttl).to_i }
-      write_inflight_entries(entries, ttl: ttl)
-      true
-    end
-  rescue StandardError
-    current_usd < limit
+    with_inflight_lock { try_reserve_under_lock(reservation_id.to_s, cost: cost, limit: limit, ttl: ttl, now: now) }
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] inflight budget reservation denied (fail closed): #{e.class}: #{e.message}")
+    false
   end
 
   def release_inflight!(reservation_id, now: Time.current)
@@ -106,6 +96,20 @@ class Captain::ShadowTraining::MonthlySpend
   end
 
   private
+
+  def try_reserve_under_lock(reservation_key, cost:, limit:, ttl:, now:)
+    entries = prune_expired_reservations(read_inflight_entries, now)
+    entries.delete(reservation_key)
+    committed = current_usd + sum_reservations(entries)
+    if committed >= limit || (committed + cost) > limit
+      write_inflight_entries(entries, ttl: ttl)
+      return false
+    end
+
+    entries[reservation_key] = { 'usd' => cost.to_s('F'), 'expires_at' => (now + ttl).to_i }
+    write_inflight_entries(entries, ttl: ttl)
+    true
+  end
 
   def raw_budget_limit
     @account.shadow_training_settings.to_h['monthly_budget_usd'].presence || ENV.fetch('SHADOW_TRAINING_MONTHLY_BUDGET_USD', nil)
