@@ -314,9 +314,12 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
 
     def entry_text(entry)
       content = entry.is_a?(Hash) ? (entry[:content] || entry['content']) : entry.to_s
-      return content.to_s unless content.is_a?(Array)
+      raw = content.is_a?(Array) ? extract_array_text(content) : content.to_s
+      Captain::PromptClock.unstamped(raw)
+    end
 
-      content.filter_map { |part| part[:text] || part['text'] if part.is_a?(Hash) }.join(' ')
+    def extract_array_text(parts)
+      parts.filter_map { |part| part[:text] || part['text'] if part.is_a?(Hash) }.join(' ')
     end
 
     def entry_role(entry)

@@ -200,18 +200,27 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       delta = older_messages.drop(cached_count)
       return cached if delta.empty?
 
-      delta = prepend_home_address_intro(delta, older_messages[cached_count - 1])
+      delta = prepend_home_address_intro(delta, older_messages.first(cached_count))
       build_state(older_messages, delta: delta, base_facts: cached['facts'])
     else
       build_state(older_messages, delta: older_messages, base_facts: {})
     end
   end
 
-  def prepend_home_address_intro(delta, prior_entry)
-    return delta unless prior_entry && entry_role(prior_entry) == 'user'
-    return delta unless Captain::Conversation::ClinicBranchDirectory.home_address_intro?(entry_content_string(prior_entry))
+  def prepend_home_address_intro(delta, prior_entries)
+    prior_entry = last_substantive_user_entry(prior_entries)
+    return delta if prior_entry.nil?
+    return delta unless Captain::Conversation::ClinicBranchDirectory.home_address_intro?(unstamped_entry_content(prior_entry))
 
     [prior_entry, *delta]
+  end
+
+  def last_substantive_user_entry(entries)
+    Array(entries).reverse_each do |entry|
+      return nil unless entry_role(entry) == 'user'
+      return entry if unstamped_entry_content(entry).present?
+    end
+    nil
   end
 
   def incremental_hit?(older_messages, cached)
@@ -369,6 +378,10 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
   def entry_role(entry)
     entry.is_a?(Hash) ? (entry[:role] || entry['role']).to_s : 'user'
+  end
+
+  def unstamped_entry_content(entry)
+    Captain::PromptClock.unstamped(entry_content_string(entry))
   end
 
   def entry_content_string(entry)

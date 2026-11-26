@@ -587,5 +587,204 @@ RSpec.describe Captain::Conversation::ContextMemory do
       expect(positive_result.fact_card).to include('ул. Абая, д. 150', 'доктору Пирогову', 'врачу Смирнову')
       expect(positive_result.rolling_summary).to include('ул. Абая, д. 150', 'доктору Пирогову', 'врачу Смирнову')
     end
+
+    it 'strips stamped residential address variants in full assembly while keeping timestamps in recent messages' do
+      branch_account = create(:account)
+      branch_account.update!(
+        settings: { 'clinic_branches' => [{ 'canonical' => 'ул. Абая, д. 150', 'aliases' => ['Центральный'] }] }
+      )
+      branch_inbox = create(:inbox, account: branch_account)
+      branch_contact = create(:contact, account: branch_account)
+
+      stamped_cases = [
+        [
+          { role: 'user', content: '[Thu 26.11 15:15] Вот мой домашний адрес' },
+          { role: 'user', content: '[Thu 26.11 15:16] Доктора Пирогова, д. 15, кв. 4' }
+        ],
+        [
+          { role: 'user', content: '[Thu 26.11 15:15] Вот мой домашний адрес' },
+          { role: 'user', content: '[Thu 26.11 15:16] Доктора Пирогова 15' }
+        ],
+        [{ role: 'user', content: '[Thu 26.11 15:15] Я живу на ул. им. Доктора Пирогова, д. 15, кв. 4' }],
+        [{ role: 'user', content: '[Fri 27.11 09:05] ул. «Доктора Пирогова», д. 15, кв. 4' }],
+        [{ role: 'user', content: '[Sat 28.11 18:40] ул. «Абая», д. 15, кв. 4' }],
+        [{ role: 'user', content: '[Mon 30.11 08:00] Прописка: ул. им. «Доктора Пирогова», дом 15, кв. 4' }],
+        [{ role: 'user', content: "  [Sun 29.11 00:05]\nДоктора Пирогова, д. 15, кв. 4" }]
+      ]
+
+      stamped_cases.each do |lead_messages|
+        conv = create(:conversation, account: branch_account, inbox: branch_inbox, contact: branch_contact)
+        history = lead_messages + [
+          { role: 'user', content: '[Thu 26.11 15:17] Нужен кардиолог.' },
+          { role: 'assistant', content: '[Thu 26.11 15:18] Хорошо.' }
+        ]
+        4.times do |idx|
+          history << { role: 'user', content: "[Thu 26.11 15:#{20 + (idx * 2)}] Уточнение #{idx + 1}" }
+          history << { role: 'assistant', content: "[Thu 26.11 15:#{21 + (idx * 2)}] Ответ #{idx + 1}" }
+        end
+
+        result = described_class.new(conversation: conv, history: history, recent_limit: 6).assemble
+        cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{branch_account.id}:#{conv.id}")
+        parsed = JSON.parse(cached_raw)
+
+        expect(parsed['facts'].slice('doctor', 'branch')).to be_empty
+        expect([cached_raw, result.fact_card, result.rolling_summary, result.prompt_text].join("\n"))
+          .not_to match(/Пирогова|Доктора|Абая/)
+        expect(result.fact_card).to include('кардиолог')
+        expect(result.recent_messages.map { |m| m[:content] }).to all(start_with('[Thu 26.11 15:'))
+      end
+    end
+
+    it 'blocks stamped home-address follow-ups across incremental 1 -> 2 Redis cache transitions' do
+      branch_account = create(:account)
+      branch_account.update!(
+        settings: { 'clinic_branches' => [{ 'canonical' => 'ул. Абая, д. 150', 'aliases' => ['Центральный'] }] }
+      )
+      branch_inbox = create(:inbox, account: branch_account)
+      branch_contact = create(:contact, account: branch_account)
+
+      ['[Thu 26.11 15:16] Доктора Пирогова, д. 15, кв. 4', '[Thu 26.11 15:16] Доктора Пирогова 15'].each do |follow_up|
+        conv = create(:conversation, account: branch_account, inbox: branch_inbox, contact: branch_contact)
+        history = [
+          { role: 'user', content: '[Thu 26.11 15:15] Вот мой домашний адрес' },
+          { role: 'user', content: follow_up },
+          { role: 'user', content: '[Thu 26.11 15:17] Нужен кардиолог.' },
+          { role: 'assistant', content: '[Thu 26.11 15:18] Принято.' },
+          { role: 'user', content: '[Thu 26.11 15:19] Вопрос 1' },
+          { role: 'assistant', content: '[Thu 26.11 15:20] Ответ 1' },
+          { role: 'user', content: '[Thu 26.11 15:21] Вопрос 2' },
+          { role: 'assistant', content: '[Thu 26.11 15:22] Ответ 2' }
+        ]
+
+        cache_key = "#{described_class::CACHE_KEY_PREFIX}:#{branch_account.id}:#{conv.id}"
+        described_class.new(conversation: conv, history: history.first(7), recent_limit: 6).assemble
+        expect(JSON.parse(Redis::Alfred.get(cache_key))['older_count']).to eq(1)
+
+        result = described_class.new(conversation: conv, history: history, recent_limit: 6).assemble
+        cached_raw = Redis::Alfred.get(cache_key)
+        parsed = JSON.parse(cached_raw)
+
+        expect(parsed['older_count']).to eq(2)
+        expect(parsed['facts'].slice('doctor', 'branch')).to be_empty
+        expect([cached_raw, result.fact_card, result.rolling_summary, result.prompt_text].join("\n"))
+          .not_to match(/Пирогова|Доктора|Абая/)
+        expect(result.recent_messages.map { |m| m[:content] }).to all(start_with('[Thu 26.11 15:'))
+      end
+    end
+
+    it 'preserves stamped explicit doctor and clinic branch preferences after a residential address' do
+      branch_account = create(:account)
+      branch_account.update!(
+        settings: {
+          'clinic_branches' => [
+            { 'canonical' => 'ул. Абая, д. 150', 'aliases' => ['Центральный'] },
+            { 'canonical' => 'Достык', 'aliases' => ['филиал Достык'] }
+          ]
+        }
+      )
+      conv = create(:conversation, account: branch_account, inbox: create(:inbox, account: branch_account),
+                                   contact: create(:contact, account: branch_account))
+      history = [
+        { role: 'user', content: '[Thu 26.11 15:15] Вот мой домашний адрес' },
+        { role: 'user', content: '[Thu 26.11 15:16] Доктора Пирогова, д. 15, кв. 4' },
+        { role: 'user', content: '[Fri 27.11 09:05] Хочу записаться в филиал Достык к врачу Петровой.' },
+        { role: 'user', content: '[Sat 28.11 18:40] Или в филиал Центральный к доктору Пирогову и к врачу Смирнову.' },
+        { role: 'user', content: '[Sun 29.11 10:00] Подойдёт и филиал на Абая, 150.' },
+        { role: 'assistant', content: '[Sun 29.11 10:01] Хорошо, записала предпочтения.' }
+      ]
+      3.times do |idx|
+        history << { role: 'user', content: "[Sun 29.11 10:#{10 + (idx * 2)}] Уточнение #{idx + 1}" }
+        history << { role: 'assistant', content: "[Sun 29.11 10:#{11 + (idx * 2)}] Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: conv, history: history, recent_limit: 6).assemble
+      parsed = JSON.parse(Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{branch_account.id}:#{conv.id}"))
+
+      expect(parsed.dig('facts', 'branch')).to contain_exactly('Достык', 'ул. Абая, д. 150')
+      expect(parsed.dig('facts', 'doctor')).to eq(['врачу Петровой', 'доктору Пирогову', 'врачу Смирнову'])
+      expect(result.fact_card).to include('Достык', 'ул. Абая, д. 150', 'врачу Петровой', 'доктору Пирогову', 'врачу Смирнову')
+      expect(result.recent_messages.map { |m| m[:content] }).to all(start_with('[Sun 29.11 10:'))
+    end
+
+    it 'strips prompt clock stamps during AgentRunnerService#run_payload across 1 -> 2 incremental transitions while preserving LLM timestamps' do
+      branch_account = create(:account)
+      branch_account.update!(
+        settings: { 'clinic_branches' => [{ 'canonical' => 'ул. Абая, д. 150', 'aliases' => ['Центральный'] }] }
+      )
+      branch_inbox = create(:inbox, account: branch_account, timezone: 'Asia/Almaty')
+      branch_contact = create(:contact, account: branch_account)
+      assistant = create(:captain_assistant, :legacy, account: branch_account)
+      base_time = Time.utc(2026, 11, 26, 10, 15)
+
+      ['Доктора Пирогова, д. 15, кв. 4', 'Доктора Пирогова 15'].each do |follow_up|
+        conv = create(:conversation, account: branch_account, inbox: branch_inbox, contact: branch_contact)
+        service = Captain::Assistant::AgentRunnerService.new(assistant: assistant, conversation: conv)
+        history = [
+          { role: 'user', content: 'Вот мой домашний адрес', sent_at: base_time },
+          { role: 'user', content: follow_up, sent_at: base_time + 1.minute },
+          { role: 'user', content: 'Нужен кардиолог.', sent_at: base_time + 2.minutes },
+          { role: 'assistant', content: 'Хорошо.', sent_at: base_time + 3.minutes },
+          { role: 'user', content: 'Вопрос 1', sent_at: base_time + 4.minutes },
+          { role: 'assistant', content: 'Ответ 1', sent_at: base_time + 5.minutes },
+          { role: 'user', content: 'Вопрос 2', sent_at: base_time + 6.minutes },
+          { role: 'assistant', content: 'Ответ 2', sent_at: base_time + 7.minutes },
+          { role: 'user', content: 'Вопрос 3', sent_at: base_time + 8.minutes },
+          { role: 'assistant', content: 'Ответ 3', sent_at: base_time + 9.minutes }
+        ]
+
+        cache_key = "#{described_class::CACHE_KEY_PREFIX}:#{branch_account.id}:#{conv.id}"
+        service.send(:run_payload, history.first(8) + [{ role: 'user', content: 'Есть время?', sent_at: base_time + 10.minutes }])
+        expect(JSON.parse(Redis::Alfred.get(cache_key))['older_count']).to eq(1)
+
+        _, context = service.send(:run_payload, history.first(9) + [{ role: 'user', content: 'А завтра?', sent_at: base_time + 11.minutes }])
+        cached_raw = Redis::Alfred.get(cache_key)
+        parsed = JSON.parse(cached_raw)
+
+        expect(parsed['older_count']).to eq(2)
+        expect(parsed['facts'].slice('doctor', 'branch')).to be_empty
+        expect([cached_raw, context[:patient_context_memory]].join("\n")).not_to match(/Пирогова|Доктора|Абая/)
+        expect(context[:conversation_history].map { |m| m[:content] }).to all(start_with('[Thu 26.11 15:'))
+      end
+    end
+
+    it 'strips prompt clock stamps during full AgentRunnerService#run_payload assembly while preserving LLM timestamps' do
+      branch_account = create(:account)
+      branch_account.update!(
+        settings: { 'clinic_branches' => [{ 'canonical' => 'ул. Абая, д. 150', 'aliases' => ['Центральный'] }] }
+      )
+      branch_inbox = create(:inbox, account: branch_account, timezone: 'Asia/Almaty')
+      branch_contact = create(:contact, account: branch_account)
+      assistant = create(:captain_assistant, :legacy, account: branch_account)
+      base_time = Time.utc(2026, 11, 26, 10, 15)
+
+      ['Доктора Пирогова, д. 15, кв. 4', 'Доктора Пирогова 15'].each do |follow_up|
+        conv = create(:conversation, account: branch_account, inbox: branch_inbox, contact: branch_contact)
+        service = Captain::Assistant::AgentRunnerService.new(assistant: assistant, conversation: conv)
+        history = [
+          { role: 'user', content: 'Вот мой домашний адрес', sent_at: base_time },
+          { role: 'user', content: follow_up, sent_at: base_time + 1.minute },
+          { role: 'user', content: 'Нужен кардиолог.', sent_at: base_time + 2.minutes },
+          { role: 'assistant', content: 'Хорошо.', sent_at: base_time + 3.minutes },
+          { role: 'user', content: 'Вопрос 1', sent_at: base_time + 4.minutes },
+          { role: 'assistant', content: 'Ответ 1', sent_at: base_time + 5.minutes },
+          { role: 'user', content: 'Вопрос 2', sent_at: base_time + 6.minutes },
+          { role: 'assistant', content: 'Ответ 2', sent_at: base_time + 7.minutes },
+          { role: 'user', content: 'Вопрос 3', sent_at: base_time + 8.minutes },
+          { role: 'assistant', content: 'Ответ 3', sent_at: base_time + 9.minutes },
+          { role: 'user', content: 'Подскажите свободное время?', sent_at: base_time + 10.minutes }
+        ]
+
+        _, context = service.send(:run_payload, history)
+        cache_key = "#{described_class::CACHE_KEY_PREFIX}:#{branch_account.id}:#{conv.id}"
+        cached_raw = Redis::Alfred.get(cache_key)
+        parsed = JSON.parse(cached_raw)
+
+        expect(parsed['older_count']).to eq(3)
+        expect(parsed['facts'].slice('doctor', 'branch')).to be_empty
+        expect([cached_raw, context[:patient_context_memory]].join("\n")).not_to match(/Пирогова|Доктора|Абая/)
+        expect(context[:patient_context_memory]).to include('кардиолог')
+        expect(context[:conversation_history].map { |m| m[:content] }).to all(start_with('[Thu 26.11 15:'))
+      end
+    end
   end
 end

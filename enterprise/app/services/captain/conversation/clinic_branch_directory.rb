@@ -182,12 +182,12 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
 
   class << self
     def home_address_intro?(text)
-      cleaned = text.to_s.squish
+      cleaned = Captain::PromptClock.unstamped(text.to_s).squish
       cleaned.present? && cleaned.match?(HOME_ADDRESS_INTRO_TAIL)
     end
 
     def strip_home_addresses(text, continuation: false)
-      cleaned = text.to_s
+      cleaned = Captain::PromptClock.unstamped(text.to_s)
       return '' if cleaned.blank?
 
       cleaned = cleaned.sub(HOME_ADDRESS_CONTINUATION, ' ') if continuation
