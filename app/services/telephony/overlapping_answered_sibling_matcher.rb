@@ -42,10 +42,10 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       !excluded_ref?(session.external_call_ref)
     end
 
-    def match?(candidate, answered)
+    def match?(candidate, answered, candidate_group_ids: nil, answered_group_ids: nil)
       return false unless unanswered_candidate?(candidate) && answered_target?(answered)
       return false if candidate.id.present? && candidate.id == answered.id
-      return false unless same_scope?(candidate, answered)
+      return false unless same_scope?(candidate, answered, candidate_group_ids: candidate_group_ids, answered_group_ids: answered_group_ids)
 
       overlapping_times?(candidate, answered)
     end
@@ -73,6 +73,13 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       left = physical_call_id(candidate)
       right = physical_call_id(answered)
       left.present? && right.present? && left == right
+    end
+
+    def physical_call_id(session)
+      route = session.metadata.to_h['metadata']
+      return unless route.is_a?(Hash)
+
+      Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
     end
 
     private
@@ -113,11 +120,11 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       ref.start_with?('wazo:cdr:') || ref.include?(':janus-server:')
     end
 
-    def same_scope?(candidate, answered)
+    def same_scope?(candidate, answered, candidate_group_ids: nil, answered_group_ids: nil)
       same_channel?(candidate, answered) &&
         same_caller?(candidate, answered) &&
         same_destination?(candidate, answered) &&
-        !conflicting_physical_call_id?(candidate, answered)
+        !conflicting_physical_call_id?(candidate, answered, candidate_group_ids: candidate_group_ids, answered_group_ids: answered_group_ids)
     end
 
     def same_channel?(candidate, answered)
@@ -150,17 +157,36 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       Telephony::SiblingLegGrouping.phone_digits(session.to_number).last(10).presence
     end
 
-    def conflicting_physical_call_id?(candidate, answered)
-      left = physical_call_id(candidate)
-      right = physical_call_id(answered)
-      left.present? && right.present? && left != right
+    def conflicting_physical_call_id?(candidate, answered, candidate_group_ids: nil, answered_group_ids: nil)
+      if candidate_group_ids.nil? && answered_group_ids.nil?
+        direct = direct_physical_id_conflict(candidate, answered)
+        return direct unless direct.nil?
+      end
+
+      disjoint_physical_id_sets?(
+        candidate_group_ids || group_physical_call_ids(candidate, except: answered),
+        answered_group_ids || group_physical_call_ids(answered, except: candidate)
+      )
     end
 
-    def physical_call_id(session)
-      route = session.metadata.to_h['metadata']
-      return unless route.is_a?(Hash)
+    def disjoint_physical_id_sets?(left_ids, right_ids)
+      left_ids.present? && right_ids.present? && !left_ids.intersect?(right_ids)
+    end
 
-      Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
+    def direct_physical_id_conflict(candidate, answered)
+      left = physical_call_id(candidate)
+      right = physical_call_id(answered)
+      left != right if left.present? && right.present?
+    end
+
+    def group_physical_call_ids(session, except: nil)
+      sessions = session.persisted? ? session.logical_group_sessions : [session]
+      sessions.each_with_object(Set.new) do |member, ids|
+        next if except.present? && member.id == except.id
+
+        id = physical_call_id(member)
+        ids.add(id) if id.present?
+      end
     end
 
     def overlapping_times?(candidate, answered)

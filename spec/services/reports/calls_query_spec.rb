@@ -584,5 +584,51 @@ RSpec.describe Reports::CallsQuery do
       ).call
       expect(missed_history.map(&:id)).to eq([missed.id])
     end
+
+    it 'preserves a missed call with physical_call_id B when an overlapping no-ID answered group contains physical_call_id A (QA R4 P1 #3)' do
+      beeline_inbox = create(:inbox, account: account)
+      beeline_conv = create(:conversation, account: account, inbox: beeline_inbox)
+      t0 = Time.zone.parse('2026-11-26 07:00:00 UTC')
+      answered_at = t0 + 2.seconds
+
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:201:no-id-ans',
+        started_at: t0, created_at: t0, status: 'completed', answered_at: answered_at, ended_at: answered_at + 10.seconds, duration_seconds: 10,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:rep-grp-a', 'logical_call_group_ref' => 'beeline:janus:201:no-id-ans' } }
+      )
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:202:phys-a-sib',
+        started_at: t0, created_at: t0, status: 'no_answer', end_reason: 'answered_by_other_operator',
+        answered_at: nil, ended_at: answered_at, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:rep-grp-a',
+            'logical_call_group_ref' => 'beeline:janus:201:no-id-ans',
+            'physical_call_id' => 'phys-call-A'
+          }
+        }
+      )
+      create_call(
+        account: account, inbox: beeline_inbox, conversation: beeline_conv, provider: 'beeline',
+        external_call_ref: 'beeline:janus:203:phys-b-missed',
+        started_at: t0 + 1.second, created_at: t0 + 1.second, status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: answered_at + 0.5.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:rep-grp-b',
+            'logical_call_group_ref' => 'beeline:janus:203:phys-b-missed',
+            'physical_call_id' => 'phys-call-B'
+          }
+        }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 2, answered_count: 1, unanswered_count: 1)
+    end
   end
 end

@@ -308,11 +308,19 @@ class Telephony::LogicalCallHistoryQuery
 
   def union_overlapping_answered_sibling_legs!(disjoint_set, sessions)
     answered_roots = answered_group_roots(disjoint_set, sessions)
+    physical_ids_by_root = group_physical_ids_by_root(disjoint_set, sessions)
     overlap_buckets(sessions).each_value do |bucket|
       answered_legs = bucket.select { |session| Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(session) }
       next if answered_legs.empty?
 
-      union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots)
+      union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, physical_ids_by_root)
+    end
+  end
+
+  def group_physical_ids_by_root(disjoint_set, sessions)
+    sessions.each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) do |session, map|
+      physical_id = Telephony::OverlappingAnsweredSiblingMatcher.physical_call_id(session)
+      map[root_id(disjoint_set, session.id)].add(physical_id) if physical_id.present?
     end
   end
 
@@ -333,17 +341,37 @@ class Telephony::LogicalCallHistoryQuery
     end
   end
 
-  def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots)
+  def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, physical_ids_by_root)
     bucket.each do |candidate|
       next unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(candidate)
-      next if answered_roots.include?(root_id(disjoint_set, candidate.id))
 
-      match = answered_legs.find { |answered| Telephony::OverlappingAnsweredSiblingMatcher.match?(candidate, answered) }
+      candidate_root = root_id(disjoint_set, candidate.id)
+      next if answered_roots.include?(candidate_root)
+
+      match = find_matching_answered_leg(candidate, candidate_root, answered_legs, disjoint_set, physical_ids_by_root)
       next if match.blank?
 
-      union!(disjoint_set, candidate.id, match.id)
-      answered_roots.add(root_id(disjoint_set, candidate.id))
+      merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots, physical_ids_by_root)
     end
+  end
+
+  def find_matching_answered_leg(candidate, candidate_root, answered_legs, disjoint_set, physical_ids_by_root)
+    candidate_ids = physical_ids_by_root[candidate_root]
+    answered_legs.find do |answered|
+      answered_ids = physical_ids_by_root[root_id(disjoint_set, answered.id)]
+      Telephony::OverlappingAnsweredSiblingMatcher.match?(
+        candidate, answered, candidate_group_ids: candidate_ids, answered_group_ids: answered_ids
+      )
+    end
+  end
+
+  def merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots, physical_ids_by_root)
+    candidate_root = root_id(disjoint_set, candidate.id)
+    match_root = root_id(disjoint_set, match.id)
+    union!(disjoint_set, candidate.id, match.id)
+    merged_root = root_id(disjoint_set, candidate.id)
+    physical_ids_by_root[merged_root] = physical_ids_by_root[candidate_root] | physical_ids_by_root[match_root]
+    answered_roots.add(merged_root)
   end
 
   def build_group(sessions)

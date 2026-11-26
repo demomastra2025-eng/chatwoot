@@ -287,4 +287,41 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     expect(described_class.match?(redial_no_id, active_answered)).to be(false)
     expect(described_class.match?(same_phys_leg, active_answered)).to be(true)
   end
+
+  it 'does not match a conflicting physical_call_id against a no-ID answered leg whose group has another physical_call_id (QA R4 P1 #3)' do
+    answered_leg.update!(status: 'in_progress', ended_at: nil, duration_seconds: nil)
+    build_session(
+      'beeline:janus:102:phys-a-sib',
+      status: 'no_answer',
+      created_at: t0,
+      started_at: t0,
+      ended_at: answered_at,
+      end_reason: 'answered_by_other_operator',
+      metadata: {
+        'metadata' => {
+          'logical_call_key' => 'janus-inbound:group-a',
+          'logical_call_group_ref' => 'beeline:janus:108:session-51097',
+          'physical_call_id' => 'phys-call-A'
+        }
+      }
+    )
+    phys_b_missed = build_session(
+      'beeline:janus:103:phys-b-missed',
+      status: 'no_answer',
+      created_at: t0 + 1.second,
+      started_at: t0 + 1.second,
+      ended_at: answered_at + 0.5.seconds,
+      metadata: {
+        'metadata' => {
+          'logical_call_key' => 'janus-inbound:group-b',
+          'logical_call_group_ref' => 'beeline:janus:103:phys-b-missed',
+          'physical_call_id' => 'phys-call-B'
+        }
+      }
+    )
+
+    expect(described_class.match?(phys_b_missed, answered_leg)).to be(false)
+    expect(described_class.find_for(phys_b_missed)).to be_nil
+    expect(described_class.find_unanswered_for(answered_leg)).not_to include(phys_b_missed)
+  end
 end

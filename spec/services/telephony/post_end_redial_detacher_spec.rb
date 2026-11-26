@@ -97,5 +97,54 @@ RSpec.describe Telephony::PostEndRedialDetacher do
       expect(detached.first).to include(session: leg, state: :terminal)
       expect(detached.first[:terminal_report]).to include('status' => 'no_answer', 'ended_at' => (answered_at + 2.5.seconds).iso8601(3))
     end
+
+    it 'assigns distinct group keys to non-overlapping sequential missed redials on different profiles (QA R4 P1 #2)' do
+      redial1 = create_suppressed_leg(
+        'beeline:janus:111:seq-1',
+        started_at: answered_at + 2.seconds,
+        profile_id: 111,
+        extra_route: { 'reconciled_from_terminal' => true }
+      )
+      redial1.update!(ended_at: answered_at + 2.384.seconds)
+
+      redial2 = create_suppressed_leg(
+        'beeline:janus:112:seq-2',
+        started_at: answered_at + 3.seconds,
+        profile_id: 112,
+        extra_route: { 'reconciled_from_terminal' => true }
+      )
+      redial2.update!(ended_at: answered_at + 3.384.seconds)
+
+      detached = described_class.detach!(owner)
+
+      expect(detached.size).to eq(2)
+      expect(redial1.reload.logical_call_key).not_to eq(redial2.reload.logical_call_key)
+      expect([redial1.logical_call_key, redial2.logical_call_key]).to all(satisfy { |key| key != group_key })
+      expect(redial1.logical_call_group_ref).to eq(redial1.external_call_ref)
+      expect(redial2.logical_call_group_ref).to eq(redial2.external_call_ref)
+    end
+
+    it 'still groups simultaneously ringing sibling legs of the same missed redial into one group' do
+      leg1 = create_suppressed_leg(
+        'beeline:janus:111:sim-1',
+        started_at: answered_at + 2.seconds,
+        profile_id: 111,
+        extra_route: { 'reconciled_from_terminal' => true }
+      )
+      leg1.update!(ended_at: answered_at + 2.384.seconds)
+
+      leg2 = create_suppressed_leg(
+        'beeline:janus:112:sim-2',
+        started_at: answered_at + 2.05.seconds,
+        profile_id: 112,
+        extra_route: { 'reconciled_from_terminal' => true }
+      )
+      leg2.update!(ended_at: answered_at + 2.384.seconds)
+
+      described_class.detach!(owner)
+
+      expect(leg1.reload.logical_call_key).to eq(leg2.reload.logical_call_key)
+      expect(leg1.logical_call_key).not_to eq(group_key)
+    end
   end
 end

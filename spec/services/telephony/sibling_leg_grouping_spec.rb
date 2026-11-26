@@ -262,6 +262,111 @@ RSpec.describe Telephony::SiblingLegGrouping do
       end
     end
 
+    context 'when Call 1 is owned inside SIBLING_LEG_WINDOW without confirmed physical_call_id (QA R4 P1 #1)' do
+      let!(:answered) do
+        create_leg(
+          'beeline:janus:109:fast-answered',
+          created_at: now - 4.seconds,
+          status: 'in_progress',
+          answered_at: now - 2.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 109,
+              'logical_call_group_ref' => 'beeline:janus:109:fast-answered',
+              'physical_call_id' => 'phys-fast-1'
+            }
+          }
+        )
+      end
+
+      it 'keeps a brand-new profile redial separate without confirmed physical_call_id' do
+        expect(root_leg(operator_profile_id: 111)).to be_nil
+      end
+
+      it 'does not join through an unclosed ringing sibling of an already-owned group without confirmed physical_call_id' do
+        create_leg(
+          'beeline:janus:108:unclosed-sibling',
+          created_at: now - 4.seconds,
+          status: 'ringing',
+          metadata: route(108, group_ref: 'beeline:janus:109:fast-answered')
+        )
+
+        expect(root_leg(operator_profile_id: 111)).to be_nil
+      end
+
+      it 'joins immediately when physical_call_id matches' do
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-fast-1')).to eq(answered)
+      end
+    end
+
+    context 'when an earliest no-ID leg shares a group with a confirmed physical_call_id leg (QA R4 P1 #3)' do
+      let!(:no_id_root) do
+        create_leg(
+          'beeline:janus:101:no-id-root',
+          created_at: now - 3.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 101,
+              'logical_call_key' => 'janus-inbound:group-a',
+              'logical_call_group_ref' => 'beeline:janus:101:no-id-root'
+            }
+          }
+        )
+      end
+
+      before do
+        create_leg(
+          'beeline:janus:102:phys-a',
+          created_at: now - 2.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 102,
+              'logical_call_key' => 'janus-inbound:group-a',
+              'logical_call_group_ref' => 'beeline:janus:101:no-id-root',
+              'physical_call_id' => 'phys-call-A'
+            }
+          }
+        )
+      end
+
+      it 'does not attach a leg with a different confirmed physical_call_id to the no-ID root' do
+        expect(root_leg(operator_profile_id: 103, physical_call_id: 'phys-call-B')).to be_nil
+      end
+
+      it 'joins another leg with the same confirmed physical_call_id to that group' do
+        expect(root_leg(operator_profile_id: 103, physical_call_id: 'phys-call-A')).to eq(no_id_root)
+      end
+
+      it 'prefers a group with confirmed matching physical_call_id over an older unconfirmed no-ID group' do
+        phys_b_root = create_leg(
+          'beeline:janus:104:phys-b-root',
+          created_at: now - 1.second,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 104,
+              'logical_call_key' => 'janus-inbound:group-b',
+              'logical_call_group_ref' => 'beeline:janus:104:phys-b-root',
+              'physical_call_id' => 'phys-call-B'
+            }
+          }
+        )
+        other_no_id = create_leg(
+          'beeline:janus:105:older-no-id',
+          created_at: now - 5.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 105,
+              'logical_call_key' => 'janus-inbound:group-other',
+              'logical_call_group_ref' => 'beeline:janus:105:older-no-id'
+            }
+          }
+        )
+
+        expect(other_no_id).to be_present
+        expect(root_leg(operator_profile_id: 106, physical_call_id: 'phys-call-B')).to eq(phys_b_root)
+      end
+    end
+
     context 'when an active answered call is beyond the 30-second post-answer window (QA R1 P1 #1)' do
       let!(:answered) do
         create_leg(

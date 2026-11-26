@@ -34,13 +34,13 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
 
   shared_examples 'a leg that joins a call somebody owns' do
     it 'closes the new leg at once as answered by another operator' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
 
       expect(leg_session(profiles[1], 'sip-call-id-1')).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
     end
 
     it 'rings nobody for the new leg and tells only its operator that the call was taken' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
       late = leg_session(profiles[1], 'sip-call-id-1')
 
       expect(ActionCable.server).not_to have_broadcast_incoming(late)
@@ -49,7 +49,7 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     end
 
     it 'answers the browser that reported the leg with the closed leg' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
 
       expect(response.parsed_body['payload']).to include(
         'call_ref' => leg_session(profiles[1], 'sip-call-id-1').external_call_ref, 'status' => 'no_answer',
@@ -58,7 +58,7 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     end
 
     it 'keeps the leg of the operator who owns the call and its group' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
       late = leg_session(profiles[1], 'sip-call-id-1')
 
       expect(first_leg.reload.status).to eq(owner_status)
@@ -69,19 +69,19 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     end
 
     it 'closes the legs of every operator who reports late' do
-      report_leg(profiles[1], 'sip-call-id-1')
-      report_leg(profiles[2], 'sip-call-id-2')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
+      report_leg(profiles[2], 'sip-call-id-2', physical_call_id: 'phys-owned-call')
 
       expect(%w[sip-call-id-1 sip-call-id-2].map { |id| leg_session(profiles[id[-1].to_i], id).status }).to all(eq('no_answer'))
       expect(ActionCable.server).not_to have_broadcast_incoming(leg_session(profiles[2], 'sip-call-id-2'))
     end
 
     it 'changes nothing when the browser reports the same leg again' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
       late = leg_session(profiles[1], 'sip-call-id-1')
 
       expect do
-        report_leg(profiles[1], 'sip-call-id-1')
+        report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
       end.not_to(change { [account.telephony_call_sessions.count, late.reload.status, late.end_reason] })
       expect(response.parsed_body['payload']).to include('call_ref' => late.external_call_ref, 'status' => 'no_answer')
       expect(ActionCable.server).not_to have_broadcast_incoming(late)
@@ -90,7 +90,7 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     end
 
     it 'keeps the closed leg closed when the claim is replayed' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
 
       expect(claim!(0, first_leg)).to include(claimed: true, user_id: operators[0].id)
 
@@ -99,7 +99,7 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     end
 
     it 'does not let the operator of the closed leg take the call' do
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
 
       expect { claim!(1, leg_session(profiles[1], 'sip-call-id-1')) }.to raise_error(Telephony::Error) { |error|
         expect(error.code).to eq('CALL_NOT_CLAIMABLE')
@@ -111,7 +111,7 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     let(:owner_status) { 'connecting' }
 
     before do
-      report_leg(profiles[0], 'sip-call-id-0')
+      report_leg(profiles[0], 'sip-call-id-0', physical_call_id: 'phys-owned-call')
       claim!(0, first_leg)
     end
 
@@ -122,7 +122,7 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     let(:owner_status) { 'in_progress' }
 
     before do
-      report_leg(profiles[0], 'sip-call-id-0')
+      report_leg(profiles[0], 'sip-call-id-0', physical_call_id: 'phys-owned-call')
       claim!(0, first_leg)
       answer!(0, first_leg)
     end
@@ -132,11 +132,11 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
 
   context 'when the operator who claimed the call holds a leg that is not the oldest one' do
     it 'closes the new leg as well' do
-      report_leg(profiles[0], 'sip-call-id-0')
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[0], 'sip-call-id-0', physical_call_id: 'phys-owned-call')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
       claim!(1, leg_session(profiles[1], 'sip-call-id-1'))
 
-      report_leg(profiles[2], 'sip-call-id-2')
+      report_leg(profiles[2], 'sip-call-id-2', physical_call_id: 'phys-owned-call')
 
       expect(leg_session(profiles[2], 'sip-call-id-2').status).to eq('no_answer')
       expect(leg_session(profiles[1], 'sip-call-id-1').status).to eq('connecting')
@@ -151,11 +151,11 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     let(:claimer_leg) { leg_session(profiles[1], 'sip-call-id-1') }
 
     before do
-      report_leg(profiles[0], 'sip-call-id-0')
-      report_leg(profiles[1], 'sip-call-id-1')
+      report_leg(profiles[0], 'sip-call-id-0', physical_call_id: 'phys-owned-call')
+      report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call')
       allow_any_instance_of(Telephony::OperatorCallClaimService).to receive(:close_sibling_legs!) # rubocop:disable RSpec/AnyInstance
       claim!(1, claimer_leg)
-      report_leg(profiles[2], 'sip-call-id-2')
+      report_leg(profiles[2], 'sip-call-id-2', physical_call_id: 'phys-owned-call')
     end
 
     it 'closes only the late leg and keeps the claimer leg open' do
@@ -183,12 +183,12 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
     before do
       report_leg(profiles[1], 'other-call', from: '+70000000777')
       claim!(1, leg_session(profiles[1], 'other-call'))
-      report_leg(profiles[0], 'sip-call-id-0')
+      report_leg(profiles[0], 'sip-call-id-0', physical_call_id: 'phys-owned-call')
       claim!(0, first_leg)
     end
 
     shared_examples 'a busy operator whose late leg is closed' do
-      before { report_leg(profiles[1], 'sip-call-id-1') }
+      before { report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call') }
 
       it 'was refused as busy by routing and closed as answered by another operator' do
         expect(busy_leg.metadata.dig('metadata', 'route_reason')).to eq('target_operator_busy')
@@ -207,7 +207,9 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       end
 
       it 'changes nothing when the browser reports the leg again' do
-        expect { report_leg(profiles[1], 'sip-call-id-1') }.not_to(change { [account.telephony_call_sessions.count, busy_leg.reload.status] })
+        expect { report_leg(profiles[1], 'sip-call-id-1', physical_call_id: 'phys-owned-call') }.not_to(
+          change { [account.telephony_call_sessions.count, busy_leg.reload.status] }
+        )
         expect(ActionCable.server).to have_broadcast_claimed(busy_leg, to: operators[1].pubsub_token).once
       end
     end
@@ -776,6 +778,124 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       )
 
       assert_case977_reconciled!(late_leg, winner)
+    end
+
+    it 'keeps a +2s redial without physical_call_id ringing on a brand-new profile after fast +2s answer (QA R4 P1 #1)' do
+      travel_to(t0) { report_leg(profiles[0], 'call-fast-0') }
+      winner = leg_session(profiles[0], 'call-fast-0')
+      fast_answer_at = t0 + 2.seconds
+      travel_to(fast_answer_at) do
+        claim!(0, winner)
+        answer!(0, winner)
+      end
+
+      # Call 1 actually ended at +1s after answer (+3s from start), delayed hangup arrives at +3s after answer (+5s).
+      # At +2s after answer (+4s from start), redial without physical_call_id arrives on brand-new profile[1].
+      travel_to(fast_answer_at + 2.seconds) { report_leg(profiles[1], 'call-fast-redial-new-profile') }
+      redial = leg_session(profiles[1], 'call-fast-redial-new-profile')
+
+      expect(response.parsed_body['payload']).to include('call_ref' => redial.external_call_ref, 'status' => 'ringing')
+      expect(redial).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(redial)).not_to eq(logical_key(winner))
+      expect(ActionCable.server).to have_broadcast_incoming(redial, to: operators[1].pubsub_token)
+
+      # Brand-new operator answers before Call 1 delayed hangup arrives (HTTP 200, no 409)
+      travel_to(fast_answer_at + 2.4.seconds) do
+        expect(claim!(1, redial)).to include(claimed: true, user_id: operators[1].id)
+        answer!(1, redial)
+      end
+
+      ingest_delayed_completion!(
+        winner, arrived_at: fast_answer_at + 3.seconds, actual_ended_at: fast_answer_at + 1.second, event_key: 'qa-r4-p1-1-call1-end'
+      )
+      travel_to(fast_answer_at + 10.seconds) { end_call!(1, redial.reload, 'completed') }
+
+      expect([winner.reload.status, redial.reload.status]).to eq(%w[completed completed])
+      report = Reports::CallsQuery.new(
+        account: account, params: { from: t0.beginning_of_day.iso8601, to: (t0 + 1.hour).iso8601 }
+      ).perform
+      expect(report[:summary]).to include(logical_call_count: 2, answered_count: 2, unanswered_count: 0)
+    end
+
+    it 'reconciles a genuine +807ms/+116ms late leg on a new profile after fast +2s answer while Call 1 stays active (QA R4 #977)' do
+      travel_to(t0) { report_leg(profiles[0], 'call-fast-977-0') }
+      winner = leg_session(profiles[0], 'call-fast-977-0')
+      fast_answer_at = t0 + 2.seconds
+      travel_to(fast_answer_at) do
+        claim!(0, winner)
+        answer!(0, winner)
+      end
+
+      travel_to(fast_answer_at + 0.807.seconds) { report_leg(profiles[1], 'call-fast-977-late') }
+      late_leg = leg_session(profiles[1], 'call-fast-977-late')
+      expect(response.parsed_body['payload']).to include('call_ref' => late_leg.external_call_ref, 'status' => 'ringing')
+
+      reject_redial!(1, late_leg, at: fast_answer_at + 0.923.seconds)
+      ingest_delayed_completion!(
+        winner, arrived_at: fast_answer_at + 10.seconds, actual_ended_at: fast_answer_at + 10.seconds, event_key: 'qa-r4-977-done'
+      )
+
+      assert_case977_reconciled!(late_leg, winner)
+    end
+
+    it 'restores two sequential missed redials as 2 distinct missed calls and 2 missed cards on delayed completion (QA R4 P1 #2)' do
+      report_initial_ring_group!
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+
+      travel_to(answered_at + 2.seconds) { report_leg(profiles[0], 'call-seq-redial-1') }
+      redial1 = leg_session(profiles[0], 'call-seq-redial-1')
+      expect(response.parsed_body['payload']).to include('call_ref' => redial1.external_call_ref, 'status' => 'ringing')
+      reject_redial!(0, redial1, at: answered_at + 2.384.seconds)
+
+      travel_to(answered_at + 3.seconds) { report_leg(profiles[1], 'call-seq-redial-2') }
+      redial2 = leg_session(profiles[1], 'call-seq-redial-2')
+      expect(response.parsed_body['payload']).to include('call_ref' => redial2.external_call_ref, 'status' => 'ringing')
+      expect(logical_key(redial2)).not_to eq(logical_key(redial1))
+      reject_redial!(1, redial2, at: answered_at + 3.384.seconds)
+
+      ingest_delayed_completion!(
+        winner, arrived_at: answered_at + 4.seconds, actual_ended_at: answered_at + 1.second, event_key: 'qa-r4-p1-2-call1-end'
+      )
+
+      expect([redial1.reload, redial2.reload]).to all(have_attributes(status: 'no_answer', end_reason: 'remote_hangup'))
+      expect([logical_key(winner), logical_key(redial1), logical_key(redial2)].uniq.size).to eq(3)
+
+      report = Reports::CallsQuery.new(
+        account: account, params: { from: t0.beginning_of_day.iso8601, to: (t0 + 1.hour).iso8601 }
+      ).perform
+      expect(report[:summary]).to include(logical_call_count: 3, answered_count: 1, unanswered_count: 2)
+
+      conversation = winner.reload.conversation.reload
+      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards.size).to eq(2)
+    end
+
+    it 'does not bridge two calls with different confirmed physical_call_ids through an earliest no-ID leg (QA R4 P1 #3)' do
+      travel_to(t0) do
+        report_leg(profiles[0], 'call-no-id-root')
+        report_leg(profiles[1], 'call-phys-a', physical_call_id: 'phys-call-A')
+        report_leg(profiles[2], 'call-phys-b', physical_call_id: 'phys-call-B')
+      end
+
+      leg_a = leg_session(profiles[1], 'call-phys-a')
+      leg_b = leg_session(profiles[2], 'call-phys-b')
+      expect(logical_key(leg_a)).not_to eq(logical_key(leg_b))
+
+      travel_to(t0 + 1.second) do
+        expect(claim!(1, leg_a)).to include(claimed: true, user_id: operators[1].id)
+        answer!(1, leg_a)
+      end
+
+      expect(leg_b.reload).to have_attributes(status: 'ringing', end_reason: nil)
+
+      travel_to(t0 + 2.seconds) do
+        expect(claim!(2, leg_b)).to include(claimed: true, user_id: operators[2].id)
+        answer!(2, leg_b)
+      end
+
+      expect(leg_a.reload.status).to eq('in_progress')
+      expect(leg_b.reload.status).to eq('in_progress')
     end
   end
 end

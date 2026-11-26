@@ -91,21 +91,7 @@ class Telephony::PostEndRedialDetacher
     end
 
     def partition_detached_groups(candidates)
-      candidates.each_with_object([]) do |leg, groups|
-        target = groups.find { |group| group_accepts_detached_leg?(group, leg) }
-        target ? target << leg : groups << [leg]
-      end
-    end
-
-    def group_accepts_detached_leg?(group, leg)
-      profile_id = leg_profile_id(leg)
-      group.none? { |member| conflicting_physical_id?(member, leg) || (profile_id.present? && leg_profile_id(member) == profile_id) }
-    end
-
-    def conflicting_physical_id?(left_leg, right_leg)
-      left = leg_physical_id(left_leg)
-      right = leg_physical_id(right_leg)
-      left.present? && right.present? && left != right
+      Telephony::PostEndRedialDetacher::GroupPartitioner.partition(candidates)
     end
 
     def detach_group!(group, owner)
@@ -217,5 +203,20 @@ class Telephony::PostEndRedialDetacher
     def leg_profile_id(leg) = (leg_route(leg)['target_sip_profile_id'].presence || leg_route(leg)['telephony_sip_profile_id'].presence)&.to_s
     def leg_physical_id(leg) = leg_route(leg).values_at(*PHYSICAL_KEYS).filter_map { |v| v.to_s.strip.presence }.first
     def session_start(leg) = leg.started_at || leg.created_at
+
+    def leg_ring_interval(leg)
+      start_time = session_start(leg)
+      return if start_time.blank?
+
+      report = extract_terminal_report(leg)
+      end_time = report ? parse_interval_time(report['ended_at']) : nil
+      [start_time, end_time ? [start_time, end_time].max : nil]
+    end
+
+    def parse_interval_time(value)
+      value.is_a?(Time) || value.is_a?(ActiveSupport::TimeWithZone) ? value : (Time.zone.parse(value.to_s) if value.present?)
+    rescue ArgumentError
+      nil
+    end
   end
 end

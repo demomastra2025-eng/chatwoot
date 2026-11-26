@@ -44,13 +44,9 @@ class Telephony::SiblingLegGrouping
   LATE_LEG_ACTIONS = %w[operator reject].freeze
 
   class << self
-    def applies?(provider:, direction: 'inbound')
-      direction.to_s == 'inbound' && provider.to_s.in?(PER_OPERATOR_LEG_PROVIDERS)
-    end
+    def applies?(provider:, direction: 'inbound') = direction.to_s == 'inbound' && provider.to_s.in?(PER_OPERATOR_LEG_PROVIDERS)
 
-    def late_leg_decision?(decision)
-      (decision[:action] || decision['action']).to_s.in?(LATE_LEG_ACTIONS)
-    end
+    def late_leg_decision?(decision) = (decision[:action] || decision['action']).to_s.in?(LATE_LEG_ACTIONS)
 
     # The oldest leg of the physical call this leg belongs to; nil when this
     # leg is the first one. The leg itself may already exist (a retried report).
@@ -63,11 +59,9 @@ class Telephony::SiblingLegGrouping
       now = options.fetch(:now, Time.current)
       physical_call_id = options[:physical_call_id]
       window_legs = candidate_window_legs(number_binding, now, physical_call_id)
-      taken_groups = profile_taken_groups(window_legs, call_ref, options[:operator_profile_id], physical_call_id)
-      legs = active_sibling_candidates(window_legs, digits, number_binding, call_ref, options.merge(now: now))
-      legs = legs.reject { |leg| leg.external_call_ref != call_ref && taken_groups.include?(leg.logical_call_group_ref) }
-      root = legs.min_by { |leg| [leg.created_at, leg.id] }
-      root unless root&.external_call_ref == call_ref
+      context = group_filter_context(window_legs, call_ref, options[:operator_profile_id], physical_call_id)
+      legs = active_sibling_candidates(window_legs, digits, number_binding, call_ref, options.merge(now: now, context: context))
+      select_root_leg(legs, call_ref, context[:confirmed_groups])
     end
 
     # The open leg of the group that owns the call (its operator claimed or
@@ -83,15 +77,11 @@ class Telephony::SiblingLegGrouping
       find_owner_in_group(leg, except, window: LONG_RING_OWNER_WINDOW)
     end
 
-    def group_key(root_leg)
-      root_leg.logical_call_key.presence || standalone_group_key(root_leg)
-    end
+    def group_key(root_leg) = root_leg.logical_call_key.presence || standalone_group_key(root_leg)
 
     def standalone_group_key(leg) = "#{KEY_PREFIX}:#{Digest::SHA256.hexdigest(leg.external_call_ref)[0, 32]}"
 
-    def group_ref(root_leg)
-      root_leg.logical_call_group_ref.presence || root_leg.external_call_ref
-    end
+    def group_ref(root_leg) = root_leg.logical_call_group_ref.presence || root_leg.external_call_ref
 
     def phone_digits(value)
       raw = value.to_s
@@ -110,19 +100,44 @@ class Telephony::SiblingLegGrouping
       legs.uniq(&:id)
     end
 
+    def group_filter_context(window_legs, call_ref, profile_id, physical_call_id)
+      others = window_legs.reject { |leg| leg.external_call_ref == call_ref }
+      existing = window_legs.select { |leg| leg.external_call_ref == call_ref }
+      confirmed = group_tokens_for(others.select { |leg| matching_physical_call_id?(leg, physical_call_id) })
+      {
+        existing_groups: group_tokens_for(existing),
+        confirmed_groups: confirmed,
+        conflicting_groups: group_tokens_for(others.select { |leg| conflicting_physical_call_id?(leg, physical_call_id) }),
+        owned_groups: group_tokens_for(others.select { |leg| owning_leg?(leg) }),
+        taken_groups: profile_taken_groups(others, profile_id, confirmed)
+      }
+    end
+
     def active_sibling_candidates(window_legs, digits, number_binding, call_ref, options)
       now = options.fetch(:now)
       physical_call_id = options[:physical_call_id]
+      context = options.fetch(:context)
       window_legs.select do |leg|
-        candidate_active_for_join?(leg, now, physical_call_id) &&
+        candidate_active_for_join?(leg, now, physical_call_id, call_ref, context) &&
           (leg.external_call_ref == call_ref ||
-            sibling_candidate?(leg, digits, number_binding, options[:destination_number], physical_call_id))
+            sibling_candidate?(leg, digits, number_binding, options[:destination_number], context))
       end
     end
 
-    def wazo_cdr_lookup?(number_binding, physical_call_id)
-      number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
+    def select_root_leg(legs, call_ref, confirmed_groups)
+      pool = preferred_candidates(legs, call_ref, confirmed_groups)
+      root = pool.min_by { |leg| [leg.created_at, leg.id] }
+      root unless root&.external_call_ref == call_ref
     end
+
+    def preferred_candidates(legs, call_ref, confirmed_groups)
+      return legs if confirmed_groups.empty?
+
+      matched = legs.select { |leg| leg.external_call_ref == call_ref || leg_in_groups?(leg, confirmed_groups) }
+      matched.presence || legs
+    end
+
+    def wazo_cdr_lookup?(number_binding, physical_call_id) = number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
 
     def physical_call_owned_legs(base, physical_call_id)
       wanted = physical_call_id.to_s.strip.presence
@@ -152,23 +167,15 @@ class Telephony::SiblingLegGrouping
           .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', now - WAZO_CDR_CORRELATION_WINDOW, now + WAZO_CDR_POST_END_GRACE).to_a
     end
 
-    def candidate_active_for_join?(leg, now, physical_call_id)
+    def candidate_active_for_join?(leg, now, physical_call_id, call_ref, context)
       return joinable_terminal_wazo_cdr_leg?(leg, now, physical_call_id) if leg.terminal?
-      return true unless owning_leg?(leg)
-      return true if matching_physical_call_id?(leg, physical_call_id)
+      return true if leg.external_call_ref == call_ref
+      return true unless owned_candidate?(leg, context[:owned_groups])
 
-      owned_leg_within_join_window?(leg, now)
+      leg_in_groups?(leg, context[:confirmed_groups]) || leg_in_groups?(leg, context[:existing_groups])
     end
 
-    def owned_leg_within_join_window?(leg, now)
-      if leg.answered_at.present?
-        leg.answered_at >= now - OWNED_LEG_ANSWER_GRACE
-      elsif leg.canonical_status == 'connecting'
-        (leg.last_event_at || leg.created_at) >= now - OWNED_LEG_ANSWER_GRACE
-      else
-        leg.created_at >= now - SIBLING_LEG_WINDOW
-      end
-    end
+    def owned_candidate?(leg, owned_groups) = owning_leg?(leg) || leg_in_groups?(leg, owned_groups)
 
     def joinable_terminal_wazo_cdr_leg?(leg, now, physical_call_id)
       return false unless unanswered_wazo_cdr_leg?(leg) && matching_physical_call_id?(leg, physical_call_id)
@@ -201,21 +208,18 @@ class Telephony::SiblingLegGrouping
       PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
     end
 
-    def owning_leg?(leg)
-      !leg.terminal? && OWNING_STATUSES.include?(leg.canonical_status)
-    end
+    def owning_leg?(leg) = !leg.terminal? && OWNING_STATUSES.include?(leg.canonical_status)
 
-    def sibling_candidate?(leg, digits, number_binding, destination_number, physical_call_id)
+    def sibling_candidate?(leg, digits, number_binding, destination_number, context)
       phone_digits(leg.from_number) == digits &&
-        !conflicting_physical_call_id?(leg, physical_call_id) &&
-        (!leg.terminal? || matching_physical_call_id?(leg, physical_call_id)) &&
+        !leg_in_groups?(leg, context[:conflicting_groups]) &&
+        !leg_in_groups?(leg, context[:taken_groups]) &&
+        (!leg.terminal? || leg_in_groups?(leg, context[:confirmed_groups])) &&
         same_number_binding?(leg, number_binding) &&
         same_destination?(leg, destination_number)
     end
 
-    def same_number_binding?(leg, number_binding)
-      leg.number_binding_id.blank? || leg.number_binding_id == number_binding.id
-    end
+    def same_number_binding?(leg, number_binding) = leg.number_binding_id.blank? || leg.number_binding_id == number_binding.id
 
     # Unknown or fallback-default destination on either side does not exclude; a confirmed different DID does.
     def same_destination?(leg, destination_number)
@@ -225,25 +229,24 @@ class Telephony::SiblingLegGrouping
       wanted.blank? || actual.blank? || wanted == actual
     end
 
-    def destination_digits(value)
-      phone_digits(value).last(10)
-    end
+    def destination_digits(value) = phone_digits(value).last(10)
 
     # A group that already had a leg of this operator profile (open or closed)
     # already went to that profile: a new leg without a confirmed matching
     # physical_call_id must remain an independent ringing call so a live redial
     # is never declined over SIP before the server knows Call 1's actual end.
-    def profile_taken_groups(legs, call_ref, profile_id, physical_call_id)
+    def profile_taken_groups(others, profile_id, confirmed_groups)
       return Set.new if profile_id.blank?
 
-      others = legs.reject { |leg| leg.external_call_ref == call_ref }
-      confirmed = others.select { |leg| matching_physical_call_id?(leg, physical_call_id) }
-                        .to_set(&:logical_call_group_ref)
-      others.select { |leg| leg_profile_id(leg) == profile_id.to_s }
-            .map(&:logical_call_group_ref)
-            .reject { |group_ref| confirmed.include?(group_ref) }
-            .to_set
+      taken = others.select { |leg| leg_profile_id(leg) == profile_id.to_s && !leg_in_groups?(leg, confirmed_groups) }
+      group_tokens_for(taken)
     end
+
+    def leg_group_tokens(leg) = [group_ref(leg), leg.logical_call_key.presence].compact_blank
+
+    def group_tokens_for(legs) = legs.each_with_object(Set.new) { |leg, tokens| tokens.merge(leg_group_tokens(leg)) }
+
+    def leg_in_groups?(leg, group_tokens) = group_tokens.any? && leg_group_tokens(leg).any? { |token| group_tokens.include?(token) }
 
     def leg_profile_id(leg)
       route = leg.metadata.to_h['metadata']
