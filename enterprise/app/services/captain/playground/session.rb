@@ -216,16 +216,32 @@ class Captain::Playground::Session
   end
 
   def new_data(id: SecureRandom.uuid)
-    configuration = account.crm_field_definitions.active.ordered.map do |definition|
+    configuration = account.crm_field_definitions.active.ordered
+                           .limit(Captain::Playground::Scenario.max_records_for('custom_fields')).map do |definition|
       definition.attributes.slice('entity_kind', 'key', 'label', 'field_type', 'required', 'default_value', 'description', 'options', 'rules',
                                   'active', 'position')
     end
     scenario = Captain::Playground::Scenario.default(timezone: account.reporting_timezone)
-    workspace_labels = account.labels.order(:id).map { |label| { 'id' => label.id, 'title' => label.title } }
-    merged_labels = (Array(scenario['labels']) + workspace_labels).uniq { |label| label['title'].to_s.downcase }
+    merged_labels = merge_workspace_labels(scenario)
     { 'id' => id, 'version' => 2, 'mode' => mode,
       'scenario' => scenario.merge('custom_fields' => configuration, 'labels' => merged_labels),
       'history' => [], 'action_previews' => [] }
+  end
+
+  def merge_workspace_labels(scenario)
+    max_labels = Captain::Playground::Scenario.max_records_for('labels')
+    merged = Array(scenario['labels']).first(max_labels).map(&:deep_dup)
+    seen = merged.to_set { |label| label['title'].to_s.downcase }
+    next_id = scenario['next_id'].to_i
+    account.labels.reorder(:id).limit(max_labels).pluck(:title).each do |title|
+      break if merged.size >= max_labels
+      next unless seen.add?(title.to_s.downcase)
+
+      merged << { 'id' => next_id, 'title' => title }
+      next_id += 1
+    end
+    scenario['next_id'] = next_id
+    merged
   end
 
   def select_routing_inbox!(inbox_id)

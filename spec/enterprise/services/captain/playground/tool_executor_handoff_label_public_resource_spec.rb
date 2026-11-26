@@ -224,6 +224,24 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
         expect(workspace.scenario.data.dig('conversation', 'label_list')).to contain_exactly('квалифицирован', 'поэтапная_оплата')
       end
     end
+
+    it 'adds and removes labels in Playground when the account has 37+ labels' do
+      rows = (1..44).map { |index| { account: account, title: "метка_#{index}" } }
+      rows << { account: account, title: 'запись_к_хирургу' }
+      Label.create!(rows)
+
+      session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
+      session.with_lock do |workspace|
+        workspace.activate_agent!(assistant)
+
+        added = execute_sim(workspace, 'add_label_to_conversation', label_name: 'запись_к_хирургу')
+        expect(added).to include('action' => 'add_label_to_conversation', 'already_applied' => false, 'labels' => ['запись_к_хирургу'])
+
+        removed = execute_sim(workspace, 'remove_label_from_conversation', label_name: 'запись_к_хирургу')
+        expect(removed).to include('action' => 'remove_label_from_conversation', 'labels' => [])
+        expect(workspace.scenario.data.dig('conversation', 'label_list')).to eq([])
+      end
+    end
   end
 
   describe 'Fix #4: Scheduling::Resource public_display_name across all LLM scheduling surfaces' do

@@ -10,6 +10,9 @@ class Captain::Playground::Scenario
   STAGE_FIELDS = %w[name code active default position outcome stage_type closing_reason_options closing_reason_required
                     transition_reason_options transition_reason_required field_requirements].freeze
   MAX_RECORDS = 30
+  MAX_LABELS = 500
+  MAX_CUSTOM_FIELDS = 200
+  COLLECTION_LIMITS = { 'labels' => MAX_LABELS, 'custom_fields' => MAX_CUSTOM_FIELDS }.freeze
   FIXTURE_COLLECTIONS = %w[companies staff teams labels channel_templates touch_plans touch_plan_enrollments tasks task_statuses task_types task_outcomes
                            messages touches timelines notifications knowledge_documents knowledge_chunks faq_responses articles categories canned_responses].freeze
   EDITABLE_RECORDS = { 'patient' => ['contacts', CONTACT_FIELDS, 102], 'deal' => ['deals', DEAL_FIELDS, 501],
@@ -20,6 +23,10 @@ class Captain::Playground::Scenario
   include Captain::Playground::ScenarioValidation
 
   attr_reader :data
+
+  def self.max_records_for(key)
+    COLLECTION_LIMITS.fetch(key.to_s, MAX_RECORDS)
+  end
 
   def initialize(data = nil, timezone: 'Asia/Almaty')
     @data = (data || self.class.default(timezone: timezone)).deep_stringify_keys
@@ -129,7 +136,7 @@ class Captain::Playground::Scenario
       next unless attributes.key?(key)
 
       records = attributes[key]
-      raise ArgumentError, "Invalid synthetic #{key}" unless records.is_a?(Array) && records.size <= MAX_RECORDS && records.all?(Hash)
+      raise ArgumentError, "Invalid synthetic #{key}" unless valid_collection_records?(records, key)
 
       previous = data.fetch(key)
       data[key] = records.map do |record|

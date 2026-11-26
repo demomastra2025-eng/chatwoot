@@ -238,7 +238,7 @@ class Captain::Playground::SimulationCatalog
     existing = @bindings.fetch(collection)[real_id.to_s]
     return existing if existing
 
-    full = @scenario.data.fetch(collection).size >= Captain::Playground::Scenario::MAX_RECORDS
+    full = @scenario.data.fetch(collection).size >= Captain::Playground::Scenario.max_records_for(collection)
     raise ArgumentError, 'The session catalogue is full; reset Playground' if full
 
     @bindings.fetch(collection)[real_id.to_s] = @scenario.next_id!
