@@ -64,6 +64,7 @@ class Telephony::AiVoice::ContextBuilder
     capability = tool_capability(session, tools)
     Llm::PiiSessionPseudonymizer.exclude_public_phones!(patient_phone_candidates(session))
     Llm::PiiSessionPseudonymizer.seed_contact!(session.contact || session.conversation&.contact || contact)
+    Llm::PiiSessionPseudonymizer.seed_conversation!(session.conversation)
     register_session_clinic_phone!(session)
 
     {

@@ -137,5 +137,26 @@ RSpec.describe Telephony::AiVoice::ContextBuilder do
 
       expect(payload[:public_names]).to include('Сарсенов Ерлан', 'Мирзоев Бахтияр')
     end
+
+    it 'QA R11 P1 #4: seeds third-party patients from conversation-linked appointments into pii_token_map' do
+      resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+      service = create(:scheduling_service, account: account, name: 'Консультация')
+      third_party = create(:contact, account: account, name: 'Тимур', last_name: 'Жунусов', phone_number: '+77019993344')
+      create(
+        :scheduling_appointment,
+        account: account, contact: conversation.contact, patient_contact: third_party, conversation: conversation,
+        resource: resource, service: service, client_name: 'Тимур Жунусов',
+        client_first_name: 'Тимур', client_last_name: 'Жунусов',
+        starts_at: 1.day.from_now.change(hour: 10), ends_at: 1.day.from_now.change(hour: 10, min: 30)
+      )
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-conv-apts:#{conversation.id}"
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:pii_token_map].values).to include('Тимур', 'Жунусов', '+77019993344')
+    end
   end
 end

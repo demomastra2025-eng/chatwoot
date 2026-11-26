@@ -27,8 +27,12 @@ module Llm::OutboundIinRedactor
   PATIENT_CONTACT_CONTAINER_KEYS = %w[contact patient patient_contact].to_set.freeze
   SENSITIVE_PATIENT_NAME_KEY_PATTERN = /
     \A(?:client_name|patient_name|contact_name|display_full_name|
-       client_first_name|client_last_name|client_middle_name)\z
+       client_first_name|client_last_name|client_middle_name|
+       patient_first_name|patient_last_name|patient_middle_name|
+       contact_first_name|contact_last_name|contact_middle_name)\z
   /ix
+  PATIENT_CONTAINER_NAME_KEY_PATTERN = /\A(?:name|first_name|last_name|middle_name|full_name)\z/i
+  DOCTOR_ROLE_KEY_PATTERN = /\A(?:specialist|specialist_name|doctor|doctor_name|resource_name|physician|physician_name)\z/i
 
   module RubyLlmConnectionPatch
     def post(url, payload, &)
@@ -83,18 +87,23 @@ module Llm::OutboundIinRedactor
   end
 
   def redact_hash(hash, patient_contact: false)
-    binary_media = binary_media_hash?(hash)
-    func_call = function_call_hash?(hash)
+    context = {
+      binary_media: binary_media_hash?(hash),
+      func_call: function_call_hash?(hash),
+      patient_contact: patient_contact,
+      doctor_resource: doctor_resource_hash?(hash)
+    }
     hash.each_with_object({}) do |(key, item), copy|
-      copy[key] = redact_hash_entry(key, item, binary_media: binary_media, func_call: func_call, patient_contact: patient_contact)
+      copy[key] = redact_hash_entry(key, item, context)
     end
   end
 
-  def redact_hash_entry(key, item, binary_media: false, func_call: false, patient_contact: false)
+  def redact_hash_entry(key, item, context)
     key_str = key.to_s
-    return item if skip_hash_entry?(key_str, item, binary_media: binary_media, func_call: func_call)
+    return item if skip_hash_entry?(key_str, item, binary_media: context[:binary_media], func_call: context[:func_call])
+    return item if confirmed_doctor_role_entry?(key_str, item, doctor_resource: context[:doctor_resource])
 
-    replacement = sensitive_scalar_replacement(key_str, item, patient_contact: patient_contact)
+    replacement = sensitive_scalar_replacement(key_str, item, patient_contact: context[:patient_contact])
     return replacement unless replacement.nil?
     return redact_hash(item, patient_contact: true) if patient_contact_container?(key_str, item)
 
@@ -117,7 +126,7 @@ module Llm::OutboundIinRedactor
     return replace_sensitive_phone(item, force_patient: patient_scoped_phone?(key_str, patient_contact)) if sensitive_phone_entry?(key_str, item)
     return replace_sensitive_email(item, force_patient: patient_scoped_email?(key_str, patient_contact)) if sensitive_email_entry?(key_str, item)
 
-    replace_sensitive_patient_name(item) if sensitive_patient_name_entry?(key_str, item)
+    replace_sensitive_patient_name(item) if sensitive_patient_name_entry?(key_str, item, patient_contact: patient_contact)
   end
 
   def replace_sensitive_iin(item)
@@ -157,9 +166,19 @@ module Llm::OutboundIinRedactor
   end
 
   def replace_sensitive_patient_name(item)
-    return item if Llm::PiiSessionPseudonymizer.clinic_doctor_name?(item, account_id: resolve_account_id)
-
     Llm::PiiSessionPseudonymizer.active? ? Llm::PiiSessionPseudonymizer.tokenize_name(item.to_s) : Llm::PiiSessionPseudonymizer::REDACTED_PLACEHOLDER
+  end
+
+  def doctor_resource_hash?(hash)
+    keys = hash.keys.map(&:to_s)
+    keys.include?('resource_id') || keys.include?('specialty') || (hash['kind'] || hash[:kind]).to_s == 'resource'
+  end
+
+  def confirmed_doctor_role_entry?(key_str, item, doctor_resource: false)
+    return false unless item.is_a?(String)
+    return false unless key_str.strip.match?(DOCTOR_ROLE_KEY_PATTERN) || (doctor_resource && key_str.strip.casecmp?('name'))
+
+    Llm::PiiSessionPseudonymizer.confirmed_clinic_doctor_name?(item, account_id: resolve_account_id)
   end
 
   def skip_entry?(key_str, item, binary_media)
@@ -197,8 +216,13 @@ module Llm::OutboundIinRedactor
       Llm::PiiSessionPseudonymizer.email_like_value?(item)
   end
 
-  def sensitive_patient_name_entry?(key_str, item)
-    return false unless key_str.strip.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) && item.is_a?(String)
+  def sensitive_patient_name_entry?(key_str, item, patient_contact: false)
+    return false unless item.is_a?(String)
+
+    stripped_key = key_str.strip
+    matched_key = stripped_key.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) ||
+                  (patient_contact && stripped_key.match?(PATIENT_CONTAINER_NAME_KEY_PATTERN))
+    return false unless matched_key
 
     safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(item)
     safe.strip.present? && safe.exclude?('[PII_')
@@ -230,6 +254,7 @@ module Llm::OutboundIinRedactor
   private_class_method :redact_hash, :redact_hash_entry, :skip_hash_entry?, :patient_contact_container?,
                        :sensitive_scalar_replacement, :replace_sensitive_iin, :patient_scoped_phone?, :patient_scoped_email?,
                        :replace_sensitive_phone, :replace_sensitive_email, :replace_sensitive_patient_name,
+                       :doctor_resource_hash?, :confirmed_doctor_role_entry?,
                        :skip_entry?, :function_call_hash?, :binary_media_hash?, :sensitive_iin_entry?,
                        :sensitive_phone_entry?, :sensitive_email_entry?, :sensitive_patient_name_entry?,
                        :resolve_account_id, :event_bus_account_id, :current_account_id

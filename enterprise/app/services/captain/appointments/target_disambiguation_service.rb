@@ -303,13 +303,13 @@ module Captain
 
       def matching_separate_dob?(patient, sep_apt, cand, booker)
         cand_dob = appointment_birth_date(cand)
-        sep_dob = contact_birth_date(patient) || appointment_birth_date(sep_apt)
+        sep_dob = contact_birth_date(patient) || appointment_birth_date(sep_apt) || linked_candidate_birth_date(patient)
         cand_dob.present? && sep_dob.present? && cand_dob == sep_dob && effective_contact_birth_date(booker) != cand_dob
       end
 
       def matching_separate_iin?(patient, sep_apt, cand, booker)
         cand_iin = appointment_iin(cand)
-        sep_iin = contact_iin(patient) || appointment_iin(sep_apt)
+        sep_iin = contact_iin(patient) || appointment_iin(sep_apt) || linked_candidate_iin(patient)
         cand_iin.present? && sep_iin.present? && cand_iin == sep_iin && effective_contact_iin(booker) != cand_iin
       end
 
@@ -326,10 +326,16 @@ module Captain
         contact_iin(contact) || linked_candidate_iin(contact)
       end
 
-      def linked_candidate_birth_date(contact)
-        Array(@candidates).each do |apt|
-          next unless apt.patient_contact_id == contact.id
+      def linked_contact_appointments(contact)
+        return [] if contact.blank? || contact.id.blank?
 
+        (Array(@candidates) + booker_own_appointments(contact))
+          .uniq { |apt| apt.id || apt.object_id }
+          .select { |apt| apt.patient_contact_id == contact.id }
+      end
+
+      def linked_candidate_birth_date(contact)
+        linked_contact_appointments(contact).each do |apt|
           dob = appointment_birth_date(apt)
           return dob if dob.present?
         end
@@ -337,9 +343,7 @@ module Captain
       end
 
       def linked_candidate_iin(contact)
-        Array(@candidates).each do |apt|
-          next unless apt.patient_contact_id == contact.id
-
+        linked_contact_appointments(contact).each do |apt|
           iin = appointment_iin(apt)
           return iin if iin.present?
         end
@@ -555,7 +559,7 @@ module Captain
           local_start = apt.starts_at&.in_time_zone(account_timezone)
           summary = [
             tokenized_patient_name(apt),
-            apt.resource&.public_display_name.to_s.strip.presence,
+            labeled_specialist_name(apt.resource&.public_display_name, prefix: 'doctor'),
             apt.service&.name.to_s.strip.presence,
             local_start&.strftime('%d.%m %H:%M')
           ].compact.join(' — ')
@@ -574,12 +578,20 @@ module Captain
       def build_clarification_message(candidates)
         items = candidates.map do |apt|
           local_start = apt.starts_at&.in_time_zone(account_timezone)
-          target_label = apt.resource&.public_display_name || apt.service&.name || 'Прием'
+          target_label = labeled_specialist_name(apt.resource&.public_display_name, prefix: 'врач') || apt.service&.name || 'Прием'
           patient_label = tokenized_patient_name(apt) || 'Пациент'
           "ID #{apt.id}: #{patient_label} — #{target_label} (#{local_start&.strftime('%d.%m в %H:%M')})"
         end.join('; ')
         "AMBIGUOUS_APPOINTMENT_TARGET: Multiple active appointments exist on this contact (#{items}). " \
           "Ask the customer to clarify which specific appointment (patient, doctor, or time) they want to #{action_type} before calling this tool."
+      end
+
+      def labeled_specialist_name(raw_name, prefix: 'doctor')
+        name = raw_name.to_s.strip
+        return nil if name.blank?
+        return name if name.match?(/\A(?:врач|доктор|специалист|дәрігер|doctor|dr\.?|specialist)\b/i)
+
+        "#{prefix} #{name}"
       end
 
       def account_timezone

@@ -1073,3 +1073,104 @@ def test_vault_public_names_protects_clinic_doctors_and_keeps_namesake_patient_m
 
     # Non-doctor patient after preposition "у " must STILL be masked
     assert vault.mask_transcript("у Льва температура") == "у [PII_NAME_44444444] температура"
+
+
+@pytest.mark.asyncio
+async def test_vault_and_cascade_mask_phone_purpose_with_order_number_or_code_r11_parity() -> None:
+    """QA R11 P1 #1: phone-purpose labels mentioning order number/code/SKU must mask."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r11-phone-purpose",
+        public_phones=["+77272509988"],
+    )
+
+    must_mask = [
+        "Телефон для уточнения номера заказа: 727-212-34-56",
+        "Телефон для уточнения номера заказа: 7272123456",
+        "Телефон для сверки кода подтверждения заказа: 727-212-34-56",
+        "Телефон для сверки кода подтверждения заказа: 7272123456",
+        "Phone for questions about the order number: 727-212-34-56",
+        "Phone for questions about the order number: 7272123456",
+        "Номер телефона для уточнения номера заказа: 727-212-34-56",
+        "Контактный телефон для проверки кода заказа: 7272123456",
+        "Мобильный для уточнения номера договора: 727-212-34-56",
+        "Тел. для уточнения артикула товара: 7272123456",
+        "Phone for verifying the order confirmation code: 727-212-34-56",
+        "Contact phone for checking order code: 7272123456",
+        "Байланыс нөмірі тапсырыс нөмірін нақтылау үшін: 727-212-34-56",
+        "Телефон для сверки кода подтверждения заказа:\n727-212-34-56",
+    ]
+    for phrase in must_mask:
+        masked = vault.mask_transcript(phrase)
+        assert "[PII_PHONE_" in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "727-212-34-56" not in masked
+        assert "7272123456" not in masked
+
+    must_stay_open = [
+        "Номер заказа: 727-212-34-56",
+        "Артикул: 727-212-34-56",
+        "Код подтверждения: 727-212-34-56",
+        "Order number: 727-212-34-56",
+        "Телефон для связи и номер заказа: 727-212-34-56",
+        "Телефон для связи, номер заказа: 727-212-34-56",
+        "Телефон (номер заказа): 727-212-34-56",
+        "Телефон для уточнения номера заказа: 727-250-99-88",
+    ]
+    for safe_phrase in must_stay_open:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    emitted: list[Frame] = []
+
+    class _Collector(FrameProcessor):
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            emitted.append(frame)
+            await self.push_frame(frame, direction)
+
+    pipeline = Pipeline([CascadePiiMaskingProcessor(vault), _Collector()])
+    task = PipelineTask(pipeline, enable_rtvi=False)
+    for utterance in must_mask + must_stay_open:
+        await task.queue_frame(TranscriptionFrame(text=utterance, user_id="u1", timestamp="0"))
+    await task.queue_frame(EndFrame())
+    await PipelineRunner(handle_sigint=False).run(task)
+
+    transcripts = [f.text for f in emitted if isinstance(f, TranscriptionFrame)]
+    expected = [vault.mask_transcript(u) for u in must_mask + must_stay_open]
+    assert transcripts == expected
+
+
+def test_vault_namesake_bare_prepositions_and_structured_role_priority_r11() -> None:
+    """QA R11 P1 #3: bare prepositions mask namesake patients; field role wins on collisions."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r11-doc-collision",
+        public_names=["Сарсенов Ерлан", "Сарсенов", "Мирзоев Бахтияр"],
+        token_map={
+            "[PII_NAME_11111111]": "Сарсенов",
+            "[PII_NAME_22222222]": "Алмас",
+        },
+    )
+
+    assert vault.mask_transcript("У Сарсенова температура") == "У [PII_NAME_11111111] температура"
+    assert (
+        vault.mask_transcript("Поднимитесь к Сарсенову домой")
+        == "Поднимитесь к [PII_NAME_11111111] домой"
+    )
+    assert vault.mask_transcript("Запись к Сарсенову на 10:00") == "Запись к Сарсенову на 10:00"
+    assert vault.mask_transcript("Приём у Сарсенова в 14:00") == "Приём у Сарсенова в 14:00"
+    assert vault.mask_transcript("Врач Сарсенов принимает") == "Врач Сарсенов принимает"
+
+    masked_tool = vault.mask_tool_result(
+        {
+            "client_last_name": "Мирзоев",
+            "specialist": "Сарсенов",
+            "resource_name": "Сарсенов",
+        }
+    )
+    assert masked_tool["client_last_name"].startswith("[PII_NAME_")
+    assert masked_tool["specialist"] == "Сарсенов"
+    assert masked_tool["resource_name"] == "Сарсенов"
+    assert vault.mask_transcript("У Мирзоева температура") == (
+        f"У {masked_tool['client_last_name']} температура"
+    )
+
+    injected = vault.mask_tool_result({"specialist": "Алмас"})
+    assert injected["specialist"] == "[PII_NAME_22222222]"

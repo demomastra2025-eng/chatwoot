@@ -517,4 +517,30 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(run.shadow_reply).to include('Мирзоев дәрігерінің', 'Сарсеновқа')
     expect(run.shadow_reply).not_to include('[PII_NAME_')
   end
+
+  it 'QA R11 P1 #3: masks namesake patient surname after bare prepositions across LLM request, shadow draft, and local judge input' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан')
+    Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+    contact.update!(name: 'Алмас', last_name: 'Сарсенов')
+    inbound.update!(content: 'У Сарсенова температура, поднимитесь к Сарсенову домой.')
+    run = capture
+    captured_prompt = nil
+    captured_judge_body = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_prompt = Llm::OutboundIinRedactor.redact_payload(request.fetch(:messages)).to_json
+      Struct.new(:content).new({ 'response' => 'Понял, у Сарсенова температура; поднимитесь к Сарсенову домой позже.' })
+    end
+    stub_request(:get, 'http://127.0.0.1:18080/health').to_return(status: 200, body: '{"status":"ok"}')
+    stub_request(:post, 'http://127.0.0.1:18080/completion').to_return do |request|
+      captured_judge_body = request.body
+      { status: 200, body: { content: judge_json }.to_json, headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    described_class.perform_now(run.id)
+    run.reload
+
+    expect(captured_prompt).not_to include('Сарсенова', 'Сарсенову')
+    expect(run.shadow_reply).not_to include('Сарсенова', 'Сарсенову')
+    expect(captured_judge_body).not_to include('Сарсенова', 'Сарсенову')
+  end
 end

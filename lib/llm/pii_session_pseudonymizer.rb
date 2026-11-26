@@ -125,12 +125,8 @@ module Llm::PiiSessionPseudonymizer
     \z
   /xiu
   PHONE_PURPOSE_TAIL_WORD = [
-    '(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен|',
-    'номер|номера|номеру|номером|number|no|id|',
-    'артикул|артикула|артикулы|article|sku|',
-    'промокод|промокода|пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|коды|code|',
-    'иин|жсн|инн|бин|снилс|iin|bin|нөмір|нөмірі|нөмірім|нөміріңіз)',
-    "(?:[[:space:]:;,—–-]|\\z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}"
+    '(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен)',
+    "(?:[[:space:]:;,—–-]|\\z))[а-яёәіңғүұқөһa-z](?:[а-яёәіңғүұқөһa-z'\u2019-]{0,22}[а-яёәіңғүұқөһa-z])?"
   ].join.freeze
   PHONE_PURPOSE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
@@ -141,24 +137,26 @@ module Llm::PiiSessionPseudonymizer
          домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|
          запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))
          [[:space:]]+номер(?:а|у|ом)? |
+      сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому) |
       номер(?:а|у|ом)?[[:space:]]+(?:телефона|сотового|мобильного|городского|домашнего|рабочего|ватсап[ае]?|вотсап[ае]?|whatsapp) |
       контакт(?:а|ы|ов|ный|ного)? |
       (?:пере|по)?звон(?:ите|ить|и|ок)?(?:[[:space:]]+(?:пожалуйста|мне|нам))? |
       набер(?:ите|и)(?:[[:space:]]+(?:пожалуйста|мне|нам))? |
       ватсап[ае]?|вотсап[ае]?|whatsapp |
-      (?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup|additional)[[:space:]]+)?
+      (?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional)[[:space:]]+)?
          (?:(?:tele)?phone|contact)(?:[[:space:]]+number)? |
+      mobile|cell |
       call(?:[[:space:]]+(?:me|us))?(?:[[:space:]]+back)? |
       (?:(?:шұғыл[[:space:]]+)?байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)
          [[:space:]]+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
       байланыс(?:[[:space:]]+үшін)? |
       қоңырау(?:[[:space:]]+шал(?:ыңыз|саңыз|у))?
     )
-    (?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,2}
+    (?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,3}
     (?:
-      [[:space:]]+(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|for|about|regarding|concerning|on)
-         (?:[[:space:]]+#{PHONE_PURPOSE_TAIL_WORD}){1,6} |
-      (?:[[:space:]]+#{PHONE_PURPOSE_TAIL_WORD}){1,4}[[:space:]]+(?:бойынша|үшін|туралы)
+      [[:space:]]+(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|for|about|regarding|concerning|on|to)
+         (?:[[:space:]]+#{PHONE_PURPOSE_TAIL_WORD}){1,8} |
+      (?:[[:space:]]+#{PHONE_PURPOSE_TAIL_WORD}){1,6}[[:space:]]+(?:бойынша|үшін|туралы)
     )
     [[:space:]:;,—–-]{1,6}
     \z
@@ -276,7 +274,25 @@ module Llm::PiiSessionPseudonymizer
        лор[ауеоміңғ]*)
     \s+\z
   /xiu
-  DOCTOR_PREPOSITION_PRE_CONTEXT_SUFFIX = /(?:\A|[^[:alpha:]])(?:к|у)\s+\z/iu
+  DOCTOR_CLINICAL_PRE_CONTEXT_SUFFIX = /
+    (?:\A|[^[:alpha:]])
+    (?:
+      (?:
+        (?:на[[:space:]]+)?(?:при[её]м[ауе]?|осмотр[ауе]?|консультаци(?:я|и|ю|ей)|обследовани(?:е|я|ю)|узи|процедур[уы]) |
+        (?:пере)?запи(?:с(?:ь|и|ать(?:ся)?|ывать(?:ся)?|ал(?:и|а|ся|ась)?|ан[аы]?)|ш(?:ите(?:сь)?|у(?:сь)?|ем(?:ся)?)) |
+        попасть |
+        (?:свободн(?:ые|ое|ых)[[:space:]]+)?(?:окн[ао]|окош(?:ек|ки|ко)|слот(?:ы|ов)?|врем(?:я|ени)|расписани(?:е|я|и)|график[ае]?) |
+        отзыв(?:ы|ов)? |
+        кабинет[ае]?
+      )
+      (?:[[:space:]]+на[[:space:]]+(?:при[её]м|осмотр|консультацию))?
+      [[:space:]]+(?:к|у|от) |
+      (?:appointment|booking|consultation|visit|schedule|slots?|book|booked|reschedule|cancel(?:led)?|see)
+      [[:space:]]+(?:with|for) |
+      қабылдау(?:ға|ына|ы)
+    )
+    [[:space:]]+\z
+  /xiu
   DOCTOR_POST_CONTEXT_PREFIX = /
     \A(?:\s+|\s*[—–-]\s*)
     (?:дәрігер[а-яёәіңғүұқөһ]*|маман(?:ға|ның|ы|ының|ына|ымен|мен|дар(?:ға|дың)?)?|
@@ -376,7 +392,7 @@ module Llm::PiiSessionPseudonymizer
     scope = current_scope
     return nil if scope.blank?
 
-    {
+    copy = {
       account_id: scope[:account_id],
       scope_id: scope[:scope_id],
       memory: scope[:memory].dup,
@@ -384,13 +400,10 @@ module Llm::PiiSessionPseudonymizer
       seeded_names: scope[:seeded_names].dup,
       seeded_phones: scope[:seeded_phones].dup,
       seeded_emails: scope[:seeded_emails].dup,
-      clinic_phones: scope[:clinic_phones].dup,
-      excluded_public_phones: scope[:excluded_public_phones].dup,
-      clinic_emails: scope[:clinic_emails].dup,
-      excluded_public_emails: scope[:excluded_public_emails].dup,
-      patient_name_words: scope[:patient_name_words].dup,
       external_tokens: scope[:external_tokens].dup
     }
+    SCOPE_SET_KEYS.each { |key| copy[key] = scope[key].dup }
+    copy
   end
 
   def adopt_scope(snapshot)
@@ -476,6 +489,16 @@ module Llm::PiiSessionPseudonymizer
     nil
   end
 
+  def seed_conversation!(conversation)
+    return unless active? && conversation.present?
+
+    scope = current_scope
+    seed_conversation_appointments!(scope, conversation)
+    finalize_seeded_lists!(scope)
+  rescue StandardError
+    nil
+  end
+
   def seed_appointment!(appointment)
     return unless active? && appointment.present?
 
@@ -529,10 +552,22 @@ module Llm::PiiSessionPseudonymizer
 
   def tokenize_name(raw_value)
     cleaned = safe_utf8_text(raw_value.to_s).squish
-    return raw_value if !active? || cleaned.blank? || IGNORED_CONTACT_NAMES.include?(cleaned.downcase)
-    return raw_value if cleaned.include?('[PII_') || cleaned.include?('[IIN_')
+    return raw_value if !active? || skip_name_tokenization?(cleaned)
+
+    scope = current_scope
+    words = cleaned.scan(/[[:alpha:]-]+/)
+    seed_tokenized_patient_name!(scope, cleaned, words)
+    return register_name_words_in_scope(scope, words, cleaned) if multi_word_alpha_name?(cleaned, words)
 
     register_token('NAME', normalize_name_key(cleaned), cleaned)
+  end
+
+  def skip_name_tokenization?(cleaned)
+    cleaned.blank? || IGNORED_CONTACT_NAMES.include?(cleaned.downcase) || cleaned.match?(/\[(?:PII|IIN)_/)
+  end
+
+  def multi_word_alpha_name?(cleaned, words)
+    words.size >= 2 && cleaned.match?(/\A[[:alpha:]-]+(?:\s+[[:alpha:]-]+)+\z/)
   end
 
   def tokenize_phone(raw_value)
@@ -679,6 +714,23 @@ module Llm::PiiSessionPseudonymizer
     !(active? && words.all? { |w| patient_name_word?(w, current_scope) })
   end
 
+  def confirmed_clinic_doctor_name?(value, account_id: nil)
+    cleaned = safe_utf8_text(value.to_s).squish
+    return false if cleaned.blank? || cleaned.match?(/[\d@]|\[(?:PII|IIN)_/)
+
+    whitelist = whitelist_for_lookup(account_id)
+    return true if whitelist[:doctor_display_keys]&.include?(normalize_name_key(cleaned))
+
+    match_doctor_whitelist_words?(cleaned, whitelist)
+  end
+
+  def match_doctor_whitelist_words?(cleaned, whitelist)
+    words = cleaned.scan(/[[:alpha:]-]{2,}/)
+    return false if words.empty?
+
+    words.one? ? clinic_doctor_words_match?(cleaned, whitelist) : matches_clinic_doctor?(words, whitelist)
+  end
+
   def whitelist_for_lookup(account_id)
     return current_scope[:whitelist] if active?
     return clinic_whitelist_for(account_id.to_i) if account_id.present?
@@ -686,7 +738,8 @@ module Llm::PiiSessionPseudonymizer
     empty_whitelist
   end
 
-  SCOPE_SET_KEYS = %i[clinic_phones excluded_public_phones clinic_emails excluded_public_emails patient_name_words].freeze
+  CONVERSATION_APPOINTMENTS_LIMIT = 20
+  SCOPE_SET_KEYS = %i[clinic_phones excluded_public_phones clinic_emails excluded_public_emails patient_name_words seeded_conversation_ids].freeze
 
   def restore_scope_from_snapshot(snapshot)
     restored = {
@@ -705,20 +758,11 @@ module Llm::PiiSessionPseudonymizer
 
   def build_scope(account_id:, scope_id:, conversation:, contact:)
     scope = {
-      account_id: account_id,
-      scope_id: scope_id,
-      memory: {},
+      account_id: account_id, scope_id: scope_id, memory: {},
       whitelist: clinic_whitelist_for(account_id),
-      seeded_names: [],
-      seeded_phones: [],
-      seeded_emails: [],
-      clinic_phones: Set.new,
-      excluded_public_phones: Set.new,
-      clinic_emails: Set.new,
-      excluded_public_emails: Set.new,
-      patient_name_words: Set.new,
-      external_tokens: {}
+      seeded_names: [], seeded_phones: [], seeded_emails: [], external_tokens: {}
     }
+    SCOPE_SET_KEYS.each { |key| scope[key] = Set.new }
     seed_scope!(scope, conversation: conversation, contact: contact)
     hydrate_scope_names_from_redis!(scope)
     finalize_seeded_lists!(scope)
@@ -727,7 +771,7 @@ module Llm::PiiSessionPseudonymizer
 
   def seed_scope!(scope, conversation: nil, contact: nil)
     seed_contacts_list!(scope, [contact, conversation&.try(:contact)])
-    seed_conversation_appointments!(scope, conversation) if conversation.respond_to?(:scheduling_appointments)
+    seed_conversation_appointments!(scope, conversation) if conversation.present?
     finalize_seeded_lists!(scope)
   rescue StandardError
     scope
@@ -814,18 +858,71 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def seed_conversation_appointments!(scope, conversation)
-    conversation.scheduling_appointments.limit(10).pluck(
-      :client_name, :client_first_name, :client_last_name, :client_middle_name, :client_phone
-    ).each do |c_name, c_first, c_last, c_mid, c_phone|
-      seed_appointment_fields!(
-        scope,
-        client_name: c_name, client_first_name: c_first, client_last_name: c_last,
-        client_middle_name: c_mid, client_phone: c_phone
-      )
+    return if conversation.blank? || conversation_account_mismatch?(scope, conversation)
+
+    conv_id = conversation.try(:id)
+    return if conv_id.present? && scope[:seeded_conversation_ids].include?(conv_id)
+
+    scope[:seeded_conversation_ids] << conv_id if conv_id.present?
+    appointments = fetch_conversation_appointments(scope, conversation)
+    return if appointments.empty?
+
+    seed_loaded_appointments!(scope, appointments)
+  end
+
+  def conversation_account_mismatch?(scope, conversation)
+    conv_account_id = conversation.try(:account_id)
+    conv_account_id.present? && scope[:account_id].present? && conv_account_id.to_i != scope[:account_id].to_i
+  end
+
+  def fetch_conversation_appointments(scope, conversation)
+    if conversation_record?(conversation)
+      query_conversation_appointments(scope[:account_id].presence || conversation.account_id, conversation.id)
+    elsif conversation.respond_to?(:scheduling_appointments)
+      conversation.scheduling_appointments.limit(CONVERSATION_APPOINTMENTS_LIMIT).to_a
+    else
+      []
     end
   end
 
+  def conversation_record?(conversation)
+    defined?(Scheduling::Appointment) && defined?(Conversation) && conversation.is_a?(Conversation)
+  end
+
+  def query_conversation_appointments(account_id, conversation_id)
+    return [] if account_id.blank? || conversation_id.blank?
+
+    Scheduling::Appointment
+      .where(account_id: account_id.to_i, conversation_id: conversation_id)
+      .includes(:contact, :patient_contact)
+      .order(starts_at: :desc, id: :desc)
+      .limit(CONVERSATION_APPOINTMENTS_LIMIT)
+      .to_a
+  end
+
+  def seed_loaded_appointments!(scope, appointments)
+    extra_contacts = []
+    appointments.each do |apt|
+      extra_contacts << apt.try(:contact) << apt.try(:patient_contact)
+      seed_appointment_fields!(
+        scope,
+        client_name: apt.try(:client_name), client_first_name: apt.try(:client_first_name),
+        client_last_name: apt.try(:client_last_name), client_middle_name: apt.try(:client_middle_name),
+        client_phone: apt.try(:client_phone)
+      )
+    end
+    seed_contacts_list!(scope, extra_contacts)
+  end
+
+  def seed_tokenized_patient_name!(scope, cleaned, words)
+    record_patient_name_words!(scope, [cleaned])
+    seed_name_candidate!(scope, cleaned, allow_single: true, from_patient: true)
+    words.each { |word| seed_name_candidate!(scope, word, allow_single: true, from_patient: true) }
+    finalize_seeded_lists!(scope)
+  end
+
   def seed_appointment_fields!(scope, fields)
+    exclude_public_phone_in_scope!(scope, fields[:client_phone])
     seed_phone_candidate!(scope, fields[:client_phone])
     full_name = [fields[:client_last_name], fields[:client_first_name], fields[:client_middle_name]].compact_blank.join(' ')
     name_candidates = [fields[:client_name], full_name, fields[:client_first_name], fields[:client_middle_name], fields[:client_last_name]]
@@ -1150,7 +1247,7 @@ module Llm::PiiSessionPseudonymizer
     return false unless clinic_doctor_words_match?(matched, scope[:whitelist])
 
     !patient_name_words_overlap?(matched, scope) ||
-      doctor_preposition_pre_context?(match_data.pre_match.last(32)) ||
+      doctor_clinical_pre_context?(match_data.pre_match.last(64)) ||
       doctor_post_context?(match_data.post_match[0, 48])
   end
 
@@ -1244,8 +1341,8 @@ module Llm::PiiSessionPseudonymizer
     prefix.to_s.match?(DOCTOR_TITLE_PRE_CONTEXT_SUFFIX)
   end
 
-  def doctor_preposition_pre_context?(prefix)
-    prefix.to_s.match?(DOCTOR_PREPOSITION_PRE_CONTEXT_SUFFIX)
+  def doctor_clinical_pre_context?(prefix)
+    prefix.to_s.match?(DOCTOR_CLINICAL_PRE_CONTEXT_SUFFIX)
   end
 
   def doctor_post_context?(suffix)
@@ -1337,6 +1434,7 @@ module Llm::PiiSessionPseudonymizer
       doctor_sets: [].freeze,
       doctor_words: Set.new.freeze,
       doctor_display_names: [].freeze,
+      doctor_display_keys: Set.new.freeze,
       all_words: Set.new.freeze,
       clinic_phones: Set.new.freeze,
       clinic_emails: Set.new.freeze
@@ -1401,6 +1499,7 @@ module Llm::PiiSessionPseudonymizer
       doctor_sets: doctor_sets.freeze,
       doctor_words: doctor_words.freeze,
       doctor_display_names: doctor_display_names.freeze,
+      doctor_display_keys: doctor_display_names.to_set { |dn| normalize_name_key(dn) }.freeze,
       all_words: all_words.freeze,
       clinic_phones: clinic_phones.freeze,
       clinic_emails: clinic_emails.freeze
@@ -1739,7 +1838,8 @@ module Llm::PiiSessionPseudonymizer
                        :finalize_seeded_lists!, :seed_contact_into_scope!, :seed_contact_phones!, :seed_contact_emails!,
                        :exclude_public_phone_in_scope!, :exclude_public_email_in_scope!,
                        :seed_contact_names!, :extract_contact_name_parts, :contact_name_variants,
-                       :seed_conversation_appointments!, :seed_appointment_fields!, :record_patient_name_words!,
+                       :seed_conversation_appointments!, :conversation_account_mismatch?, :fetch_conversation_appointments,
+                       :seed_loaded_appointments!, :seed_tokenized_patient_name!, :seed_appointment_fields!, :record_patient_name_words!,
                        :seed_phone_candidate!, :seed_email_candidate!,
                        :seed_name_candidate!, :register_name_words_in_scope, :hydrate_scope_names_from_redis!,
                        :hydrate_redis_name_key!, :add_hydrated_name_candidate!, :import_single_external_token!,
@@ -1754,7 +1854,7 @@ module Llm::PiiSessionPseudonymizer
                        :inflected_cyrillic_word_pattern, :adjectival_cyrillic_surname?, :adjectival_surname_pattern,
                        :short_cyrillic_word_pattern, :long_cyrillic_word_pattern, :part_of_clinic_doctor_mention?,
                        :doctor_mention_window_words, :doctor_window_has_non_patient_word?,
-                       :doctor_title_pre_context?, :doctor_preposition_pre_context?, :doctor_post_context?,
+                       :doctor_title_pre_context?, :doctor_clinical_pre_context?, :doctor_post_context?,
                        :clinic_doctor_words_match?, :patient_name_words_overlap?, :patient_name_word?,
                        :stopword_or_service_word?, :matches_clinic_doctor?, :doctor_entry_matches_words?,
                        :whitelisted_word?, :word_in_set?, :all_clinic_phones, :all_clinic_emails,

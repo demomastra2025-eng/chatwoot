@@ -681,4 +681,124 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(patient_masked.split('а Сарсенов').first).not_to include('Сарсенов', 'Алмас')
     end
   end
+
+  it 'QA R11 P1 #1: masks phone labels whose purpose mentions order number/code/SKU while keeping separate service labels and clinic phones open' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r11-phone-purpose:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988')
+
+      [
+        'Телефон для уточнения номера заказа: 727-212-34-56',
+        'Телефон для уточнения номера заказа: 7272123456',
+        'Телефон для сверки кода подтверждения заказа: 727-212-34-56',
+        'Телефон для сверки кода подтверждения заказа: 7272123456',
+        'Phone for questions about the order number: 727-212-34-56',
+        'Phone for questions about the order number: 7272123456',
+        'Номер телефона для уточнения номера заказа: 727-212-34-56',
+        'Контактный телефон для проверки кода заказа: 7272123456',
+        'Мобильный для уточнения номера договора: 727-212-34-56',
+        'Тел. для уточнения артикула товара: 7272123456',
+        'Phone for verifying the order confirmation code: 727-212-34-56',
+        'Contact phone for checking order code: 7272123456',
+        'Байланыс нөмірі тапсырыс нөмірін нақтылау үшін: 727-212-34-56',
+        "Телефон для сверки кода подтверждения заказа:
+727-212-34-56"
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_'), "Expected masked phone in #{phrase.inspect}, got #{masked.inspect}"
+        expect(masked).not_to include('727-212-34-56', '7272123456')
+      end
+
+      [
+        'Номер заказа: 727-212-34-56',
+        'Артикул: 727-212-34-56',
+        'Код подтверждения: 727-212-34-56',
+        'Order number: 727-212-34-56',
+        'Телефон для связи и номер заказа: 727-212-34-56',
+        'Телефон для связи, номер заказа: 727-212-34-56',
+        'Телефон (номер заказа): 727-212-34-56',
+        'Телефон для уточнения номера заказа: 727-250-99-88'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+    end
+  end
+
+  it 'QA R11 P1 #3: masks bare prepositions for doctor/patient surname collisions while keeping clinical doctor context open' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                                 custom_attributes: { 'public_display_name' => 'Сарсенов' })
+    described_class.clear_whitelist_cache!
+    namesake = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77015551234')
+    namesake_conv = create(:conversation, account: account, inbox: conversation.inbox, contact: namesake)
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r11-doc-collision-text:#{namesake_conv.id}",
+                                       conversation: namesake_conv, contact: namesake) do
+      expect(described_class.mask_text('У Сарсенова температура')).to match(/\AУ \[PII_NAME_[0-9A-F]{8}\] температура\z/)
+      expect(described_class.mask_text('Поднимитесь к Сарсенову домой')).to match(/\AПоднимитесь к \[PII_NAME_[0-9A-F]{8}\] домой\z/)
+      expect(described_class.mask_text('Запись к Сарсенову на 10:00')).to eq('Запись к Сарсенову на 10:00')
+      expect(described_class.mask_text('Приём у Сарсенова в 14:00')).to eq('Приём у Сарсенова в 14:00')
+      expect(described_class.mask_text('Врач Сарсенов принимает')).to eq('Врач Сарсенов принимает')
+    end
+  end
+
+  it 'QA R11 P1 #3: enforces field-role priority on structured patient vs doctor fields under surname collisions' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                                 custom_attributes: { 'public_display_name' => 'Сарсенов' })
+    create(:scheduling_resource, account: account, name: 'Мирзоев Бахтияр')
+    described_class.clear_whitelist_cache!
+    namesake = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77015551234')
+    namesake_conv = create(:conversation, account: account, inbox: conversation.inbox, contact: namesake)
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r11-doc-collision-fields:#{namesake_conv.id}",
+                                       conversation: namesake_conv, contact: namesake) do
+      patient_payload = Llm::OutboundIinRedactor.redact_payload(
+        { client_last_name: 'Мирзоев', specialist: 'Сарсенов', resource_name: 'Сарсенов' }
+      )
+      expect(patient_payload[:client_last_name]).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+      expect(patient_payload[:specialist]).to eq('Сарсенов')
+      expect(patient_payload[:resource_name]).to eq('Сарсенов')
+      expect(described_class.mask_text('У Мирзоева температура')).to match(/\AУ \[PII_NAME_[0-9A-F]{8}\] температура\z/)
+      expect(Llm::OutboundIinRedactor.redact_payload({ specialist: 'Алмас' })[:specialist]).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+    end
+  end
+
+  it 'QA R11 P1 #4: automatically seeds third-party patient names from conversation-linked Scheduling::Appointment records' do
+    resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+    service = create(:scheduling_service, account: account, name: 'Консультация')
+    third_party_a = create(:contact, account: account, name: 'Тимур', last_name: 'Жунусов', phone_number: '+77019991100')
+    third_party_b = create(:contact, account: account, name: 'Асель', last_name: 'Байжанова', phone_number: '+77019992200')
+    create(
+      :scheduling_appointment,
+      account: account, contact: contact, patient_contact: third_party_a, conversation: conversation,
+      resource: resource, service: service, client_name: 'Тимур Жунусов',
+      client_first_name: 'Тимур', client_last_name: 'Жунусов',
+      starts_at: 1.day.from_now.change(hour: 10), ends_at: 1.day.from_now.change(hour: 10, min: 30)
+    )
+    create(
+      :scheduling_appointment,
+      account: account, contact: contact, patient_contact: third_party_b, conversation: conversation,
+      resource: resource, service: service, client_name: 'Асель Байжанова',
+      client_first_name: 'Асель', client_last_name: 'Байжанова',
+      starts_at: 1.day.from_now.change(hour: 12), ends_at: 1.day.from_now.change(hour: 12, min: 30)
+    )
+    # Foreign-account appointment must never leak into this conversation scope
+    foreign_conv = create(:conversation, account: other_account)
+    create(
+      :scheduling_appointment,
+      account: other_account, conversation: foreign_conv,
+      resource: create(:scheduling_resource, account: other_account, name: 'Врач Другой'),
+      client_name: 'Секрет Чужой', starts_at: 1.day.from_now, ends_at: 1.day.from_now + 30.minutes
+    )
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r11-conv-apts:#{conversation.id}",
+                                       conversation: conversation) do
+      chat_masked = Llm::OutboundIinRedactor.redact_payload(
+        { messages: [{ role: 'user', content: 'Пациент Тимур Жунусов и Асель Байжанова опаздывают.' }] }
+      )
+      content = chat_masked[:messages][0][:content]
+      expect(content).not_to include('Тимур', 'Жунусов', 'Асель', 'Байжанова')
+      expect(content.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(4)
+      expect(described_class.session_token_map.values).to include('Тимур', 'Жунусов', 'Асель', 'Байжанова')
+      expect(described_class.session_token_map.values).not_to include('Секрет', 'Чужой')
+    end
+  end
 end

@@ -892,5 +892,97 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
 
       expect_r10_separate_vs_booker(result, captured, apt_booker, apt_separate)
     end
+
+    it 'QA R11 P1 #2: excludes legacy unlinked appointment when conflicting birth_date exists only in booker completed linked appointment (2/3)' do
+      separate_patient = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      create_r9_appointment(
+        patient: r9_booker, full_name: 'Иван Иванов', starts_at: 20.days.ago.change(hour: 10),
+        status: 'completed', conversation: nil
+      ).update!(client_birth_date: Date.new(1988, 5, 10))
+      create_r9_appointment(
+        patient: nil, full_name: 'Иван Петрович Иванов', starts_at: 10.days.ago.change(hour: 10),
+        status: 'completed', conversation: nil
+      ).update!(client_birth_date: Date.new(2016, 9, 1))
+      apt_booker = create_r9_appointment(patient: r9_booker, full_name: 'Иван Иванов', starts_at: 1.day.from_now.change(hour: 9))
+      apt_separate = create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов',
+        starts_at: 1.day.from_now.change(hour: 11), resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r9_conversation.inbox, conversation: r9_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Петровича Иванова')
+
+      result, captured = perform_r9_disambiguation(apt_separate)
+
+      expect_r10_separate_vs_booker(result, captured, apt_booker, apt_separate)
+    end
+
+    it 'QA R11 P1 #2: excludes legacy unlinked appointment when conflicting IIN exists only in booker completed linked appointment (2/3)' do
+      separate_patient = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      create_r9_appointment(
+        patient: r9_booker, full_name: 'Иван Иванов', starts_at: 20.days.ago.change(hour: 10),
+        status: 'completed', conversation: nil
+      ).update!(client_identifier: '880510300111')
+      create_r9_appointment(
+        patient: nil, full_name: 'Иван Петрович Иванов', starts_at: 10.days.ago.change(hour: 10),
+        status: 'completed', conversation: nil
+      ).update!(client_identifier: '160901500222')
+      apt_booker = create_r9_appointment(patient: r9_booker, full_name: 'Иван Иванов', starts_at: 1.day.from_now.change(hour: 9))
+      apt_separate = create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов',
+        starts_at: 1.day.from_now.change(hour: 11), resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r9_conversation.inbox, conversation: r9_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Петровича Иванова')
+
+      result, captured = perform_r9_disambiguation(apt_separate)
+
+      expect_r10_separate_vs_booker(result, captured, apt_booker, apt_separate)
+    end
+
+    it 'QA R11 P1 #3: preserves confirmed single-word doctor display_name in Decisions while masking colliding patient surname' do
+      colliding_doc = create(
+        :scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                              custom_attributes: { 'public_display_name' => 'Сарсенов' }
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+      doc_booker = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов')
+      doc_child = create(:contact, account: account, name: 'Дамир', last_name: 'Сарсенов')
+      doc_conv = create(:conversation, account: account, contact: doc_booker)
+      apt1 = create(
+        :scheduling_appointment,
+        account: account, contact: doc_booker, patient_contact: doc_booker, conversation: doc_conv,
+        resource: colliding_doc, service: therapy_service, client_name: 'Алмас Сарсенов',
+        starts_at: 1.day.from_now.change(hour: 10), ends_at: 1.day.from_now.change(hour: 10, min: 30)
+      )
+      apt2 = create(
+        :scheduling_appointment,
+        account: account, contact: doc_booker, patient_contact: doc_child, conversation: doc_conv,
+        resource: colliding_doc, service: pediatric_service, client_name: 'Дамир Сарсенов',
+        starts_at: 1.day.from_now.change(hour: 12), ends_at: 1.day.from_now.change(hour: 12, min: 30)
+      )
+      create(:message, account: account, inbox: doc_conv.inbox, conversation: doc_conv,
+                       message_type: :incoming, content: 'У Сарсенова температура, отмените запись')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification', confidence: 0.90, model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      result = described_class.new(account: account, conversation: doc_conv, target_appointment: apt1, action_type: :cancel).perform
+      c1 = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt1.id}" }
+      c2 = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt2.id}" }
+      customer_msg = captured[:input]['recent_messages'].last['text']
+
+      expect([c1['specialist'], c2['specialist']]).to eq(%w[Сарсенов Сарсенов])
+      expect(captured[:criteria]["apt_#{apt1.id}"]).to include('doctor Сарсенов')
+      expect(result.clarification_message).to include('врач Сарсенов')
+      expect(c1['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(2)
+      expect(customer_msg).not_to include('Сарсенова')
+      expect(customer_msg).to include('[PII_NAME_')
+    end
   end
 end
