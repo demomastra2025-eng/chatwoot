@@ -91,14 +91,8 @@ RSpec.describe Captain::ReplySuggestion::RequestStore do
     end
 
     it 'retains finished background drafts for the extended shadow prefetch TTL while interactive drafts keep TTL_SECONDS' do
-      bg = described_class.create!(
-        'account_id' => 1, 'user_id' => 2, 'conversation_id' => 3, 'conversation_display_id' => 4,
-        'engine' => 'agent', 'background' => true
-      )
-      interactive = described_class.create!(
-        'account_id' => 1, 'user_id' => 2, 'conversation_id' => 3, 'conversation_display_id' => 4,
-        'engine' => 'agent', 'background' => false
-      )
+      bg = described_class.create!(attributes.merge('background' => true))
+      interactive = described_class.create!(attributes.merge('background' => false))
 
       expect(Redis::Alfred).to receive(:set).with(described_class.key(bg['id']), anything, ex: described_class::SHADOW_PREFETCH_TTL).and_call_original
       described_class.finish!(bg, status: 'draft', result: { 'message' => 'Draft reply' })

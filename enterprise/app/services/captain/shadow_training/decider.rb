@@ -1,18 +1,28 @@
 # frozen_string_literal: true
 
+require 'digest'
+
 # Both gates use the existing bounded Decisions transport, never a second chat generator.
 class Captain::ShadowTraining::Decider
   SUBSTANTIVE_CACHE_TTL = 6.hours.to_i
   TRAILING_ACK = '[.,!\s\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z'
-  CLOSING = /\A(?:спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию|буду|приду|придем|придём))?|
-    благодарю(?:\s+вас)?|спс|(?:хорошо|понял(?:а)?|понятно|ясно|отлично|супер)[,\s]+(?:спасибо(?:\s+(?:большое|огромное))?|благодарю)|
+  THANK_SUFFIX = '(?:[,\s]+(?:спасибо(?:\s+(?:большое|огромное|вам))?|благодарю(?:\s+вас)?|спс|' \
+                 '(?:көп\s+|коп\s+)?(?:рахмет|рақмет)|thanks|thank\s+you))?'
+  CLOSING = /\A(?:спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию))?|благодарю(?:\s+вас)?|спс|
     (?:спасибо|рахмет|рақмет)[,\s]+(?:до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз)|
-    (?:көп|коп|үлкен|улкен)\s+(?:рахмет|рақмет)|(?:рахмет|рақмет)(?:\s+(?:көп|коп|үлкен|улкен|сізге|сизге|келемін|келемин|барамын))?|
-    (?:жақсы|жаксы|түсіндім|тусиндим|жарайды)[,\s]+(?:рахмет|рақмет)|ок|окей|оке|okay|ok|до\s+свидания|до\s+встречи|
-    всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|
+    (?:көп|коп|үлкен|улкен)\s+(?:рахмет|рақмет)|(?:рахмет|рақмет)(?:\s+(?:көп|коп|үлкен|улкен|сізге|сизге))?|ок|okay|ok|
+    до\s+свидания|до\s+встречи|всего\s+доброго|всего\s+хорошего|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|
     thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+so\s+much)?|thx|ty|see\s+you|bye|goodbye)#{TRAILING_ACK}/ix
-  PASSIVE_ACK = /\A(?:хорошо|понял(?:а)?|понятно|ясно|ладно|принял(?:а)?|угу|ага|договорились|жақсы|жаксы|түсіндім|тусиндим|
-    түсінікті|тусиникти|жарайды|мақұл|макул|got\s+it|understood|noted|sounds\s+good)#{TRAILING_ACK}/ix
+  PASSIVE_ACK = /\A(?:хорошо|понял(?:а)?|понятно|ясно|ладно|принял(?:а)?|угу|ага|отлично|супер|жақсы|жаксы|
+    түсіндім|тусиндим|түсінікті|тусиникти|жарайды|got\s+it|understood|noted)#{THANK_SUFFIX}#{TRAILING_ACK}/ix
+  CLINIC_ACTION_PROMPT = /(?<![[:alpha:]])(?:подтверд(?:ите|и|ить)|жд(?:е|ё)м\s+(?:вашего\s+)?подтверждения|требуется\s+подтверждение|
+    напишите|уточните|сообщите|пришлите|отправьте|выберите|подскажите|укажите|ответьте|дайте\s+знать|
+    просим\s+(?:подтвердить|сообщить|уточнить|написать|ответить)|удобно\s+ли|подходит\s+ли|подойд(?:е|ё)т\s+ли|
+    записать\s+вас|оформить\s+запись|раста(?:ңыз|ныз)|жазы(?:ңыз|ныз)|нақтыла(?:ңыз|ныз)|нактыла(?:ңыз|ныз)|хабарла(?:ңыз|ныз)|
+    жібері(?:ңіз|низ)|жибери(?:ңіз|низ)|таңда(?:ңыз|ныз)|танда(?:ңыз|ныз)|көрсеті(?:ңіз|низ)|корсети(?:ңіз|низ)|
+    жауап\s+бері(?:ңіз|низ)|жауап\s+бери(?:ңіз|низ)|ыңғайлы\s+ма|ынгайлы\s+ма|жазайын\s+ба|жазайық\s+па|
+    please\s+(?:confirm|let\s+us\s+know|reply|send|choose|specify|provide|share)|
+    confirm\s+(?:your|the)\s+(?:appointment|booking|visit|time|slot)|let\s+us\s+know|would\s+you\s+like)/ix
   REACTION_TEXT = /\A(?:отреагировал(?:\(а\)|а)?\b|поставил(?:\(а\)|а)?\s+реакцию\b|понравилось\s+сообщение\b|
                      reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау|супер|класс|круто|ура)[.!?\s]*\z)/ix
   SPAM_OR_LINK = %r{https?://|www\.|\b(?:t\.me|wa\.me|bit\.ly|vk\.cc)/\S+|
@@ -87,17 +97,15 @@ class Captain::ShadowTraining::Decider
   end
 
   def self.passive_acknowledgement?(text, clinic_text)
-    return false if text.match?(/[?？]/)
-    return false unless text.match?(PASSIVE_ACK)
-
-    !clinic_text.to_s.match?(/[?？]/)
+    !text.match?(/[?？]/) && text.match?(PASSIVE_ACK) && !clinic_text.to_s.match?(CLINIC_ACTION_PROMPT) && !clinic_text.to_s.match?(/[?？]/)
   end
-  private_class_method :passive_acknowledgement?
 
   def self.substantive_cache_key(message)
     return unless message.respond_to?(:id) && message.respond_to?(:account_id) && message.id.present? && message.account_id.present?
 
-    "captain:shadow_training:substantive:#{message.account_id}:#{message.id}"
+    updated_stamp = message.respond_to?(:updated_at) ? message.updated_at&.to_i : nil
+    fingerprint = Digest::SHA256.hexdigest("#{updated_stamp}:#{message.content}")[0, 12]
+    "captain:shadow_training:substantive:#{message.account_id}:#{message.id}:#{fingerprint}"
   end
 
   def self.cached_substantive(message)
@@ -114,24 +122,22 @@ class Captain::ShadowTraining::Decider
   rescue StandardError
     nil
   end
-  private_class_method :substantive_cache_key, :cached_substantive, :write_cached_substantive
 
   def self.last_clinic_text(message)
     message.conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).order(id: :desc).first&.content.to_s
   end
-  private_class_method :last_clinic_text
 
   def self.non_substantive_prefilter?(message, text)
     text.blank? || text.match?(CLOSING) || !text.match?(/[\p{L}\p{N}]/) || text.match?(REACTION_TEXT) || reaction_attributes?(message)
   end
-  private_class_method :non_substantive_prefilter?
 
   def self.reaction_attributes?(message)
     attrs = message.content_attributes if message.respond_to?(:content_attributes)
     attrs.is_a?(Hash) && (attrs['reaction'].present? || attrs[:reaction].present? ||
       [true, 'true'].include?(attrs['is_reaction'] || attrs[:is_reaction]))
   end
-  private_class_method :reaction_attributes?
+  private_class_method :passive_acknowledgement?, :substantive_cache_key, :cached_substantive, :write_cached_substantive,
+                       :last_clinic_text, :non_substantive_prefilter?, :reaction_attributes?
 
   def self.short_client_followup?(text, clinic_text = nil)
     return false unless text.match?(/[?？]/) && !text.match?(SPAM_OR_LINK)

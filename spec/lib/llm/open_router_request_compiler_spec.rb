@@ -877,20 +877,34 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
     expect(long_key.params[:prompt_cache_key].length).to eq(64)
   end
 
-  it 'omits prompt_cache_key when cache policy is disabled or the primary model is non-OpenAI' do
+  it 'omits prompt_cache_key when disabled, non-OpenAI, or mixed-vendor fallback models are configured' do
     disabled = compile(
       feature: :captain_agent,
       model: 'openai/gpt-6-luna',
       session_cache_key: 'llm:captain_agent:74:assistant_12',
       runtime_preferences: { cache_policy: 'disabled' }
     )
+    kill_switched = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      session_cache_key: 'llm:captain_agent:74:assistant_12',
+      runtime_preferences: { openrouter_prompt_cache_key: false }
+    )
     non_openai = compile(
       feature: :captain_agent,
       model: 'moonshotai/kimi-k2.6',
       session_cache_key: 'llm:captain_agent:74:assistant_12'
     )
+    mixed_fallback = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-5.4-mini',
+      models: %w[openai/gpt-5.4-mini moonshotai/kimi-k2.6],
+      session_cache_key: 'llm:captain_agent:74:assistant_12'
+    )
 
     expect(disabled.params).not_to have_key(:prompt_cache_key)
+    expect(kill_switched.params).not_to have_key(:prompt_cache_key)
     expect(non_openai.params).not_to have_key(:prompt_cache_key)
+    expect(mixed_fallback.params).not_to have_key(:prompt_cache_key)
   end
 end

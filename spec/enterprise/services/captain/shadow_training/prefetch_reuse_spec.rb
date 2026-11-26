@@ -48,9 +48,9 @@ RSpec.describe Captain::ShadowTraining::RunJob do
   it 'adopts an assignee BackgroundDraft in CaptureService when another operator replies' do
     account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
     other_operator = create(:user, account: account)
-    conv = create(:conversation, account: account, assignee: user)
+    conv = create(:conversation, account: account, assignee: user).reload
     msg_in = create(:message, conversation: conv, sender: conv.contact, content: 'Какая цена?')
-    msg_out = create(:message, conversation: conv, sender: other_operator, message_type: :outgoing, content: '5000 тг')
+    msg_out = create(:message, conversation: conv, sender: other_operator, message_type: :outgoing, content: '5000 тг').reload
     draft_record = {
       'id' => 'bg-draft-1', 'status' => 'draft', 'account_id' => account.id, 'conversation_id' => conv.id,
       'based_on_message_id' => msg_in.id, 'last_message_id' => msg_in.id, 'history_cutoff' => true,
@@ -63,5 +63,29 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     captured_run = Captain::ShadowTraining::CaptureService.call(msg_out)
     expect(captured_run.shadow_reply).to eq('Цена 5000 тг')
     expect(captured_run.comparison['source']).to eq('background_draft')
+  end
+
+  it 'treats Redis errors reading assignee BackgroundDraft as a cache miss and still captures the run' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
+    conv = create(:conversation, account: account, assignee: user).reload
+    create(:message, conversation: conv, sender: conv.contact, content: 'Какая цена?')
+    msg_out = Message.create!(
+      account: account,
+      inbox: conv.inbox,
+      conversation: conv,
+      message_type: :outgoing,
+      content: '5000 тг',
+      content_attributes: { 'external_echo' => true }
+    ).reload
+    allow(Captain::ReplySuggestion::BackgroundDraft).to receive(:read).with(conv, user.id)
+                                                                      .and_raise(Redis::CannotConnectError, 'redis down')
+    allow(Rails.logger).to receive(:warn)
+    allow(described_class).to receive(:perform_later)
+
+    captured_run = Captain::ShadowTraining::CaptureService.call(msg_out)
+    expect(captured_run).to be_present
+    expect(captured_run.shadow_reply).to be_nil
+    expect(captured_run.comparison['source']).to eq('shadow_capture')
+    expect(Rails.logger).to have_received(:warn).with(/assignee background draft read failed: Redis::CannotConnectError/)
   end
 end

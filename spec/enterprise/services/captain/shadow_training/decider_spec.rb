@@ -116,35 +116,59 @@ RSpec.describe Captain::ShadowTraining::Decider do
     end
   end
 
-  it 'filters expanded RU/KK/EN closing acknowledgements without LLM tokens' do
+  it 'filters unambiguous RU/KK/EN pure closing acknowledgements without LLM tokens' do
     expect(Llm::DecisionChain).not_to receive(:decide)
-    ['Благодарю вас!', 'Көп рахмет!', 'Хорошо, спасибо 👍', 'Түсіндім, рахмет', 'Thank you so much'].each do |text|
+    ['Благодарю вас!', 'Көп рахмет!', 'Спасибо 👍', 'Thank you so much'].each do |text|
       expect(described_class.substantive?(instance_double(Message, content: text))).to be(false)
     end
   end
 
-  it 'filters passive acknowledgements without LLM only when the last clinic message has no open question' do
+  it 'sends booking confirmations to the classifier instead of filtering them locally' do
     account = create(:account)
-    info_conv = create(:conversation, account: account)
-    create(:message, conversation: info_conv, message_type: :outgoing, content: 'Приём стоит 10000 тг, работаем до 18:00.')
-    info_ack = create(:message, conversation: info_conv, content: 'Хорошо')
+    question_conv = create(:conversation, account: account)
+    create(:message, conversation: question_conv, message_type: :outgoing, content: 'Записать вас завтра на 14:00?')
+    coming_reply = create(:message, conversation: question_conv, content: 'Спасибо приду')
+    agree_thanks_reply = create(:message, conversation: question_conv, content: 'Хорошо, спасибо 👍')
 
-    offer_conv = create(:conversation, account: account)
-    create(:message, conversation: offer_conv, message_type: :outgoing, content: 'Записать вас на завтра в 14:00?')
-    offer_ack = create(:message, conversation: offer_conv, content: 'Хорошо')
+    imperative_conv = create(:conversation, account: account)
+    create(:message, conversation: imperative_conv, message_type: :outgoing, content: 'Подтвердите запись на завтра в 14:00.')
+    agreed_reply = create(:message, conversation: imperative_conv, content: 'Договорились')
+    ok_reply = create(:message, conversation: imperative_conv, content: 'Хорошо')
 
-    expect(Llm::DecisionChain).to receive(:decide).once.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
-    expect(described_class.substantive?(info_ack)).to be(false)
-    expect(described_class.substantive?(offer_ack)).to be(true)
+    expect(Llm::DecisionChain).to receive(:decide).exactly(4).times.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    expect(described_class.substantive?(coming_reply)).to be(true)
+    expect(described_class.substantive?(agree_thanks_reply)).to be(true)
+    expect(described_class.substantive?(agreed_reply)).to be(true)
+    expect(described_class.substantive?(ok_reply)).to be(true)
   end
 
-  it 'caches substantive verdicts in Redis per message so PrefetchJob and RunJob never call LLM twice' do
+  it 'filters passive acknowledgements without LLM after plain clinic info without a question or action prompt' do
+    account = create(:account)
+    info_conv = create(:conversation, account: account)
+    create(:message, conversation: info_conv, message_type: :outgoing, content: 'Консультация стоит 10 000 тенге.')
+    plain_ok = create(:message, conversation: info_conv, content: 'Хорошо')
+    thanks_emoji = create(:message, conversation: info_conv, content: 'Спасибо 👍')
+    ok_thanks = create(:message, conversation: info_conv, content: 'Хорошо, спасибо 👍')
+
+    expect(Llm::DecisionChain).not_to receive(:decide)
+    expect(described_class.substantive?(plain_ok)).to be(false)
+    expect(described_class.substantive?(thanks_emoji)).to be(false)
+    expect(described_class.substantive?(ok_thanks)).to be(false)
+  end
+
+  it 'caches substantive verdicts in Redis per message version and invalidates when content is edited' do
     account = create(:account)
     conversation = create(:conversation, account: account)
     message = create(:message, conversation: conversation, content: 'Сколько стоит УЗИ щитовидной железы?')
 
-    expect(Llm::DecisionChain).to receive(:decide).once.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    expect(Llm::DecisionChain).to receive(:decide).twice.and_return(
+      Llm::DecisionChain::Result.new(choice: 'prepare'),
+      Llm::DecisionChain::Result.new(choice: 'skip')
+    )
     expect(described_class.substantive?(message)).to be(true)
     expect(described_class.substantive?(message)).to be(true)
+
+    message.update!(content: 'Ошибочно написал')
+    expect(described_class.substantive?(message)).to be(false)
   end
 end

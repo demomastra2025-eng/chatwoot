@@ -150,6 +150,9 @@ class Captain::ShadowTraining::CaptureService
 
     cached = Captain::ReplySuggestion::BackgroundDraft.read(@message.conversation, assignee_id)&.fetch('record', nil)
     cached if draft_matches?(cached, inbound)
+  rescue Redis::BaseError, StandardError => e
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] assignee background draft read failed: #{e.class.name}")
+    nil
   end
 
   def latest_user_draft(inbound)
