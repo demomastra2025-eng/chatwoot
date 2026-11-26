@@ -54,9 +54,12 @@ class Captain::Copilot::ChatService < Llm::BaseAiService
   end
 
   def unmask_copilot_response(response)
-    return response unless response.is_a?(Hash) && response['content'].is_a?(String)
+    return response unless response.is_a?(Hash)
 
-    response.merge('content' => Scheduling::IinValidator.redact_customer_text(response['content']))
+    unmasked = response.dup
+    unmasked['content'] = Scheduling::IinValidator.redact_customer_text(unmasked['content']) if unmasked['content'].is_a?(String)
+    unmasked['reasoning'] = Scheduling::IinValidator.redact_customer_text(unmasked['reasoning']) if unmasked['reasoning'].is_a?(String)
+    unmasked
   end
 
   def setup_conversation(config)

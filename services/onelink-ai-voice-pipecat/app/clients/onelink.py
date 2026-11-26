@@ -173,6 +173,7 @@ class OnelinkClient:
         *,
         tool_call_id: str,
         timeout_seconds: float,
+        pii_token_map: dict[str, str] | None = None,
     ) -> Any:
         if not correlation.tool_capability:
             raise OnelinkApiError(
@@ -180,16 +181,19 @@ class OnelinkClient:
                 status=403,
                 code="tool_capability_missing",
             )
+        body: dict[str, Any] = {
+            **correlation.payload(),
+            "arguments": arguments,
+            "request_id": tool_call_id,
+            "tool_call_id": tool_call_id,
+            "idempotency_key": tool_call_id,
+            "tool_capability": correlation.tool_capability,
+        }
+        if pii_token_map:
+            body["pii_token_map"] = pii_token_map
         result = await self._request(
             f"/internal/voice/ai/tools/{quote(name.strip(), safe='')}",
-            body={
-                **correlation.payload(),
-                "arguments": arguments,
-                "request_id": tool_call_id,
-                "tool_call_id": tool_call_id,
-                "idempotency_key": tool_call_id,
-                "tool_capability": correlation.tool_capability,
-            },
+            body=body,
             retryable=False,
             timeout_seconds=timeout_seconds,
         )

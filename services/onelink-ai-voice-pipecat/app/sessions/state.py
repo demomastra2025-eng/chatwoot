@@ -77,6 +77,7 @@ class SessionState:
         self._reported_ai_speaking_state: str | None = None
         self._ai_speaking_task: asyncio.Task[Any] | None = None
         self._tool_action_handler = tool_action_handler
+        self._pii_vault: Any = None
         self._termination_requested = False
         self._finalized = False
         self._finalize_payload: dict[str, Any] | None = None
@@ -115,6 +116,9 @@ class SessionState:
         if self._active_tool_calls:
             raise RuntimeError("Cannot bind terminal action handler during tool execution")
         self._tool_action_handler = handler
+
+    def bind_pii_vault(self, vault: Any) -> None:
+        self._pii_vault = vault
 
     def spawn(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         return self._spawn_tracked(work, self._background_tasks)
@@ -412,12 +416,24 @@ class SessionState:
                 )
             )
             try:
+                outbound_arguments = (
+                    self._pii_vault.unmask_tool_arguments(arguments)
+                    if self._pii_vault is not None
+                    else arguments
+                )
+                call_kwargs: dict[str, Any] = {
+                    "tool_call_id": tool_call_id,
+                    "timeout_seconds": timeout_ms / 1_000,
+                }
+                if self._pii_vault is not None:
+                    token_map = self._pii_vault.token_map_snapshot()
+                    if token_map:
+                        call_kwargs["pii_token_map"] = token_map
                 result = await self.client.call_tool(
                     self.correlation,
                     name,
-                    arguments,
-                    tool_call_id=tool_call_id,
-                    timeout_seconds=timeout_ms / 1_000,
+                    outbound_arguments,
+                    **call_kwargs,
                 )
                 terminal_action = False
                 if (
@@ -487,6 +503,8 @@ class SessionState:
                             tool_name=name,
                         )
                     )
+            if self._pii_vault is not None:
+                result = self._pii_vault.mask_tool_result(result)
             future.set_result(result)
             if (
                 semantic_key

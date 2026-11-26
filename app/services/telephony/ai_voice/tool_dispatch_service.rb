@@ -1202,9 +1202,20 @@ class Telephony::AiVoice::ToolDispatchService
   end
 
   def unmasked_arguments
-    @unmasked_arguments ||= Llm::PiiSessionPseudonymizer.unmask_deep(
-      Llm::IinTokenVault.detokenize_deep(arguments)
-    )
+    @unmasked_arguments ||= begin
+      import_runtime_pii_tokens!
+      Llm::PiiSessionPseudonymizer.unmask_deep(
+        Llm::IinTokenVault.detokenize_deep(arguments)
+      )
+    end
+  end
+
+  def import_runtime_pii_tokens!
+    token_map = payload['pii_token_map']
+    return unless token_map.is_a?(Hash) && token_map.present?
+
+    Llm::PiiSessionPseudonymizer.import_external_token_map!(token_map)
+    Llm::IinTokenVault.import_external_token_map!(token_map)
   end
 
   def account

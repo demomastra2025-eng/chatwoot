@@ -78,6 +78,14 @@ module Llm::IinTokenVault
     "[IIN_TOKEN_#{token_id}]"
   end
 
+  def import_external_token_map!(token_map)
+    return 0 unless active? && token_map.is_a?(Hash) && token_map.present?
+
+    scope = current_scope
+    s_key = scope_key(scope)
+    token_map.count { |raw_token, raw_value| import_single_external_token!(scope, s_key, raw_token, raw_value) }
+  end
+
   def retokenize_known_digits(text)
     return text unless active? && text.is_a?(String) && current_scope[:memory].present?
 
@@ -179,7 +187,23 @@ module Llm::IinTokenVault
     nil
   end
 
+  def import_single_external_token!(scope, s_key, raw_token, raw_value)
+    match = raw_token.to_s.match(/\A\[IIN_TOKEN_([0-9A-F]{10})\]\z/)
+    return false unless match
+
+    digits = Scheduling::IinValidator.normalize(raw_value)
+    return false unless digits&.match?(/\A\d{12}\z/)
+
+    token_id = match[1]
+    unless scope[:memory].key?(token_id)
+      scope[:memory][token_id] = digits
+      write_redis_entry(s_key, token_id, digits)
+    end
+    true
+  end
+
   private_class_method :safe_utf8_text, :same_scope?, :scope_key, :secret_material, :hmac_token_id, :scope_digest,
-                       :redis_key, :encryptor_for, :write_redis_entry, :resolve_token, :read_redis_entry
+                       :redis_key, :encryptor_for, :write_redis_entry, :resolve_token, :read_redis_entry,
+                       :import_single_external_token!
 end
 # rubocop:enable Metrics/ModuleLength

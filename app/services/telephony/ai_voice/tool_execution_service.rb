@@ -29,6 +29,7 @@ class Telephony::AiVoice::ToolExecutionService
     result = Llm::PiiSessionPseudonymizer.with_session_scope(
       account_id: call_session.account_id, scope_id: v_scope_id, conversation: call_session.conversation, contact: call_session.contact
     ) do
+      import_runtime_pii_tokens!
       dispatch_with_current_capability!
     end
     if business_failure_result?(result)
@@ -78,6 +79,14 @@ class Telephony::AiVoice::ToolExecutionService
       tool_name: tool_name,
       payload: payload
     )
+  end
+
+  def import_runtime_pii_tokens!
+    token_map = payload['pii_token_map']
+    return unless token_map.is_a?(Hash) && token_map.present?
+
+    Llm::PiiSessionPseudonymizer.import_external_token_map!(token_map)
+    Llm::IinTokenVault.import_external_token_map!(token_map)
   end
 
   def dispatch_with_current_capability!

@@ -152,5 +152,41 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(result.choice).to eq("apt_#{son_appointment.id}")
       expect(result.clarification_error_message).to include('AMBIGUOUS_APPOINTMENT_TARGET')
     end
+
+    it 'uses consistent word-level name tokens across recent_messages, candidate_appointments, and decision_criteria for full names' do
+      create(:message, account: account, inbox: conversation.inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Отмените запись Санжара Нурланова к педиатру')
+
+      expect(Llm::Runtime).to receive(:decide).with(
+        hash_including(feature: :appointment_disambiguation, account: account)
+      ) do |args|
+        redacted_input = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        redacted_criteria = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        customer_msg = redacted_input['recent_messages'].reverse.find { |m| m['role'] == 'customer' }
+        msg_tokens = customer_msg['text'].scan(/\[PII_NAME_[0-9A-F]{8}\]/)
+        son_candidate = redacted_input['candidate_appointments'].find { |c| c['key'] == "apt_#{son_appointment.id}" }
+        son_criterion = redacted_criteria["apt_#{son_appointment.id}"]
+
+        expect(msg_tokens.size).to eq(2)
+        expect(son_candidate['patient_name']).to eq(msg_tokens.join(' '))
+        expect(son_criterion).to include(msg_tokens.join(' '))
+        expect(redacted_input.to_json).not_to include('Санжар', 'Нурланов', 'Алия', 'Нурланова')
+
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: "apt_#{son_appointment.id}",
+          confidence: 0.96,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      result = described_class.new(
+        account: account,
+        conversation: conversation,
+        target_appointment: son_appointment,
+        action_type: :cancel
+      ).perform
+
+      expect(result.confirmed?).to be(true)
+    end
   end
 end

@@ -137,7 +137,7 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         wire_user_msg = parsed.dig('messages', 1, 'content')
         phone_tokens = wire_user_msg.scan(/\[PII_PHONE_[0-9A-F]{8}\]/)
         iin_tokens = wire_user_msg.scan(/\[IIN_TOKEN_[0-9A-F]{10}\]/)
-        name_token = wire_user_msg[/\[PII_NAME_[0-9A-F]{8}\]/]
+        name_token = wire_user_msg.scan(/\[PII_NAME_[0-9A-F]{8}\]/).join(' ')
         email_token = wire_user_msg[/\[PII_EMAIL_[0-9A-F]{8}\]/]
 
         # Same phone in +7 701 555 12 34 and 701 555 12 34 yields deterministic identical token
@@ -176,7 +176,7 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         masked_in = Llm::OutboundIinRedactor.redact_text(
           'Алия Нурланова, +7 701 555 12 34, aliya.nurlanova@mail.kz, ИИН 950101300123'
         )
-        name_tok = masked_in[/\[PII_NAME_[0-9A-F]{8}\]/]
+        name_tok = masked_in.scan(/\[PII_NAME_[0-9A-F]{8}\]/).join(' ')
         phone_tok = masked_in[/\[PII_PHONE_[0-9A-F]{8}\]/]
         email_tok = masked_in[/\[PII_EMAIL_[0-9A-F]{8}\]/]
         iin_tok = masked_in[/\[IIN_TOKEN_[0-9A-F]{10}\]/]
@@ -326,7 +326,7 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         # Simulate what RubyLLM::Connection#post does at wire boundary inside active task scope
         captured_messages = Llm::OutboundIinRedactor.redact_payload(kwargs[:messages])
         phone_token = captured_messages.last[:content][/\[PII_PHONE_[0-9A-F]{8}\]/]
-        name_token = captured_messages.last[:content][/\[PII_NAME_[0-9A-F]{8}\]/]
+        name_token = captured_messages.last[:content].scan(/\[PII_NAME_[0-9A-F]{8}\]/).join(' ')
         allow(runner_double).to receive(:call).and_return(
           instance_double(
             RubyLLM::Message,
@@ -816,6 +816,320 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         expect(redacted[:raw].valid_encoding?).to be(true)
         expect(redacted[:input_audio]).to eq(data: base64_audio, format: 'wav')
         expect(redacted[:data_uri]).to eq("data:audio/wav;base64,#{base64_audio}")
+      end
+    end
+  end
+
+  describe 'QA R2 Remediation regression guards (P1 #2..#5)' do
+    it 'P1 #2: uses identical word-level tokens for both single name and full name across Decisions messages, candidates, and criteria' do
+      son_contact = create(:contact, account: account, name: 'Арман', last_name: 'Сериков', phone_number: '+77015550099')
+      mother_resource = create(:scheduling_resource, account: account, name: 'Терапевт Омаров')
+      son_resource = create(:scheduling_resource, account: account, name: 'Педиатр Ибраева')
+      service = create(:scheduling_service, account: account, name: 'Консультация')
+      mother_apt = create(
+        :scheduling_appointment,
+        account: account, conversation: conversation, contact: contact, patient_contact: contact,
+        resource: mother_resource, service: service,
+        starts_at: 2.days.from_now.change(hour: 10, min: 0), ends_at: 2.days.from_now.change(hour: 10, min: 30),
+        status: :scheduled
+      )
+      son_apt = create(
+        :scheduling_appointment,
+        account: account, conversation: conversation, contact: contact, patient_contact: son_contact,
+        resource: son_resource, service: service,
+        starts_at: 2.days.from_now.change(hour: 15, min: 0), ends_at: 2.days.from_now.change(hour: 15, min: 30),
+        status: :scheduled
+      )
+
+      allow(Llm::Config).to receive(:api_key).and_return('synthetic-key')
+      allow(Llm::Config).to receive(:api_base).and_return('https://openrouter.ai/api/v1')
+
+      [
+        ['Запишите сына Армана к педиатру', false],
+        ['Запишите Армана Серикова к педиатру', true]
+      ].each_with_index do |(msg_text, expect_full_pair), idx|
+        Message.where(conversation_id: conversation.id).delete_all
+        create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, content: msg_text)
+
+        captured_decision_body = nil
+        stub = stub_request(:post, 'https://openrouter.ai/api/alpha/decisions').with do |req|
+          captured_decision_body = req.body
+          true
+        end.to_return(
+          status: 200,
+          headers: { 'Content-Type' => 'application/json' },
+          body: {
+            id: 'dec_r2_p1_2',
+            model: 'perplexity/pplx-decider-v1.2',
+            provider: 'Perplexity',
+            answers: {
+              'reason' => { 'choice' => "apt_#{son_apt.id}", 'confidence' => 0.96 }
+            },
+            usage: { prompt_tokens: 90, completion_tokens: 20 }
+          }.to_json
+        )
+
+        result = Captain::Appointments::TargetDisambiguationService.new(
+          account: account,
+          conversation: conversation,
+          target_appointment: son_apt,
+          action_type: :reschedule
+        ).perform
+
+        expect(stub).to have_been_requested.times(idx + 1)
+        expect(result.confirmed?).to be(true)
+        expect(captured_decision_body).not_to include('Арман', 'Сериков', 'Алия', 'Нурланова')
+        expect(captured_decision_body).to include("apt_#{mother_apt.id}", "apt_#{son_apt.id}")
+
+        parsed = JSON.parse(captured_decision_body)
+        msg_tokens = parsed.dig('state', 'recent_messages', 0, 'text').scan(/\[PII_NAME_[0-9A-F]{8}\]/)
+        son_candidate = parsed.dig('state', 'candidate_appointments').find { |c| c['key'] == "apt_#{son_apt.id}" }
+        son_criterion = parsed.dig('questions', 'reason', 'criteria', "apt_#{son_apt.id}")
+
+        if expect_full_pair
+          expect(msg_tokens.size).to eq(2)
+          full_token_str = msg_tokens.join(' ')
+          expect(son_candidate['patient_name']).to eq(full_token_str)
+          expect(son_criterion).to include(full_token_str)
+        else
+          expect(msg_tokens.size).to eq(1)
+          expect(son_candidate['patient_name']).to include(msg_tokens.first)
+          expect(son_criterion).to include(msg_tokens.first)
+        end
+      end
+    end
+
+    it 'P1 #3: unmasks Copilot response before persisting CopilotMessage and broadcasting ActionCable, while re-masking Turn 2 history' do
+      operator = create(:user, :administrator, account: account)
+      create(:inbox_member, inbox: inbox, user: operator)
+      second_contact = create(
+        :contact,
+        account: account,
+        name: 'Дамир',
+        last_name: 'Касымов',
+        phone_number: '+77026667788',
+        email: 'damir.kasymov@mail.kz',
+        identifier: '910315300456'
+      )
+      copilot_thread = create(:captain_copilot_thread, account: account, user: operator, assistant: assistant)
+
+      dispatched_messages = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, timestamp, data|
+        dispatched_messages << data[:copilot_message].message.deep_dup if event_name == Events::Types::COPILOT_MESSAGE_CREATED
+        orig.call(event_name, timestamp, data)
+      end
+
+      allow(Llm::SafetyPolicy).to receive(:check!).and_return(true)
+      allow(Llm::Config).to receive(:api_key).and_return('synthetic-key')
+      allow(Llm::Config).to receive(:account_provider_available?).and_return(false)
+
+      get_tool = Captain::Tools::Account::GetContactService.new(assistant, user: operator)
+      turn1_wire_payload = nil
+      turn2_wire_payload = nil
+      turn_counter = 0
+
+      allow(Llm::ChatRequestRunner).to receive(:new) do |kwargs|
+        turn_counter += 1
+        runner = instance_double(Llm::ChatRequestRunner)
+        if turn_counter == 1
+          # Simulate tool call inside active Copilot PII scope + outbound wire redaction
+          tool_raw = get_tool.execute(contact_id: second_contact.id)
+          expect(tool_raw).not_to include('Дамир', 'Касымов', '7026667788', 'damir.kasymov@mail.kz', '910315300456')
+          tool_contact = JSON.parse(tool_raw).fetch('contact')
+          turn1_wire_payload = Llm::OutboundIinRedactor.redact_payload(kwargs[:messages]).to_json
+
+          reply_content = "Найдена карточка: #{tool_contact['name']}, тел. #{tool_contact['phone_number']}, email #{tool_contact['email']}."
+          allow(runner).to receive(:call).and_return(
+            instance_double(
+              RubyLLM::Message,
+              content: {
+                'content' => reply_content,
+                'reasoning' => "Fetched #{tool_contact['name']}",
+                'reply_suggestion' => false,
+                'ui_actions' => []
+              },
+              input_tokens: 40,
+              output_tokens: 20
+            )
+          )
+        else
+          turn2_wire_payload = Llm::OutboundIinRedactor.redact_payload(kwargs[:messages]).to_json
+          allow(runner).to receive(:call).and_return(
+            instance_double(
+              RubyLLM::Message,
+              content: {
+                'content' => 'Готово, продолжаю работу.',
+                'reasoning' => 'Follow-up turn',
+                'reply_suggestion' => false,
+                'ui_actions' => []
+              },
+              input_tokens: 50,
+              output_tokens: 15
+            )
+          )
+        end
+        runner
+      end
+
+      service_turn1 = Captain::Copilot::ChatService.new(
+        assistant,
+        user_id: operator.id,
+        copilot_thread_id: copilot_thread.id,
+        conversation_id: conversation.display_id
+      )
+      api_response = service_turn1.generate_response('Покажи карточку контакта Дамира')
+
+      expect(turn1_wire_payload).not_to include('Алия', 'Нурланова', '7015551234', 'aliya.nurlanova@mail.kz')
+      expect(api_response['content']).to include('Дамир', '+77026667788', 'damir.kasymov@mail.kz')
+      expect(api_response['content']).not_to match(/\[PII_|\[IIN_TOKEN_/)
+
+      persisted = copilot_thread.copilot_messages.assistant.order(:id).last
+      expect(persisted.message['content']).to include('Дамир', '+77026667788', 'damir.kasymov@mail.kz')
+      expect(persisted.message['content']).not_to match(/\[PII_|\[IIN_TOKEN_/)
+      expect(persisted.message['reasoning']).not_to match(/\[PII_|\[IIN_TOKEN_/)
+
+      broadcast_payload = dispatched_messages.last
+      expect(broadcast_payload).to be_present
+      expect(broadcast_payload['content']).to include('Дамир', '+77026667788', 'damir.kasymov@mail.kz')
+      expect(broadcast_payload['content']).not_to match(/\[PII_|\[IIN_TOKEN_/)
+
+      # Turn 2 loads unmasked Turn 1 CopilotMessage into previous_history -> MUST be re-masked on wire to LLM!
+      service_turn2 = Captain::Copilot::ChatService.new(
+        assistant,
+        user_id: operator.id,
+        copilot_thread_id: copilot_thread.id,
+        conversation_id: conversation.display_id
+      )
+      expect(service_turn2.previous_history.map { |m| m[:content] }.join(' ')).to include('Дамир', '+77026667788')
+      service_turn2.generate_response('Уточни детали по этому клиенту')
+
+      expect(turn2_wire_payload).not_to include('Дамир', 'Касымов', '7026667788', 'damir.kasymov@mail.kz', 'Алия', 'Нурланова')
+      expect(turn2_wire_payload).to include('[PII_NAME_', '[PII_PHONE_', '[PII_EMAIL_')
+    end
+
+    it 'P1 #4: resolves local Pipecat STT tokens via pii_token_map on create_contact while keeping fail-closed guards' do
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      number_binding = voice_channel.inbox.reload.telephony_number_binding
+      voice_conv = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        conversation: voice_conv,
+        inbox: voice_channel.inbox,
+        contact: contact,
+        number_binding: number_binding,
+        external_call_ref: 'call-r2-p1-4',
+        status: 'in_progress'
+      )
+
+      capability = Telephony::AiVoice::ToolCapability.issue(
+        call_session: call_session,
+        runtime_session_id: 'runtime-r2-p1-4',
+        runtime_engine: 'pipecat',
+        assistant_id: nil,
+        tools: [{ name: 'create_contact' }]
+      )
+
+      # Brand-new tokens generated locally by Pipecat STT (never previously seen by Rails!)
+      local_phone_token = '[PII_PHONE_ABCD1234]'
+      local_email_token = '[PII_EMAIL_EF567890]'
+      local_token_map = {
+        local_phone_token => '+77087654321',
+        local_email_token => 'stt.new.caller@mail.kz'
+      }
+
+      base_payload = {
+        account_id: account.id,
+        call_session_id: call_session.id,
+        call_ref: call_session.external_call_ref,
+        conversation_id: voice_conv.id,
+        inbox_id: voice_channel.inbox.id,
+        runtime_session_id: 'runtime-r2-p1-4',
+        runtime_engine: 'pipecat',
+        tool_capability: capability
+      }
+
+      # 1. Fail-closed when voice_caller_confirmed is false even with valid pii_token_map
+      expect do
+        Telephony::AiVoice::ToolExecutionService.new(
+          tool_name: 'create_contact',
+          payload: base_payload.merge(
+            tool_call_id: 'r2-unconfirmed-1',
+            pii_token_map: local_token_map,
+            arguments: {
+              name: 'Сабина Нурова',
+              phone_number: local_phone_token,
+              email: local_email_token,
+              voice_caller_confirmed: false
+            }
+          )
+        ).perform
+      end.to raise_error(Telephony::Error, /Caller confirmation is required/)
+
+      # 2. Fail-closed when unknown token has no pii_token_map entry
+      expect do
+        Telephony::AiVoice::ToolExecutionService.new(
+          tool_name: 'create_contact',
+          payload: base_payload.merge(
+            tool_call_id: 'r2-unknown-tok-1',
+            arguments: {
+              name: 'Сабина Нурова',
+              phone_number: '[PII_PHONE_DEADBEEF]',
+              voice_caller_confirmed: true
+            }
+          )
+        ).perform
+      end.to raise_error(Telephony::Error, /full country code/)
+
+      # 3. Succeeds when voice_caller_confirmed is true + pii_token_map provided; persists real PII & returns masked payload
+      confirmed = Telephony::AiVoice::ToolExecutionService.new(
+        tool_name: 'create_contact',
+        payload: base_payload.merge(
+          tool_call_id: 'r2-confirmed-1',
+          pii_token_map: local_token_map,
+          arguments: {
+            name: 'Сабина Нурова',
+            phone_number: local_phone_token,
+            email: local_email_token,
+            voice_caller_confirmed: true
+          }
+        )
+      ).perform
+
+      created_contact = account.contacts.find_by(phone_number: '+77087654321')
+      expect(created_contact).to be_present
+      expect(created_contact.email).to eq('stt.new.caller@mail.kz')
+
+      result_json = confirmed.to_json
+      expect(result_json).not_to include('7087654321', 'stt.new.caller@mail.kz', 'Сабина', 'Нурова')
+      expect(result_json).to include(local_phone_token, local_email_token, '[PII_NAME_')
+    end
+
+    it 'P1 #5: masks 10-digit bare RF/KZ landline phones in explicit phone context while preserving clinic phones, orders, prices, dates, and IINs' do
+      create(
+        :captain_assistant_response,
+        account: account,
+        assistant: assistant,
+        status: :approved,
+        question: 'Городской телефон клиники',
+        answer: 'Телефон регистратуры: 7272509988'
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r2-p1-5') do
+        %w[4951234567 4991234567 8121234567 7272501234 7172501234].each do |geo_phone|
+          masked = Llm::OutboundIinRedactor.redact_text(
+            "Перезвоните на #{geo_phone}. Заказ 4959876543 от 26.11.2026 в 14:30, сумма 150000 тг (15 000 тг), ИИН 950101300123."
+          )
+          expect(masked).not_to include(geo_phone, '950101300123')
+          expect(masked).to include('[PII_PHONE_', '[IIN_TOKEN_', 'Заказ 4959876543', '26.11.2026', '14:30', '150000 тг', '15 000 тг')
+          expect(Llm::PiiSessionPseudonymizer.unmask_text(masked)).to include("+7#{geo_phone}")
+        end
+
+        clinic_msg = Llm::OutboundIinRedactor.redact_text('Телефон регистратуры: 7272509988, клиент: перезвоните на 4951234567')
+        expect(clinic_msg).to include('7272509988')
+        expect(clinic_msg).not_to include('4951234567')
       end
     end
   end

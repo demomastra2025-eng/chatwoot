@@ -112,12 +112,24 @@ module Captain
       end
 
       def tokenized_patient_name(apt)
-        patient = apt.patient_contact || apt.contact
-        raw = [patient&.name, patient&.try(:last_name)].map { |v| v.to_s.strip }.reject(&:empty?).join(' ').presence ||
-              apt.client_name.to_s.squish.presence
+        raw = patient_full_name(apt)
         return nil if raw.blank?
 
         raw.split.map { |part| ::Llm::PiiSessionPseudonymizer.tokenize_name(part) }.join(' ')
+      end
+
+      def patient_full_name(apt)
+        patient = apt.patient_contact || apt.contact
+        name = patient&.name.to_s.squish
+        last_name = patient&.try(:last_name).to_s.squish
+        combined = combine_patient_name_parts(name, last_name)
+        combined.presence || apt.client_name.to_s.squish.presence
+      end
+
+      def combine_patient_name_parts(name, last_name)
+        return name if last_name.blank? || name.downcase.include?(last_name.downcase)
+
+        [name, last_name].compact_blank.join(' ')
       end
 
       def build_state(candidates)
@@ -198,10 +210,10 @@ module Captain
 
       def build_clarification_message(candidates)
         items = candidates.map do |apt|
-          patient = apt.patient_contact || apt.contact
           local_start = apt.starts_at&.in_time_zone(account_timezone)
           target_label = apt.resource&.public_display_name || apt.service&.name || 'Прием'
-          "ID #{apt.id}: #{::Llm::PiiSessionPseudonymizer.tokenize_name(patient&.name) || 'Пациент'} — #{target_label} (#{local_start&.strftime('%d.%m в %H:%M')})"
+          patient_label = tokenized_patient_name(apt) || 'Пациент'
+          "ID #{apt.id}: #{patient_label} — #{target_label} (#{local_start&.strftime('%d.%m в %H:%M')})"
         end.join('; ')
         "AMBIGUOUS_APPOINTMENT_TARGET: Multiple active appointments exist on this contact (#{items}). " \
           "Ask the customer to clarify which specific appointment (patient, doctor, or time) they want to #{action_type} before calling this tool."

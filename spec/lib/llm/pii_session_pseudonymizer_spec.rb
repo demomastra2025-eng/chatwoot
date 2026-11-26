@@ -66,7 +66,7 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(msg2.scan(/\[PII_PHONE_[0-9A-F]{8}\]/).size).to eq(2)
       expect(redacted[:tools][0][:function][:name]).to eq('create_appointment')
 
-      name_token = msg1[/\[PII_NAME_[0-9A-F]{8}\]/]
+      name_token = msg1.scan(/\[PII_NAME_[0-9A-F]{8}\]/).join(' ')
       phone_token = msg1[/\[PII_PHONE_[0-9A-F]{8}\]/]
       email_token = msg1[/\[PII_EMAIL_[0-9A-F]{8}\]/]
       iin_token = msg1[/\[IIN_TOKEN_[0-9A-F]{10}\]/]
@@ -236,4 +236,16 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
   end
 
   # rubocop:enable RSpec/ExampleLength, RSpec/MultipleExpectations
+  it 'masks contextual bare 10-digit RF/KZ geo phones without corrupting non-phone numbers, dates, prices, or IINs' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "geo-bare:#{conversation.id}") do
+      masked = Llm::OutboundIinRedactor.redact_text(
+        'Перезвоните на 4951234567 или по телефону 7272501234. Заказ 4951234567 от 26.11.2026 в 14:30, цена 150000 тг, ИИН 950412400123.'
+      )
+
+      expect(masked).not_to include('на 4951234567', 'телефону 7272501234', '950412400123')
+      expect(masked.scan(/\[PII_PHONE_[0-9A-F]{8}\]/).size).to eq(2)
+      expect(masked).to include('Заказ 4951234567', '26.11.2026', '14:30', '150000 тг', '[IIN_TOKEN_')
+      expect(described_class.unmask_text(masked)).to include('+74951234567', '+77272501234')
+    end
+  end
 end

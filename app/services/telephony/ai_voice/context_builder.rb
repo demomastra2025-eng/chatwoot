@@ -331,13 +331,11 @@ class Telephony::AiVoice::ContextBuilder
 
     clinic_sources = [ai_settings['system_prompt'], voice_character_prompt]
     if captain_assistant.present?
-      clinic_sources.concat(
-        [
-          captain_assistant.description,
-          captain_assistant.prompt_clinic_context,
-          *Array(captain_assistant.response_guidelines),
-          *Array(captain_assistant.guardrails)
-        ]
+      clinic_sources.push(
+        captain_assistant.description,
+        captain_assistant.prompt_clinic_context,
+        *Array(captain_assistant.response_guidelines),
+        *Array(captain_assistant.guardrails)
       )
     end
     clinic_sources.compact_blank.each { |text| Llm::PiiSessionPseudonymizer.register_clinic_contacts!(text.to_s) }

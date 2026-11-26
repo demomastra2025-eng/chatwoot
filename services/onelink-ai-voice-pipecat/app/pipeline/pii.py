@@ -1,61 +1,52 @@
 """Voice-pipeline PII boundary masking (STT -> LLM) and TTS unmasking/sanitization.
 
-Cascaded mode contract (STT -> OpenRouter LLM -> TTS):
-- Rails ContextBuilder delivers a pre-masked system_prompt plus an internal
-  ``pii_token_map`` for the active call session.
-- ``CascadePiiMaskingProcessor`` runs after STT / caller-command detection and
-  before ``LLMUserAggregator`` so spoken phones, emails, 12-digit IINs, and known
-  caller names are replaced with session tokens before leaving OneLink to the
-  external LLM.
-- ``CascadePiiUnmaskingProcessor`` runs between ``ModelLifecycleProcessor`` and
-  TTS, buffering partial bracketed tokens across streamed ``LLMTextFrame`` chunks
-  so known session tokens are restored cleanly and unknown/hallucinated tokens
-  (``[PII_...]``, ``[IIN_TOKEN_...]``, ``[REDACTED]``, etc.) are stripped and
-  never spoken aloud on the phone line.
+Cascaded voice pipelines (ElevenLabs / Cartesia / Fish + OpenRouter LLM) sit on
+the same DPA masking boundary as chat pipelines:
 
-Direct-audio mode contract (Gemini Live / OpenAI Live / OpenAI Realtime):
-- Caller audio streams directly to the multimodal provider under the provider
-  DPA/ZDR contract, while all text boundaries entering the provider
-  (``system_prompt`` from Rails ``ContextBuilder`` and tool outputs from Rails
-  ``ToolExecutionService``) carry only masked tokens. ``VOICE_PII_TOKEN_INSTRUCTION``
-  forbids pronouncing technical tokens aloud.
+- ``CascadePiiMaskingProcessor`` runs after STT / caller-command detection and
+  before ``LLMUserAggregator`` so caller phone numbers, emails, IINs, and known
+  session names are pseudonymized into ``[PII_...]`` / ``[IIN_TOKEN_...]`` before
+  entering ``LLMContext`` or reaching OpenRouter.
+- ``CascadePiiUnmaskingProcessor`` runs strictly after ``LLMAssistantAggregator``
+  and directly before TTS so ``LLMContext`` keeps masked ``[PII_...]`` tokens
+  across turns while TTS speaks real names and strips any unknown/hallucinated
+  technical placeholders.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from dataclasses import replace
+from typing import Any
 
 from pipecat.frames.frames import (
+    AggregatedTextFrame,
+    EagerTranscriptionFrame,
     EndFrame,
     Frame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
     LLMTextFrame,
+    TextFrame,
     TranscriptionFrame,
+    TranslationFrame,
     TTSSpeakFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-PII_TOKEN_PATTERN = re.compile(r"\[PII_(NAME|PHONE|EMAIL)_([0-9A-F]{8})\]")
-IIN_TOKEN_PATTERN = re.compile(r"\[IIN_TOKEN_([0-9A-F]{10})\]")
+PII_TOKEN_PATTERN = re.compile(r"\[PII_(?:NAME|PHONE|EMAIL)_[0-9A-F]{8}\]")
+IIN_TOKEN_PATTERN = re.compile(r"\[IIN_TOKEN_[0-9A-F]{10}\]")
 RAW_TECHNICAL_PLACEHOLDER_PATTERN = re.compile(
-    r"\[(?:REDACTED|СКРЫТО|ИИН\s+СКРЫТ|ТЕЛЕФОН\s+СКРЫТ|EMAIL\s+СКРЫТ|"
-    r"IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|PHONE|EMAIL|NAME|PII(?:_[A-Z0-9_]+)?)\]|"
-    r"\{\{\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*\}\}|"
-    r"<\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*>",
+    r"\[(?:REDACTED|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|PHONE|EMAIL|NAME|PII(?:_[A-Z0-9_]+)?)\]"
+    r"|\{\{\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*\}\}"
+    r"|<\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*>",
     re.IGNORECASE,
 )
 PARTIAL_TOKEN_TAIL_PATTERN = re.compile(
-    r"(?:\[(?:P(?:I(?:I(?:_[A-Z0-9_]*)?)?)?|I(?:I(?:N(?:_[A-Z0-9_]*)?)?)?|"
-    r"R(?:E(?:D(?:A(?:C(?:T(?:E(?:D)?)?)?)?)?)?)?|"
-    r"С(?:К(?:Р(?:Ы(?:Т(?:О)?)?)?)?)?|"
-    r"И(?:И(?:Н(?:\s+[А-ЯЁ]*)?)?)?|"
-    r"Т(?:Е(?:Л(?:Е(?:Ф(?:О(?:Н(?:\s+[А-ЯЁ]*)?)?)?)?)?)?)?|"
-    r"E(?:M(?:A(?:I(?:L(?:\s+[А-ЯЁ]*)?)?)?)?)?)?|"
-    r"\{\{[A-Z0-9_\s]*|"
-    r"<(?:P(?:I(?:I(?:_[A-Z0-9_]*)?)?)?|I(?:I(?:N(?:_[A-Z0-9_]*)?)?)?|R(?:E(?:D(?:A(?:C(?:T(?:E(?:D)?)?)?)?)?)?)?)?)$",
+    r"(?:\[(?:PII|IIN|RED|PHO|EMA|NAM)?|\{\{|<\s*PII)[^\]\}>\n]{0,40}\Z",
     re.IGNORECASE,
 )
 
@@ -63,8 +54,8 @@ _PHONE_HSEP = r"[ \t\u00A0().\u2010-\u2015-]"
 _PHONE_PATTERNS = (
     re.compile(
         rf"(?<![0-9A-Za-z_])(?:\+7|8|7){_PHONE_HSEP}*[34789]\d{{2}}"
-        rf"(?:{_PHONE_HSEP}*\d{{3}}{_PHONE_HSEP}*\d{{2}}{_PHONE_HSEP}*\d{{2}}|"
-        rf"\d{_PHONE_HSEP}*\d{{2}}{_PHONE_HSEP}*\d{{2}}{_PHONE_HSEP}*\d{{2}})(?!\d)"
+        rf"(?:{_PHONE_HSEP}*\d{{3}}{_PHONE_HSEP}*\d{{2}}{_PHONE_HSEP}*\d{{2}}"
+        rf"|\d{_PHONE_HSEP}*\d{{2}}{_PHONE_HSEP}*\d{{2}}{_PHONE_HSEP}*\d{{2}})(?!\d)"
     ),
     re.compile(
         rf"(?<![0-9A-Za-z_])(?:"
@@ -85,12 +76,136 @@ _PHONE_PATTERNS = (
         rf")\d{{3}}[ \t\u00A0.\u2010-\u2015-]*\d{{2}}[ \t\u00A0.\u2010-\u2015-]*\d{{2}}(?!\d)"
     ),
 )
+_BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
+    r"(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)"
+)
+_PHONE_CONTEXT_PREFIX = re.compile(
+    r"(?:\A|[\W\d_])"
+    r"(?:"
+    r"(?:пере)?звон(?:ите|ить|ок|и)?(?:\s+(?:пожалуйста|мне))?(?:\s+(?:на|по))?|"
+    r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне))?(?:\s+(?:на|по))?|"
+    r"(?:мой\s+|наш\s+|рабоч(?:ий|его)\s+|городск(?:ой|ого)\s+"
+    r"|домашн(?:ий|его)\s+|контактн(?:ый|ого)\s+)?"
+    r"(?:номер(?:а|у|ом)?(?:\s+телефона)?|телефон[ауе]?|тел\.?|контакт(?:ы|ный)?"
+    r"|ватсап[ае]?|whatsapp|wa|phone|tel\.?|call(?:\s+(?:me\s+)?(?:on|at))?)"
+    r")"
+    r"[\s:;,—–-]{1,6}\Z",
+    re.IGNORECASE | re.UNICODE,
+)
 _EMAIL_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_%+-])[A-Za-z0-9_%+-][A-Za-z0-9._%+-]*@"
     r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])"
 )
-_IIN_PATTERN = re.compile(r"(?<!\d)(\d{6}[ \t-]?\d{6}|\d{3}[ \t-]\d{3}[ \t-]\d{3}[ \t-]\d{3})(?!\d)")
+_IIN_PATTERN = re.compile(
+    r"(?<!\d)(\d{6}[ \t-]?\d{6}|\d{3}[ \t-]\d{3}[ \t-]\d{3}[ \t-]\d{3})(?!\d)"
+)
 _MAX_PENDING_BUFFER_CHARS = 64
+
+_SPECIAL_SHORT_NAME_FORMS: dict[str, tuple[str, ...]] = {
+    "лев": ("лев", "льва", "льву", "львом", "льве"),
+    "павел": ("павел", "павла", "павлу", "павлом", "павле"),
+    "петр": ("петр", "пётр", "петра", "петру", "петром", "петре"),
+    "пётр": ("пётр", "петр", "петра", "петру", "петром", "петре"),
+}
+_MEDICAL_AND_SIDE_EXCLUSIONS: frozenset[str] = frozenset(
+    {
+        "левый", "левая", "левое", "левые", "левого", "левой", "левому", "левым",
+        "левом", "левых", "левыми", "правый", "правая", "правое", "правые",
+        "правого", "правой", "правому", "правым", "правом", "правых", "правыми",
+        "верхний", "верхняя", "верхнее", "верхние", "нижний", "нижняя", "нижнее",
+        "нижние", "передний", "передняя", "переднее", "задний", "задняя",
+        "заднее", "внутренний", "наружный", "болит", "боль", "боли", "колено",
+        "плечо", "рука", "нога", "ухо", "глаз", "спина", "живот", "грудь",
+        "голова", "шея", "зуб", "сустав", "сол", "оң", "ауырады",
+    }
+)
+_SHORT_CONSONANT_NAME_ENDINGS = (
+    r"(?:|а|у|ом|ем|е|я|ю|ға|ге|қа|ке|ды|ді|ты|ті|ның|нің|дың|дің|дан|ден|тан|тен|мен|бен|пен)?"
+)
+_SHORT_VOWEL_A_NAME_ENDINGS = r"(?:а|ы|е|у|ой|ою|я|и|ю|ей|ею|ёй)"
+_LONG_CYRILLIC_NAME_ENDINGS = (
+    r"(?:|а|я|у|ю|е|и|ы|о|ом|ем|ём|ой|ей|ёй|ою|ею|ов|ев|ин|ын|"
+    r"ова|ева|ина|ына|ову|еву|ину|ыну|ове|еве|ине|ыне|овой|евой|иной|ыной|"
+    r"овым|евым|иным|ыным|ому|ему|ого|его|ым|им|"
+    r"ға|ге|қа|ке|га|ге|ды|ді|ты|ті|ны|ні|да|де|та|те|нда|нде|"
+    r"дан|ден|тан|тен|нан|нен|мен|бен|пен|дың|дің|тың|тің|ның|нің)?"
+)
+_CASE_SUFFIX_PATTERN = re.compile(
+    r"(?:овой|евой|иной|ому|ему|ыми|ими|ого|его|ой|ей|ом|ем|ами|ями|ах|ях|ую|юю|"
+    r"ның|нің|дың|дің|тың|тің|нда|нде|нан|нен|дан|ден|тан|тен|ға|ге|қа|ке|"
+    r"ны|ні|ды|ді|ты|ті|мен|бен|пен|"
+    r"у|ю|а|я|е|ы|и)\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_NAME_WORD_PATTERN = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*", re.UNICODE)
+_TOOL_RESULT_SKIP_MASK_KEYS: frozenset[str] = frozenset(
+    {
+        "action",
+        "status",
+        "operator_agent_aor",
+        "fallback_action",
+        "code",
+        "error",
+        "reason",
+        "id",
+        "message_id",
+        "conversation_id",
+        "contact_id",
+        "deal_id",
+        "appointment_id",
+    }
+)
+
+
+def _normalize_word(word: str) -> str:
+    return unicodedata.normalize("NFKC", word).lower()
+
+
+def _stem_cyrillic_word(norm: str) -> str:
+    if len(norm) < 4:
+        return norm
+    stemmed = _CASE_SUFFIX_PATTERN.sub("", norm)
+    return stemmed if len(stemmed) >= 3 else norm
+
+
+def _short_cyrillic_word_pattern(norm: str) -> str:
+    if norm.endswith("и"):
+        return f"{re.escape(norm)}(?:|я|ю|ем|е|ға|ге|ді|дің|ден|мен)?"
+    stem = re.escape(norm[:-1])
+    if len(norm) >= 3:
+        if norm.endswith(("а", "я")):
+            return f"{stem}{_SHORT_VOWEL_A_NAME_ENDINGS}"
+        if norm.endswith("й"):
+            return f"{stem}(?:й|я|ю|ем|е|и)"
+    elif len(norm) == 2 and norm.endswith(("я", "а")):
+        return f"(?:{re.escape(norm)}|{stem}ю|{stem}е|{stem}и)"
+    return f"{re.escape(norm)}{_SHORT_CONSONANT_NAME_ENDINGS}"
+
+
+def _seeded_word_pattern(word: str) -> str:
+    norm = _normalize_word(word)
+    if norm in _SPECIAL_SHORT_NAME_FORMS:
+        return "(?:" + "|".join(re.escape(form) for form in _SPECIAL_SHORT_NAME_FORMS[norm]) + ")"
+    if re.fullmatch(r"[a-z-]+", norm):
+        return re.escape(norm)
+    if len(norm) <= 4:
+        return _short_cyrillic_word_pattern(norm)
+    stem = _stem_cyrillic_word(norm)
+    if len(stem) >= 4:
+        return f"(?:{re.escape(norm)}|{re.escape(stem)}{_LONG_CYRILLIC_NAME_ENDINGS})"
+    return _short_cyrillic_word_pattern(norm)
+
+
+def _seeded_name_pattern(cleaned: str) -> re.Pattern[str]:
+    words = _NAME_WORD_PATTERN.findall(cleaned)
+    if not words:
+        return re.compile(
+            rf"(?<![\w\[])(?:{re.escape(cleaned)})(?![\w\]])",
+            re.IGNORECASE | re.UNICODE,
+        )
+    flex_parts = [_seeded_word_pattern(word) for word in words]
+    joined = r"[ \t\u00A0]+".join(flex_parts)
+    return re.compile(rf"(?<![\w\[])(?:{joined})(?![\w\]])", re.IGNORECASE | re.UNICODE)
 
 
 def _canonical_phone(raw: str) -> str | None:
@@ -102,7 +217,10 @@ def _canonical_phone(raw: str) -> str | None:
         digits[0] == "9"
         or digits[:3] in {"747", "750", "751", "771", "775", "776", "777", "778"}
         or digits[:2] in {"70", "76"}
-        or (digits[0] in {"3", "4", "7", "8"} and re.search(r"[ \t\u00A0().\u2010-\u2015-]", stripped))
+        or (
+            digits[0] in {"3", "4", "7", "8"}
+            and re.search(r"[ \t\u00A0().\u2010-\u2015-]", stripped)
+        )
     ):
         return f"+7{digits}"
     if stripped.startswith("+") and 10 <= len(digits) <= 15:
@@ -120,7 +238,14 @@ def _is_birth_date_iin(raw: str) -> bool:
 
 
 def contains_pii_tokens(text: str | None) -> bool:
-    return bool(text and (PII_TOKEN_PATTERN.search(text) or IIN_TOKEN_PATTERN.search(text) or RAW_TECHNICAL_PLACEHOLDER_PATTERN.search(text)))
+    return bool(
+        text
+        and (
+            PII_TOKEN_PATTERN.search(text)
+            or IIN_TOKEN_PATTERN.search(text)
+            or RAW_TECHNICAL_PLACEHOLDER_PATTERN.search(text)
+        )
+    )
 
 
 class VoicePiiSessionVault:
@@ -132,7 +257,7 @@ class VoicePiiSessionVault:
         self._phone_to_token: dict[str, str] = {}
         self._email_to_token: dict[str, str] = {}
         self._iin_to_token: dict[str, str] = {}
-        self._name_patterns: list[tuple[re.Pattern[str], str]] = []
+        self._name_patterns: list[tuple[int, re.Pattern[str], str]] = []
 
         for token, original in (token_map or {}).items():
             if not isinstance(token, str) or not isinstance(original, str):
@@ -152,14 +277,17 @@ class VoicePiiSessionVault:
                 if len(digits) == 12:
                     self._iin_to_token[digits] = token
             elif token.startswith("[PII_NAME_") and len(cleaned) >= 2:
-                escaped = re.escape(cleaned)
-                self._name_patterns.append(
-                    (re.compile(rf"(?<![\w\[])(?:{escaped})(?![\w\]])", re.IGNORECASE | re.UNICODE), token)
-                )
-        self._name_patterns.sort(key=lambda item: -len(item[0].pattern))
+                if _normalize_word(cleaned) in _MEDICAL_AND_SIDE_EXCLUSIONS:
+                    continue
+                self._name_patterns.append((len(cleaned), _seeded_name_pattern(cleaned), token))
+        self._name_patterns.sort(key=lambda item: -item[0])
+
+    def token_map_snapshot(self) -> dict[str, str]:
+        return dict(self._token_to_value)
 
     def _local_token(self, kind: str, canonical: str, hex_len: int = 8) -> str:
-        digest = hashlib.sha256(f"{self._session_salt}:{kind}:{canonical}".encode()).hexdigest()[:hex_len].upper()
+        raw_key = f"{self._session_salt}:{kind}:{canonical}".encode()
+        digest = hashlib.sha256(raw_key).hexdigest()[:hex_len].upper()
         if kind == "IIN":
             token = f"[IIN_TOKEN_{digest}]"
         else:
@@ -174,10 +302,11 @@ class VoicePiiSessionVault:
         out = _IIN_PATTERN.sub(self._replace_iin, text)
         for pattern in _PHONE_PATTERNS:
             out = pattern.sub(self._replace_phone, out)
+        out = _BARE_GEO_TEN_DIGIT_PHONE_PATTERN.sub(self._replace_contextual_geo_phone, out)
         if "@" in out:
             out = _EMAIL_PATTERN.sub(self._replace_email, out)
-        for pattern, token in self._name_patterns:
-            out = pattern.sub(token, out)
+        for _length, pattern, token in self._name_patterns:
+            out = pattern.sub(lambda m, tok=token: self._replace_name(m, tok), out)
         return out
 
     def unmask_for_tts(self, text: str) -> str:
@@ -190,6 +319,65 @@ class VoicePiiSessionVault:
         out = re.sub(r"[ \t]{2,}", " ", out)
         out = re.sub(r"[ \t]+([,.;:!?])", r"\1", out)
         return out
+
+    def unmask_tool_arguments(self, value: Any) -> Any:
+        """Resolve known session tokens in internal Pipecat -> Rails tool arguments."""
+        if isinstance(value, str):
+            if "[PII_" not in value and "[IIN_TOKEN_" not in value:
+                return value
+            out = PII_TOKEN_PATTERN.sub(
+                lambda m: self._token_to_value.get(m.group(0), m.group(0)),
+                value,
+            )
+            return IIN_TOKEN_PATTERN.sub(
+                lambda m: self._token_to_value.get(m.group(0), m.group(0)),
+                out,
+            )
+        if isinstance(value, list):
+            return [self.unmask_tool_arguments(item) for item in value]
+        if isinstance(value, dict):
+            return {k: self.unmask_tool_arguments(v) for k, v in value.items()}
+        return value
+
+    def mask_tool_result(self, value: Any, *, _key: str = "") -> Any:
+        """Ensure Rails tool results returned to the LLM never expose raw PII."""
+        if _key in _TOOL_RESULT_SKIP_MASK_KEYS:
+            return value
+        if isinstance(value, str):
+            return self.mask_transcript(value)
+        if isinstance(value, list):
+            return [self.mask_tool_result(item) for item in value]
+        if isinstance(value, dict):
+            return {k: self.mask_tool_result(v, _key=str(k)) for k, v in value.items()}
+        return value
+
+    def sanitize_llm_context(self, llm_context: Any) -> None:
+        """Re-mask concatenated user/assistant/tool messages in LLMContext as defense in depth."""
+        if llm_context is None or not hasattr(llm_context, "get_messages"):
+            return
+        for message in llm_context.get_messages():
+            if not isinstance(message, dict):
+                continue
+            if message.get("role") not in {"assistant", "user", "tool"}:
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content:
+                masked = self.mask_transcript(content)
+                if masked != content:
+                    message["content"] = masked
+            elif isinstance(content, list):
+                for part in content:
+                    text = part.get("text") if isinstance(part, dict) else None
+                    if isinstance(text, str) and text:
+                        masked = self.mask_transcript(text)
+                        if masked != text:
+                            part["text"] = masked
+
+    def _replace_name(self, match: re.Match[str], token: str) -> str:
+        matched = match.group(0)
+        if _normalize_word(matched) in _MEDICAL_AND_SIDE_EXCLUSIONS:
+            return matched
+        return token
 
     def _replace_iin(self, match: re.Match[str]) -> str:
         raw = match.group(0)
@@ -209,6 +397,18 @@ class VoicePiiSessionVault:
         canonical = _canonical_phone(raw)
         if not canonical:
             return raw
+        token = self._phone_to_token.get(canonical)
+        if token is None:
+            token = self._local_token("PHONE", canonical)
+            self._phone_to_token[canonical] = token
+        return token
+
+    def _replace_contextual_geo_phone(self, match: re.Match[str]) -> str:
+        raw = match.group(0)
+        prefix = match.string[max(0, match.start() - 48) : match.start()]
+        if not _PHONE_CONTEXT_PREFIX.search(prefix):
+            return raw
+        canonical = f"+7{raw}"
         token = self._phone_to_token.get(canonical)
         if token is None:
             token = self._local_token("PHONE", canonical)
@@ -291,3 +491,58 @@ class CascadePiiUnmaskingProcessor(FrameProcessor):
         if match and len(match.group(0)) <= _MAX_PENDING_BUFFER_CHARS:
             return text[: match.start()], match.group(0)
         return text, ""
+
+
+class CascadePiiContextRemaskingProcessor(FrameProcessor):
+    """Re-mask spoken TTS/LLM text frames before LLMAssistantAggregator writes to LLMContext.
+
+    Pipecat's ``TTSService`` emits ``TTSTextFrame`` downstream to ``transport.output()``
+    and then ``LLMAssistantAggregator`` (which is a terminal sink for ``TextFrame``).
+    Placing this processor immediately before ``LLMAssistantAggregator`` ensures TTS
+    speaks real caller names while ``LLMContext`` stores strictly ``[PII_...]`` tokens.
+    """
+
+    def __init__(self, vault: VoicePiiSessionVault) -> None:
+        super().__init__()
+        self._vault = vault
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if (
+            direction == FrameDirection.DOWNSTREAM
+            and isinstance(frame, TextFrame)
+            and not isinstance(
+                frame,
+                (
+                    TranscriptionFrame,
+                    TranslationFrame,
+                    InterimTranscriptionFrame,
+                    EagerTranscriptionFrame,
+                ),
+            )
+            and frame.append_to_context
+        ):
+            frame = self._remask_text_frame(frame)
+        await self.push_frame(frame, direction)
+
+    def _remask_text_frame(self, frame: TextFrame) -> TextFrame:
+        masked_text = self._vault.mask_transcript(frame.text)
+        masked_raw: str | None = None
+        raw_changed = False
+        if isinstance(frame, AggregatedTextFrame) and frame.raw_text:
+            masked_raw = self._vault.mask_transcript(frame.raw_text)
+            raw_changed = masked_raw != frame.raw_text
+        if masked_text == frame.text and not raw_changed:
+            return frame
+
+        updates: dict[str, Any] = {"text": masked_text}
+        if isinstance(frame, AggregatedTextFrame) and raw_changed:
+            updates["raw_text"] = masked_raw
+        cloned = replace(frame, **updates)
+        cloned.append_to_context = frame.append_to_context
+        cloned.includes_inter_frame_spaces = frame.includes_inter_frame_spaces
+        cloned.skip_tts = frame.skip_tts
+        cloned.pts = frame.pts
+        if isinstance(frame, AggregatedTextFrame) and isinstance(cloned, AggregatedTextFrame):
+            cloned.will_be_spoken = frame.will_be_spoken
+        return cloned

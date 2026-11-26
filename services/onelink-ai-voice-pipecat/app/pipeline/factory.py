@@ -69,6 +69,7 @@ from app.media.transport import create_media_transport
 from app.pipeline.context import AiSettings, ToolDefinition, VoiceContext
 from app.pipeline.language import CascadeLanguageState, CascadeLanguageStateProcessor
 from app.pipeline.pii import (
+    CascadePiiContextRemaskingProcessor,
     CascadePiiMaskingProcessor,
     CascadePiiUnmaskingProcessor,
     VoicePiiSessionVault,
@@ -395,6 +396,8 @@ def build_pipeline(
         session_salt=f"{context.account_id}:{context.call_session_id or context.call_ref}",
         token_map=context.pii_token_map,
     )
+    if isinstance(state, SessionState):
+        state.bind_pii_vault(pii_vault)
     tool_dialogue = ToolDialogueCoordinator(ai=context.ai, state=state, activity=activity)
     tools = _build_tools(context, tool_dialogue)
     end_call_definition = next((tool for tool in context.tools if tool.name == "end_call"), None)
@@ -771,6 +774,10 @@ def build_pipeline(
                 TurnLifecycleProcessor(state, activity),
             ]
         )
+        @aggregators.assistant().event_handler("on_assistant_turn_stopped")
+        async def _sanitize_assistant_context(_aggregator: object, _message: object) -> None:
+            pii_vault.sanitize_llm_context(llm_context)
+
         processors.extend(
             [
                 llm,
@@ -779,6 +786,7 @@ def build_pipeline(
                 tts,
                 AssistantLifecycleProcessor(state, activity, recorder),
                 transport.output(),
+                CascadePiiContextRemaskingProcessor(pii_vault),
                 aggregators.assistant(),
             ]
         )

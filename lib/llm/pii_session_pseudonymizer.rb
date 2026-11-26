@@ -16,6 +16,7 @@ module Llm::PiiSessionPseudonymizer
   THREAD_KEY = :llm_pii_session_pseudonymizer_scope
   REDIS_KEY_PREFIX = 'pii_vault:v1'
   REDIS_TTL_SECONDS = 7.days.to_i
+  REDIS_HYDRATE_NAMES_LIMIT = 50
   WHITELIST_TTL_SECONDS = 300
   WHITELIST_CACHE_MAX_ENTRIES = 256
   TOKEN_PATTERN = /\[PII_(NAME|PHONE|EMAIL)_([0-9A-F]{8})\]/
@@ -65,6 +66,28 @@ module Llm::PiiSessionPseudonymizer
     )
     (?!\d)
   /x
+  BARE_GEO_TEN_DIGIT_PHONE_PATTERN = /(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)/
+  PHONE_CONTEXT_PREFIX = /
+    (?:\A|[^[:alpha:]])
+    (?:
+      тел(?:ефон[ауеом]*)? |
+      номер[ауеом]* |
+      перезвон[а-яё]* |
+      позвон[а-яё]* |
+      звон[а-яё]* |
+      набер[а-яё]* |
+      контакт[а-яё]* |
+      ватсап | вотсап | whatsapp |
+      мобильн[а-яё]* |
+      городск[а-яё]* |
+      домашн[а-яё]* |
+      рабоч[а-яё]* |
+      phone | call(?:\s+back)? | tel | mobile | contact | number |
+      нөмір[а-яёәіңғүұқөһ]* | қоңырау | байланыс
+    )
+    (?:[^0-9\n.!?]{0,28})
+    \z
+  /xiu
   ALL_PHONE_PATTERNS = [
     KZ_CIS_PHONE_PATTERN, INTL_PHONE_PATTERN, LOCAL_MOBILE_TEN_DIGIT_PHONE_PATTERN, LOCAL_GEO_TEN_DIGIT_PHONE_PATTERN
   ].freeze
@@ -206,7 +229,8 @@ module Llm::PiiSessionPseudonymizer
       seeded_phones: scope[:seeded_phones].dup,
       seeded_emails: scope[:seeded_emails].dup,
       clinic_phones: scope[:clinic_phones].dup,
-      clinic_emails: scope[:clinic_emails].dup
+      clinic_emails: scope[:clinic_emails].dup,
+      external_tokens: scope[:external_tokens].dup
     }
   end
 
@@ -278,11 +302,11 @@ module Llm::PiiSessionPseudonymizer
     seed_contacts_list!(scope, [appointment.try(:patient_contact), appointment.try(:contact)])
     seed_appointment_fields!(
       scope,
-      appointment.try(:client_name),
-      appointment.try(:client_first_name),
-      appointment.try(:client_last_name),
-      appointment.try(:client_middle_name),
-      appointment.try(:client_phone)
+      client_name: appointment.try(:client_name),
+      client_first_name: appointment.try(:client_first_name),
+      client_last_name: appointment.try(:client_last_name),
+      client_middle_name: appointment.try(:client_middle_name),
+      client_phone: appointment.try(:client_phone)
     )
     finalize_seeded_lists!(scope)
   rescue StandardError
@@ -298,6 +322,16 @@ module Llm::PiiSessionPseudonymizer
 
       map["[PII_#{kind}_#{token_id}]"] = original_value.to_s
     end
+  end
+
+  def import_external_token_map!(token_map)
+    return 0 unless active? && token_map.is_a?(Hash) && token_map.present?
+
+    scope = current_scope
+    s_key = scope_key(scope)
+    imported = token_map.count { |raw_token, raw_value| import_single_external_token!(scope, s_key, raw_token, raw_value) }
+    finalize_seeded_lists!(scope) if imported.positive?
+    imported
   end
 
   def tokenize_name(raw_value)
@@ -465,7 +499,8 @@ module Llm::PiiSessionPseudonymizer
       seeded_phones: Array(snapshot[:seeded_phones]).dup,
       seeded_emails: Array(snapshot[:seeded_emails]).dup,
       clinic_phones: Set.new(snapshot[:clinic_phones]),
-      clinic_emails: Set.new(snapshot[:clinic_emails])
+      clinic_emails: Set.new(snapshot[:clinic_emails]),
+      external_tokens: (snapshot[:external_tokens] || {}).dup
     }
   end
 
@@ -479,9 +514,12 @@ module Llm::PiiSessionPseudonymizer
       seeded_phones: [],
       seeded_emails: [],
       clinic_phones: Set.new,
-      clinic_emails: Set.new
+      clinic_emails: Set.new,
+      external_tokens: {}
     }
     seed_scope!(scope, conversation: conversation, contact: contact)
+    hydrate_scope_names_from_redis!(scope)
+    finalize_seeded_lists!(scope)
     scope
   end
 
@@ -556,14 +594,20 @@ module Llm::PiiSessionPseudonymizer
     conversation.scheduling_appointments.limit(10).pluck(
       :client_name, :client_first_name, :client_last_name, :client_middle_name, :client_phone
     ).each do |c_name, c_first, c_last, c_mid, c_phone|
-      seed_appointment_fields!(scope, c_name, c_first, c_last, c_mid, c_phone)
+      seed_appointment_fields!(
+        scope,
+        client_name: c_name, client_first_name: c_first, client_last_name: c_last,
+        client_middle_name: c_mid, client_phone: c_phone
+      )
     end
   end
 
-  def seed_appointment_fields!(scope, c_name, c_first, c_last, c_mid, c_phone)
-    seed_phone_candidate!(scope, c_phone)
-    [c_name, [c_last, c_first, c_mid].compact_blank.join(' '), c_first, c_last].each do |candidate|
+  def seed_appointment_fields!(scope, fields)
+    seed_phone_candidate!(scope, fields[:client_phone])
+    full_name = [fields[:client_last_name], fields[:client_first_name], fields[:client_middle_name]].compact_blank.join(' ')
+    [fields[:client_name], full_name, fields[:client_first_name], fields[:client_last_name]].each do |candidate|
       seed_name_candidate!(scope, candidate, allow_single: true)
+      candidate.to_s.scan(/[[:alpha:]-]+/).each { |word| seed_name_candidate!(scope, word, allow_single: true) }
     end
   end
 
@@ -592,8 +636,107 @@ module Llm::PiiSessionPseudonymizer
     words = cleaned.scan(/[[:alpha:]-]+/)
     return unless seedable_name_words?(words, scope[:whitelist], allow_single: allow_single)
 
-    register_in_scope(scope, 'NAME', normalize_name_key(cleaned), cleaned)
+    register_name_words_in_scope(scope, words, cleaned)
     scope[:seeded_names] << cleaned
+  end
+
+  def register_name_words_in_scope(scope, words, fallback_cleaned = nil)
+    tokens = words.filter_map do |word|
+      cleaned_word = word.to_s.squish
+      next if cleaned_word.blank?
+
+      register_in_scope(scope, 'NAME', normalize_name_key(cleaned_word), cleaned_word)
+    end
+    return tokens.join(' ') if tokens.any?
+
+    cleaned = fallback_cleaned.to_s.squish
+    register_in_scope(scope, 'NAME', normalize_name_key(cleaned), cleaned)
+  end
+
+  def hydrate_scope_names_from_redis!(scope)
+    return unless defined?(Redis::Alfred) && Redis::Alfred.respond_to?(:scan_each)
+
+    s_key = scope_key(scope)
+    prefix = "#{REDIS_KEY_PREFIX}:#{scope_digest(s_key)}:NAME:"
+    loaded = 0
+    Redis::Alfred.scan_each(match: "#{prefix}*") do |key|
+      break if loaded >= REDIS_HYDRATE_NAMES_LIMIT
+
+      loaded += 1 if hydrate_redis_name_key!(scope, s_key, prefix, key)
+    end
+  rescue StandardError
+    nil
+  end
+
+  def hydrate_redis_name_key!(scope, s_key, prefix, key)
+    token_id = key.delete_prefix(prefix)
+    return false unless token_id.match?(/\A[0-9A-F]{8}\z/)
+
+    decrypted = read_redis_entry(scope, s_key, 'NAME', token_id)
+    return false if decrypted.blank?
+
+    add_hydrated_name_candidate!(scope, decrypted)
+  end
+
+  def add_hydrated_name_candidate!(scope, raw_name)
+    cleaned = raw_name.to_s.squish
+    return false if invalid_seeded_name_string?(cleaned)
+
+    words = cleaned.scan(/[[:alpha:]-]+/)
+    return false unless seedable_name_words?(words, scope[:whitelist], allow_single: true)
+
+    scope[:seeded_names] << cleaned
+    true
+  end
+
+  def import_single_external_token!(scope, s_key, raw_token, raw_value)
+    match = raw_token.to_s.match(/\A\[PII_(NAME|PHONE|EMAIL)_([0-9A-F]{8})\]\z/)
+    return false unless match
+
+    value = safe_utf8_text(raw_value.to_s).strip
+    return false if value.blank? || value.include?('[PII_') || value.include?('[IIN_')
+
+    store_imported_external_token!(scope, s_key, match[1], match[2], value)
+    true
+  end
+
+  def store_imported_external_token!(scope, s_key, kind, token_id, value)
+    compound_id = "#{kind}:#{token_id}"
+    unless scope[:memory].key?(compound_id)
+      scope[:memory][compound_id] = value
+      write_redis_entry(s_key, kind, token_id, value)
+    end
+    register_external_token_lookup!(scope, kind, token_id, value)
+  end
+
+  def register_external_token_lookup!(scope, kind, token_id, value)
+    case kind
+    when 'PHONE' then register_external_phone!(scope, token_id, value)
+    when 'EMAIL' then register_external_email!(scope, token_id, value)
+    when 'NAME' then register_external_name!(scope, token_id, value)
+    end
+  end
+
+  def register_external_phone!(scope, token_id, value)
+    canonical = canonical_phone(value) || value
+    return if canonical.blank? || clinic_phone?(scope, canonical)
+
+    scope[:external_tokens]["PHONE:#{canonical}"] = token_id
+    scope[:seeded_phones] << canonical
+    scope[:seeded_phones] << value if value.length >= 10
+  end
+
+  def register_external_email!(scope, token_id, value)
+    canonical = canonical_email(value) || value.downcase
+    return if canonical.blank? || clinic_email?(scope, canonical)
+
+    scope[:external_tokens]["EMAIL:#{canonical}"] = token_id
+    scope[:seeded_emails] << canonical
+  end
+
+  def register_external_name!(scope, token_id, value)
+    scope[:external_tokens]["NAME:#{normalize_name_key(value)}"] = token_id
+    add_hydrated_name_candidate!(scope, value)
   end
 
   def invalid_seeded_name_string?(cleaned)
@@ -632,8 +775,8 @@ module Llm::PiiSessionPseudonymizer
     replace_phones(out, all_clinic_phones(scope)) { |canonical| register_in_scope(scope, 'PHONE', canonical, canonical) }
   end
 
-  def replace_phones(text, clinic_phones)
-    ALL_PHONE_PATTERNS.reduce(text) do |acc, pattern|
+  def replace_phones(text, clinic_phones, &)
+    replaced = ALL_PHONE_PATTERNS.reduce(text) do |acc, pattern|
       acc.gsub(pattern) do |match|
         next match if !match.lstrip.start_with?('+') && defined?(Scheduling::IinValidator) &&
                       Scheduling::IinValidator.birth_date_iin_candidate?(match)
@@ -643,6 +786,19 @@ module Llm::PiiSessionPseudonymizer
 
         yield(canonical)
       end
+    end
+    replace_contextual_geo_phones(replaced, clinic_phones, &)
+  end
+
+  def replace_contextual_geo_phones(text, clinic_phones)
+    text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
+      next match unless Regexp.last_match.pre_match.last(48).match?(PHONE_CONTEXT_PREFIX)
+      next match if defined?(Scheduling::IinValidator) && Scheduling::IinValidator.birth_date_iin_candidate?(match)
+
+      canonical = "+7#{match}"
+      next match if clinic_phones.include?(canonical)
+
+      yield(canonical)
     end
   end
 
@@ -674,7 +830,7 @@ module Llm::PiiSessionPseudonymizer
         if excluded_name_match?(matched, m, scope[:whitelist])
           matched
         else
-          register_in_scope(scope, 'NAME', normalize_name_key(seeded), seeded)
+          register_name_words_in_scope(scope, seeded.scan(/[[:alpha:]-]+/), seeded)
         end
       end
     end
@@ -938,7 +1094,12 @@ module Llm::PiiSessionPseudonymizer
   def extract_canonical_phones(text)
     return [] unless text.is_a?(String) && text.present?
 
-    ALL_PHONE_PATTERNS.flat_map { |pat| text.scan(pat) }.filter_map { |raw| canonical_phone(raw) }.uniq
+    found = ALL_PHONE_PATTERNS.flat_map { |pat| text.scan(pat) }.filter_map { |raw| canonical_phone(raw) }
+    text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
+      found << "+7#{match}" if Regexp.last_match.pre_match.last(48).match?(PHONE_CONTEXT_PREFIX)
+      match
+    end
+    found.uniq
   end
 
   def extract_canonical_emails(text)
@@ -1034,7 +1195,7 @@ module Llm::PiiSessionPseudonymizer
 
   def register_in_scope(scope, kind, canonical_key, original_value)
     s_key = scope_key(scope)
-    token_id = hmac_token_id(s_key, kind, canonical_key)
+    token_id = scope.dig(:external_tokens, "#{kind}:#{canonical_key}") || hmac_token_id(s_key, kind, canonical_key)
     compound_id = "#{kind}:#{token_id}"
     unless scope[:memory].key?(compound_id)
       scope[:memory][compound_id] = original_value
@@ -1104,8 +1265,12 @@ module Llm::PiiSessionPseudonymizer
                        :finalize_seeded_lists!, :seed_contact_into_scope!, :seed_contact_phones!, :seed_contact_emails!,
                        :seed_contact_names!, :extract_contact_name_parts, :contact_name_variants,
                        :seed_conversation_appointments!, :seed_appointment_fields!, :seed_phone_candidate!, :seed_email_candidate!,
-                       :seed_name_candidate!, :invalid_seeded_name_string?, :seedable_name_words?,
-                       :seedable_single_word?, :data_uri_base64?, :mask_phones, :replace_phones, :mask_emails, :replace_emails,
+                       :seed_name_candidate!, :register_name_words_in_scope, :hydrate_scope_names_from_redis!,
+                       :hydrate_redis_name_key!, :add_hydrated_name_candidate!, :import_single_external_token!,
+                       :store_imported_external_token!, :register_external_token_lookup!, :register_external_phone!,
+                       :register_external_email!, :register_external_name!, :invalid_seeded_name_string?,
+                       :seedable_name_words?, :seedable_single_word?, :data_uri_base64?, :mask_phones,
+                       :replace_phones, :replace_contextual_geo_phones, :mask_emails, :replace_emails,
                        :mask_seeded_names, :excluded_name_match?, :seeded_name_pattern, :seeded_word_pattern,
                        :short_cyrillic_word_pattern, :long_cyrillic_word_pattern, :part_of_clinic_doctor_mention?,
                        :doctor_context?, :stopword_or_service_word?, :matches_clinic_doctor?,
