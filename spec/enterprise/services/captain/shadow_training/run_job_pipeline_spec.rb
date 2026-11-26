@@ -506,4 +506,55 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     described_class.perform_now(run.id)
     expect(run.reload).to have_attributes(status: 'skipped', error_code: 'monthly_budget_exceeded')
   end
+
+  it 'admits strictly one of two concurrent shadow comparison runs at $0.85/$1.00 so total spend stays <= $1.00' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100, monthly_budget_usd: 1.0 })
+    create(:llm_event, account: account, project_case_id: 'shadow_training',
+                       event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '0.85')
+
+    run1 = capture
+    run1.update!(assistant: assistant, shadow_reply: 'Draft 1', comparison: { 'source' => 'background_draft' })
+
+    other_conv = create(:conversation, account: account)
+    other_in = create(:message, conversation: other_conv, sender: other_conv.contact,
+                                content: 'Сколько стоит УЗИ?', created_at: moment)
+    other_out = create(:message, conversation: other_conv, sender: user, message_type: :outgoing,
+                                 content: 'УЗИ стоит 12000.', created_at: moment + 1.second)
+    run2 = Captain::ShadowTraining::Run.create!(
+      account: account, conversation: other_conv, user: user, assistant: assistant,
+      inbound_message: other_in, human_message: other_out, human_reply: other_out.content,
+      shadow_reply: 'Draft 2', status: 'queued',
+      snapshot: run1.snapshot, comparison: { 'source' => 'background_draft' }
+    )
+
+    compare_calls = 0
+    allow(Captain::ShadowTraining::Decider).to receive(:compare) do |active_run|
+      compare_calls += 1
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.decision.complete', created_at: Time.current, estimated_cost: '0.10')
+      described_class.perform_now(run2.id) if active_run.id == run1.id
+      { 'verdict' => 'match', 'discrepancies' => [], 'faq_candidates' => [] }
+    end
+
+    described_class.perform_now(run1.id)
+
+    expect(compare_calls).to eq(1)
+    expect(run1.reload.status).to eq('completed')
+    expect(run2.reload).to have_attributes(status: 'skipped', error_code: 'monthly_budget_exceeded')
+    expect(Captain::ShadowTraining::MonthlySpend.new(account).current_usd).to eq(BigDecimal('0.95'))
+    expect(Captain::ShadowTraining::MonthlySpend.new(account).reserved_usd).to eq(BigDecimal(0))
+  end
+
+  it 'fails closed with zero LLM calls when Redis errors during RunJob budget reservation' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100, monthly_budget_usd: 1.0 })
+    run = capture
+    run.update!(assistant: assistant, shadow_reply: 'Draft', comparison: { 'source' => 'background_draft' })
+    allow(Redis::Alfred).to receive(:reserve_shadow_budget).and_raise(Redis::CannotConnectError, 'redis down')
+
+    expect(Captain::ShadowTraining::Decider).not_to receive(:compare)
+    expect(Llm::Runtime).not_to receive(:chat)
+
+    described_class.perform_now(run.id)
+    expect(run.reload).to have_attributes(status: 'skipped', error_code: 'monthly_budget_exceeded')
+  end
 end

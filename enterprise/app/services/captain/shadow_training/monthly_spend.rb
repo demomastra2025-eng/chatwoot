@@ -6,11 +6,9 @@ class Captain::ShadowTraining::MonthlySpend
   DEFAULT_ESTIMATED_RUN_COST_USD = BigDecimal('0.10')
   UNLIMITED_BUDGET_VALUES = %w[unlimited none off inf infinity].freeze
   SKIPPABLE_RUN_STATUSES = %w[queued awaiting_comparison pending_routing].freeze
-  INFLIGHT_KEY_PREFIX = 'captain:shadow_training:inflight_budget'
-  INFLIGHT_LOCK_PREFIX = 'captain:shadow_training:inflight_budget_lock'
+  INFLIGHT_KEY_PREFIX = 'captain:shadow_training:inflight_budget:v2'
   INFLIGHT_TTL_SECONDS = 10.minutes.to_i
-  INFLIGHT_LOCK_TTL_SECONDS = 5
-  INFLIGHT_LOCK_WAIT_SECONDS = 2.0
+  MICROUSD_SCALE = 1_000_000
 
   def self.skip_run_if_exceeded!(run)
     return false unless run.status.in?(SKIPPABLE_RUN_STATUSES) && new(run.account).budget_exceeded?
@@ -36,7 +34,14 @@ class Captain::ShadowTraining::MonthlySpend
   end
 
   def reserved_usd(now: @now)
-    sum_reservations(prune_expired_reservations(read_inflight_entries, now))
+    cutoff = now.to_i
+    total_microusd = read_inflight_hash.sum do |field, raw_value|
+      next 0 unless field.to_s.start_with?(Redis::ShadowBudgetLedger::RESERVATION_FIELD_PREFIX)
+
+      amount, expires_at = Redis::ShadowBudgetLedger.parse_entry(raw_value)
+      expires_at > cutoff ? amount : 0
+    end
+    from_microusd(total_microusd)
   rescue StandardError
     BigDecimal(0)
   end
@@ -73,18 +78,35 @@ class Captain::ShadowTraining::MonthlySpend
     return true if limit.nil?
 
     cost = estimated_cost_usd.nil? ? default_estimated_run_cost_usd : BigDecimal(estimated_cost_usd.to_s)
-    with_inflight_lock { try_reserve_under_lock(reservation_id.to_s, cost: cost, limit: limit, ttl: ttl, now: now) }
+    # Read PostgreSQL spend BEFORE the atomic Redis step so slow DB queries never race an expiring lock.
+    actual_microusd = to_microusd(current_usd)
+    Redis::Alfred.reserve_shadow_budget(
+      inflight_key,
+      reservation_id: reservation_id.to_s,
+      cost_microusd: to_microusd(cost),
+      actual_microusd: actual_microusd,
+      limit_microusd: to_microusd(limit),
+      ttl: ttl.to_i,
+      now_i: now.to_i
+    )
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][ShadowTraining] inflight budget reservation denied (fail closed): #{e.class}: #{e.message}")
     false
   end
 
   def release_inflight!(reservation_id, now: Time.current)
-    with_inflight_lock do
-      entries = prune_expired_reservations(read_inflight_entries, now)
-      entries.delete(reservation_id.to_s)
-      write_inflight_entries(entries, ttl: INFLIGHT_TTL_SECONDS)
+    actual_microusd = begin
+      to_microusd(current_usd)
+    rescue StandardError
+      0
     end
+    Redis::Alfred.release_shadow_budget(
+      inflight_key,
+      reservation_id: reservation_id.to_s,
+      actual_microusd: actual_microusd,
+      ttl: INFLIGHT_TTL_SECONDS,
+      now_i: now.to_i
+    )
   rescue StandardError
     nil
   end
@@ -97,18 +119,17 @@ class Captain::ShadowTraining::MonthlySpend
 
   private
 
-  def try_reserve_under_lock(reservation_key, cost:, limit:, ttl:, now:)
-    entries = prune_expired_reservations(read_inflight_entries, now)
-    entries.delete(reservation_key)
-    committed = current_usd + sum_reservations(entries)
-    if committed >= limit || (committed + cost) > limit
-      write_inflight_entries(entries, ttl: ttl)
-      return false
-    end
+  def read_inflight_hash
+    raw = Redis::Alfred.hgetall(inflight_key)
+    raw.is_a?(Hash) ? raw : {}
+  end
 
-    entries[reservation_key] = { 'usd' => cost.to_s('F'), 'expires_at' => (now + ttl).to_i }
-    write_inflight_entries(entries, ttl: ttl)
-    true
+  def to_microusd(value)
+    (BigDecimal(value.to_s) * MICROUSD_SCALE).round(0, :half_up).to_i
+  end
+
+  def from_microusd(microusd)
+    BigDecimal(microusd.to_i) / MICROUSD_SCALE
   end
 
   def raw_budget_limit
@@ -127,57 +148,5 @@ class Captain::ShadowTraining::MonthlySpend
 
   def inflight_key
     "#{INFLIGHT_KEY_PREFIX}:#{@account.id}:#{@month_key}"
-  end
-
-  def inflight_lock_key
-    "#{INFLIGHT_LOCK_PREFIX}:#{@account.id}:#{@month_key}"
-  end
-
-  def with_inflight_lock
-    lock = Redis::LockManager.new
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + INFLIGHT_LOCK_WAIT_SECONDS
-    until lock.lock(inflight_lock_key, INFLIGHT_LOCK_TTL_SECONDS)
-      raise Timeout::Error, 'shadow_budget_lock_busy' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-
-      sleep 0.01
-    end
-    begin
-      yield
-    ensure
-      lock.unlock(inflight_lock_key)
-    end
-  end
-
-  def read_inflight_entries
-    raw = Redis::Alfred.get(inflight_key)
-    return {} if raw.blank?
-
-    parsed = JSON.parse(raw)
-    parsed.is_a?(Hash) ? parsed : {}
-  rescue JSON::ParserError
-    {}
-  end
-
-  def write_inflight_entries(entries, ttl:)
-    if entries.empty?
-      Redis::Alfred.delete(inflight_key)
-    else
-      Redis::Alfred.set(inflight_key, JSON.generate(entries), ex: ttl)
-    end
-  end
-
-  def prune_expired_reservations(entries, now)
-    cutoff = now.to_i
-    entries.each_with_object({}) do |(id, payload), kept|
-      next unless payload.is_a?(Hash) && payload['expires_at'].to_i > cutoff
-
-      kept[id.to_s] = payload
-    end
-  end
-
-  def sum_reservations(entries)
-    entries.values.sum(BigDecimal(0)) { |payload| BigDecimal(payload['usd'].to_s) }
-  rescue ArgumentError, TypeError
-    BigDecimal(0)
   end
 end

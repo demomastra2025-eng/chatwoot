@@ -25,13 +25,16 @@ class Llm::TaskModelTier
 
       if explicit_slot_configured?(feature)
         pinned = Llm::Config.model_for(feature: feature, account: account)
-        return pinned if pinned.present?
+        return pinned if usable_chat_model?(pinned, feature: normalized, account: account)
       end
 
       fast = FAST_ZDR_CHAT_MODEL
       return fast if zdr_verified_chat_model?(fast, feature: normalized, account: account)
 
-      Llm::Config.model_for(feature: feature, account: account)
+      fallback = Llm::Config.model_for(feature: feature, account: account)
+      return fallback if usable_chat_model?(fallback, feature: normalized, account: account)
+
+      nil
     end
 
     def routine_thinking_options(model:, account: nil, prefer_none: true)
@@ -47,6 +50,22 @@ class Llm::TaskModelTier
     end
 
     private
+
+    def usable_chat_model?(model_id, feature:, account:)
+      return false if model_id.blank?
+      return true unless openrouter_model?(model_id, account: account)
+
+      zdr_verified_chat_model?(model_id, feature: feature, account: account)
+    end
+
+    def openrouter_model?(model_id, account:)
+      return false unless Llm::Config.provider_available?(Llm::OpenRouterModelCatalog::PROVIDER, account: account)
+
+      canonical = Llm::Models.canonical_model_name(model_id)
+      Llm::Models.provider_for(canonical, account: account) == Llm::OpenRouterModelCatalog::PROVIDER
+    rescue StandardError
+      false
+    end
 
     def zdr_verified_chat_model?(model_id, feature:, account:)
       return false if model_id.blank?

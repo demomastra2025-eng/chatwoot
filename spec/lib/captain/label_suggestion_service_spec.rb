@@ -93,6 +93,9 @@ RSpec.describe Captain::LabelSuggestionService do
         allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
           { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => false }] }
         )
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('openai/gpt-6-luna').and_return(
+          { 'endpoints' => [{ 'provider_name' => 'OpenAI', 'zdr' => true }] }
+        )
 
         expect(mock_context).to receive(:chat).with(hash_including(model: 'openai/gpt-6-luna')).and_return(mock_chat)
 

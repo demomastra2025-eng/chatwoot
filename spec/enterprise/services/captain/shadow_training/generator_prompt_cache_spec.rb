@@ -120,6 +120,7 @@ RSpec.describe Captain::ShadowTraining::Generator do
   end
 
   it 'compresses long snapshot histories into 3-layer memory in dynamic user content while preserving static system prefix' do
+    account.update!(captain_clinic_context: 'Филиалы: Достык.')
     facts = [{ 'ref' => 'service:10', 'updated_at' => '2026-11-25T08:00:00Z', 'data' => { 'name' => 'УЗИ', 'base_price' => 15_000 } }]
     long_history = [
       { 'role' => 'user', 'content' => 'Нужен детский стоматолог для ребёнка 7 лет, филиал Достык, аллергия на лидокаин.' },

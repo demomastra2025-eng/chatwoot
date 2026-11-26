@@ -36,14 +36,6 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
 
   PII_PLACEHOLDER_PATTERN = /\[(?:PATIENT|PHONE|IIN|EMAIL|СКРЫТО)\]/
 
-  BRANCH_PATTERNS = [
-    /(?:филиал\p{L}*(?:\s+(?:на|в))?\s+(?:(?:ул\.?|пр\.?|мкр\.?|жк)\s+)?[\p{L}\p{N}-]+)/iu,
-    /(?:[\p{L}\p{N}-]+\s+(?:филиал\p{L}*|branch\b))/iu,
-    /(?:\bbranch\s+(?:at\s+|on\s+|in\s+)?[A-Za-z0-9-]+)/i,
-    /(?:(?:левый|правый)\s+берег\p{L}*)/iu,
-    /(?:(?:жк|мкр\.?|ул\.?|пр\.?|проспект\p{L}*|мекенжай\p{L}*)\s+[\p{L}\p{N}-]+)/iu
-  ].freeze
-
   DOCTOR_PATTERN = /(?:(?:врач\p{L}*|доктор\p{L}*|дәрігер\p{L}*|doctor|dr\.?)\s+[\p{L}-]+)/iu
 
   SPECIALTY_PATTERN = /
@@ -102,14 +94,6 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
     'constraints' => CONSTRAINTS_PATTERN
   }.freeze
 
-  GENERIC_BRANCH_WORDS = %w[
-    филиал филиала филиале филиалу филиалов филиалы филиалына филиалға
-    branch address адрес мекенжай ул пр мкр жк проспект
-    на в к по у с из до от для при и или но а
-    этот этот-то эта это эти ваш наш мой какой какая какие другой другая
-    at on in to for by of the a an and or our your this that which any near
-  ].to_set.freeze
-
   NON_DOCTOR_TAIL_WORDS = %w[
     нужен нужна нужно нужны принимает работает сегодня завтра утром вечером
     есть будет был была сказал сказала назначил назначила посоветуйте подскажите
@@ -136,21 +120,22 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
       end
     end
 
-    def extract_facts(entries, existing_facts: {}, account_id: nil, conversation: nil)
+    def extract_facts(entries, existing_facts: {}, account_id: nil, conversation: nil, known_branches: nil)
       facts = deep_copy_facts(existing_facts)
       pii_context = Captain::Conversation::MemoryPiiScrubber.build_context(account_id: account_id, conversation: conversation)
+      branch_directory = resolve_branch_directory(account_id: account_id, conversation: conversation, known_branches: known_branches)
       Array(entries).each do |entry|
         text = sanitize_for_memory(entry_text(entry), pii_context: pii_context)
         next if text.blank?
 
-        extract_structured_facts(facts, text, source_tag: entry_source_tag(entry))
+        extract_structured_facts(facts, text, source_tag: entry_source_tag(entry), branch_directory: branch_directory)
       end
       facts
     end
 
     # Deterministic non-PII summary derived strictly from structured clinical facts (never verbatim patient text).
-    def summarize_turns(entries, existing_lines: [], account_id: nil, conversation: nil)
-      facts = extract_facts(entries, account_id: account_id, conversation: conversation)
+    def summarize_turns(entries, existing_lines: [], account_id: nil, conversation: nil, known_branches: nil)
+      facts = extract_facts(entries, account_id: account_id, conversation: conversation, known_branches: known_branches)
       rendered = render_structured_summary(facts, compressed_count: Array(entries).size)
       rendered.present? ? rendered.split("\n") : Array(existing_lines).reject { |line| line.to_s.match?(PII_PLACEHOLDER_PATTERN) }
     end
@@ -192,31 +177,30 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
 
     private
 
-    def extract_structured_facts(facts, text, source_tag:)
-      extract_branches(facts, text, source_tag: source_tag)
+    def resolve_branch_directory(account_id:, conversation:, known_branches:)
+      return known_branches if known_branches.is_a?(Captain::Conversation::ClinicBranchDirectory)
+
+      Captain::Conversation::ClinicBranchDirectory.for(
+        account_id: account_id, conversation: conversation, known_branches: known_branches
+      )
+    end
+
+    def extract_structured_facts(facts, text, source_tag:, branch_directory:)
+      extract_branches(facts, text, source_tag: source_tag, branch_directory: branch_directory)
       extract_doctors(facts, text, source_tag: source_tag)
       extract_entity_patterns(facts, text, source_tag: source_tag)
       extract_intent_and_status(facts, text, source_tag: source_tag)
       extract_language(facts, text)
     end
 
-    def extract_branches(facts, text, source_tag:)
-      BRANCH_PATTERNS.each do |pattern|
-        text.scan(pattern).each do |raw|
-          candidate = raw.to_s.squish
-          next unless valid_branch_candidate?(candidate)
+    def extract_branches(facts, text, source_tag:, branch_directory:)
+      return if branch_directory.blank?
 
-          append_fact(facts, 'branch', format_fact_value(candidate, source_tag: source_tag))
-        end
+      branch_directory.match_all(text).each do |canonical|
+        next if canonical.blank? || unsafe_fact_value?(canonical)
+
+        append_fact(facts, 'branch', format_fact_value(canonical, source_tag: source_tag))
       end
-    end
-
-    def valid_branch_candidate?(candidate)
-      return false if candidate.blank? || unsafe_fact_value?(candidate)
-
-      tokens = candidate.scan(/[\p{L}\p{N}-]+/).map(&:downcase)
-      meaningful = tokens.reject { |t| GENERIC_BRANCH_WORDS.include?(t) }
-      meaningful.any? && meaningful.none? { |t| t.match?(/\A\d{6,}\z/) }
     end
 
     def extract_doctors(facts, text, source_tag:)

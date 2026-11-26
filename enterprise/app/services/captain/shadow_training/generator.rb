@@ -94,7 +94,8 @@ class Captain::ShadowTraining::Generator
       conversation: nil,
       recent_limit: [Captain::Conversation::ContextMemory.recent_verbatim_limit - 1, 1].max,
       include_prior_contact: false,
-      use_cache: false
+      use_cache: false,
+      known_branches: Captain::Conversation::ClinicBranchDirectory.for(account_id: @run.account_id)
     )
   end
 

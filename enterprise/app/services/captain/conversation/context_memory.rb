@@ -12,7 +12,6 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
   PRIOR_CANDIDATE_SCAN_MULTIPLIER = 4
   PRIOR_MESSAGES_PER_CONVERSATION = 8
   PRIOR_LOOKBACK_DAYS = 90
-  BURST_LOOKBACK_LIMIT = 50
 
   Result = Struct.new(:fact_card, :rolling_summary, :recent_messages, :prompt_text, :compressed_count, keyword_init: true)
 
@@ -25,18 +24,20 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
     end
 
     def assemble(history:, conversation: nil, recent_limit: nil, cutoff_at: nil, include_prior_contact: true, use_cache: true, # rubocop:disable Metrics/ParameterLists
-                 user: nil, account_user: nil, require_user_authorization: false)
+                 user: nil, account_user: nil, require_user_authorization: false, known_branches: nil)
       new(history: history, conversation: conversation, recent_limit: recent_limit,
           cutoff_at: cutoff_at, include_prior_contact: include_prior_contact, use_cache: use_cache,
-          user: user, account_user: account_user, require_user_authorization: require_user_authorization).assemble
+          user: user, account_user: account_user, require_user_authorization: require_user_authorization,
+          known_branches: known_branches).assemble
     end
 
     def assemble_for_run(history:, conversation: nil, request_id: nil, cutoff_at: nil, # rubocop:disable Metrics/ParameterLists
-                         user: nil, account_user: nil, require_user_authorization: false)
+                         user: nil, account_user: nil, require_user_authorization: false, known_branches: nil)
       cutoff = request_id.present? && Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)&.fetch('history_cutoff', false) == true
       assemble(history: history, conversation: conversation, cutoff_at: cutoff_at,
                recent_limit: [recent_verbatim_limit - 1, 1].max, include_prior_contact: conversation.present?, use_cache: !cutoff,
-               user: user, account_user: account_user, require_user_authorization: require_user_authorization)
+               user: user, account_user: account_user, require_user_authorization: require_user_authorization,
+               known_branches: known_branches)
     rescue StandardError => e
       Rails.logger.warn("[CAPTAIN][ContextMemory] skipped: #{e.class}")
       nil
@@ -61,11 +62,11 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
     # Collects all in_reply_to quoted target messages referenced by the current incoming patient burst
     # (all incoming messages after the last outgoing clinic reply) plus the recent verbatim window.
     def quoted_reply_messages(scope, recent_messages: [])
-      burst_inbounds = current_incoming_burst(scope)
-      recent_window = Array(recent_messages).last(recent_verbatim_limit)
-      reply_ids = (burst_inbounds + recent_window).uniq(&:id).filter_map do |msg|
+      burst_reply_ids = current_incoming_burst_reply_ids(scope)
+      recent_reply_ids = Array(recent_messages).last(recent_verbatim_limit).filter_map do |msg|
         parse_positive_integer(Message.attributes_hash(msg&.content_attributes)['in_reply_to'])
-      end.uniq
+      end
+      reply_ids = (burst_reply_ids + recent_reply_ids).uniq
       return [] if reply_ids.empty?
 
       scope.where(id: reply_ids).to_a
@@ -112,11 +113,13 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       candidate.present? && candidate.user_id == user_id && candidate.account_id == account_id
     end
 
-    def current_incoming_burst(scope)
+    def current_incoming_burst_reply_ids(scope)
       last_outgoing = scope.where(message_type: :outgoing).reorder(created_at: :desc, id: :desc).first
       burst = scope.where(message_type: :incoming)
       burst = burst.where('(messages.created_at, messages.id) > (?, ?)', last_outgoing.created_at, last_outgoing.id) if last_outgoing
-      burst.reorder(created_at: :desc, id: :desc).limit(BURST_LOOKBACK_LIMIT).to_a
+      burst.reorder(created_at: :asc, id: :asc).pluck(:content_attributes).filter_map do |attrs|
+        parse_positive_integer(Message.attributes_hash(attrs)['in_reply_to'])
+      end
     end
 
     def parse_positive_integer(raw)
@@ -129,7 +132,7 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
   end
 
   def initialize(history:, conversation: nil, recent_limit: nil, cutoff_at: nil, include_prior_contact: true, use_cache: true, # rubocop:disable Metrics/ParameterLists
-                 user: nil, account_user: nil, require_user_authorization: false)
+                 user: nil, account_user: nil, require_user_authorization: false, known_branches: nil)
     @history = Array(history)
     @conversation = conversation
     @recent_limit = (recent_limit || self.class.recent_verbatim_limit).to_i.clamp(1, MAX_RECENT_VERBATIM_MESSAGES)
@@ -139,6 +142,7 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
     @user = user || Current.user
     @account_user = account_user || (Current.account_user if @user && Current.user&.id == @user.id)
     @require_user_authorization = require_user_authorization
+    @known_branches = known_branches
   end
 
   def assemble
@@ -147,7 +151,8 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
     prior_entries = @include_prior_contact ? prior_contact_entries : []
     extractor = Captain::Conversation::FactCardExtractor
     merged_facts = extractor.extract_facts(prior_entries, existing_facts: older_state['facts'],
-                                                          account_id: @conversation&.account_id, conversation: @conversation)
+                                                          account_id: @conversation&.account_id, conversation: @conversation,
+                                                          known_branches: branch_directory)
     fact_card = extractor.render_fact_card(merged_facts)
     rolling_summary = extractor.render_structured_summary(older_state['facts'], compressed_count: older_messages.size)
     Result.new(
@@ -214,7 +219,8 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       'older_count' => older_messages.size,
       'prefix_digest' => prefix_digest(older_messages),
       'facts' => Captain::Conversation::FactCardExtractor.extract_facts(
-        delta, existing_facts: base_facts, account_id: @conversation&.account_id, conversation: @conversation
+        delta, existing_facts: base_facts, account_id: @conversation&.account_id, conversation: @conversation,
+               known_branches: branch_directory
       )
     }
   end
@@ -326,7 +332,7 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
   def sanitize_state_for_cache(state)
     allowed = Captain::Conversation::FactCardExtractor.filter_allowed_facts(state['facts'])
     sanitized_facts = allowed.each_with_object({}) do |(key, values), out|
-      cleaned = Array(values).filter_map { |val| sanitize_cached_fact_value(val) }
+      cleaned = Array(values).filter_map { |val| sanitize_cached_fact_value(val, key: key) }
       out[key] = cleaned if cleaned.any?
     end
     {
@@ -336,13 +342,20 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
     }
   end
 
-  def sanitize_cached_fact_value(val)
+  def sanitize_cached_fact_value(val, key: nil)
     clean = Captain::Conversation::FactCardExtractor.sanitize_for_memory(
       val, account_id: @conversation&.account_id, conversation: @conversation
     ).presence
     return if clean.nil? || clean.match?(Captain::Conversation::FactCardExtractor::PII_PLACEHOLDER_PATTERN)
+    return branch_directory.canonical_match(clean) if key == 'branch'
 
     clean
+  end
+
+  def branch_directory
+    @branch_directory ||= Captain::Conversation::ClinicBranchDirectory.for(
+      account_id: @conversation&.account_id, conversation: @conversation, known_branches: @known_branches
+    )
   end
 
   def entry_role(entry)

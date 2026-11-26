@@ -49,26 +49,7 @@ class Llm::ModelEndpointEntry < ApplicationRecord
   before_validation :assign_endpoint_provider_key
 
   def to_openrouter_endpoint
-    {
-      'name' => raw_payload_name,
-      'provider_name' => endpoint_provider_name,
-      'tag' => endpoint_slug,
-      'status' => raw_payload_status,
-      'quantization' => quantization,
-      'context_length' => context_length,
-      'max_prompt_tokens' => max_prompt_tokens,
-      'max_completion_tokens' => max_completion_tokens,
-      'max_output_tokens' => max_completion_tokens,
-      'supported_parameters' => string_array(supported_parameters),
-      'capabilities' => derived_capabilities,
-      'pricing' => hash_value(pricing),
-      'latency_ms' => latency_ms&.to_f,
-      'throughput_tokens_per_second' => throughput_tokens_per_second&.to_f,
-      'uptime_last_30m' => uptime_last_30m&.to_f,
-      'provider_key' => endpoint_provider_key,
-      'data_collection' => data_collection,
-      'zdr' => zdr
-    }.compact
+    base_endpoint_attributes.merge(performance_endpoint_attributes).merge(availability_flags).compact
   end
 
   private
@@ -83,6 +64,32 @@ class Llm::ModelEndpointEntry < ApplicationRecord
 
   def raw_payload_status
     hash_value(raw_payload)['status'].presence
+  end
+
+  def base_endpoint_attributes
+    {
+      'name' => raw_payload_name, 'provider_name' => endpoint_provider_name, 'tag' => endpoint_slug,
+      'status' => raw_payload_status, 'quantization' => quantization, 'context_length' => context_length,
+      'max_prompt_tokens' => max_prompt_tokens, 'max_completion_tokens' => max_completion_tokens,
+      'max_output_tokens' => max_completion_tokens, 'supported_parameters' => string_array(supported_parameters),
+      'capabilities' => derived_capabilities, 'pricing' => hash_value(pricing),
+      'provider_key' => endpoint_provider_key, 'data_collection' => data_collection, 'zdr' => zdr
+    }
+  end
+
+  def performance_endpoint_attributes
+    {
+      'latency_ms' => latency_ms&.to_f,
+      'throughput_tokens_per_second' => throughput_tokens_per_second&.to_f,
+      'uptime_last_30m' => uptime_last_30m&.to_f
+    }
+  end
+
+  def availability_flags
+    payload = hash_value(raw_payload)
+    %w[disabled enabled].each_with_object({}) do |flag, out|
+      out[flag] = payload[flag] if payload.key?(flag) && !payload[flag].nil?
+    end
   end
 
   def string_array(value)

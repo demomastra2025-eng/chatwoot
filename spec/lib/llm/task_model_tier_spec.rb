@@ -40,9 +40,25 @@ RSpec.describe Llm::TaskModelTier do
       allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
         { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => false }] }
       )
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('openai/gpt-6-luna').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'OpenAI', 'zdr' => true }] }
+      )
 
       expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account))
         .to eq('openai/gpt-6-luna')
+    end
+
+    it 'rejects fallback model too when it lacks a confirmed active ZDR endpoint' do
+      upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => false }] }
+      )
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('openai/gpt-6-luna').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'OpenAI', 'zdr' => false }] }
+      )
+
+      expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account)).to be_nil
     end
 
     it 'routes routine internal chat tasks to fast ZDR tier only after verifying capabilities and an active ZDR endpoint' do
@@ -72,14 +88,50 @@ RSpec.describe Llm::TaskModelTier do
           ]
         }
       )
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('openai/gpt-6-luna').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'OpenAI', 'zdr' => true }] }
+      )
 
       expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account))
         .to eq('openai/gpt-6-luna')
     end
 
-    it 'respects an explicitly pinned platform installation slot' do
+    it 'preserves disabled and enabled flags from PostgreSQL ModelEndpointEntry rows when checking ZDR routes' do
+      upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+      Llm::ModelEndpointEntry.create!(
+        provider_platform: 'openrouter', model_id: 'google/gemini-2.5-flash-lite',
+        endpoint_slug: 'google-disabled', endpoint_provider_name: 'Google', endpoint_provider_key: 'google',
+        zdr: true, supported_parameters: %w[response_format structured_outputs],
+        raw_payload: { 'disabled' => true }, fetched_at: Time.current
+      )
+      Llm::ModelEndpointEntry.create!(
+        provider_platform: 'openrouter', model_id: 'google/gemini-2.5-flash-lite',
+        endpoint_slug: 'vertex-not-enabled', endpoint_provider_name: 'Vertex', endpoint_provider_key: 'vertex',
+        zdr: true, supported_parameters: %w[response_format structured_outputs],
+        raw_payload: { 'enabled' => false }, fetched_at: Time.current
+      )
+      Llm::ModelEndpointEntry.create!(
+        provider_platform: 'openrouter', model_id: 'openai/gpt-6-luna',
+        endpoint_slug: 'openai-active', endpoint_provider_name: 'OpenAI', endpoint_provider_key: 'openai',
+        zdr: true, supported_parameters: %w[response_format structured_outputs],
+        raw_payload: { 'enabled' => true }, fetched_at: Time.current
+      )
+      Rails.cache.clear
+      %i[@cached_endpoint_configs @cached_endpoint_configs_refresh_marker @cached_endpoint_configs_loaded].each do |ivar|
+        Llm::OpenRouterEndpointCatalog.instance_variable_set(ivar, nil)
+      end
+
+      expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account))
+        .to eq('openai/gpt-6-luna')
+    end
+
+    it 'respects an explicitly pinned platform installation slot when ZDR-verified' do
       upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
       upsert_installation_config('CAPTAIN_LABEL_SUGGESTION_MODEL', 'openai/gpt-5.6-luna')
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+      allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('openai/gpt-5.6-luna').and_return(
+        { 'endpoints' => [{ 'provider_name' => 'OpenAI', 'zdr' => true }] }
+      )
 
       expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account)).to eq('openai/gpt-5.6-luna')
     end

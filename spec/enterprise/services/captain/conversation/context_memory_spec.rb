@@ -3,7 +3,11 @@
 require 'rails_helper'
 
 RSpec.describe Captain::Conversation::ContextMemory do
-  let(:account) { create(:account) }
+  let(:account) do
+    create(:account).tap do |acc|
+      acc.update!(captain_clinic_context: 'Филиалы: Бостандык, Абая, Достык, Разрешённый, Bostandyk branch.')
+    end
+  end
   let(:inbox) { create(:inbox, account: account) }
   let(:contact) { create(:contact, account: account) }
   let(:conversation) { create(:conversation, account: account, inbox: inbox, contact: contact) }
@@ -302,6 +306,80 @@ RSpec.describe Captain::Conversation::ContextMemory do
       expect(parts_one.stable).not_to include('Patient Fact Card')
       expect(parts_one.volatile).to include('Branch: Абая')
       expect(parts_two.volatile).to include('Doctor: Иванова')
+    end
+
+    it 'never persists patient home addresses into branch facts or Redis and only stores verified clinic directory branches' do
+      history = [
+        { role: 'user', content: 'Я живу на ул. Сатпаева 12, кв 45, мой адрес проспект Назарбаева 120, дом 3, кв 8.' },
+        { role: 'user', content: 'Нужен кардиолог в филиале Бостандык, также смотрел ул. Толе би 99 и мкр Орбита 5.' },
+        { role: 'assistant', content: 'Хорошо, оформим запись.' }
+      ]
+      5.times do |idx|
+        history << { role: 'user', content: "Уточнение #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: conversation, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{account.id}:#{conversation.id}")
+      parsed = JSON.parse(cached_raw)
+
+      expect(parsed.dig('facts', 'branch')).to eq(['Бостандык'])
+      %w[Сатпаева Назарбаева Толе Орбита].each do |home_token|
+        [cached_raw, result.fact_card, result.rolling_summary, result.prompt_text].each do |blob|
+          expect(blob.to_s).not_to include(home_token)
+        end
+      end
+    end
+
+    it 'omits branch facts completely when the account has no configured clinic branch directory' do
+      bare_account = create(:account)
+      bare_inbox = create(:inbox, account: bare_account)
+      bare_contact = create(:contact, account: bare_account)
+      bare_conv = create(:conversation, account: bare_account, inbox: bare_inbox, contact: bare_contact)
+      history = [
+        { role: 'user', content: 'Живу на ул. Сатпаева 12, нужен кардиолог в филиале Бостандык.' },
+        { role: 'assistant', content: 'Приняли.' }
+      ]
+      5.times do |idx|
+        history << { role: 'user', content: "Вопрос #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: bare_conv, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{bare_account.id}:#{bare_conv.id}")
+      parsed = JSON.parse(cached_raw)
+
+      expect(parsed['facts']).not_to have_key('branch')
+      expect(cached_raw).not_to include('Сатпаева', 'Бостандык')
+      expect(result.fact_card).to include('кардиолог')
+      expect(result.fact_card).not_to include('Сатпаева', 'Бостандык')
+    end
+
+    it 'retains the first quoted message across a 51-message incoming burst in both builders' do
+      quoted = create(:message, account: account, inbox: inbox, conversation: conversation,
+                                message_type: :outgoing, content: 'Подтверждённый слот на 16:45 в кабинете 105.')
+      create(:message, account: account, inbox: inbox, conversation: conversation,
+                       message_type: :outgoing, content: 'Напишите, если есть уточнения.')
+      create(:message, account: account, inbox: inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Вот этот слот подходит',
+                       content_attributes: { 'in_reply_to' => quoted.id })
+      50.times do |idx|
+        create(:message, account: account, inbox: inbox, conversation: conversation,
+                         message_type: :incoming, content: "Дополнение #{idx + 1}")
+      end
+
+      job = Captain::Conversation::ResponseBuilderJob.new
+      job.instance_variable_set(:@conversation, conversation)
+      job.instance_variable_set(:@input_assistant, create(:captain_assistant, account: account))
+      rb_history = job.send(:collect_previous_messages)
+      rb_assembled = described_class.new(conversation: conversation, history: rb_history, recent_limit: 6).assemble
+
+      hb_history = Captain::ReplySuggestion::HistoryBuilder.new(account: account, conversation: conversation).perform
+      hb_assembled = described_class.new(conversation: conversation, history: hb_history, recent_limit: 6).assemble
+
+      [rb_assembled, hb_assembled].each do |assembled|
+        expect(assembled.recent_messages.map { |entry| entry[:content] }.join("\n")).to include('16:45')
+      end
     end
   end
 end

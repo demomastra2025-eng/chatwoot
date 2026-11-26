@@ -1,0 +1,278 @@
+# frozen_string_literal: true
+
+# Resolves an account's configured clinic branches and matches mentions strictly
+# against that directory so patient home addresses can never be stored as branches.
+class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/ClassLength
+  Entry = Struct.new(:canonical, :token_sets, keyword_init: true)
+
+  CABINET_ONLY_PATTERN = /\A(?:каб(?:инет)?\.?\s*|room\s*)?\d+[а-яa-z]?\z/iu
+  BRANCH_SECTION_HEADER = /
+    \A[#*\-\s]*
+    (?:филиал\p{L}*|отделени\p{L}*|branches?|locations?|адрес\p{L}*\s+филиал\p{L}*|бөлімше\p{L}*)
+    \s*[:—-]\s*(.*)\z
+  /xiu
+  BULLET_LINE = /\A\s*(?:[-*•]|\d+[.)])\s+(.+)\z/u
+  SECTION_BREAK_HEADER = /\A(?:#|[A-ZА-ЯЁҚҒҮҰӨІҺ][^:]{1,40}:)/u
+
+  CONTEXT_BRANCH_PATTERNS = [
+    /(?:филиал\p{L}*(?:\s+(?:на|в))?\s+(?:«[^»]+»|"[^"]+"|(?:(?:ул\.?|пр\.?|мкр\.?|жк)\s+)?[\p{L}\p{N}-]+))/iu,
+    /(?:[\p{L}\p{N}-]+\s+(?:филиал\p{L}*|branch\b))/iu,
+    /(?:\bbranch\s+(?:at\s+|on\s+|in\s+)?[A-Za-z0-9-]+)/i,
+    /(?:(?:левый|правый)\s+берег\p{L}*)/iu
+  ].freeze
+
+  HOME_ADDRESS_CLAUSE = /
+    (?:(?:я\s+)?(?:жив[уёе]\p{L}*|прожива\p{L}*|нахожусь\s+по\s+адресу)|
+       домашн\p{L}*\s+адрес\p{L}*|мой\s+адрес|адрес\s+проживан\p{L}*|мекенжайым|тұрамын)
+    .*?(?=,?\s+(?:нужн\p{L}*|хоч\p{L}*|запи\p{L}*|в\s+филиал\p{L}*|филиал\p{L}*|к\s+врач\p{L}*|на\s+узи|на\s+при|branch\b)|[.!?\n;]|\z)
+  /xiu
+
+  RESIDENTIAL_ADDRESS_SPAN = %r{
+    (?<!филиал\s)(?<!филиале\s)(?<!филиала\s)(?<!филиалу\s)
+    (?:ул\.?|улиц\p{L}*|пр\.?|проспект\p{L}*|мкр\.?|микрорайон\p{L}*)
+    \s+[\p{L}\p{N}\s.-]{2,40}?
+    (?:,?\s*(?:дом|д\.?|корп\.?|кв\.?|квартира|подъезд|этаж)\s*№?\s*\d+[\p{L}\d/-]*)+
+  }xiu
+
+  GENERIC_TOKENS = %w[
+    филиал филиала филиале филиалу филиалов филиалы филиалына филиалға
+    отделение отделения отделении бөлімше бөлімшесі
+    branch branches address адрес адреса мекенжай
+    ул улица улицы улице пр проспект проспекте мкр микрорайон жк дом д кв квартира
+    на в к по у с из до от для при и или но а
+    этот эта это эти ваш наш мой какой какая какие другой другая
+    at on in to for by of the a an and or our your this that which any near
+  ].to_set.freeze
+
+  SOURCE_TAG_PREFIX = /\A(\[[^\]]+\]\s*)(.*)\z/
+
+  class << self
+    def for(account_id: nil, conversation: nil, known_branches: nil)
+      return known_branches if known_branches.is_a?(self)
+
+      raw_entries = known_branches.nil? ? load_account_branches(account_id: account_id, conversation: conversation) : Array(known_branches)
+      new(raw_entries)
+    end
+
+    def load_account_branches(account_id: nil, conversation: nil)
+      account = resolve_account(account_id: account_id, conversation: conversation)
+      return [] if account.nil?
+
+      configured_attribute_branches(account) +
+        knowledge_location_branches(account.id) +
+        organization_account_branches(account) +
+        clinic_context_branches(account.captain_clinic_context)
+    rescue StandardError
+      []
+    end
+
+    private
+
+    def resolve_account(account_id:, conversation:)
+      conversation&.try(:account) || (Account.find_by(id: account_id) if account_id.present?)
+    end
+
+    def configured_attribute_branches(account)
+      sources = [account.try(:settings), account.try(:custom_attributes), account.try(:internal_attributes)]
+      sources.flat_map do |hash|
+        next [] unless hash.is_a?(Hash)
+
+        Array(hash['branches'] || hash[:branches]) + Array(hash['clinic_branches'] || hash[:clinic_branches])
+      end
+    end
+
+    def knowledge_location_branches(account_id)
+      return [] unless defined?(Captain::KnowledgeNode)
+
+      Captain::KnowledgeNode.where(account_id: account_id, node_type: 'location')
+                            .pluck(:canonical_name, :aliases)
+                            .filter_map { |canonical, aliases| build_knowledge_location(canonical, aliases) }
+    rescue StandardError
+      []
+    end
+
+    def build_knowledge_location(canonical, aliases)
+      name = canonical.to_s.squish
+      return if cabinet_or_blank?(name)
+
+      { canonical: name, aliases: Array(aliases).map { |a| a.to_s.squish }.reject { |a| cabinet_or_blank?(a) } }
+    end
+
+    def cabinet_or_blank?(value)
+      value.blank? || value.match?(CABINET_ONLY_PATTERN)
+    end
+
+    def organization_account_branches(account)
+      org_id = account.try(:organization_id)
+      return [] if org_id.blank?
+
+      Account.where(organization_id: org_id).pluck(:name).compact_blank
+    rescue StandardError
+      []
+    end
+
+    def clinic_context_branches(text)
+      return [] if text.blank?
+
+      state = { in_section: false, found: [] }
+      text.to_s.each_line { |raw_line| process_context_line(raw_line.strip, state) }
+      state[:found]
+    end
+
+    def process_context_line(line, state)
+      return state[:in_section] = false if line.blank?
+
+      apply_section_line(line, state)
+      state[:found].concat(extract_inline_context_branches(line))
+    end
+
+    def apply_section_line(line, state)
+      if (match = line.match(BRANCH_SECTION_HEADER))
+        state[:in_section] = true
+        state[:found].concat(split_branch_list(match[1]))
+      elsif state[:in_section] && (bullet = line.match(BULLET_LINE))
+        state[:found].concat(extract_bullet_branch(bullet[1]))
+      elsif state[:in_section] && line.match?(SECTION_BREAK_HEADER)
+        state[:in_section] = false
+      end
+    end
+
+    def split_branch_list(fragment)
+      fragment.to_s.split(/[,;|]/).filter_map { |item| clean_branch_label(item) }
+    end
+
+    def extract_bullet_branch(item)
+      primary = item.to_s.split(/\s*[(\[—–]|\s+-\s+/, 2).first
+      label = clean_branch_label(primary)
+      label ? [label] : []
+    end
+
+    def extract_inline_context_branches(line)
+      CONTEXT_BRANCH_PATTERNS.flat_map { |pattern| line.scan(pattern).filter_map { |raw| clean_branch_label(raw) } }
+    end
+
+    def clean_branch_label(raw)
+      raw.to_s.tr('«»"\'“”', ' ').sub(/\A[\s\-•*]+/, '').sub(/[\s.,;:!?]+\z/, '').squish.presence
+    end
+  end
+
+  def initialize(raw_entries)
+    @entries = build_entries(raw_entries)
+  end
+
+  def empty?
+    @entries.empty?
+  end
+
+  def match_all(text)
+    text_tokens = matchable_tokens(text)
+    return [] if text_tokens.empty?
+
+    collect_unique_matches(text_tokens)
+  end
+
+  def canonical_match(value)
+    return nil if empty? || value.blank?
+
+    prefix, body = split_source_tag(value.to_s.squish)
+    matched = match_all(body).first
+    return nil if matched.blank?
+
+    prefix.present? ? "#{prefix}#{matched}" : matched
+  end
+
+  private
+
+  def matchable_tokens(text)
+    return [] if empty? || text.blank?
+
+    scrubbed = strip_home_addresses(text)
+    scrubbed.blank? ? [] : extract_match_tokens(scrubbed)
+  end
+
+  def collect_unique_matches(text_tokens)
+    @entries.each_with_object([]) do |entry, matched|
+      next unless entry_matches_tokens?(entry, text_tokens)
+      next if matched.any? { |existing| same_branch?(existing, entry.canonical) }
+
+      matched << entry.canonical
+    end
+  end
+
+  def build_entries(raw_entries)
+    seen = {}
+    Array(raw_entries).each do |raw|
+      canonical, aliases = unpack_raw_entry(raw)
+      next if canonical.blank?
+
+      token_sets = ([canonical] + aliases).filter_map { |label| meaningful_tokens(label).presence }.uniq
+      next if token_sets.empty?
+
+      merge_entry(seen, canonical, token_sets)
+    end
+    seen.values
+  end
+
+  def merge_entry(seen, canonical, token_sets)
+    key = token_sets.first.join(' ')
+    if seen.key?(key)
+      seen[key].token_sets = (seen[key].token_sets + token_sets).uniq
+    else
+      seen[key] = Entry.new(canonical: canonical, token_sets: token_sets)
+    end
+  end
+
+  def unpack_raw_entry(raw)
+    return [raw.to_s.squish, []] unless raw.is_a?(Hash)
+
+    attrs = raw.stringify_keys
+    canonical = (attrs['canonical'] || attrs['name'] || attrs['title'] || attrs['label']).to_s.squish
+    aliases = Array(attrs['aliases']).map { |a| a.to_s.squish }.compact_blank
+    [canonical, aliases]
+  end
+
+  def strip_home_addresses(text)
+    text.to_s.gsub(HOME_ADDRESS_CLAUSE, ' ').gsub(RESIDENTIAL_ADDRESS_SPAN, ' ').squish
+  end
+
+  def entry_matches_tokens?(entry, text_tokens)
+    entry.token_sets.any? do |required_tokens|
+      required_tokens.all? { |req| text_tokens.any? { |tok| token_match?(req, tok) } }
+    end
+  end
+
+  def token_match?(required, candidate)
+    return true if required == candidate
+    return false if required.length < 4 || candidate.length < 4
+
+    stem_match?(required, candidate)
+  end
+
+  def stem_match?(required, candidate)
+    req_stem = Llm::PiiNameLexicon.stem_word(required)
+    return false if req_stem.length < 4
+
+    req_stem == Llm::PiiNameLexicon.stem_word(candidate) ||
+      (candidate.start_with?(req_stem) && candidate.length <= required.length + 3)
+  end
+
+  def meaningful_tokens(label)
+    extract_match_tokens(label).reject { |tok| GENERIC_TOKENS.include?(tok) || tok.length < 3 || tok.match?(/\A\d+\z/) }
+  end
+
+  def extract_match_tokens(text)
+    utf8_text = text.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '')
+    utf8_text.scan(/[\p{L}\p{N}-]+/).map { |tok| Llm::PiiNameLexicon.normalize_word(tok) }.compact_blank.uniq
+  end
+
+  def same_branch?(left, right)
+    left_key = meaningful_tokens(left).join(' ')
+    right_key = meaningful_tokens(right).join(' ')
+    left_key.present? && left_key == right_key
+  end
+
+  def split_source_tag(value)
+    match = value.match(SOURCE_TAG_PREFIX)
+    match ? [match[1], match[2]] : [nil, value]
+  end
+end

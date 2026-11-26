@@ -38,6 +38,10 @@ module Redis::Alfred
 
     def publish_storage_snapshot(keys, values) = Redis::StorageSnapshotPublish.call($alfred, keys, values)
 
+    def reserve_shadow_budget(key, params) = Redis::ShadowBudgetLedger.reserve($alfred, key, params)
+
+    def release_shadow_budget(key, params) = Redis::ShadowBudgetLedger.release($alfred, key, params)
+
     def expire_if_value(key, value, seconds)
       Redis::CompareAndExpire.call($alfred, key, value, seconds)
     end

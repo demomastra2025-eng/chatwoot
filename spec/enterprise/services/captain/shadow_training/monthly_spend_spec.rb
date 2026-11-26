@@ -92,14 +92,75 @@ RSpec.describe Captain::ShadowTraining::MonthlySpend do
       expect(spend.reserved_usd(now: now)).to eq(BigDecimal('0.10'))
     end
 
-    it 'fails closed when Redis lock acquisition times out or errors' do
+    it 'fails closed when Redis errors during atomic reservation' do
       account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
-      lock_manager = instance_double(Redis::LockManager, lock: false)
-      allow(Redis::LockManager).to receive(:new).and_return(lock_manager)
-      stub_const("#{described_class}::INFLIGHT_LOCK_WAIT_SECONDS", 0.02)
+      allow(Redis::Alfred).to receive(:reserve_shadow_budget).and_raise(Redis::CannotConnectError, 'redis down')
 
       spend = described_class.new(account, now: now)
-      expect(spend.reserve_inflight!('req-lock-busy', estimated_cost_usd: 0.10, now: now)).to be(false)
+      expect(spend.reserve_inflight!('req-redis-err', estimated_cost_usd: 0.10, now: now)).to be(false)
+    end
+
+    it 'admits strictly one of two $0.10 reservations at $0.85/$1.00 even when PostgreSQL stalls longer than a lock TTL' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.85')
+
+      slow_spend = described_class.new(account, now: now)
+      fast_spend = described_class.new(account, now: now)
+      slow_started = Queue.new
+      allow_slow_continue = Queue.new
+
+      allow(slow_spend).to receive(:current_usd) do
+        slow_started << true
+        allow_slow_continue.pop
+        BigDecimal('0.85')
+      end
+
+      slow_result = nil
+      slow_thread = Thread.new do
+        slow_result = slow_spend.reserve_inflight!('req-slow', estimated_cost_usd: 0.10, now: now)
+      end
+
+      slow_started.pop
+      fast_result = fast_spend.reserve_inflight!('req-fast', estimated_cost_usd: 0.10, now: now)
+      allow_slow_continue << true
+      slow_thread.join
+
+      expect([fast_result, slow_result]).to eq([true, false])
+      expect(fast_spend.reserved_usd(now: now)).to eq(BigDecimal('0.10'))
+    end
+
+    it 'prevents a stale PostgreSQL read from admitting a second job even after the first job completes and releases' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.85')
+
+      slow_spend = described_class.new(account, now: now)
+      fast_spend = described_class.new(account, now: now)
+      slow_started = Queue.new
+      allow_slow_continue = Queue.new
+
+      allow(slow_spend).to receive(:current_usd) do
+        slow_started << true
+        allow_slow_continue.pop
+        BigDecimal('0.85')
+      end
+
+      slow_result = nil
+      slow_thread = Thread.new do
+        slow_result = slow_spend.reserve_inflight!('req-stale', estimated_cost_usd: 0.10, now: now)
+      end
+
+      slow_started.pop
+      expect(fast_spend.reserve_inflight!('req-fast', estimated_cost_usd: 0.10, now: now)).to be(true)
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.10')
+      fast_spend.release_inflight!('req-fast', now: now)
+
+      allow_slow_continue << true
+      slow_thread.join
+
+      expect(slow_result).to be(false)
     end
   end
 end
