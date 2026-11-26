@@ -3,19 +3,16 @@ module Captain::Playground::ScenarioValidation
 
   def validate!
     %w[contacts resources services pipelines stages deals appointments tasks notes messages confirmations grants].each do |key|
-      records = data[key]
-      unless records.is_a?(Array) && records.size <= Captain::Playground::Scenario::MAX_RECORDS && records.all?(Hash)
-        raise ArgumentError, "Invalid scenario #{key}"
-      end
+      raise ArgumentError, "Invalid scenario #{key}" unless valid_collection_records?(data[key], key)
     end
     data['resources'].each { |record| validate_resource!(record) }
-    raise ArgumentError, 'Invalid field catalogue' unless data['custom_fields'].is_a?(Array) && data['custom_fields'].size <= 200
+    raise ArgumentError, 'Invalid field catalogue' unless valid_custom_fields?
+
     data['contacts'].each { |record| validate_contact!(record) }
     data['deals'].each { |record| validate_deal!(record) }
     data['appointments'].each { |record| validate_appointment!(record) }
     Captain::Playground::Scenario::FIXTURE_COLLECTIONS.each do |key|
-      records = data[key]
-      raise ArgumentError, "Invalid scenario #{key}" unless records.is_a?(Array) && records.size <= Captain::Playground::Scenario::MAX_RECORDS && records.all?(Hash)
+      raise ArgumentError, "Invalid scenario #{key}" unless valid_collection_records?(data[key], key)
     end
     data.values.select { |value| value.is_a?(Array) }.each do |records|
       ids = records.filter_map { |record| record['id'] if record.is_a?(Hash) }
@@ -66,5 +63,13 @@ module Captain::Playground::ScenarioValidation
     service = data['services'].find { |item| item['id'] == record['service_id'] }
     raise ArgumentError, 'Unknown appointment service' unless service
     raise ArgumentError, 'Service is not available for this specialist' unless resource['service_ids'].include?(record['service_id'])
+  end
+
+  def valid_collection_records?(records, key)
+    records.is_a?(Array) && records.size <= Captain::Playground::Scenario.max_records_for(key) && records.all?(Hash)
+  end
+
+  def valid_custom_fields?
+    data['custom_fields'].is_a?(Array) && data['custom_fields'].size <= Captain::Playground::Scenario.max_records_for('custom_fields')
   end
 end

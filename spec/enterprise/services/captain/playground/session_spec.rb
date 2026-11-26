@@ -316,4 +316,58 @@ RSpec.describe Captain::Playground::Session do
     expect { session.with_lock(inbox_id: foreign_inbox.id) { true } }
       .to raise_error(ArgumentError, /channel is not available/)
   end
+
+  it 'loads 37+ workspace labels including Cyrillic and blank metadata with session-local IDs' do
+    titles = (1..45).map { |index| index.even? ? "метка_клиники_#{index}" : "clinic_label_#{index}" }
+    Label.create!(titles.map { |title| { account: account, title: title, description: nil, color: '' } })
+
+    session.with_lock do |workspace|
+      labels = workspace.scenario.data['labels']
+      expect(labels.size).to eq(46)
+      expect(labels.pluck('title')).to include('priority', 'clinic_label_1', 'метка_клиники_44', 'clinic_label_45')
+      expect(labels.pluck('id').uniq.size).to eq(46)
+      expect(labels.pluck('id')).to all(be_positive.and(be < Captain::Playground::SyntheticNamespace::STRIDE))
+      expect(workspace.payload.dig(:scenario, :labels).pluck('id')).to all(be_negative)
+    end
+  end
+
+  it 'caps imported workspace labels at MAX_LABELS in deterministic id order without raising' do
+    max_labels = Captain::Playground::Scenario::MAX_LABELS
+    rows = (1..(max_labels + 5)).map { |index| { account: account, title: format('bulk_label_%04d', index) } }
+    Label.create!(rows)
+
+    session.with_lock do |workspace|
+      labels = workspace.scenario.data['labels']
+      expect(labels.size).to eq(max_labels)
+      expect(labels.first['title']).to eq('priority')
+      expect(labels.second['title']).to eq('bulk_label_0001')
+      expect(labels.last['title']).to eq(format('bulk_label_%04d', max_labels - 1))
+      expect(workspace.scenario.data['next_id']).to be > labels.pluck('id').max
+    end
+  end
+
+  it 'avoids ID collisions with default synthetic labels and DB IDs at or above SyntheticNamespace::STRIDE' do
+    create(:label, id: 951, account: account, title: 'colliding_default_id')
+    create(:label, id: Captain::Playground::SyntheticNamespace::STRIDE + 904, account: account, title: 'high_db_id_label')
+
+    session.with_lock do |workspace|
+      labels = workspace.scenario.data['labels']
+      expect(labels.pluck('title')).to include('priority', 'colliding_default_id', 'high_db_id_label')
+      expect(labels.pluck('id').uniq.size).to eq(labels.size)
+      expect(labels.pluck('id')).to all(be_positive.and(be < Captain::Playground::SyntheticNamespace::STRIDE))
+      expect(workspace.payload.dig(:scenario, :labels).pluck('id')).to all(be_negative)
+    end
+  end
+
+  it 'still rejects scenario inputs exceeding MAX_LABELS for labels or MAX_RECORDS for other collections' do
+    too_many_labels = Array.new(Captain::Playground::Scenario::MAX_LABELS + 1) { |index| { title: "extra_label_#{index}" } }
+    too_many_companies = Array.new(Captain::Playground::Scenario::MAX_RECORDS + 1) { |index| { name: "Company #{index}" } }
+
+    session.with_lock do |workspace|
+      expect { workspace.scenario.apply({ labels: too_many_labels }, mode: 'workspace') }
+        .to raise_error(ArgumentError, 'Invalid synthetic labels')
+      expect { workspace.scenario.apply({ companies: too_many_companies }, mode: 'workspace') }
+        .to raise_error(ArgumentError, 'Invalid synthetic companies')
+    end
+  end
 end

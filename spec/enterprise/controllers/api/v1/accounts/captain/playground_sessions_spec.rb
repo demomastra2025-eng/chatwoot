@@ -112,4 +112,37 @@ RSpec.describe 'Captain Playground sessions', type: :request do
       arguments: { contact_id: 1, name: 'Forged mutation' })
     expect(response).to have_http_status(:unprocessable_content)
   end
+
+  it 'returns 200 for workspace and trial sessions with 37+ labels, empty scenario, and colliding or high DB label IDs' do
+    rows = (1..43).map do |index|
+      title = index.even? ? "метка_услуги_#{index}" : "service_label_#{index}"
+      { account: account, title: title, description: nil, color: '' }
+    end
+    Label.create!(rows)
+    create(:label, id: 951, account: account, title: 'db_id_951')
+    create(:label, id: Captain::Playground::SyntheticNamespace::STRIDE + 500, account: account, title: 'db_id_over_stride')
+
+    workspace_result = request_playground(playground_action: 'session', playground_mode: 'workspace', scenario: {})
+    expect(response).to have_http_status(:success)
+    workspace_titles = workspace_result.dig(:playground, :scenario, :labels).pluck(:title)
+    expect(workspace_titles.size).to eq(46)
+    expect(workspace_titles).to include('priority', 'метка_услуги_42', 'db_id_951', 'db_id_over_stride')
+
+    trial_result = request_playground(playground_action: 'session', playground_mode: 'trial', scenario: {})
+    expect(response).to have_http_status(:success)
+    expect(trial_result.dig(:playground, :scenario, :labels).pluck(:title)).to include('priority', 'метка_услуги_42', 'db_id_over_stride')
+  end
+
+  it 'still returns 422 when scenario input exceeds MAX_LABELS or MAX_RECORDS for other collections' do
+    first = request_playground(playground_action: 'session')
+    id = first.dig(:playground, :session_id)
+
+    too_many_labels = Array.new(Captain::Playground::Scenario::MAX_LABELS + 1) { |index| { title: "overflow_label_#{index}" } }
+    request_playground(playground_action: 'session', playground_session_id: id, scenario: { labels: too_many_labels })
+    expect(response).to have_http_status(:unprocessable_content)
+
+    too_many_companies = Array.new(Captain::Playground::Scenario::MAX_RECORDS + 1) { |index| { name: "Overflow Co #{index}" } }
+    request_playground(playground_action: 'session', playground_session_id: id, scenario: { companies: too_many_companies })
+    expect(response).to have_http_status(:unprocessable_content)
+  end
 end
