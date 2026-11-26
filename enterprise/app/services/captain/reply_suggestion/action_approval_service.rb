@@ -835,15 +835,17 @@ class Captain::ReplySuggestion::ActionApprovalService
       )
       nil
     rescue Scheduling::Error => e
-      business_failure(e.message, reason: 'validation_error')
+      business_failure(e.message, reason: 'validation_error', failure_code: Captain::ToolResult.scheduling_failure_code(e.code))
     end
 
-    def business_failure(message, reason: 'validation_error')
+    def business_failure(message, reason: 'validation_error', failure_code: nil)
+      code = failure_code || (Captain::ToolResult::CODE_CATALOG.key?(reason) ? reason : 'validation_error')
       Captain::ToolResult.failure(
         error: message,
         retryable: false,
         data: { error_class: Captain::Runtime::ToolFailure::BUSINESS, reason: reason, mutation_executed: false },
-        audit: { failure_stage: 'tool_arguments', failure_reason: 'invalid_tool_arguments', mutation_executed: false }
+        audit: { failure_stage: 'tool_arguments', failure_reason: 'invalid_tool_arguments', mutation_executed: false,
+                 failure_metadata: Captain::ToolResult.failure_metadata(code: code) }
       )
     end
 

@@ -31,9 +31,9 @@ module Captain::Tools::Agent::SlotsPayload
   module_function
 
   # payload: the result of the slot search holding every free start of the range (see Scheduling::CompleteSlotSearchService).
-  def answer(payload, days_limit: nil)
+  def answer(payload, days_limit: nil, priority_resource_ids: nil)
     slots = Array(payload[:slots])
-    days = day_entries(slots)
+    days = day_entries(slots, priority_resource_ids: priority_resource_ids)
     listed = days.first(days_count(days_limit))
     duration = shared_duration(slots, payload)
     {
@@ -48,22 +48,22 @@ module Captain::Tools::Agent::SlotsPayload
 
   # One entry per specialist and local day, in the order of the days: { resource_id, name, date, times, more }. The times are the
   # starts "HH:MM" of the specialist's clock, at most TIMES_PER_DAY of them spread over the day; more counts the others.
-  def day_entries(slots)
+  def day_entries(slots, priority_resource_ids: nil)
     rows = slots.map { |slot| row(slot) }
     entries = rows.group_by { |item| item.values_at(:resource_id, :date) }.values.map { |group| entry(group) }
-    entries.sort_by { |item| [item[:date], item[:name].to_s, item[:resource_id].to_i] }
+    sort_day_entries(entries, normalized_priority_index(priority_resource_ids))
   end
 
   # The nearest free time after an empty range: the first specialist-days. A patient who asked for the afternoon is shown the
   # afternoon starts when there are any.
-  def next_available(slots, requested_from: nil, days: NEXT_AVAILABLE_DAYS)
+  def next_available(slots, requested_from: nil, days: NEXT_AVAILABLE_DAYS, priority_resource_ids: nil)
     candidates = slots
     if requested_from.present? && requested_from.hour >= 12
       minimum = (requested_from.hour * 60) + requested_from.min
       afternoon = slots.select { |slot| minute_of_day(local_time(slot)) >= minimum }
       candidates = afternoon if afternoon.present?
     end
-    day_entries(candidates).first(days).map { |day| day.except(:duration_min) }
+    day_entries(candidates, priority_resource_ids: priority_resource_ids).first(days).map { |day| day.except(:duration_min) }
   end
 
   # Up to `count` of the sorted minutes, spread over the span: the first and the last, then each time the one farthest from those
@@ -78,6 +78,23 @@ module Captain::Tools::Agent::SlotsPayload
     end
     chosen.sort
   end
+
+  def sort_day_entries(entries, priority_index)
+    return entries.sort_by { |item| [item[:date], item[:name].to_s, item[:resource_id].to_i] } if priority_index.empty?
+
+    fallback_rank = priority_index.size
+    entries.sort_by { |item| [priority_index.fetch(item[:resource_id].to_i, fallback_rank), item[:date], item[:name].to_s, item[:resource_id].to_i] }
+  end
+  private_class_method :sort_day_entries
+
+  def normalized_priority_index(priority_resource_ids)
+    ids = Array(priority_resource_ids).filter_map do |value|
+      number = Integer(value, exception: false)
+      number if number&.positive?
+    end.uniq
+    ids.each_with_index.to_h
+  end
+  private_class_method :normalized_priority_index
 
   def days_count(limit)
     limit.to_i.positive? ? [limit.to_i, MAX_DAYS].min : DEFAULT_DAYS

@@ -620,7 +620,8 @@ class Captain::Runtime::ToolWrapper
     Captain::ToolResult.failure(
       error: ACKNOWLEDGEMENT_ACTION_ERROR, data: { status: 'not_done' }, retryable: false,
       audit: { failure_stage: 'tool_arguments', failure_reason: 'acknowledgement_turn', tool_name: canonical_tool_name,
-               provider_call_blocked: true, mutation_executed: false }
+               provider_call_blocked: true, mutation_executed: false,
+               failure_metadata: Captain::ToolResult.failure_metadata(code: 'acknowledgement_turn') }
     )
   end
 

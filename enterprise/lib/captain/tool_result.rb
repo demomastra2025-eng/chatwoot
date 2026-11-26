@@ -24,13 +24,35 @@ class Captain::ToolResult
     'invalid_appointment_date' => 'input',
     'invalid_appointment_pagination' => 'input',
     'invalid_tool_arguments' => 'input',
+    'query_required' => 'input',
+    'validation_error' => 'input',
+    'invalid_iin' => 'input',
+    'custom_field_required' => 'input',
+    'service_required' => 'input',
+    'start_off_grid' => 'input',
+    'start_in_past' => 'input',
+    'slot_not_searched' => 'input',
+    'patient_details_missing' => 'input',
+    'medelement_cabinet_invalid' => 'input',
+    'service_not_available_for_resource' => 'input',
+    'outside_working_hours' => 'input',
+    'schedule_not_open' => 'input',
     'resource_not_found' => 'catalog',
+    'resource_unavailable' => 'catalog',
     'service_resource_mismatch' => 'catalog',
+    'medelement_service_unmapped' => 'catalog',
     'unknown_service' => 'catalog',
     'record_not_found' => 'catalog',
     'db_record_invalid' => 'data',
+    'slot_unavailable' => 'data',
+    'appointment_not_found' => 'data',
+    'appointment_read_only' => 'data',
+    'patient_identity_conflict' => 'data',
+    'provider_command_in_progress' => 'data',
     'provider_unavailable' => 'transport',
     'medelement_availability_unverified' => 'transport',
+    'pending_provider_confirmation' => 'transport',
+    'provider_confirmation_failed' => 'transport',
     'transport_timeout' => 'transport',
     'internal_failure' => 'internal',
     'internal_exception' => 'internal',
@@ -40,6 +62,7 @@ class Captain::ToolResult
     'tool_policy_denied' => 'policy',
     'tool_inactive' => 'policy',
     'patient_scope_denied' => 'policy',
+    'acknowledgement_turn' => 'policy',
     'playground_policy_blocked' => 'policy',
     'playground_confirmation_required' => 'policy',
     'unsupported_external_tool_in_playground' => 'policy',
@@ -57,6 +80,52 @@ class Captain::ToolResult
     'suggestion_card_limit' => 'runtime',
     'agent_task_not_active' => 'runtime'
   }.transform_values(&:freeze).freeze
+
+  SCHEDULING_FAILURE_CODES = {
+    'RESOURCE_REQUIRED' => 'resource_required', 'RESOURCE_NOT_FOUND' => 'resource_not_found',
+    'RESOURCE_UNAVAILABLE' => 'resource_unavailable', 'RESOURCE_NOT_AVAILABLE_FOR_SCHEDULING' => 'resource_unavailable',
+    'SERVICE_RESOURCE_MISMATCH' => 'service_resource_mismatch', 'SERVICE_NOT_AVAILABLE_FOR_RESOURCE' => 'service_not_available_for_resource',
+    'QUERY_REQUIRED' => 'query_required', 'VALIDATION_ERROR' => 'validation_error', 'INVALID_IIN' => 'invalid_iin',
+    'CUSTOM_FIELD_REQUIRED' => 'custom_field_required', 'SERVICE_REQUIRED' => 'service_required',
+    'START_OFF_GRID' => 'start_off_grid', 'START_IN_PAST' => 'start_in_past',
+    'SLOT_CONFLICT' => 'slot_unavailable', 'APPOINTMENT_SLOT_UNAVAILABLE' => 'slot_unavailable',
+    'OUTSIDE_WORKING_HOURS' => 'outside_working_hours', 'BLOCKED_BY_BREAK' => 'outside_working_hours',
+    'BLOCKED_BY_HOLIDAY' => 'outside_working_hours', 'BLOCKED_BY_VACATION' => 'outside_working_hours',
+    'MEDELEMENT_HORIZON_EXCEEDED' => 'schedule_not_open',
+    'MEDELEMENT_SERVICE_UNMAPPED' => 'medelement_service_unmapped',
+    'MEDELEMENT_CABINET_INVALID' => 'medelement_cabinet_invalid', 'MEDELEMENT_CABINET_REQUIRED' => 'medelement_cabinet_invalid',
+    'MEDELEMENT_PATIENT_NAME_INCOMPLETE' => 'patient_details_missing', 'CLIENT_MIDDLE_NAME_REQUIRED' => 'patient_details_missing',
+    'CLIENT_BIRTH_DATE_REQUIRED' => 'patient_details_missing', 'IIN_REQUIRED' => 'patient_details_missing',
+    'MEDELEMENT_PATIENT_IDENTITY_CONFLICT' => 'patient_identity_conflict',
+    'MEDELEMENT_COMMAND_IN_PROGRESS' => 'provider_command_in_progress',
+    'MEDELEMENT_BOOKING_UNKNOWN' => 'provider_confirmation_failed',
+    'MEDELEMENT_BOOKING_REQUIRES_VERIFICATION' => 'provider_confirmation_failed',
+    'APPOINTMENT_NOT_FOUND' => 'appointment_not_found', 'RECORD_NOT_AVAILABLE' => 'appointment_not_found',
+    'APPOINTMENT_READ_ONLY' => 'appointment_read_only', 'APPOINTMENT_SOURCE_READ_ONLY' => 'appointment_read_only',
+    'APPOINTMENT_EXTERNAL_REF_RESERVED' => 'appointment_read_only', 'MEDELEMENT_RESOURCE_CHANGE_UNSUPPORTED' => 'appointment_read_only',
+    'INVALID_DATE' => 'invalid_date', 'INVALID_DATE_RANGE' => 'invalid_date_range',
+    'INVALID_SERVICE_ID' => 'invalid_service_id', 'UNKNOWN_SERVICE' => 'unknown_service',
+    'INVALID_RESOURCE_IDS' => 'invalid_resource_ids', 'INVALID_DURATION' => 'invalid_duration',
+    'PROVIDER_UNAVAILABLE' => 'provider_unavailable', 'MEDELEMENT_AVAILABILITY_UNVERIFIED' => 'medelement_availability_unverified',
+    'INTERNAL_FAILURE' => 'internal_failure'
+  }.freeze
+
+  COMPACT_REASON_CODES = {
+    'time_taken' => 'slot_unavailable',
+    'schedule_not_open' => 'schedule_not_open',
+    'not_found' => 'appointment_not_found',
+    'validation_error' => 'validation_error',
+    'invalid_date' => 'invalid_date',
+    'invalid_date_range' => 'invalid_date_range',
+    'invalid_duration' => 'invalid_duration',
+    'invalid_service_id' => 'invalid_service_id',
+    'unknown_service' => 'unknown_service',
+    'medelement_service_unmapped' => 'medelement_service_unmapped',
+    'provider_unavailable' => 'provider_unavailable',
+    'internal_failure' => 'internal_failure',
+    'pending_provider_confirmation' => 'pending_provider_confirmation',
+    'staff_will_help' => 'provider_confirmation_failed'
+  }.freeze
 
   class InputFailure < ArgumentError
     attr_reader :telemetry_code
@@ -76,28 +145,40 @@ class Captain::ToolResult
     end
 
     def exception_metadata(error)
-      code = case error
-             when InputFailure then error.telemetry_code
-             when Scheduling::Error then scheduling_failure_code(error.code)
-             else
-               {
-                 ActiveRecord::RecordNotFound => 'record_not_found', ActiveRecord::RecordInvalid => 'db_record_invalid',
-                 ActiveRecord::ConnectionNotEstablished => 'db_unavailable', ActiveRecord::StatementInvalid => 'db_unavailable',
-                 Timeout::Error => 'transport_timeout', Net::ReadTimeout => 'transport_timeout', Net::OpenTimeout => 'transport_timeout'
-               }.find { |type, _value| error.is_a?(type) }&.last || 'internal_exception'
-             end
-      failure_metadata(code: code, http_status: (error.status if error.is_a?(Scheduling::Error)))
+      http_status = resolved_http_status(error.status) if error.is_a?(Scheduling::Error)
+      failure_metadata(code: error_code_for_exception(error), http_status: http_status)
+    end
+
+    def error_code_for_exception(error)
+      case error
+      when InputFailure then error.telemetry_code
+      when Scheduling::Error then scheduling_failure_code(error.code)
+      when ::Crm::Error then crm_failure_code(error)
+      else generic_exception_code(error)
+      end
+    end
+
+    def generic_exception_code(error)
+      {
+        ActiveRecord::RecordNotFound => 'record_not_found', ActiveRecord::RecordInvalid => 'db_record_invalid',
+        ActiveRecord::ConnectionNotEstablished => 'db_unavailable', ActiveRecord::StatementInvalid => 'db_unavailable',
+        Timeout::Error => 'transport_timeout', Net::ReadTimeout => 'transport_timeout', Net::OpenTimeout => 'transport_timeout'
+      }.find { |type, _value| error.is_a?(type) }&.last || 'internal_exception'
     end
 
     def scheduling_failure_code(code)
-      {
-        'RESOURCE_REQUIRED' => 'resource_required', 'RESOURCE_NOT_FOUND' => 'resource_not_found',
-        'SERVICE_RESOURCE_MISMATCH' => 'service_resource_mismatch', 'INVALID_DATE' => 'invalid_date',
-        'INVALID_DATE_RANGE' => 'invalid_date_range', 'INVALID_SERVICE_ID' => 'invalid_service_id',
-        'UNKNOWN_SERVICE' => 'unknown_service', 'INVALID_RESOURCE_IDS' => 'invalid_resource_ids',
-        'INVALID_DURATION' => 'invalid_duration', 'PROVIDER_UNAVAILABLE' => 'provider_unavailable',
-        'MEDELEMENT_AVAILABILITY_UNVERIFIED' => 'medelement_availability_unverified', 'INTERNAL_FAILURE' => 'internal_failure'
-      }.fetch(code, 'unclassified_failure')
+      SCHEDULING_FAILURE_CODES.fetch(code.to_s, 'unclassified_failure')
+    end
+
+    def compact_failure_metadata(payload)
+      return unless payload.is_a?(Hash)
+
+      body = payload.deep_stringify_keys
+      code = body['code'].present? ? scheduling_failure_code(body['code']) : 'unclassified_failure'
+      code = COMPACT_REASON_CODES.fetch(body['reason'].to_s, 'unclassified_failure') if code == 'unclassified_failure'
+      return if code == 'unclassified_failure'
+
+      failure_metadata(code: code)
     end
 
     def success(message: nil, data: nil, audit: nil)
@@ -278,32 +359,72 @@ class Captain::ToolResult
 
     def normalize_hash(result)
       normalized = Captain::EncodingNormalizer.utf8(result).deep_symbolize_keys
+      success = normalized.key?(:success) ? normalized[:success] : !truthy_error?(normalized[:error])
+      audit = normalized[:audit]
+      if success == false && (!audit.is_a?(Hash) || audit[:failure_metadata].blank?)
+        inferred = compact_failure_metadata(normalized[:data])
+        audit = (audit.is_a?(Hash) ? audit : {}).merge(failure_metadata: inferred) if inferred
+      end
       {
-        success: normalized.key?(:success) ? normalized[:success] : !truthy_error?(normalized[:error]),
+        success: success,
         data: normalized[:data],
         message: normalized[:message],
         error: normalized[:error],
         retryable: normalized[:retryable],
-        audit: normalized[:audit]
+        audit: audit
       }
     end
 
     def normalize_raw(result)
       return normalize_raw(result.content) if halt_result?(result)
-
-      if result.is_a?(String)
-        normalized_result = Captain::EncodingNormalizer.string(result)
-        compact_result = JSON.parse(normalized_result) if normalized_result.start_with?('{')
-        return { success: false, data: compact_result, retryable: false } if compact_reason_failure?(compact_result)
-
-        return { success: false, error: normalized_result } if error_string?(normalized_result)
-
-        return { success: true, message: normalized_result }
-      end
+      return normalize_string_raw(result) if result.is_a?(String)
 
       { success: true, data: Captain::EncodingNormalizer.utf8(result) }
+    end
+
+    def normalize_string_raw(result)
+      normalized_result = Captain::EncodingNormalizer.string(result)
+      compact_result = JSON.parse(normalized_result) if normalized_result.start_with?('{')
+      return compact_failure_result(compact_result) if compact_reason_failure?(compact_result)
+      return error_string_result(normalized_result) if error_string?(normalized_result)
+
+      { success: true, message: normalized_result }
     rescue JSON::ParserError
       { success: true, message: result }
+    end
+
+    def compact_failure_result(compact_result)
+      metadata = compact_failure_metadata(compact_result)
+      { success: false, data: compact_result, retryable: false, audit: (metadata ? { failure_metadata: metadata } : nil) }.compact
+    end
+
+    def error_string_result(normalized_result)
+      metadata = error_string_failure_metadata(normalized_result)
+      { success: false, error: normalized_result, audit: (metadata ? { failure_metadata: metadata } : nil) }.compact
+    end
+
+    def crm_failure_code(error)
+      return 'internal_failure' unless error.code.to_s == 'VALIDATION_ERROR'
+      return 'custom_field_required' if error.message.to_s.match?(/\Acustom_attributes\.\S+ is required\z/)
+
+      'validation_error'
+    end
+
+    def resolved_http_status(status)
+      return status if status.is_a?(Integer)
+      return Rack::Utils.status_code(status) if status.is_a?(Symbol)
+    rescue ArgumentError
+      nil
+    end
+
+    def error_string_failure_metadata(text)
+      body = text.delete_prefix(ERROR_PREFIX).strip
+      return unless body.start_with?('{')
+
+      parsed = JSON.parse(body)
+      compact_failure_metadata(parsed['data']) if parsed.is_a?(Hash)
+    rescue JSON::ParserError
+      nil
     end
 
     def compact_reason_failure?(result)
@@ -314,7 +435,7 @@ class Captain::ToolResult
 
       reasons = %w[time_taken staff_will_help not_found validation_error schedule_not_open invalid_date invalid_date_range
                    invalid_duration invalid_service_id unknown_service medelement_service_unmapped provider_unavailable internal_failure]
-      keys = %w[success reason last_available_date code correction field error_class]
+      keys = %w[success reason last_available_date code correction field error_class next_tool nearest_starts services more_services]
       result['reason'].in?(reasons) && (result.keys - keys).empty?
     end
 

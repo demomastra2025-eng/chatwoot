@@ -242,9 +242,10 @@ class Captain::Tools::Agent::AppointmentResult
     audit = result.delete(:audit)
     return JSON.generate(result) unless audit
 
+    metadata = Captain::ToolResult.exception_metadata(error)
     # The correction is the error text of the result; the data next to it does not say it a second time.
     Captain::ToolResult.failure(error: result[:correction], data: result.except(:correction).deep_stringify_keys, retryable: false,
-                                audit: audit.merge(error_class: result[:error_class]))
+                                audit: audit.merge(error_class: result[:error_class], failure_metadata: metadata))
   end
 
   def self.input_failure_class(code)

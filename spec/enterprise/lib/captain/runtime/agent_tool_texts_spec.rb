@@ -309,7 +309,7 @@ RSpec.describe Captain::Runtime::AgentToolTexts do
     expect(entry.description).to include('use it FIRST', 'ONE call', 'For a price alone use search_scheduling_services',
                                          'slots_service_id', 'call search_available_slots with that service_id',
                                          'specialist_required', 'a time that is not listed may be free')
-    expect(entry.params.keys).to contain_exactly('services', 'doctor', 'from', 'to')
+    expect(entry.params.keys).to contain_exactly('services', 'doctor', 'from', 'to', 'preferred_doctors', 'priority_resource_ids')
     expect(entry.description.split.size).to be < 180
   end
 

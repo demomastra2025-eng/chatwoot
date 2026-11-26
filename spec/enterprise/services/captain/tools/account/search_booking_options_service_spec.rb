@@ -271,6 +271,73 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       expect(result['days'].pluck('resource_id').uniq.size).to eq(4)
       expect(result['doctors_not_shown']).to eq(2)
       expect(result['more_days']).to eq(4)
+      expect(result['total_matching_specialists']).to eq(6)
+      expect(result['checked_specialists']).to eq(6)
+    end
+  end
+
+  describe 'specialty completeness beyond four alphabetical specialists and clinic priority' do
+    let!(:gynecologists) do
+      Array.new(13) do |index|
+        label = format('%<num>02d', num: index + 1)
+        resource = create(:scheduling_resource, account: account, name: "Врач #{label} Гинеколог", specialty: 'акушер-гинеколог',
+                                                timezone: 'Asia/Almaty')
+        end_minute = index < 4 ? 13 * 60 : 18 * 60
+        create(:scheduling_work_rule, resource: resource, account: account, weekday: 3, start_minute: 9 * 60, end_minute: end_minute)
+        resource
+      end
+    end
+
+    it 'checks all 13 matching specialists so doctors with afternoon slots are never crowded out by the first four alphabetical doctors' do
+      block = search(doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23')['specialists']
+
+      expect(block['total_matching_specialists']).to eq(13)
+      expect(block['checked_specialists']).to eq(13)
+      expect(block['days'].pluck('resource_id')).to eq(gynecologists[4..7].map(&:id))
+      expect(block['doctors_not_shown']).to eq(5)
+      expect(block['resources'].size).to eq(6)
+      expect(block['resources'].first(4).pluck('id')).to eq(gynecologists[4..7].map(&:id))
+    end
+
+    it 'batch-preloads scheduling rules and appointments without N+1 queries across all 13 specialists' do
+      queries = []
+      subscriber = lambda do |_name, _start, _finish, _id, payload|
+        next if payload[:name] == 'SCHEMA' || payload[:cached]
+
+        queries << payload[:sql]
+      end
+
+      ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+        search(doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23')
+      end
+
+      expect(queries.count { |sql| sql.include?('scheduling_work_rules') }).to be <= 2
+      expect(queries.count { |sql| sql.include?('scheduling_appointments') }).to be <= 2
+    end
+
+    it 'ranks priority_resource_ids and preferred_doctors first when available and falls back cleanly when priority doctors have no slots' do
+      preferred_available = gynecologists[11]
+      preferred_second = gynecologists[9]
+      preferred_busy = gynecologists[0]
+
+      by_ids = search(
+        doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23',
+        priority_resource_ids: [preferred_busy.id, preferred_available.id, preferred_second.id]
+      )['specialists']
+      expect(by_ids['days'].first(2).pluck('resource_id')).to eq([preferred_available.id, preferred_second.id])
+      expect(by_ids['days'].pluck('resource_id')).not_to include(preferred_busy.id)
+
+      by_names = search(
+        doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23',
+        preferred_doctors: ['Врач 01', 'Врач 12']
+      )['specialists']
+      expect(by_names['days'].first['resource_id']).to eq(preferred_available.id)
+
+      only_busy = search(
+        doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23',
+        priority_resource_ids: [preferred_busy.id]
+      )['specialists']
+      expect(only_busy['days'].pluck('resource_id')).to eq(gynecologists[4..7].map(&:id))
     end
   end
 
@@ -279,7 +346,8 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       output = call('search_booking_options')
 
       expect(Captain::ToolResult.error?(output)).to be(true)
-      expect(output).to include('QUERY_REQUIRED')
+      expect(Captain::ToolResult.render(output)).to include('QUERY_REQUIRED')
+      expect(Captain::ToolResult.normalize(output).dig(:audit, :failure_metadata, :error_code)).to eq('query_required')
       expect(Captain::Runtime::ToolFailure.technical?(output)).to be(false)
     end
 
@@ -289,7 +357,8 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       output = call('search_booking_options', services: ['терапевт'], from: '2026-04-22', to: '2026-12-31')
 
       expect(Captain::ToolResult.error?(output)).to be(true)
-      expect(output).to include('INVALID_DATE_RANGE')
+      expect(Captain::ToolResult.render(output)).to include('INVALID_DATE_RANGE')
+      expect(Captain::ToolResult.normalize(output).dig(:audit, :failure_metadata, :error_code)).to eq('invalid_date_range')
     end
 
     it 'is not available to staff or Copilot: it reads for the patient agent' do

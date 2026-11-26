@@ -117,6 +117,8 @@ tools:
       doctor: "A specialist name or one specialty in dictionary form, as the catalog writes it, not in the case of the patient's sentence; omit it when the patient names none."
       from: "Range start, YYYY-MM-DD or YYYY-MM-DDTHH:MM (clinic time); default now."
       to: "Range end, same format, within 31 days of the start; default 7 days after the start. For one whole day pass the next day's date."
+      preferred_doctors: "Optional clinic-preferred specialist names or IDs to rank first when they have free slots; other specialists with free slots are still returned if none are free."
+      priority_resource_ids: "Optional specialist IDs to rank first when they have free slots."
     hidden_params: []
 
   create_appointment:

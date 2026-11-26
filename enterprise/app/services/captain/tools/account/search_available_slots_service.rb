@@ -1,6 +1,10 @@
 class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Account::BaseAccountTool
   include Captain::Tools::Account::SchedulingQueryValidation
   include Captain::Tools::Account::AgentTimeRange
+
+  attr_accessor :priority_resource_ids
+  attr_reader :last_candidate_resource_ids
+
   NEXT_AVAILABLE_LOOKAHEAD_DAYS = 7
   CLOCK_DRIFT_WINDOW = 5.minutes
   # The note of an empty range on a day without reception: the agent says so and offers the days of next_available.
@@ -165,7 +169,8 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
   end
 
   def build_agent_payload(payload, search_params, limit)
-    answer = Captain::Tools::Agent::SlotsPayload.answer(payload, days_limit: limit)
+    @last_candidate_resource_ids = Array(payload[:candidate_resource_ids])
+    answer = Captain::Tools::Agent::SlotsPayload.answer(payload, days_limit: limit, priority_resource_ids: priority_resource_ids)
     answer = answer.merge(empty_range_fields(payload, search_params)) if payload[:total_slots].to_i.zero?
     absences = Scheduling::TimeOffPayload.for(account: account, resource_ids: payload[:candidate_resource_ids],
                                               from: search_params[:from], to: search_params[:to])
@@ -196,32 +201,54 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
     lookahead = Scheduling::CompleteSlotSearchService.new(
       **search_params, from: next_from, to: next_from + NEXT_AVAILABLE_LOOKAHEAD_DAYS.days
     ).perform
-    days = Captain::Tools::Agent::SlotsPayload.next_available(Array(lookahead[:slots]), requested_from: @requested_time_of_day)
+    days = Captain::Tools::Agent::SlotsPayload.next_available(
+      Array(lookahead[:slots]), requested_from: @requested_time_of_day, priority_resource_ids: priority_resource_ids
+    )
     days.present? ? { next_available: days } : {}
   rescue StandardError
     {}
   end
 
   def no_schedule_for_requested_range?(resource_ids, range_from, range_to)
-    ids = Array(resource_ids)
-    return false if ids.empty?
+    provider_ids, local_ids = partition_resource_ids(resource_ids)
+    return false if provider_ids.empty? && local_ids.empty?
 
     end_date = [(range_to - 1.second).to_date, range_from.to_date].max
     dates = (range_from.to_date..end_date).to_a
-    account.scheduling_resources.where(id: ids).none? { |resource| receives_on?(resource, dates) }
+    !any_provider_receives_on?(provider_ids, dates) && !any_local_receives_on?(local_ids, dates)
   rescue StandardError
     false
   end
 
-  # Whether the schedule of the specialist has reception on any of the dates: the days the provider table knows (an empty
-  # confirmed day is a day off), or the work rules and overrides of a specialist on local hours.
-  def receives_on?(resource, dates)
-    if Scheduling::ResourceHoursPolicy.new(resource: resource).provider_hours?
-      days = Integrations::Medelement::ScheduleDay.where(account_id: account.id, resource_id: resource.id, date: dates).pluck(:status)
-      days.empty? || days.any? { |status| status != 'empty_confirmed' }
-    else
-      resource.work_rules.active.exists?(weekday: dates.map(&:wday).uniq) || resource.workday_overrides.exists?(date: dates)
-    end
+  def partition_resource_ids(resource_ids)
+    ids = Array(resource_ids)
+    return [[], []] if ids.empty?
+
+    account.scheduling_resources.where(id: ids).to_a
+           .partition { |resource| Scheduling::ResourceHoursPolicy.new(resource: resource).provider_hours? }
+           .map { |group| group.map(&:id) }
+  end
+
+  def any_provider_receives_on?(provider_ids, dates)
+    return false if provider_ids.empty?
+
+    statuses_by_resource = Integrations::Medelement::ScheduleDay.where(account_id: account.id, resource_id: provider_ids, date: dates)
+                                                                .pluck(:resource_id, :status)
+                                                                .group_by(&:first)
+    provider_ids.any? { |resource_id| provider_receives_on?(statuses_by_resource[resource_id]) }
+  end
+
+  def provider_receives_on?(rows)
+    return true if rows.blank?
+
+    rows.any? { |(_, status)| status != 'empty_confirmed' }
+  end
+
+  def any_local_receives_on?(local_ids, dates)
+    return false if local_ids.empty?
+
+    Scheduling::WorkRule.active.exists?(resource_id: local_ids, weekday: dates.map(&:wday).uniq) ||
+      Scheduling::WorkdayOverride.exists?(resource_id: local_ids, date: dates)
   end
 
   def publish_service_match(payload)

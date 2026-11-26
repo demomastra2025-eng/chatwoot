@@ -28,7 +28,9 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   DOCTORS_PER_BLOCK = 4
   DAYS_PER_DOCTOR = 2
   # Specialists asked of the specialist search when a name or a specialty is given.
-  SPECIALIST_LOOKUP_LIMIT = 6
+  SPECIALIST_LOOKUP_LIMIT = Scheduling::ResourceSearchService::MAX_LIMIT
+  # Compact specialist preview cap in the specialists block after checking slots across all matching specialists.
+  SPECIALIST_PREVIEW_LIMIT = 6
   # slots_status of a service without free times in the answer, and why.
   NOT_SEARCHED = 'not_searched'
   SPECIALIST_REQUIRED = 'specialist_required'
@@ -52,17 +54,20 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
                  desc: 'Specialist name words or a specialty, in dictionary form as a staff list writes it', required: false
   param :from, type: :string, desc: 'Range start, YYYY-MM-DD or YYYY-MM-DDTHH:MM (clinic time); default now', required: false
   param :to, type: :string, desc: "Range end, same format; default #{DEFAULT_RANGE_DAYS} days after the start", required: false
+  param :preferred_doctors, type: :array,
+                            desc: 'Optional clinic-preferred specialist names or IDs to rank first when they have free slots', required: false
+  param :priority_resource_ids, type: :array,
+                                desc: 'Optional specialist IDs to rank first when they have free slots', required: false
 
-  def execute(services: nil, doctor: nil, from: nil, to: nil)
+  def execute(services: nil, doctor: nil, from: nil, to: nil, preferred_doctors: nil, priority_resource_ids: nil) # rubocop:disable Metrics/ParameterLists
     return tool_failure('Booking search is available to the patient agent only') unless agent_scope?
 
     doctor = doctor.to_s.squish.presence
     return query_required_failure unless doctor || mentions_given?(services)
 
-    @range = search_range(from, to)
-    @slot_fields = {}
+    prepare_search_state(from, to, preferred_doctors, priority_resource_ids)
     answer = booking_options(services, doctor)
-    answer.is_a?(String) ? answer : compact_payload(answer)
+    failure_response?(answer) ? answer : compact_payload(answer)
   rescue StandardError => e
     Rails.logger.error("[#{self.class.name}] #{e.class}: #{e.message.to_s.truncate(300)}") unless e.is_a?(Scheduling::Error)
     scheduling_tool_failure(e)
@@ -83,7 +88,12 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
     catalog = service_search(services)
     specialists = specialist_search(doctor)
     failure = [catalog, specialists].compact.find { |raw| failed?(raw) }
-    failure || arrange(parsed(catalog), parsed(specialists))
+    return failure if failure
+
+    parsed_specialists = parsed(specialists)
+    @priority_ids = resolve_priority_resource_ids(parsed_specialists)
+    parsed_specialists = include_missing_priority_specialists(parsed_specialists, doctor)
+    arrange(parsed(catalog), parsed_specialists)
   end
 
   def service_search(services)
@@ -121,10 +131,20 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   # called as the agent adapter calls it: the patient scope, the fence, and the tool's own execute without the instrumentation of a
   # tool call of its own (this call is the one tool the agent called).
   def read(tool_class, **arguments)
+    tool = build_delegate_tool(tool_class)
+    invoke_delegate_tool(tool, **arguments)
+  end
+
+  def build_delegate_tool(tool_class)
     tool = tool_class.new(assistant, user: @user, conversation: @conversation)
     tool.patient_scope = patient_scope
     tool.agent_scope = true if agent_scope? && tool.respond_to?(:agent_scope=)
     tool.response_fence = response_fence
+    tool.priority_resource_ids = @priority_ids if @priority_ids.present? && tool.respond_to?(:priority_resource_ids=)
+    tool
+  end
+
+  def invoke_delegate_tool(tool, **arguments)
     execute_method = tool.method(:execute)
     execute_method = execute_method.super_method if execute_method.owner == Captain::Tools::Instrumentation && execute_method.super_method
     execute_method.call(**arguments)
@@ -134,8 +154,10 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
     Captain::ToolResult.error?(raw)
   end
 
-  # The structured part ({ error, data: { code }, retryable }) of a failure text; {} when the failure has none.
+  # The structured part ({ error, data: { code }, retryable }) of a failure result or text; {} when the failure has none.
   def failure_body(raw)
+    return raw.deep_stringify_keys if raw.is_a?(Hash)
+
     JSON.parse(raw.to_s.delete_prefix(ERROR_PREFIX).strip)
   rescue JSON::ParserError
     {}
@@ -146,17 +168,39 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   # specialist.
   def arrange(catalog, specialists)
     results = Array(catalog&.fetch('results', nil)).map(&:dup)
-    ids = specialists ? Array(specialists['resources']).pluck('id').first(DOCTORS_PER_BLOCK) : []
-    failure = add_service_slots(results, ids, specialist_named: specialists.present?)
+    ids, total_matching = specialist_lookup_summary(specialists)
+    failure = add_service_slots(results, ids, specialist_named: specialists.present?, total_matching: total_matching)
     return failure if failure
 
-    # A catalog miss does not make a named specialist's availability disappear. Keep it separate from any unmatched service.
-    matched_service = results.any? { |result| result['status'] == Captain::Tools::Account::SearchSchedulingServicesService::FOUND }
-    block = specialists_block(specialists, ids, with_slots: !matched_service)
-    return block if block.is_a?(String)
+    block = build_specialists_section(specialists, ids, results)
+    return block if failure_response?(block)
 
     { results: results.presence, specialists: block, range: { from: @range.first, to: @range.last },
       times_note: hoist_times_note([*results, block].compact), queries_not_searched: catalog&.fetch('queries_not_searched', nil) }.compact
+  end
+
+  def prepare_search_state(from, to, preferred_doctors, priority_resource_ids)
+    @range = search_range(from, to)
+    @slot_fields = {}
+    @preferred_doctors = preferred_doctors
+    @priority_resource_ids_input = priority_resource_ids
+  end
+
+  def failure_response?(value)
+    value.is_a?(String) || failed?(value)
+  end
+
+  def specialist_lookup_summary(specialists)
+    return [[], nil] unless specialists
+
+    [Array(specialists['resources']).pluck('id'), specialists['total_count'].to_i]
+  end
+
+  def build_specialists_section(specialists, ids, results)
+    # A catalog miss does not make a named specialist's availability disappear. Keep it separate from any unmatched service.
+    matched_service = results.any? { |result| result['status'] == Captain::Tools::Account::SearchSchedulingServicesService::FOUND }
+    available_ids = results.flat_map { |result| Array(result['days']).pluck('resource_id') }.uniq
+    specialists_block(specialists, ids, with_slots: !matched_service, available_ids: available_ids)
   end
 
   # The note that the listed times are a sample, said once for the whole answer instead of in every block (it is the note of
@@ -166,15 +210,15 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   end
 
   # The free times of the best candidate of each found mention (the first MAX_SLOT_MENTIONS). nil, or the failure text of a search.
-  def add_service_slots(results, specialist_ids, specialist_named:)
+  def add_service_slots(results, specialist_ids, specialist_named:, total_matching: nil)
     found = results.select { |result| result['status'] == Captain::Tools::Account::SearchSchedulingServicesService::FOUND }
     found.each_with_index do |result, index|
       skipped = skipped_slots_status(index, specialist_ids, specialist_named)
       next result['slots_status'] = skipped if skipped
 
       service_id = result['services'].first['id']
-      fields = slot_fields(service_id, specialist_ids)
-      return fields if fields.is_a?(String)
+      fields = slot_fields(service_id, specialist_ids, total_matching: total_matching)
+      return fields if fields.is_a?(String) || failed?(fields)
 
       result.merge!(fields.merge('slots_service_id' => service_id))
     end
@@ -191,28 +235,64 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
 
   # The specialists of the specialist search as the agent reads them; their free times only when no service holds them already (a
   # named specialist with services is searched once per service, with the service that sets the visit length).
-  def specialists_block(specialists, ids, with_slots:)
+  def specialists_block(specialists, ids, with_slots:, available_ids: [])
     return unless specialists
 
+    total_matching = specialists['total_count'].to_i
     block = specialists.slice('total_count', 'has_more', 'search_status', 'resources', 'instruction')
-    return block unless with_slots && ids.any?
+    block['total_matching_specialists'] = total_matching
+    block['checked_specialists'] = ids.size
+    if with_slots && ids.any?
+      fields = slot_fields(nil, ids, total_matching: total_matching)
+      return fields if fields.is_a?(String) || failed?(fields)
 
-    fields = slot_fields(nil, ids)
-    fields.is_a?(String) ? fields : block.merge(fields)
+      available_ids = Array(fields['days']).pluck('resource_id').uniq
+      block = block.merge(fields)
+    end
+    compact_specialist_resources(block, available_ids: available_ids)
+  end
+
+  def compact_specialist_resources(block, available_ids:)
+    resources = Array(block['resources'])
+    return block if resources.size <= SPECIALIST_PREVIEW_LIMIT && available_ids.empty? && @priority_ids.blank?
+
+    ranked = rank_specialist_resources(resources, available_ids: available_ids)
+    preview = ranked.first(SPECIALIST_PREVIEW_LIMIT)
+    block.merge('resources' => preview, 'has_more' => block['has_more'] || resources.size > preview.size)
+  end
+
+  def rank_specialist_resources(resources, available_ids:)
+    available_rank = available_ids.each_with_index.to_h
+    priority_rank = Array(@priority_ids).each_with_index.to_h
+    resources.each_with_index.sort_by do |resource, index|
+      id = resource['id'].to_i
+      [
+        available_rank.key?(id) ? 0 : 1,
+        priority_rank.fetch(id, priority_rank.size),
+        available_rank.fetch(id, available_rank.size),
+        index
+      ]
+    end.map(&:first)
   end
 
   # The free-time fields of one search (search_available_slots as the agent reads it) with the specialists cut to DOCTORS_PER_BLOCK
   # and DAYS_PER_DOCTOR days each; or the failure text. A service without a recorded specialist is not a failure: the answer says
   # what search_available_slots says about it. The same search is made once, for two mentions that found the same service.
-  def slot_fields(service_id, resource_ids)
-    @slot_fields[[service_id, resource_ids]] ||= read_slot_fields(service_id, resource_ids)
+  def slot_fields(service_id, resource_ids, total_matching: nil)
+    @slot_fields[[service_id, resource_ids]] ||= read_slot_fields(service_id, resource_ids, total_matching: total_matching)
   end
 
-  def read_slot_fields(service_id, resource_ids)
-    raw = read(Captain::Tools::Account::SearchAvailableSlotsService,
-               **{ from: @range.first, to: @range.last, resource_ids: resource_ids.presence, service_id: service_id,
-                   limit: Captain::Tools::Agent::SlotsPayload::MAX_DAYS }.compact)
-    return fields_of(JSON.parse(raw)) unless failed?(raw)
+  def read_slot_fields(service_id, resource_ids, total_matching: nil)
+    tool = build_delegate_tool(Captain::Tools::Account::SearchAvailableSlotsService)
+    raw = invoke_delegate_tool(
+      tool,
+      **{ from: @range.first, to: @range.last, resource_ids: resource_ids.presence, service_id: service_id,
+          limit: Captain::Tools::Agent::SlotsPayload::MAX_DAYS }.compact
+    )
+    unless failed?(raw)
+      checked_count = tool.last_candidate_resource_ids ? tool.last_candidate_resource_ids.size : Array(resource_ids).size
+      return fields_of(JSON.parse(raw), checked_count: checked_count, total_matching: total_matching)
+    end
 
     recoverable_slot_failure(failure_body(raw)) || raw
   end
@@ -227,14 +307,92 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
     end
   end
 
-  def fields_of(answer)
+  def fields_of(answer, checked_count: nil, total_matching: nil)
     days, hidden = nearest_days(Array(answer['days']))
     fields = answer.slice(*SLOT_FIELDS).merge('days' => days)
     more_days = answer['more_days'].to_i + hidden[:days]
     fields['more_days'] = more_days if more_days.positive?
     fields['doctors_not_shown'] = hidden[:doctors] if hidden[:doctors].positive?
     fields['next_available'] = answer['next_available'] if answer['next_available'].present?
+    append_specialist_counts!(fields, checked_count, total_matching)
     fields.compact
+  end
+
+  def append_specialist_counts!(fields, checked_count, total_matching)
+    resolved_total = (total_matching || checked_count).to_i
+    checked = checked_count.to_i
+    fields['total_matching_specialists'] = resolved_total if resolved_total.positive?
+    fields['checked_specialists'] = checked if checked.positive?
+    fields['specialists_not_checked'] = resolved_total - checked if checked.positive? && resolved_total > checked
+  end
+
+  def resolve_priority_resource_ids(specialists)
+    ids = positive_integer_ids(@priority_resource_ids_input)
+    resources = Array(specialists&.fetch('resources', nil))
+    Array(@preferred_doctors).each do |entry|
+      numeric = positive_integer_id(entry)
+      if numeric
+        ids << numeric
+      else
+        ids.concat(resolve_preferred_doctor_name(entry, resources))
+      end
+    end
+    ids.uniq
+  end
+
+  def positive_integer_ids(values)
+    Array(values).filter_map { |value| positive_integer_id(value) }
+  end
+
+  def positive_integer_id(value)
+    return value if value.is_a?(Integer) && value.positive?
+
+    text = value.to_s.strip
+    return unless text.match?(/\A\d+\z/)
+
+    number = text.to_i
+    number if number.positive?
+  end
+
+  def resolve_preferred_doctor_name(name, loaded_resources)
+    tokens = Scheduling::SearchText.tokens(Scheduling::SearchText.normalize(name))
+    return [] if tokens.empty?
+
+    matched = match_loaded_resources(tokens, loaded_resources)
+    return matched if matched.any?
+
+    Scheduling::ResourceSearchService.new(account: account, query: name.to_s, search_by: 'name', limit: 5).perform
+                                     .fetch(:resources).filter_map { |resource| resource[:id].to_i }
+  rescue StandardError
+    []
+  end
+
+  def match_loaded_resources(tokens, loaded_resources)
+    loaded_resources.filter_map do |resource|
+      haystack = Scheduling::SearchText.normalize(resource['name'])
+      resource['id'].to_i if tokens.all? { |token| haystack.include?(token) }
+    end
+  end
+
+  def include_missing_priority_specialists(specialists, doctor)
+    missing_ids = missing_priority_ids(specialists, doctor)
+    return specialists if missing_ids.empty?
+
+    extra = Scheduling::ResourceSearchService.new(
+      account: account, query: doctor, resource_ids: missing_ids, limit: missing_ids.size
+    ).perform.fetch(:resources).map(&:deep_stringify_keys)
+    return specialists if extra.empty?
+
+    combined = (extra + Array(specialists['resources'])).uniq { |resource| resource['id'] }.first(SPECIALIST_LOOKUP_LIMIT)
+    specialists.merge('resources' => combined)
+  rescue StandardError
+    specialists
+  end
+
+  def missing_priority_ids(specialists, doctor)
+    return [] unless specialists&.fetch('has_more', false) && doctor.present? && @priority_ids.present?
+
+    @priority_ids - Array(specialists['resources']).pluck('id')
   end
 
   # The specialist-days of the doctors with the earliest free time, DAYS_PER_DOCTOR days of each, in the order of the answer (by

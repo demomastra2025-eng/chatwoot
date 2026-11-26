@@ -206,4 +206,63 @@ RSpec.describe Captain::ToolResult do
       %w[requested invalid_date] => 1, %w[complete invalid_date] => 1
     )
   end
+
+  it 'classifies AppointmentResult failures and Scheduling/Crm exceptions with concrete telemetry codes' do
+    account.enable_features!('scheduling')
+    cases = [
+      [Scheduling::Error.new(code: 'SLOT_CONFLICT', message: 'Taken', status: :conflict), 'slot_unavailable', 'data'],
+      [Scheduling::Error.new(code: 'START_OFF_GRID', message: 'Off grid', status: :unprocessable_content,
+                             details: { nearest_starts: ['2026-04-22T10:00:00+05:00'] }), 'start_off_grid', 'input'],
+      [Scheduling::Error.new(code: 'START_IN_PAST', message: 'In past', status: :unprocessable_content,
+                             details: { now: '2026-04-21 12:00' }), 'start_in_past', 'input'],
+      [Scheduling::Error.new(code: 'SERVICE_REQUIRED', message: 'Pick service', status: :unprocessable_content,
+                             details: { services: [{ id: 1, name: 'Прием' }] }), 'service_required', 'input'],
+      [Scheduling::Error.new(code: 'MEDELEMENT_SERVICE_UNMAPPED', message: 'Unmapped', status: :unprocessable_content,
+                             details: { mutation_executed: false }), 'medelement_service_unmapped', 'catalog'],
+      [Scheduling::Error.new(code: 'OUTSIDE_WORKING_HOURS', message: 'Outside hours', status: :unprocessable_content),
+       'validation_error', 'input'],
+      [Scheduling::Error.new(code: 'MEDELEMENT_PATIENT_NAME_INCOMPLETE', message: 'Missing name', status: :unprocessable_content),
+       'provider_confirmation_failed', 'transport'],
+      [Crm::Error.new(code: 'VALIDATION_ERROR', message: 'custom_attributes.insurance_number is required', status: :unprocessable_content),
+       'custom_field_required', 'input']
+    ]
+
+    cases.each do |error, expected_code, expected_category|
+      output = Captain::Tools::Agent::AppointmentResult.failure_output(error, account: account)
+      expect(described_class.normalize(output).dig(:audit, :failure_metadata)).to include(
+        error_code: expected_code, error_category: expected_category
+      )
+    end
+    expect(described_class.exception_metadata(
+             Scheduling::Error.new(code: 'MEDELEMENT_PATIENT_NAME_INCOMPLETE', message: 'Missing name', status: :unprocessable_content)
+           )).to include(error_code: 'patient_details_missing', error_category: 'input', http_status: 422)
+  end
+
+  it 'persists concrete telemetry codes for SlotSearchGuard, ActionApprovalService, and compact appointment failures' do
+    account.enable_features!('scheduling')
+    resource = create(:scheduling_resource, account: account, name: 'Dr. Aliya', timezone: 'Asia/Almaty')
+    callbacks = Captain::Runtime::EventBusCallbacks.new
+    hooks = %i[tool_requested tool_start tool_complete].index_with { |event| [callbacks.method("on_#{event}").to_proc] }
+    Llm::EventSubscriber.install!
+    context = Captain::Runtime::RunContext.new({ state: { account_id: account.id, source: 'reply_suggestion' } }, callbacks: hooks)
+
+    outcomes = [
+      Captain::ReplySuggestion::SlotSearchGuard.refusal(
+        tool_name: 'create_appointment', arguments: { resource_id: resource.id, starts_at: '2026-04-22T14:20' },
+        context: { state: { account_id: account.id } }
+      ),
+      Captain::ReplySuggestion::ActionApprovalService.send(
+        :business_failure, 'Invalid IIN', reason: 'validation_error', failure_code: 'invalid_iin'
+      ),
+      JSON.generate(success: false, reason: 'time_taken', error_class: 'business')
+    ]
+    outcomes.each do |outcome|
+      callbacks.on_tool_requested('create_appointment', {}, context)
+      callbacks.on_tool_start('create_appointment', {}, context)
+      callbacks.on_tool_complete('create_appointment', outcome, context)
+    end
+
+    saved = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete', tool_name: 'create_appointment').order(:id)
+    expect(saved.pluck(:error_code)).to eq(%w[slot_not_searched invalid_iin slot_unavailable])
+  end
 end

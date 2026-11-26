@@ -75,8 +75,12 @@ RSpec.describe Captain::SuggestionResponseSchema do
       suggestion = assistant.agent(suggestion_tools: true).get_system_prompt(context)
       autonomous = system_prompt(assistant.agent, 'incoming_message')
 
-      expect(suggestion).to include('# Staff signature for this suggestion', 'Clinic Test, operator Ana',
-                                    'Never introduce yourself with the assistant persona name')
+      expect(suggestion).to include(
+        '# Staff signature for this suggestion', 'Clinic Test, operator Ana',
+        'Never introduce yourself with the assistant persona name',
+        'This overrides any assistant persona name or introduction in # Clinic or # Clinic instructions',
+        'When the nearest available day has multiple free times, offer 2-3 times on that nearest day before spreading across later dates'
+      )
       expect(autonomous).not_to include('Clinic Test, operator Ana', 'Staff signature for this suggestion')
       expect([suggestion, autonomous]).to all(include('put each offered time, price and condition on its own line',
                                                       'Offer no more than three time options', 'do not infer a reason from empty slots alone'))

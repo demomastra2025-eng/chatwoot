@@ -20,6 +20,10 @@ class Scheduling::ResourceAvailabilityQueryService
     @replace_work_rules = options.fetch(:replace_work_rules, false)
     @uncapped = options.fetch(:uncapped, false)
     @availability_service = options[:availability_service]
+    @preloaded_holidays = options[:holidays]
+    @preloaded_workday_overrides = options[:workday_overrides]
+    @preloaded_time_offs = options[:time_offs]
+    @preloaded_appointments = options[:appointments]
   end
 
   def perform
@@ -64,14 +68,36 @@ class Scheduling::ResourceAvailabilityQueryService
       resource: @resource,
       from: @from,
       to: @to,
-      holidays: @account.scheduling_holidays.ordered.to_a,
-      workday_overrides: @resource.workday_overrides.where(date: local_date_window).ordered.to_a,
-      time_offs: @account.scheduling_time_offs.where(resource_id: [nil, @resource.id]).where('starts_at < ? AND ends_at > ?', @to,
-                                                                                             @from).ordered.to_a,
-      appointments: @account.scheduling_appointments.where(resource_id: @resource.id).where('starts_at < ? AND ends_at > ?', @to, @from).ordered.to_a,
+      holidays: @preloaded_holidays || @account.scheduling_holidays.ordered.to_a,
+      workday_overrides: preloaded_or_query_workday_overrides,
+      time_offs: preloaded_or_query_time_offs,
+      appointments: preloaded_or_query_appointments,
       provider_working_windows: @provider_working_windows,
       replace_work_rules: @replace_work_rules
     )
+  end
+
+  def preloaded_or_query_workday_overrides
+    return @resource.workday_overrides.where(date: local_date_window).ordered.to_a if @preloaded_workday_overrides.nil?
+
+    window = local_date_window
+    @preloaded_workday_overrides.select { |item| window.cover?(item.date) }
+  end
+
+  def preloaded_or_query_time_offs
+    if @preloaded_time_offs.nil?
+      return @account.scheduling_time_offs.where(resource_id: [nil, @resource.id]).where('starts_at < ? AND ends_at > ?', @to, @from).ordered.to_a
+    end
+
+    @preloaded_time_offs.select { |item| item.starts_at < @to && item.ends_at > @from }
+  end
+
+  def preloaded_or_query_appointments
+    if @preloaded_appointments.nil?
+      return @account.scheduling_appointments.where(resource_id: @resource.id).where('starts_at < ? AND ends_at > ?', @to, @from).ordered.to_a
+    end
+
+    @preloaded_appointments.select { |item| item.starts_at < @to && item.ends_at > @from }
   end
 
   def validate_range!
