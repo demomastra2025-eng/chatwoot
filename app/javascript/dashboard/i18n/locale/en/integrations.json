@@ -4253,7 +4253,10 @@
       "ACCOUNT_ACCURACY": "Agent accuracy",
       "ACCOUNT_STUDIED": "Conversation evaluations across agents",
       "SHADOW": "Studied in shadow",
-      "EVALUATED": "Studied {count} conversations"
+      "EVALUATED": "Studied {count} conversations",
+      "NO_VERIFIABLE": "No verifiable replies yet",
+      "VERIFIABLE_BASE": "Verified in shadow: {equivalent} / {verifiable}",
+      "UNCERTAIN_EXCLUDED": "Unverifiable (short staff replies): {count} · not counted as AI error"
     }
   }
 }

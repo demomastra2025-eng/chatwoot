@@ -66,14 +66,31 @@ const readinessStats = computed(() => {
   const rows = agents.value
     .map(agent => readiness.value[agent.id])
     .filter(Boolean);
-  const total = rows.reduce((sum, row) => sum + row.evaluated, 0);
+  const total = rows.reduce((sum, row) => sum + Number(row.evaluated || 0), 0);
+  const uncertain = rows.reduce(
+    (sum, row) =>
+      sum + Number(row.uncertain_count ?? row.counters?.uncertain ?? 0),
+    0
+  );
   const accuracy = total
     ? Math.floor(
-        rows.reduce((sum, row) => sum + row.accuracy * row.evaluated, 0) / total
+        rows.reduce(
+          (sum, row) =>
+            sum + Number(row.accuracy || 0) * Number(row.evaluated || 0),
+          0
+        ) / total
       )
-    : 0;
+    : null;
+  const accuracyNote =
+    uncertain > 0
+      ? t('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED', { count: uncertain })
+      : undefined;
   return [
-    { label: t('CAPTAIN.READINESS.ACCOUNT_ACCURACY'), value: `${accuracy}%` },
+    {
+      label: t('CAPTAIN.READINESS.ACCOUNT_ACCURACY'),
+      value: accuracy === null ? '—' : `${accuracy}%`,
+      note: accuracyNote,
+    },
     { label: t('CAPTAIN.READINESS.ACCOUNT_STUDIED'), value: total },
   ];
 });

@@ -5,6 +5,8 @@ en:
       hint: Background comparison with staff replies. Current calendar month in Almaty
         time.
       pairs: Pairs checked this month
+      accuracy: Accuracy (verifiable)
+      uncertain: Unverifiable (excluded from errors)
       spend: Spend this month
       mode: Mode
       percentage: Custom percentage (0–100%)

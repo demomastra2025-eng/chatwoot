@@ -6,7 +6,11 @@ import AgentMessageFeedback from './AgentMessageFeedback.vue';
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { accountId: 1 } }),
 }));
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: key => key }) }));
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key),
+  }),
+}));
 const state = {
   percentage: 0,
   accuracy: 84,
@@ -122,6 +126,92 @@ describe('Agent readiness', () => {
     reject(new Error('offline'));
     await flushPromises();
     expect(wrapper.text()).toContain('CAPTAIN.READINESS.FAILED');
+  });
+
+  it('displays fair verifiable accuracy base and separate uncertain excluded pill', async () => {
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: {
+          ...state,
+          accuracy: 88,
+          evaluated: 90,
+          shadow_accuracy: 88,
+          verifiable_count: 90,
+          equivalent_count: 80,
+          discrepancy_count: 10,
+          uncertain_count: 42,
+          counters: { shadow: 132, uncertain: 42, error: 10, critical: 0 },
+        },
+      }),
+    };
+    const wrapper = render(AgentReadiness, { assistantId: 2 });
+    await flushPromises();
+
+    const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
+    expect(groups[0].props('items')[0]).toMatchObject({ value: '88%' });
+    expect(
+      wrapper.find('[data-testid="readiness-verifiable-base"]').text()
+    ).toContain(
+      'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":80,"verifiable":90}'
+    );
+    expect(
+      wrapper.find('[data-testid="readiness-uncertain-pill"]').text()
+    ).toContain('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED:{"count":42}');
+  });
+
+  it('shows dash instead of 0% when zero verifiable runs exist and still displays uncertain count', async () => {
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: {
+          ...state,
+          accuracy: 0,
+          evaluated: 0,
+          shadow_accuracy: null,
+          verifiable_count: 0,
+          equivalent_count: 0,
+          discrepancy_count: 0,
+          uncertain_count: 15,
+          counters: { shadow: 15, uncertain: 15 },
+        },
+      }),
+    };
+    const wrapper = render(AgentReadiness, { assistantId: 2 });
+    await flushPromises();
+
+    const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
+    expect(groups[0].props('items')[0]).toMatchObject({
+      value: '—',
+      note: 'CAPTAIN.READINESS.NO_VERIFIABLE',
+    });
+    expect(
+      wrapper.find('[data-testid="readiness-verifiable-base"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.find('[data-testid="readiness-uncertain-pill"]').text()
+    ).toContain('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED:{"count":15}');
+  });
+
+  it('uses fair shadow_accuracy when conversation evidence is empty but verifiable shadow runs exist', async () => {
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: {
+          ...state,
+          accuracy: 0,
+          evaluated: 0,
+          shadow_accuracy: 92,
+          verifiable_count: 12,
+          equivalent_count: 11,
+          discrepancy_count: 1,
+          uncertain_count: 4,
+          counters: { shadow: 16, uncertain: 4 },
+        },
+      }),
+    };
+    const wrapper = render(AgentReadiness, { assistantId: 2 });
+    await flushPromises();
+
+    const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
+    expect(groups[0].props('items')[0]).toMatchObject({ value: '92%' });
   });
 });
 

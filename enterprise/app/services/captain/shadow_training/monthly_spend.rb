@@ -110,8 +110,17 @@ class Captain::ShadowTraining::MonthlySpend
 
   def call
     usd = current_usd
-    pairs = Captain::ShadowTraining::Run.where(account_id: @account.id, status: 'completed', completed_at: @period).count
-    { pairs: pairs, usd: usd, kzt: OwnerFinance.to_kzt(usd, 'USD') }
+    summary = Captain::ShadowTraining::AccuracySummary.new(account: @account, period: @period).call
+    {
+      pairs: summary[:completed_count],
+      usd: usd,
+      kzt: OwnerFinance.to_kzt(usd, 'USD'),
+      accuracy: summary[:accuracy],
+      verifiable_count: summary[:verifiable_count],
+      equivalent_count: summary[:equivalent_count],
+      discrepancy_count: summary[:discrepancy_count],
+      uncertain_count: summary[:uncertain_count]
+    }
   end
 
   private

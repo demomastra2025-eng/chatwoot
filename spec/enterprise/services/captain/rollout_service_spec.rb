@@ -111,4 +111,40 @@ RSpec.describe Captain::RolloutService do
     service.record!(conversation: other, kind: 'critical', source_key: 'tx-second')
     expect(tx_at_enqueue).to eq(baseline_tx)
   end
+
+  it 'exposes fair shadow accuracy excluding uncertain runs and keeps backward-compatible fields' do
+    user = create(:user, account: account)
+    [
+      %w[equivalent equivalent],
+      %w[equivalent equivalent],
+      %w[equivalent equivalent],
+      %w[discrepancy price],
+      %w[uncertain uncertain],
+      %w[uncertain uncertain]
+    ].each do |verdict, category|
+      dialog = create(:conversation, account: account, inbox: conversation.inbox, contact: conversation.contact,
+                                     contact_inbox: conversation.contact_inbox)
+      inbound = create(:message, conversation: dialog, sender: dialog.contact, content: 'Цена?')
+      human = create(:message, conversation: dialog, sender: user, message_type: :outgoing, content: '1000')
+      Captain::ShadowTraining::Run.create!(
+        account: account, conversation: dialog, user: user, assistant: assistant,
+        inbound_message: inbound, human_message: human, human_reply: human.content,
+        shadow_reply: '1000', status: 'completed', completed_at: Time.current,
+        snapshot: { 'mode' => 'test', 'history' => [], 'limitations' => [] },
+        comparison: { 'verdict' => verdict, 'category' => category }
+      )
+    end
+
+    result = service.summary
+    expect(result).to include(
+      shadow_accuracy: 75,
+      evaluated_count: 4,
+      verifiable_count: 4,
+      equivalent_count: 3,
+      discrepancy_count: 1,
+      uncertain_count: 2
+    )
+    expect(result[:counters]).to include('shadow' => 6, 'uncertain' => 2)
+    expect(result[:shadow_training][:factual_errors]).to include(price: 1, specialist: 0, rules: 0, availability: 0)
+  end
 end

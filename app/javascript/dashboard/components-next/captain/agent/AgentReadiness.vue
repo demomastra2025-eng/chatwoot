@@ -21,6 +21,52 @@ const busy = ref(false);
 const failed = ref(false);
 const resolutionReason = ref('');
 let timer;
+const evaluatedDialogs = computed(() => Number(state.value?.evaluated || 0));
+const equivalentCount = computed(() =>
+  Number(state.value?.equivalent_count ?? 0)
+);
+const verifiableCount = computed(() => {
+  if (state.value?.verifiable_count != null) {
+    return Number(state.value.verifiable_count);
+  }
+  if (
+    state.value?.equivalent_count != null ||
+    state.value?.discrepancy_count != null
+  ) {
+    return (
+      Number(state.value.equivalent_count || 0) +
+      Number(state.value.discrepancy_count || 0)
+    );
+  }
+  return 0;
+});
+const uncertainCount = computed(() =>
+  Number(state.value?.uncertain_count ?? state.value?.counters?.uncertain ?? 0)
+);
+const displayAccuracy = computed(() => {
+  if (evaluatedDialogs.value > 0) return Number(state.value?.accuracy || 0);
+  if (verifiableCount.value > 0 && state.value?.shadow_accuracy != null) {
+    return Number(state.value.shadow_accuracy);
+  }
+  return null;
+});
+const accuracyNote = computed(() => {
+  if (displayAccuracy.value === null) {
+    return t('CAPTAIN.READINESS.NO_VERIFIABLE');
+  }
+  if (evaluatedDialogs.value > 0) {
+    return t(
+      evaluatedDialogs.value < 50
+        ? 'CAPTAIN.READINESS.STUDIED'
+        : 'CAPTAIN.READINESS.EVALUATED',
+      { count: evaluatedDialogs.value }
+    );
+  }
+  return t('CAPTAIN.READINESS.VERIFIABLE_BASE', {
+    equivalent: equivalentCount.value,
+    verifiable: verifiableCount.value,
+  });
+});
 const stats = computed(() =>
   [
     'shadow',
@@ -99,16 +145,13 @@ onBeforeUnmount(() => clearInterval(timer));
       <DsStatGroup
         :items="[
           {
+            key: 'accuracy',
             label: t('CAPTAIN.READINESS.ACCURACY'),
-            value: `${state.accuracy}%`,
-            note: t(
-              state.evaluated < 50
-                ? 'CAPTAIN.READINESS.STUDIED'
-                : 'CAPTAIN.READINESS.EVALUATED',
-              { count: state.evaluated }
-            ),
+            value: displayAccuracy === null ? '—' : `${displayAccuracy}%`,
+            note: accuracyNote,
           },
           {
+            key: 'stage',
             label: t('CAPTAIN.READINESS.STAGE'),
             value: `${state.percentage}%`,
             note: '0% → 10% → 30% → 60% → 100%',
@@ -148,9 +191,39 @@ onBeforeUnmount(() => clearInterval(timer));
         />
       </div>
       <DsMeter
-        :value="state.accuracy"
+        :value="displayAccuracy ?? 0"
+        :show-value="displayAccuracy !== null"
         :label="t('CAPTAIN.READINESS.ACCURACY')"
       />
+      <div
+        v-if="verifiableCount > 0 || uncertainCount > 0"
+        class="flex flex-wrap items-center gap-2 text-ds-caption text-n-slate-11"
+        data-testid="readiness-accuracy-breakdown"
+      >
+        <span
+          v-if="verifiableCount > 0"
+          class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-solid border-n-weak bg-n-alpha-1 px-2.5 py-1 text-n-slate-12 tabular-nums break-words"
+          data-testid="readiness-verifiable-base"
+        >
+          {{
+            t('CAPTAIN.READINESS.VERIFIABLE_BASE', {
+              equivalent: equivalentCount,
+              verifiable: verifiableCount,
+            })
+          }}
+        </span>
+        <span
+          v-if="uncertainCount > 0"
+          class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-solid border-n-weak bg-n-alpha-1 px-2.5 py-1 text-n-slate-11 tabular-nums break-words"
+          data-testid="readiness-uncertain-pill"
+        >
+          {{
+            t('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED', {
+              count: uncertainCount,
+            })
+          }}
+        </span>
+      </div>
       <DsStatGroup :items="stats" />
       <p class="text-body-main text-n-slate-11">
         {{

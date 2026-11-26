@@ -472,4 +472,58 @@ describe('Captain agents gallery', () => {
     expect(wrapper.find('[data-testid="paywall"]').exists()).toBe(true);
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
+
+  describe('account readiness stats', () => {
+    it('shows dash instead of 0% when no verifiable evaluations exist and reports excluded uncertain count', async () => {
+      mocks.records = [
+        { id: 1, name: 'Bot A', active: true, kind: 'agent', internal: false },
+      ];
+      const wrapper = await mountPage();
+
+      wrapper
+        .findComponent({ name: 'AgentReadiness' })
+        .vm.$emit('loaded', { accuracy: 0, evaluated: 0, uncertain_count: 9 });
+      await flushPromises();
+
+      const stats = wrapper
+        .findComponent({ name: 'DsStatGroup' })
+        .props('items');
+      expect(stats[0]).toMatchObject({
+        value: '—',
+        note: 'CAPTAIN.READINESS.UNCERTAIN_EXCLUDED {"count":9}',
+      });
+    });
+
+    it('aggregates weighted accuracy across agents and sums excluded uncertain replies', async () => {
+      mocks.records = [
+        { id: 1, name: 'Bot A', active: true, kind: 'agent', internal: false },
+        { id: 2, name: 'Bot B', active: true, kind: 'agent', internal: false },
+      ];
+      const wrapper = await mountPage();
+
+      const readinessCards = wrapper.findAllComponents({
+        name: 'AgentReadiness',
+      });
+      readinessCards[0].vm.$emit('loaded', {
+        accuracy: 90,
+        evaluated: 20,
+        uncertain_count: 5,
+      });
+      readinessCards[1].vm.$emit('loaded', {
+        accuracy: 80,
+        evaluated: 20,
+        uncertain_count: 7,
+      });
+      await flushPromises();
+
+      const stats = wrapper
+        .findComponent({ name: 'DsStatGroup' })
+        .props('items');
+      expect(stats[0]).toMatchObject({
+        value: '85%',
+        note: 'CAPTAIN.READINESS.UNCERTAIN_EXCLUDED {"count":12}',
+      });
+      expect(stats[1]).toMatchObject({ value: 40 });
+    });
+  });
 });

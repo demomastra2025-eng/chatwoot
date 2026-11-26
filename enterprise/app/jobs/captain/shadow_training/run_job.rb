@@ -138,10 +138,19 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def ready_for_actual_comparison?
+    return false if skip_non_evaluable_human_reply!
     return update_owned!(status: 'skipped', error_code: 'non_substantive') && false unless semantic_substantive?
     return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') && false if @run.shadow_reply.present? && @run.assistant.nil?
 
     native_draft_ready?
+  end
+
+  def skip_non_evaluable_human_reply!
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply)
+    return false if reason.blank?
+
+    update_owned!(status: 'skipped', error_code: reason)
+    true
   end
 
   def native_draft_ready?
@@ -157,6 +166,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   def run_pipeline(judge)
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
+    return if skip_non_evaluable_human_reply!
     return unless select_agent
 
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)

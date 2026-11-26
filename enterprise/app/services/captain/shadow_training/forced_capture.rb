@@ -63,7 +63,8 @@ class Captain::ShadowTraining::ForcedCapture
                                         .find do |candidate|
       candidate.account = @conversation.account
       candidate.conversation = @conversation
-      Captain::ShadowTraining::Eligibility.human_reply?(candidate)
+      Captain::ShadowTraining::Eligibility.human_reply?(candidate) &&
+        !Captain::ShadowTraining::Prefilter.auto_greeting_reply?(candidate.content)
     end
   end
 end

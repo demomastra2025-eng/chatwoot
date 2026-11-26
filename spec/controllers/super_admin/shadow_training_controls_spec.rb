@@ -71,4 +71,27 @@ RSpec.describe 'SuperAdmin shadow training controls', type: :request do
     expect(account.reload.name).to eq('Renamed')
     expect(account.shadow_training_settings).to eq('mode' => 'maintenance')
   end
+
+  it 'displays fair verifiable accuracy and uncertain count in the shadow training summary' do
+    user = create(:user, account: account)
+    assistant = create(:captain_assistant, account: account)
+    %w[equivalent equivalent equivalent equivalent discrepancy uncertain uncertain].each do |verdict|
+      conv = create(:conversation, account: account)
+      inbound = create(:message, conversation: conv, sender: conv.contact, content: 'Цена?')
+      human = create(:message, conversation: conv, sender: user, message_type: :outgoing, content: '10 000 тг')
+      Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conv, user: user, assistant: assistant,
+        inbound_message: inbound, human_message: human, human_reply: human.content,
+        shadow_reply: '10 000 тг', status: 'completed', completed_at: Time.current,
+        snapshot: { 'mode' => 'test', 'history' => [], 'limitations' => [] },
+        comparison: { 'verdict' => verdict, 'category' => verdict == 'discrepancy' ? 'price' : verdict }
+      )
+    end
+
+    get super_admin_account_path(account)
+    expect(response).to have_http_status(:ok)
+    document = Nokogiri::HTML(response.body)
+    expect(document.at_css('[data-testid="shadow-training-accuracy"]').text.squish).to eq('80% (4 / 5)')
+    expect(document.at_css('[data-testid="shadow-training-uncertain"]').text.squish).to eq('2')
+  end
 end

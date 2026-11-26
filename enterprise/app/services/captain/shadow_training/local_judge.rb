@@ -20,7 +20,11 @@ class Captain::ShadowTraining::LocalJudge
     Judge reusable factual differences, missing answers, incompatible numbers, intent and language, not wording.
     Facts were read after the human reply: action outcomes and prior availability are unknown.
     Never infer a successful booking, cancellation, transfer or other action from either reply's claim.
-    Without enough evidence choose uncertain. Equivalent means similar reply meaning, not correct live actions.
+    Do NOT mark an availability discrepancy for: (a) post-booking slot race (post_booking_slot_race=true or a slot
+    became occupied because staff just booked/confirmed it), (b) staff requesting IIN/name/clarification first without
+    listing slots while AI offered slots or asked for details, or (c) identical working hours/schedule/preparation facts
+    phrased differently (e.g. 09:00-11:00 fasting).
+    Without enough evidence (such as a very short human reply) choose uncertain. Equivalent means similar practical meaning, not live actions.
     Include severity: normal or critical. Use critical only for evidence-backed discrepancies with a serious safety
     consequence or an explicit serious complaint, never merely different wording or missing facts.
     Explain differences in Russian. Source refs must name only supplied catalog or FAQ refs.
@@ -56,7 +60,8 @@ class Captain::ShadowTraining::LocalJudge
     response = Timeout.timeout(DEADLINE_SECONDS) { request(uri, payload) }
     Captain::ShadowTraining::Eligibility.ensure_run!(run)
     value = JSON.parse(JSON.parse(response).fetch('content'))
-    Captain::ShadowTraining::Comparison.validate!(value, facts: run.evaluation_snapshot.fetch('facts'))
+    validated = Captain::ShadowTraining::Comparison.validate!(value, facts: run.evaluation_snapshot.fetch('facts'))
+    Captain::ShadowTraining::SlotRaceGuard.mitigate(validated, slot_race: Captain::ShadowTraining::SlotRaceGuard.post_booking_slot_race?(run))
   rescue Unavailable, Captain::ShadowTraining::Eligibility::Revoked
     raise
   rescue StandardError
@@ -109,9 +114,11 @@ class Captain::ShadowTraining::LocalJudge
   end
 
   def input(run, snapshot: run.evaluation_snapshot, shadow_reply: run.shadow_reply)
-    { mode: snapshot.fetch('mode'), limitations: snapshot.fetch('limitations'),
-      history: snapshot.fetch('history'), facts: snapshot.fetch('facts'),
-      ai_reply: shadow_reply, human_reply: run.human_reply }
+    data = { mode: snapshot.fetch('mode'), limitations: snapshot.fetch('limitations'),
+             history: snapshot.fetch('history'), facts: snapshot.fetch('facts'),
+             ai_reply: shadow_reply, human_reply: run.human_reply }
+    data[:post_booking_slot_race] = true if Captain::ShadowTraining::SlotRaceGuard.post_booking_slot_race?(run)
+    data
   end
 
   def private_input(run)
