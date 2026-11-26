@@ -124,11 +124,12 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
       facts = deep_copy_facts(existing_facts)
       pii_context = Captain::Conversation::MemoryPiiScrubber.build_context(account_id: account_id, conversation: conversation)
       branch_directory = resolve_branch_directory(account_id: account_id, conversation: conversation, known_branches: known_branches)
+      pending_home_address = false
       Array(entries).each do |entry|
-        text = sanitize_for_memory(entry_text(entry), pii_context: pii_context)
-        next if text.blank?
-
-        extract_structured_facts(facts, text, source_tag: entry_source_tag(entry), branch_directory: branch_directory)
+        pending_home_address = extract_entry_facts(
+          facts, entry, pii_context: pii_context, branch_directory: branch_directory,
+                        pending_home_address: pending_home_address
+        )
       end
       facts
     end
@@ -185,8 +186,23 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
       )
     end
 
-    def extract_structured_facts(facts, text, source_tag:, branch_directory:)
-      cleaned = Captain::Conversation::ClinicBranchDirectory.strip_home_addresses(text)
+    def extract_entry_facts(facts, entry, pii_context:, branch_directory:, pending_home_address:)
+      role = entry_role(entry)
+      text = sanitize_for_memory(entry_text(entry), pii_context: pii_context)
+      return role == 'user' ? pending_home_address : false if text.blank?
+
+      continuation = pending_home_address && role == 'user'
+      extract_structured_facts(
+        facts, text, source_tag: entry_source_tag(entry), branch_directory: branch_directory,
+                     home_address_continuation: continuation
+      )
+      role == 'user' && Captain::Conversation::ClinicBranchDirectory.home_address_intro?(text)
+    end
+
+    def extract_structured_facts(facts, text, source_tag:, branch_directory:, home_address_continuation: false)
+      cleaned = Captain::Conversation::ClinicBranchDirectory.strip_home_addresses(
+        text, continuation: home_address_continuation
+      )
       return if cleaned.blank?
 
       extract_branches(facts, cleaned, source_tag: source_tag, branch_directory: branch_directory)
@@ -301,6 +317,12 @@ class Captain::Conversation::FactCardExtractor # rubocop:disable Metrics/ClassLe
       return content.to_s unless content.is_a?(Array)
 
       content.filter_map { |part| part[:text] || part['text'] if part.is_a?(Hash) }.join(' ')
+    end
+
+    def entry_role(entry)
+      return 'user' unless entry.is_a?(Hash)
+
+      (entry[:role] || entry['role']).to_s.presence || 'user'
     end
 
     def entry_source_tag(entry)

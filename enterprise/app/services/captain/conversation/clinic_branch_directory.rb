@@ -21,53 +21,108 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
     /(?:(?:левый|правый)\s+берег\p{L}*)/iu
   ].freeze
 
-  ADDRESS_ABBREV_DOT = /(?<!\p{L})(?:ул|пр|мкр|пер|корп|стр|под|эт|кв|д|г|dr|st|ave|rd|blvd|apt)\./iu
-
-  HOME_CLAUSE_STOP = /
-    (?=,?\s+(?:(?:и|но|а|мне|нам|and|but)\s+)?
-       (?:нуж(?:ен|н\p{L}*)|хоч\p{L}*|хотел\p{L}*|запи\p{L}*|подскаж\p{L}*|узна\p{L}*|можн\p{L}*|могу|можем|интересу\p{L}*|
-          в\s+филиал\p{L}*|филиал\p{L}*|в\s+клиник\p{L}*|клиник\p{L}*|к\s+врач\p{L}*|к\s+доктор\p{L}*|
-          на\s+узи|на\s+при[её]м|на\s+консультац|на\s+осмотр|на\s+анализ|керек|жазыл\p{L}*|жазың\p{L}*|
-          need\b|want\b|book\b|branch\b|clinic\b)|
-       [.!?\n;]|\z)
+  ADDRESS_ABBREV_DOT = /
+    (?<!\p{L})
+    (?:ул|пр-т|просп|пр|бул|б-р|мкр-н|мкр|м-н|пер|пл|наб|ш|туп|пос|пгт|обл|р-н|жк|
+       им|св|акад|проф|д-ра|д-р|ген|марш|ат|
+       көш|даңғ|ықш|ауд|
+       корп|кор|стр|лит|оф|под|подъезд|эт|кв|д|г|с|к|п|
+       dr|prof|st|str|ave|av|rd|blvd|ln|ct|apt|ap|fl|ste|bldg|no|nr)\.
   /xiu
+
+  CLINICAL_STOP_KEYWORDS = /
+    (?:(?:и|но|а|мне|нам|and|but)\s+)?
+    (?:нуж(?:ен|н\p{L}*)|хоч\p{L}*|хотел\p{L}*|запи\p{L}*|подскаж\p{L}*|узна\p{L}*|можн\p{L}*|могу|можем|интересу\p{L}*|
+       в\s+филиал\p{L}*|филиал\p{L}*|в\s+клиник\p{L}*|клиник\p{L}*|к\s+врач\p{L}*|к\s+доктор\p{L}*|
+       на\s+узи|на\s+при[её]м|на\s+консультац|на\s+осмотр|на\s+анализ|керек|жазыл\p{L}*|жазың\p{L}*|
+       need\b|want\b|book\b|branch\b|clinic\b)
+  /xiu
+
+  HOME_CLAUSE_STOP = /(?=,?\s+#{CLINICAL_STOP_KEYWORDS}|[.!?\n;]|\z)/iu
+  HOME_CONTINUATION_STOP = /(?=(?:\A|,?\s+)#{CLINICAL_STOP_KEYWORDS}|[.!?;]|\z)/iu
+  HOME_ADDRESS_CONTINUATION = /\A(?:#{ADDRESS_ABBREV_DOT}|[^.!?;])*?#{HOME_CONTINUATION_STOP}/iu
 
   HOME_ADDRESS_LEAD = /
     (?:(?:я|мы|пациент|реб[её]нок)\s+)?
     (?:жив[уёеи]\p{L}*|прожива\p{L}*|прописан\p{L}*|нахож\p{L}*\s+по\s+адресу|выезд\s+на\s+дом|вызов\s+на\s+дом)|
+    (?<!\p{L})(?:по\s+)?прописк\p{L}*|
     (?:мой|наш|свой|домашн\p{L}*|личный|фактическ\p{L}*)\s+адрес\p{L}*|
-    адрес\p{L}*\s+(?:проживан\p{L}*|пациент\p{L}*|дома|доставки|выезда)|
+    адрес\p{L}*\s+(?:проживан\p{L}*|прописк\p{L}*|регистрац\p{L}*|пациент\p{L}*|дома|доставки|выезда)|
     (?:мекенжай\p{L}*|тұратын\s+(?:жер\p{L}*|мекенжай\p{L}*))|
     (?:(?:i|we)\s+live\s+(?:at|on|in)|(?:my|our|home|residential)\s+address(?:\s+is)?)
   /xiu
 
   HOME_ADDRESS_CLAUSE = /(?:#{HOME_ADDRESS_LEAD})(?:#{ADDRESS_ABBREV_DOT}|[^.!?\n;])*?#{HOME_CLAUSE_STOP}/iu
 
-  LABELED_ADDRESS_CLAUSE = /(?<!\p{L})(?:адрес|address)\s*:(?:#{ADDRESS_ABBREV_DOT}|[^.!?\n;])*?#{HOME_CLAUSE_STOP}/iu
+  LABELED_ADDRESS_CLAUSE = /
+    (?<!\p{L})(?:адрес|прописк\p{L}*|мекенжай\p{L}*|address)\s*:
+    (?:#{ADDRESS_ABBREV_DOT}|[^.!?\n;])*?#{HOME_CLAUSE_STOP}
+  /xiu
+
+  HOME_ADDRESS_INTRO_TAIL = /
+    (?:\A|[.!?\n;]\s*)
+    (?:(?:вот|это|ниже|у\s+меня|пишу|отправляю|скидываю|here(?:'s|\s+is)|this\s+is|below\s+is|міне)\s+){0,2}
+    (?:
+      (?:(?:мой|наш|свой|домашн\p{L}*|личный|фактическ\p{L}*)\s+){1,2}адрес\p{L}*(?:\s+(?:проживан\p{L}*|прописк\p{L}*|регистрац\p{L}*|дома))?|
+      адрес\p{L}*\s+(?:проживан\p{L}*|прописк\p{L}*|регистрац\p{L}*|пациент\p{L}*|дома|доставки|выезда)|
+      (?:по\s+)?прописк\p{L}*|
+      (?:(?:я|мы|пациент|реб[её]нок)\s+)?(?:жив[уёеи]\p{L}*|прожива\p{L}*|прописан\p{L}*|нахож\p{L}*)\s+по\s+адресу|
+      (?:(?:менің|біздің|тұратын)\s+)?мекенжай\p{L}*|
+      (?:(?:my|our|home|residential)\s+){1,2}address(?:\s+is)?
+    )
+    (?:\s+(?:такой|ниже|следующий|below|мынау|төменде))?
+    [\s:.,!—-]*\z
+  /xiu
 
   KK_HOME_ADDRESS_CLAUSE = /
     (?:\A|[.!?\n;,])\s*
     [^.!?\n;,]{0,80}?
-    (?:көшес\p{L}*|даңғыл\p{L}*|ықшам\s*аудан\p{L}*|мкр\.?|ул\.?|улиц\p{L}*|пр\.?|үй\p{L}*|пәтер\p{L}*)
+    (?:көшес\p{L}*|көш\.|даңғыл\p{L}*|даңғ\.|ықшам\s*аудан\p{L}*|мкр\.?|ул\.?|улиц\p{L}*|пр\.?|үй\p{L}*|пәтер\p{L}*)
     [^.!?\n;]{0,60}?
     \bтұрам\p{L}*
   /xiu
 
+  OPEN_QUOTE = '[«"“„\'‘‹]'
+  CLOSE_QUOTE = '[»"”‟\'’›]'
+  STREET_HONORIFIC = /(?:им\.?|имени|св\.?|свят\p{L}*|акад\.?|академик\p{L}*|проф\.?|профессор\p{L}*|д-ра\.?|д-р\.?|ат\.?|dr\.?|prof\.?|st\.?)/iu
+  QUOTED_STREET_NAME = /#{OPEN_QUOTE}\s*[\p{L}\p{N}.-]+(?:\s+[\p{L}\p{N}.-]+){0,4}\s*#{CLOSE_QUOTE}/iu
+  STREET_PREFIX = /
+    (?:ул\.?|улиц\p{L}*|пр-т\.?|просп\.?|проспект\p{L}*|пр\.?|бул\.?|б-р\.?|бульвар\p{L}*|
+       мкр-н\.?|мкр\.?|м-н\.?|микрорайон\p{L}*|пер\.?|переул\p{L}*|пл\.|площад\p{L}*|
+       наб\.|набережн\p{L}*|ш\.|шоссе|туп\.|тупик\p{L}*|жк|көш\.|даңғ\.)
+  /xiu
+
   CLINIC_CONTEXT_PREFIX = /
     (?:филиал\p{L}*|клиник\p{L}*|отделени\p{L}*|медцентр\p{L}*|центр\p{L}*|бөлімше\p{L}*|branch|clinic|location)
-    (?:\s+(?:на|в|по|по\s+адресу|у|at|on|in))?\s*\z
+    (?:\s+(?:на|в|по|по\s+адресу|у|at|on|in))?
+    (?:\s+#{STREET_PREFIX})?
+    (?:\s+#{STREET_HONORIFIC}){0,2}
+    \s*[:—-]?\s*\z
   /xiu
 
   CLINIC_KEYWORD_PATTERN = /\b(?:филиал\p{L}*|клиник\p{L}*|отделени\p{L}*|медцентр\p{L}*|бөлімше\p{L}*|branch|clinic)\b/iu
-  RESIDENTIAL_UNIT_PATTERN = /(?<!\p{L})(?:кв\.?|квартира|подъезд|под\.|этаж|эт\.|пәтер|apt\.?)\s*№?\s*\d/iu
+  RESIDENTIAL_UNIT_PATTERN = /(?<!\p{L})(?:кв\.?|квартир\p{L}*|подъезд\p{L}*|под\.|этаж\p{L}*|эт\.|пәтер\p{L}*|apt\.?|ap\.|flat)\s*№?\s*#?\s*\d/iu
 
-  UNIT_MARKER = %r{(?:дом|д\.?|корп\.?|стр\.?|кв\.?|квартира|подъезд|под\.|этаж|эт\.|пәтер|үй|apt\.?)\s*№?\s*\d+[\p{L}\d/-]*}iu
-  STRICT_UNIT_MARKER = %r{(?:дом|д\.|корп\.|стр\.|кв\.?|квартира|подъезд|под\.|этаж|эт\.|пәтер|үй|apt\.?)\s*№?\s*\d+[\p{L}\d/-]*}iu
+  UNIT_MARKER = %r{
+    (?<!\p{L})
+    (?:дом|д\.?|корп\.?|стр\.?|лит\.?|оф\.?|кв\.?|квартир\p{L}*|подъезд\p{L}*|под\.|этаж\p{L}*|эт\.|
+       пәтер\p{L}*|үй\p{L}*|apt\.?|ap\.|flat|bldg\.?|house)
+    \s*№?\s*\#?\s*\d+[\p{L}\d/-]*
+  }xiu
+
+  STRICT_UNIT_MARKER = %r{
+    (?<!\p{L})
+    (?:дом|д\.|корп\.?|стр\.|лит\.|кв\.?|квартир\p{L}*|подъезд\p{L}*|под\.|этаж\p{L}*|эт\.|
+       пәтер\p{L}*|үй\p{L}*|apt\.?|ap\.|flat|bldg\.?|house)
+    \s*№?\s*\#?\s*\d+[\p{L}\d/-]*
+  }xiu
 
   RESIDENTIAL_ADDRESS_SPAN = %r{
     (?<!\p{L})
-    (?:ул\.?|улиц\p{L}*|пр\.?|пр-т\.?|проспект\p{L}*|мкр\.?|микрорайон\p{L}*|пер\.?|переул\p{L}*|б-р\.?|бульвар\p{L}*|жк)
-    \s+[\p{L}\p{N}.-]+(?:\s+[\p{L}\p{N}.-]+){0,3}
+    #{STREET_PREFIX}
+    (?:\s+|(?<=\.)\s*)
+    (?:#{STREET_HONORIFIC}\s+){0,2}
+    (?:#{QUOTED_STREET_NAME}|[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,3})
     (?:
       (?:,?\s*#{UNIT_MARKER})+
       |
@@ -77,21 +132,31 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
 
   STREET_DOCTOR_SPAN = /
     (?<!\p{L})
-    (?:ул\.?|улиц\p{L}*|пр\.?|пр-т\.?|проспект\p{L}*|пер\.?|переул\p{L}*|бульвар\p{L}*)
-    \s+(?:врач\p{L}*|доктор\p{L}*|дәрігер\p{L}*|doctor|dr\.?)\s+[\p{L}-]+
+    #{STREET_PREFIX}
+    (?:\s+|(?<=\.)\s*)
+    (?:#{STREET_HONORIFIC}\s+){0,2}
+    #{OPEN_QUOTE}?\s*
+    (?:врач\p{L}*|доктор\p{L}*|дәрігер\p{L}*|doctor|dr\.?)\s+[\p{L}-]+
+    \s*#{CLOSE_QUOTE}?
   /xiu
 
   KK_STREET_ADDRESS_SPAN = %r{
     (?<!\p{L})
-    (?:[\p{L}-]+\s+){1,3}(?:көшес\p{L}*|даңғыл\p{L}*)
+    (?:#{QUOTED_STREET_NAME}\s+|(?:[\p{L}-]+\s+){1,3})
+    (?:(?:ат\.?|атындағы)\s+)?
+    (?:көшес\p{L}*|көш\.|даңғыл\p{L}*|даңғ\.)
     (?:(?:,?\s*№?\s*\d+[\p{L}\d/-]*(?:-?(?:үй|пәтер)\p{L}*)?)|(?:,?\s*(?:үй|пәтер|д\.?|кв\.?)\s*№?\s*\d+[\p{L}\d/-]*))*
   }xiu
 
   BARE_RESIDENTIAL_UNIT_SPAN = %r{
     (?:\A|[,;.!?\n:]\s*)
-    (?:[\p{L}-]+\s+){1,3}
-    (?:,?\s*№?\s*\d+[\p{L}\d/-]*\s*,?\s*)?
-    #{STRICT_UNIT_MARKER}
+    (?:#{STREET_HONORIFIC}\s+){0,2}
+    (?:#{QUOTED_STREET_NAME}|[\p{L}-]+(?:\s+[\p{L}-]+){0,3})
+    (?:
+      (?:,\s*|\s+)№?\s*\d+[\p{L}\d/-]*(?:,\s*|\s+)#{STRICT_UNIT_MARKER}
+      |
+      (?:,\s*|\s+)#{STRICT_UNIT_MARKER}
+    )
     (?:,?\s*#{STRICT_UNIT_MARKER})*
   }xiu
 
@@ -99,8 +164,8 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
     (?<!\p{L})
     \d+[\p{L}\d/-]*\s+(?:(?:dr\.?|doctor)\s+)?(?:[A-Za-z-]+\s+){1,3}
     (?:st\.?|street|ave\.?|avenue|rd\.?|road|blvd\.?|boulevard|ln\.?|lane)
-    (?:,?\s*(?:apt\.?|unit|suite|ste\.?|fl\.?|floor)\s*\#?\s*\d+[\p{L}\d/-]*)?
-    \b
+    (?:,?\s*(?:apt\.?|ap\.|flat|unit|suite|ste\.?|fl\.?|floor)\s*\#?\s*\d+[\p{L}\d/-]*)?
+    (?!\p{L})
   }xiu
 
   GENERIC_TOKENS = %w[
@@ -116,10 +181,16 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
   SOURCE_TAG_PREFIX = /\A(\[[^\]]+\]\s*)(.*)\z/
 
   class << self
-    def strip_home_addresses(text)
+    def home_address_intro?(text)
+      cleaned = text.to_s.squish
+      cleaned.present? && cleaned.match?(HOME_ADDRESS_INTRO_TAIL)
+    end
+
+    def strip_home_addresses(text, continuation: false)
       cleaned = text.to_s
       return '' if cleaned.blank?
 
+      cleaned = cleaned.sub(HOME_ADDRESS_CONTINUATION, ' ') if continuation
       cleaned = cleaned.gsub(HOME_ADDRESS_CLAUSE, ' ').gsub(KK_HOME_ADDRESS_CLAUSE, ' ')
       cleaned = strip_non_clinic_span(cleaned, LABELED_ADDRESS_CLAUSE)
       cleaned = strip_non_clinic_span(cleaned, RESIDENTIAL_ADDRESS_SPAN)

@@ -196,13 +196,22 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
   def incremental_or_full_state(older_messages, cached)
     if incremental_hit?(older_messages, cached)
-      delta = older_messages.drop(cached['older_count'].to_i)
+      cached_count = cached['older_count'].to_i
+      delta = older_messages.drop(cached_count)
       return cached if delta.empty?
 
+      delta = prepend_home_address_intro(delta, older_messages[cached_count - 1])
       build_state(older_messages, delta: delta, base_facts: cached['facts'])
     else
       build_state(older_messages, delta: older_messages, base_facts: {})
     end
+  end
+
+  def prepend_home_address_intro(delta, prior_entry)
+    return delta unless prior_entry && entry_role(prior_entry) == 'user'
+    return delta unless Captain::Conversation::ClinicBranchDirectory.home_address_intro?(entry_content_string(prior_entry))
+
+    [prior_entry, *delta]
   end
 
   def incremental_hit?(older_messages, cached)
