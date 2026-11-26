@@ -73,4 +73,23 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
     described_class.perform_now(newer.id, retry_count: described_class::MAX_REUSED_RETRIES)
     expect(newer.reload.shadow_training_prefetch_request_id).to be_nil
   end
+
+  it 'pins a prefetched draft when thanks follows two outgoing clinic messages ending in a confirmation prompt' do
+    create(:message, conversation: conversation, sender: user, message_type: :outgoing, content: 'Могу записать вас на четверг после обеда')
+    create(:message, conversation: conversation, sender: user, message_type: :outgoing, content: 'Подтвердите запись, пожалуйста')
+    reply = create(:message, conversation: conversation, sender: conversation.contact, content: 'Спасибо 👍')
+    service = instance_double(Captain::ReplySuggestion::StartService)
+
+    expect(Llm::DecisionChain).to receive(:decide).with(
+      hash_including(
+        question: hash_including(state: hash_including(last_clinic: 'Подтвердите запись, пожалуйста'))
+      )
+    ).once.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    expect(Captain::ReplySuggestion::StartService).to receive(:new).once.and_return(service)
+    result = Captain::ReplySuggestion::StartService::Result.new(:accepted, { suggestion_request_id: 'prefetch-two-out' })
+    expect(service).to receive(:perform).with(background: true, inbound_message: reply).and_return(result)
+
+    described_class.perform_now(reply.id)
+    expect(reply.reload.shadow_training_prefetch_request_id).to eq('prefetch-two-out')
+  end
 end

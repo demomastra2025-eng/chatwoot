@@ -13,9 +13,10 @@ class Captain::ShadowTraining::Decider
     спокойной\s+ночи|сау\s+болыңыз|сау\s+болыныз|аман\s+болыңыз|аман\s+болыныз|қайырлы\s+түн|кайырлы\s+тун|
     see\s+you|bye(?:\s+bye)?|goodbye|good\s+night))#{TRAILING_ACK}/ix
   THANKS_ONLY = /\A#{THANKS_PHRASE}#{TRAILING_ACK}/ix
-  CLINIC_ACTION_PROMPT = /[?？]|(?<![[:alpha:]])(?:назовит|напишит|уточнит|сообщит|пришлит|отправ|выберит|подскаж|
-    укажит|ответьт|дайте\s+знать|подтверд|раста|нақтыла|нактыла|хабарла|жібер|жибер|таңда|танда|көрсет|корсет|
-    жауап\s+бер|confirm|let\s+us\s+know|please)/ix
+  CLINIC_ACTION_PROMPT = /[?？]|(?<![[:alpha:]])(?:назовит|напишит|уточнит|сообщит|пришлит|отправ(?:ьте|ь(?![[:alpha:]])|ить)|
+    выберит|подскаж|укажит|ответьт|дайте\s+знать|подтверд(?:ит[еь]|и(?![[:alpha:]])|ьте)|
+    раста(?:ңыз|ныз|шы|у|(?![[:alpha:]]))|нақтыла|нактыла|хабарла|жібер|жибер|таңда|танда|көрсет|корсет|
+    жауап\s+бер|confirm(?![[:alpha:]])|let\s+us\s+know|please)/ix
   REACTION_TEXT = /\A(?:отреагировал(?:\(а\)|а)?\b|поставил(?:\(а\)|а)?\s+реакцию\b|понравилось\s+сообщение\b|
                      reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау)[.!?\s]*\z)/ix
   SPAM_OR_LINK = %r{https?://|www\.|\b(?:t\.me|wa\.me|bit\.ly|vk\.cc)/\S+|
@@ -123,7 +124,7 @@ class Captain::ShadowTraining::Decider
     conversation = message.respond_to?(:conversation) ? message.conversation : nil
     return unless conversation && message.id.present?
 
-    conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).order(id: :desc).first
+    conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).reorder(id: :desc).first
   end
 
   def self.non_substantive_prefilter?(message, text)

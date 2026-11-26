@@ -141,6 +141,7 @@ RSpec.describe Captain::ShadowTraining::Decider do
       ['Могу вас записать завтра на 14:00.', ['Хорошо, спасибо 👍']],
       ['Назовите удобное для вас время. Можем принять завтра в 14:00.', ['Хорошо']],
       ['Подтвердите запись, пожалуйста', ['Спасибо']],
+      ['Жазбаны растаңыз', ['Рахмет']],
       ['Какой день удобен?', ['Спасибо']]
     ]
     replies = scenarios.flat_map do |clinic_prompt, patient_replies|
@@ -204,5 +205,41 @@ RSpec.describe Captain::ShadowTraining::Decider do
     clinic_message.update!(content: 'Подтвердите запись на завтра в 14:00.')
     expect(Llm::DecisionChain).to receive(:decide).once.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
     expect(described_class.substantive?(reply)).to be(true)
+  end
+
+  it 'uses the latest outgoing clinic message (not the earliest) for prefilter and classifier context' do
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    create(:message, conversation: conversation, message_type: :outgoing, content: 'Могу записать вас на четверг после обеда')
+    create(:message, conversation: conversation, message_type: :outgoing, content: 'Подтвердите запись, пожалуйста')
+    replies = ['Спасибо 👍', 'Спасибо', 'Хорошо'].map { |text| create(:message, conversation: conversation, content: text) }
+
+    expect(Llm::DecisionChain).to receive(:decide).with(
+      hash_including(
+        question: hash_including(state: hash_including(last_clinic: 'Подтвердите запись, пожалуйста'))
+      )
+    ).exactly(replies.size).times.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+
+    replies.each do |reply|
+      expect(described_class.substantive?(reply)).to be(true)
+    end
+  end
+
+  it 'filters pure thanks after past-tense clinic confirmations without LLM' do
+    account = create(:account)
+    completed_pairs = [
+      ['Мы подтвердили вашу запись', 'Спасибо'],
+      ['Жазбаңызды растадық', 'Рахмет'],
+      ['We confirmed your appointment', 'Thanks'],
+      ['Мы отправили вам результаты', 'Спасибо']
+    ]
+    completed_replies = completed_pairs.map do |clinic_text, patient_text|
+      conv = create(:conversation, account: account)
+      create(:message, conversation: conv, message_type: :outgoing, content: clinic_text)
+      create(:message, conversation: conv, content: patient_text)
+    end
+
+    expect(Llm::DecisionChain).not_to receive(:decide)
+    completed_replies.each { |reply| expect(described_class.substantive?(reply)).to be(false) }
   end
 end
