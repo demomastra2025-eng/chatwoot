@@ -1,0 +1,352 @@
+require 'rails_helper'
+
+describe Whatsapp::Providers::WhatsappCloudService do
+  subject(:service) { described_class.new(whatsapp_channel: whatsapp_channel) }
+
+  let(:api_version) { 'v25.0' }
+  let(:channel_token) { 'EAAB-secret-cloud-token-996' }
+  let(:channel_phone) { '+77015550199' }
+  let(:recipient_phone) { '+77015550101' }
+  let(:whatsapp_channel) do
+    create(
+      :channel_whatsapp,
+      phone_number: channel_phone,
+      provider: 'whatsapp_cloud',
+      provider_config: {
+        'api_key' => channel_token,
+        'phone_number_id' => '123456789',
+        'business_account_id' => '987654321'
+      },
+      validate_provider_config: false,
+      sync_templates: false
+    ).tap do |channel|
+      channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+        :provider_config,
+        channel.provider_config.merge('api_key' => channel_token, 'phone_number_id' => '123456789', 'business_account_id' => '987654321')
+      )
+    end
+  end
+  let(:conversation) { create(:conversation, inbox: whatsapp_channel.inbox) }
+  let(:message) do
+    create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+  end
+  let(:response_headers) { { 'Content-Type' => 'application/json' } }
+  let(:whatsapp_response) { { messages: [{ id: 'wamid.audio.1' }] } }
+  let(:media_url) { "https://graph.facebook.com/#{api_version}/123456789/media" }
+  let(:messages_url) { "https://graph.facebook.com/#{api_version}/123456789/messages" }
+  let(:ogg_opus_bytes) { "OggS\x00\x02#{"\x00" * 22}OpusHead#{"\x00" * 11}".b }
+
+  before do
+    allow(GlobalConfigService).to receive(:load).with('WHATSAPP_API_VERSION', 'v25.0').and_return(api_version)
+    allow(GlobalConfigService).to receive(:load).with('WHATSAPP_APP_SECRET', '').and_return('')
+    stub_request(:get, "https://graph.facebook.com/#{api_version}/987654321/message_templates")
+  end
+
+  def attach_audio(io:, filename:, content_type:, identify: true, persisted_content_type: nil)
+    attachment = message.attachments.new(account_id: message.account_id, file_type: :audio)
+    attachment.file.attach(io: io, filename: filename, content_type: content_type, identify: identify)
+    attachment.save!
+    attachment.file.blob.update_column(:content_type, persisted_content_type) if persisted_content_type.present? # rubocop:disable Rails/SkipsModelValidations
+    attachment
+  end
+
+  describe 'outbound Ogg/Opus audio normalization' do
+    it 'uploads newly attached Ogg/Opus voice notes stored as audio/opus with audio/ogg MIME and sends by media id' do
+      attachment = attach_audio(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      expect(attachment.file.blob.reload.content_type).to eq('audio/opus')
+
+      upload_request = stub_request(:post, media_url)
+                       .with do |req|
+                         body = req.body.to_s
+                         req.headers['Authorization'] == "Bearer #{channel_token}" &&
+                           body.include?('name="messaging_product"') &&
+                           body.include?('whatsapp') &&
+                           body.include?('name="type"') &&
+                           body.include?('audio/ogg') &&
+                           body.include?('filename="voice.ogg"') &&
+                           body.include?('Content-Type: audio/ogg') &&
+                           body.exclude?('audio/opus')
+                       end
+                       .to_return(status: 200, body: { id: 'media_ogg_123' }.to_json, headers: response_headers)
+
+      message_request = stub_request(:post, messages_url)
+                        .with(
+                          body: {
+                            messaging_product: 'whatsapp',
+                            recipient_type: 'individual',
+                            to: recipient_phone,
+                            audio: { id: 'media_ogg_123' },
+                            type: 'audio'
+                          }.to_json
+                        )
+                        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(upload_request).to have_been_requested.once
+      expect(message_request).to have_been_requested.once
+    end
+
+    it 'normalizes existing PostgreSQL blobs already stored with content_type audio/opus' do
+      attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'legacy-voice.ogg',
+        content_type: 'audio/opus',
+        identify: false,
+        persisted_content_type: 'audio/opus'
+      )
+
+      upload_request = stub_request(:post, media_url)
+                       .with { |req| req.body.to_s.include?('Content-Type: audio/ogg') && req.body.to_s.exclude?('audio/opus') }
+                       .to_return(status: 200, body: { id: 'media_legacy_456' }.to_json, headers: response_headers)
+      message_request = stub_request(:post, messages_url)
+                        .with(body: hash_including(type: 'audio', audio: { 'id' => 'media_legacy_456' }))
+                        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(upload_request).to have_been_requested.once
+      expect(message_request).to have_been_requested.once
+    end
+
+    it 'normalizes audio/opus; codecs=opus with OggS header to audio/ogg' do
+      attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'voice.ogg',
+        content_type: 'audio/opus; codecs=opus',
+        identify: false,
+        persisted_content_type: 'audio/opus; codecs=opus'
+      )
+
+      upload_request = stub_request(:post, media_url)
+                       .with { |req| req.body.to_s.include?('Content-Type: audio/ogg') && req.body.to_s.exclude?('audio/opus') }
+                       .to_return(status: 200, body: { id: 'media_codecs_1' }.to_json, headers: response_headers)
+      stub_request(:post, messages_url)
+        .with(body: hash_including(type: 'audio', audio: { 'id' => 'media_codecs_1' }))
+        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(upload_request).to have_been_requested.once
+    end
+
+    it 'normalizes application/ogg audio attachments to audio/ogg' do
+      attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'voice.ogg',
+        content_type: 'application/ogg',
+        identify: false,
+        persisted_content_type: 'application/ogg'
+      )
+
+      upload_request = stub_request(:post, media_url)
+                       .with { |req| req.body.to_s.include?('Content-Type: audio/ogg') && req.body.to_s.exclude?('application/ogg') }
+                       .to_return(status: 200, body: { id: 'media_app_ogg_1' }.to_json, headers: response_headers)
+      stub_request(:post, messages_url)
+        .with(body: hash_including(type: 'audio', audio: { 'id' => 'media_app_ogg_1' }))
+        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(upload_request).to have_been_requested.once
+    end
+
+    it 'normalizes audio/ogg; codecs=opus to clean audio/ogg' do
+      attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'voice.ogg',
+        content_type: 'audio/ogg; codecs=opus',
+        identify: false,
+        persisted_content_type: 'audio/ogg; codecs=opus'
+      )
+
+      upload_request = stub_request(:post, media_url)
+                       .with { |req| req.body.to_s.include?('Content-Type: audio/ogg') && req.body.to_s.exclude?('codecs=opus') }
+                       .to_return(status: 200, body: { id: 'media_ogg_param_1' }.to_json, headers: response_headers)
+      stub_request(:post, messages_url)
+        .with(body: hash_including(type: 'audio', audio: { 'id' => 'media_ogg_param_1' }))
+        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(upload_request).to have_been_requested.once
+    end
+
+    it 'appends .ogg filename when OggS audio/opus blob has no extension' do
+      attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'ptt-voice',
+        content_type: 'audio/opus',
+        identify: false,
+        persisted_content_type: 'audio/opus'
+      )
+
+      upload_request = stub_request(:post, media_url)
+                       .with do |req|
+                         body = req.body.to_s
+                         body.include?('filename="ptt-voice.ogg"') && body.include?('Content-Type: audio/ogg')
+                       end
+                       .to_return(status: 200, body: { id: 'media_no_ext_1' }.to_json, headers: response_headers)
+      stub_request(:post, messages_url)
+        .with(body: hash_including(type: 'audio', audio: { 'id' => 'media_no_ext_1' }))
+        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(upload_request).to have_been_requested.once
+    end
+
+    it 'keeps audio/mpeg (.mp3) delivery unchanged via link without calling /media' do
+      attach_audio(
+        io: Rails.public_path.join('audio/widget/ding.mp3').open,
+        filename: 'voice.mp3',
+        content_type: 'audio/mpeg'
+      )
+
+      message_request = stub_request(:post, messages_url)
+                        .with(body: hash_including(type: 'audio', audio: WebMock::API.hash_including(link: anything)))
+                        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(a_request(:post, media_url)).not_to have_been_made
+      expect(message_request).to have_been_requested.once
+    end
+
+    it 'keeps already-normal audio/ogg delivery unchanged via link without calling /media' do
+      attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'voice.ogg',
+        content_type: 'audio/ogg',
+        identify: false,
+        persisted_content_type: 'audio/ogg'
+      )
+
+      message_request = stub_request(:post, messages_url)
+                        .with(body: hash_including(type: 'audio', audio: WebMock::API.hash_including(link: anything)))
+                        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(a_request(:post, media_url)).not_to have_been_made
+      expect(message_request).to have_been_requested.once
+    end
+
+    it 'does not relabel non-Ogg raw .opus files as audio/ogg' do
+      attach_audio(
+        io: StringIO.new("RAWOPUS\x01\x02\x03\x04".b),
+        filename: 'raw.opus',
+        content_type: 'audio/opus',
+        identify: false,
+        persisted_content_type: 'audio/opus'
+      )
+
+      message_request = stub_request(:post, messages_url)
+                        .with(body: hash_including(type: 'audio', audio: WebMock::API.hash_including(link: anything)))
+                        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(a_request(:post, media_url)).not_to have_been_made
+      expect(message_request).to have_been_requested.once
+    end
+
+    it 'falls back to link delivery when the audio blob file is missing from storage' do
+      attachment = attach_audio(
+        io: StringIO.new(ogg_opus_bytes),
+        filename: 'voice.ogg',
+        content_type: 'audio/opus',
+        identify: false,
+        persisted_content_type: 'audio/opus'
+      )
+      allow(attachment.file.blob).to receive(:open).and_raise(ActiveStorage::FileNotFoundError, 'missing')
+      allow(Rails.logger).to receive(:warn)
+
+      message_request = stub_request(:post, messages_url)
+                        .with(body: hash_including(type: 'audio', audio: WebMock::API.hash_including(link: anything)))
+                        .to_return(status: 200, body: whatsapp_response.to_json, headers: response_headers)
+
+      expect(service.send_message(recipient_phone, message)).to eq('wamid.audio.1')
+      expect(a_request(:post, media_url)).not_to have_been_made
+      expect(message_request).to have_been_requested.once
+      expect(Rails.logger).to have_received(:warn).with(a_string_including('audio blob unavailable'))
+    end
+
+    it 'fails the message and logs 131053 error_data details cleanly when /media upload returns an error' do
+      attach_audio(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      error_body = {
+        error: {
+          message: "Media upload error for #{recipient_phone} with Bearer #{channel_token}",
+          type: 'OAuthException',
+          code: 131_053,
+          error_subcode: 2_494_055,
+          error_data: {
+            details: "Unsupported Audio mime type audio/opus for #{channel_phone} token=#{channel_token}"
+          }
+        }
+      }
+      stub_request(:post, media_url).to_return(status: 400, body: error_body.to_json, headers: response_headers)
+
+      log_lines = []
+      allow(Rails.logger).to receive(:error) { |line| log_lines << line }
+
+      expect(service.send_message(recipient_phone, message)).to be_nil
+      expect(a_request(:post, messages_url)).not_to have_been_made
+      expect(message.reload.status).to eq('failed')
+      expect(message.external_error).to include('Media upload error')
+
+      combined_log = log_lines.join("\n")
+      expect(combined_log).to include('code=131053', 'error_subcode=2494055', 'Unsupported Audio mime type audio/opus')
+      expect(combined_log).not_to include(channel_token, recipient_phone, channel_phone)
+    end
+
+    it 'marks message failed when /media returns 200 without an id' do
+      attach_audio(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      stub_request(:post, media_url).to_return(status: 200, body: {}.to_json, headers: response_headers)
+      allow(Rails.logger).to receive(:error)
+
+      expect(service.send_message(recipient_phone, message)).to be_nil
+      expect(a_request(:post, messages_url)).not_to have_been_made
+      expect(message.reload).to have_attributes(
+        status: 'failed',
+        external_error: 'WhatsApp media upload did not return a media id'
+      )
+    end
+
+    it 'marks message failed and logs sanitized error on /media upload timeout' do
+      attach_audio(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      stub_request(:post, media_url).to_raise(Net::ReadTimeout.new("timeout for #{recipient_phone} Bearer #{channel_token}"))
+
+      log_lines = []
+      allow(Rails.logger).to receive(:error) { |line| log_lines << line }
+
+      expect(service.send_message(recipient_phone, message)).to be_nil
+      expect(a_request(:post, messages_url)).not_to have_been_made
+      expect(message.reload).to have_attributes(
+        status: 'failed',
+        external_error: 'WhatsApp media upload failed: Net::ReadTimeout'
+      )
+      expect(log_lines.join).not_to include(channel_token, recipient_phone)
+    end
+  end
+
+  describe '131053 error_data logging on /messages responses' do
+    it 'logs non-sensitive code, subcode, type, message, and error_data details without leaking tokens or phone numbers' do
+      message.update!(content: 'hello')
+      error_body = {
+        error: {
+          message: "Media upload error for +77015550101 using Bearer #{channel_token}",
+          type: 'OAuthException',
+          code: 131_053,
+          error_subcode: 2_494_055,
+          error_data: {
+            details: "Audio file uploaded with mimetype as audio/opus for 77015550101 api_key=#{channel_token}"
+          }
+        }
+      }
+      stub_request(:post, messages_url).to_return(status: 400, body: error_body.to_json, headers: response_headers)
+
+      log_lines = []
+      allow(Rails.logger).to receive(:error) { |line| log_lines << line }
+
+      expect(service.send_message(recipient_phone, message)).to be_nil
+      combined_log = log_lines.join("\n")
+      expect(combined_log).to include('code=131053')
+      expect(combined_log).to include('error_subcode=2494055')
+      expect(combined_log).to include('type="OAuthException"')
+      expect(combined_log).to include('Audio file uploaded with mimetype as audio/opus')
+      expect(combined_log).not_to include(channel_token, '+77015550101', '77015550101')
+    end
+  end
+end

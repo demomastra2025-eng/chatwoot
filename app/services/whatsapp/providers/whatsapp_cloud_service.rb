@@ -15,6 +15,9 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   ].freeze
   COEXISTENCE_THROUGHPUT_LIMIT = 20
   COEXISTENCE_THROTTLE_KEY = 'whatsapp_cloud_coexistence_throttled'.freeze
+  OGG_MAGIC_BYTES = 'OggS'.b.freeze
+  NORMALIZED_OGG_MIME_TYPE = 'audio/ogg'.freeze
+  OGG_MEDIA_UPLOAD_BASE_MIMES = %w[audio/opus application/ogg].freeze
   TRANSIENT_SEND_RETRY_KEYS = [
     TRANSIENT_SEND_RETRY_COUNT_KEY,
     TRANSIENT_SEND_RETRY_ERROR_CODE_KEY,
@@ -354,8 +357,23 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     schedule_transient_send_retry!(message, error, retry_delay)
   end
 
+  def log_provider_error(response, message = nil)
+    error = provider_error(response)
+    context = { event: 'api_error', message_id: message&.id }
+    formatted = Whatsapp::CloudErrorLogFormatter.format(error: error, channel: whatsapp_channel, context: context)
+    Rails.logger.error(
+      formatted.presence || Whatsapp::CloudErrorLogFormatter.format_fallback(response.body, channel: whatsapp_channel, context: context)
+    )
+  end
+
   def provider_error(response)
-    Channel::Whatsapp.normalize_provider_error(response.parsed_response)
+    parsed = response.parsed_response
+    return {} unless parsed.is_a?(Hash)
+
+    raw_error = parsed['error'] || parsed[:error]
+    return {} if raw_error.present? && !raw_error.is_a?(Hash)
+
+    Channel::Whatsapp.normalize_provider_error(parsed)
   end
 
   def transient_send_retry_delay(error, message)
@@ -501,16 +519,127 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   def send_attachment_message(phone_number, message)
     attachment = message.attachments.first
     type = %w[image audio video].include?(attachment.file_type) ? attachment.file_type : 'document'
-    type_content = { link: attachment.download_url }
-    type_content['caption'] = message.outgoing_content unless %w[audio sticker].include?(type)
-    type_content['filename'] = attachment.file.filename if type == 'document'
+    type_content = build_attachment_type_content(attachment, type, message)
+    return if type_content.nil?
+
     body = outbound_message_body(phone_number, type, type_content, context: whatsapp_reply_context(message))
     post_message(body, message)
   end
 
+  def build_attachment_type_content(attachment, type, message)
+    type_content = attachment_media_reference(attachment, type, message)
+    return if type_content.nil?
+
+    type_content['caption'] = message.outgoing_content unless %w[audio sticker].include?(type)
+    type_content['filename'] = attachment.file.filename if type == 'document'
+    type_content
+  end
+
+  def attachment_media_reference(attachment, type, message)
+    return { link: attachment.download_url } unless type == 'audio' && ogg_audio_upload_candidate?(attachment)
+
+    upload_result = upload_normalized_ogg_audio(attachment, message)
+    return { id: upload_result[:media_id] } if upload_result[:status] == :uploaded
+    return { link: attachment.download_url } if upload_result[:status] == :skip
+
+    nil
+  end
+
+  def ogg_audio_upload_candidate?(attachment)
+    return false unless attachment&.file&.attached?
+
+    raw_mime = attachment.file.blob.content_type.to_s.strip.downcase
+    return false if raw_mime.blank? || raw_mime == NORMALIZED_OGG_MIME_TYPE
+
+    base_mime = raw_mime.split(';').first.to_s.strip
+    base_mime == NORMALIZED_OGG_MIME_TYPE || OGG_MEDIA_UPLOAD_BASE_MIMES.include?(base_mime)
+  end
+
+  def upload_normalized_ogg_audio(attachment, message)
+    blob = attachment.file.blob
+    base_mime = blob.content_type.to_s.strip.downcase.split(';').first.to_s.strip
+
+    blob.open do |file|
+      return { status: :skip } unless ogg_upload_allowed_for_file?(file, base_mime)
+
+      response = post_ogg_audio_media(file, normalized_ogg_filename(blob.filename.to_s))
+      process_media_upload_response(response, message)
+    end
+  rescue ActiveStorage::FileNotFoundError => e
+    Rails.logger.warn("[WHATSAPP_CLOUD] audio blob unavailable for Ogg media upload message_id=#{message&.id} error=#{e.class}")
+    { status: :skip }
+  rescue Timeout::Error, EOFError, Errno::ECONNRESET, Errno::ETIMEDOUT => e
+    handle_media_upload_exception(message, e)
+    { status: :failed }
+  end
+
+  def ogg_upload_allowed_for_file?(file, base_mime)
+    file.binmode
+    magic = file.read(4).to_s.b
+    file.rewind
+    return true if magic == OGG_MAGIC_BYTES
+
+    base_mime != 'audio/opus'
+  end
+
+  def normalized_ogg_filename(raw_filename)
+    basename = File.basename(raw_filename.to_s.strip)
+    return 'audio.ogg' if basename.blank?
+
+    stem = basename.sub(/\.[^.]+\z/, '')
+    stem = 'audio' if stem.blank?
+    "#{stem}.ogg"
+  end
+
+  def post_ogg_audio_media(file, filename)
+    upload_file = ActionDispatch::Http::UploadedFile.new(
+      tempfile: file,
+      filename: filename,
+      type: NORMALIZED_OGG_MIME_TYPE
+    )
+    HTTParty.post(
+      "#{phone_id_path}/media",
+      headers: { 'Authorization' => "Bearer #{whatsapp_channel.provider_config['api_key']}" },
+      query: graph_api_query,
+      multipart: true,
+      stream_body: false,
+      body: {
+        messaging_product: 'whatsapp',
+        type: NORMALIZED_OGG_MIME_TYPE,
+        file: upload_file
+      },
+      timeout: media_upload_timeout
+    )
+  end
+
+  def media_upload_timeout
+    [request_timeout, ENV.fetch('WHATSAPP_CLOUD_MEDIA_UPLOAD_TIMEOUT', 60).to_i].max
+  end
+
+  def process_media_upload_response(response, message)
+    parsed = response.parsed_response.is_a?(Hash) ? response.parsed_response : {}
+    if response.success? && parsed['error'].blank?
+      media_id = parsed['id'].presence
+      return { status: :uploaded, media_id: media_id } if media_id.present?
+
+      log_provider_error(response, message)
+      message&.update!(status: :failed, external_error: 'WhatsApp media upload did not return a media id')
+    else
+      handle_error(response, message)
+    end
+    { status: :failed }
+  end
+
+  def handle_media_upload_exception(message, error)
+    safe_message = Whatsapp::CloudErrorLogFormatter.sanitize_text(error.message, channel: whatsapp_channel)
+    Rails.logger.error("[WHATSAPP_CLOUD] media_upload_exception message_id=#{message&.id} error=#{error.class} details=#{safe_message.inspect}")
+    message&.update!(status: :failed, external_error: "WhatsApp media upload failed: #{error.class}")
+  end
+
   def error_message(response)
     # https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes/#sample-response
-    response.parsed_response&.dig('error', 'message')
+    error = provider_error(response)
+    error['message'].presence || error.dig('error_data', 'details').presence
   end
 
   def template_body_parameters(template_info)

@@ -48,6 +48,21 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     status_payload = @processed_params[:statuses]&.first
     status_payload[:status] = 'read' if status_payload&.[](:status) == 'played'
     super
+    log_failed_status_error(status_payload)
+  end
+
+  def log_failed_status_error(status_payload)
+    return unless status_payload.is_a?(Hash) && status_payload[:status].to_s == 'failed'
+
+    error = Array(status_payload[:errors]).first
+    return unless error.is_a?(Hash)
+
+    formatted = Whatsapp::CloudErrorLogFormatter.format(
+      error: error,
+      channel: inbox.channel,
+      context: { event: 'delivery_status_failed', inbox_id: inbox.id, message_id: @message&.id }
+    )
+    Rails.logger.warn(formatted) if formatted.present?
   end
 
   def after_message_persisted(message)

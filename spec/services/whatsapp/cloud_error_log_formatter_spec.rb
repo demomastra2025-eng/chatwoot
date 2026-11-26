@@ -1,0 +1,103 @@
+require 'rails_helper'
+
+describe Whatsapp::CloudErrorLogFormatter do
+  let(:channel_token) { 'EAAB-webhook-secret-token-996' }
+  let(:channel_phone) { '+77015550188' }
+  let(:whatsapp_channel) do
+    create(
+      :channel_whatsapp,
+      phone_number: channel_phone,
+      provider: 'whatsapp_cloud',
+      provider_config: {
+        'api_key' => channel_token,
+        'phone_number_id' => '123456789',
+        'business_account_id' => '987654321'
+      },
+      validate_provider_config: false,
+      sync_templates: false
+    ).tap do |channel|
+      channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+        :provider_config,
+        channel.provider_config.merge('api_key' => channel_token, 'phone_number_id' => '123456789', 'business_account_id' => '987654321')
+      )
+    end
+  end
+
+  describe '.format' do
+    it 'formats non-sensitive Meta error metadata including error_data details while redacting secrets and phones' do
+      formatted = described_class.format(
+        error: {
+          code: 131_053,
+          error_subcode: 2_494_055,
+          type: 'OAuthException',
+          title: 'Media upload error',
+          message: "Failed for +77015550101 Bearer #{channel_token}",
+          error_data: {
+            details: "Unsupported Audio mime type audio/opus for 77015550101 (#{channel_phone})"
+          }
+        },
+        channel: whatsapp_channel,
+        context: { event: 'api_error', message_id: 42 }
+      )
+
+      expect(formatted).to include(
+        '[WHATSAPP_CLOUD] api_error message_id=42',
+        'code=131053',
+        'error_subcode=2494055',
+        'type="OAuthException"',
+        'title="Media upload error"',
+        'Unsupported Audio mime type audio/opus'
+      )
+      expect(formatted).not_to include(channel_token, '+77015550101', '77015550101', channel_phone)
+    end
+  end
+
+  describe 'IncomingMessageWhatsappCloudService failed status webhook logging' do
+    let(:conversation) { create(:conversation, inbox: whatsapp_channel.inbox) }
+    let!(:message) do
+      create(:message, conversation: conversation, inbox: whatsapp_channel.inbox, message_type: :outgoing, source_id: 'wamid.failed.131053')
+    end
+
+    it 'logs 131053 error_data details without leaking recipient_id or channel secrets' do
+      params = {
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  statuses: [
+                    {
+                      id: 'wamid.failed.131053',
+                      status: 'failed',
+                      recipient_id: '77015550101',
+                      errors: [
+                        {
+                          code: 131_053,
+                          title: 'Media upload error',
+                          message: 'Media upload error',
+                          error_data: {
+                            details: "Audio file uploaded with mimetype as audio/opus for 77015550101 Bearer #{channel_token}"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }.with_indifferent_access
+
+      log_lines = []
+      allow(Rails.logger).to receive(:warn) { |line| log_lines << line }
+
+      Whatsapp::IncomingMessageWhatsappCloudService.new(inbox: whatsapp_channel.inbox, params: params).perform
+
+      expect(message.reload).to have_attributes(status: 'failed', external_error: '131053: Media upload error')
+      combined_log = log_lines.join("\n")
+      expect(combined_log).to include('delivery_status_failed', 'code=131053', 'Audio file uploaded with mimetype as audio/opus')
+      expect(combined_log).not_to include('77015550101', channel_token, channel_phone)
+    end
+  end
+end
