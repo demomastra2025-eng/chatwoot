@@ -2,15 +2,16 @@
 
 require 'digest'
 
-class Captain::Conversation::ContextMemory
+class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
   DEFAULT_RECENT_VERBATIM_MESSAGES = 8
-  MIN_RECENT_VERBATIM_MESSAGES = 6
-  MAX_RECENT_VERBATIM_MESSAGES = 12
-  PRIOR_CONVERSATIONS_LIMIT = 3
-  PRIOR_MESSAGES_PER_CONVERSATION = 16
-  PRIOR_LOOKBACK_DAYS = 90
+  MIN_RECENT_VERBATIM_MESSAGES = 4
+  MAX_RECENT_VERBATIM_MESSAGES = 20
   CACHE_TTL = 24.hours.to_i
-  CACHE_KEY_PREFIX = 'captain:context_memory:v1'
+  CACHE_KEY_PREFIX = 'captain:context_memory:v2'
+  PRIOR_CONVERSATIONS_LIMIT = 3
+  PRIOR_CANDIDATE_SCAN_MULTIPLIER = 4
+  PRIOR_MESSAGES_PER_CONVERSATION = 8
+  PRIOR_LOOKBACK_DAYS = 90
 
   Result = Struct.new(:fact_card, :rolling_summary, :recent_messages, :prompt_text, :compressed_count, keyword_init: true)
 
@@ -22,35 +23,48 @@ class Captain::Conversation::ContextMemory
       raw.clamp(MIN_RECENT_VERBATIM_MESSAGES, MAX_RECENT_VERBATIM_MESSAGES)
     end
 
-    def assemble(history:, conversation: nil, recent_limit: nil, cutoff_at: nil, include_prior_contact: true, use_cache: true) # rubocop:disable Metrics/ParameterLists
+    def assemble(history:, conversation: nil, recent_limit: nil, cutoff_at: nil, include_prior_contact: true, use_cache: true, # rubocop:disable Metrics/ParameterLists
+                 user: nil, account_user: nil, require_user_authorization: false)
       new(history: history, conversation: conversation, recent_limit: recent_limit,
-          cutoff_at: cutoff_at, include_prior_contact: include_prior_contact, use_cache: use_cache).assemble
+          cutoff_at: cutoff_at, include_prior_contact: include_prior_contact, use_cache: use_cache,
+          user: user, account_user: account_user, require_user_authorization: require_user_authorization).assemble
     end
 
-    def assemble_for_run(history:, conversation: nil, request_id: nil, cutoff_at: nil)
+    def assemble_for_run(history:, conversation: nil, request_id: nil, cutoff_at: nil, # rubocop:disable Metrics/ParameterLists
+                         user: nil, account_user: nil, require_user_authorization: false)
       cutoff = request_id.present? && Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)&.fetch('history_cutoff', false) == true
       assemble(history: history, conversation: conversation, cutoff_at: cutoff_at,
-               recent_limit: [recent_verbatim_limit - 1, 1].max, include_prior_contact: conversation.present?, use_cache: !cutoff)
+               recent_limit: [recent_verbatim_limit - 1, 1].max, include_prior_contact: conversation.present?, use_cache: !cutoff,
+               user: user, account_user: account_user, require_user_authorization: require_user_authorization)
     rescue StandardError => e
       Rails.logger.warn("[CAPTAIN][ContextMemory] skipped: #{e.class}")
       nil
     end
   end
 
-  def initialize(history:, conversation: nil, recent_limit: nil, cutoff_at: nil, include_prior_contact: true, use_cache: true) # rubocop:disable Metrics/ParameterLists
+  def initialize(history:, conversation: nil, recent_limit: nil, cutoff_at: nil, include_prior_contact: true, use_cache: true, # rubocop:disable Metrics/ParameterLists
+                 user: nil, account_user: nil, require_user_authorization: false)
     @history = Array(history)
     @conversation = conversation
     @recent_limit = (recent_limit || self.class.recent_verbatim_limit).to_i.clamp(1, MAX_RECENT_VERBATIM_MESSAGES)
     @cutoff_at = cutoff_at
     @include_prior_contact = include_prior_contact
     @use_cache = use_cache
+    @user = user || Current.user
+    @account_user = account_user || (Current.account_user if @user && Current.user&.id == @user.id)
+    @require_user_authorization = require_user_authorization
   end
 
   def assemble
     older_messages, recent_messages = split_history
     older_state = compress_older_messages(older_messages)
     prior_entries = @include_prior_contact ? prior_contact_entries : []
-    merged_facts = Captain::Conversation::FactCardExtractor.extract_facts(prior_entries, existing_facts: older_state['facts'])
+    merged_facts = Captain::Conversation::FactCardExtractor.extract_facts(
+      prior_entries,
+      existing_facts: older_state['facts'],
+      account_id: @conversation&.account_id,
+      conversation: @conversation
+    )
     fact_card = Captain::Conversation::FactCardExtractor.render_fact_card(merged_facts)
     rolling_summary = Captain::Conversation::FactCardExtractor.render_rolling_summary(older_state['summary_lines'])
 
@@ -73,7 +87,14 @@ class Captain::Conversation::ContextMemory
     return [[], @history] if keep_count >= @history.size
 
     split_index = @history.size - keep_count
-    [@history.first(split_index), @history.drop(split_index)]
+    older_candidates = @history.first(split_index)
+    recent_tail = @history.drop(split_index)
+    protected_older, compressible_older = older_candidates.partition { |entry| protected_entry?(entry) }
+    [compressible_older, protected_older + recent_tail]
+  end
+
+  def protected_entry?(entry)
+    entry.is_a?(Hash) && (entry[:protected] == true || entry['protected'] == true)
   end
 
   def trailing_unanswered_user_count
@@ -113,8 +134,12 @@ class Captain::Conversation::ContextMemory
     {
       'older_count' => older_messages.size,
       'prefix_digest' => prefix_digest(older_messages),
-      'facts' => Captain::Conversation::FactCardExtractor.extract_facts(delta, existing_facts: base_facts),
-      'summary_lines' => Captain::Conversation::FactCardExtractor.summarize_turns(delta, existing_lines: base_lines)
+      'facts' => Captain::Conversation::FactCardExtractor.extract_facts(
+        delta, existing_facts: base_facts, account_id: @conversation&.account_id, conversation: @conversation
+      ),
+      'summary_lines' => Captain::Conversation::FactCardExtractor.summarize_turns(
+        delta, existing_lines: base_lines, account_id: @conversation&.account_id, conversation: @conversation
+      )
     }
   end
 
@@ -143,12 +168,7 @@ class Captain::Conversation::ContextMemory
   end
 
   def prior_conversation_entries
-    prior_ids = Conversation.where(account_id: @conversation.account_id, contact_id: @conversation.contact_id)
-                            .where.not(id: @conversation.id)
-                            .where(created_at: PRIOR_LOOKBACK_DAYS.days.ago..)
-                            .reorder(last_activity_at: :desc, id: :desc)
-                            .limit(PRIOR_CONVERSATIONS_LIMIT)
-                            .pluck(:id)
+    prior_ids = permitted_prior_conversation_ids
     return [] if prior_ids.empty?
 
     scope = Message.where(account_id: @conversation.account_id, conversation_id: prior_ids, private: false,
@@ -158,6 +178,35 @@ class Captain::Conversation::ContextMemory
          .limit(PRIOR_CONVERSATIONS_LIMIT * PRIOR_MESSAGES_PER_CONVERSATION)
          .to_a.reverse
          .filter_map { |msg| prior_message_entry(msg, tag: msg.voice_call? ? 'prior call' : 'prior chat') }
+  end
+
+  def permitted_prior_conversation_ids
+    base = Conversation.where(account_id: @conversation.account_id, contact_id: @conversation.contact_id)
+                       .where.not(id: @conversation.id)
+                       .where(created_at: PRIOR_LOOKBACK_DAYS.days.ago..)
+                       .reorder(last_activity_at: :desc, id: :desc)
+    return authorized_prior_conversation_ids(base) if @user.present?
+    return [] if @require_user_authorization || @conversation.inbox_id.blank?
+
+    base.where(inbox_id: @conversation.inbox_id).limit(PRIOR_CONVERSATIONS_LIMIT).pluck(:id)
+  end
+
+  def authorized_prior_conversation_ids(base)
+    account_user = resolved_account_user
+    return [] if account_user.nil?
+
+    policy_context = { user: @user, account: @conversation.account, account_user: account_user }
+    candidates = base.limit(PRIOR_CONVERSATIONS_LIMIT * PRIOR_CANDIDATE_SCAN_MULTIPLIER).to_a
+    candidates.select { |conv| ConversationPolicy.new(policy_context, conv).show? }
+              .first(PRIOR_CONVERSATIONS_LIMIT)
+              .map(&:id)
+  end
+
+  def resolved_account_user
+    return nil if @user.blank? || @conversation&.account_id.blank?
+    return @account_user if @account_user.present? && @account_user.user_id == @user.id && @account_user.account_id == @conversation.account_id
+
+    AccountUser.find_by(account_id: @conversation.account_id, user_id: @user.id)
   end
 
   def apply_cutoff(scope)
@@ -206,9 +255,25 @@ class Captain::Conversation::ContextMemory
   end
 
   def write_cache(state)
-    Redis::Alfred.set(cache_key, JSON.generate(state), ex: CACHE_TTL)
+    Redis::Alfred.set(cache_key, JSON.generate(sanitize_state_for_cache(state)), ex: CACHE_TTL)
   rescue StandardError
     nil
+  end
+
+  def sanitize_state_for_cache(state)
+    sanitized_facts = state['facts'].to_h.transform_values do |values|
+      Array(values).filter_map do |val|
+        Captain::Conversation::FactCardExtractor.sanitize_for_memory(
+          val, account_id: @conversation&.account_id, conversation: @conversation
+        ).presence
+      end
+    end
+    sanitized_lines = Array(state['summary_lines']).filter_map do |line|
+      Captain::Conversation::FactCardExtractor.sanitize_for_memory(
+        line, account_id: @conversation&.account_id, conversation: @conversation
+      ).presence
+    end
+    state.merge('facts' => sanitized_facts, 'summary_lines' => sanitized_lines)
   end
 
   def entry_role(entry)

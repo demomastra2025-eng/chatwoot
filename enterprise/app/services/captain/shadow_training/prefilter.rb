@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 # Deterministic zero-token pre-filter for empty, emoji-only, punctuation-only, sticker,
-# media-without-caption, pure RU/KK/EN greeting/farewell, reaction, and context-aware pure thanks messages.
+# media-placeholder, pure RU/KK/EN greeting/farewell, reaction, and context-aware pure thanks messages.
 class Captain::ShadowTraining::Prefilter
+  NONTRIVIAL_ATTACHMENT_TYPES = %w[image file audio video].freeze
   TRAILING_ACK = '[.,!\s\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]*\z'
   THANKS_PHRASE = '(?:(?:огромное|большое)\s+спасибо|спасибочки|' \
                   'спасибо(?:\s+(?:большое|огромное|вам|за\s+ответ|за\s+информацию|за\s+помощь))?|' \
@@ -23,37 +24,71 @@ class Captain::ShadowTraining::Prefilter
     ассалаумағалейк[уү]м|ассалаумагалейкум|ассаляму\s+алейкум|
     (?:қайырлы|кайырлы)\s+(?:таң|тан|күн|кун|кеш)|
     hello|hi|hey|good\s+(?:morning|afternoon|evening))#{TRAILING_ACK}/ix
-  MEDIA_PLACEHOLDER = /\A[\s\[\]()<>]*(?:sticker|стикер|photo|фото|image|картинка|video|видео|gif|audio|аудио|voice|голосовое|
-    document|документ|файл|media|медиа)[\s\[\]()<>.,!\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z/ix
+  MEDIA_PLACEHOLDER_TOKEN = '(?:sticker|стикер|photo|фото|image|картинка|video|видео|gif|audio|аудио|voice|голосовое|' \
+                            'document|документ|файл|media|медиа)'
+  MEDIA_PLACEHOLDER = /\A\s*(?:\[#{MEDIA_PLACEHOLDER_TOKEN}\]|<#{MEDIA_PLACEHOLDER_TOKEN}>|\(#{MEDIA_PLACEHOLDER_TOKEN}\))\s*\z/ix
   REACTION_TEXT = /\A(?:отреагировал(?:\(а\)|а)?\b|поставил(?:\(а\)|а)?\s+реакцию\b|понравилось\s+сообщение\b|
                      reacted\b|liked\s+(?:a|your)\s+message\b|(?:а?хах[ах]*|хех+|лол|ого|вау)[.!?\s]*\z)/ix
 
   class << self
-    def skip?(message, text = nil)
+    def skip?(message, text = nil, clinic_text: nil)
       return true if message.nil?
+      return true if sticker_message?(message)
+      return false if nontrivial_attachment?(message)
 
       body = text.nil? ? message.content.to_s.strip : text
-      body.blank? || sticker_or_media_only?(message, body) || non_alphanumeric?(body) ||
-        trivial_text?(body) || reaction_attributes?(message)
+      return true if unconditional_skip?(message, body)
+      return false if clinic_action_prompt?(clinic_text)
+
+      contextual_trivial_text?(body)
     end
 
     def passive_acknowledgement?(text, clinic_text)
-      !text.match?(/[?？]/) && text.match?(THANKS_ONLY) && !clinic_text.to_s.match?(CLINIC_ACTION_PROMPT)
+      !text.match?(/[?？]/) && text.match?(THANKS_ONLY) && !clinic_action_prompt?(clinic_text)
+    end
+
+    def needs_clinic_context?(text)
+      body = text.to_s.strip
+      contextual_trivial_text?(body) || (body.match?(THANKS_ONLY) && !body.match?(/[?？]/))
+    end
+
+    def nontrivial_attachment?(message)
+      attachments = message.attachments if message.respond_to?(:attachments)
+      return false if attachments.nil?
+      return attachments.exists?(file_type: NONTRIVIAL_ATTACHMENT_TYPES) if unloaded_relation?(attachments)
+
+      Array(attachments).any? { |att| nontrivial_file_type?(att) }
+    end
+
+    def clinic_action_prompt?(clinic_text)
+      clinic_text.to_s.match?(CLINIC_ACTION_PROMPT)
     end
 
     private
+
+    def unconditional_skip?(message, body)
+      body.blank? || body.match?(MEDIA_PLACEHOLDER) || non_alphanumeric?(body) ||
+        body.match?(CLOSING) || reaction_attributes?(message)
+    end
+
+    def unloaded_relation?(attachments)
+      attachments.respond_to?(:loaded?) && !attachments.loaded? && attachments.respond_to?(:exists?)
+    end
+
+    def nontrivial_file_type?(attachment)
+      attachment.respond_to?(:file_type) && NONTRIVIAL_ATTACHMENT_TYPES.include?(attachment.file_type.to_s)
+    end
 
     def non_alphanumeric?(body)
       !body.match?(/[\p{L}\p{N}]/)
     end
 
-    def trivial_text?(body)
-      body.match?(CLOSING) || body.match?(PURE_GREETING) || body.match?(REACTION_TEXT)
+    def contextual_trivial_text?(body)
+      body.match?(PURE_GREETING) || body.match?(REACTION_TEXT)
     end
 
-    def sticker_or_media_only?(message, body)
+    def sticker_message?(message)
       return true if message.respond_to?(:content_type) && message.content_type.to_s == 'sticker'
-      return true if body.match?(MEDIA_PLACEHOLDER)
 
       attrs = message.content_attributes if message.respond_to?(:content_attributes)
       attrs.is_a?(Hash) && (attrs['sticker'].present? || attrs[:sticker].present?)

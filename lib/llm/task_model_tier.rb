@@ -7,7 +7,6 @@ class Llm::TaskModelTier
   LIVE_PRIMARY_FEATURES = %w[captain_agent assistant copilot].freeze
   FAST_ZDR_DECISION_MODELS = %w[
     perplexity/pplx-decider-flash-v1.2
-    liquid/d1
     typesafe/jev-1.14
   ].freeze
   FAST_ZDR_CHAT_MODEL = 'google/gemini-2.5-flash-lite'
@@ -29,7 +28,7 @@ class Llm::TaskModelTier
       end
 
       fast = FAST_ZDR_CHAT_MODEL
-      return fast if Llm::Models.model_config(fast, account: account).present?
+      return fast if zdr_verified_chat_model?(fast, feature: normalized, account: account)
 
       Llm::Config.model_for(feature: feature, account: account)
     end
@@ -47,6 +46,26 @@ class Llm::TaskModelTier
     end
 
     private
+
+    def zdr_verified_chat_model?(model_id, feature:, account:)
+      return false if model_id.blank?
+
+      policy = Llm::OpenRouterWorkspacePolicy.resolve(account: account)
+      runtime_preferences = policy.zdr_enforced? ? { 'privacy_profile' => 'zdr_required' } : nil
+      resolution = Llm::OpenRouterCapabilityResolver.call(
+        model_id: model_id,
+        feature: feature,
+        account: account,
+        runtime_preferences: runtime_preferences
+      )
+      return false unless resolution.allowed?
+      return true unless policy.zdr_enforced?
+
+      endpoints = Array(resolution.endpoint_metadata.to_h['endpoints'])
+      endpoints.any? { |endpoint| ActiveModel::Type::Boolean.new.cast(endpoint['zdr']) }
+    rescue StandardError
+      false
+    end
 
     def env_fast_zdr_decision_models
       raw = ENV.fetch('LLM_FAST_ZDR_DECISION_MODELS', '').to_s.strip

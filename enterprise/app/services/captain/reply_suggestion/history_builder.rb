@@ -16,11 +16,11 @@ class Captain::ReplySuggestion::HistoryBuilder
   pattr_initialize [:account!, :conversation!]
 
   def perform
-    messages = history_messages
+    messages, quoted_reply_id = history_messages_with_quoted_id
     descriptions = describe_images(messages)
     budget = Captain::Conversation::HistoryBudget.new
     # Newest first: the budget of the documents is spent on the latest messages. Then back to the order of the conversation.
-    history = messages.reverse.map { |message| history_entry(message, budget, descriptions) }.reverse
+    history = messages.reverse.map { |message| history_entry(message, budget, descriptions, protected: message.id == quoted_reply_id) }.reverse
     history << { role: 'user', content: FALLBACK_USER_PROMPT } if history.none? { |entry| entry[:role] == 'user' }
     history
   end
@@ -40,16 +40,31 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   private
 
-  def history_messages
+  def history_messages_with_quoted_id
     limit = Captain::Assistant::HISTORY_MESSAGE_LIMIT
-    scope = Captain::Conversation::ControlService
-            .messages_scope(conversation)
-            .where(message_type: [:incoming, :outgoing])
-            .where(private: false)
-    scope = bounded_history(scope)
-    return scope.reorder(created_at: :asc, id: :asc).to_a unless limit.positive?
+    scope = bounded_history(
+      Captain::Conversation::ControlService
+        .messages_scope(conversation)
+        .where(message_type: [:incoming, :outgoing])
+        .where(private: false)
+    )
+    messages = if limit.positive?
+                 scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse
+               else
+                 scope.reorder(created_at: :asc, id: :asc).to_a
+               end
+    quoted_reply = quoted_reply_message(scope)
+    if quoted_reply && messages.none? { |msg| msg.id == quoted_reply.id }
+      messages << quoted_reply
+      messages.sort_by! { |msg| [msg.created_at, msg.id] }
+    end
+    [messages, quoted_reply&.id]
+  end
 
-    scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse
+  def quoted_reply_message(scope)
+    latest_inbound = scope.where(message_type: :incoming).reorder(created_at: :desc, id: :desc).first
+    reply_id = Message.attributes_hash(latest_inbound&.content_attributes)['in_reply_to']
+    scope.find_by(id: reply_id) if reply_id.present?
   end
 
   def bounded_history(scope)
@@ -83,12 +98,13 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   # sent_at: the runner writes each message after its send time and gives the time of the message being answered to the prompt
   # clock (see Captain::Assistant::RunPayloadHelper#stamped_content): a suggestion often answers a message of an earlier day.
-  def history_entry(message, budget, descriptions)
+  def history_entry(message, budget, descriptions, protected: false)
     entry = {
       content: entry_content(message, budget, descriptions),
       role: message.message_type == 'incoming' ? 'user' : 'assistant',
       sent_at: message.created_at
     }
+    entry[:protected] = true if protected
     entry[:voice_call] = true if message.voice_call?
     agent_name = message.additional_attributes.to_h['agent_name'].presence
     entry[:agent_name] = agent_name if agent_name.present?

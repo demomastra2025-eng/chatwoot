@@ -45,27 +45,18 @@ class Captain::Conversation::FactCardExtractor
     здравствуйте|привет|добрый\s+(?:день|вечер)|доброе\s+утро|сәлеметсіз\s+бе|салеметсиз\s+бе|сәлем|
     hello|hi|thanks|thank\s+you|bye|got\s+it)[\s.,!?\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z/ix
 
-  EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i
-  IIN_PATTERN = /(?<!\d)\d{12}(?!\d)/
-
   class << self
-    def sanitize_for_memory(text)
-      cleaned = text.to_s.squish
-      return '' if cleaned.blank?
-
-      cleaned = Llm::OutboundIinRedactor.redact_text(cleaned)
-      cleaned = cleaned.gsub(IIN_PATTERN, '[IIN]')
-      cleaned = cleaned.gsub(Llm::PiiSessionPseudonymizer::KZ_CIS_PHONE_PATTERN, '[PHONE]')
-      cleaned = cleaned.gsub(Llm::PiiSessionPseudonymizer::INTL_PHONE_PATTERN, '[PHONE]')
-      cleaned = cleaned.gsub(EMAIL_PATTERN, '[EMAIL]')
-      cleaned = mask_self_intro_names(cleaned)
-      cleaned.squish
+    def sanitize_for_memory(text, account_id: nil, conversation: nil, pii_context: nil)
+      Captain::Conversation::MemoryPiiScrubber.scrub(
+        text, account_id: account_id, conversation: conversation, context: pii_context
+      )
     end
 
-    def extract_facts(entries, existing_facts: {})
+    def extract_facts(entries, existing_facts: {}, account_id: nil, conversation: nil)
       facts = deep_copy_facts(existing_facts)
+      pii_context = Captain::Conversation::MemoryPiiScrubber.build_context(account_id: account_id, conversation: conversation)
       Array(entries).each do |entry|
-        text = sanitize_for_memory(entry_text(entry))
+        text = sanitize_for_memory(entry_text(entry), pii_context: pii_context)
         next if text.blank?
 
         extract_facts_from_text(facts, text, source_tag: entry_source_tag(entry))
@@ -73,10 +64,11 @@ class Captain::Conversation::FactCardExtractor
       facts
     end
 
-    def summarize_turns(entries, existing_lines: [])
+    def summarize_turns(entries, existing_lines: [], account_id: nil, conversation: nil)
       lines = Array(existing_lines).dup
+      pii_context = Captain::Conversation::MemoryPiiScrubber.build_context(account_id: account_id, conversation: conversation)
       Array(entries).each do |entry|
-        line = compact_turn_line(entry)
+        line = compact_turn_line(entry, pii_context: pii_context)
         next if line.blank? || lines.last == line
 
         lines << line
@@ -103,17 +95,6 @@ class Captain::Conversation::FactCardExtractor
     end
 
     private
-
-    def mask_self_intro_names(text)
-      masked = text.gsub(Llm::PiiSessionPseudonymizer::SELF_INTRO_CYRILLIC) do
-        prefix = Regexp.last_match(1) || Regexp.last_match(3)
-        "#{prefix}[PATIENT]"
-      end
-      masked.gsub(Llm::PiiSessionPseudonymizer::SELF_INTRO_LATIN) do
-        prefix = Regexp.last_match(1) || Regexp.last_match(3)
-        "#{prefix}[PATIENT]"
-      end
-    end
 
     def extract_facts_from_text(facts, text, source_tag:)
       clauses = split_clauses(text)
@@ -148,9 +129,9 @@ class Captain::Conversation::FactCardExtractor
       bucket.shift while bucket.size > MAX_FACTS_PER_CATEGORY
     end
 
-    def compact_turn_line(entry)
+    def compact_turn_line(entry, pii_context: nil)
       raw_text = entry_text(entry)
-      sanitized = sanitize_for_memory(raw_text)
+      sanitized = sanitize_for_memory(raw_text, pii_context: pii_context)
       return if sanitized.blank? || trivial_turn?(sanitized)
 
       speaker = entry_role(entry) == 'assistant' ? 'Clinic' : 'Patient'

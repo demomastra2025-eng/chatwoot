@@ -63,17 +63,23 @@ class Captain::ShadowTraining::Decider
     return true if message.nil?
 
     text = message.content.to_s.strip
-    return true if Captain::ShadowTraining::Prefilter.skip?(message, text)
-    return false unless text.match?(THANKS_ONLY) && !text.match?(/[?？]/)
+    clinic_text = prefilter_clinic_text(message, text)
+    return true if Captain::ShadowTraining::Prefilter.skip?(message, text, clinic_text: clinic_text)
+    return false if Captain::ShadowTraining::Prefilter.nontrivial_attachment?(message)
 
-    Captain::ShadowTraining::Prefilter.passive_acknowledgement?(text, last_clinic_message(message)&.content.to_s)
+    Captain::ShadowTraining::Prefilter.passive_acknowledgement?(text, clinic_text)
+  end
+
+  def self.prefilter_clinic_text(message, text)
+    last_clinic_message(message)&.content.to_s if Captain::ShadowTraining::Prefilter.needs_clinic_context?(text)
   end
 
   def self.substantive?(message)
     text = message.content.to_s.strip
-    return false if Captain::ShadowTraining::Prefilter.skip?(message, text)
-
     prev_msg = last_clinic_message(message)
+    clinic_text = prev_msg&.content.to_s
+    return false if Captain::ShadowTraining::Prefilter.skip?(message, text, clinic_text: clinic_text)
+
     cached = cached_substantive(message, prev_msg)
     return cached unless cached.nil?
 
@@ -84,7 +90,10 @@ class Captain::ShadowTraining::Decider
 
   def self.evaluate_substantive(message, text, prev_msg)
     clinic_text = prev_msg&.content.to_s
-    return false if Captain::ShadowTraining::Prefilter.passive_acknowledgement?(text, clinic_text)
+    if !Captain::ShadowTraining::Prefilter.nontrivial_attachment?(message) &&
+       Captain::ShadowTraining::Prefilter.passive_acknowledgement?(text, clinic_text)
+      return false
+    end
 
     choice = decide(message.conversation, { message: text.first(2000), last_clinic: clinic_text.first(800) }, GATE_CRITERIA)
     choice == 'prepare' || (choice == 'skip' && short_client_followup?(text, clinic_text))
@@ -125,7 +134,7 @@ class Captain::ShadowTraining::Decider
     conversation.messages.where(message_type: :outgoing, private: false).where('id < ?', message.id).reorder(id: :desc).first
   end
   private_class_method :evaluate_substantive, :substantive_cache_key, :message_version,
-                       :cached_substantive, :write_cached_substantive, :last_clinic_message
+                       :cached_substantive, :write_cached_substantive, :last_clinic_message, :prefilter_clinic_text
 
   def self.short_client_followup?(text, clinic_text = nil)
     return false unless text.match?(/[?？]/) && !text.match?(SPAM_OR_LINK)

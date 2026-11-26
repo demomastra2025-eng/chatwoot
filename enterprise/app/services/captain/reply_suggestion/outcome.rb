@@ -15,7 +15,7 @@ module Captain::ReplySuggestion::Outcome
   # chose could not be set up.
   FAILURE_CODES = %w[
     timeout provider_error tool_failure tool_loop max_turns invalid_output empty_output agent_unavailable agent_error
-    queue_timeout interrupted quota_exceeded api_key_missing disabled internal_error router_unavailable council_unavailable
+    queue_timeout interrupted quota_exceeded monthly_budget_exceeded api_key_missing disabled internal_error router_unavailable council_unavailable
   ].freeze
   REASON_LIMIT = 500
   # Precondition errors of the task wrapper (Enterprise::Captain::BaseTaskService#perform) that have no outcome key.

@@ -870,8 +870,10 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       content: prepare_multimodal_message_content(message, previous_assistant_message: previous_assistant_message, budget: budget),
       role: determine_role(message)
     }
-    return unless budget.include_message?(message_hash[:content], protected: protected_ids.include?(message.id))
+    is_protected = protected_ids.include?(message.id)
+    return unless budget.include_message?(message_hash[:content], protected: is_protected)
 
+    message_hash[:protected] = true if is_protected
     # The runner writes each message after its send time (see Captain::Assistant::RunPayloadHelper#stamped_content).
     message_hash[:sent_at] = message.created_at
 

@@ -87,7 +87,25 @@ RSpec.describe Captain::LabelSuggestionService do
         service.perform
       end
 
-      it 'routes unpinned legacy chat fallback to the fast ZDR chat tier instead of the primary agent model' do
+      it 'rejects non-ZDR cheap model and falls back to the verified ZDR default model when ZDR route is absent' do
+        upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+          { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => false }] }
+        )
+
+        expect(mock_context).to receive(:chat).with(hash_including(model: 'openai/gpt-6-luna')).and_return(mock_chat)
+
+        service.perform
+      end
+
+      it 'routes unpinned legacy chat fallback to the fast ZDR chat tier only when an active ZDR route is verified' do
+        upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+          { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => true }] }
+        )
+
         expect(mock_context).to receive(:chat).with(model: 'google/gemini-2.5-flash-lite').and_return(mock_chat)
 
         service.perform

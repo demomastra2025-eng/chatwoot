@@ -29,6 +29,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
   ensure
     # Sidekiq::Shutdown is not a StandardError: a run killed by a deploy still ends as failed{interrupted}.
     finish_run(@outcome || Outcome.failed('interrupted')) if @running && !@finished
+    release_shadow_budget_reservation!
     Captain::ReplySuggestion::RequestLocks.release!(@state) if @state
   end
 
@@ -45,8 +46,30 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     return finish_run(Outcome.cancelled) if RequestStore.cancel_requested?(@request_id)
     return finish_run(Outcome.failed('queue_timeout')) if seconds_since(@state['created_at']) > Captain::ReplySuggestion::MAX_QUEUE_WAIT_SECONDS
     return finish_run(Outcome.failed('internal_error', detail: 'records_missing')) if account.nil? || user.nil? || conversation.nil?
+    return finish_run(Outcome.failed('monthly_budget_exceeded')) unless reserve_shadow_budget!
 
     run
+  end
+
+  def background_shadow_run?
+    @state['background'] == true && !RequestStore.promoted?(@request_id)
+  end
+
+  def reserve_shadow_budget!
+    return true unless background_shadow_run?
+
+    reserved = Captain::ShadowTraining::MonthlySpend.new(account).reserve_inflight!(@request_id)
+    @shadow_budget_reserved = true if reserved
+    reserved
+  end
+
+  def release_shadow_budget_reservation!
+    return unless @shadow_budget_reserved && account
+
+    Captain::ShadowTraining::MonthlySpend.new(account).release_inflight!(@request_id)
+    @shadow_budget_reserved = false
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ReplySuggestion] shadow budget release skipped: #{e.class}")
   end
 
   def run

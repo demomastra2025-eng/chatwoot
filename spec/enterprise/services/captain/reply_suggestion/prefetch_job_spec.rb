@@ -116,6 +116,22 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
     CaptainListener.instance.message_created(Events::Base.new(:message_created, Time.current, message: reply))
   end
 
+  it 'enqueues prefetch from CaptainListener for greeting with attached image and contextual Документ reply' do
+    greeting_with_img = create(:message, conversation: conversation, sender: conversation.contact, content: 'Здравствуйте!')
+    greeting_with_img.attachments.create!(account_id: account.id, file_type: :image, external_url: 'https://example.com/photo.jpg')
+
+    create(:message, conversation: conversation, message_type: :outgoing, content: 'Что вам оформить: документ или справку?')
+    doc_reply = create(:message, conversation: conversation, sender: conversation.contact, content: 'Документ')
+
+    configured_job = instance_double(ActiveJob::ConfiguredJob)
+    expect(described_class).to receive(:set).with(wait: described_class::BURST_DEBOUNCE_SECONDS).twice.and_return(configured_job)
+    expect(configured_job).to receive(:perform_later).with(greeting_with_img.id)
+    expect(configured_job).to receive(:perform_later).with(doc_reply.id)
+
+    CaptainListener.instance.message_created(Events::Base.new(:message_created, Time.current, message: greeting_with_img))
+    CaptainListener.instance.message_created(Events::Base.new(:message_created, Time.current, message: doc_reply))
+  end
+
   it 'skips background prefetch when clinic monthly shadow budget is exceeded' do
     account.update!(shadow_training_settings: { mode: 'custom', percentage: 100, monthly_budget_usd: 1.0 })
     create(:llm_event, account: account, project_case_id: 'shadow_training',

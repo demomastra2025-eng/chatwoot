@@ -63,5 +63,21 @@ RSpec.describe Captain::ShadowTraining::MonthlySpend do
       expect(spend.budget_limit_usd).to be_nil
       expect(spend.budget_exceeded?).to be(false)
     end
+
+    it 'tracks atomic in-flight reservations so concurrent jobs at $0.90/$1.00 cannot burst past the cap' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '0.90')
+
+      spend = described_class.new(account, now: now)
+      expect(spend.reserve_inflight!('req-1', estimated_cost_usd: 0.10, now: now)).to be(true)
+      expect(spend.reserved_usd(now: now)).to eq(BigDecimal('0.10'))
+      expect(spend.budget_exceeded?).to be(true)
+      expect(spend.reserve_inflight!('req-2', estimated_cost_usd: 0.10, now: now)).to be(false)
+
+      spend.release_inflight!('req-1', now: now)
+      expect(spend.reserved_usd(now: now)).to eq(BigDecimal(0))
+      expect(spend.budget_exceeded?).to be(false)
+    end
   end
 end

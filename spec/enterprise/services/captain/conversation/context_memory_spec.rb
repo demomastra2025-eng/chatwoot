@@ -89,6 +89,110 @@ RSpec.describe Captain::Conversation::ContextMemory do
       expect(result.fact_card).to include('кардиолог', 'Бостандык')
     end
 
+    it 'excludes unauthorized past conversations when ConversationPolicy#show? is false for the current operator' do
+      restricted_inbox = create(:inbox, account: account)
+      allowed_inbox = create(:inbox, account: account)
+      agent = create(:user, account: account, role: :agent)
+      account_user = account.account_users.find_by!(user_id: agent.id)
+      InboxMember.where(user: agent, inbox: restricted_inbox).delete_all
+      InboxMember.find_or_create_by!(inbox: inbox, user: agent)
+      InboxMember.find_or_create_by!(inbox: allowed_inbox, user: agent)
+
+      restricted_conv = create(:conversation, account: account, inbox: restricted_inbox, contact: contact)
+      create(:message, account: account, conversation: restricted_conv, sender: contact, message_type: :incoming,
+                       content: 'Секретная запись к неврологу в филиале Секретный.')
+      allowed_conv = create(:conversation, account: account, inbox: allowed_inbox, contact: contact)
+      create(:message, account: account, conversation: allowed_conv, sender: contact, message_type: :incoming,
+                       content: 'Прошлый визит к офтальмологу в филиале Разрешённый.')
+
+      policy_context = { user: agent, account: account, account_user: account_user }
+      expect(ConversationPolicy.new(policy_context, restricted_conv).show?).to be(false)
+      expect(ConversationPolicy.new(policy_context, allowed_conv).show?).to be(true)
+
+      result = described_class.new(
+        conversation: conversation,
+        history: [{ role: 'user', content: 'Здравствуйте, напомните прошлую запись.' }],
+        user: agent,
+        account_user: account_user
+      ).assemble
+
+      [result.fact_card, result.rolling_summary, result.prompt_text].each do |blob|
+        expect(blob.to_s).not_to include('неврологу', 'Секретный')
+      end
+      expect(result.fact_card).to include('офтальмологу', 'Разрешённый')
+    end
+
+    it 'restricts cross-conversation lookup to the same inbox when no user context is passed, and fails closed when required' do
+      other_inbox = create(:inbox, account: account)
+      other_conv = create(:conversation, account: account, inbox: other_inbox, contact: contact)
+      create(:message, account: account, conversation: other_conv, sender: contact, message_type: :incoming,
+                       content: 'Хочу к урологу в филиале ДругойКанал.')
+
+      no_user_result = described_class.new(
+        conversation: conversation,
+        history: [{ role: 'user', content: 'Добрый день' }]
+      ).assemble
+      expect(no_user_result.prompt_text.to_s).not_to include('урологу', 'ДругойКанал')
+
+      fail_closed_result = described_class.new(
+        conversation: conversation,
+        history: [{ role: 'user', content: 'Добрый день' }],
+        require_user_authorization: true
+      ).assemble
+      expect(fail_closed_result.prompt_text.to_s).not_to include('урологу', 'ДругойКанал')
+    end
+
+    it 'scrubs raw patient FIO (nominative and oblique cases) before persisting memory cache in Redis' do
+      history = [
+        { role: 'user', content: 'Запишите Иванова Ивана Ивановича к кардиологу в филиале Бостандык.' },
+        { role: 'assistant', content: 'Хорошо, оформим запись для Петровой Анны Сергеевны к кардиологу.' }
+      ]
+      5.times do |idx|
+        history << { role: 'user', content: "Уточнение #{idx + 1}" }
+        history << { role: 'assistant', content: "Ответ #{idx + 1}" }
+      end
+
+      result = described_class.new(conversation: conversation, history: history, recent_limit: 6).assemble
+      cached_raw = Redis::Alfred.get("#{described_class::CACHE_KEY_PREFIX}:#{account.id}:#{conversation.id}")
+
+      expect(cached_raw).to be_present
+      pii_parts = %w[Иванова Ивана Ивановича Петровой Анны Сергеевны]
+      [result.prompt_text, result.fact_card, result.rolling_summary, cached_raw].each do |blob|
+        pii_parts.each { |pii_part| expect(blob.to_s).not_to include(pii_part) }
+      end
+      expect(result.fact_card).to include('кардиологу', 'Бостандык')
+    end
+
+    it 'retains protected quoted messages verbatim past the recent-message cutoff without losing visit time' do
+      long_prefix = 'Подробные условия подготовки к обследованию и правила посещения клиники перед приёмом специалиста. ' * 2
+      quoted_content = "#{long_prefix}Свободный слот на завтра подтверждён на 16:45."
+      quoted = create(:message, account: account, inbox: inbox, conversation: conversation,
+                                message_type: :outgoing, content: quoted_content)
+      8.times do |idx|
+        create(:message, account: account, inbox: inbox, conversation: conversation,
+                         message_type: idx.even? ? :incoming : :outgoing, content: "Короткое сообщение #{idx + 1}")
+      end
+      latest = create(:message, account: account, inbox: inbox, conversation: conversation,
+                                message_type: :incoming, content: 'Подтверждаю это время',
+                                content_attributes: { 'in_reply_to' => quoted.id })
+
+      job = Captain::Conversation::ResponseBuilderJob.new
+      job.instance_variable_set(:@conversation, conversation)
+      job.instance_variable_set(:@input_assistant, create(:captain_assistant, account: account))
+      collected = job.send(:collect_previous_messages)
+
+      expect(collected.find { |entry| entry[:content].to_s.include?('16:45') }&.fetch(:protected, nil)).to be(true)
+
+      prior_history = collected.reject { |entry| entry[:content] == latest.content }
+      result = described_class.new(conversation: conversation, history: prior_history, recent_limit: 7).assemble
+      recent_texts = result.recent_messages.map { |entry| entry[:content].to_s }
+
+      expect(recent_texts.any? { |text| text.include?('16:45') }).to be(true)
+
+      suggestion_history = Captain::ReplySuggestion::HistoryBuilder.new(account: account, conversation: conversation).perform
+      expect(suggestion_history.find { |entry| entry[:content].to_s.include?('16:45') }&.fetch(:protected, nil)).to be(true)
+    end
+
     it 'incrementally updates Redis cache instead of re-extracting unchanged older history prefix' do
       history = Array.new(12) do |idx|
         { role: idx.even? ? 'user' : 'assistant', content: "Сообщение #{idx + 1}: консультация терапевта в филиале Абая." }

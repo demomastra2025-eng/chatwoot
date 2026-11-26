@@ -272,6 +272,41 @@ RSpec.describe Captain::ShadowTraining::Decider do
     end
   end
 
+  it 'never early-skips messages with non-trivial attachments even when caption is a greeting or thanks' do
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    greeting_with_image = create(:message, conversation: conversation, content: 'Здравствуйте!')
+    greeting_with_image.attachments.create!(account_id: account.id, file_type: :image, external_url: 'https://example.com/lab.jpg')
+
+    thanks_with_file = create(:message, conversation: conversation, content: 'Спасибо')
+    thanks_with_file.attachments.create!(account_id: account.id, file_type: :file, external_url: 'https://example.com/doc.pdf')
+
+    expect(described_class.free_prefilter_skip?(greeting_with_image)).to be(false)
+    expect(described_class.free_prefilter_skip?(thanks_with_file)).to be(false)
+
+    expect(Llm::DecisionChain).to receive(:decide).twice.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    expect(described_class.substantive?(greeting_with_image)).to be(true)
+    expect(described_class.substantive?(thanks_with_file)).to be(true)
+  end
+
+  it 'never treats plain user words like Документ or Фото as media placeholders, and keeps contextual replies after clinic questions' do
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    create(:message, conversation: conversation, message_type: :outgoing, content: 'Что вам оформить: документ или справку?')
+    doc_reply = create(:message, conversation: conversation, content: 'Документ')
+    photo_reply = create(:message, conversation: conversation, content: 'Фото')
+    contextual_greeting = create(:message, conversation: conversation, content: 'Привет')
+
+    [doc_reply, photo_reply, contextual_greeting].each do |msg|
+      expect(described_class.free_prefilter_skip?(msg)).to be(false)
+    end
+
+    expect(Llm::DecisionChain).to receive(:decide).exactly(3).times.and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+    [doc_reply, photo_reply, contextual_greeting].each do |msg|
+      expect(described_class.substantive?(msg)).to be(true)
+    end
+  end
+
   it 'routes shadow substantive and compare gates through the fast ZDR decision tier' do
     account = create(:account)
     conversation = create(:conversation, account: account)

@@ -22,7 +22,8 @@ module Captain::Assistant::RunPayloadHelper
     return if @playground_session.present?
 
     Captain::Conversation::ContextMemory.assemble_for_run(
-      history: normalized_history, conversation: @conversation, request_id: @request_id, cutoff_at: @current_input_sent_at
+      history: normalized_history, conversation: @conversation, request_id: @request_id, cutoff_at: @current_input_sent_at,
+      user: Current.user, account_user: Current.account_user, require_user_authorization: suggestion_run?
     )
   end
 
@@ -84,11 +85,9 @@ module Captain::Assistant::RunPayloadHelper
       next if role.blank?
 
       {
-        role: role.to_sym,
-        content: stamped_content(normalized_message_content(message), message),
-        agent_name: message_value(message, :agent_name),
-        tool_calls: message_value(message, :tool_calls),
-        tool_call_id: message_value(message, :tool_call_id)
+        role: role.to_sym, content: stamped_content(normalized_message_content(message), message),
+        agent_name: message_value(message, :agent_name), tool_calls: message_value(message, :tool_calls),
+        tool_call_id: message_value(message, :tool_call_id), protected: (true if message_value(message, :protected))
       }.compact
     end
   end
