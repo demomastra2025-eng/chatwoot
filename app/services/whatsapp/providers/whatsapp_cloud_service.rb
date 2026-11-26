@@ -26,9 +26,16 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     Errno::ETIMEDOUT,
     Errno::EHOSTUNREACH,
     Errno::ENETUNREACH,
+    SystemCallError,
+    IOError,
     EOFError,
+    Zlib::Error,
     OpenSSL::SSL::SSLError,
     Net::ProtocolError,
+    Net::HTTPBadResponse,
+    Net::HTTPHeaderSyntaxError,
+    Net::HTTPError,
+    Net::HTTPFatalError,
     HTTParty::Error
   ].freeze
   TRANSIENT_SEND_RETRY_KEYS = [
@@ -393,7 +400,7 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   def record_provider_authorization_error(response)
     return unless whatsapp_channel.respond_to?(:record_provider_authorization_error!)
 
-    error = provider_error(response)
+    error = sanitize_authorization_error(provider_error(response))
     return if error.blank?
 
     whatsapp_channel.record_provider_authorization_error!(error)
@@ -401,11 +408,27 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
     Rails.logger.error "[WHATSAPP] Failed to record authorization error: #{sanitized_provider_data(e.message)}"
   end
 
+  def sanitize_authorization_error(error)
+    return {} unless error.is_a?(Hash)
+
+    sanitized = error.except('error')
+    sanitized['code'] = parse_error_code(error['code'])
+    sanitized['error_subcode'] = parse_error_code(error['error_subcode'])
+    sanitized.compact
+  end
+
+  def parse_error_code(value)
+    Whatsapp::CloudErrorLogFormatter.parse_error_code(value)
+  end
+
   def transient_send_retry_delay(error, message)
     return if message.blank?
     return if message.source_id.present?
+    return unless error.is_a?(Hash)
 
-    error_code = error['code'].to_i
+    error_code = parse_error_code(error['code'])
+    return if error_code.nil?
+
     retry_count = next_transient_send_retry_count(message)
 
     return TRANSIENT_SEND_RETRY_DELAYS[retry_count - 1] if TRANSIENT_SEND_ERROR_CODES.include?(error_code)
@@ -418,13 +441,14 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   end
 
   def schedule_transient_send_retry!(message, error, retry_delay)
+    error_code = parse_error_code(error['code'])
     retry_count = next_transient_send_retry_count(message)
     retry_at = retry_delay.from_now
     content_attributes = message.content_attributes.to_h.deep_stringify_keys
     content_attributes.delete('external_error')
     content_attributes.merge!(
       TRANSIENT_SEND_RETRY_COUNT_KEY => retry_count,
-      TRANSIENT_SEND_RETRY_ERROR_CODE_KEY => error['code'].to_i,
+      TRANSIENT_SEND_RETRY_ERROR_CODE_KEY => error_code,
       TRANSIENT_SEND_RETRY_ERROR_MESSAGE_KEY => error['message'],
       TRANSIENT_SEND_RETRY_NEXT_AT_KEY => retry_at.iso8601
     )
@@ -434,7 +458,7 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
 
     Rails.logger.warn(
       '[WHATSAPP_CLOUD] transient send error; retry scheduled ' \
-      "message_id=#{message.id} code=#{error['code']} retry_count=#{retry_count} retry_at=#{retry_at.iso8601}"
+      "message_id=#{message.id} code=#{error_code} retry_count=#{retry_count} retry_at=#{retry_at.iso8601}"
     )
   end
 

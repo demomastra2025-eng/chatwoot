@@ -56,9 +56,17 @@ class Whatsapp::CloudErrorLogFormatter
       end
     end
 
+    def parse_error_code(value)
+      return value if value.is_a?(Integer)
+      return value.to_i if value.is_a?(String) && value.match?(/\A\d+\z/)
+
+      nil
+    end
+
     def sanitize_text(value, channel: nil)
-      text = value.to_s.tr("\r\n", ' ').strip.first(MAX_TEXT_LENGTH)
       secrets = channel ? Meta::CredentialDataSanitizer.channel_secrets(channel) : []
+      prepared = value.is_a?(Hash) || value.is_a?(Array) ? Meta::CredentialDataSanitizer.sanitize(value, secrets: secrets) : value
+      text = prepared.to_s.tr("\r\n", ' ').strip.first(MAX_TEXT_LENGTH)
       sanitized = Meta::CredentialDataSanitizer.sanitize(text, secrets: secrets)
       redact_phone_numbers(sanitized, channel: channel)
     end
@@ -94,14 +102,22 @@ class Whatsapp::CloudErrorLogFormatter
     end
 
     def append_error_parts(parts, fields, channel:)
-      parts << "code=#{fields[:code]}" if fields[:code].present?
-      parts << "error_subcode=#{fields[:error_subcode]}" if fields[:error_subcode].present?
+      %i[code error_subcode].each do |field|
+        next if fields[field].blank?
+
+        parts << "#{field}=#{format_error_code_field(fields[field], channel: channel)}"
+      end
 
       %i[type title message details].each do |field|
         next if fields[field].blank?
 
         parts << "#{field}=#{sanitize_text(fields[field], channel: channel).inspect}"
       end
+    end
+
+    def format_error_code_field(value, channel:)
+      sanitized = sanitize_text(value, channel: channel)
+      sanitized.match?(/\A\d+\z/) ? sanitized : sanitized.inspect
     end
 
     def redact_phone_numbers(text, channel: nil)

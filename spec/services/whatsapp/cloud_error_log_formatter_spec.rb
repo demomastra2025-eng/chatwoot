@@ -66,6 +66,43 @@ describe Whatsapp::CloudErrorLogFormatter do
       expect(array_formatted).to include('code=131053')
       expect(array_formatted).not_to include('details=')
     end
+
+    it 'sanitizes string and non-numeric code and error_subcode values to prevent secret and phone leaks' do
+      string_formatted = described_class.format(
+        error: {
+          code: "Bearer #{channel_token} +77015550101",
+          error_subcode: "api_key=#{channel_token} #{channel_phone}",
+          message: 'Bad request'
+        },
+        channel: whatsapp_channel,
+        context: { event: 'api_error', message_id: 99 }
+      )
+
+      expect(string_formatted).to include('[WHATSAPP_CLOUD] api_error message_id=99', '[FILTERED]', '[FILTERED_PHONE]')
+      expect(string_formatted).not_to include(channel_token, '+77015550101', channel_phone)
+
+      structured_formatted = described_class.format(
+        error: {
+          code: { 'access_token' => channel_token, 'nested' => "+77015550101 Bearer #{channel_token}" },
+          error_subcode: [true, channel_token, channel_phone]
+        },
+        channel: whatsapp_channel
+      )
+
+      expect(structured_formatted).to include('code=', 'error_subcode=')
+      expect(structured_formatted).not_to include(channel_token, '+77015550101', channel_phone)
+    end
+  end
+
+  describe '.parse_error_code' do
+    it 'accepts integers and digit-only strings and returns nil for other types' do
+      expect(described_class.parse_error_code(131_053)).to eq(131_053)
+      expect(described_class.parse_error_code('131016')).to eq(131_016)
+
+      [true, false, {}, { 'nested' => 1 }, [], nil, '', 'abc', '131016abc', 131_016.5].each do |invalid_code|
+        expect(described_class.parse_error_code(invalid_code)).to be_nil
+      end
+    end
   end
 
   describe '.extract_error_object' do

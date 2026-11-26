@@ -379,6 +379,13 @@ describe Whatsapp::Providers::WhatsappCloudService do
         EOFError.new('end of file reached'),
         OpenSSL::SSL::SSLError.new('SSL_connect failed'),
         Net::ProtocolError.new('bad protocol'),
+        Net::HTTPBadResponse.new('wrong status line'),
+        Net::HTTPHeaderSyntaxError.new('bad header'),
+        Net::HTTPError.new('http error', nil),
+        Net::HTTPFatalError.new('fatal http error', nil),
+        IOError.new('closed stream'),
+        Zlib::DataError.new('incorrect header check'),
+        Errno::EPIPE.new('broken pipe'),
         HTTParty::Error.new('httparty failure')
       ]
 
@@ -458,6 +465,81 @@ describe Whatsapp::Providers::WhatsappCloudService do
       end
     end
 
+    it 'handles real local TCP Net::HTTPBadResponse without leaking tempfiles or calling /messages' do
+      attach_audio(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+      bad_status_server = TCPServer.new('127.0.0.1', 0)
+      received_paths = []
+      server_thread = Thread.new do
+        client = bad_status_server.accept
+        received_paths << client.gets.to_s.split[1]
+        client.readpartial(8192)
+        client.write("NOT_A_VALID_HTTP_STATUS_LINE\r\n\r\n")
+        client.close
+      end
+
+      allow(Rails.logger).to receive(:error)
+      original_base_url = ENV.fetch('WHATSAPP_CLOUD_BASE_URL', nil)
+      before_tmp = Dir.glob(File.join(Dir.tmpdir, 'ActiveStorage-*'))
+      WebMock.allow_net_connect!(net_http_connect_on_start: true)
+      begin
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = "http://127.0.0.1:#{bad_status_server.addr[1]}"
+        expect(service.send_message(recipient_phone, message)).to be_nil
+        expect(message.reload).to have_attributes(
+          status: 'failed',
+          external_error: 'WhatsApp media upload failed: Net::HTTPBadResponse'
+        )
+        expect(received_paths.length).to eq(1)
+        expect(received_paths.first).to include('/media')
+        expect(Dir.glob(File.join(Dir.tmpdir, 'ActiveStorage-*')) - before_tmp).to be_empty
+      ensure
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = original_base_url
+        WebMock.disable_net_connect!(allow_localhost: true)
+        server_thread.join(2)
+        bad_status_server.close unless bad_status_server.closed?
+      end
+    end
+
+    it 'handles real /media HTTP 400 responses with boolean or object error.code without raising NoMethodError' do
+      server = TCPServer.new('127.0.0.1', 0)
+      received_paths = []
+      payloads = [{ error: { code: true } }.to_json, { error: { code: { nested: 1 }, error_subcode: true } }.to_json]
+      server_thread = Thread.new do
+        payloads.each do |payload|
+          client = server.accept
+          received_paths << client.gets.to_s.split[1]
+          client.readpartial(8192)
+          client.write("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n" \
+                       "Content-Length: #{payload.bytesize}\r\nConnection: close\r\n\r\n#{payload}")
+          client.close
+        end
+      end
+
+      log_lines = []
+      allow(Rails.logger).to receive(:error) { |line| log_lines << line }
+      original_base_url = ENV.fetch('WHATSAPP_CLOUD_BASE_URL', nil)
+      WebMock.allow_net_connect!(net_http_connect_on_start: true)
+      begin
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = "http://127.0.0.1:#{server.addr[1]}"
+        results = Array.new(2) do
+          msg = create(:message, conversation: conversation, message_type: :outgoing, content: '', inbox: whatsapp_channel.inbox, source_id: nil)
+          attachment = msg.attachments.new(account_id: msg.account_id, file_type: :audio)
+          attachment.file.attach(io: StringIO.new(ogg_opus_bytes), filename: 'voice.ogg', content_type: 'audio/ogg')
+          attachment.save!
+          [service.send_message(recipient_phone, msg), msg.reload.status, msg.external_error]
+        end
+
+        expect(results).to all(eq([nil, 'failed', 'WhatsApp media upload failed (HTTP 400)']))
+        expect(received_paths.length).to eq(2)
+        expect(received_paths).to all(include('/media'))
+        expect(log_lines.join("\n")).not_to include('Failed to record authorization error')
+      ensure
+        ENV['WHATSAPP_CLOUD_BASE_URL'] = original_base_url
+        WebMock.disable_net_connect!(allow_localhost: true)
+        server_thread.join(2)
+        server.close unless server.closed?
+      end
+    end
+
     it 'preserves transient retry scheduling (60s/60s/15s) on /media and still fails on a subsequent 502 HTML retry' do
       allow(Rails.logger).to receive(:warn)
       allow(Rails.logger).to receive(:error)
@@ -523,7 +605,10 @@ describe Whatsapp::Providers::WhatsappCloudService do
         [{ error: { code: 131_053, message: '', error_data: ['a'] } }, 'sent', nil],
         [{ error: '' }, 'sent', nil],
         [{ error: nil }, 'sent', nil],
-        [{ error: 'bad request' }, 'failed', 'bad request']
+        [{ error: 'bad request' }, 'failed', 'bad request'],
+        [{ error: { code: true } }, 'sent', nil],
+        [{ error: { code: { nested: 1 }, error_subcode: [] } }, 'sent', nil],
+        [{ error: { code: true, message: 'Malformed code error' } }, 'failed', 'Malformed code error']
       ]
 
       cases.each do |payload, expected_status, expected_error|
