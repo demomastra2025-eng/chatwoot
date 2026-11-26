@@ -395,6 +395,7 @@ def build_pipeline(
     pii_vault = VoicePiiSessionVault(
         session_salt=f"{context.account_id}:{context.call_session_id or context.call_ref}",
         token_map=context.pii_token_map,
+        public_phones=context.public_phones,
     )
     if isinstance(state, SessionState):
         state.bind_pii_vault(pii_vault)

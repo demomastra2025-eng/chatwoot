@@ -15,6 +15,7 @@ module Llm::OutboundIinRedactor
     id tool_call_id call_id model file_data
     signature thought_signature input_audio format mime_type media_type
     audio_data image_data media_data content_base64 base64 bytes binary
+    action fallback_action status code tool_name operator_agent_aor
   ].to_set.freeze
   MEDIA_CONTAINER_SKIP_KEYS = %w[input_audio audio].to_set.freeze
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze

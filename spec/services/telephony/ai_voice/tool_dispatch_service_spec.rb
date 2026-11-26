@@ -993,4 +993,80 @@ RSpec.describe Telephony::AiVoice::ToolDispatchService do
       end
     end
   end
+
+  describe 'PII boundary for external HTTP custom tools vs internal voice tools' do
+    let(:account) { create(:account) }
+    let(:voice_channel) { create(:channel_voice, :sipuni, account: account) }
+    let(:conversation) { create(:conversation, account: account, inbox: voice_channel.inbox) }
+    let(:number_binding) do
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      voice_channel.inbox.reload.telephony_number_binding
+    end
+    let(:call_session) do
+      create(
+        :telephony_call_session,
+        account: account,
+        conversation: conversation,
+        inbox: voice_channel.inbox,
+        number_binding: number_binding,
+        external_call_ref: 'custom-http-pii-boundary-call',
+        status: 'in_progress'
+      )
+    end
+
+    it 'never unmasks phone or IIN tokens when dispatching an external HTTP custom tool' do
+      custom_tool = create(
+        :captain_custom_tool,
+        :with_post,
+        account: account,
+        slug: 'custom_external_booking_lookup',
+        title: 'External booking lookup',
+        endpoint_url: 'https://example.com/bookings',
+        request_template: '{ "phone": "{{ phone }}", "iin": "{{ iin }}" }',
+        response_template: 'Booking: {{ response.status }}',
+        param_schema: [
+          { 'name' => 'phone', 'type' => 'string', 'description' => 'Phone', 'required' => true },
+          { 'name' => 'iin', 'type' => 'string', 'description' => 'IIN', 'required' => true }
+        ]
+      )
+      assistant = create(
+        :captain_assistant,
+        account: account,
+        description: "Use [Lookup](tool://#{custom_tool.slug}).",
+        config: { tool_access: { agent: { enabled: true, tool_ids: [custom_tool.slug] } } }
+      )
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+
+      captured_body = nil
+      stub_request(:post, 'https://example.com/bookings').to_return do |req|
+        captured_body = req.body
+        { status: 200, body: { status: 'ok' }.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+
+      v_scope_id = Llm::IinTokenVault.voice_scope_id(call_session)
+      phone_token = nil
+      iin_token = nil
+      Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: v_scope_id, conversation: conversation, contact: conversation.contact
+      ) do
+        phone_token = Llm::PiiSessionPseudonymizer.mask_text('+77075551122')
+        iin_token = Llm::IinTokenVault.tokenize(account_id: account.id, scope_id: v_scope_id, iin: '940720300129')
+        described_class.new(
+          tool_name: custom_tool.slug,
+          payload: {
+            account_id: account.id,
+            call_ref: call_session.external_call_ref,
+            arguments: { phone: phone_token, iin: iin_token },
+            pii_token_map: {
+              phone_token => '+77075551122',
+              iin_token => '940720300129'
+            }
+          }
+        ).perform
+      end
+
+      expect(captured_body).to include(phone_token, iin_token)
+      expect(captured_body).not_to include('7075551122', '940720300129')
+    end
+  end
 end

@@ -9,10 +9,13 @@ class Telephony::AiVoice::ToolExecutionService
   RESULT_TTL = 6.hours
   MAX_ENCRYPTED_RESULT_BYTES = 64.kilobytes
 
+  attr_reader :pii_token_map
+
   def initialize(tool_name:, payload:)
     @tool_name = tool_name.to_s.strip
     @payload = payload.deep_stringify_keys
     @owner_token = SecureRandom.uuid
+    @pii_token_map = {}
   end
 
   def perform
@@ -20,24 +23,9 @@ class Telephony::AiVoice::ToolExecutionService
     verify_tool_capability!
 
     event, owner = reserve_event!
-    return replay_event(event) unless owner
+    return replay_event_with_pii_tokens(event) unless owner
 
-    @owned_event = event
-    raise_call_session_terminal! if call_session.terminal?
-    mark_execution_started!(event)
-    v_scope_id = Llm::IinTokenVault.voice_scope_id(call_session)
-    result = Llm::PiiSessionPseudonymizer.with_session_scope(
-      account_id: call_session.account_id, scope_id: v_scope_id, conversation: call_session.conversation, contact: call_session.contact
-    ) do
-      import_runtime_pii_tokens!
-      dispatch_with_current_capability!
-    end
-    if business_failure_result?(result)
-      complete_business_failure_event!(event, result)
-    else
-      complete_event!(event, result)
-    end
-    result
+    execute_owned_event(event)
   rescue StandardError => e
     fail_owned_event!(e, outcome_unknown: dispatch_outcome_unknown?(e))
     raise
@@ -79,6 +67,58 @@ class Telephony::AiVoice::ToolExecutionService
       tool_name: tool_name,
       payload: payload
     )
+  end
+
+  def execute_owned_event(event)
+    @owned_event = event
+    raise_call_session_terminal! if call_session.terminal?
+    mark_execution_started!(event)
+    result = execute_within_pii_scope!
+    finalize_owned_event!(event, result)
+    result
+  end
+
+  def execute_within_pii_scope!
+    with_voice_pii_scope do
+      import_runtime_pii_tokens!
+      result = dispatch_with_current_capability!
+      @pii_token_map = Llm::PiiSessionPseudonymizer.session_token_map
+      result
+    end
+  end
+
+  def replay_event_with_pii_tokens(event)
+    result = replay_event(event)
+    hydrate_replay_pii_token_map!(result)
+    result
+  end
+
+  def hydrate_replay_pii_token_map!(result)
+    serialized = JSON.generate(result)
+    return unless serialized.include?('[PII_')
+
+    with_voice_pii_scope do
+      Llm::PiiSessionPseudonymizer.unmask_text(serialized)
+      @pii_token_map = Llm::PiiSessionPseudonymizer.session_token_map
+    end
+  end
+
+  def with_voice_pii_scope(&)
+    Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: call_session.account_id,
+      scope_id: Llm::IinTokenVault.voice_scope_id(call_session),
+      conversation: call_session.conversation,
+      contact: call_session.contact,
+      &
+    )
+  end
+
+  def finalize_owned_event!(event, result)
+    if business_failure_result?(result)
+      complete_business_failure_event!(event, result)
+    else
+      complete_event!(event, result)
+    end
   end
 
   def import_runtime_pii_tokens!

@@ -120,16 +120,67 @@ module Captain
 
       def patient_full_name(apt)
         patient = apt.patient_contact || apt.contact
-        name = patient&.name.to_s.squish
-        last_name = patient&.try(:last_name).to_s.squish
-        combined = combine_patient_name_parts(name, last_name)
-        combined.presence || apt.client_name.to_s.squish.presence
+        contact_parts = patient_contact_name_parts(patient)
+        appointment_parts = appointment_client_name_parts(apt)
+        parts = contact_parts.presence ? merge_appointment_middle_name(contact_parts, apt) : appointment_parts
+        combine_patient_name_parts(*parts).presence
       end
 
-      def combine_patient_name_parts(name, last_name)
-        return name if last_name.blank? || name.downcase.include?(last_name.downcase)
+      def patient_contact_name_parts(patient)
+        return [] if patient.blank?
 
-        [name, last_name].compact_blank.join(' ')
+        attrs = patient.try(:custom_attributes).to_h
+        [
+          patient.name,
+          patient.try(:middle_name),
+          patient.try(:last_name),
+          attrs['medelement_first_name'],
+          attrs['medelement_middle_name'],
+          attrs['medelement_last_name']
+        ].filter_map { |part| part.to_s.squish.presence }
+      end
+
+      def merge_appointment_middle_name(contact_parts, apt)
+        middle = apt.try(:client_middle_name).to_s.squish
+        return contact_parts if middle.blank?
+
+        contact_words = downcased_name_words(contact_parts)
+        return contact_parts if contact_words.include?(middle.downcase)
+        return contact_parts unless appointment_matches_contact?(contact_words, apt)
+
+        contact_parts + [middle]
+      end
+
+      def appointment_matches_contact?(contact_words, apt)
+        return true if apt.patient_contact_id.present?
+
+        contact_words.intersect?(downcased_name_words(appointment_client_name_parts(apt)))
+      end
+
+      def downcased_name_words(parts)
+        parts.flat_map { |part| part.split.map(&:downcase) }
+      end
+
+      def appointment_client_name_parts(apt)
+        structured = [
+          apt.try(:client_first_name),
+          apt.try(:client_middle_name),
+          apt.try(:client_last_name)
+        ].filter_map { |part| part.to_s.squish.presence }
+        return structured if structured.present?
+
+        [apt.client_name.to_s.squish.presence].compact
+      end
+
+      def combine_patient_name_parts(*parts)
+        seen = Set.new
+        parts.flat_map { |part| part.to_s.squish.split }.each_with_object([]) do |word, words|
+          norm = word.downcase
+          next if seen.include?(norm)
+
+          seen << norm
+          words << word
+        end.join(' ')
       end
 
       def build_state(candidates)

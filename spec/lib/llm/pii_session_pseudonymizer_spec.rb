@@ -248,4 +248,84 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.unmask_text(masked)).to include('+74951234567', '+77272501234')
     end
   end
+
+  it 'masks Russian and Kazakh oblique declensions of seeded names to the same canonical token while keeping medical exclusions' do
+    seeded_contact = create(:contact, account: account, name: 'Дмитрий', middle_name: 'Игоревич', last_name: 'Петровский')
+    extra_contacts = [
+      create(:contact, account: account, name: 'Игорь', last_name: 'Иванов'),
+      create(:contact, account: account, name: 'Алексей', last_name: 'Сергеев'),
+      create(:contact, account: account, name: 'Наиль', last_name: 'Николаев'),
+      create(:contact, account: account, name: 'Иван', last_name: 'Александров'),
+      create(:contact, account: account, name: 'Анна', last_name: 'Иванова'),
+      create(:contact, account: account, name: 'Мария', last_name: 'Петровская'),
+      create(:contact, account: account, name: 'Алия', last_name: 'Смагулова'),
+      create(:contact, account: account, name: 'Лев', last_name: 'Орлов')
+    ]
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r3-decl:#{conversation.id}", contact: seeded_contact) do
+      described_class.seed_contacts!(extra_contacts)
+
+      {
+        'Дмитрий' => %w[Дмитрия Дмитрию Дмитрием Дмитрии Дмитрийге Дмитрийдің],
+        'Игорь' => %w[Игоря Игорю Игорем Игоре Игорьдің],
+        'Алексей' => %w[Алексея Алексею Алексеем Алексее],
+        'Наиль' => %w[Наиля Наилю Наилем Наиле],
+        'Иван' => %w[Ивана Ивану Иваном Иване Иванға],
+        'Анна' => %w[Анны Анне Анну Анной Аннаға],
+        'Мария' => %w[Марии Марию Марией Марияға],
+        'Алия' => %w[Алии Алию Алией Алияға Алияның],
+        'Петровский' => %w[Петровского Петровскому Петровским Петровском],
+        'Петровская' => %w[Петровской Петровскую],
+        'Лев' => %w[Льва Льву Львом Льве]
+      }.each do |nominative, forms|
+        canonical_token = described_class.mask_text(nominative)
+        expect(canonical_token).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+        forms.each do |inflected|
+          expect(described_class.mask_text("Запишите #{inflected} на приём")).to eq("Запишите #{canonical_token} на приём")
+        end
+      end
+
+      medical_text = described_class.mask_text('Запишите Льва: болит левое колено и левая рука')
+      expect(medical_text).to include('левое колено', 'левая рука')
+      expect(medical_text).not_to include('Льва')
+    end
+  end
+
+  it 'aligns RU/KK/EN bare 10-digit landline phone contexts while ignoring order/contract/invoice numbers' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r3-phone-ctx:#{conversation.id}") do
+      [
+        'Тел. 7272501234',
+        'Тел: 7272501234',
+        'Телефон: 4951234567',
+        'Телефон нөмірім 7272501234',
+        'Нөмірім 7272501234',
+        'Байланыс нөмірі: 7272501234',
+        'Позвоните на 4951234567',
+        'Перезвоните на 4951234567',
+        'Наберите 4951234567',
+        'Звоните 4951234567',
+        'Номер телефона: 4951234567',
+        'Сотовый: 4951234567',
+        'Мобильный: 4951234567',
+        'Phone: 4951234567',
+        'Call 4951234567'
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_')
+        expect(masked).not_to include('7272501234', '4951234567')
+      end
+
+      [
+        'Номер заказа 4951234567',
+        'Заказ № 4951234567',
+        'Договор № 4951234567',
+        'Счёт № 4951234567',
+        'Номер договора 4951234567',
+        'Номер счета 4951234567',
+        'Тапсырыс нөмірі 7272501234'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+    end
+  end
 end

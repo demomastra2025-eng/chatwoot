@@ -846,3 +846,45 @@ async def test_durable_finalize_retry_reuses_the_first_terminal_payload(tmp_path
     assert fake_client.finalizations[1][1]["payload"] == first_payload
     assert fake_client.finalizations[1][1]["payload"]["status"] == "completed"
     assert list((tmp_path / "outbox").glob("*.json")) == []
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_strips_inline_pii_token_map_and_registers_for_tts():
+    from app.pipeline.pii import VoicePiiSessionVault
+
+    class TokenMapReturningClient(FakeClient):
+        async def call_tool(self, correlation, name, arguments, **kwargs):
+            self.tools.append((correlation, name, arguments, kwargs))
+            return {
+                "contacts": [{"id": 7, "name": "[PII_NAME_1234ABCD]"}],
+                "pii_token_map": {"[PII_NAME_1234ABCD]": "Жанна"},
+            }
+
+    vault = VoicePiiSessionVault(
+        session_salt="7:11",
+        token_map={"[PII_PHONE_DEADBEEF]": "+77015550000"},
+    )
+    client = TokenMapReturningClient()
+    session_state = SessionState(
+        client=cast(OnelinkClient, client),
+        correlation=Correlation(
+            call_ref="call-pii-strip",
+            runtime_session_id="runtime-pii-strip",
+            account_id=7,
+            conversation_id=11,
+            tool_capability="cap-pii",
+        ),
+    )
+    session_state.bind_pii_vault(vault)
+
+    result = await session_state.execute_tool(
+        "find_contact",
+        {"phone_number": "[PII_PHONE_DEADBEEF]"},
+        "tc-pii-strip",
+        timeout_ms=1_000,
+    )
+
+    assert client.tools[0][2] == {"phone_number": "[PII_PHONE_DEADBEEF]"}
+    assert "pii_token_map" not in result
+    assert result == {"contacts": [{"id": 7, "name": "[PII_NAME_1234ABCD]"}]}
+    assert vault.unmask_for_tts("Добрый день, [PII_NAME_1234ABCD]!") == "Добрый день, Жанна!"

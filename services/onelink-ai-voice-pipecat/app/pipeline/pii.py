@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
@@ -82,14 +83,29 @@ _BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
 _PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
-    r"(?:пере)?звон(?:ите|ить|ок|и)?(?:\s+(?:пожалуйста|мне))?(?:\s+(?:на|по))?|"
-    r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне))?(?:\s+(?:на|по))?|"
-    r"(?:мой\s+|наш\s+|рабоч(?:ий|его)\s+|городск(?:ой|ого)\s+"
-    r"|домашн(?:ий|его)\s+|контактн(?:ый|ого)\s+)?"
-    r"(?:номер(?:а|у|ом)?(?:\s+телефона)?|телефон[ауе]?|тел\.?|контакт(?:ы|ный)?"
-    r"|ватсап[ае]?|whatsapp|wa|phone|tel\.?|call(?:\s+(?:me\s+)?(?:on|at))?)"
-    r")"
-    r"[\s:;,—–-]{1,6}\Z",
+    r"(?:"
+    r"(?:пере|по)?звон(?:ите|ить|и|ок)?(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))?|"
+    r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))?|"
+    r"call(?:\s+(?:me|us))?(?:\s+back)?(?:\s+(?:on|at|to))?(?:\s+(?:number|phone))?|"
+    r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?(?:\s+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))?|"
+    r"(?:мой|наш|ваш|по|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
+    r"домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого)|"
+    r"запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)?|"
+    r"номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)|"
+    r"(?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number|"
+    r"тел(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?|"
+    r"телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһ]{2,20}))?|"
+    r"(?:байланыс|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)|"
+    r"байланыс|"
+    r"нөмір(?:ім|іңіз)|"
+    r"(?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|"
+    r"рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)?|"
+    r"контакт(?:ы|ный|ного)?|"
+    r"ватсап[ае]?|вотсап[ае]?|whatsapp|wa|"
+    r"(?:mobile\s+)?phone|tel|mobile|contact"
+    r")[\s:;,—–-]{1,6}|"
+    r"(?:тел|tel)\.(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}"
+    r")\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _EMAIL_PATTERN = re.compile(
@@ -119,16 +135,24 @@ _MEDICAL_AND_SIDE_EXCLUSIONS: frozenset[str] = frozenset(
         "голова", "шея", "зуб", "сустав", "сол", "оң", "ауырады",
     }
 )
-_SHORT_CONSONANT_NAME_ENDINGS = (
-    r"(?:|а|у|ом|ем|е|я|ю|ға|ге|қа|ке|ды|ді|ты|ті|ның|нің|дың|дің|дан|ден|тан|тен|мен|бен|пен)?"
+_KAZAKH_CASE_SUFFIX_BODY = (
+    r"дың|дің|тың|тің|ның|нің|ға|ге|қа|ке|га|ге|на|не|ны|ні|ды|ді|ты|ті|"
+    r"да|де|та|те|нда|нде|дан|ден|тан|тен|нан|нен|мен|бен|пен"
 )
-_SHORT_VOWEL_A_NAME_ENDINGS = r"(?:а|ы|е|у|ой|ою|я|и|ю|ей|ею|ёй)"
+_KAZAKH_CASE_SUFFIXES = rf"(?:|{_KAZAKH_CASE_SUFFIX_BODY})?"
+_SHORT_CONSONANT_NAME_ENDINGS = rf"(?:|а|у|ом|ем|ём|е|я|ю|ым|им|{_KAZAKH_CASE_SUFFIX_BODY})?"
+_SHORT_VOWEL_A_NAME_ENDINGS = r"(?:а|ы|е|у|ой|ою|я|и|ю|ей|ею|ёй|ёю)"
+_SHORT_J_NAME_ENDINGS = r"(?:й|я|ю|ем|ём|е|и)"
+_SOFT_SIGN_NAME_ENDINGS = r"(?:ь|я|ю|ем|ём|е|и|ью)"
+_ADJECTIVAL_SURNAME_ENDINGS = (
+    r"(?:ий|ый|ой|ая|ого|его|ому|ему|ым|им|ом|ем|ую|юю|ей|ою|ею|ие|ые|их|ых|ими|ыми)"
+)
 _LONG_CYRILLIC_NAME_ENDINGS = (
     r"(?:|а|я|у|ю|е|и|ы|о|ом|ем|ём|ой|ей|ёй|ою|ею|ов|ев|ин|ын|"
     r"ова|ева|ина|ына|ову|еву|ину|ыну|ове|еве|ине|ыне|овой|евой|иной|ыной|"
     r"овым|евым|иным|ыным|ому|ему|ого|его|ым|им|"
-    r"ға|ге|қа|ке|га|ге|ды|ді|ты|ті|ны|ні|да|де|та|те|нда|нде|"
-    r"дан|ден|тан|тен|нан|нен|мен|бен|пен|дың|дің|тың|тің|ның|нің)?"
+    + _KAZAKH_CASE_SUFFIX_BODY
+    + r")?"
 )
 _CASE_SUFFIX_PATTERN = re.compile(
     r"(?:овой|евой|иной|ому|ему|ыми|ими|ого|его|ой|ей|ом|ем|ами|ями|ах|ях|ую|юю|"
@@ -168,31 +192,55 @@ def _stem_cyrillic_word(norm: str) -> str:
     return stemmed if len(stemmed) >= 3 else norm
 
 
+def _adjectival_cyrillic_surname(norm: str) -> bool:
+    return (
+        len(norm) >= 6 and norm.endswith(("ский", "цкий", "ской", "цкой", "ская", "цкая"))
+    ) or (len(norm) >= 5 and norm.endswith(("ый", "ой")))
+
+
+def _inflected_cyrillic_word_pattern(norm: str) -> str | None:
+    if _adjectival_cyrillic_surname(norm):
+        stem = re.escape(norm[:-2])
+        return f"(?:{stem}{_ADJECTIVAL_SURNAME_ENDINGS}|{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES})"
+    if len(norm) < 3:
+        return None
+    stem = re.escape(norm[:-1])
+    if norm.endswith("й"):
+        return f"(?:{stem}{_SHORT_J_NAME_ENDINGS}|{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES})"
+    if norm.endswith("ь"):
+        return f"(?:{stem}{_SOFT_SIGN_NAME_ENDINGS}|{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES})"
+    if norm.endswith(("а", "я")):
+        return f"(?:{stem}{_SHORT_VOWEL_A_NAME_ENDINGS}|{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES})"
+    return None
+
+
 def _short_cyrillic_word_pattern(norm: str) -> str:
     if norm.endswith("и"):
-        return f"{re.escape(norm)}(?:|я|ю|ем|е|ға|ге|ді|дің|ден|мен)?"
-    stem = re.escape(norm[:-1])
-    if len(norm) >= 3:
-        if norm.endswith(("а", "я")):
-            return f"{stem}{_SHORT_VOWEL_A_NAME_ENDINGS}"
-        if norm.endswith("й"):
-            return f"{stem}(?:й|я|ю|ем|е|и)"
-    elif len(norm) == 2 and norm.endswith(("я", "а")):
-        return f"(?:{re.escape(norm)}|{stem}ю|{stem}е|{stem}и)"
+        return f"{re.escape(norm)}(?:|я|ю|ем|е|{_KAZAKH_CASE_SUFFIX_BODY})?"
+    if len(norm) == 2 and norm.endswith(("я", "а")):
+        stem = re.escape(norm[:-1])
+        return f"(?:{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES}|{stem}ю|{stem}е|{stem}и)"
     return f"{re.escape(norm)}{_SHORT_CONSONANT_NAME_ENDINGS}"
 
 
 def _seeded_word_pattern(word: str) -> str:
     norm = _normalize_word(word)
     if norm in _SPECIAL_SHORT_NAME_FORMS:
-        return "(?:" + "|".join(re.escape(form) for form in _SPECIAL_SHORT_NAME_FORMS[norm]) + ")"
+        forms = "|".join(re.escape(form) for form in _SPECIAL_SHORT_NAME_FORMS[norm])
+        return f"(?:{forms}|{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES})"
     if re.fullmatch(r"[a-z-]+", norm):
         return re.escape(norm)
+    inflected = _inflected_cyrillic_word_pattern(norm)
+    if inflected is not None:
+        return inflected
     if len(norm) <= 4:
         return _short_cyrillic_word_pattern(norm)
     stem = _stem_cyrillic_word(norm)
     if len(stem) >= 4:
-        return f"(?:{re.escape(norm)}|{re.escape(stem)}{_LONG_CYRILLIC_NAME_ENDINGS})"
+        return (
+            f"(?:{re.escape(norm)}{_KAZAKH_CASE_SUFFIXES}"
+            f"|{re.escape(stem)}{_LONG_CYRILLIC_NAME_ENDINGS})"
+        )
     return _short_cyrillic_word_pattern(norm)
 
 
@@ -251,15 +299,45 @@ def contains_pii_tokens(text: str | None) -> bool:
 class VoicePiiSessionVault:
     """In-memory per-call token dictionary for cascaded voice masking and TTS cleanup."""
 
-    def __init__(self, *, session_salt: str, token_map: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        session_salt: str,
+        token_map: dict[str, str] | None = None,
+        public_phones: Iterable[str] | None = None,
+    ) -> None:
         self._session_salt = session_salt
         self._token_to_value: dict[str, str] = {}
         self._phone_to_token: dict[str, str] = {}
         self._email_to_token: dict[str, str] = {}
         self._iin_to_token: dict[str, str] = {}
         self._name_patterns: list[tuple[int, re.Pattern[str], str]] = []
+        self._name_pattern_keys: set[tuple[str, str]] = set()
+        self._public_phones: set[str] = set()
 
-        for token, original in (token_map or {}).items():
+        self.register_public_phones(public_phones)
+        self.register_token_map(token_map)
+
+    def register_public_phones(self, phones: Iterable[str] | None) -> None:
+        for raw in phones or ():
+            if not isinstance(raw, str):
+                continue
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            canonical = _canonical_phone(cleaned)
+            if not canonical:
+                digits = re.sub(r"\D", "", cleaned)
+                if len(digits) == 10 and digits[0] in {"3", "4", "7", "8", "9"}:
+                    canonical = f"+7{digits}"
+            if canonical:
+                self._public_phones.add(canonical)
+
+    def register_token_map(self, token_map: dict[str, str] | None) -> None:
+        if not isinstance(token_map, dict) or not token_map:
+            return
+        added_name = False
+        for token, original in token_map.items():
             if not isinstance(token, str) or not isinstance(original, str):
                 continue
             cleaned = original.strip()
@@ -268,7 +346,7 @@ class VoicePiiSessionVault:
             self._token_to_value[token] = cleaned
             if token.startswith("[PII_PHONE_"):
                 canonical = _canonical_phone(cleaned)
-                if canonical:
+                if canonical and canonical not in self._public_phones:
                     self._phone_to_token[canonical] = token
             elif token.startswith("[PII_EMAIL_"):
                 self._email_to_token[cleaned.lower()] = token
@@ -277,10 +355,16 @@ class VoicePiiSessionVault:
                 if len(digits) == 12:
                     self._iin_to_token[digits] = token
             elif token.startswith("[PII_NAME_") and len(cleaned) >= 2:
-                if _normalize_word(cleaned) in _MEDICAL_AND_SIDE_EXCLUSIONS:
+                norm = _normalize_word(cleaned)
+                if norm in _MEDICAL_AND_SIDE_EXCLUSIONS:
                     continue
-                self._name_patterns.append((len(cleaned), _seeded_name_pattern(cleaned), token))
-        self._name_patterns.sort(key=lambda item: -item[0])
+                key = (token, norm)
+                if key not in self._name_pattern_keys:
+                    self._name_pattern_keys.add(key)
+                    self._name_patterns.append((len(cleaned), _seeded_name_pattern(cleaned), token))
+                    added_name = True
+        if added_name:
+            self._name_patterns.sort(key=lambda item: -item[0])
 
     def token_map_snapshot(self) -> dict[str, str]:
         return dict(self._token_to_value)
@@ -395,7 +479,7 @@ class VoicePiiSessionVault:
         if not raw.lstrip().startswith("+") and _is_birth_date_iin(raw):
             return raw
         canonical = _canonical_phone(raw)
-        if not canonical:
+        if not canonical or canonical in self._public_phones:
             return raw
         token = self._phone_to_token.get(canonical)
         if token is None:
@@ -409,6 +493,8 @@ class VoicePiiSessionVault:
         if not _PHONE_CONTEXT_PREFIX.search(prefix):
             return raw
         canonical = f"+7{raw}"
+        if canonical in self._public_phones:
+            return raw
         token = self._phone_to_token.get(canonical)
         if token is None:
             token = self._local_token("PHONE", canonical)

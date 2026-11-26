@@ -348,17 +348,18 @@ async def test_two_turn_cascade_keeps_llm_context_masked_while_tts_speaks_real_n
 
 
 @pytest.mark.asyncio
-async def test_session_state_unmasks_local_stt_tokens_on_tool_call_and_masks_result():
+async def test_session_state_keeps_tool_arguments_masked_and_syncs_returned_pii_token_map():
     vault = VoicePiiSessionVault(
         session_salt="42:202",
         token_map={"[PII_NAME_11223344]": "Ерлан Беков"},
     )
     masked_stt = vault.mask_transcript(
-        "Запишите мой новый номер +7 707 999 88 77 и почту new.caller@mail.kz"
+        "Запишите мой новый номер +7 707 999 88 77, почту new.caller@mail.kz и ИИН 940720300129"
     )
     re_mod = __import__("re")
     local_phone_token = re_mod.search(r"\[PII_PHONE_[0-9A-F]{8}\]", masked_stt).group(0)
     local_email_token = re_mod.search(r"\[PII_EMAIL_[0-9A-F]{8}\]", masked_stt).group(0)
+    local_iin_token = re_mod.search(r"\[IIN_TOKEN_[0-9A-F]{10}\]", masked_stt).group(0)
 
     captured_calls: list[tuple[str, dict, dict]] = []
 
@@ -368,12 +369,15 @@ async def test_session_state_unmasks_local_stt_tokens_on_tool_call_and_masks_res
 
         async def call_tool(self, correlation, name, arguments, **kwargs):
             captured_calls.append((name, arguments, kwargs))
+            on_map = kwargs.get("on_pii_token_map")
+            if on_map is not None:
+                on_map({"[PII_NAME_AABBCCDD]": "Гульнара"})
             return {
                 "contact": {
                     "id": 555,
-                    "name": "Ерлан Беков",
-                    "phone_number": "+77079998877",
-                    "email": "new.caller@mail.kz",
+                    "name": "[PII_NAME_AABBCCDD]",
+                    "phone_number": local_phone_token,
+                    "email": local_email_token,
                 }
             }
 
@@ -395,6 +399,7 @@ async def test_session_state_unmasks_local_stt_tokens_on_tool_call_and_masks_res
             "name": "[PII_NAME_11223344]",
             "phone_number": local_phone_token,
             "email": local_email_token,
+            "iin": local_iin_token,
             "voice_caller_confirmed": True,
         },
         "tc-local-1",
@@ -404,14 +409,175 @@ async def test_session_state_unmasks_local_stt_tokens_on_tool_call_and_masks_res
     assert len(captured_calls) == 1
     tool_name, sent_args, sent_kwargs = captured_calls[0]
     assert tool_name == "create_contact"
-    assert sent_args["name"] == "Ерлан Беков"
-    assert sent_args["phone_number"] == "+77079998877"
-    assert sent_args["email"] == "new.caller@mail.kz"
+    # Pipecat must NOT pre-unmask arguments before Rails tool allowlist checks
+    assert sent_args["name"] == "[PII_NAME_11223344]"
+    assert sent_args["phone_number"] == local_phone_token
+    assert sent_args["email"] == local_email_token
+    assert sent_args["iin"] == local_iin_token
     assert sent_args["voice_caller_confirmed"] is True
     assert sent_kwargs["pii_token_map"][local_phone_token] == "+77079998877"
     assert sent_kwargs["pii_token_map"][local_email_token] == "new.caller@mail.kz"
+    assert sent_kwargs["pii_token_map"][local_iin_token] == "940720300129"
 
-    # Returned tool payload to LLM must be masked even if backend returned raw strings
-    assert result["contact"]["name"] == "[PII_NAME_11223344]"
+    # Returned tool payload to LLM stays strictly masked without pii_token_map
+    assert "pii_token_map" not in result
+    assert result["contact"]["name"] == "[PII_NAME_AABBCCDD]"
     assert result["contact"]["phone_number"] == local_phone_token
     assert result["contact"]["email"] == local_email_token
+
+    # Newly Rails-minted name token is registered in vault so TTS speaks the real name
+    assert vault.unmask_for_tts("Нашла карточку для [PII_NAME_AABBCCDD].") == (
+        "Нашла карточку для Гульнара."
+    )
+    assert "[PII_NAME_AABBCCDD]" in vault.mask_transcript("Запишите Гульнару на завтра")
+
+
+@pytest.mark.asyncio
+async def test_vault_masks_russian_and_kazakh_name_declensions_while_preserving_exclusions():
+    vault = VoicePiiSessionVault(
+        session_salt="42:303",
+        token_map={
+            "[PII_NAME_10000001]": "Дмитрий",
+            "[PII_NAME_10000002]": "Игорь",
+            "[PII_NAME_10000003]": "Алексей",
+            "[PII_NAME_10000004]": "Сергей",
+            "[PII_NAME_10000005]": "Николай",
+            "[PII_NAME_10000006]": "Наиль",
+            "[PII_NAME_10000007]": "Шамиль",
+            "[PII_NAME_10000008]": "Иван",
+            "[PII_NAME_10000009]": "Александр",
+            "[PII_NAME_1000000A]": "Анна",
+            "[PII_NAME_1000000B]": "Мария",
+            "[PII_NAME_1000000C]": "Алия",
+            "[PII_NAME_1000000D]": "Иванов",
+            "[PII_NAME_1000000E]": "Петровский",
+            "[PII_NAME_1000000F]": "Лев",
+        },
+    )
+
+    cases = [
+        ("Дмитрия Дмитрию Дмитрием Дмитрии Дмитрийге Дмитрийдің", "[PII_NAME_10000001]"),
+        ("Игоря Игорю Игорем Игоре Игорьдің", "[PII_NAME_10000002]"),
+        ("Алексея Алексею Алексеем Алексее", "[PII_NAME_10000003]"),
+        ("Сергея Сергею Сергеем Сергее", "[PII_NAME_10000004]"),
+        ("Николая Николаю Николаем Николае", "[PII_NAME_10000005]"),
+        ("Наиля Наилю Наилем Наиле", "[PII_NAME_10000006]"),
+        ("Шамиля Шамилю Шамилем Шамиле", "[PII_NAME_10000007]"),
+        ("Ивана Ивану Иваном Иване Иванға", "[PII_NAME_10000008]"),
+        ("Александра Александру Александром Александре", "[PII_NAME_10000009]"),
+        ("Анны Анне Анну Анной Аннаға", "[PII_NAME_1000000A]"),
+        ("Марии Марию Марией Марияға", "[PII_NAME_1000000B]"),
+        ("Алии Алию Алией Алияға Алияның", "[PII_NAME_1000000C]"),
+        ("Иванова Иванову Ивановым Ивановой", "[PII_NAME_1000000D]"),
+        ("Петровского Петровскому Петровским Петровской Петровскую", "[PII_NAME_1000000E]"),
+        ("Лев Льва Льву Львом Льве", "[PII_NAME_1000000F]"),
+    ]
+    for sample, expected_token in cases:
+        masked = vault.mask_transcript(sample)
+        tokens = masked.split()
+        assert tokens == [expected_token] * len(sample.split()), (
+            f"Expected {expected_token} for all words in {sample!r}, got {masked!r}"
+        )
+
+    # Through CascadePiiMaskingProcessor STT frame, medical/side words stay intact
+    processor = CascadePiiMaskingProcessor(vault)
+    emitted: list[Frame] = []
+
+    async def capture(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
+        emitted.append(frame)
+
+    processor.push_frame = capture  # type: ignore[method-assign]
+    await processor.process_frame(
+        TranscriptionFrame(
+            text="Запишите Дмитрия и Игоря, болит левое колено и левая рука, у Льва температура",
+            user_id="u1",
+            timestamp="0",
+        ),
+        FrameDirection.DOWNSTREAM,
+    )
+    out_text = emitted[0].text
+    assert "Дмитрия" not in out_text
+    assert "Игоря" not in out_text
+    assert "Льва" not in out_text
+    assert "[PII_NAME_10000001]" in out_text
+    assert "[PII_NAME_10000002]" in out_text
+    assert "[PII_NAME_1000000F]" in out_text
+    assert "левое колено" in out_text
+    assert "левая рука" in out_text
+
+
+def test_vault_bare_geo_phone_context_parity_and_clinic_public_phones():
+    vault = VoicePiiSessionVault(
+        session_salt="42:404",
+        public_phones=["+77272509988"],
+    )
+
+    # All explicit RU/KK/EN phone contexts mask 10-digit bare landlines
+    for phrase in [
+        "Тел. 7272501234",
+        "Тел: 7272501234",
+        "Телефон: 4951234567",
+        "Телефон нөмірім 7272501234",
+        "Нөмірім 7272501234",
+        "Байланыс нөмірі: 7272501234",
+        "Позвоните на 4951234567",
+        "Перезвоните на 4951234567",
+        "Наберите 4951234567",
+        "Звоните 4951234567",
+        "Номер телефона: 4951234567",
+        "Сотовый: 4951234567",
+        "Мобильный: 4951234567",
+        "Phone: 4951234567",
+        "Call 4951234567",
+    ]:
+        masked = vault.mask_transcript(phrase)
+        assert "7272501234" not in masked and "4951234567" not in masked, (
+            f"Expected bare phone to be masked in {phrase!r}, got {masked!r}"
+        )
+        assert "[PII_PHONE_" in masked
+
+    # Non-phone numbers, dates, times, prices remain untouched
+    for safe_phrase in [
+        "Номер заказа 4951234567",
+        "Заказ № 4951234567",
+        "Договор № 4951234567",
+        "Счёт № 4951234567",
+        "Номер договора 4951234567",
+        "Номер счета 4951234567",
+        "Тапсырыс нөмірі 7272501234",
+        "Дата 26.11.2026 в 14:30, цена 150000 тг",
+    ]:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    # Clinic public reception phone is NEVER masked, even after "Телефон:" or with +7
+    assert vault.mask_transcript("Телефон: 7272509988") == "Телефон: 7272509988"
+    assert vault.mask_transcript("Телефон: +7 (727) 250-99-88") == "Телефон: +7 (727) 250-99-88"
+
+    # VoiceContext propagates public_phones into build_pipeline's VoicePiiSessionVault
+    ctx = VoiceContext.model_validate(
+        {
+            "call_ref": "call-public-phone-1",
+            "account_id": 42,
+            "call_session_id": 99,
+            "public_phones": ["+77272509988"],
+            "ai": {
+                "provider": "fish",
+                "stt_provider": "elevenlabs",
+                "model": "openai/gpt-5.4-mini",
+                "voice": "fish-voice-ref",
+                "language": "ru-KZ",
+                "system_prompt": "Вы голосовой ассистент клиники.",
+            },
+            "tools": [],
+        }
+    )
+    assembly = build_pipeline(
+        context=ctx,
+        state=MagicMock(),
+        recorder=None,
+        runtime_stream=MagicMock(),
+        settings=_settings(),
+    )
+    assert assembly.pii_vault is not None
+    assert assembly.pii_vault.mask_transcript("Телефон: 7272509988") == "Телефон: 7272509988"
+    assert "[PII_PHONE_" in assembly.pii_vault.mask_transcript("Телефон: 7272501234")

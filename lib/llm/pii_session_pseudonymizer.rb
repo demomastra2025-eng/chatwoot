@@ -70,22 +70,30 @@ module Llm::PiiSessionPseudonymizer
   PHONE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
-      тел(?:ефон[ауеом]*)? |
-      номер[ауеом]* |
-      перезвон[а-яё]* |
-      позвон[а-яё]* |
-      звон[а-яё]* |
-      набер[а-яё]* |
-      контакт[а-яё]* |
-      ватсап | вотсап | whatsapp |
-      мобильн[а-яё]* |
-      городск[а-яё]* |
-      домашн[а-яё]* |
-      рабоч[а-яё]* |
-      phone | call(?:\s+back)? | tel | mobile | contact | number |
-      нөмір[а-яёәіңғүұқөһ]* | қоңырау | байланыс
+      (?:
+        (?:пере|по)?звон(?:ите|ить|и|ок)?(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))? |
+        набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))? |
+        call(?:\s+(?:me|us))?(?:\s+back)?(?:\s+(?:on|at|to))?(?:\s+(?:number|phone))? |
+        қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?(?:\s+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))? |
+        (?:мой|наш|ваш|по|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
+           домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого)|
+           запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)? |
+        номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp) |
+        (?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number |
+        тел(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))? |
+        телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһ]{2,20}))? |
+        (?:байланыс|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
+        байланыс |
+        нөмір(?:ім|іңіз) |
+        (?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|
+           рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)? |
+        контакт(?:ы|ный|ного)? |
+        ватсап[ае]? | вотсап[ае]? | whatsapp | wa |
+        (?:mobile\s+)?phone | tel | mobile | contact
+      )
+      [\s:;,—–-]{1,6} |
+      (?:тел|tel)\.(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}
     )
-    (?:[^0-9\n.!?]{0,28})
     \z
   /xiu
   ALL_PHONE_PATTERNS = [
@@ -108,14 +116,22 @@ module Llm::PiiSessionPseudonymizer
     сол оң ауырады
   ].to_set.freeze
 
-  SHORT_CONSONANT_NAME_ENDINGS = '(?:|а|у|ом|ем|е|я|ю|ға|ге|қа|ке|ды|ді|ты|ті|ның|нің|дың|дің|дан|ден|тан|тен|мен|бен|пен)?'
-  SHORT_VOWEL_A_NAME_ENDINGS = '(?:а|ы|е|у|ой|ою|я|и|ю|ей|ею|ёй)'
+  KAZAKH_CASE_SUFFIX_BODY = [
+    'дың|дің|тың|тің|ның|нің|ға|ге|қа|ке|га|ге|на|не|ны|ні|ды|ді|ты|ті|',
+    'да|де|та|те|нда|нде|дан|ден|тан|тен|нан|нен|мен|бен|пен'
+  ].join.freeze
+  KAZAKH_CASE_SUFFIXES = "(?:|#{KAZAKH_CASE_SUFFIX_BODY})?".freeze
+  SHORT_CONSONANT_NAME_ENDINGS = "(?:|а|у|ом|ем|ём|е|я|ю|ым|им|#{KAZAKH_CASE_SUFFIX_BODY})?".freeze
+  SHORT_VOWEL_A_NAME_ENDINGS = '(?:а|ы|е|у|ой|ою|я|и|ю|ей|ею|ёй|ёю)'
+  SHORT_J_NAME_ENDINGS = '(?:й|я|ю|ем|ём|е|и)'
+  SOFT_SIGN_NAME_ENDINGS = '(?:ь|я|ю|ем|ём|е|и|ью)'
+  ADJECTIVAL_SURNAME_ENDINGS = '(?:ий|ый|ой|ая|ого|его|ому|ему|ым|им|ом|ем|ую|юю|ей|ою|ею|ие|ые|их|ых|ими|ыми)'
   LONG_CYRILLIC_NAME_ENDINGS = [
     '(?:|а|я|у|ю|е|и|ы|о|ом|ем|ём|ой|ей|ёй|ою|ею|ов|ев|ин|ын|',
     'ова|ева|ина|ына|ову|еву|ину|ыну|ове|еве|ине|ыне|овой|евой|иной|ыной|',
     'овым|евым|иным|ыным|ому|ему|ого|его|ым|им|',
-    'ға|ге|қа|ке|га|ге|ды|ді|ты|ті|ны|ні|да|де|та|те|нда|нде|',
-    'дан|ден|тан|тен|нан|нен|мен|бен|пен|дың|дің|тың|тің|ның|нің)?'
+    KAZAKH_CASE_SUFFIX_BODY,
+    ')?'
   ].join.freeze
   EMAIL_PATTERN = /
     (?<![A-Za-z0-9_%+-])
@@ -152,6 +168,7 @@ module Llm::PiiSessionPseudonymizer
     января февраля марта апреля мая июня июля августа сентября октября ноября декабря
     сегодня завтра послезавтра вчера утром днем вечером срочно цена стоимость оплата
     good morning afternoon evening hello clinic doctor dr prof physician specialist can see me appointment thank thanks
+    contact patient client guest user
     дәрігер дәрігерге дәрігердің дәрігері маман маманға мамандар емхана клиникаға
     жазылу жазылайын жазыңызшы ертең ертеңге бүгін кешке таңертең сәлем салем қалайсыз
     бала баланы балаға баламды қызымды ұлымды мен менің маған біз бізге сіз сізге
@@ -322,6 +339,12 @@ module Llm::PiiSessionPseudonymizer
 
       map["[PII_#{kind}_#{token_id}]"] = original_value.to_s
     end
+  end
+
+  def session_public_phones
+    return [] unless active?
+
+    all_clinic_phones(current_scope).to_a.sort
   end
 
   def import_external_token_map!(token_map)
@@ -575,19 +598,20 @@ module Llm::PiiSessionPseudonymizer
       last: contact.try(:last_name).to_s.squish,
       middle: contact.try(:middle_name).to_s.squish,
       med_first: attrs['medelement_first_name'].to_s.squish,
+      med_middle: attrs['medelement_middle_name'].to_s.squish,
       med_last: attrs['medelement_last_name'].to_s.squish
     }
   end
 
+  CONTACT_NAME_VARIANT_KEYS = [
+    %i[last first middle], %i[first middle last], %i[first last middle],
+    %i[first last], %i[last first],
+    %i[med_last med_first med_middle], %i[med_first med_middle med_last],
+    %i[med_last med_first], %i[med_first med_last]
+  ].freeze
+
   def contact_name_variants(parts)
-    [
-      [parts[:last], parts[:first], parts[:middle]].compact_blank.join(' '),
-      [parts[:first], parts[:last], parts[:middle]].compact_blank.join(' '),
-      [parts[:first], parts[:last]].compact_blank.join(' '),
-      [parts[:last], parts[:first]].compact_blank.join(' '),
-      [parts[:med_last], parts[:med_first]].compact_blank.join(' '),
-      [parts[:med_first], parts[:med_last]].compact_blank.join(' ')
-    ]
+    CONTACT_NAME_VARIANT_KEYS.map { |keys| parts.values_at(*keys).compact_blank.join(' ') }
   end
 
   def seed_conversation_appointments!(scope, conversation)
@@ -605,7 +629,7 @@ module Llm::PiiSessionPseudonymizer
   def seed_appointment_fields!(scope, fields)
     seed_phone_candidate!(scope, fields[:client_phone])
     full_name = [fields[:client_last_name], fields[:client_first_name], fields[:client_middle_name]].compact_blank.join(' ')
-    [fields[:client_name], full_name, fields[:client_first_name], fields[:client_last_name]].each do |candidate|
+    [fields[:client_name], full_name, fields[:client_first_name], fields[:client_middle_name], fields[:client_last_name]].each do |candidate|
       seed_name_candidate!(scope, candidate, allow_single: true)
       candidate.to_s.scan(/[[:alpha:]-]+/).each { |word| seed_name_candidate!(scope, word, allow_single: true) }
     end
@@ -857,23 +881,45 @@ module Llm::PiiSessionPseudonymizer
 
   def seeded_word_pattern(word)
     norm = normalize_word(word)
-    return "(?:#{SPECIAL_SHORT_NAME_FORMS[norm].map { |f| Regexp.escape(f) }.join('|')})" if SPECIAL_SHORT_NAME_FORMS.key?(norm)
+    return special_short_name_pattern(norm) if SPECIAL_SHORT_NAME_FORMS.key?(norm)
     return Regexp.escape(norm) if norm.match?(/\A[a-z-]+\z/)
 
-    return short_cyrillic_word_pattern(norm) if norm.length <= 4
+    inflected_cyrillic_word_pattern(norm) || (norm.length <= 4 ? short_cyrillic_word_pattern(norm) : long_cyrillic_word_pattern(norm))
+  end
 
-    long_cyrillic_word_pattern(norm)
+  def special_short_name_pattern(norm)
+    forms = SPECIAL_SHORT_NAME_FORMS[norm].map { |f| Regexp.escape(f) }.join('|')
+    "(?:#{forms}|#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES})"
+  end
+
+  def inflected_cyrillic_word_pattern(norm)
+    return adjectival_surname_pattern(norm) if adjectival_cyrillic_surname?(norm)
+    return nil if norm.length < 3
+
+    stem = Regexp.escape(norm[0..-2])
+    return "(?:#{stem}#{SHORT_J_NAME_ENDINGS}|#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES})" if norm.end_with?('й')
+    return "(?:#{stem}#{SOFT_SIGN_NAME_ENDINGS}|#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES})" if norm.end_with?('ь')
+    return "(?:#{stem}#{SHORT_VOWEL_A_NAME_ENDINGS}|#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES})" if norm.end_with?('а', 'я')
+
+    nil
+  end
+
+  def adjectival_cyrillic_surname?(norm)
+    (norm.length >= 6 && norm.end_with?('ский', 'цкий', 'ской', 'цкой', 'ская', 'цкая')) ||
+      (norm.length >= 5 && norm.end_with?('ый', 'ой'))
+  end
+
+  def adjectival_surname_pattern(norm)
+    stem = Regexp.escape(norm[0..-3])
+    "(?:#{stem}#{ADJECTIVAL_SURNAME_ENDINGS}|#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES})"
   end
 
   def short_cyrillic_word_pattern(norm)
-    return "#{Regexp.escape(norm)}(?:|я|ю|ем|е|ға|ге|ді|дің|ден|мен)?" if norm.end_with?('и')
+    return "#{Regexp.escape(norm)}(?:|я|ю|ем|е|#{KAZAKH_CASE_SUFFIX_BODY})?" if norm.end_with?('и')
 
-    stem = Regexp.escape(norm[0..-2])
-    if norm.length >= 3
-      return "#{stem}#{SHORT_VOWEL_A_NAME_ENDINGS}" if norm.end_with?('а', 'я')
-      return "#{stem}(?:й|я|ю|ем|е|и)" if norm.end_with?('й')
-    elsif norm.length == 2 && norm.end_with?('я', 'а')
-      return "(?:#{Regexp.escape(norm)}|#{stem}ю|#{stem}е|#{stem}и)"
+    if norm.length == 2 && norm.end_with?('я', 'а')
+      stem = Regexp.escape(norm[0..-2])
+      return "(?:#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES}|#{stem}ю|#{stem}е|#{stem}и)"
     end
 
     "#{Regexp.escape(norm)}#{SHORT_CONSONANT_NAME_ENDINGS}"
@@ -881,9 +927,9 @@ module Llm::PiiSessionPseudonymizer
 
   def long_cyrillic_word_pattern(norm)
     stem = Llm::PiiNameLexicon.stem_word(norm)
-    return "(?:#{Regexp.escape(norm)}|#{Regexp.escape(stem)}#{LONG_CYRILLIC_NAME_ENDINGS})" if stem.length >= 4
+    return short_cyrillic_word_pattern(norm) if stem.length < 4
 
-    short_cyrillic_word_pattern(norm)
+    "(?:#{Regexp.escape(norm)}#{KAZAKH_CASE_SUFFIXES}|#{Regexp.escape(stem)}#{LONG_CYRILLIC_NAME_ENDINGS})"
   end
 
   def part_of_clinic_doctor_mention?(pre_match, matched, post_match, whitelist)
@@ -1271,7 +1317,8 @@ module Llm::PiiSessionPseudonymizer
                        :register_external_email!, :register_external_name!, :invalid_seeded_name_string?,
                        :seedable_name_words?, :seedable_single_word?, :data_uri_base64?, :mask_phones,
                        :replace_phones, :replace_contextual_geo_phones, :mask_emails, :replace_emails,
-                       :mask_seeded_names, :excluded_name_match?, :seeded_name_pattern, :seeded_word_pattern,
+                       :mask_seeded_names, :excluded_name_match?, :seeded_name_pattern, :seeded_word_pattern, :special_short_name_pattern,
+                       :inflected_cyrillic_word_pattern, :adjectival_cyrillic_surname?, :adjectival_surname_pattern,
                        :short_cyrillic_word_pattern, :long_cyrillic_word_pattern, :part_of_clinic_doctor_mention?,
                        :doctor_context?, :stopword_or_service_word?, :matches_clinic_doctor?,
                        :whitelisted_word?, :word_in_set?, :all_clinic_phones, :all_clinic_emails,

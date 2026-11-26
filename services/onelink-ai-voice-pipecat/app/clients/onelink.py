@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -174,6 +175,7 @@ class OnelinkClient:
         tool_call_id: str,
         timeout_seconds: float,
         pii_token_map: dict[str, str] | None = None,
+        on_pii_token_map: Callable[[dict[str, str]], None] | None = None,
     ) -> Any:
         if not correlation.tool_capability:
             raise OnelinkApiError(
@@ -191,13 +193,21 @@ class OnelinkClient:
         }
         if pii_token_map:
             body["pii_token_map"] = pii_token_map
-        result = await self._request(
+        response = await self._request(
             f"/internal/voice/ai/tools/{quote(name.strip(), safe='')}",
             body=body,
             retryable=False,
             timeout_seconds=timeout_seconds,
         )
-        return result.get("result", result)
+        if isinstance(response, dict):
+            returned_map = response.get("pii_token_map")
+            if isinstance(returned_map, dict) and returned_map and on_pii_token_map is not None:
+                on_pii_token_map(returned_map)
+            if "result" in response:
+                return response["result"]
+            if "pii_token_map" in response:
+                return {k: v for k, v in response.items() if k != "pii_token_map"}
+        return response
 
     async def recording_stored(
         self,

@@ -1133,5 +1133,146 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
       end
     end
   end
+
+  describe 'QA R3 remediation: public_phones propagation, external HTTP tool boundary, and Rails-minted TTS token map', type: :request do
+    it 'exposes clinic public_phones in ContextBuilder voice payload for Pipecat whitelist parity' do
+      create(
+        :captain_assistant_response,
+        account: account,
+        assistant: assistant,
+        status: :approved,
+        question: 'Телефон клиники',
+        answer: 'Телефон: 7272509988'
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+      voice_conversation = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_channel.inbox,
+        number_binding: voice_channel.inbox.reload.telephony_number_binding,
+        contact: contact,
+        conversation: voice_conversation,
+        external_call_ref: 'r3-public-phones-call',
+        from_number: contact.phone_number,
+        to_number: '+77272501020',
+        status: 'in_progress'
+      )
+      allow(Telephony::AiVoice::PlatformPolicy).to receive(:new).and_wrap_original do |orig, *args, **kwargs|
+        policy = orig.call(*args, **kwargs)
+        allow(policy).to receive(:validate_runtime!)
+        policy
+      end
+
+      payload = Telephony::AiVoice::ContextBuilder.new(
+        params: { call_ref: call_session.external_call_ref, account_id: account.id }
+      ).perform
+
+      expect(payload[:public_phones]).to include('+77272509988', '+77272501020')
+    end
+
+    it 'returns pii_token_map on internal voice tool responses and blocks raw PII unmasking into external HTTP custom tools' do
+      account.enable_features!('channel_voice')
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      voice_channel.inbox.reload.telephony_number_binding.routing_policy.update!(
+        mode: 'ai',
+        ai_deployment_mode: 'onelink_managed',
+        onelink_ai_app_ref: 'onelink-ai-voice-app'
+      )
+      custom_tool = create(
+        :captain_custom_tool,
+        :with_post,
+        account: account,
+        slug: 'custom_r3_external_check',
+        title: 'External check',
+        endpoint_url: 'https://example.com/check',
+        request_template: '{ "phone": "{{ phone }}", "iin": "{{ iin }}" }',
+        response_template: 'Status: {{ response.status }}',
+        param_schema: [
+          { 'name' => 'phone', 'type' => 'string', 'description' => 'Phone', 'required' => true },
+          { 'name' => 'iin', 'type' => 'string', 'description' => 'IIN', 'required' => true }
+        ]
+      )
+      assistant.update!(
+        description: "Use [Check](tool://#{custom_tool.slug}).",
+        config: { tool_access: { agent: { enabled: true, tool_ids: [custom_tool.slug] } } }
+      )
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+      voice_conversation = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_channel.inbox,
+        number_binding: voice_channel.inbox.reload.telephony_number_binding,
+        contact: contact,
+        conversation: voice_conversation,
+        external_call_ref: 'r3-tool-boundary-call',
+        status: 'in_progress'
+      )
+      new_contact = create(:contact, account: account, name: 'Жанна', phone_number: '+77019990011')
+      capability = Telephony::AiVoice::ToolCapability.issue(
+        call_session: call_session,
+        runtime_session_id: 'rt-r3-1',
+        runtime_engine: 'pipecat',
+        assistant_id: assistant.id,
+        tools: [{ name: 'find_contact' }, { name: custom_tool.slug }]
+      )
+
+      captured_external_body = nil
+      stub_request(:post, 'https://example.com/check').to_return do |req|
+        captured_external_body = req.body
+        { status: 200, body: { status: 'checked' }.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+
+      with_modified_env(ONELINK_AI_VOICE_INTERNAL_TOKEN: 'voice-secret-r3') do
+        base_params = {
+          call_ref: call_session.external_call_ref,
+          account_id: account.id,
+          call_session_id: call_session.id,
+          conversation_id: call_session.conversation_id,
+          inbox_id: call_session.inbox_id,
+          assistant_id: assistant.id,
+          runtime_session_id: 'rt-r3-1',
+          runtime_engine: 'pipecat',
+          tool_capability: capability
+        }
+
+        # 1. External custom HTTP tool must NEVER receive unmasked phone or IIN
+        post "/internal/voice/ai/tools/#{custom_tool.slug}",
+             params: base_params.merge(
+               tool_call_id: 'tc-r3-ext-1',
+               arguments: { phone: '[PII_PHONE_11223344]', iin: '[IIN_TOKEN_AABBCCDDEE]' },
+               pii_token_map: {
+                 '[PII_PHONE_11223344]' => '+77078889900',
+                 '[IIN_TOKEN_AABBCCDDEE]' => '940720300129'
+               }
+             ),
+             headers: { 'Authorization' => 'Bearer voice-secret-r3' },
+             as: :json
+        expect(response).to have_http_status(:ok)
+        expect(captured_external_body).to include('[PII_PHONE_11223344]', '[IIN_TOKEN_AABBCCDDEE]')
+        expect(captured_external_body).not_to include('7078889900', '940720300129')
+
+        # 2. Internal find_contact returns masked name token + pii_token_map for TTS synthesis
+        post '/internal/voice/ai/tools/find_contact',
+             params: base_params.merge(
+               tool_call_id: 'tc-r3-find-1',
+               arguments: { contact_id: new_contact.id.to_s }
+             ),
+             headers: { 'Authorization' => 'Bearer voice-secret-r3' },
+             as: :json
+        expect(response).to have_http_status(:ok)
+        minted_token = response.parsed_body.dig('result', 'contacts', 0, 'name')
+        expect(minted_token).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+        expect(response.parsed_body['result'].to_json).not_to include('Жанна')
+        expect(response.parsed_body.dig('pii_token_map', minted_token)).to eq('Жанна')
+      end
+    end
+  end
 end
 # rubocop:enable RSpec/ExampleLength, RSpec/MultipleExpectations, RSpec/DescribeClass

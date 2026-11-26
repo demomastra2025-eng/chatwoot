@@ -416,11 +416,6 @@ class SessionState:
                 )
             )
             try:
-                outbound_arguments = (
-                    self._pii_vault.unmask_tool_arguments(arguments)
-                    if self._pii_vault is not None
-                    else arguments
-                )
                 call_kwargs: dict[str, Any] = {
                     "tool_call_id": tool_call_id,
                     "timeout_seconds": timeout_ms / 1_000,
@@ -429,12 +424,18 @@ class SessionState:
                     token_map = self._pii_vault.token_map_snapshot()
                     if token_map:
                         call_kwargs["pii_token_map"] = token_map
+                    call_kwargs["on_pii_token_map"] = self._pii_vault.register_token_map
                 result = await self.client.call_tool(
                     self.correlation,
                     name,
-                    outbound_arguments,
+                    arguments,
                     **call_kwargs,
                 )
+                if isinstance(result, dict) and "pii_token_map" in result:
+                    returned_map = result.get("pii_token_map")
+                    if self._pii_vault is not None and isinstance(returned_map, dict):
+                        self._pii_vault.register_token_map(returned_map)
+                    result = {k: v for k, v in result.items() if k != "pii_token_map"}
                 terminal_action = False
                 if (
                     isinstance(result, dict)

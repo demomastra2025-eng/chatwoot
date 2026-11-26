@@ -673,7 +673,7 @@ class Telephony::AiVoice::ToolDispatchService
     raise UnknownToolError, "Unknown voice AI tool: #{tool_name}" unless tool
 
     @claimed_selected_deal_context = claim_selected_deal_context! if tool_name == 'update_deal'
-    result = tool.execute(captain_tool_context, **captain_tool_execution_arguments)
+    result = tool.execute(captain_tool_context, **captain_tool_execution_arguments(tool))
     captain_tool_result_envelope(result)
   rescue ArgumentError => e
     captain_tool_result_envelope(Captain::ToolResult.failure_output(error: e, retryable: false))
@@ -906,8 +906,9 @@ class Telephony::AiVoice::ToolDispatchService
     }.compact
   end
 
-  def captain_tool_arguments
-    tool_arguments = unmasked_arguments.to_h.deep_dup
+  def captain_tool_arguments(tool = nil)
+    raw_source = detokenizable_captain_tool?(tool) ? unmasked_arguments : arguments
+    tool_arguments = raw_source.to_h.deep_dup
     return tool_arguments.transform_keys(&:to_sym) unless tool_name == 'add_contact_note'
 
     caller_confirmed = tool_arguments.delete('voice_caller_confirmed')
@@ -916,6 +917,19 @@ class Telephony::AiVoice::ToolDispatchService
 
     ensure_confirmed_voice_phone!(phone_candidates, caller_confirmed: caller_confirmed)
     tool_arguments.transform_keys(&:to_sym)
+  end
+
+  def detokenizable_captain_tool?(tool)
+    return false if tool.nil? || external_captain_tool_definition?
+
+    target = tool.is_a?(Captain::Tools::Agent::AccountToolAdapter) ? tool.send(:account_tool_class) : tool
+    Llm::IinTokenVault.detokenizable_tool?(target)
+  end
+
+  def external_captain_tool_definition?
+    defn = captain_tool_definition
+    ActiveModel::Type::Boolean.new.cast(defn&.dig(:custom)) ||
+      %w[mcp skill_script].include?(defn&.dig(:provider).to_s)
   end
 
   def ensure_confirmed_voice_phone!(phone_candidates, caller_confirmed:)
@@ -948,9 +962,10 @@ class Telephony::AiVoice::ToolDispatchService
     candidates
   end
 
-  def captain_tool_execution_arguments
+  def captain_tool_execution_arguments(tool = nil)
     hidden = Array(self.class.agent_tool_text_override(captain_tool_definition)&.hidden_params).map(&:to_sym)
-    args = hidden.present? ? captain_tool_arguments.except(*hidden) : captain_tool_arguments
+    base_args = captain_tool_arguments(tool)
+    args = hidden.present? ? base_args.except(*hidden) : base_args
     return args unless tool_name == 'faq_lookup'
 
     args.merge(semantic: false, voice_realtime: true)

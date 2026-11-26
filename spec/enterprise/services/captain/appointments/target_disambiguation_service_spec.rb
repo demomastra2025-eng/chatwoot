@@ -189,4 +189,102 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(result.confirmed?).to be(true)
     end
   end
+
+  describe 'Patronymic (отчество) preservation and inflected name matching' do
+    let(:patient_sergeevich) do
+      create(:contact, account: account, name: 'Дмитрий', middle_name: 'Сергеевич', last_name: 'Петров')
+    end
+    let(:patient_alexandrovich) do
+      create(:contact, account: account, name: 'Дмитрий', middle_name: 'Александрович', last_name: 'Петров')
+    end
+    let!(:apt_sergeevich) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: mother_contact,
+        patient_contact: patient_sergeevich,
+        conversation: conversation,
+        resource: therapist,
+        service: therapy_service,
+        starts_at: 1.day.from_now.change(hour: 11, min: 0),
+        ends_at: 1.day.from_now.change(hour: 11, min: 30)
+      )
+    end
+    let!(:apt_alexandrovich) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: mother_contact,
+        patient_contact: patient_alexandrovich,
+        conversation: conversation,
+        resource: pediatrician,
+        service: pediatric_service,
+        starts_at: 1.day.from_now.change(hour: 14, min: 0),
+        ends_at: 1.day.from_now.change(hour: 14, min: 30)
+      )
+    end
+
+    it 'preserves all 3 ФИО tokens (including patronymic) distinctly and matches inflected Дмитрия in recent_messages' do
+      create(:message, account: account, inbox: conversation.inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Отмените запись Дмитрия Сергеевича Петрова на 11:00')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: "apt_#{apt_sergeevich.id}",
+          confidence: 0.95,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(conversation)
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: scope_id, conversation: conversation) do
+        described_class.new(
+          account: account,
+          conversation: conversation,
+          target_appointment: apt_sergeevich,
+          action_type: :cancel
+        ).perform
+      end
+
+      c1 = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_sergeevich.id}" }
+      c2 = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_alexandrovich.id}" }
+      expect(c1['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(3)
+      expect(c2['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(3)
+      expect(c1['patient_name']).not_to eq(c2['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_sergeevich.id}"]).to include(c1['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_alexandrovich.id}"]).to include(c2['patient_name'])
+      customer_msg = captured[:input]['recent_messages'].reverse.find { |m| m['role'] == 'customer' }
+      expect(customer_msg['text']).to include(c1['patient_name'])
+      expect(captured[:input].to_json).not_to include('Дмитрий', 'Дмитрия', 'Сергеевич', 'Сергеевича', 'Александрович', 'Петров', 'Петрова')
+    end
+
+    it 'preserves all 3 masked ФИО tokens per candidate in clarification_message' do
+      create(:message, account: account, inbox: conversation.inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Отмените запись пожалуйста')
+      allow(Llm::Runtime).to receive(:decide).and_return(
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      )
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: scope_id, conversation: conversation) do
+        described_class.new(
+          account: account,
+          conversation: conversation,
+          target_appointment: apt_sergeevich,
+          action_type: :cancel
+        ).perform
+      end
+
+      expect(result.confirmed?).to be(false)
+      expect(result.clarification_message).not_to include('Дмитрий', 'Сергеевич', 'Александрович', 'Петров')
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(6)
+    end
+  end
 end

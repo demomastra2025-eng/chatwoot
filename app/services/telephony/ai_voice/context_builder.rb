@@ -62,6 +62,7 @@ class Telephony::AiVoice::ContextBuilder
   def build_voice_context_payload(session)
     tools = tool_catalog
     capability = tool_capability(session, tools)
+    Llm::PiiSessionPseudonymizer.register_clinic_phones!((session.to_number || ingress_number).to_s)
 
     {
       call_ref: session.external_call_ref,
@@ -82,6 +83,7 @@ class Telephony::AiVoice::ContextBuilder
       ai: ai_payload,
       captain: captain_payload,
       pii_token_map: Llm::PiiSessionPseudonymizer.session_token_map.presence,
+      public_phones: Llm::PiiSessionPseudonymizer.session_public_phones.presence,
       transfer: transfer_payload,
       recording: recording_payload,
       runtime_engine: runtime_engine,
