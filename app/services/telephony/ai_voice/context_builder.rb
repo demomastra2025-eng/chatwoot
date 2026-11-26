@@ -63,7 +63,7 @@ class Telephony::AiVoice::ContextBuilder
     tools = tool_catalog
     capability = tool_capability(session, tools)
     Llm::PiiSessionPseudonymizer.exclude_public_phones!(patient_phone_candidates(session))
-    Llm::PiiSessionPseudonymizer.seed_contact!(session.contact || session.conversation&.contact || contact)
+    seed_linked_contacts_for_session!(session)
     Llm::PiiSessionPseudonymizer.seed_conversation!(session.conversation)
     register_session_clinic_phone!(session)
 
@@ -721,6 +721,12 @@ class Telephony::AiVoice::ContextBuilder
 
   def remote_party_number
     direction == 'outbound' ? to_number_for_session : caller_number
+  end
+
+  def seed_linked_contacts_for_session!(session)
+    [session.contact, session.conversation&.contact, contact].compact.uniq(&:id).each do |linked_contact|
+      Llm::PiiSessionPseudonymizer.seed_contact!(linked_contact)
+    end
   end
 
   def register_session_clinic_phone!(session)

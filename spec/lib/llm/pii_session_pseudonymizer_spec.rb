@@ -801,4 +801,238 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.session_token_map.values).not_to include('Секрет', 'Чужой')
     end
   end
+
+  describe 'QA R12 P1 #1: extended phone captions vs service & public controls' do
+    let(:r12_scope_args) { { account_id: account.id, scope_id: "r12-phone-extended:#{conversation.id}" } }
+
+    it 'masks 10-digit phones across 30 extended captions with conjunctions, №/#, and long clauses' do
+      extended_phone_captions = [
+        'Телефон для сверки номера или кода заказа: 7272123456',
+        'Телефон для сверки номера или кода заказа: 727-212-34-56',
+        'Телефон для уточнения номера и кода заказа: 7272123456',
+        'Телефон для проверки номера или кода подтверждения заказа: 727-212-34-56',
+        'Телефон для сверки № заказа: 7272123456',
+        'Телефон для сверки № или кода заказа: 727-212-34-56',
+        'Телефон для уточнения № заказа или кода подтверждения: 7272123456',
+        'Телефон для проверки заказа № 12345 или кода подтверждения: 7272123456',
+        'Телефон для сверки номера, кода или артикула заказа: 727-212-34-56',
+        'Телефон для уточнения номера/кода заказа: 7272123456',
+        'Телефон для сверки номера заказа и/или кода подтверждения: 727-212-34-56',
+        'Контактный телефон клиента для уточнения и сверки номера, кода подтверждения или артикула оформленного заказа: 7272123456',
+        'Рабочий телефон менеджера для обратной связи по вопросам уточнения номера или кода договора и заказа: 727-212-34-56',
+        'Номер телефона для связи и уточнения номера или кода заказа: 7272123456',
+        'Номер для обратной связи по вопросам сверки номера или кода заказа: 7272123456',
+        'Телефон (для сверки номера или кода заказа): 7272123456',
+        'Телефон (рабочий) для сверки номера или кода заказа: 727-212-34-56',
+        'Телефон (уточнение номера или кода заказа): 7272123456',
+        'Телефон, чтобы уточнить номер или код заказа: 7272123456',
+        'Телефон для того, чтобы сверить № или код заказа: 727-212-34-56',
+        'Телефон, по которому можно уточнить номер или код заказа: 7272123456',
+        'Тел. для сверки № или кода заказа: 7272123456',
+        'Телефон — для сверки номера или кода заказа: 727-212-34-56',
+        "Телефон для сверки номера или кода заказа:\n7272123456",
+        'Phone to verify the order number or confirmation code: 727-212-34-56',
+        'Phone for checking order # or confirmation code: 7272123456',
+        'Contact phone number for questions about the order number, contract # or confirmation code: 727-212-34-56',
+        'Phone for verifying order no. or confirmation code: 7272123456',
+        'Байланыс нөмірі тапсырыс нөмірі немесе растау коды бойынша: 7272123456',
+        'Байланыс телефоны тапсырыс № мен кодын нақтылау үшін: 727-212-34-56'
+      ]
+
+      described_class.with_session_scope(**r12_scope_args) do
+        described_class.register_clinic_phones!('+77272509988')
+        expect(extended_phone_captions.size).to eq(30)
+        unmasked = extended_phone_captions.reject { |phrase| described_class.mask_text(phrase).include?('[PII_PHONE_') }
+        expect(unmasked).to be_empty
+      end
+    end
+
+    it 'preserves all 30 non-phone service, order, contract, and sibling-field controls' do
+      service_number_controls = [
+        'Номер заказа: 727-212-34-56',
+        'Номер заказа: 7272123456',
+        'Заказ №: 727-212-34-56',
+        'Заказ № 7272123456',
+        'Заказ: 727-212-34-56',
+        'Номер договора: 727-212-34-56',
+        'Договор №: 7272123456',
+        'Счёт: 727-212-34-56',
+        'Лицевой счёт: 7272123456',
+        'Артикул: 727-212-34-56',
+        'Артикул товара: 7272123456',
+        'Код: 727-212-34-56',
+        'Код подтверждения: 727-212-34-56',
+        'Код заказа: 7272123456',
+        'Промокод: 727-212-34-56',
+        'Полис: 727-212-34-56',
+        'Талон: 7272123456',
+        'Номер или код заказа: 727-212-34-56',
+        'Order number: 495-123-45-67',
+        'Order #: 727-212-34-56',
+        'Order ID: 727-212-34-56',
+        'SKU: 727-212-34-56',
+        'Confirmation code: 727-212-34-56',
+        'Телефон для связи и номер заказа: 727-212-34-56',
+        'Телефон для связи, номер заказа: 727-212-34-56',
+        'Phone for contact and order number: 727-212-34-56',
+        'Телефон (номер заказа): 727-212-34-56',
+        'Phone (SKU): 727-212-34-56',
+        'Телефон:\nНомер заказа: 727-212-34-56',
+        'Позвоните по телефону и назовите номер заказа: 727-212-34-56'
+      ]
+
+      described_class.with_session_scope(**r12_scope_args) do
+        described_class.register_clinic_phones!('+77272509988')
+        expect(service_number_controls.size).to eq(30)
+        changed = service_number_controls.reject { |phrase| described_class.mask_text(phrase) == phrase }
+        expect(changed).to be_empty
+      end
+    end
+
+    it 'preserves all 15 public clinic and helpline phone controls' do
+      public_phone_controls = [
+        'Телефон клиники: +7 727 250-99-88',
+        'Регистратура: 8 (727) 250-99-88',
+        'Колл-центр: 727-250-99-88',
+        'Телефон: 7272509988',
+        'Телефон для сверки номера или кода заказа: 7272509988',
+        'Телефон для сверки номера или кода заказа: 727-250-99-88',
+        'Телефон для уточнения № заказа или кода подтверждения: 7272509988',
+        'Phone to verify the order number or confirmation code: 727-250-99-88',
+        'Байланыс нөмірі тапсырыс нөмірі немесе коды бойынша: 7272509988',
+        'Телефон (для сверки номера или кода заказа): 7272509988',
+        'Тел. для сверки № или кода заказа: 727-250-99-88',
+        'Телефон:\n7272509988',
+        'Звоните 7272509988',
+        'Call us on +77272509988',
+        'Наш контактный телефон: +7 (727) 250 99 88'
+      ]
+
+      described_class.with_session_scope(**r12_scope_args) do
+        described_class.register_clinic_phones!('+77272509988')
+        expect(public_phone_controls.size).to eq(15)
+        changed = public_phone_controls.reject { |phrase| described_class.mask_text(phrase) == phrase }
+        expect(changed).to be_empty
+      end
+    end
+  end
+
+  it 'QA R12 P1 #2: evaluates patient role before doctor heuristics and rejects extra adjacent patient words', :aggregate_failures do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                                 custom_attributes: { 'public_display_name' => 'Сарсенов' })
+    described_class.clear_whitelist_cache!
+    namesake = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77015551234')
+    namesake_conv = create(:conversation, account: account, inbox: conversation.inbox, contact: namesake)
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r12-doc-priority:#{namesake_conv.id}",
+                                       conversation: namesake_conv, contact: namesake) do
+      patient_with_doc_ref = Llm::OutboundIinRedactor.redact_payload(
+        { patient: { name: 'Сарсенов', resource_id: 12, doctor: 'Сарсенов' } }
+      )
+      expect(patient_with_doc_ref[:patient][:name]).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+      expect(patient_with_doc_ref[:patient][:doctor]).to eq('Сарсенов')
+
+      contact_with_specialty = Llm::OutboundIinRedactor.redact_payload(
+        { contact: { name: 'Сарсенов', specialty: 'Кардиология' } }
+      )
+      expect(contact_with_specialty[:contact][:name]).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+
+      flat_contact_card = Llm::OutboundIinRedactor.redact_payload(
+        { contact_id: namesake.id, name: 'Сарсенов', specialty: 'Кардиология' }
+      )
+      expect(flat_contact_card[:name]).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+
+      bare_specialty_card = Llm::OutboundIinRedactor.redact_payload(
+        { id: 99, name: 'Сарсенов', specialty: 'Кардиология' }
+      )
+      expect(bare_specialty_card[:name]).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+
+      extra_word_field = Llm::OutboundIinRedactor.redact_payload({ specialist: 'Сарсенов Ерлан Алмас' })
+      expect(extra_word_field[:specialist]).to match(/\AСарсенов Ерлан \[PII_NAME_[0-9A-F]{8}\]\z/)
+      expect(described_class.mask_text('Сарсенов Ерлан Алмас')).to eq(extra_word_field[:specialist])
+
+      verified_catalog = Llm::OutboundIinRedactor.redact_payload(
+        {
+          resources: [{ id: 1, name: 'Сарсенов', specialty: 'Кардиология' }],
+          catalog: [{ ref: 'resource:1', data: { name: 'Сарсенов', specialty: 'Кардиология' } }],
+          specialist: 'Сарсенов'
+        }
+      )
+      expect(verified_catalog[:resources][0][:name]).to eq('Сарсенов')
+      expect(verified_catalog[:catalog][0][:data][:name]).to eq('Сарсенов')
+      expect(verified_catalog[:specialist]).to eq('Сарсенов')
+    end
+  end
+
+  it 'QA R12 P1 #4: prioritizes full-name match over female/male surname in both orders and exports phrases', :aggregate_failures do
+    male = create(:contact, account: account, name: 'Марат', last_name: 'Ахметов', phone_number: '+77015550101')
+    female = create(:contact, account: account, name: 'Айгерим', last_name: 'Ахметова', phone_number: '+77015550102')
+    pair_conv = create(:conversation, account: account, inbox: conversation.inbox, contact: male)
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r12-gender-surname:#{pair_conv.id}",
+                                       conversation: pair_conv, contact: male) do
+      described_class.seed_contact!(female)
+      token_map = described_class.session_token_map
+
+      forward = described_class.mask_text('Запишите Марата Ахметова на завтра')
+      reversed = described_class.mask_text('Запишите Ахметова Марата на завтра')
+      forward_tokens = forward.scan(/\[PII_NAME_[0-9A-F]{8}\]/)
+      reversed_tokens = reversed.scan(/\[PII_NAME_[0-9A-F]{8}\]/)
+
+      expect(forward_tokens.size).to eq(2)
+      expect(token_map[forward_tokens[0]]).to eq('Марат')
+      expect(token_map[forward_tokens[1]]).to eq('Ахметов')
+      expect(reversed_tokens).to eq(forward_tokens.reverse)
+      expect(token_map["#{forward_tokens[0]} #{forward_tokens[1]}"]).to eq('Марат Ахметов')
+      expect(token_map["#{forward_tokens[1]} #{forward_tokens[0]}"]).to eq('Ахметов Марат')
+
+      female_forward = described_class.mask_text('Запишите Айгерим Ахметову на завтра')
+      female_tokens = female_forward.scan(/\[PII_NAME_[0-9A-F]{8}\]/)
+      expect(token_map[female_tokens[0]]).to eq('Айгерим')
+      expect(token_map[female_tokens[1]]).to eq('Ахметова')
+    end
+  end
+
+  it 'QA R12 P1 #5: seeds the oldest (21st) linked appointment patient without dropping beyond 20 while excluding foreign accounts' do
+    resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+    service = create(:scheduling_service, account: account, name: 'Консультация')
+    oldest_patient = create(:contact, account: account, name: 'Данияр', last_name: 'Тулегенов', phone_number: '+77018880001')
+    create(
+      :scheduling_appointment,
+      account: account, contact: contact, patient_contact: oldest_patient, conversation: conversation,
+      resource: resource, service: service, client_name: 'Данияр Тулегенов',
+      client_first_name: 'Данияр', client_last_name: 'Тулегенов',
+      starts_at: 30.days.ago, ends_at: 30.days.ago + 30.minutes
+    )
+    20.times do |idx|
+      p = create(:contact, account: account, name: "Пациент#{idx}", last_name: "Фамилия#{idx}",
+                           phone_number: format('+77018881%03d', idx))
+      create(
+        :scheduling_appointment,
+        account: account, contact: contact, patient_contact: p, conversation: conversation,
+        resource: resource, service: service, client_name: "Пациент#{idx} Фамилия#{idx}",
+        client_first_name: "Пациент#{idx}", client_last_name: "Фамилия#{idx}",
+        starts_at: (20 - idx).days.ago, ends_at: (20 - idx).days.ago + 30.minutes
+      )
+    end
+    foreign_conv = create(:conversation, account: other_account)
+    create(
+      :scheduling_appointment,
+      account: other_account, conversation: foreign_conv,
+      resource: create(:scheduling_resource, account: other_account, name: 'Врач Чужой'),
+      client_name: 'Чужак Скрытый', starts_at: 1.day.from_now, ends_at: 1.day.from_now + 30.minutes
+    )
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r12-21-apts:#{conversation.id}",
+                                       conversation: conversation) do
+      chat_masked = Llm::OutboundIinRedactor.redact_payload(
+        { messages: [{ role: 'user', content: 'Проверьте запись Данияра Тулегенова и Чужак Скрытый.' }] }
+      )
+      content = chat_masked[:messages][0][:content]
+      expect(content).not_to include('Данияра', 'Тулегенова')
+      expect(content).to include('Чужак Скрытый')
+      expect(described_class.session_token_map.values).to include('Данияр', 'Тулегенов')
+      expect(described_class.session_token_map.values).not_to include('Чужак', 'Скрытый')
+    end
+  end
 end

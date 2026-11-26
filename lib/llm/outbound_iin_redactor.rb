@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'json'
 require_relative 'iin_token_vault'
 require_relative 'pii_session_pseudonymizer'
 require_relative 'egress_guard'
@@ -33,6 +34,20 @@ module Llm::OutboundIinRedactor
   /ix
   PATIENT_CONTAINER_NAME_KEY_PATTERN = /\A(?:name|first_name|last_name|middle_name|full_name)\z/i
   DOCTOR_ROLE_KEY_PATTERN = /\A(?:specialist|specialist_name|doctor|doctor_name|resource_name|physician|physician_name)\z/i
+  DOCTOR_RESOURCE_CONTAINER_KEYS = %w[resource resources specialist specialists doctor doctors physician physicians].to_set.freeze
+  PATIENT_ENTITY_KIND_VALUES = %w[contact patient client customer].to_set.freeze
+  NON_RESOURCE_KIND_VALUES = %w[contact patient client customer appointment user lead].to_set.freeze
+  PATIENT_OR_CONTACT_INDICATOR_KEYS = %w[
+    contact_id patient_id patient_contact_id client_id customer_id lead_id subscriber_id
+    appointment_id conversation_id
+    phone phone_number client_phone patient_phone contact_phone caller_number
+    email client_email patient_email contact_email
+    iin medelement_iin client_identifier birth_date date_of_birth dob
+    first_name last_name middle_name full_name
+    client_name patient_name contact_name display_full_name customer_name
+    contact patient patient_contact
+    starts_at ends_at scheduled_at
+  ].to_set.freeze
 
   module RubyLlmConnectionPatch
     def post(url, payload, &)
@@ -78,20 +93,52 @@ module Llm::OutboundIinRedactor
   end
 
   def redact_payload(value)
+    redact_value(value, doctor_resource: false)
+  end
+
+  def redact_value(value, doctor_resource: false)
     case value
-    when String then redact_text(value)
-    when Array then value.map { |item| redact_payload(item) }
-    when Hash then redact_hash(value)
+    when String then redact_json_or_text(value)
+    when Array then value.map { |item| redact_value(item, doctor_resource: doctor_resource) }
+    when Hash then redact_hash(value, doctor_resource: doctor_resource)
     else value
     end
   end
 
-  def redact_hash(hash, patient_contact: false)
+  def redact_json_or_text(text)
+    safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(text)
+    stripped = safe.strip
+    if Llm::PiiSessionPseudonymizer.active? && json_container_string?(stripped)
+      parsed = parse_json_container(stripped)
+      if parsed
+        redacted = redact_value(parsed)
+        return redacted == parsed ? safe : JSON.generate(redacted)
+      end
+    end
+
+    redact_text(safe)
+  end
+
+  def json_container_string?(stripped)
+    (stripped.start_with?('{') && stripped.end_with?('}')) ||
+      (stripped.start_with?('[') && stripped.end_with?(']'))
+  end
+
+  def parse_json_container(stripped)
+    parsed = JSON.parse(stripped)
+    parsed.is_a?(Hash) || parsed.is_a?(Array) ? parsed : nil
+  rescue JSON::ParserError
+    nil
+  end
+
+  def redact_hash(hash, patient_contact: false, doctor_resource: false)
+    is_patient_contact = patient_contact || explicit_patient_entity_hash?(hash)
     context = {
       binary_media: binary_media_hash?(hash),
       func_call: function_call_hash?(hash),
-      patient_contact: patient_contact,
-      doctor_resource: doctor_resource_hash?(hash)
+      patient_contact: is_patient_contact,
+      doctor_resource: !is_patient_contact && doctor_resource_hash?(hash, inherited: doctor_resource),
+      resource_ref: resource_ref_hash?(hash)
     }
     hash.each_with_object({}) do |(key, item), copy|
       copy[key] = redact_hash_entry(key, item, context)
@@ -101,13 +148,13 @@ module Llm::OutboundIinRedactor
   def redact_hash_entry(key, item, context)
     key_str = key.to_s
     return item if skip_hash_entry?(key_str, item, binary_media: context[:binary_media], func_call: context[:func_call])
-    return item if confirmed_doctor_role_entry?(key_str, item, doctor_resource: context[:doctor_resource])
 
     replacement = sensitive_scalar_replacement(key_str, item, patient_contact: context[:patient_contact])
     return replacement unless replacement.nil?
-    return redact_hash(item, patient_contact: true) if patient_contact_container?(key_str, item)
+    return redact_hash(item, patient_contact: true, doctor_resource: false) if patient_contact_container?(key_str, item)
+    return item if confirmed_doctor_role_entry?(key_str, item, doctor_resource: context[:doctor_resource])
 
-    redact_payload(item)
+    redact_value(item, doctor_resource: !context[:patient_contact] && doctor_resource_child?(key_str, context[:resource_ref]))
   end
 
   def skip_hash_entry?(key_str, item, binary_media:, func_call:)
@@ -169,9 +216,45 @@ module Llm::OutboundIinRedactor
     Llm::PiiSessionPseudonymizer.active? ? Llm::PiiSessionPseudonymizer.tokenize_name(item.to_s) : Llm::PiiSessionPseudonymizer::REDACTED_PLACEHOLDER
   end
 
-  def doctor_resource_hash?(hash)
-    keys = hash.keys.map(&:to_s)
-    keys.include?('resource_id') || keys.include?('specialty') || (hash['kind'] || hash[:kind]).to_s == 'resource'
+  def doctor_resource_hash?(hash, inherited: false)
+    return false if patient_or_contact_hash?(hash)
+    return true if inherited
+
+    keys = hash.keys.map { |k| k.to_s.strip.downcase }
+    explicit_resource_kind?(hash) || keys.include?('resource_id')
+  end
+
+  def patient_or_contact_hash?(hash)
+    return true if non_resource_kind?(hash)
+
+    hash.keys.any? { |k| PATIENT_OR_CONTACT_INDICATOR_KEYS.include?(k.to_s.strip.downcase) }
+  end
+
+  def explicit_patient_entity_hash?(hash)
+    %w[kind type entity_type].any? do |k|
+      PATIENT_ENTITY_KIND_VALUES.include?((hash[k] || hash[k.to_sym]).to_s.strip.downcase)
+    end
+  end
+
+  def non_resource_kind?(hash)
+    %w[kind type entity_type role].any? do |k|
+      NON_RESOURCE_KIND_VALUES.include?((hash[k] || hash[k.to_sym]).to_s.strip.downcase)
+    end
+  end
+
+  def explicit_resource_kind?(hash)
+    %w[kind type entity_type].any? do |k|
+      (hash[k] || hash[k.to_sym]).to_s.strip.casecmp?('resource')
+    end
+  end
+
+  def resource_ref_hash?(hash)
+    (hash['ref'] || hash[:ref]).to_s.strip.start_with?('resource:')
+  end
+
+  def doctor_resource_child?(key_str, resource_ref)
+    stripped = key_str.strip.downcase
+    DOCTOR_RESOURCE_CONTAINER_KEYS.include?(stripped) || (resource_ref && stripped == 'data')
   end
 
   def confirmed_doctor_role_entry?(key_str, item, doctor_resource: false)
@@ -251,10 +334,13 @@ module Llm::OutboundIinRedactor
 
     RubyLLM::Connection.prepend(RubyLlmConnectionPatch)
   end
-  private_class_method :redact_hash, :redact_hash_entry, :skip_hash_entry?, :patient_contact_container?,
+  private_class_method :redact_value, :redact_json_or_text, :json_container_string?, :parse_json_container,
+                       :redact_hash, :redact_hash_entry, :skip_hash_entry?, :patient_contact_container?,
                        :sensitive_scalar_replacement, :replace_sensitive_iin, :patient_scoped_phone?, :patient_scoped_email?,
                        :replace_sensitive_phone, :replace_sensitive_email, :replace_sensitive_patient_name,
-                       :doctor_resource_hash?, :confirmed_doctor_role_entry?,
+                       :doctor_resource_hash?, :patient_or_contact_hash?, :explicit_patient_entity_hash?,
+                       :non_resource_kind?, :explicit_resource_kind?, :resource_ref_hash?, :doctor_resource_child?,
+                       :confirmed_doctor_role_entry?,
                        :skip_entry?, :function_call_hash?, :binary_media_hash?, :sensitive_iin_entry?,
                        :sensitive_phone_entry?, :sensitive_email_entry?, :sensitive_patient_name_entry?,
                        :resolve_account_id, :event_bus_account_id, :current_account_id

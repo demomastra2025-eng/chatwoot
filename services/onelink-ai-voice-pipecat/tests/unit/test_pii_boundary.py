@@ -1174,3 +1174,278 @@ def test_vault_namesake_bare_prepositions_and_structured_role_priority_r11() -> 
 
     injected = vault.mask_tool_result({"specialist": "Алмас"})
     assert injected["specialist"] == "[PII_NAME_22222222]"
+
+
+@pytest.mark.asyncio
+async def test_vault_and_cascade_mask_extended_phone_captions_r12_p1_1_parity() -> None:
+    """QA R12 P1 #1: extended captions with conjunctions, №/#, and long clauses mask phones."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r12-phone-extended",
+        public_phones=["+77272509988"],
+    )
+
+    extended_phone_captions = [
+        "Телефон для сверки номера или кода заказа: 7272123456",
+        "Телефон для сверки номера или кода заказа: 727-212-34-56",
+        "Телефон для уточнения номера и кода заказа: 7272123456",
+        "Телефон для проверки номера или кода подтверждения заказа: 727-212-34-56",
+        "Телефон для сверки № заказа: 7272123456",
+        "Телефон для сверки № или кода заказа: 727-212-34-56",
+        "Телефон для уточнения № заказа или кода подтверждения: 7272123456",
+        "Телефон для проверки заказа № 12345 или кода подтверждения: 7272123456",
+        "Телефон для сверки номера, кода или артикула заказа: 727-212-34-56",
+        "Телефон для уточнения номера/кода заказа: 7272123456",
+        "Телефон для сверки номера заказа и/или кода подтверждения: 727-212-34-56",
+        (
+            "Контактный телефон клиента для уточнения и сверки номера, кода подтверждения "
+            "или артикула оформленного заказа: 7272123456"
+        ),
+        (
+            "Рабочий телефон менеджера для обратной связи по вопросам уточнения номера "
+            "или кода договора и заказа: 727-212-34-56"
+        ),
+        "Номер телефона для связи и уточнения номера или кода заказа: 7272123456",
+        "Номер для обратной связи по вопросам сверки номера или кода заказа: 7272123456",
+        "Телефон (для сверки номера или кода заказа): 7272123456",
+        "Телефон (рабочий) для сверки номера или кода заказа: 727-212-34-56",
+        "Телефон (уточнение номера или кода заказа): 7272123456",
+        "Телефон, чтобы уточнить номер или код заказа: 7272123456",
+        "Телефон для того, чтобы сверить № или код заказа: 727-212-34-56",
+        "Телефон, по которому можно уточнить номер или код заказа: 7272123456",
+        "Тел. для сверки № или кода заказа: 7272123456",
+        "Телефон — для сверки номера или кода заказа: 727-212-34-56",
+        "Телефон для сверки номера или кода заказа:\n7272123456",
+        "Phone to verify the order number or confirmation code: 727-212-34-56",
+        "Phone for checking order # or confirmation code: 7272123456",
+        (
+            "Contact phone number for questions about the order number, contract # "
+            "or confirmation code: 727-212-34-56"
+        ),
+        "Phone for verifying order no. or confirmation code: 7272123456",
+        "Байланыс нөмірі тапсырыс нөмірі немесе растау коды бойынша: 7272123456",
+        "Байланыс телефоны тапсырыс № мен кодын нақтылау үшін: 727-212-34-56",
+    ]
+    assert len(extended_phone_captions) == 30
+    for phrase in extended_phone_captions:
+        masked = vault.mask_transcript(phrase)
+        assert "[PII_PHONE_" in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "7272123456" not in masked
+        assert "727-212-34-56" not in masked
+
+    service_number_controls = [
+        "Номер заказа: 727-212-34-56",
+        "Номер заказа: 7272123456",
+        "Заказ №: 727-212-34-56",
+        "Заказ № 7272123456",
+        "Заказ: 727-212-34-56",
+        "Номер договора: 727-212-34-56",
+        "Договор №: 7272123456",
+        "Счёт: 727-212-34-56",
+        "Лицевой счёт: 7272123456",
+        "Артикул: 727-212-34-56",
+        "Артикул товара: 7272123456",
+        "Код: 727-212-34-56",
+        "Код подтверждения: 727-212-34-56",
+        "Код заказа: 7272123456",
+        "Промокод: 727-212-34-56",
+        "Полис: 727-212-34-56",
+        "Талон: 7272123456",
+        "Номер или код заказа: 727-212-34-56",
+        "Order number: 495-123-45-67",
+        "Order #: 727-212-34-56",
+        "Order ID: 727-212-34-56",
+        "SKU: 727-212-34-56",
+        "Confirmation code: 727-212-34-56",
+        "Телефон для связи и номер заказа: 727-212-34-56",
+        "Телефон для связи, номер заказа: 727-212-34-56",
+        "Phone for contact and order number: 727-212-34-56",
+        "Телефон (номер заказа): 727-212-34-56",
+        "Phone (SKU): 727-212-34-56",
+        "Телефон:\nНомер заказа: 727-212-34-56",
+        "Позвоните по телефону и назовите номер заказа: 727-212-34-56",
+    ]
+    assert len(service_number_controls) == 30
+    for safe_phrase in service_number_controls:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    public_phone_controls = [
+        "Телефон клиники: +7 727 250-99-88",
+        "Регистратура: 8 (727) 250-99-88",
+        "Колл-центр: 727-250-99-88",
+        "Телефон: 7272509988",
+        "Телефон для сверки номера или кода заказа: 7272509988",
+        "Телефон для сверки номера или кода заказа: 727-250-99-88",
+        "Телефон для уточнения № заказа или кода подтверждения: 7272509988",
+        "Phone to verify the order number or confirmation code: 727-250-99-88",
+        "Байланыс нөмірі тапсырыс нөмірі немесе коды бойынша: 7272509988",
+        "Телефон (для сверки номера или кода заказа): 7272509988",
+        "Тел. для сверки № или кода заказа: 727-250-99-88",
+        "Телефон:\n7272509988",
+        "Звоните 7272509988",
+        "Call us on +77272509988",
+        "Наш контактный телефон: +7 (727) 250 99 88",
+    ]
+    assert len(public_phone_controls) == 15
+    for pub_phrase in public_phone_controls:
+        assert vault.mask_transcript(pub_phrase) == pub_phrase
+
+    emitted: list[Frame] = []
+
+    class _Collector(FrameProcessor):
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            emitted.append(frame)
+            await self.push_frame(frame, direction)
+
+    pipeline = Pipeline([CascadePiiMaskingProcessor(vault), _Collector()])
+    task = PipelineTask(pipeline, enable_rtvi=False)
+    for phrase in extended_phone_captions[:5]:
+        await task.queue_frame(TranscriptionFrame(text=phrase, user_id="u1", timestamp="0"))
+    await task.queue_frame(EndFrame())
+    await PipelineRunner(handle_sigint=False).run(task)
+    transcripts = [f.text for f in emitted if isinstance(f, TranscriptionFrame)]
+    assert len(transcripts) == 5
+    for text in transcripts:
+        assert "[PII_PHONE_" in text
+        assert "7272123456" not in text
+        assert "727-212-34-56" not in text
+
+
+def test_patient_role_priority_and_exact_doctor_name_matching_r12_p1_2() -> None:
+    """QA R12 P1 #2: patient fields never inherit doctor exemption and extra words stay masked."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r12-doc-priority",
+        public_names=["Сарсенов Ерлан", "Сарсенов"],
+        token_map={
+            "[PII_NAME_11111111]": "Сарсенов",
+            "[PII_NAME_22222222]": "Алмас",
+            "[PII_NAME_22222222] [PII_NAME_11111111]": "Алмас Сарсенов",
+            "[PII_NAME_11111111] [PII_NAME_22222222]": "Сарсенов Алмас",
+        },
+    )
+
+    patient_with_doc_ref = vault.mask_tool_result(
+        {"patient": {"name": "Сарсенов", "resource_id": 12, "doctor": "Сарсенов"}}
+    )
+    assert patient_with_doc_ref["patient"]["name"] == "[PII_NAME_11111111]"
+    assert patient_with_doc_ref["patient"]["doctor"] == "Сарсенов"
+
+    contact_with_specialty = vault.mask_tool_result(
+        {"contact": {"name": "Сарсенов", "specialty": "Кардиология"}}
+    )
+    assert contact_with_specialty["contact"]["name"] == "[PII_NAME_11111111]"
+
+    flat_contact_card = vault.mask_tool_result(
+        {"contact_id": 7, "name": "Сарсенов", "specialty": "Кардиология"}
+    )
+    assert flat_contact_card["name"] == "[PII_NAME_11111111]"
+
+    bare_specialty_card = vault.mask_tool_result(
+        {"id": 99, "name": "Сарсенов", "specialty": "Кардиология"}
+    )
+    assert bare_specialty_card["name"] == "[PII_NAME_11111111]"
+
+    extra_word = vault.mask_tool_result({"specialist": "Сарсенов Ерлан Алмас"})
+    assert extra_word["specialist"] == "Сарсенов Ерлан [PII_NAME_22222222]"
+    assert vault.mask_transcript("Сарсенов Ерлан Алмас") == "Сарсенов Ерлан [PII_NAME_22222222]"
+
+    verified = vault.mask_tool_result(
+        {
+            "resources": [{"id": 1, "name": "Сарсенов", "specialty": "Кардиология"}],
+            "catalog": [
+                {"ref": "resource:1", "data": {"name": "Сарсенов", "specialty": "Кардиология"}}
+            ],
+            "specialist": "Сарсенов",
+        }
+    )
+    assert verified["resources"][0]["name"] == "Сарсенов"
+    assert verified["catalog"][0]["data"]["name"] == "Сарсенов"
+    assert verified["specialist"] == "Сарсенов"
+
+
+def test_sanitize_llm_context_preserves_single_word_doctor_role_in_json_history_r12_p1_3() -> None:
+    """QA R12 P1 #3: history reprocessing preserves confirmed single-word doctor roles in JSON."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r12-history-json",
+        public_names=["Сарсенов"],
+        token_map={
+            "[PII_NAME_11111111]": "Сарсенов",
+            "[PII_NAME_22222222]": "Алмас",
+        },
+    )
+
+    tool_payload = vault.mask_tool_result(
+        {
+            "specialist": "Сарсенов",
+            "resources": [{"id": 1, "name": "Сарсенов", "specialty": "Кардиология"}],
+            "patient": {"name": "Сарсенов", "first_name": "Алмас"},
+        }
+    )
+    assert tool_payload["specialist"] == "Сарсенов"
+    assert tool_payload["resources"][0]["name"] == "Сарсенов"
+    assert tool_payload["patient"]["name"] == "[PII_NAME_11111111]"
+
+    import json as _json
+
+    serialized_tool = _json.dumps(tool_payload, ensure_ascii=False)
+    llm_context = LLMContext(
+        [
+            {"role": "user", "content": "У Сарсенова температура, хочу к врачу Сарсенову"},
+            {"role": "tool", "content": serialized_tool},
+            {
+                "role": "tool",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": _json.dumps(
+                            {
+                                "specialist": "Сарсенов",
+                                "patient_name": "Алмас Сарсенов",
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+            },
+        ]
+    )
+
+    vault.sanitize_llm_context(llm_context)
+    messages = llm_context.get_messages()
+    assert messages[0]["content"] == "У [PII_NAME_11111111] температура, хочу к врачу Сарсенову"
+    reprocessed_tool = _json.loads(messages[1]["content"])
+    assert reprocessed_tool["specialist"] == "Сарсенов"
+    assert reprocessed_tool["resources"][0]["name"] == "Сарсенов"
+    assert reprocessed_tool["patient"]["name"] == "[PII_NAME_11111111]"
+    reprocessed_part = _json.loads(messages[2]["content"][0]["text"])
+    assert reprocessed_part["specialist"] == "Сарсенов"
+    assert reprocessed_part["patient_name"] == "[PII_NAME_22222222] [PII_NAME_11111111]"
+
+
+def test_full_name_takes_priority_over_opposite_gender_surname_in_both_orders_r12_p1_4() -> None:
+    """QA R12 P1 #4: declined full name picks exact male/female token in both word orders."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r12-gender-surname",
+        token_map={
+            "[PII_NAME_11111111]": "Марат",
+            "[PII_NAME_22222222]": "Ахметов",
+            "[PII_NAME_33333333]": "Айгерим",
+            "[PII_NAME_44444444]": "Ахметова",
+            "[PII_NAME_11111111] [PII_NAME_22222222]": "Марат Ахметов",
+            "[PII_NAME_22222222] [PII_NAME_11111111]": "Ахметов Марат",
+            "[PII_NAME_33333333] [PII_NAME_44444444]": "Айгерим Ахметова",
+            "[PII_NAME_44444444] [PII_NAME_33333333]": "Ахметова Айгерим",
+        },
+    )
+
+    forward = vault.mask_transcript("Запишите Марата Ахметова на завтра")
+    reversed_order = vault.mask_transcript("Запишите Ахметова Марата на завтра")
+    assert forward == "Запишите [PII_NAME_11111111] [PII_NAME_22222222] на завтра"
+    assert reversed_order == "Запишите [PII_NAME_22222222] [PII_NAME_11111111] на завтра"
+    assert vault.unmask_for_tts(forward) == "Запишите Марат Ахметов на завтра"
+    assert vault.unmask_for_tts(reversed_order) == "Запишите Ахметов Марат на завтра"
+
+    female_forward = vault.mask_transcript("Запишите Айгерим Ахметову на завтра")
+    female_reversed = vault.mask_transcript("Запишите Ахметовой Айгерим на завтра")
+    assert female_forward == "Запишите [PII_NAME_33333333] [PII_NAME_44444444] на завтра"
+    assert female_reversed == "Запишите [PII_NAME_44444444] [PII_NAME_33333333] на завтра"

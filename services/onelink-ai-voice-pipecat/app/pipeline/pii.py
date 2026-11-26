@@ -16,6 +16,7 @@ the same DPA masking boundary as chat pipelines:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -83,10 +84,19 @@ _BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
 )
 _EXPLICIT_PHONE_PATTERNS = _PHONE_PATTERNS[:2]
 _LOCAL_TEN_DIGIT_PHONE_PATTERNS = _PHONE_PATTERNS[2:]
-_PHONE_CONTEXT_LOOKBACK_CHARS = 180
+_PHONE_CONTEXT_LOOKBACK_CHARS = 220
 _PHONE_CONTEXT_TRAILING_COLON_NEWLINE = re.compile(r": *(?:\r?\n) *\Z")
 _PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
-    r"\([а-яёәіңғүұқөһa-z ,./'\u2019—–-]{1,80}\)",
+    r"\([а-яёәіңғүұқөһa-z0-9 ,./№#'\u2019—–-]{1,100}\)",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_CONTEXT_PURPOSE_PAREN_PATTERN = re.compile(
+    r"\A\(\s*(?:"
+    r"(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|чтобы|на\s+случай|"
+    r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
+    r"for|about|regarding|concerning|on|to|verifying|checking|confirming)\s+.*|"
+    r".*\s+(?:бойынша|үшін|туралы)"
+    r")\s*\)\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_ABBREV_END_PATTERN = re.compile(
@@ -145,10 +155,11 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r")[\s:;,—–№#)-]{0,6}\Z",
     re.IGNORECASE | re.UNICODE,
 )
-_PHONE_PURPOSE_TAIL_WORD = (
-    r"(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен)"
-    r"(?:[\s:;,—–-]|\Z))[а-яёәіңғүұқөһa-z](?:[а-яёәіңғүұқөһa-z'\u2019-]{0,22}[а-яёәіңғүұқөһa-z])?"
+_PHONE_PURPOSE_TAIL_TOKEN = (
+    r"(?:(?:№|#)[0-9а-яёәіңғүұқөһa-z-]{1,20}|№|#|no\.|"
+    r"[а-яёәіңғүұқөһa-z0-9](?:[а-яёәіңғүұқөһa-z0-9'\u2019-]{0,22}[а-яёәіңғүұқөһa-z0-9])?)"
 )
+_PHONE_PURPOSE_TAIL_SEP = r"(?:\s*[,/]\s*|\s+)"
 _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
@@ -160,13 +171,16 @@ _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"\s+номер(?:а|у|ом)?|"
     r"сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|"
     r"номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|городского|домашнего|рабочего|"
-    r"ватсап[ае]?|вотсап[ае]?|whatsapp)|"
+    r"ватсап[ае]?|вотсап[ае]?|whatsapp|"
+    r"для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона)|"
+    r"(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+связи)|"
     r"контакт(?:а|ы|ов|ный|ного)?|"
     r"(?:пере|по)?звон(?:ите|ить|и|ок)?(?:\s+(?:пожалуйста|мне|нам))?|"
     r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?|"
     r"ватсап[ае]?|вотсап[ае]?|whatsapp|"
     r"(?:(?:mobile|cell|contact|work|home|office|callback|emergency|personal|backup|additional)\s+)?"
     r"(?:(?:tele)?phone|contact)(?:\s+number)?|"
+    r"number\s+for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching)|"
     r"mobile|cell|"
     r"call(?:\s+(?:me|us))?(?:\s+back)?|"
     r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)"
@@ -174,15 +188,48 @@ _PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
     r"байланыс(?:\s+үшін)?|"
     r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?"
     r")"
-    rf"(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,3}}"
+    rf"(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,4}}"
     r"(?:"
-    r"\s+(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|for|about|regarding|concerning|on|to)"
-    rf"(?:\s+{_PHONE_PURPOSE_TAIL_WORD}){{1,8}}|"
-    rf"(?:\s+{_PHONE_PURPOSE_TAIL_WORD}){{1,6}}\s+(?:бойынша|үшін|туралы)"
+    r"(?:\s*(?:,|—|–|-)\s*|\s+)"
+    r"(?:для(?:\s+того,?\s*чтобы)?|чтобы|на\s+случай|"
+    r"по|о|об|про|насч[её]т|касательно|относительно|при|"
+    r"уточнени[ея]|сверк[аи]|проверк[аи]|подтверждени[ея]|вопрос(?:ы|ов|ам)?|"
+    r"for|about|regarding|concerning|on|to|verifying|checking|confirming)"
+    rf"\s+{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,19}}|"
+    rf"\s+{_PHONE_PURPOSE_TAIL_TOKEN}(?:{_PHONE_PURPOSE_TAIL_SEP}{_PHONE_PURPOSE_TAIL_TOKEN}){{0,15}}"
+    r"\s+(?:бойынша|үшін|туралы)"
     r")"
-    r"[\s:;,—–-]{1,6}\Z",
+    r"[\s:;,—–\"'»”-]{1,6}\Z",
     re.IGNORECASE | re.UNICODE,
 )
+_PHONE_PURPOSE_GENERIC_CONTACT_SIBLING = re.compile(
+    r"(?:"
+    r"для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона)|"
+    r"for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching)|"
+    r"байланыс(?:\s+үшін)?"
+    r")"
+    r"(?:\s*,\s*|\s+(?:и|а|но|либо|and|or|және|мен)\s+)",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_SIBLING_FIELD_START = re.compile(
+    r"\A(?:"
+    r"номер\s+(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула|"
+    r"накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого|кода)|"
+    r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|"
+    r"артикул|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|код)(?:\s|\Z|[:;,—–№#-])|"
+    r"(?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|"
+    r"document|doc|article|sku|iin|bin|code|confirmation|verification|access|promo|sms|pin)(?:\s|\Z|[:;,—–№#-])|"
+    r"(?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек|артикул|растау|код)(?:\s|\Z|[:;,—–№#-])"
+    r")",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_DIRECTIVE_SHIFT = re.compile(
+    r"(?:\s*,\s*|\s+(?:и|а|но|and|және|мен)\s+)"
+    r"(?:назовите|укажите|сообщите|продиктуйте|введите|пришлите|отправьте|передайте|"
+    r"provide|give|enter|state|send|share|tell|айтыңыз|көрсетіңіз)\s+",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN = re.compile(r"(?:№|#)[\s;,—–-]{1,6}\Z", re.UNICODE)
 _PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
@@ -377,6 +424,72 @@ _PATIENT_CONTACT_CONTAINER_KEYS: frozenset[str] = frozenset(
 )
 _PATIENT_CONTAINER_NAME_KEYS: frozenset[str] = frozenset(
     {"name", "first_name", "last_name", "middle_name", "full_name"}
+)
+_DOCTOR_RESOURCE_CONTAINER_KEYS: frozenset[str] = frozenset(
+    {
+        "resource",
+        "resources",
+        "specialist",
+        "specialists",
+        "doctor",
+        "doctors",
+        "physician",
+        "physicians",
+    }
+)
+_PATIENT_ENTITY_KIND_VALUES: frozenset[str] = frozenset(
+    {"contact", "patient", "client", "customer"}
+)
+_NON_RESOURCE_KIND_VALUES: frozenset[str] = frozenset(
+    {"contact", "patient", "client", "customer", "appointment", "user", "lead"}
+)
+_PATIENT_OR_CONTACT_INDICATOR_KEYS: frozenset[str] = frozenset(
+    {
+        "contact_id",
+        "patient_id",
+        "patient_contact_id",
+        "client_id",
+        "customer_id",
+        "lead_id",
+        "subscriber_id",
+        "appointment_id",
+        "conversation_id",
+        "phone",
+        "phone_number",
+        "client_phone",
+        "patient_phone",
+        "contact_phone",
+        "caller_number",
+        "email",
+        "client_email",
+        "patient_email",
+        "contact_email",
+        "iin",
+        "medelement_iin",
+        "client_identifier",
+        "birth_date",
+        "date_of_birth",
+        "dob",
+        "first_name",
+        "last_name",
+        "middle_name",
+        "full_name",
+        "client_name",
+        "patient_name",
+        "contact_name",
+        "display_full_name",
+        "customer_name",
+        "contact",
+        "patient",
+        "patient_contact",
+        "starts_at",
+        "ends_at",
+        "scheduled_at",
+    }
+)
+_SINGLE_NAME_TOKEN_PATTERN = re.compile(r"\A\[PII_NAME_[0-9A-F]{8}\]\Z")
+_COMPOSITE_NAME_TOKEN_PATTERN = re.compile(
+    r"\A\[PII_NAME_[0-9A-F]{8}\](?: \[PII_NAME_[0-9A-F]{8}\])+\Z"
 )
 _IGNORED_PATIENT_NAMES: frozenset[str] = frozenset(
     {
@@ -576,7 +689,7 @@ class VoicePiiSessionVault:
         self._phone_to_token: dict[str, str] = {}
         self._email_to_token: dict[str, str] = {}
         self._iin_to_token: dict[str, str] = {}
-        self._name_patterns: list[tuple[int, re.Pattern[str], str]] = []
+        self._name_patterns: list[tuple[int, int, re.Pattern[str], str]] = []
         self._name_pattern_keys: set[tuple[str, str]] = set()
         self._public_phones: set[str] = set()
         self._excluded_public_phones: set[str] = set()
@@ -654,6 +767,9 @@ class VoicePiiSessionVault:
             cleaned = original.strip()
             if not cleaned:
                 continue
+            if _COMPOSITE_NAME_TOKEN_PATTERN.match(token):
+                added_name = self._register_name_phrase_pattern(cleaned, token) or added_name
+                continue
             self._token_to_value[token] = cleaned
             if token.startswith("[PII_PHONE_"):
                 canonical = _canonical_phone(cleaned)
@@ -667,22 +783,56 @@ class VoicePiiSessionVault:
                 digits = re.sub(r"\D", "", cleaned)
                 if len(digits) == 12:
                     self._iin_to_token[digits] = token
-            elif token.startswith("[PII_NAME_") and len(cleaned) >= 2:
-                norm = _normalize_word(cleaned)
-                if norm in _MEDICAL_AND_SIDE_EXCLUSIONS:
-                    continue
-                self._name_to_token.setdefault(" ".join(norm.split()), token)
-                for word in _ALPHA_WORD_PATTERN.findall(cleaned):
-                    word_norm = _normalize_word(word)
-                    if word_norm not in _MEDICAL_AND_SIDE_EXCLUSIONS:
-                        _add_word_lookup_keys(self._patient_name_words, word_norm)
-                key = (token, norm)
-                if key not in self._name_pattern_keys:
-                    self._name_pattern_keys.add(key)
-                    self._name_patterns.append((len(cleaned), _seeded_name_pattern(cleaned), token))
-                    added_name = True
+            elif _SINGLE_NAME_TOKEN_PATTERN.match(token) and len(cleaned) >= 2:
+                added_name = self._register_single_name_token_entry(cleaned, token) or added_name
         if added_name:
-            self._name_patterns.sort(key=lambda item: -item[0])
+            self._sort_name_patterns()
+
+    def _register_single_name_token_entry(self, cleaned: str, token: str) -> bool:
+        norm = _normalize_word(cleaned)
+        if norm in _MEDICAL_AND_SIDE_EXCLUSIONS:
+            return False
+        self._name_to_token.setdefault(" ".join(norm.split()), token)
+        self._record_patient_name_words(cleaned)
+        added = self._add_name_pattern(cleaned, token)
+        words = _NAME_WORD_PATTERN.findall(cleaned)
+        if len(words) == 2:
+            added = self._add_name_pattern(f"{words[1]} {words[0]}", token) or added
+        return added
+
+    def _register_name_phrase_pattern(self, cleaned: str, token_phrase: str) -> bool:
+        words = _NAME_WORD_PATTERN.findall(cleaned)
+        if len(words) < 2:
+            return False
+        self._record_patient_name_words(cleaned)
+        added = self._add_name_pattern(cleaned, token_phrase)
+        token_parts = token_phrase.split()
+        if len(words) == 2 and len(token_parts) == 2:
+            rev_phrase = f"{words[1]} {words[0]}"
+            rev_tokens = f"{token_parts[1]} {token_parts[0]}"
+            added = self._add_name_pattern(rev_phrase, rev_tokens) or added
+        return added
+
+    def _record_patient_name_words(self, text: str) -> None:
+        for word in _ALPHA_WORD_PATTERN.findall(text):
+            word_norm = _normalize_word(word)
+            if word_norm not in _MEDICAL_AND_SIDE_EXCLUSIONS:
+                _add_word_lookup_keys(self._patient_name_words, word_norm)
+
+    def _add_name_pattern(self, cleaned: str, token: str) -> bool:
+        norm = _normalize_word(cleaned)
+        if len(cleaned) < 2 or norm in _MEDICAL_AND_SIDE_EXCLUSIONS:
+            return False
+        key = (token, norm)
+        if key in self._name_pattern_keys:
+            return False
+        self._name_pattern_keys.add(key)
+        word_count = max(1, len(_NAME_WORD_PATTERN.findall(cleaned)))
+        self._name_patterns.append((word_count, len(cleaned), _seeded_name_pattern(cleaned), token))
+        return True
+
+    def _sort_name_patterns(self) -> None:
+        self._name_patterns.sort(key=lambda item: (-item[0], -item[1]))
 
     def token_map_snapshot(self) -> dict[str, str]:
         return dict(self._token_to_value)
@@ -709,7 +859,7 @@ class VoicePiiSessionVault:
         out = _BARE_GEO_TEN_DIGIT_PHONE_PATTERN.sub(self._replace_contextual_geo_phone, out)
         if "@" in out:
             out = _EMAIL_PATTERN.sub(self._replace_email, out)
-        for _length, pattern, token in self._name_patterns:
+        for _word_count, _length, pattern, token in self._name_patterns:
             out = pattern.sub(lambda m, tok=token: self._replace_name(m, tok), out)
         return out
 
@@ -756,37 +906,108 @@ class VoicePiiSessionVault:
         if key_lower in _TOOL_RESULT_SKIP_MASK_KEYS:
             return value
         if isinstance(value, str):
-            if (
-                key_lower in _DOCTOR_ROLE_KEYS or (_doctor_resource and key_lower == "name")
-            ) and self._confirmed_clinic_doctor_name(value):
-                return value
             if key_lower in _PATIENT_NAME_KEYS or (
                 _patient_contact and key_lower in _PATIENT_CONTAINER_NAME_KEYS
             ):
                 return self._tokenize_patient_name_value(value)
-            return self.mask_transcript(value)
+            if (
+                key_lower in _DOCTOR_ROLE_KEYS or (_doctor_resource and key_lower == "name")
+            ) and self._confirmed_clinic_doctor_name(value):
+                return value
+            return self._mask_json_or_text(value)
         if isinstance(value, list):
-            return [self.mask_tool_result(item) for item in value]
+            return [
+                self.mask_tool_result(
+                    item,
+                    _patient_contact=_patient_contact,
+                    _doctor_resource=_doctor_resource,
+                )
+                for item in value
+            ]
         if isinstance(value, dict):
-            is_doctor_resource = (
-                "resource_id" in value
-                or "specialty" in value
-                or str(value.get("kind") or "") == "resource"
+            is_patient_contact = _patient_contact or self._is_explicit_patient_entity_dict(value)
+            is_doctor_resource = not is_patient_contact and self._is_doctor_resource_dict(
+                value,
+                inherited=_doctor_resource,
             )
+            is_resource_ref = str(value.get("ref") or "").strip().startswith("resource:")
             result: dict[Any, Any] = {}
             for k, v in value.items():
                 k_str = str(k)
-                child_patient = _patient_contact or (
-                    isinstance(v, dict) and k_str.strip().lower() in _PATIENT_CONTACT_CONTAINER_KEYS
-                )
+                k_lower = k_str.strip().lower()
+                if isinstance(v, dict) and k_lower in _PATIENT_CONTACT_CONTAINER_KEYS:
+                    result[k] = self.mask_tool_result(
+                        v,
+                        _key=k_str,
+                        _patient_contact=True,
+                        _doctor_resource=False,
+                    )
+                    continue
+                if isinstance(v, (dict, list)):
+                    child_doctor = not is_patient_contact and (
+                        k_lower in _DOCTOR_RESOURCE_CONTAINER_KEYS
+                        or (is_resource_ref and k_lower == "data")
+                    )
+                    result[k] = self.mask_tool_result(
+                        v,
+                        _key=k_str,
+                        _patient_contact=is_patient_contact,
+                        _doctor_resource=child_doctor,
+                    )
+                    continue
                 result[k] = self.mask_tool_result(
                     v,
                     _key=k_str,
-                    _patient_contact=child_patient,
+                    _patient_contact=is_patient_contact,
                     _doctor_resource=is_doctor_resource,
                 )
             return result
         return value
+
+    def _mask_json_or_text(self, text: str) -> str:
+        stripped = text.strip()
+        if (stripped.startswith("{") and stripped.endswith("}")) or (
+            stripped.startswith("[") and stripped.endswith("]")
+        ):
+            try:
+                parsed = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError):
+                parsed = None
+            if isinstance(parsed, (dict, list)):
+                redacted = self.mask_tool_result(parsed)
+                if redacted == parsed:
+                    return text
+                return json.dumps(redacted, ensure_ascii=False)
+        return self.mask_transcript(text)
+
+    @staticmethod
+    def _is_explicit_patient_entity_dict(value: dict[Any, Any]) -> bool:
+        return any(
+            str(value.get(k) or "").strip().lower() in _PATIENT_ENTITY_KIND_VALUES
+            for k in ("kind", "type", "entity_type")
+        )
+
+    @staticmethod
+    def _is_patient_or_contact_dict(value: dict[Any, Any]) -> bool:
+        if any(
+            str(value.get(k) or "").strip().lower() in _NON_RESOURCE_KIND_VALUES
+            for k in ("kind", "type", "entity_type", "role")
+        ):
+            return True
+        return any(str(k).strip().lower() in _PATIENT_OR_CONTACT_INDICATOR_KEYS for k in value)
+
+    @classmethod
+    def _is_doctor_resource_dict(cls, value: dict[Any, Any], *, inherited: bool = False) -> bool:
+        if cls._is_patient_or_contact_dict(value):
+            return False
+        if inherited:
+            return True
+        if any(
+            str(value.get(k) or "").strip().lower() == "resource"
+            for k in ("kind", "type", "entity_type")
+        ):
+            return True
+        return any(str(k).strip().lower() == "resource_id" for k in value)
 
     def sanitize_llm_context(self, llm_context: Any) -> None:
         """Re-mask concatenated user/assistant/tool messages in LLMContext as defense in depth."""
@@ -799,14 +1020,18 @@ class VoicePiiSessionVault:
                 continue
             content = message.get("content")
             if isinstance(content, str) and content:
-                masked = self.mask_transcript(content)
+                masked = self._mask_json_or_text(content)
                 if masked != content:
                     message["content"] = masked
+            elif isinstance(content, dict):
+                masked_dict = self.mask_tool_result(content)
+                if masked_dict != content:
+                    message["content"] = masked_dict
             elif isinstance(content, list):
                 for part in content:
                     text = part.get("text") if isinstance(part, dict) else None
                     if isinstance(text, str) and text:
-                        masked = self.mask_transcript(text)
+                        masked = self._mask_json_or_text(text)
                         if masked != text:
                             part["text"] = masked
 
@@ -848,7 +1073,7 @@ class VoicePiiSessionVault:
             return False
         if len(words) == 1:
             return self._clinic_doctor_words_match(cleaned)
-        return self._matches_clinic_doctor(words)
+        return self._exact_clinic_doctor_match(words)
 
     def _tokenize_patient_name_value(self, raw_value: str) -> str:
         cleaned = " ".join(raw_value.split())
@@ -866,7 +1091,10 @@ class VoicePiiSessionVault:
             re.UNICODE,
         ):
             tokens = [self._register_patient_name_token(w) for w in words]
-            return " ".join(tokens)
+            token_phrase = " ".join(tokens)
+            if self._register_name_phrase_pattern(" ".join(words), token_phrase):
+                self._sort_name_patterns()
+            return token_phrase
         return self._register_patient_name_token(cleaned)
 
     def _register_patient_name_token(self, cleaned: str) -> str:
@@ -877,22 +1105,12 @@ class VoicePiiSessionVault:
             token = self._local_token("NAME", norm_key)
             self._token_to_value[token] = cleaned
             self._name_to_token[norm_key] = token
-        for word in _ALPHA_WORD_PATTERN.findall(cleaned):
-            word_norm = _normalize_word(word)
-            if word_norm not in _MEDICAL_AND_SIDE_EXCLUSIONS:
-                _add_word_lookup_keys(self._patient_name_words, word_norm)
-        key = (token, norm)
-        if (
-            len(cleaned) >= 2
-            and norm not in _MEDICAL_AND_SIDE_EXCLUSIONS
-            and key not in self._name_pattern_keys
-        ):
-            self._name_pattern_keys.add(key)
-            self._name_patterns.append((len(cleaned), _seeded_name_pattern(cleaned), token))
-            self._name_patterns.sort(key=lambda item: -item[0])
+        self._record_patient_name_words(cleaned)
+        if self._add_name_pattern(cleaned, token):
+            self._sort_name_patterns()
         return token
 
-    def _matches_clinic_doctor(self, words: list[str]) -> bool:
+    def _exact_clinic_doctor_match(self, words: list[str]) -> bool:
         if not self._doctor_sets:
             return False
         norm_words = list(dict.fromkeys(_normalize_word(w) for w in words))
@@ -904,29 +1122,47 @@ class VoicePiiSessionVault:
             matched_groups = sum(
                 1 for group in term_groups if any(_word_in_set(w, group) for w in norm_words)
             )
-            if matched_groups >= 2:
+            if matched_groups >= 2 and all(
+                any(_word_in_set(w, group) for group in term_groups) for w in norm_words
+            ):
                 return True
         return False
 
     def _part_of_clinic_doctor_mention(self, pre_match: str, matched: str, post_match: str) -> bool:
         if not self._doctor_sets:
             return False
+        matched_norm = list(
+            dict.fromkeys(_normalize_word(w) for w in _ALPHA_WORD_PATTERN.findall(matched))
+        )
+        if not matched_norm:
+            return False
         before_chunk = _CLAUSE_SPLIT_PATTERN.split(pre_match)[-1]
         after_chunk = _CLAUSE_SPLIT_PATTERN.split(post_match)[0]
         before_words = _ALPHA_WORD_PATTERN.findall(before_chunk)[-2:]
         matched_words = _ALPHA_WORD_PATTERN.findall(matched)
         after_words = _ALPHA_WORD_PATTERN.findall(after_chunk)[:2]
-        window_words = before_words + matched_words + after_words
-        if not self._matches_clinic_doctor(window_words):
-            return False
-        doctor_matched = list(
-            dict.fromkeys(
-                _normalize_word(w)
-                for w in window_words
-                if _word_in_set(_normalize_word(w), self._doctor_words)
-            )
+        window_norm = list(
+            dict.fromkeys(_normalize_word(w) for w in (before_words + matched_words + after_words))
         )
-        return any(not _word_in_set(w, self._patient_name_words) for w in doctor_matched)
+        if len(window_norm) < 2:
+            return False
+        for term_groups in self._doctor_sets:
+            if len(term_groups) < 2:
+                continue
+            if not all(any(_word_in_set(w, group) for group in term_groups) for w in matched_norm):
+                continue
+            matched_groups = sum(
+                1 for group in term_groups if any(_word_in_set(w, group) for w in window_norm)
+            )
+            if matched_groups < 2:
+                continue
+            if any(
+                any(_word_in_set(w, group) for group in term_groups)
+                and not _word_in_set(w, self._patient_name_words)
+                for w in window_norm
+            ):
+                return True
+        return False
 
     def _clinic_doctor_words_match(self, text: str) -> bool:
         if not self._doctor_words:
@@ -986,10 +1222,30 @@ class VoicePiiSessionVault:
         return re.sub(r" {2,}", " ", cls._trim_phone_context_sentences(collapsed))
 
     @classmethod
+    def _has_phone_purpose_context_prefix(cls, clause: str) -> bool:
+        if not _PHONE_PURPOSE_CONTEXT_PREFIX.search(clause):
+            return False
+        if _PHONE_PURPOSE_TRAILING_BARE_NUMBER_SIGN.search(clause):
+            return False
+        sibling_match = _PHONE_PURPOSE_GENERIC_CONTACT_SIBLING.search(clause)
+        if sibling_match:
+            tail = clause[sibling_match.end() :].lstrip()
+            if _PHONE_PURPOSE_SIBLING_FIELD_START.search(tail) and (
+                _NON_PHONE_CONTEXT_PREFIX.search(tail)
+            ):
+                return False
+        directive_match = _PHONE_PURPOSE_DIRECTIVE_SHIFT.search(clause)
+        if directive_match:
+            tail = clause[directive_match.end() :].lstrip()
+            if _NON_PHONE_CONTEXT_PREFIX.search(tail):
+                return False
+        return True
+
+    @classmethod
     def _has_non_phone_context_prefix(cls, prefix: str) -> bool:
         raw_clause = cls._phone_context_raw_clause(prefix)
         clause = cls._normalize_phone_context_clause(raw_clause)
-        if _PHONE_PURPOSE_CONTEXT_PREFIX.search(clause):
+        if cls._has_phone_purpose_context_prefix(clause):
             return False
         return bool(
             _NON_PHONE_CONTEXT_PREFIX.search(raw_clause)
@@ -1000,7 +1256,7 @@ class VoicePiiSessionVault:
     def _has_phone_context_prefix(cls, prefix: str) -> bool:
         raw_clause = cls._phone_context_raw_clause(prefix)
         clause = cls._normalize_phone_context_clause(raw_clause)
-        if _PHONE_PURPOSE_CONTEXT_PREFIX.search(clause):
+        if cls._has_phone_purpose_context_prefix(clause):
             return True
         if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause) or _NON_PHONE_CONTEXT_PREFIX.search(clause):
             return False
@@ -1008,10 +1264,15 @@ class VoicePiiSessionVault:
 
     @staticmethod
     def _collapse_safe_phone_parentheticals(text: str) -> str:
-        return _PHONE_CONTEXT_SAFE_PAREN_PATTERN.sub(
-            lambda m: m.group(0) if _PHONE_CONTEXT_NON_PHONE_KEYWORD.search(m.group(0)) else " ",
-            text,
-        )
+        def _replace(m: re.Match[str]) -> str:
+            paren = m.group(0)
+            if _PHONE_CONTEXT_PURPOSE_PAREN_PATTERN.search(paren):
+                return f" {paren[1:-1]} "
+            if _PHONE_CONTEXT_NON_PHONE_KEYWORD.search(paren):
+                return paren
+            return " "
+
+        return _PHONE_CONTEXT_SAFE_PAREN_PATTERN.sub(_replace, text)
 
     @staticmethod
     def _trim_phone_context_sentences(clause: str) -> str:

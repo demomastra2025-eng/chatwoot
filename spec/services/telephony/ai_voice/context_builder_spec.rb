@@ -158,5 +158,46 @@ RSpec.describe Telephony::AiVoice::ContextBuilder do
 
       expect(payload[:pii_token_map].values).to include('Тимур', 'Жунусов', '+77019993344')
     end
+
+    it 'QA R12 P1 #5: includes the oldest (21st) linked appointment patient in voice pii_token_map while excluding foreign accounts' do
+      resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+      service = create(:scheduling_service, account: account, name: 'Консультация')
+      oldest_patient = create(:contact, account: account, name: 'Данияр', last_name: 'Тулегенов', phone_number: '+77018880001')
+      create(
+        :scheduling_appointment,
+        account: account, contact: conversation.contact, patient_contact: oldest_patient, conversation: conversation,
+        resource: resource, service: service, client_name: 'Данияр Тулегенов',
+        client_first_name: 'Данияр', client_last_name: 'Тулегенов',
+        starts_at: 30.days.ago, ends_at: 30.days.ago + 30.minutes
+      )
+      20.times do |idx|
+        p = create(:contact, account: account, name: "Пациент#{idx}", last_name: "Фамилия#{idx}",
+                             phone_number: format('+77018882%03d', idx))
+        create(
+          :scheduling_appointment,
+          account: account, contact: conversation.contact, patient_contact: p, conversation: conversation,
+          resource: resource, service: service, client_name: "Пациент#{idx} Фамилия#{idx}",
+          client_first_name: "Пациент#{idx}", client_last_name: "Фамилия#{idx}",
+          starts_at: (20 - idx).days.ago, ends_at: (20 - idx).days.ago + 30.minutes
+        )
+      end
+      foreign_account = create(:account)
+      foreign_conv = create(:conversation, account: foreign_account)
+      create(
+        :scheduling_appointment,
+        account: foreign_account, conversation: foreign_conv,
+        resource: create(:scheduling_resource, account: foreign_account, name: 'Врач Чужой'),
+        client_name: 'Чужак Скрытый', starts_at: 1.day.from_now, ends_at: 1.day.from_now + 30.minutes
+      )
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-r12-21-apts:#{conversation.id}"
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:pii_token_map].values).to include('Данияр', 'Тулегенов', '+77018880001')
+      expect(payload[:pii_token_map].values).not_to include('Чужак', 'Скрытый')
+    end
   end
 end

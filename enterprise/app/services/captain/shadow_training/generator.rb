@@ -49,7 +49,7 @@ class Captain::ShadowTraining::Generator
   def messages
     @messages ||= begin
       history = @snapshot.fetch('history').map { |row| row.slice('role', 'content').symbolize_keys }
-      data = { message: history.last.fetch(:content), catalog: @snapshot.fetch('facts') }
+      data = Llm::OutboundIinRedactor.redact_payload({ message: history.last.fetch(:content), catalog: @snapshot.fetch('facts') })
       history[-1] = { role: 'user', content: JSON.generate(data) }
       [{ role: 'system', content: [@snapshot.fetch('system_prompt'), CONSTRAINT].join("\n\n") }, *history]
     end
