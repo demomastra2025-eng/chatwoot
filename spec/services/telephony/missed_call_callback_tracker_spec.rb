@@ -342,5 +342,33 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
 
       expect([chat.reload.status, call.reload.status]).to eq(%w[open open])
     end
+
+    it 'does not clear waiting_for_callback when a delayed completed event belongs to an earlier answered call (QA R2 P1 #1)' do
+      binding = voice_inbox.telephony_number_binding || create(:telephony_number_binding, account: account, inbox: voice_inbox, provider: 'beeline')
+      earlier_start = Time.zone.parse('2026-11-26 06:35:00 UTC')
+      earlier_answered = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'completed',
+        external_call_ref: 'beeline:janus:109:earlier-answered',
+        from_number: '+77015556677', to_number: '+77085012233',
+        started_at: earlier_start, answered_at: earlier_start + 2.seconds, ended_at: earlier_start + 10.seconds
+      )
+      newer_missed = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:111:newer-missed',
+        from_number: '+77015556677', to_number: '+77085012233',
+        started_at: earlier_start + 12.seconds, ended_at: earlier_start + 12.5.seconds
+      )
+      described_class.mark_waiting_for_callback!(newer_missed)
+
+      described_class.sync_for_call_session!(earlier_answered)
+
+      conversation.reload
+      expect(described_class.waiting_for_callback?(conversation)).to be(true)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to eq(newer_missed.external_call_ref)
+    end
   end
 end

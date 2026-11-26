@@ -68,6 +68,7 @@ class Telephony::OperatorCallRejectService
 
       if call_session.terminal?
         validate_terminal_release!
+        record_suppressed_browser_release!
         @terminal_completion_repair = terminal_completion_repair?
         [@terminal_completion_repair, false]
       else
@@ -276,6 +277,12 @@ class Telephony::OperatorCallRejectService
     return agent_binding.enabled? && agent_binding.registered_for_routing? if operator_identity.is_a?(Telephony::AgentBinding)
 
     sip_profile.present? && sip_profile.registered_for_routing?
+  end
+
+  def record_suppressed_browser_release!
+    Telephony::PostEndRedialDetacher.record_browser_terminal_report!(
+      call_session, status: status, reason: reason, ended_at: release_ended_at, ended_by: "user:#{user.id}"
+    )
   end
 
   def terminal_completion_repair?

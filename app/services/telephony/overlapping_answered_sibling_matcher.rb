@@ -9,6 +9,7 @@
 # NEVER matched or suppressed. `wazo:cdr:*` sessions are excluded on both sides.
 class Telephony::OverlappingAnsweredSiblingMatcher
   OVERLAP_GRACE = 30.seconds
+  POST_ANSWER_START_GRACE = Telephony::SiblingLegGrouping::OWNED_LEG_ANSWER_GRACE
   CLOCK_SKEW = 2.seconds
   ANSWER_EVENT_DELAY_GRACE = 3.seconds
   UNANSWERED_TERMINAL_STATUSES = Telephony::CallSession::UNANSWERED_TERMINAL_STATUSES
@@ -66,6 +67,12 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       return [] if a_start.blank? || a_answered.blank?
 
       unanswered_scope_for(answered, a_start, a_answered).select { |candidate| match?(candidate, answered) }
+    end
+
+    def matching_physical_call_id?(candidate, answered)
+      left = physical_call_id(candidate)
+      right = physical_call_id(answered)
+      left.present? && right.present? && left == right
     end
 
     private
@@ -163,14 +170,15 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       u_end = candidate.ended_at || u_start
       return false if a_start.blank? || a_answered.blank? || u_start.blank?
 
-      started_during_answer_window?(u_start, a_start, a_answered, answered.ended_at) &&
+      start_grace = matching_physical_call_id?(candidate, answered) ? OVERLAP_GRACE : POST_ANSWER_START_GRACE
+      started_during_answer_window?(u_start, a_start, a_answered, answered.ended_at, start_grace) &&
         ended_around_answer?(u_end, a_start, a_answered)
     end
 
-    def started_during_answer_window?(u_start, a_start, a_answered, a_end)
+    def started_during_answer_window?(u_start, a_start, a_answered, a_end, start_grace = POST_ANSWER_START_GRACE)
       u_start >= a_start - CLOCK_SKEW &&
         (a_end.blank? || u_start < a_end) &&
-        u_start <= a_answered + OVERLAP_GRACE
+        u_start <= a_answered + start_grace
     end
 
     def ended_around_answer?(u_end, a_start, a_answered)

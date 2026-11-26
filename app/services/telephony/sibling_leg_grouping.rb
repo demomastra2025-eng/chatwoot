@@ -21,7 +21,12 @@
 # identical non-blank provider physical-call ID (`wazo_conversation_id`).
 class Telephony::SiblingLegGrouping
   SIBLING_LEG_WINDOW = 20.seconds
-  POST_ANSWER_RING_GRACE_SECONDS = 30
+  # Heuristic post-answer window without a confirmed physical_call_id:
+  # real PBX late ring-group INVITEs arrive within ~1-2s of answer (#977: +807ms),
+  # whereas a short answered call followed by a client redial (e.g. +8s/+10s/+11s)
+  # must stay an independent ringing call. Confirmed matching physical_call_id
+  # still joins beyond this window.
+  POST_ANSWER_RING_GRACE_SECONDS = 5
   OWNED_LEG_ANSWER_GRACE = POST_ANSWER_RING_GRACE_SECONDS.seconds
   LONG_RING_OWNER_WINDOW = 10.minutes
   PHYSICAL_CALL_ID_KEYS = %w[wazo_conversation_id physical_call_id linked_id linkedid call_group_id].freeze
@@ -80,9 +85,10 @@ class Telephony::SiblingLegGrouping
     end
 
     def group_key(root_leg)
-      root_leg.logical_call_key.presence ||
-        "#{KEY_PREFIX}:#{Digest::SHA256.hexdigest(root_leg.external_call_ref)[0, 32]}"
+      root_leg.logical_call_key.presence || standalone_group_key(root_leg)
     end
+
+    def standalone_group_key(leg) = "#{KEY_PREFIX}:#{Digest::SHA256.hexdigest(leg.external_call_ref)[0, 32]}"
 
     def group_ref(root_leg)
       root_leg.logical_call_group_ref.presence || root_leg.external_call_ref
@@ -113,8 +119,7 @@ class Telephony::SiblingLegGrouping
       owned = base.where(status: OWNING_STATUSES, ended_at: nil)
       recent_answered = owned.where('answered_at >= ?', now - OWNED_LEG_ANSWER_GRACE).to_a
       recent_connecting = owned.where(status: 'connecting', answered_at: nil)
-                               .where('COALESCE(last_event_at, created_at) >= ?', now - OWNED_LEG_ANSWER_GRACE)
-                               .to_a
+                               .where('COALESCE(last_event_at, created_at) >= ?', now - OWNED_LEG_ANSWER_GRACE).to_a
       legs = recent_answered + recent_connecting
       legs.concat(physical_call_owned_legs(owned, physical_call_id)) if physical_call_id.to_s.strip.present?
       legs.uniq(&:id)
@@ -144,10 +149,7 @@ class Telephony::SiblingLegGrouping
 
     def recent_wazo_cdr_legs(base, now)
       base.where("external_call_ref LIKE 'wazo:cdr:%'")
-          .where('COALESCE(started_at, created_at) BETWEEN ? AND ?',
-                 now - WAZO_CDR_CORRELATION_WINDOW,
-                 now + WAZO_CDR_POST_END_GRACE)
-          .to_a
+          .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', now - WAZO_CDR_CORRELATION_WINDOW, now + WAZO_CDR_POST_END_GRACE).to_a
     end
 
     def candidate_active_for_join?(leg, now, physical_call_id)

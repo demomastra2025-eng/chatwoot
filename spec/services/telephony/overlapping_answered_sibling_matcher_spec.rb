@@ -253,4 +253,38 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     expect(described_class.find_unanswered_for(answered_leg)).to eq([overlapping])
     expect(described_class.find_unanswered_for(answered_leg)).not_to include(unrelated_after)
   end
+
+  it 'does not match a +10s redial without physical_call_id while answered.ended_at is still nil (QA R2 P1 #1)' do
+    active_answered = build_session(
+      'beeline:janus:109:active-no-hangup-yet',
+      status: 'in_progress',
+      created_at: t0,
+      started_at: t0,
+      answered_at: answered_at,
+      ended_at: nil,
+      metadata: { 'metadata' => { 'physical_call_id' => 'phys-r2-1' } }
+    )
+    redial_no_id = build_session(
+      'beeline:janus:111:redial-10s-no-id',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 10.seconds,
+      started_at: answered_at + 10.seconds,
+      ended_at: answered_at + 10.5.seconds,
+      duration_seconds: 0
+    )
+    same_phys_leg = build_session(
+      'beeline:janus:111:same-phys-10s',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 10.seconds,
+      started_at: answered_at + 10.seconds,
+      ended_at: answered_at + 10.5.seconds,
+      duration_seconds: 0,
+      metadata: { 'metadata' => { 'physical_call_id' => 'phys-r2-1' } }
+    )
+
+    expect(described_class.match?(redial_no_id, active_answered)).to be(false)
+    expect(described_class.match?(same_phys_leg, active_answered)).to be(true)
+  end
 end

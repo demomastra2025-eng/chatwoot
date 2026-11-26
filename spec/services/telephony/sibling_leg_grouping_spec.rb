@@ -217,6 +217,37 @@ RSpec.describe Telephony::SiblingLegGrouping do
       end
     end
 
+    context 'when an active answered call is beyond the 5-second heuristic post-answer window (QA R2 P1 #1)' do
+      let!(:answered) do
+        create_leg(
+          'beeline:janus:109:short-redial-window',
+          created_at: now - 54.seconds,
+          status: 'in_progress',
+          answered_at: now - 10.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 109,
+              'logical_call_group_ref' => 'beeline:janus:109:short-redial-window',
+              'physical_call_id' => 'phys-call-r2'
+            }
+          }
+        )
+      end
+
+      it 'does not join a redial at +10s after answer without physical_call_id' do
+        expect(root_leg(operator_profile_id: 111)).to be_nil
+      end
+
+      it 'joins at +10s after answer when physical_call_id matches' do
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-call-r2')).to eq(answered)
+      end
+
+      it 'does not join even inside the 5s window when physical_call_id conflicts' do
+        answered.update!(answered_at: now - 2.seconds)
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-call-other')).to be_nil
+      end
+    end
+
     context 'when an active answered call is beyond the 30-second post-answer window (QA R1 P1 #1)' do
       let!(:answered) do
         create_leg(

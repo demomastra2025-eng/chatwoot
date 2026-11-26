@@ -29,7 +29,9 @@ class Telephony::OverlappingSiblingReconciler
 
       metadata = (sibling.metadata || {}).deep_dup
       route = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
+      route['original_end_reason'] ||= sibling.end_reason if sibling.end_reason.present? && sibling.end_reason != END_REASON
       route['logical_call_key'] = group_key
+      route['call_group_key'] = group_key
       route['logical_call_group_ref'] = group_ref
       route['answered_call_ref'] = owner.external_call_ref
       metadata['metadata'] = route
