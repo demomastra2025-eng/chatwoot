@@ -103,7 +103,7 @@ class Llm::FeatureProfile
       cost_policy: 'speed_cost',
       fallback_strategy: 'skip',
       decisions: true,
-      decision_fallback_models: %w[liquid/d1 respan/span-02]
+      decision_fallback_models: %w[liquid/d1 typesafe/jev-1.14]
     },
     'custom_guardrail' => {
       config_feature_key: 'custom_guardrail',

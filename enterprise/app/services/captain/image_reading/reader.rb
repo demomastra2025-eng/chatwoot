@@ -60,7 +60,7 @@ class Captain::ImageReading::Reader
     raise NoReaderModel, "no model for the #{decision.reader} reader" if model.blank?
 
     started = monotonic_now
-    response = request_reading(picture, model)
+    response = request_reading(picture, model, reader_kind: decision.reader)
     finish = finish_reason_of(response)
     event.merge!(reader_fields(decision, model, response, latency_ms(started), finish))
     Reading.new(description: description_of(response, finish), reader: decision.reader, model: model, finish_reason: finish)
@@ -93,23 +93,29 @@ class Captain::ImageReading::Reader
     nil
   end
 
-  def request_reading(picture, model)
+  def request_reading(picture, model, reader_kind: :ordinary)
     content = RubyLLM::Content.new(Captain::ImageReading::Prompt.read(@account))
     image = picture.for_reader
     content.add_attachment(image.io, filename: image.filename)
+    thinking = reader_thinking(model, reader_kind)
     instrument_llm_call(instrumentation_params(model)) do
       Llm::Runtime.chat(
         feature: :image_recognition, account: @account, model: model, max_tokens: MAX_OUTPUT_TOKENS,
         messages: [{ role: 'user', content: content }],
+        reasoning: thinking,
         observability: observability.merge(runtime_mode: 'image_recognition'),
-        options: reader_options(model)
+        options: reader_options(model, thinking: thinking)
       )
     end
   end
 
   # Reading is transcription, not writing: no temperature where the model does not take one (Terra rejects it).
-  def reader_options(model)
-    Llm::ModelParameters.for(model, account: @account).compile(temperature: ZERO_TEMPERATURE)
+  def reader_options(model, thinking: nil)
+    Llm::ModelParameters.for(model, account: @account).compile(temperature: ZERO_TEMPERATURE, thinking: thinking)
+  end
+
+  def reader_thinking(model, reader_kind)
+    Llm::TaskModelTier.routine_thinking_options(model: model, account: @account, prefer_none: reader_kind == :ordinary)
   end
 
   def base_payload

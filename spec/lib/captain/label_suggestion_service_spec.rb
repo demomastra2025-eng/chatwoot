@@ -21,6 +21,7 @@ RSpec.describe Captain::LabelSuggestionService do
     allow(mock_chat).to receive(:model).and_return('gpt-5.4-mini')
     allow(mock_chat).to receive(:with_headers).and_return(mock_chat)
     allow(mock_chat).to receive(:with_instructions).and_return(mock_chat)
+    allow(mock_chat).to receive(:with_thinking).and_return(mock_chat)
     allow(mock_chat).to receive(:ask).and_return(mock_response)
     # Stub captain enabled check to allow specs to test base functionality
     # without enterprise module interference
@@ -82,6 +83,33 @@ RSpec.describe Captain::LabelSuggestionService do
         upsert_installation_config('CAPTAIN_LABEL_SUGGESTION_MODEL', 'gpt-4.1-nano')
 
         expect(mock_context).to receive(:chat).with(model: 'gpt-4.1-nano').and_return(mock_chat)
+
+        service.perform
+      end
+
+      it 'rejects non-ZDR cheap model and falls back to the verified ZDR default model when ZDR route is absent' do
+        upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+          { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => false }] }
+        )
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('openai/gpt-6-luna').and_return(
+          { 'endpoints' => [{ 'provider_name' => 'OpenAI', 'zdr' => true }] }
+        )
+
+        expect(mock_context).to receive(:chat).with(hash_including(model: 'openai/gpt-6-luna')).and_return(mock_chat)
+
+        service.perform
+      end
+
+      it 'routes unpinned legacy chat fallback to the fast ZDR chat tier only when an active ZDR route is verified' do
+        upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).and_call_original
+        allow(Llm::OpenRouterEndpointCatalog).to receive(:endpoint_metadata).with('google/gemini-2.5-flash-lite').and_return(
+          { 'endpoints' => [{ 'provider_name' => 'Google', 'zdr' => true }] }
+        )
+
+        expect(mock_context).to receive(:chat).with(model: 'google/gemini-2.5-flash-lite').and_return(mock_chat)
 
         service.perform
       end

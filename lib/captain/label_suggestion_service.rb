@@ -2,25 +2,34 @@ class Captain::LabelSuggestionService < Captain::BaseTaskService
   pattr_initialize [:account!, :conversation_display_id!]
 
   def perform
-    # Check cache first
     cached_response = read_from_cache
     return cached_response if cached_response.present?
 
-    if Llm::OpenRouterDecisionClient.supported_model?(task_model)
-      decision_response = perform_with_decision_model
-      if decision_response.present? && decision_response[:error].blank?
-        write_to_cache(decision_response)
-        return decision_response
-      end
-    end
+    decision_response = cached_decision_response
+    return decision_response if decision_response.present?
 
-    # Build content for legacy chat fallback
+    perform_with_chat_fallback
+  end
+
+  private
+
+  def cached_decision_response
+    return unless Llm::OpenRouterDecisionClient.zdr_supported_model?(task_model)
+
+    decision_response = perform_with_decision_model
+    return if decision_response.blank? || decision_response[:error].present?
+
+    write_to_cache(decision_response)
+    decision_response
+  end
+
+  def perform_with_chat_fallback
     content = labels_with_messages
-    return nil if content.blank?
+    model = fallback_chat_model if content.present?
+    return nil if model.blank?
 
-    # Make API call
     response = make_api_call(
-      model: task_model,
+      model: model,
       messages: [
         { role: 'system', content: render_task_prompt('label_suggestion') },
         { role: 'user', content: content }
@@ -28,19 +37,13 @@ class Captain::LabelSuggestionService < Captain::BaseTaskService
     )
     return response if response[:error].present?
 
-    # Clean up response
     result = { message: response[:message] ? response[:message].gsub(/^(label|labels):/i, '') : '' }
-
-    # Cache successful result
     write_to_cache(result)
-
     result
   end
 
-  private
-
   def perform_with_decision_model
-    return nil unless conversation.present?
+    return nil if conversation.blank?
 
     smart_result = Captain::Labels::SmartTaggingService.new(
       conversation: conversation,
@@ -114,6 +117,10 @@ class Captain::LabelSuggestionService < Captain::BaseTaskService
 
   def event_name
     'label_suggestion'
+  end
+
+  def fallback_chat_model
+    Llm::TaskModelTier.fast_zdr_chat_model(feature: llm_feature_key, account: account)
   end
 
   def llm_feature_key

@@ -13,14 +13,16 @@ class Captain::ReplySuggestion::HistoryBuilder
   PATIENT_VOICE_NOTE = '[Voice message of the patient; its words are not available to you]'
   STAFF_VOICE_NOTE = '[Voice note of a staff member; its words are not available to you]'
 
-  pattr_initialize [:account!, :conversation!]
+  pattr_initialize [:account!, :conversation!, :user, :account_user, :require_user_authorization]
 
   def perform
-    messages = history_messages
+    messages, quoted_reply_ids = history_messages_with_quoted_ids
     descriptions = describe_images(messages)
     budget = Captain::Conversation::HistoryBudget.new
     # Newest first: the budget of the documents is spent on the latest messages. Then back to the order of the conversation.
-    history = messages.reverse.map { |message| history_entry(message, budget, descriptions) }.reverse
+    history = messages.reverse.map do |message|
+      history_entry(message, budget, descriptions, protected: quoted_reply_ids.include?(message.id))
+    end.reverse
     history << { role: 'user', content: FALLBACK_USER_PROMPT } if history.none? { |entry| entry[:role] == 'user' }
     history
   end
@@ -40,16 +42,54 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   private
 
-  def history_messages
+  def history_messages_with_quoted_ids
     limit = Captain::Assistant::HISTORY_MESSAGE_LIMIT
-    scope = Captain::Conversation::ControlService
-            .messages_scope(conversation)
-            .where(message_type: [:incoming, :outgoing])
-            .where(private: false)
-    scope = bounded_history(scope)
-    return scope.reorder(created_at: :asc, id: :asc).to_a unless limit.positive?
+    scope = bounded_history(
+      authorized_messages_scope
+        .where(message_type: [:incoming, :outgoing])
+        .where(private: false)
+    )
+    messages = if limit.positive?
+                 scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse
+               else
+                 scope.reorder(created_at: :asc, id: :asc).to_a
+               end
+    quoted_replies = Captain::Conversation::ContextMemory.quoted_reply_messages(scope, recent_messages: messages)
+    merge_quoted_replies!(messages, quoted_replies)
+    [messages, quoted_replies.to_set(&:id)]
+  end
 
-    scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse
+  def authorized_messages_scope
+    thread = conversation.communication_thread
+    candidates = if thread
+                   thread.conversations.where(account_id: conversation.account_id)
+                 else
+                   Conversation.where(account_id: conversation.account_id, id: conversation.id)
+                 end
+    permitted_ids = Captain::Conversation::ContextMemory.permitted_conversation_ids(
+      candidates,
+      conversation: conversation,
+      user: user,
+      account_user: account_user,
+      require_user_authorization: require_user_authorization == true,
+      include_current: true
+    )
+    return Message.none if permitted_ids.empty?
+
+    Message.where(account_id: conversation.account_id, conversation_id: permitted_ids)
+  end
+
+  def merge_quoted_replies!(messages, quoted_replies)
+    existing_ids = messages.to_set(&:id)
+    added = false
+    quoted_replies.each do |quoted_reply|
+      next if existing_ids.include?(quoted_reply.id)
+
+      messages << quoted_reply
+      existing_ids << quoted_reply.id
+      added = true
+    end
+    messages.sort_by! { |msg| [msg.created_at, msg.id] } if added
   end
 
   def bounded_history(scope)
@@ -83,12 +123,13 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   # sent_at: the runner writes each message after its send time and gives the time of the message being answered to the prompt
   # clock (see Captain::Assistant::RunPayloadHelper#stamped_content): a suggestion often answers a message of an earlier day.
-  def history_entry(message, budget, descriptions)
+  def history_entry(message, budget, descriptions, protected: false)
     entry = {
       content: entry_content(message, budget, descriptions),
       role: message.message_type == 'incoming' ? 'user' : 'assistant',
       sent_at: message.created_at
     }
+    entry[:protected] = true if protected
     entry[:voice_call] = true if message.voice_call?
     agent_name = message.additional_attributes.to_h['agent_name'].presence
     entry[:agent_name] = agent_name if agent_name.present?

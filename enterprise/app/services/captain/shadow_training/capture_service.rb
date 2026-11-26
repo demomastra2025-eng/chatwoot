@@ -33,9 +33,17 @@ class Captain::ShadowTraining::CaptureService
   def eligible_turn?(account)
     return false unless Captain::ShadowTraining::Eligibility.allowed?(account)
     return false unless Captain::ShadowTraining::Eligibility.human_reply?(@message)
+    return false if monthly_budget_exceeded?(account)
 
     conversation = refreshed_conversation(account)
     !Compliance::ExplicitAiConsentGate.blocked?(conversation)
+  end
+
+  def monthly_budget_exceeded?(account)
+    return false unless Captain::ShadowTraining::MonthlySpend.new(account).budget_exceeded?
+
+    Rails.logger.info("[CAPTAIN][ShadowTraining] capture skipped account_id=#{account.id} reason=monthly_budget_exceeded")
+    true
   end
 
   def refreshed_account

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class Captain::ShadowTraining::RunJob < ApplicationJob
+class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics/ClassLength
   PHASE_LEASE = 15.minutes
   queue_as :low
 
@@ -9,13 +9,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
 
     return compare_actual_draft(resume: resume) if @run.comparison['source'].in?(%w[background_draft forced_capture shadow_capture])
 
-    judge = Captain::ShadowTraining::LocalJudge.new
-    return unless claim(judge, resume: resume)
-    return update_owned!(status: 'pending_input', error_code: 'comparison_input_too_large') unless judge.representable?(@run)
-
-    return unless judge_ready?(judge)
-
-    run_pipeline(judge)
+    run_local_judge_pipeline(resume: resume)
   rescue Captain::ShadowTraining::LocalJudge::Unavailable => e
     update_owned!(status: 'awaiting_comparison', error_code: e.message)
   rescue Captain::Runtime::DecisionRouter::UnavailableError
@@ -24,13 +18,39 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     update_owned!(status: 'skipped', error_code: 'no_longer_eligible')
   rescue StandardError => e
     update_owned!(status: 'failed', error_code: e.class.name)
+  ensure
+    release_shadow_budget_reservation!
   end
 
   private
 
   def ready_run?(run_id)
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
-    @run && !prefetch_pending_or_unusable?
+    @run && !prefetch_pending_or_unusable? && !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+  end
+
+  def reserve_shadow_budget!
+    reserved = Captain::ShadowTraining::MonthlySpend.new(@run.account).reserve_inflight!(shadow_budget_reservation_id)
+    if reserved
+      @shadow_budget_reserved = true
+      @shadow_budget_cost_incurred = false
+    end
+    reserved
+  end
+
+  def release_shadow_budget_reservation!
+    return unless @shadow_budget_reserved && @run&.account
+
+    Captain::ShadowTraining::MonthlySpend.new(@run.account).release_inflight!(
+      shadow_budget_reservation_id, cost_incurred: @shadow_budget_cost_incurred != false
+    )
+    @shadow_budget_reserved = false
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] shadow budget release skipped: #{e.class}")
+  end
+
+  def shadow_budget_reservation_id
+    "shadow_run:#{@run.id}"
   end
 
   def prefetch_pending_or_unusable?
@@ -91,16 +111,37 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
       @run.update!(status: 'comparing', execution_token: @execution_token, phase_started_at: Time.current)
     end
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
-    return update_owned!(status: 'skipped', error_code: 'non_substantive') unless semantic_substantive?
+    return unless reserve_or_skip_budget!
+    return unless ready_for_actual_comparison?
 
-    return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') if @run.shadow_reply.present? && @run.assistant.nil?
-
-    return unless native_draft_ready?
-
+    @shadow_budget_cost_incurred = true
     comparison = Captain::ShadowTraining::Decider.compare(@run)
     complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
   rescue Llm::DecisionChain::ExhaustedError
     update_owned!(status: 'awaiting_comparison', error_code: 'semantic_gate_unavailable')
+  end
+
+  def run_local_judge_pipeline(resume:)
+    judge = Captain::ShadowTraining::LocalJudge.new
+    return unless claim(judge, resume: resume)
+    return update_owned!(status: 'pending_input', error_code: 'comparison_input_too_large') unless judge.representable?(@run)
+    return unless judge_ready?(judge) && reserve_or_skip_budget!
+
+    run_pipeline(judge)
+  end
+
+  def reserve_or_skip_budget!
+    return true if reserve_shadow_budget!
+
+    update_owned!(status: 'skipped', error_code: 'monthly_budget_exceeded')
+    false
+  end
+
+  def ready_for_actual_comparison?
+    return update_owned!(status: 'skipped', error_code: 'non_substantive') && false unless semantic_substantive?
+    return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') && false if @run.shadow_reply.present? && @run.assistant.nil?
+
+    native_draft_ready?
   end
 
   def native_draft_ready?
@@ -108,8 +149,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
   end
 
   def semantic_substantive?
-    @run.shadow_reply.present? || @run.comparison['capture_reason'].present? ||
-      Captain::ShadowTraining::Decider.substantive?(@run.inbound_message)
+    return true if @run.shadow_reply.present? || @run.comparison['capture_reason'].present?
+
+    @shadow_budget_cost_incurred = true
+    Captain::ShadowTraining::Decider.substantive?(@run.inbound_message)
   end
 
   def run_pipeline(judge)
@@ -120,6 +163,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
     return unless @run.shadow_reply || generate
 
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
+    @shadow_budget_cost_incurred = true
     complete(judge.compare(@run))
   end
 
@@ -156,6 +200,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
   end
 
   def generate
+    @shadow_budget_cost_incurred = true
     text = Captain::ShadowTraining::Generator.new(@run).call
     update_owned!(shadow_reply: text, status: 'comparing', phase_started_at: Time.current)
   end
@@ -169,6 +214,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
       return false
     end
 
+    @shadow_budget_cost_incurred = true
     actor, reason = Captain::ShadowTraining::Routing.select(@run)
     if actor.nil?
       update_owned!(status: 'pending_routing', error_code: reason || 'routing_agent_unavailable')

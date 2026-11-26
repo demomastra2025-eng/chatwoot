@@ -117,4 +117,20 @@ RSpec.describe Captain::Labels::SmartTaggingService do
       Captain::Labels::AutoTagConversationJob.perform_now(conversation.id, trigger_message_id: msg2.id)
     end
   end
+
+  describe 'Wave 2 pre-filter and ZDR enforcement' do
+    it 'filters RU/KK/EN empty, emoji-only, punctuation-only, sticker, media placeholders, and pure thanks' do
+      ['', '...', '🙏❤️', '[sticker]', '[photo]', 'Көп рахмет!', 'Сәлеметсіз бе!', 'Thank you so much'].each do |text|
+        msg = build(:message, conversation: conversation, message_type: :incoming, content: text)
+        expect(described_class.meaningful_message?(msg)).to be(false), "Expected #{text.inspect} to be non-meaningful"
+      end
+      sticker = build(:message, conversation: conversation, message_type: :incoming, content: 'sticker caption', content_type: :sticker)
+      expect(described_class.meaningful_message?(sticker)).to be(false)
+    end
+
+    it 'rejects non-ZDR decision models and falls back to the fast ZDR decision model' do
+      service = described_class.new(conversation: conversation, model: 'openai/gpt-6-luna-decisions')
+      expect(service.send(:resolved_model)).to eq(described_class::DEFAULT_DECISION_MODEL)
+    end
+  end
 end

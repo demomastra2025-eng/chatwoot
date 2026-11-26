@@ -29,6 +29,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
   ensure
     # Sidekiq::Shutdown is not a StandardError: a run killed by a deploy still ends as failed{interrupted}.
     finish_run(@outcome || Outcome.failed('interrupted')) if @running && !@finished
+    release_shadow_budget_reservation!
     Captain::ReplySuggestion::RequestLocks.release!(@state) if @state
   end
 
@@ -45,8 +46,44 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     return finish_run(Outcome.cancelled) if RequestStore.cancel_requested?(@request_id)
     return finish_run(Outcome.failed('queue_timeout')) if seconds_since(@state['created_at']) > Captain::ReplySuggestion::MAX_QUEUE_WAIT_SECONDS
     return finish_run(Outcome.failed('internal_error', detail: 'records_missing')) if account.nil? || user.nil? || conversation.nil?
+    return finish_run(Outcome.failed('monthly_budget_exceeded')) unless reserve_shadow_budget!
 
     run
+  end
+
+  def background_shadow_run?
+    @state['background'] == true && !RequestStore.promoted?(@request_id)
+  end
+
+  def reserve_shadow_budget!
+    return true unless background_shadow_run?
+
+    reserved = Captain::ShadowTraining::MonthlySpend.new(account).reserve_inflight!(@request_id)
+    if reserved
+      @shadow_budget_reserved = true
+      @shadow_budget_cost_incurred = false
+    end
+    reserved
+  end
+
+  def exclude_promoted_events_from_shadow_spend!(request_id)
+    return if account.nil? || request_id.blank?
+
+    LlmEvent.where(account_id: account.id, request_id: request_id, project_case_id: Captain::ShadowTraining::MonthlySpend::PROJECT)
+            .update_all(project_case_id: nil) # rubocop:disable Rails/SkipsModelValidations
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ReplySuggestion] promoted spend exclusion skipped: #{e.class}")
+  end
+
+  def release_shadow_budget_reservation!
+    return unless @shadow_budget_reserved && account
+
+    Captain::ShadowTraining::MonthlySpend.new(account).release_inflight!(
+      @request_id, cost_incurred: @shadow_budget_cost_incurred != false
+    )
+    @shadow_budget_reserved = false
+  rescue StandardError => e
+    Rails.logger.warn("[CAPTAIN][ReplySuggestion] shadow budget release skipped: #{e.class}")
   end
 
   def run
@@ -82,6 +119,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
                                                 on_shorten: method(:deadline_shortened)) do |control|
         @control = control
         Captain::ReplySuggestion::HardCut.run(control, grace: Captain::ReplySuggestion::HARD_GRACE_SECONDS) do
+          @shadow_budget_cost_incurred = true
           Outcome.normalize(service.perform)
         end
       end
@@ -155,6 +193,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
       result['pending_actions'] = activated['pending_actions']
       result['suggestion_meta'] = result['suggestion_meta'].to_h.merge(activated)
     end
+    exclude_promoted_events_from_shadow_spend!(record['id'])
     record = RequestStore.create!(record.merge('background' => false))
     @state = record
     apply_side_effects(outcome)
@@ -215,7 +254,7 @@ class Captain::ReplySuggestion::GenerateJob < ApplicationJob # rubocop:disable M
     Current.account_user = account.account_users.find_by(user_id: user.id)
     I18n.with_locale(account_locale) do
       context = { user_id: user.id, request_id: @request_id }
-      context[:project_case_id] = 'shadow_training' if @state['background']
+      context[:project_case_id] = 'shadow_training' if background_shadow_run?
       Llm::EventBus.with_context(context, &)
     end
   ensure

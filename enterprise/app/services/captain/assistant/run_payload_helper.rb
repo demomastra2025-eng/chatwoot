@@ -4,15 +4,27 @@ module Captain::Assistant::RunPayloadHelper
   private
 
   def build_context(message_history)
-    context = {
-      session_id: captain_session_id,
-      conversation_history: normalize_history(message_history),
-      state: build_state
-    }
+    normalized = normalize_history(message_history)
+    memory = build_context_memory(normalized)
+    context = { session_id: captain_session_id, conversation_history: memory ? memory.recent_messages : normalized, state: build_state }
     # A caller with an id of its own (a reply suggestion request) gives it to the run: all llm events of the run share it.
+    apply_context_metadata!(context, memory)
+    graph_run? ? agent_run_context.prepare(context) : context
+  end
+
+  def apply_context_metadata!(context, memory)
+    context[:patient_context_memory] = memory.prompt_text if memory&.prompt_text.present?
     context[:agent_request_id] = @request_id if @request_id.present?
     context[:staff_reply_signature] = Current.account_user&.reply_signature.to_s.strip if suggestion_run?
-    graph_run? ? agent_run_context.prepare(context) : context
+  end
+
+  def build_context_memory(normalized_history)
+    return if @playground_session.present?
+
+    Captain::Conversation::ContextMemory.assemble_for_run(
+      history: normalized_history, conversation: @conversation, request_id: @request_id, cutoff_at: @current_input_sent_at,
+      user: Current.user, account_user: Current.account_user, require_user_authorization: suggestion_run?
+    )
   end
 
   def captain_session_id
@@ -73,11 +85,9 @@ module Captain::Assistant::RunPayloadHelper
       next if role.blank?
 
       {
-        role: role.to_sym,
-        content: stamped_content(normalized_message_content(message), message),
-        agent_name: message_value(message, :agent_name),
-        tool_calls: message_value(message, :tool_calls),
-        tool_call_id: message_value(message, :tool_call_id)
+        role: role.to_sym, content: stamped_content(normalized_message_content(message), message),
+        agent_name: message_value(message, :agent_name), tool_calls: message_value(message, :tool_calls),
+        tool_call_id: message_value(message, :tool_call_id), protected: (true if message_value(message, :protected))
       }.compact
     end
   end

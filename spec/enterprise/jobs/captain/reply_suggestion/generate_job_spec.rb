@@ -578,4 +578,111 @@ RSpec.describe Captain::ReplySuggestion::GenerateJob do
     expect(record).to include('status' => 'human_needed', 'background' => false)
     expect(broadcasts.last.last).to include(event: 'captain.reply_suggestion.result')
   end
+
+  describe 'monthly shadow training budget enforcement' do
+    it 'blocks an already-enqueued background run when monthly shadow spend reaches the cap' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '1.00')
+
+      id = start_request(background: true)
+      expect(Captain::ReplySuggestionService).not_to receive(:new)
+
+      record = run_job(id)
+      expect(record).to include('status' => 'failed', 'reason_code' => 'monthly_budget_exceeded')
+    end
+
+    it 'blocks a second concurrent background run via in-flight reservation at $0.90/$1.00 and releases on completion' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '0.90')
+
+      id1 = start_request(background: true)
+      second_record = nil
+      other_conversation = create(:conversation, account: account, inbox: inbox)
+      id2 = store.create!(
+        'account_id' => account.id, 'user_id' => agent.id, 'conversation_id' => other_conversation.id,
+        'conversation_display_id' => other_conversation.display_id, 'engine' => 'agent', 'background' => true
+      )['id']
+
+      script_run do
+        second_record = run_job(id2)
+        draft_outcome
+      end
+
+      first_record = run_job(id1)
+      expect(first_record['status']).to eq('draft')
+      expect(second_record).to include('status' => 'failed', 'reason_code' => 'monthly_budget_exceeded')
+      expect(Captain::ShadowTraining::MonthlySpend.new(account).reserved_usd).to eq(BigDecimal(0))
+    end
+
+    it 'keeps interactive operator suggestions and promoted requests exempt from the shadow training monthly cap' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '2.50')
+
+      script_run { draft_outcome }
+      interactive_id = start_request(background: false)
+      expect(run_job(interactive_id)['status']).to eq('draft')
+
+      promoted_id = start_request(background: true)
+      store.promote!(store.fetch_raw(promoted_id))
+      expect(run_job(promoted_id)['status']).to eq('draft')
+    end
+
+    it 'prevents two concurrent background jobs at $0.85/$1.00 from exceeding $1.00' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '0.85')
+
+      id1 = start_request(background: true)
+      second_record = nil
+      other_conversation = create(:conversation, account: account, inbox: inbox)
+      id2 = store.create!(
+        'account_id' => account.id, 'user_id' => agent.id, 'conversation_id' => other_conversation.id,
+        'conversation_display_id' => other_conversation.display_id, 'engine' => 'agent', 'background' => true
+      )['id']
+
+      script_run do
+        create(:llm_event, account: account, request_id: id1,
+                           project_case_id: Llm::EventBus.snapshot_context['project_case_id'],
+                           event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '0.10')
+        second_record = run_job(id2)
+        draft_outcome
+      end
+
+      expect(run_job(id1)['status']).to eq('draft')
+      expect(second_record).to include('status' => 'failed', 'reason_code' => 'monthly_budget_exceeded')
+      expect(Captain::ShadowTraining::MonthlySpend.new(account).current_usd).to eq(BigDecimal('0.95'))
+    end
+
+    it 'excludes pre-promoted and mid-run promoted requests from shadow training monthly spend' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 1.0 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '1.00')
+
+      pre_promoted_id = start_request(background: true)
+      store.promote!(store.fetch_raw(pre_promoted_id))
+      script_run do
+        create(:llm_event, account: account, request_id: pre_promoted_id,
+                           project_case_id: Llm::EventBus.snapshot_context['project_case_id'],
+                           event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '0.10')
+        draft_outcome
+      end
+      expect(run_job(pre_promoted_id)['status']).to eq('draft')
+      expect(Captain::ShadowTraining::MonthlySpend.new(account).current_usd).to eq(BigDecimal('1.00'))
+
+      account.update!(shadow_training_settings: { monthly_budget_usd: 2.0 })
+      mid_promoted_id = start_request(background: true)
+      script_run do
+        create(:llm_event, account: account, request_id: mid_promoted_id,
+                           project_case_id: Llm::EventBus.snapshot_context['project_case_id'],
+                           event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '0.10')
+        store.promote!(store.fetch_raw(mid_promoted_id))
+        draft_outcome
+      end
+      expect(run_job(mid_promoted_id)['status']).to eq('draft')
+      expect(Captain::ShadowTraining::MonthlySpend.new(account).current_usd).to eq(BigDecimal('1.00'))
+    end
+  end
 end

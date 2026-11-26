@@ -63,8 +63,10 @@ class Captain::ShadowTraining::Generator
   def messages
     @messages ||= begin
       history = snapshot_history
-      history[-1] = { role: 'user', content: dynamic_user_content(history.last.fetch(:content)) }
-      [{ role: 'system', content: stable_system_content }, *history]
+      memory = compress_snapshot_history(history[0...-1])
+      recent_prior = memory ? memory.recent_messages : history[0...-1]
+      last_entry = { role: 'user', content: dynamic_user_content(history.last.fetch(:content), memory_text: memory&.prompt_text) }
+      [{ role: 'system', content: stable_system_content }, *recent_prior, last_entry]
     end
   end
 
@@ -80,8 +82,21 @@ class Captain::ShadowTraining::Generator
     [stable_system_prompt, CONSTRAINT.strip, compact_catalog_block].compact_blank.join("\n\n")
   end
 
-  def dynamic_user_content(message_text)
-    [volatile_system_prompt, message_text].compact_blank.join("\n\n")
+  def dynamic_user_content(message_text, memory_text: nil)
+    [volatile_system_prompt, memory_text, message_text].compact_blank.join("\n\n")
+  end
+
+  def compress_snapshot_history(prior_history)
+    return if prior_history.size < Captain::Conversation::ContextMemory.recent_verbatim_limit
+
+    Captain::Conversation::ContextMemory.assemble(
+      history: prior_history,
+      conversation: nil,
+      recent_limit: [Captain::Conversation::ContextMemory.recent_verbatim_limit - 1, 1].max,
+      include_prior_contact: false,
+      use_cache: false,
+      known_branches: Captain::Conversation::ClinicBranchDirectory.for(account_id: @run.account_id)
+    )
   end
 
   def stable_system_prompt

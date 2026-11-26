@@ -156,4 +156,63 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
       expect(history.pluck(:content)).to eq(['Первый снимок', 'Второй снимок', 'Третий снимок'])
     end
   end
+
+  describe 'linked conversation authorization and burst quote protection' do
+    it 'excludes messages and quoted targets from linked conversations where ConversationPolicy#show? is false' do
+      contact = create(:contact, account: account)
+      allowed_inbox = conversation.inbox
+      restricted_inbox = create(:inbox, account: account)
+      agent = create(:user, account: account, role: :agent)
+      account_user = account.account_users.find_by!(user_id: agent.id)
+      InboxMember.where(user: agent, inbox: restricted_inbox).delete_all
+      InboxMember.find_or_create_by!(inbox: allowed_inbox, user: agent)
+
+      conversation.update!(contact: contact)
+      restricted_conv = create(:conversation, account: account, inbox: restricted_inbox, contact: contact)
+      thread = create(:communication_thread, account: account, contact: contact)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: restricted_conv)
+      conversation.association(:communication_thread_conversation).reset
+      conversation.association(:communication_thread).reset
+
+      secret_msg = create(:message, account: account, inbox: restricted_inbox, conversation: restricted_conv,
+                                    message_type: :outgoing, content: 'Секретный слот в закрытом канале 16:45')
+      add_message(:incoming, 'Подтверждаю запись', content_attributes: { 'in_reply_to' => secret_msg.id })
+
+      policy_context = { user: agent, account: account, account_user: account_user }
+      expect(ConversationPolicy.new(policy_context, restricted_conv).show?).to be(false)
+
+      agent_history = described_class.new(
+        account: account, conversation: conversation, user: agent, account_user: account_user, require_user_authorization: true
+      ).perform
+      expect(agent_history.pluck(:content).join(' ')).not_to include('Секретный слот')
+      expect(agent_history.pluck(:content)).to include('Подтверждаю запись')
+
+      no_user_history = described_class.new(
+        account: account, conversation: conversation, user: nil, require_user_authorization: true
+      ).perform
+      expect(no_user_history.pluck(:content).join(' ')).not_to include('Секретный слот')
+
+      admin = create(:user, account: account, role: :administrator)
+      admin_au = account.account_users.find_by!(user_id: admin.id)
+      admin_history = described_class.new(
+        account: account, conversation: conversation, user: admin, account_user: admin_au, require_user_authorization: true
+      ).perform
+      expect(admin_history.pluck(:content).join(' ')).to include('Секретный слот')
+    end
+
+    it 'keeps quoted targets protected across an entire incoming patient burst followed by unquoted messages' do
+      quoted = add_message(:outgoing, 'Свободный слот на завтра подтверждён на 16:45.')
+      8.times do |idx|
+        add_message(idx.even? ? :incoming : :outgoing, "Промежуточное сообщение #{idx + 1}")
+      end
+      add_message(:incoming, 'Вот это время подходит', content_attributes: { 'in_reply_to' => quoted.id })
+      add_message(:incoming, 'Подтверждаю')
+
+      built = described_class.new(account: account, conversation: conversation).perform
+      quoted_entry = built.find { |entry| entry[:content].to_s.include?('16:45') }
+      expect(quoted_entry).to be_present
+      expect(quoted_entry[:protected]).to be(true)
+    end
+  end
 end
