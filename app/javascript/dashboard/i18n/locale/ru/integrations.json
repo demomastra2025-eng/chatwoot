@@ -3610,7 +3610,7 @@
       "EVALUATED": "Изучено {count} диалогов",
       "NO_VERIFIABLE": "Пока нет проверяемых ответов",
       "VERIFIABLE_BASE": "Проверено в тени: {equivalent} / {verifiable}",
-      "UNCERTAIN_EXCLUDED": "Непроверяемые (короткие ответы админа): {count} · не ошибка ИИ"
+      "UNCERTAIN_EXCLUDED": "Исключено из расчёта: {count}"
     }
   }
 }

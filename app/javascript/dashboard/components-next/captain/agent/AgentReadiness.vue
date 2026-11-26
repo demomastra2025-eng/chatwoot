@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, computed } from 'vue';
+import { onMounted, onBeforeUnmount, ref, computed, unref } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -7,6 +7,11 @@ import Input from 'dashboard/components-next/input/Input.vue';
 import Banner from 'dashboard/components-next/banner/Banner.vue';
 import { DsMeter, DsStatGroup } from 'dashboard/components-next/ds';
 import SectionLayout from 'dashboard/routes/dashboard/settings/account/components/SectionLayout.vue';
+import {
+  computeShadowAccuracyPercent,
+  extractShadowCounts,
+  formatAccuracyPercent,
+} from './shadowAccuracy';
 
 const props = defineProps({
   assistantId: { type: Number, required: true },
@@ -21,46 +26,19 @@ const busy = ref(false);
 const failed = ref(false);
 const resolutionReason = ref('');
 let timer;
-const evaluatedDialogs = computed(() => Number(state.value?.evaluated || 0));
-const equivalentCount = computed(() =>
-  Number(state.value?.equivalent_count ?? 0)
+const shadowCounts = computed(() => extractShadowCounts(state.value));
+const equivalentCount = computed(() => shadowCounts.value.equivalent);
+const verifiableCount = computed(() => shadowCounts.value.verifiable);
+const uncertainCount = computed(() => shadowCounts.value.uncertain);
+const displayAccuracy = computed(() =>
+  computeShadowAccuracyPercent(state.value)
 );
-const verifiableCount = computed(() => {
-  if (state.value?.verifiable_count != null) {
-    return Number(state.value.verifiable_count);
-  }
-  if (
-    state.value?.equivalent_count != null ||
-    state.value?.discrepancy_count != null
-  ) {
-    return (
-      Number(state.value.equivalent_count || 0) +
-      Number(state.value.discrepancy_count || 0)
-    );
-  }
-  return 0;
-});
-const uncertainCount = computed(() =>
-  Number(state.value?.uncertain_count ?? state.value?.counters?.uncertain ?? 0)
+const formattedAccuracy = computed(() =>
+  formatAccuracyPercent(displayAccuracy.value, unref(locale))
 );
-const displayAccuracy = computed(() => {
-  if (evaluatedDialogs.value > 0) return Number(state.value?.accuracy || 0);
-  if (verifiableCount.value > 0 && state.value?.shadow_accuracy != null) {
-    return Number(state.value.shadow_accuracy);
-  }
-  return null;
-});
 const accuracyNote = computed(() => {
   if (displayAccuracy.value === null) {
     return t('CAPTAIN.READINESS.NO_VERIFIABLE');
-  }
-  if (evaluatedDialogs.value > 0) {
-    return t(
-      evaluatedDialogs.value < 50
-        ? 'CAPTAIN.READINESS.STUDIED'
-        : 'CAPTAIN.READINESS.EVALUATED',
-      { count: evaluatedDialogs.value }
-    );
   }
   return t('CAPTAIN.READINESS.VERIFIABLE_BASE', {
     equivalent: equivalentCount.value,
@@ -147,7 +125,7 @@ onBeforeUnmount(() => clearInterval(timer));
           {
             key: 'accuracy',
             label: t('CAPTAIN.READINESS.ACCURACY'),
-            value: displayAccuracy === null ? '—' : `${displayAccuracy}%`,
+            value: formattedAccuracy,
             note: accuracyNote,
           },
           {
@@ -191,8 +169,9 @@ onBeforeUnmount(() => clearInterval(timer));
         />
       </div>
       <DsMeter
-        :value="displayAccuracy ?? 0"
-        :show-value="displayAccuracy !== null"
+        v-if="displayAccuracy !== null"
+        :value="displayAccuracy"
+        :show-value="false"
         :label="t('CAPTAIN.READINESS.ACCURACY')"
       />
       <div

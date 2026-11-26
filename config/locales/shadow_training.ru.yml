@@ -6,7 +6,13 @@ ru:
         Алматы.
       pairs: Проверено пар за месяц
       accuracy: Точность (проверяемые)
-      uncertain: Непроверяемые (не ошибка ИИ)
+      uncertain: Исключено из расчёта
+      factual_errors: Фактические ошибки
+      categories:
+        price: Цена
+        specialist: Специалист
+        rules: Правила
+        availability: Доступность
       spend: Расход за месяц
       mode: Режим
       percentage: Свой процент (0–100%)

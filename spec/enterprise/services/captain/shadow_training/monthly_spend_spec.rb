@@ -219,4 +219,40 @@ RSpec.describe Captain::ShadowTraining::MonthlySpend do
       expect(spend.reserve_inflight!('req-next', estimated_cost_usd: 0.10, now: now)).to be(true)
     end
   end
+
+  describe '#call accuracy and factual_errors' do
+    it 'exposes exact fractional accuracy and factual_errors breakdown for the current month' do
+      user = create(:user, account: account)
+      assistant = create(:captain_assistant, account: account)
+      [
+        %w[equivalent equivalent],
+        %w[discrepancy price],
+        %w[discrepancy rules],
+        %w[uncertain uncertain]
+      ].each do |verdict, category|
+        conv = create(:conversation, account: account)
+        inbound = create(:message, conversation: conv, sender: conv.contact, content: 'Сколько стоит?')
+        human = create(:message, conversation: conv, sender: user, message_type: :outgoing, content: '10 000 тг')
+        Captain::ShadowTraining::Run.create!(
+          account: account, conversation: conv, user: user, assistant: assistant,
+          inbound_message: inbound, human_message: human, human_reply: human.content,
+          shadow_reply: '10 000 тг', status: 'completed', completed_at: now,
+          snapshot: { 'mode' => 'test', 'history' => [], 'limitations' => [] },
+          comparison: { 'verdict' => verdict, 'category' => category }
+        )
+      end
+
+      result = described_class.new(account, now: now).call
+      expect(result).to include(
+        pairs: 4,
+        accuracy: 0.3333,
+        accuracy_percent: 33.33,
+        verifiable_count: 3,
+        equivalent_count: 1,
+        discrepancy_count: 2,
+        uncertain_count: 1,
+        factual_errors: { price: 1, specialist: 0, rules: 1, availability: 0 }
+      )
+    end
+  end
 end

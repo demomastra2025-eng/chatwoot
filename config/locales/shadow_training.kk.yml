@@ -6,7 +6,13 @@ kk:
         ай шығыны.
       pairs: Осы айда тексерілген жұптар
       accuracy: Дәлдік (тексерілетін)
-      uncertain: Тексерілмейтін (AI қатесі емес)
+      uncertain: Есептен алынды
+      factual_errors: Нақты қателер
+      categories:
+        price: Баға
+        specialist: Маман
+        rules: Ережелер
+        availability: Қолжетімділік
       spend: Осы айдағы шығын
       mode: Режим
       percentage: Жеке пайыз (0–100%)

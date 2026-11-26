@@ -137,14 +137,50 @@ RSpec.describe Captain::RolloutService do
 
     result = service.summary
     expect(result).to include(
-      shadow_accuracy: 75,
+      shadow_accuracy: 0.75,
+      shadow_accuracy_percent: 75.0,
       evaluated_count: 4,
       verifiable_count: 4,
       equivalent_count: 3,
       discrepancy_count: 1,
-      uncertain_count: 2
+      uncertain_count: 2,
+      factual_errors: { price: 1, specialist: 0, rules: 0, availability: 0 }
     )
     expect(result[:counters]).to include('shadow' => 6, 'uncertain' => 2)
     expect(result[:shadow_training][:factual_errors]).to include(price: 1, specialist: 0, rules: 0, availability: 0)
+  end
+
+  it 'returns exact 0.3333 shadow_accuracy and factual_errors for 1/3 while keeping legacy readiness accuracy' do
+    user = create(:user, account: account)
+    service.record!(conversation: conversation, kind: 'exemplar', source_key: 'clean-dialog')
+    [
+      %w[equivalent equivalent],
+      %w[discrepancy price],
+      %w[discrepancy availability]
+    ].each do |verdict, category|
+      dialog = create(:conversation, account: account, inbox: conversation.inbox, contact: conversation.contact,
+                                     contact_inbox: conversation.contact_inbox)
+      inbound = create(:message, conversation: dialog, sender: dialog.contact, content: 'График?')
+      human = create(:message, conversation: dialog, sender: user, message_type: :outgoing, content: '09:00-11:00')
+      Captain::ShadowTraining::Run.create!(
+        account: account, conversation: dialog, user: user, assistant: assistant,
+        inbound_message: inbound, human_message: human, human_reply: human.content,
+        shadow_reply: 'с 14:00', status: 'completed', completed_at: Time.current,
+        snapshot: { 'mode' => 'test', 'history' => [], 'limitations' => [] },
+        comparison: { 'verdict' => verdict, 'category' => category }
+      )
+    end
+
+    result = service.summary
+    expect(result).to include(
+      accuracy: 100,
+      evaluated: 1,
+      shadow_accuracy: 0.3333,
+      shadow_accuracy_percent: 33.33,
+      verifiable_count: 3,
+      equivalent_count: 1,
+      discrepancy_count: 2,
+      factual_errors: { price: 1, specialist: 0, rules: 0, availability: 1 }
+    )
   end
 end

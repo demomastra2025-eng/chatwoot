@@ -52,11 +52,8 @@ class Captain::RolloutService
     { assistant_id: @assistant.id, percentage: @rollout.percentage, accuracy: counts[:accuracy].floor,
       evaluated: counts[:evaluated], clean_count: counts[:clean], stage_clean: counts[:stage_clean],
       open_critical: counts[:critical], pause: @rollout.pause, can_advance: advance_allowed?(counts),
-      counters: counters(shadow), shadow_accuracy: shadow[:accuracy], evaluated_count: shadow[:evaluated_count],
-      verifiable_count: shadow[:verifiable_count], equivalent_count: shadow[:equivalent_count],
-      discrepancy_count: shadow[:discrepancy_count], uncertain_count: shadow[:uncertain_count],
-      shadow_training: shadow,
-      critical_reviews: evidence.where(kind: 'critical', resolved_at: nil).limit(20).pluck(:id, :created_at) }
+      counters: counters(shadow),
+      critical_reviews: evidence.where(kind: 'critical', resolved_at: nil).limit(20).pluck(:id, :created_at) }.merge(shadow_summary_fields(shadow))
   end
 
   def advance!
@@ -136,6 +133,13 @@ class Captain::RolloutService
 
   def shadow_summary
     Captain::ShadowTraining::AccuracySummary.new(account: @assistant.account_id, assistant_id: @assistant.id).call
+  end
+
+  def shadow_summary_fields(shadow)
+    { shadow_accuracy: shadow[:accuracy], shadow_accuracy_percent: shadow[:accuracy_percent],
+      evaluated_count: shadow[:evaluated_count], verifiable_count: shadow[:verifiable_count],
+      equivalent_count: shadow[:equivalent_count], discrepancy_count: shadow[:discrepancy_count],
+      uncertain_count: shadow[:uncertain_count], factual_errors: shadow[:factual_errors], shadow_training: shadow }
   end
 
   def counters(shadow = shadow_summary)

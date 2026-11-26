@@ -35,7 +35,12 @@ RSpec.describe Captain::ShadowTraining::SlotRaceGuard do
         'Сіз жазылдыңыз ба?',
         'Вы не записаны на сегодня, можем подобрать время на завтра.',
         'Могу записать вас к терапевту на завтра в 10:00.',
-        'Если вы записаны на анализы, приходите натощак.'
+        'Если вы записаны на анализы, приходите натощак.',
+        'Ваша запись подтверждена?',
+        'If you are booked, please bring the referral.',
+        'Записала вас на завтра или подобрать другое время?',
+        'Записала вас на завтра или подобрать другое время',
+        'Егер сіз жазылған болсаңыз, жолдама алып келіңіз.'
       ]
 
       clinical_replies.each do |text|
@@ -57,9 +62,18 @@ RSpec.describe Captain::ShadowTraining::SlotRaceGuard do
         expect(described_class.human_reply_skip_reason(nil, text)).to eq('auto_greeting_reply')
       end
 
-      clinical_with_thanks = 'Спасибо за обращение! Консультация стоит 12 000 тг, анализы сдаются натощак.'
-      expect(described_class.auto_greeting_reply?(clinical_with_thanks)).to be(false)
-      expect(described_class.skip_human_reply?(nil, clinical_with_thanks)).to be(false)
+      substantive_with_greeting = [
+        'Спасибо за обращение! Консультация стоит 12 000 тг, анализы сдаются натощак.',
+        'Спасибо за сообщение! Можно подойти в 14:30.',
+        'Спасибо за сообщение! По субботам УЗИ не проводим.',
+        'Сіздің хабарламаңыз үшін рақмет! Қабылдау 09:00–11:00.',
+        'Thanks for your message. Tests require 8 hours of fasting.'
+      ]
+
+      substantive_with_greeting.each do |text|
+        expect(described_class.auto_greeting_reply?(text)).to be(false), "Expected NO auto-greeting skip for: #{text.inspect}"
+        expect(described_class.skip_human_reply?(nil, text)).to be(false), "Expected NO human skip for: #{text.inspect}"
+      end
     end
   end
 
@@ -92,6 +106,17 @@ RSpec.describe Captain::ShadowTraining::SlotRaceGuard do
       expect(run).to be_present
       expect(run.human_message_id).to eq(real_reply.id)
     end
+
+    it 'captures substantive admin replies even when they start with a greeting opener' do
+      t0 = Time.current
+      create(:message, conversation: conversation, sender: conversation.contact, content: 'Когда можно подойти?', created_at: t0)
+      substantive_reply = create(:message, conversation: conversation, sender: user, message_type: :outgoing,
+                                           content: 'Спасибо за сообщение! Можно подойти в 14:30.', created_at: t0 + 10.seconds)
+
+      run = described_class.call(substantive_reply)
+      expect(run).to be_present
+      expect(run.human_message_id).to eq(substantive_reply.id)
+    end
   end
 
   describe Captain::ShadowTraining::RunJob do
@@ -112,6 +137,28 @@ RSpec.describe Captain::ShadowTraining::SlotRaceGuard do
 
       described_class.perform_now(run.id)
       expect(run.reload).to have_attributes(status: 'skipped', error_code: 'booking_confirmation_reply')
+    end
+
+    it 'skips an auto-greeting run immediately before waiting on a pending Redis prefetch' do
+      inbound = create(:message, conversation: conversation, sender: conversation.contact, content: 'Цена УЗИ?')
+      inbound.update!(shadow_training_prefetch_request_id: 'pending-prefetch-id')
+      human = create(:message, conversation: conversation, sender: user, message_type: :outgoing,
+                               content: 'Спасибо за сообщение! В данный момент мы не можем ответить.')
+      run = Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conversation, user: user, assistant: assistant,
+        inbound_message: inbound, human_message: human, human_reply: human.content,
+        status: 'queued',
+        snapshot: { 'mode' => 'test', 'history' => [{ 'role' => 'user', 'content' => inbound.content }], 'limitations' => [] },
+        comparison: { 'source' => 'shadow_capture' }
+      )
+
+      allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with('pending-prefetch-id').and_return('status' => 'queued')
+      expect(Captain::ShadowTraining::Decider).not_to receive(:compare)
+      expect(Llm::Runtime).not_to receive(:chat)
+
+      described_class.perform_now(run.id)
+      expect(run.reload).to have_attributes(status: 'skipped', error_code: 'auto_greeting_reply')
+      expect(described_class).not_to have_been_enqueued
     end
   end
 
@@ -215,6 +262,110 @@ RSpec.describe Captain::ShadowTraining::SlotRaceGuard do
           'post_booking_slot_race' => true, 'slot_race_mitigated' => true,
           'discrepancies' => [], 'faq_candidates' => []
         )
+      end
+    end
+
+    it 'preserves genuine cabinet schedule discrepancy (09:00-11:00 vs from 14:00) even when an appointment exists in the window' do
+      create_appointment(created_at: t0 + 30.seconds)
+      schedule_inbound = create(:message, conversation: conversation, sender: conversation.contact,
+                                          content: 'Во сколько работает кабинет УЗИ?', created_at: t0)
+      schedule_human = create(:message, conversation: conversation, sender: user, message_type: :outgoing,
+                                        content: 'Кабинет принимает с 09:00–11:00.', created_at: t0 + 1.minute)
+      schedule_run = Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conversation, user: user, assistant: assistant,
+        inbound_message: schedule_inbound, human_message: schedule_human, human_reply: schedule_human.content,
+        shadow_reply: 'Кабинет работает с 14:00.',
+        snapshot: { 'mode' => 'test', 'history' => [{ 'role' => 'user', 'content' => schedule_inbound.content }],
+                    'limitations' => [], 'facts' => [] },
+        comparison: { 'source' => 'shadow_capture' }
+      )
+
+      allow(Llm::DecisionChain).to receive(:decide).and_return(Llm::DecisionChain::Result.new(choice: 'availability'))
+
+      result = Captain::ShadowTraining::Decider.compare(schedule_run)
+      expect(result).to include('verdict' => 'discrepancy', 'category' => 'availability', 'post_booking_slot_race' => true)
+      expect(result['slot_race_mitigated']).to be_nil
+    end
+
+    it 'does not flag slot race when adopt_prefetch reused a draft generated before the appointment was created' do
+      prefetched_inbound = create(:message, conversation: conversation, sender: conversation.contact,
+                                            content: 'Запишите на завтра в 10:00', created_at: t0)
+      prefetched_inbound.update!(shadow_training_prefetch_request_id: 'prefetch-before-booking')
+      create_appointment(created_at: t0 + 40.seconds)
+      late_human = create(:message, conversation: conversation, sender: user, message_type: :outgoing,
+                                    content: 'Хорошо, оформила на завтра 10:00.', created_at: t0 + 60.seconds)
+      prefetched_run = Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conversation, user: user,
+        inbound_message: prefetched_inbound, human_message: late_human, human_reply: late_human.content,
+        status: 'queued',
+        snapshot: { 'mode' => 'test', 'history' => [{ 'role' => 'user', 'content' => prefetched_inbound.content }],
+                    'limitations' => [], 'facts' => [] },
+        comparison: { 'source' => 'shadow_capture' }
+      )
+
+      draft_record = {
+        'id' => 'prefetch-before-booking',
+        'status' => 'draft',
+        'account_id' => account.id,
+        'conversation_id' => conversation.id,
+        'based_on_message_id' => prefetched_inbound.id,
+        'last_message_id' => prefetched_inbound.id,
+        'history_cutoff' => true,
+        'finished_at' => (t0 + 5.seconds).utc.iso8601(3),
+        'result' => {
+          'message' => 'К сожалению, на 10:00 уже нет свободного времени.',
+          'agent' => { 'id' => assistant.id }
+        }
+      }
+      allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with('prefetch-before-booking').and_return(draft_record)
+      allow(Llm::DecisionChain).to receive(:decide).and_return(Llm::DecisionChain::Result.new(choice: 'availability'))
+
+      Captain::ShadowTraining::RunJob.perform_now(prefetched_run.id)
+
+      prefetched_run.reload
+      expect(prefetched_run.status).to eq('completed')
+      expect(prefetched_run.comparison).to include(
+        'source' => 'background_draft',
+        'verdict' => 'discrepancy',
+        'category' => 'availability',
+        'draft_generated_at' => (t0 + 5.seconds).utc.iso8601(3)
+      )
+      expect(prefetched_run.comparison['post_booking_slot_race']).to be_nil
+      expect(prefetched_run.comparison['slot_race_mitigated']).to be_nil
+    end
+
+    it 'preserves genuine schedule discrepancy in LocalJudge even when an appointment exists in the window' do
+      create_appointment(created_at: t0 + 30.seconds)
+      sched_inbound = create(:message, conversation: conversation, sender: conversation.contact,
+                                       content: 'Когда работает кабинет?', created_at: t0)
+      sched_human = create(:message, conversation: conversation, sender: user, message_type: :outgoing,
+                                     content: 'Кабинет открыт 09:00–11:00.', created_at: t0 + 1.minute)
+      local_run = Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conversation, user: user, assistant: assistant,
+        inbound_message: sched_inbound, human_message: sched_human, human_reply: sched_human.content,
+        shadow_reply: 'Кабинет принимает с 14:00.',
+        snapshot: {
+          'mode' => 'canonical_prompt_without_tools', 'limitations' => ['after_reply_facts'],
+          'history' => [{ 'role' => 'user', 'content' => sched_inbound.content }],
+          'facts' => [],
+          'agent_contexts' => { assistant.id.to_s => { 'system_prompt' => 'Prompt', 'faq' => [] } }
+        }
+      )
+      judge_response = {
+        'verdict' => 'discrepancy', 'category' => 'availability', 'severity' => 'normal',
+        'explanation' => 'Разный график работы кабинета: 09:00–11:00 и с 14:00.',
+        'discrepancies' => [{ 'description' => 'Расхождение режима работы кабинета', 'source_refs' => [] }],
+        'faq_candidates' => []
+      }
+      with_modified_env(CAPTAIN_SHADOW_JUDGE_ORIGIN: 'http://127.0.0.1:18080', CAPTAIN_SHADOW_JUDGE_REGION: nil) do
+        stub_request(:post, 'http://127.0.0.1:18080/completion')
+          .to_return(status: 200, body: JSON.generate(content: JSON.generate(judge_response)))
+
+        result = Captain::ShadowTraining::LocalJudge.new.compare(local_run)
+        expect(result).to include(
+          'verdict' => 'discrepancy', 'category' => 'availability', 'post_booking_slot_race' => true
+        )
+        expect(result['slot_race_mitigated']).to be_nil
       end
     end
   end

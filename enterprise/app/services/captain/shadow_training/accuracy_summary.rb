@@ -54,7 +54,8 @@ class Captain::ShadowTraining::AccuracySummary
       equivalent_count: tallies[:equivalent],
       discrepancy_count: tallies[:discrepancy],
       uncertain_count: tallies[:uncertain],
-      accuracy: verifiable.zero? ? nil : (100.0 * tallies[:equivalent] / verifiable).floor,
+      accuracy: verifiable.zero? ? nil : (tallies[:equivalent].to_f / verifiable).round(4),
+      accuracy_percent: verifiable.zero? ? nil : (100.0 * tallies[:equivalent] / verifiable).round(2),
       factual_errors: tallies[:factual].transform_keys(&:to_sym)
     }
   end

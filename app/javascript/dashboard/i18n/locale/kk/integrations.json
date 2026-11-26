@@ -3289,7 +3289,7 @@
       "EVALUATED": "{count} диалог зерттелді",
       "NO_VERIFIABLE": "Тексерілетін жауаптар әзірге жоқ",
       "VERIFIABLE_BASE": "Көлеңкеде тексерілгені: {equivalent} / {verifiable}",
-      "UNCERTAIN_EXCLUDED": "Тексерілмейтін (әкімшінің қысқа жауаптары): {count} · AI қатесі емес"
+      "UNCERTAIN_EXCLUDED": "Есептен алынды: {count}"
     }
   }
 }

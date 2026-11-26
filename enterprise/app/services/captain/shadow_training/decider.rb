@@ -174,13 +174,16 @@ class Captain::ShadowTraining::Decider
   private_class_method :contextual_followup?
 
   def self.compare(run)
-    slot_race = Captain::ShadowTraining::SlotRaceGuard.post_booking_slot_race?(run)
+    appointments = Captain::ShadowTraining::SlotRaceGuard.matching_appointments_in_window(run)
+    slot_race = appointments.any?
     category = Captain::ShadowTraining::DataScope.with(run) do
       payload = { question: run.snapshot.fetch('history').last, ai_reply: run.shadow_reply, human_reply: run.human_reply }
       payload[:post_booking_slot_race] = true if slot_race
       decide(run.conversation, Llm::OutboundIinRedactor.redact_payload(payload), CATEGORIES, instructions: COMPARE_INSTRUCTIONS)
     end
-    Captain::ShadowTraining::SlotRaceGuard.build_decider_result(category, categories: CATEGORIES, slot_race: slot_race)
+    Captain::ShadowTraining::SlotRaceGuard.build_decider_result(
+      category, categories: CATEGORIES, slot_race: slot_race, run: run, appointments: appointments
+    )
   end
 
   def self.decide(conversation, state, criteria, instructions: GATE_INSTRUCTIONS)

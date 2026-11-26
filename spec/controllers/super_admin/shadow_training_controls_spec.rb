@@ -94,4 +94,39 @@ RSpec.describe 'SuperAdmin shadow training controls', type: :request do
     expect(document.at_css('[data-testid="shadow-training-accuracy"]').text.squish).to eq('80% (4 / 5)')
     expect(document.at_css('[data-testid="shadow-training-uncertain"]').text.squish).to eq('2')
   end
+
+  it 'displays fractional accuracy without truncation and factual_errors breakdown for 1/3' do
+    user = create(:user, account: account)
+    assistant = create(:captain_assistant, account: account)
+    [
+      %w[equivalent equivalent],
+      %w[discrepancy price],
+      %w[discrepancy availability],
+      %w[uncertain uncertain]
+    ].each do |verdict, category|
+      conv = create(:conversation, account: account)
+      inbound = create(:message, conversation: conv, sender: conv.contact, content: 'График?')
+      human = create(:message, conversation: conv, sender: user, message_type: :outgoing, content: '09:00-11:00')
+      Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conv, user: user, assistant: assistant,
+        inbound_message: inbound, human_message: human, human_reply: human.content,
+        shadow_reply: 'с 14:00', status: 'completed', completed_at: Time.current,
+        snapshot: { 'mode' => 'test', 'history' => [], 'limitations' => [] },
+        comparison: { 'verdict' => verdict, 'category' => category }
+      )
+    end
+
+    get super_admin_account_path(account)
+    expect(response).to have_http_status(:ok)
+    document = Nokogiri::HTML(response.body)
+    expect(document.at_css('[data-testid="shadow-training-accuracy"]').text.squish).to eq('33.33% (1 / 3)')
+    expect(document.at_css('[data-testid="shadow-training-uncertain"]').text.squish).to eq('1')
+    expected_errors = [
+      "#{I18n.t('super_admin.shadow_training.categories.price', locale: :ru)}: 1",
+      "#{I18n.t('super_admin.shadow_training.categories.specialist', locale: :ru)}: 0",
+      "#{I18n.t('super_admin.shadow_training.categories.rules', locale: :ru)}: 0",
+      "#{I18n.t('super_admin.shadow_training.categories.availability', locale: :ru)}: 1"
+    ].join(' · ')
+    expect(document.at_css('[data-testid="shadow-training-factual-errors"]').text.squish).to eq(expected_errors)
+  end
 end

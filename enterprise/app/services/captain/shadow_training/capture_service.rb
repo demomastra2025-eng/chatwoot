@@ -127,11 +127,13 @@ class Captain::ShadowTraining::CaptureService
   end
 
   def comparison_source(inbound, record)
-    if inbound.shadow_training_capture_reason.present?
-      return { 'source' => 'forced_capture', 'capture_reason' => inbound.shadow_training_capture_reason }
-    end
-
-    { 'source' => record ? 'background_draft' : 'shadow_capture' }
+    base = if inbound.shadow_training_capture_reason.present?
+             { 'source' => 'forced_capture', 'capture_reason' => inbound.shadow_training_capture_reason }
+           else
+             { 'source' => record ? 'background_draft' : 'shadow_capture' }
+           end
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    draft_generated_at ? base.merge('draft_generated_at' => draft_generated_at) : base
   end
 
   def actual_draft(inbound)

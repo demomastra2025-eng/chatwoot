@@ -3,7 +3,7 @@
 # Deterministic zero-token pre-filter for empty, emoji-only, punctuation-only, sticker,
 # media-placeholder, pure RU/KK/EN greeting/farewell, reaction, context-aware pure thanks,
 # and non-evaluable admin replies (post-booking confirmations & WhatsApp auto-greetings).
-class Captain::ShadowTraining::Prefilter
+class Captain::ShadowTraining::Prefilter # rubocop:disable Metrics/ClassLength
   NONTRIVIAL_ATTACHMENT_TYPES = %w[image file audio video].freeze
   TRAILING_ACK = '[.,!\s\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]*\z'
   THANKS_PHRASE = '(?:(?:огромное|большое)\s+спасибо|спасибочки|' \
@@ -34,9 +34,21 @@ class Captain::ShadowTraining::Prefilter
   BOOKING_CONFIRMATION_NEGATION = /(?<![[:alpha:]])(?:не\s+(?:были\s+)?записан[ыа]?|не\s+подтвержден[аоы]?|
     жазылма(?:ған|ган|ды)|жазылған\s+жоқ|расталма(?:ған|ган|ды)|
     not\s+(?:yet\s+)?(?:booked|scheduled|confirmed))(?![[:alpha:]])/ix
-  BOOKING_CONFIRMATION_QUESTION = /(?:\A|[^.!?\n]*)(?:(?:вы|сіз|сиз)\s+(?:уже\s+|бұрын\s+)?(?:записаны|жазылды[ңн]ыз)\s*(?:ба|бе|ма|ме|\?)|
-    (?:если|когда|егер)\s+(?:вы|сіз|сиз)\s+(?:уже\s+)?(?:записаны|жазылды[ңн]ыз)|
-    are\s+you\s+(?:already\s+)?booked|did\s+you\s+book)/ix
+  BOOKING_CONFIRMATION_QUESTION = /(?<![[:alpha:]])(?:
+    (?:вы|сіз|сиз)\s+(?:уже\s+|бұрын\s+)?(?:записаны|жазылды[ңн]ыз)\s*(?:ба|бе|ма|ме)|
+    (?:жазылды[ңн]ыз(?:дар)?|расталды)\s*(?:ба|бе|ма|ме)|
+    (?:подтвержден[аоы]?|записаны)\s+ли|
+    (?:are|were|did|do|have|would|could|can)\s+you|
+    is\s+your|
+    или\s+(?:подобрать|выбрать|перенести|удобнее|лучше|другое|другую|на\s+другой)|
+    or\s+(?:would\s+you|do\s+you|prefer|another|reschedule)|
+    немесе\s+(?:басқа|ауыстыр)
+  )(?![[:alpha:]])/ix
+  BOOKING_CONFIRMATION_CONDITIONAL = /(?<![[:alpha:]])(?:
+    если|когда|егер|болса(?:ңыз|ныз)?|в\s+случае\s+если|при\s+условии|
+    if|unless|when|whether|in\s+case|provided\s+that|
+    please\s+bring|возьмите\s+с\s+собой|приходите\s+натощак
+  )(?![[:alpha:]])/ix
   BOOKING_CONFIRMATION = /(?<![[:alpha:]])(?:
     (?:сіз\s+(?:сәтті\s+)?|сиз\s+(?:сатти\s+)?)?жазылды[ңн]ыз(?:дар)?(?![[:alpha:]])(?!\s*(?:ба|бе|ма|ме|\?))|
     жазба(?:ңыз|ныз)?\s+(?:сәтті\s+|сатти\s+)?расталды(?![[:alpha:]])|
@@ -52,8 +64,6 @@ class Captain::ShadowTraining::Prefilter
     successfully\s+booked\s+(?:for|on|at)(?![[:alpha:]])
   )/ix
 
-  CLINICAL_REPLY_SIGNAL = /(?:\d[\d\s]*\s*(?:тг|тенге|теңге|₸|руб|₽|\$)|(?<![[:alpha:]])(?:натощак|аш\s+қарын|
-    свободн\p{L}*\s+(?:окош|окн|врем|слот)|бос\s+уақыт|бос\s+орын))/ix
   UNAMBIGUOUS_AUTO_GREETING = /(?<![[:alpha:]])(?:
     (?:спасибо|благодарим)\s+за\s+сообщение|
     (?:сіздің\s+|сиздин\s+)?хабарлама(?:ңыз|ныз)\s+(?:үшін|ушин)\s+(?:рақмет|рахмет)|
@@ -72,10 +82,40 @@ class Captain::ShadowTraining::Prefilter
     бізге\s+жазғаныңыз\s+(?:үшін|ушин)\s+(?:рақмет|рахмет)|
     біз\s+сіздің\s+хабарламаңызды\s+алдық|
     we\s+(?:have\s+)?received\s+your\s+message)(?![[:alpha:]])/ix
-  AUTO_DEFERRED_PROMISE = /(?<![[:alpha:]])(?:ответим\s+(?:вам\s+)?(?:в\s+ближайшее\s+время|как\s+только|скоро|позже|в\s+рабочее\s+время)|
-    свяжемся\s+с\s+вами\s+(?:в\s+ближайшее\s+время|скоро|как\s+только)|
-    жақын\s+арада\s+жауап\s+береміз|жұмыс\s+уақытында\s+(?:міндетті\s+түрде\s+)?жауап\s+береміз|
-    get\s+back\s+to\s+you|respond\s+as\s+soon\s+as\s+possible|reply\s+(?:shortly|as\s+soon\s+as))(?![[:alpha:]])/ix
+  AUTO_DEFERRED_PROMISE = /(?<![[:alpha:]])(?:
+    (?:(?:мы|наш(?:и)?\s+(?:менеджер(?:ы)?|администратор(?:ы)?|оператор(?:ы)?|специалист(?:ы)?))\s+)?
+      (?:обязательно\s+|сразу\s+|скоро\s+)?(?:ответим|ответит)(?:\s+вам)?
+      (?:\s+(?:в\s+ближайшее\s+время|как\s+только(?:\s+освободимся)?|скоро|позже|в\s+рабочее\s+время))|
+    (?:(?:мы|наш(?:и)?\s+(?:менеджер(?:ы)?|администратор(?:ы)?|оператор(?:ы)?|специалист(?:ы)?))\s+)?
+      (?:скоро\s+(?:ответим|ответит)(?:\s+вам)?)|
+    (?:(?:мы|наш(?:и)?\s+(?:менеджер(?:ы)?|администратор(?:ы)?|оператор(?:ы)?|специалист(?:ы)?))\s+)?
+      (?:свяжемся|свяжется)\s+с\s+вами\s+(?:в\s+ближайшее\s+время|скоро|как\s+только(?:\s+освободимся)?|в\s+рабочее\s+время)|
+    (?:біз\s+)?(?:жақын\s+арада|жұмыс\s+уақытында)(?:\s+міндетті\s+түрде)?\s+жауап\s+береміз|
+    (?:(?:we(?:\s+will|'ll)?|our\s+team\s+will|will)\s+)?
+      (?:get\s+back\s+to\s+you(?:\s+(?:shortly|soon|as\s+soon\s+as\s+possible))?|
+       (?:respond|reply)\s+(?:shortly|soon|as\s+soon\s+as\s+possible|as\s+soon\s+as\s+we\s+can))
+  )(?![[:alpha:]])/ix
+  AUTO_GREETING_SALUTATION = /(?<![[:alpha:]])(?:
+    здравствуйте|здравствуй|добрый\s+(?:день|вечер)|доброе\s+утро|доброй\s+ночи|доброго\s+времени\s+суток|
+    привет(?:ствуем(?:\s+вас)?)?|сәлеметсіз(?:\s+бе)?|салеметсиз(?:\s+бе)?|сәлем|салем|
+    (?:қайырлы|кайырлы)\s+(?:таң|тан|күн|кун|кеш)|hello|hi|welcome|good\s+(?:morning|afternoon|evening)
+  )(?![[:alpha:]])/ix
+  AUTO_HELP_PROMPT = /(?<![[:alpha:]])(?:
+    (?:пожалуйста[,\s]+)?(?:сообщите|напишите|расскажите|уточните)[,\s]+чем\s+(?:мы\s+можем|я\s+могу)\s+(?:вам\s+)?помочь|
+    чем\s+(?:мы\s+можем|я\s+могу)\s+(?:вам\s+)?помочь|
+    (?:пожалуйста[,\s]+)?(?:оставьте|напишите)\s+(?:ваш\s+)?вопрос|
+    (?:сізге\s+)?қалай\s+көмектесе\s+аламыз|
+    (?:please\s+)?(?:let\s+us\s+know\s+)?how\s+(?:we|i)\s+can\s+help(?:\s+you)?
+  )(?![[:alpha:]])/ix
+  AUTO_TEMPLATE_CONNECTOR = /(?<![[:alpha:]])(?:и|а|но|пожалуйста|және|бірақ|өтінеміз|and|but|please)(?![[:alpha:]])/ix
+  AUTO_TEMPLATE_CLAUSES = [
+    UNAMBIGUOUS_AUTO_GREETING,
+    AUTO_ACK_OPENER,
+    AUTO_DEFERRED_PROMISE,
+    AUTO_HELP_PROMPT,
+    AUTO_GREETING_SALUTATION,
+    AUTO_TEMPLATE_CONNECTOR
+  ].freeze
 
   class << self
     def skip?(message, text = nil, clinic_text: nil)
@@ -105,17 +145,18 @@ class Captain::ShadowTraining::Prefilter
 
     def booking_confirmation_reply?(text)
       body = text.to_s.strip
-      return false if body.blank?
-      return false if body.match?(BOOKING_CONFIRMATION_NEGATION) || body.match?(BOOKING_CONFIRMATION_QUESTION)
+      return false if body.blank? || body.match?(/[?？]/)
+      return false if non_affirmative_booking_reply?(body)
 
       body.match?(BOOKING_CONFIRMATION)
     end
 
     def auto_greeting_reply?(text)
       body = text.to_s.strip
-      return false if body.blank? || body.match?(CLINICAL_REPLY_SIGNAL)
+      return false if body.blank? || !auto_greeting_signal?(body)
 
-      body.match?(UNAMBIGUOUS_AUTO_GREETING) || (body.match?(AUTO_ACK_OPENER) && body.match?(AUTO_DEFERRED_PROMISE))
+      residual = strip_auto_greeting_clauses(body)
+      !residual.match?(/[\p{L}\p{N}]/)
     end
 
     def passive_acknowledgement?(text, clinic_text)
@@ -140,6 +181,20 @@ class Captain::ShadowTraining::Prefilter
     end
 
     private
+
+    def non_affirmative_booking_reply?(body)
+      body.match?(BOOKING_CONFIRMATION_NEGATION) ||
+        body.match?(BOOKING_CONFIRMATION_QUESTION) ||
+        body.match?(BOOKING_CONFIRMATION_CONDITIONAL)
+    end
+
+    def auto_greeting_signal?(body)
+      body.match?(UNAMBIGUOUS_AUTO_GREETING) || (body.match?(AUTO_ACK_OPENER) && body.match?(AUTO_DEFERRED_PROMISE))
+    end
+
+    def strip_auto_greeting_clauses(body)
+      AUTO_TEMPLATE_CLAUSES.reduce(body) { |remaining, pattern| remaining.gsub(pattern, ' ') }
+    end
 
     def unconditional_skip?(message, body)
       body.blank? || body.match?(MEDIA_PLACEHOLDER) || non_alphanumeric?(body) ||

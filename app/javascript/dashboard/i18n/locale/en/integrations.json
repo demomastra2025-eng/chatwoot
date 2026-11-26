@@ -4256,7 +4256,7 @@
       "EVALUATED": "Studied {count} conversations",
       "NO_VERIFIABLE": "No verifiable replies yet",
       "VERIFIABLE_BASE": "Verified in shadow: {equivalent} / {verifiable}",
-      "UNCERTAIN_EXCLUDED": "Unverifiable (short staff replies): {count} · not counted as AI error"
+      "UNCERTAIN_EXCLUDED": "Excluded from accuracy: {count}"
     }
   }
 }

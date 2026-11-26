@@ -38,7 +38,8 @@ RSpec.describe Captain::ShadowTraining::AccuracySummary do
       equivalent_count: 8,
       discrepancy_count: 2,
       uncertain_count: 10,
-      accuracy: 80,
+      accuracy: 0.8,
+      accuracy_percent: 80.0,
       factual_errors: { price: 1, specialist: 0, rules: 1, availability: 0 }
     )
   end
@@ -61,6 +62,28 @@ RSpec.describe Captain::ShadowTraining::AccuracySummary do
     create_run(verdict: 'discrepancy', category: 'price', completed_at: now - 40.days)
 
     result = described_class.new(account: account, period: (now - 7.days)..now).call
-    expect(result).to include(completed_count: 1, verifiable_count: 1, equivalent_count: 1, discrepancy_count: 0, accuracy: 100)
+    expect(result).to include(
+      completed_count: 1, verifiable_count: 1, equivalent_count: 1, discrepancy_count: 0, accuracy: 1.0, accuracy_percent: 100.0
+    )
+  end
+
+  it 'preserves fractional precision (0.3333 / 33.33%) for 1 equivalent and 2 discrepancies' do
+    create_run(verdict: 'equivalent')
+    create_run(verdict: 'discrepancy', category: 'price')
+    create_run(verdict: 'discrepancy', category: 'availability')
+    create_run(verdict: 'uncertain')
+
+    result = described_class.new(account: account, assistant_id: assistant.id).call
+    expect(result).to eq(
+      completed_count: 4,
+      evaluated_count: 3,
+      verifiable_count: 3,
+      equivalent_count: 1,
+      discrepancy_count: 2,
+      uncertain_count: 1,
+      accuracy: 0.3333,
+      accuracy_percent: 33.33,
+      factual_errors: { price: 1, specialist: 0, rules: 0, availability: 1 }
+    )
   end
 end

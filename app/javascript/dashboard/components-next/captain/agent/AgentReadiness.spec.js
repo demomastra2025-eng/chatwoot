@@ -6,9 +6,11 @@ import AgentMessageFeedback from './AgentMessageFeedback.vue';
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { accountId: 1 } }),
 }));
+const i18nState = { locale: 'en' };
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key),
+    locale: i18nState.locale,
   }),
 }));
 const state = {
@@ -32,6 +34,7 @@ const render = (Component, props) => {
 };
 afterEach(() => {
   mounted.splice(0).forEach(wrapper => wrapper.unmount());
+  i18nState.locale = 'en';
   vi.restoreAllMocks();
 });
 
@@ -135,7 +138,8 @@ describe('Agent readiness', () => {
           ...state,
           accuracy: 88,
           evaluated: 90,
-          shadow_accuracy: 88,
+          shadow_accuracy: 0.8889,
+          shadow_accuracy_percent: 88.89,
           verifiable_count: 90,
           equivalent_count: 80,
           discrepancy_count: 10,
@@ -148,7 +152,11 @@ describe('Agent readiness', () => {
     await flushPromises();
 
     const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
-    expect(groups[0].props('items')[0]).toMatchObject({ value: '88%' });
+    expect(groups[0].props('items')[0]).toMatchObject({
+      value: '88.89%',
+      note: 'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":80,"verifiable":90}',
+    });
+    expect(wrapper.find('[role="meter"]').exists()).toBe(true);
     expect(
       wrapper.find('[data-testid="readiness-verifiable-base"]').text()
     ).toContain(
@@ -159,19 +167,20 @@ describe('Agent readiness', () => {
     ).toContain('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED:{"count":42}');
   });
 
-  it('shows dash instead of 0% when zero verifiable runs exist and still displays uncertain count', async () => {
+  it('shows dash and omits meter when zero verifiable runs exist even if dialog readiness has clean conversations', async () => {
     window.axios = {
       get: vi.fn().mockResolvedValue({
         data: {
           ...state,
-          accuracy: 0,
-          evaluated: 0,
+          accuracy: 100,
+          evaluated: 1,
           shadow_accuracy: null,
+          shadow_accuracy_percent: null,
           verifiable_count: 0,
           equivalent_count: 0,
           discrepancy_count: 0,
-          uncertain_count: 15,
-          counters: { shadow: 15, uncertain: 15 },
+          uncertain_count: 8,
+          counters: { shadow: 8, uncertain: 8 },
         },
       }),
     };
@@ -183,27 +192,30 @@ describe('Agent readiness', () => {
       value: '—',
       note: 'CAPTAIN.READINESS.NO_VERIFIABLE',
     });
+    expect(wrapper.find('[role="meter"]').exists()).toBe(false);
     expect(
       wrapper.find('[data-testid="readiness-verifiable-base"]').exists()
     ).toBe(false);
     expect(
       wrapper.find('[data-testid="readiness-uncertain-pill"]').text()
-    ).toContain('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED:{"count":15}');
+    ).toContain('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED:{"count":8}');
   });
 
-  it('uses fair shadow_accuracy when conversation evidence is empty but verifiable shadow runs exist', async () => {
+  it('shows fractional verifiable accuracy (33.33% / 33,33%) for 1/3 even when old dialog metric is 0%', async () => {
+    i18nState.locale = 'ru';
     window.axios = {
       get: vi.fn().mockResolvedValue({
         data: {
           ...state,
           accuracy: 0,
-          evaluated: 0,
-          shadow_accuracy: 92,
-          verifiable_count: 12,
-          equivalent_count: 11,
-          discrepancy_count: 1,
-          uncertain_count: 4,
-          counters: { shadow: 16, uncertain: 4 },
+          evaluated: 1,
+          shadow_accuracy: 0.3333,
+          shadow_accuracy_percent: 33.33,
+          verifiable_count: 3,
+          equivalent_count: 1,
+          discrepancy_count: 2,
+          uncertain_count: 0,
+          counters: { shadow: 3, uncertain: 0 },
         },
       }),
     };
@@ -211,7 +223,11 @@ describe('Agent readiness', () => {
     await flushPromises();
 
     const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
-    expect(groups[0].props('items')[0]).toMatchObject({ value: '92%' });
+    expect(groups[0].props('items')[0]).toMatchObject({
+      value: '33,33%',
+      note: 'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":1,"verifiable":3}',
+    });
+    expect(wrapper.find('[role="meter"]').exists()).toBe(true);
   });
 });
 

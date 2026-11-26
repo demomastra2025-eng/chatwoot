@@ -6,7 +6,13 @@ en:
         time.
       pairs: Pairs checked this month
       accuracy: Accuracy (verifiable)
-      uncertain: Unverifiable (excluded from errors)
+      uncertain: Excluded from accuracy
+      factual_errors: Factual errors
+      categories:
+        price: Price
+        specialist: Specialist
+        rules: Rules
+        availability: Availability
       spend: Spend this month
       mode: Mode
       percentage: Custom percentage (0–100%)

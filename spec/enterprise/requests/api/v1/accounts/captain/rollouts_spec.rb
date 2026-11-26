@@ -107,7 +107,8 @@ RSpec.describe 'Captain rollout API', type: :request do
     get url, params: { assistant_id: assistant.id }, headers: headers
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body).to include(
-      'shadow_accuracy' => 100,
+      'shadow_accuracy' => 1.0,
+      'shadow_accuracy_percent' => 100.0,
       'verifiable_count' => 1,
       'evaluated_count' => 1,
       'equivalent_count' => 1,
@@ -115,5 +116,35 @@ RSpec.describe 'Captain rollout API', type: :request do
       'uncertain_count' => 1
     )
     expect(response.parsed_body['counters']).to include('shadow' => 2, 'uncertain' => 1)
+  end
+
+  it 'returns exact 0.3333 shadow_accuracy, 33.33 percent, and factual_errors in GET /rollout for 1/3' do
+    [
+      %w[equivalent equivalent],
+      %w[discrepancy price],
+      %w[discrepancy specialist]
+    ].each do |verdict, category|
+      conv = create(:conversation, account: account)
+      inbound = create(:message, conversation: conv, sender: conv.contact, content: 'Цена?')
+      human = create(:message, conversation: conv, sender: agent, message_type: :outgoing, content: '10 000 тг')
+      Captain::ShadowTraining::Run.create!(
+        account: account, conversation: conv, user: agent, assistant: assistant,
+        inbound_message: inbound, human_message: human, human_reply: human.content,
+        shadow_reply: '12 000 тг', status: 'completed', completed_at: Time.current,
+        snapshot: { 'mode' => 'test', 'history' => [], 'limitations' => [] },
+        comparison: { 'verdict' => verdict, 'category' => category }
+      )
+    end
+
+    get url, params: { assistant_id: assistant.id }, headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include(
+      'shadow_accuracy' => 0.3333,
+      'shadow_accuracy_percent' => 33.33,
+      'verifiable_count' => 3,
+      'equivalent_count' => 1,
+      'discrepancy_count' => 2,
+      'factual_errors' => { 'price' => 1, 'specialist' => 1, 'rules' => 0, 'availability' => 0 }
+    )
   end
 end

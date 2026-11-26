@@ -116,10 +116,12 @@ class Captain::ShadowTraining::MonthlySpend
       usd: usd,
       kzt: OwnerFinance.to_kzt(usd, 'USD'),
       accuracy: summary[:accuracy],
+      accuracy_percent: summary[:accuracy_percent],
       verifiable_count: summary[:verifiable_count],
       equivalent_count: summary[:equivalent_count],
       discrepancy_count: summary[:discrepancy_count],
-      uncertain_count: summary[:uncertain_count]
+      uncertain_count: summary[:uncertain_count],
+      factual_errors: summary[:factual_errors]
     }
   end
 

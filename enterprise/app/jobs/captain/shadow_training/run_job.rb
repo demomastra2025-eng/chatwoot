@@ -26,7 +26,22 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   def ready_run?(run_id)
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
-    @run && !prefetch_pending_or_unusable? && !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+    @run && !skip_unstarted_non_evaluable_human_reply? && !prefetch_pending_or_unusable? &&
+      !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+  end
+
+  def skip_unstarted_non_evaluable_human_reply?
+    return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply)
+    return false if reason.blank?
+
+    @run.with_lock do
+      return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+      @run.update!(status: 'skipped', error_code: reason)
+    end
+    true
   end
 
   def reserve_shadow_budget!
@@ -91,7 +106,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
     agents = Captain::AgentGraph.new(Captain::ChannelScope.for_conversation(@run.conversation)).candidates
     actor = Captain::ShadowTraining::CaptureService.draft_assistant(record, agents)
-    @run.update!(assistant: actor, shadow_reply: record.dig('result', 'message'), comparison: @run.comparison.merge('source' => 'background_draft'))
+    comparison = @run.comparison.merge('source' => 'background_draft')
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    comparison['draft_generated_at'] = draft_generated_at if draft_generated_at
+    @run.update!(assistant: actor, shadow_reply: record.dig('result', 'message'), comparison: comparison)
   end
 
   def usable_prefetch?(record, inbound)
@@ -116,7 +134,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
     @shadow_budget_cost_incurred = true
     comparison = Captain::ShadowTraining::Decider.compare(@run)
-    complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
+    complete(comparison.merge(@run.comparison.slice('source', 'capture_reason', 'draft_generated_at')))
   rescue Llm::DecisionChain::ExhaustedError
     update_owned!(status: 'awaiting_comparison', error_code: 'semantic_gate_unavailable')
   end
@@ -174,7 +192,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
     @shadow_budget_cost_incurred = true
-    complete(judge.compare(@run))
+    complete(judge.compare(@run).merge(@run.comparison.slice('source', 'capture_reason', 'draft_generated_at')))
   end
 
   def permitted?
@@ -212,7 +230,8 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   def generate
     @shadow_budget_cost_incurred = true
     text = Captain::ShadowTraining::Generator.new(@run).call
-    update_owned!(shadow_reply: text, status: 'comparing', phase_started_at: Time.current)
+    comparison = @run.comparison.merge('draft_generated_at' => Time.current.utc.iso8601(3))
+    update_owned!(shadow_reply: text, status: 'comparing', phase_started_at: Time.current, comparison: comparison)
   end
 
   def select_agent
