@@ -270,4 +270,18 @@ RSpec.describe Captain::ImageReading::Reader do
       )
     end
   end
+
+  describe 'routine reasoning effort tiering' do
+    it 'caps reasoning effort at low or none for ordinary image descriptions' do
+      reader.read
+      expect(sent_request[:reasoning]).to eq({ effort: 'low' })
+    end
+
+    it 'caps reasoning effort at low for handwriting image descriptions' do
+      hw_router = instance_double(Captain::ImageReading::Router, decide: decision(reader: :handwriting, probability: 0.9))
+      allow(Captain::ImageReading::Router).to receive(:new).and_return(hw_router)
+      reader.read
+      expect(sent_request[:reasoning]).to eq({ effort: 'low' })
+    end
+  end
 end

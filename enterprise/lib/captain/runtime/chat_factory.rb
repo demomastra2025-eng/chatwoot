@@ -51,6 +51,7 @@ class Captain::Runtime::ChatFactory
     def system_prompt_parts(agent, context_wrapper, finalization_only: false)
       context = context_wrapper.context
       parts = [agent.get_system_prompt_parts(context_wrapper)]
+      parts << Captain::PromptParts.new(stable: '', volatile: context[:patient_context_memory].to_s) if context[:patient_context_memory].present?
       parts << if context[:part_run]
                  part_prompt_parts(context)
                else

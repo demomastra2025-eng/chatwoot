@@ -242,4 +242,45 @@ RSpec.describe Captain::ShadowTraining::Decider do
     expect(Llm::DecisionChain).not_to receive(:decide)
     completed_replies.each { |reply| expect(described_class.substantive?(reply)).to be(false) }
   end
+
+  it 'filters RU/KK/EN empty, emoji-only, single-punctuation, sticker, media-only, and pure greeting messages at zero LLM cost' do
+    expect(Llm::DecisionChain).not_to receive(:decide)
+    [
+      '', '   ', '!', '...', '???', '🙏❤️',
+      '[sticker]', '[photo]', '[стикер]', '[видео]',
+      'Здравствуйте!', 'Добрый день', 'Привет', 'Сәлеметсіз бе!', 'Қайырлы күн', 'Ассалаумағалейкум',
+      'Hello!', 'Good morning', 'Хорошего дня!'
+    ].each do |text|
+      expect(described_class.substantive?(instance_double(Message, content: text))).to be(false), "Expected #{text.inspect} to skip"
+    end
+
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    ['Огромное спасибо!', 'Көп рахмет сізге!'].each do |text|
+      msg = create(:message, conversation: conversation, content: text)
+      expect(described_class.substantive?(msg)).to be(false), "Expected #{text.inspect} to skip"
+    end
+
+    sticker = instance_double(Message, content: 'some text', content_type: 'sticker')
+    expect(described_class.substantive?(sticker)).to be(false)
+  end
+
+  it 'never pre-filters real patient questions or booking confirmations in RU/KK/EN' do
+    ['Здравствуйте, сколько стоит УЗИ?', 'Сәлеметсіз бе, ертеңге жазылуға бола ма?', 'Да', 'Подтверждаю', 'Запишите на 14:00'].each do |text|
+      msg = instance_double(Message, content: text)
+      expect(described_class.free_prefilter_skip?(msg)).to be(false), "Expected #{text.inspect} NOT to be pre-filtered"
+    end
+  end
+
+  it 'routes shadow substantive and compare gates through the fast ZDR decision tier' do
+    account = create(:account)
+    conversation = create(:conversation, account: account)
+    message = create(:message, conversation: conversation, content: 'Сколько стоит приём кардиолога?')
+
+    expect(Llm::DecisionChain).to receive(:decide).with(
+      hash_including(feature: :agent_routing, models: Llm::TaskModelTier.fast_zdr_decision_models)
+    ).and_return(Llm::DecisionChain::Result.new(choice: 'prepare'))
+
+    expect(described_class.substantive?(message)).to be(true)
+  end
 end

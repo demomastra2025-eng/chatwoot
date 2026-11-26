@@ -6,7 +6,7 @@ class Captain::LabelSuggestionService < Captain::BaseTaskService
     cached_response = read_from_cache
     return cached_response if cached_response.present?
 
-    if Llm::OpenRouterDecisionClient.supported_model?(task_model)
+    if Llm::OpenRouterDecisionClient.zdr_supported_model?(task_model)
       decision_response = perform_with_decision_model
       if decision_response.present? && decision_response[:error].blank?
         write_to_cache(decision_response)
@@ -18,9 +18,9 @@ class Captain::LabelSuggestionService < Captain::BaseTaskService
     content = labels_with_messages
     return nil if content.blank?
 
-    # Make API call
+    # Make API call using fast ZDR chat tier unless platform ops explicitly pinned a model slot.
     response = make_api_call(
-      model: task_model,
+      model: fallback_chat_model,
       messages: [
         { role: 'system', content: render_task_prompt('label_suggestion') },
         { role: 'user', content: content }
@@ -114,6 +114,10 @@ class Captain::LabelSuggestionService < Captain::BaseTaskService
 
   def event_name
     'label_suggestion'
+  end
+
+  def fallback_chat_model
+    Llm::TaskModelTier.fast_zdr_chat_model(feature: llm_feature_key, account: account)
   end
 
   def llm_feature_key

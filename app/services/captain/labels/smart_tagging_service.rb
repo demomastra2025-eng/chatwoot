@@ -5,18 +5,35 @@ class Captain::Labels::SmartTaggingService
   MAX_LABELS = 16
   MAX_MESSAGES = 25
 
-  TRIVIAL_MESSAGE_REGEX = /\A[\s\p{Punct}]*(ок|окей|ok|okay|да|нет|ага|угу|спасибо|спс|рахмет|хорошо|ладно|понял|поняла|здравствуйте|привет|добрый\s+день|добрый\s+вечер|доброе\s+утро|салам|салеметсиз\s+бе|👋|👍|🙏|❤️)+[\s\p{Punct}]*\z/i
+  TRIVIAL_TAIL = '[\s\p{Punct}\p{Emoji_Presentation}\p{Extended_Pictographic}]*'.freeze
+  TRIVIAL_MESSAGE_REGEX = /\A#{TRIVIAL_TAIL}(?:ок|окей|ok|okay|да|нет|иә|иа|жоқ|жок|yes|no|ага|угу|
+    (?:огромное|большое)\s+спасибо|спасибо(?:\s+(?:большое|огромное|вам))?|благодарю(?:\s+вас)?|спс|
+    (?:көп|коп|үлкен|улкен)\s+(?:рахмет|рақмет)|(?:рахмет|рақмет)(?:\s+(?:көп|коп|сізге|сизге))?|
+    хорошо|ладно|понял(?:а)?|понятно|ясно|жақсы|жаксы|жарайды|түсіндім|тусиндим|до\s+свидания|сау\s+болыңыз|сау\s+болыныз|
+    здравствуйте|здравствуй|привет(?:ствую)?|добрый\s+день|добрый\s+вечер|доброе\s+утро|
+    салам|сәлем|салем|сәлеметсіз\s+бе|салеметсиз\s+бе|(?:қайырлы|кайырлы)\s+(?:таң|тан|күн|кун|кеш)|
+    hi|hello|hey|good\s+(?:morning|afternoon|evening)|
+    thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+(?:so\s+much|very\s+much))?|thx|ty|bye|goodbye)#{TRIVIAL_TAIL}\z/ix
+  MEDIA_PLACEHOLDER_REGEX = /\A[\s\[\]()<>]*(?:sticker|стикер|photo|фото|image|video|видео|gif|audio|аудио|voice|голосовое|
+    document|файл|media)[\s\[\]()<>.,!\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z/ix
 
   def self.meaningful_message?(message)
+    return false unless eligible_incoming_message?(message)
+
+    !trivial_text?(message.content.to_s.strip)
+  end
+
+  def self.eligible_incoming_message?(message)
     return false if message.blank? || !message.incoming? || message.private?
     return false if message.respond_to?(:voice_call?) && message.voice_call?
 
-    text = message.content.to_s.strip
-    return false if text.length < 4
-    return false if text.match?(TRIVIAL_MESSAGE_REGEX)
-
-    true
+    !(message.respond_to?(:content_type) && message.content_type.to_s == 'sticker')
   end
+
+  def self.trivial_text?(text)
+    text.length < 4 || !text.match?(/[\p{L}\p{N}]/) || text.match?(TRIVIAL_MESSAGE_REGEX) || text.match?(MEDIA_PLACEHOLDER_REGEX)
+  end
+  private_class_method :eligible_incoming_message?, :trivial_text?
 
   def self.enabled_for_account?(account)
     return false if account.blank?
@@ -73,10 +90,10 @@ class Captain::Labels::SmartTaggingService
   end
 
   def resolved_model
-    return explicit_model if explicit_model.present? && ::Llm::OpenRouterDecisionClient.supported_model?(explicit_model)
+    return explicit_model if explicit_model.present? && ::Llm::OpenRouterDecisionClient.zdr_supported_model?(explicit_model)
 
     configured = ::Llm::Config.model_for(feature: :label_suggestion, account: account).presence
-    return configured if configured.present? && ::Llm::OpenRouterDecisionClient.supported_model?(configured)
+    return configured if configured.present? && ::Llm::OpenRouterDecisionClient.zdr_supported_model?(configured)
 
     DEFAULT_DECISION_MODEL
   end

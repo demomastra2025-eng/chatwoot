@@ -33,6 +33,7 @@ class Captain::ReplySuggestion::PrefetchJob < ApplicationJob
 
   def reject_non_substantive(message)
     message.update_column(:shadow_training_sampled, false) # rubocop:disable Rails/SkipsModelValidations
+    Captain::ShadowTraining::SamplingPolicy.new(message.account).release_ramp_up_slot!
     clear_prefetch(message)
   end
 
@@ -79,6 +80,7 @@ class Captain::ReplySuggestion::PrefetchJob < ApplicationJob
 
     conversation = message.conversation
     Captain::ShadowTraining::Eligibility.allowed?(message.account) &&
+      !Captain::ShadowTraining::MonthlySpend.new(message.account).budget_exceeded? &&
       !Compliance::ExplicitAiConsentGate.blocked?(conversation) && !conversation.inbox.captain_auto_reply_allowed? &&
       Captain::ReplySuggestion::BackgroundDraft.messages(conversation).maximum(:id) == message.id
   end

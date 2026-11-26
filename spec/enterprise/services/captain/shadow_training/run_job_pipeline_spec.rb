@@ -263,6 +263,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     allow(Llm::Config).to receive(:api_base).and_call_original
     allow(Llm::Config).to receive(:api_base).with('openrouter', account: account).and_return('https://openrouter.example/api/v1')
     allow(Llm::DecisionChain).to receive(:models).with(:agent_routing).and_return(%w[inception/mercury-decide microsoft/microsoft-decision-1])
+    allow(Llm::TaskModelTier).to receive(:fast_zdr_decision_models).and_return(%w[inception/mercury-decide microsoft/microsoft-decision-1])
     endpoint = 'https://openrouter.example/api/alpha/decisions'
     first = stub_request(:post, endpoint).with { |request| JSON.parse(request.body)['model'] == 'inception/mercury-decide' }
                                          .to_return do
@@ -490,5 +491,19 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(Llm::OutboundIinRedactor.redact_text(sample)).to eq(sample)
     expect(Llm::OutboundIinRedactor.redact_payload({ text: sample })).to eq({ text: sample })
     expect(Scheduling::IinValidator.tokenize_or_redact_text(sample)).to eq(sample)
+  end
+
+  it 'skips queued runs with monthly_budget_exceeded and zero LLM calls when monthly shadow budget is hit' do
+    run = capture
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100, monthly_budget_usd: 1.0 })
+    create(:llm_event, account: account, project_case_id: 'shadow_training',
+                       event_name: 'llm.chat.complete', created_at: Time.current, estimated_cost: '1.25')
+
+    expect(Captain::ShadowTraining::Decider).not_to receive(:substantive?)
+    expect(Captain::ShadowTraining::Decider).not_to receive(:compare)
+    expect(Llm::Runtime).not_to receive(:chat)
+
+    described_class.perform_now(run.id)
+    expect(run.reload).to have_attributes(status: 'skipped', error_code: 'monthly_budget_exceeded')
   end
 end

@@ -1,6 +1,6 @@
 <%# Superadmin surface: existing admin-block / limits-form recipe, no dashboard components. %>
 <%
-  settings = { 'mode' => 'auto', 'percentage' => 20, 'ramp_up_days' => 14, 'auto_transition' => true }.merge(account.shadow_training_settings.to_h)
+  settings = { 'mode' => 'auto', 'percentage' => 10, 'ramp_up_days' => 14, 'auto_transition' => true }.merge(account.shadow_training_settings.to_h)
   spend = Captain::ShadowTraining::MonthlySpend.new(account).call
   prefix = 'account[shadow_training_settings]'
 %>

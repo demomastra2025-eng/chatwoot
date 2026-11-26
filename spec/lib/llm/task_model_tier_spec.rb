@@ -1,0 +1,69 @@
+# frozen_string_literal: true
+
+require 'rails_helper'
+
+RSpec.describe Llm::TaskModelTier do
+  let(:account) { create(:account) }
+
+  describe '.fast_zdr_decision_models' do
+    it 'returns fast ZDR-verified decision models and never includes non-ZDR models' do
+      models = described_class.fast_zdr_decision_models
+
+      expect(models).to eq(%w[perplexity/pplx-decider-flash-v1.2 liquid/d1 typesafe/jev-1.14])
+      expect(models).to all(satisfy { |model| Llm::OpenRouterDecisionClient.zdr_supported_model?(model) })
+      expect(models & Llm::OpenRouterDecisionClient::NON_ZDR_MODELS).to be_empty
+    end
+
+    it 'strips non-ZDR models from explicit or ENV overrides' do
+      models = described_class.fast_zdr_decision_models(%w[openai/gpt-6-luna-decisions respan/span-02 liquid/d1])
+      expect(models).to eq(%w[liquid/d1])
+    end
+
+    it 'falls back to default fast ZDR tier when all overrides are non-ZDR' do
+      models = described_class.fast_zdr_decision_models(%w[openai/gpt-6-luna-decisions respan/span-02])
+      expect(models).to eq(described_class::FAST_ZDR_DECISION_MODELS)
+    end
+  end
+
+  describe '.fast_zdr_chat_model' do
+    it 'keeps live patient replies (captain_agent / assistant) on the strong primary model' do
+      expect(described_class.fast_zdr_chat_model(feature: :captain_agent, account: account))
+        .to eq(Llm::Config.model_for(feature: :captain_agent, account: account))
+      expect(described_class.fast_zdr_chat_model(feature: :assistant, account: account))
+        .to eq(Llm::Config.model_for(feature: :assistant, account: account))
+    end
+
+    it 'routes routine internal chat tasks to fast ZDR tier when no explicit platform slot is pinned' do
+      expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account))
+        .to eq('google/gemini-2.5-flash-lite')
+    end
+
+    it 'respects an explicitly pinned platform installation slot' do
+      upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'sk-or-test-key')
+      upsert_installation_config('CAPTAIN_LABEL_SUGGESTION_MODEL', 'openai/gpt-5.6-luna')
+
+      expect(described_class.fast_zdr_chat_model(feature: :label_suggestion, account: account)).to eq('openai/gpt-5.6-luna')
+    end
+  end
+
+  describe '.routine_thinking_options' do
+    it 'returns effort none when prefer_none is true and model supports disabling reasoning' do
+      expect(described_class.routine_thinking_options(model: 'google/gemini-2.5-flash-lite', account: account, prefer_none: true))
+        .to eq({ effort: 'none' })
+    end
+
+    it 'caps reasoning effort at low for OpenRouter models supporting reasoning_effort without explicit none' do
+      expect(described_class.routine_thinking_options(model: 'openai/gpt-6.1-terra', account: account, prefer_none: false))
+        .to eq({ effort: 'low' })
+      expect(described_class.routine_thinking_options(model: 'google/gemini-3.1-flash-lite', account: account, prefer_none: true))
+        .to eq({ effort: 'low' })
+    end
+  end
+
+  describe 'FeatureProfile ZDR compliance' do
+    it 'keeps zero non-ZDR models in language_detection decision_fallback_models' do
+      fallbacks = Llm::FeatureProfile::FEATURE_DEFINITIONS.fetch('language_detection').fetch(:decision_fallback_models)
+      expect(fallbacks & Llm::OpenRouterDecisionClient::NON_ZDR_MODELS).to be_empty
+    end
+  end
+end

@@ -776,15 +776,28 @@ class Account < ApplicationRecord
   end
 
   def valid_shadow_training_values?(values)
-    keys = %w[mode percentage ramp_up_days auto_transition ramp_up_started_at]
+    keys = %w[mode percentage ramp_up_days auto_transition ramp_up_started_at ramp_up_daily_cap monthly_budget_usd]
     return false if (values.keys - keys).any?
     return false unless %w[auto off ramp_up maintenance custom].include?(values.fetch('mode', 'auto'))
     return false unless [14, 30].include?(values.fetch('ramp_up_days', 14))
     return false unless [true, false].include?(values.fetch('auto_transition', true))
 
     Time.iso8601(values['ramp_up_started_at']) if values.key?('ramp_up_started_at')
-    percentage = values.fetch('percentage', 20)
-    percentage.is_a?(Integer) && percentage.between?(0, 100)
+    valid_shadow_training_caps?(values)
+  end
+
+  def valid_shadow_training_caps?(values)
+    percentage = values.fetch('percentage', 10)
+    percentage.is_a?(Integer) && percentage.between?(0, 100) &&
+      valid_shadow_daily_cap?(values['ramp_up_daily_cap']) && valid_shadow_monthly_budget?(values['monthly_budget_usd'])
+  end
+
+  def valid_shadow_daily_cap?(cap)
+    cap.nil? || (cap.is_a?(Integer) && cap >= 0) || %w[unlimited none off].include?(cap.to_s.strip.downcase)
+  end
+
+  def valid_shadow_monthly_budget?(budget)
+    budget.nil? || (budget.is_a?(Numeric) && budget >= 0) || %w[unlimited none off].include?(budget.to_s.strip.downcase)
   end
 
   def validate_reporting_timezone

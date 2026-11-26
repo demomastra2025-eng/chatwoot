@@ -572,10 +572,12 @@ class SuperAdmin::AccountsController < SuperAdmin::ApplicationController
   end
 
   def normalized_shadow_training_settings(raw)
-    settings = raw.permit(:mode, :percentage, :ramp_up_days, :auto_transition).to_h
-    %w[percentage ramp_up_days].each do |key|
+    settings = raw.permit(:mode, :percentage, :ramp_up_days, :auto_transition, :ramp_up_daily_cap, :monthly_budget_usd).to_h
+    %w[percentage ramp_up_days ramp_up_daily_cap].each do |key|
       settings[key] = settings[key].to_i if settings[key].is_a?(String) && settings[key].match?(/\A\d+\z/)
     end
+    settings['monthly_budget_usd'] = settings['monthly_budget_usd'].to_f if settings['monthly_budget_usd'].is_a?(String) &&
+                                                                            settings['monthly_budget_usd'].match?(/\A\d+(?:\.\d+)?\z/)
     settings['auto_transition'] = ActiveModel::Type::Boolean.new.cast(settings['auto_transition']) if settings.key?('auto_transition')
     settings
   end

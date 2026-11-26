@@ -118,4 +118,31 @@ RSpec.describe Captain::ShadowTraining::Generator do
     expect(system_content.length).to be < JSON.generate(raw_facts).length
     expect(system_content.length).to be <= described_class::MAX_CATALOG_CHARS + 1000
   end
+
+  it 'compresses long snapshot histories into 3-layer memory in dynamic user content while preserving static system prefix' do
+    facts = [{ 'ref' => 'service:10', 'updated_at' => '2026-11-25T08:00:00Z', 'data' => { 'name' => 'УЗИ', 'base_price' => 15_000 } }]
+    long_history = [
+      { 'role' => 'user', 'content' => 'Нужен детский стоматолог для ребёнка 7 лет, филиал Достык, аллергия на лидокаин.' },
+      { 'role' => 'assistant', 'content' => 'Хорошо, отметили филиал Достык и аллергию на лидокаин.' }
+    ]
+    12.times do |idx|
+      long_history << { 'role' => 'user', 'content' => "Уточнение #{idx + 1}: можно ли уточнить расписание и цены?" }
+      long_history << { 'role' => 'assistant', 'content' => "Ответ #{idx + 1}: работаем ежедневно с 09:00 до 19:00." }
+    end
+    long_history << { 'role' => 'user', 'content' => 'Запишите на субботу пожалуйста.' }
+
+    run = build_run(message_text: 'Запишите на субботу пожалуйста.', now_text: 'Current time: 2026-11-26 10:00', facts: facts)
+    run.update!(snapshot: run.snapshot.merge('history' => long_history))
+    captured = nil
+    allow(Llm::Runtime).to receive(:chat) do |**kwargs|
+      captured = kwargs[:messages]
+      Struct.new(:content).new({ 'response' => 'Запишем вас на субботу.' })
+    end
+
+    described_class.new(run).call
+
+    expect(captured.first[:content]).not_to include('Patient Fact Card', 'Достык')
+    expect(captured.last[:content]).to include('Patient Fact Card', 'Достык', 'аллергия на лидокаин', 'Запишите на субботу пожалуйста.')
+    expect(captured.last[:content]).not_to include('Уточнение 1:')
+  end
 end

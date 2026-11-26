@@ -161,6 +161,7 @@ class Captain::ShadowTraining::Routing
     Captain::ShadowTraining::Eligibility.ensure_run!(run)
     decision = Captain::Runtime::DecisionRouter.new(
       routing, account: run.account, request: { session_id: "shadow:#{run.id}" },
+               chain_models: Llm::TaskModelTier.fast_zdr_decision_models,
                observability: { project_case_id: 'shadow_training', account_id: run.account_id,
                                 shadow_training_run_id: run.id, source: 'shadow_training' }
     ).decide

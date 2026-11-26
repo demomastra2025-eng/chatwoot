@@ -70,7 +70,9 @@ RSpec.describe Captain::ShadowTraining::Routing do
 
     router = instance_double(Captain::Runtime::DecisionRouter)
     fresh_decision = Captain::Runtime::DecisionRouter::Decision.new(kind: 'stay', agent_ids: [agent_a.id])
-    expect(Captain::Runtime::DecisionRouter).to receive(:new).once.and_return(router)
+    expect(Captain::Runtime::DecisionRouter).to receive(:new)
+      .with(anything, hash_including(chain_models: Llm::TaskModelTier.fast_zdr_decision_models))
+      .once.and_return(router)
     expect(router).to receive(:decide).once.and_return(fresh_decision)
 
     actor, reason = described_class.select(run)

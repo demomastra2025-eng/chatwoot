@@ -35,4 +35,33 @@ RSpec.describe Captain::ShadowTraining::MonthlySpend do
     run.update_columns(updated_at: now + 2.days)
     expect(described_class.new(account, now: now).call[:pairs]).to eq(0)
   end
+
+  describe 'hard monthly per-clinic budget ceiling' do
+    it 'flags budget_exceeded? when monthly shadow spend reaches the account or ENV ceiling' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 2.5 })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '2.0')
+
+      spend = described_class.new(account, now: now)
+      expect(spend.budget_limit_usd).to eq(BigDecimal('2.5'))
+      expect(spend.budget_exceeded?).to be(false)
+      expect(spend.remaining_usd).to eq(BigDecimal('0.5'))
+
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.decision.complete', created_at: now, estimated_cost: '0.6')
+
+      expect(described_class.new(account, now: now).budget_exceeded?).to be(true)
+      expect(described_class.new(account, now: now).remaining_usd).to eq(BigDecimal(0))
+    end
+
+    it 'supports unlimited override cleanly' do
+      account.update!(shadow_training_settings: { monthly_budget_usd: 'unlimited' })
+      create(:llm_event, account: account, project_case_id: 'shadow_training',
+                         event_name: 'llm.chat.complete', created_at: now, estimated_cost: '99.0')
+
+      spend = described_class.new(account, now: now)
+      expect(spend.budget_limit_usd).to be_nil
+      expect(spend.budget_exceeded?).to be(false)
+    end
+  end
 end

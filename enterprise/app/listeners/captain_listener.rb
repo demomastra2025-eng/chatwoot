@@ -21,6 +21,7 @@ class CaptainListener < BaseListener
 
   def prefetch_reply(message)
     return unless message.incoming? && Captain::ShadowTraining::Eligibility.allowed?(message.account)
+    return if Captain::ShadowTraining::Decider.free_prefilter_skip?(message)
 
     Captain::ReplySuggestion::PrefetchJob.set(
       wait: Captain::ReplySuggestion::PrefetchJob::BURST_DEBOUNCE_SECONDS

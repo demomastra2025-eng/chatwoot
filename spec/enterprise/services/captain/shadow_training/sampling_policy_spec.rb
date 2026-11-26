@@ -12,10 +12,10 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
   it 'ramps new AI accounts up and transitions at the configured calendar duration' do
     account.update!(custom_attributes: { plan_tariff: 'ai_agent_rop' })
     expect(described_class.new(account, now: account.created_at + 13.days).rate).to eq(100)
-    expect(described_class.new(account, now: account.created_at + 14.days).rate).to eq(20)
+    expect(described_class.new(account, now: account.created_at + 14.days).rate).to eq(10)
     account.update!(shadow_training_settings: { mode: 'auto', ramp_up_days: 30 })
     expect(described_class.new(account, now: account.created_at + 29.days).rate).to eq(100)
-    expect(described_class.new(account, now: account.created_at + 30.days).rate).to eq(20)
+    expect(described_class.new(account, now: account.created_at + 30.days).rate).to eq(10)
   end
 
   it 'honors an explicit ramp-up start and disabling automatic transition' do
@@ -46,7 +46,7 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
     service = instance_double(Captain::RolloutService)
     allow(service_class).to receive(:new).with(assistant).and_return(service)
     allow(service).to receive(:summary).and_return(evaluated: 50, accuracy: 85, open_critical: 0)
-    expect(described_class.new(account).rate).to eq(20)
+    expect(described_class.new(account).rate).to eq(10)
     allow(service).to receive(:summary).and_return(evaluated: 49, accuracy: 100, open_critical: 0)
     expect(described_class.new(account).rate).to eq(100)
     allow(service).to receive(:summary).and_return(evaluated: 100, accuracy: 84, open_critical: 0)
@@ -63,7 +63,7 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
     first = turns.select { |turn| prefetch.sampled?(turn) }.map(&:id)
     second = turns.select { |turn| capture.sampled?(turn) }.map(&:id)
     expect(first).to eq(second)
-    expect(first.size).to be_between(160, 240)
+    expect(first.size).to be_between(60, 140)
     expect(first).to eq(turns.reverse.select { |turn| capture.sampled?(turn) }.map(&:id).reverse)
   end
 
@@ -100,7 +100,7 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
       Captain::RolloutEvidence.create!(account_id: account.id, assistant_id: assistant.id,
                                        conversation_id: i + 1, source_key: "ready:#{i}", kind: 'equivalent')
     end
-    expect(described_class.new(account).rate).to eq(20)
+    expect(described_class.new(account).rate).to eq(10)
   end
 
   it 'bypasses sampling for negative feedback and handoff while preserving explicit zero percent' do
@@ -148,7 +148,37 @@ RSpec.describe Captain::ShadowTraining::SamplingPolicy do
         capture.send(:capture)
       end
       expect(prefetched).to eq(captured)
-      expect(captured.size).to be_between(160, 240)
+      expect(captured.size).to be_between(60, 140)
+    end
+  end
+
+  describe 'ramp_up per-clinic daily cap' do
+    it 'caps selected turns per clinic per Almaty day during ramp_up and isolates other clinics' do
+      account.update!(shadow_training_settings: { mode: 'ramp_up', ramp_up_daily_cap: 2 })
+      other_account = create(:account, shadow_training_settings: { mode: 'ramp_up', ramp_up_daily_cap: 2 })
+      now = Time.utc(2026, 11, 26, 10, 0)
+      conv = create(:conversation, account: account)
+      other_conv = create(:conversation, account: other_account)
+      m1 = create(:message, conversation: conv, sender: conv.contact, content: 'Цена 1?')
+      m2 = create(:message, conversation: conv, sender: conv.contact, content: 'Цена 2?')
+      m3 = create(:message, conversation: conv, sender: conv.contact, content: 'Цена 3?')
+      other_m = create(:message, conversation: other_conv, sender: other_conv.contact, content: 'Цена?')
+
+      policy = described_class.new(account, now: now)
+      Redis::Alfred.delete(policy.ramp_up_daily_key)
+      other_policy = described_class.new(other_account, now: now)
+      Redis::Alfred.delete(other_policy.ramp_up_daily_key)
+
+      expect(policy.selected?(m1)).to be(true)
+      expect(policy.selected?(m2)).to be(true)
+      expect(policy.ramp_up_daily_cap_reached?).to be(true)
+      expect(policy.selected?(m3)).to be(false)
+      expect(other_policy.selected?(other_m)).to be(true)
+
+      next_day_policy = described_class.new(account, now: now + 1.day)
+      Redis::Alfred.delete(next_day_policy.ramp_up_daily_key)
+      m4 = create(:message, conversation: conv, sender: conv.contact, content: 'Цена 4?')
+      expect(next_day_policy.selected?(m4)).to be(true)
     end
   end
 end

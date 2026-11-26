@@ -48,6 +48,10 @@ module Redis::Alfred
       $alfred.with { |conn| conn.incr(key) }
     end
 
+    def decr(key)
+      $alfred.with { |conn| conn.decr(key) }
+    end
+
     def exists?(key)
       $alfred.with { |conn| conn.exists?(key) }
     end

@@ -30,7 +30,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob
 
   def ready_run?(run_id)
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
-    @run && !prefetch_pending_or_unusable?
+    @run && !prefetch_pending_or_unusable? && !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
   end
 
   def prefetch_pending_or_unusable?
