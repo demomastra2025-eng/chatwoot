@@ -81,17 +81,21 @@ module Llm::IinTokenVault
   def retokenize_known_digits(text)
     return text unless active? && text.is_a?(String) && current_scope[:memory].present?
 
-    current_scope[:memory].each_with_object(text.dup) do |(token_id, digits), acc|
+    safe = safe_utf8_text(text)
+    current_scope[:memory].each_with_object(safe.dup) do |(token_id, digits), acc|
       acc.gsub!(/(?<!\d)#{Regexp.escape(digits)}(?!\d)/, "[IIN_TOKEN_#{token_id}]")
     end
   end
 
   def detokenize_text(text)
-    return text unless active? && text.is_a?(String) && text.include?('[IIN_TOKEN_')
+    return text unless active? && text.is_a?(String)
+
+    safe = safe_utf8_text(text)
+    return safe unless safe.include?('[IIN_TOKEN_')
 
     scope = current_scope
     s_key = scope_key(scope)
-    text.gsub(TOKEN_PATTERN) { |full| resolve_token(scope, s_key, Regexp.last_match(1)) || full }
+    safe.gsub(TOKEN_PATTERN) { |full| resolve_token(scope, s_key, Regexp.last_match(1)) || full }
   end
 
   def detokenize_deep(value)
@@ -106,7 +110,19 @@ module Llm::IinTokenVault
   end
 
   def strip_tokens(text, replacement = Scheduling::IinValidator::REDACTED_PLACEHOLDER)
-    text.is_a?(String) && text.include?('[IIN_TOKEN_') ? text.gsub(TOKEN_PATTERN, replacement) : text
+    return text unless text.is_a?(String)
+
+    safe = safe_utf8_text(text)
+    safe.include?('[IIN_TOKEN_') ? safe.gsub(TOKEN_PATTERN, replacement) : safe
+  end
+
+  def safe_utf8_text(text)
+    return Llm::PiiSessionPseudonymizer.safe_utf8_text(text) if defined?(Llm::PiiSessionPseudonymizer)
+    return text if text.encoding == Encoding::UTF_8 && text.valid_encoding?
+
+    return text.dup.force_encoding(Encoding::UTF_8).scrub if text.encoding == Encoding::ASCII_8BIT
+
+    text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).scrub
   end
 
   def purge_scope!(account_id:, scope_id:)
@@ -163,7 +179,7 @@ module Llm::IinTokenVault
     nil
   end
 
-  private_class_method :same_scope?, :scope_key, :secret_material, :hmac_token_id, :scope_digest,
+  private_class_method :safe_utf8_text, :same_scope?, :scope_key, :secret_material, :hmac_token_id, :scope_digest,
                        :redis_key, :encryptor_for, :write_redis_entry, :resolve_token, :read_redis_entry
 end
 # rubocop:enable Metrics/ModuleLength

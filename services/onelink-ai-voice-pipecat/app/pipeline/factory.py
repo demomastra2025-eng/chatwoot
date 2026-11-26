@@ -68,6 +68,12 @@ from app.config import Settings
 from app.media.transport import create_media_transport
 from app.pipeline.context import AiSettings, ToolDefinition, VoiceContext
 from app.pipeline.language import CascadeLanguageState, CascadeLanguageStateProcessor
+from app.pipeline.pii import (
+    CascadePiiMaskingProcessor,
+    CascadePiiUnmaskingProcessor,
+    VoicePiiSessionVault,
+    contains_pii_tokens,
+)
 from app.pipeline.processors import (
     AssistantLifecycleProcessor,
     AudioResampleProcessor,
@@ -112,6 +118,12 @@ VOICE_LIST_RESULT_INSTRUCTION = (
 VOICE_LANGUAGE_INSTRUCTION = (
     "Отвечай только на настроенном языке разговора. Не вставляй слова и символы из других "
     "языков или письменностей, даже как связки между предложениями."
+)
+VOICE_PII_TOKEN_INSTRUCTION = (
+    "Контракт защиты ПДн: технические токены вида [PII_NAME_...], [PII_PHONE_...], "
+    "[PII_EMAIL_...], [IIN_TOKEN_...] обозначают замаскированные данные абонента. "
+    "Передавай их как есть в аргументы инструментов, но НИКОГДА не произноси вслух "
+    "квадратные скобки, коды токенов и служебные метки."
 )
 CRM_MUTATION_TOOL_NAMES = frozenset(
     {"add_contact_note", "create_contact", "create_deal", "create_note", "update_deal"}
@@ -160,6 +172,7 @@ class PipelineAssembly:
     tts: object | None = None
     input_resampler: AudioResampleProcessor | None = None
     output_resampler: AudioResampleProcessor | None = None
+    pii_vault: VoicePiiSessionVault | None = None
 
     async def start_conversation(self) -> None:
         """Start with exact TTS when a cascaded provider has a configured greeting."""
@@ -224,8 +237,13 @@ class PipelineAssembly:
                     self.tts,
                     (ElevenLabsTTSService, CartesiaTTSService, OneLinkFishAudioTTSService),
                 ):
+                    tts_message = (
+                        self.pii_vault.unmask_for_tts(message)
+                        if self.pii_vault is not None
+                        else message
+                    )
                     await self.worker.queue_frame(
-                        TTSSpeakFrame(message, append_to_context=append_to_context)
+                        TTSSpeakFrame(tts_message, append_to_context=append_to_context)
                     )
                 elif self.provider == "openai-realtime" and isinstance(
                     llm, OpenAIRealtimeLLMService
@@ -373,6 +391,10 @@ def build_pipeline(
     transport_override: BaseTransport | None = None,
 ) -> PipelineAssembly:
     activity = ConversationActivity()
+    pii_vault = VoicePiiSessionVault(
+        session_salt=f"{context.account_id}:{context.call_session_id or context.call_ref}",
+        token_map=context.pii_token_map,
+    )
     tool_dialogue = ToolDialogueCoordinator(ai=context.ai, state=state, activity=activity)
     tools = _build_tools(context, tool_dialogue)
     end_call_definition = next((tool for tool in context.tools if tool.name == "end_call"), None)
@@ -744,6 +766,7 @@ def build_pipeline(
             processors.append(caller_command)
         processors.extend(
             [
+                CascadePiiMaskingProcessor(pii_vault),
                 aggregators.user(),
                 TurnLifecycleProcessor(state, activity),
             ]
@@ -752,6 +775,7 @@ def build_pipeline(
             [
                 llm,
                 ModelLifecycleProcessor(activity),
+                CascadePiiUnmaskingProcessor(pii_vault),
                 tts,
                 AssistantLifecycleProcessor(state, activity, recorder),
                 transport.output(),
@@ -793,6 +817,7 @@ def build_pipeline(
         tts=tts,
         input_resampler=input_resampler,
         output_resampler=output_resampler,
+        pii_vault=pii_vault,
     )
     tool_dialogue.bind(
         speak_exact=assembly.speak_exact,
@@ -1047,7 +1072,13 @@ def _initial_messages(context: VoiceContext) -> list[dict[str, str]]:
 
 
 def _provider_system_prompt(context: VoiceContext) -> str:
-    instructions = [context.ai.system_prompt, VOICE_LANGUAGE_INSTRUCTION]
+    instructions = [
+        context.ai.system_prompt,
+        VOICE_LANGUAGE_INSTRUCTION,
+    ]
+    is_cascaded = context.ai.provider in {"elevenlabs", "cartesia", "fish"}
+    if is_cascaded or context.pii_token_map or contains_pii_tokens(context.ai.system_prompt):
+        instructions.append(VOICE_PII_TOKEN_INSTRUCTION)
     tool_names = {tool.name.strip().lower() for tool in context.tools}
     if tool_names & CRM_MUTATION_TOOL_NAMES:
         instructions.append(

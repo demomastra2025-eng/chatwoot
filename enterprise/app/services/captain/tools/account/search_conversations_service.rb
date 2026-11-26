@@ -86,13 +86,14 @@ class Captain::Tools::Account::SearchConversationsService < Captain::Tools::Acco
   end
 
   def conversation_payload(conversation)
+    Llm::PiiSessionPseudonymizer.seed_contact!(conversation.contact)
     {
       id: conversation.id,
       display_id: conversation.display_id,
       status: conversation.status,
       priority: conversation.priority,
       contact_id: conversation.contact_id,
-      contact_name: conversation.contact&.name,
+      contact_name: Llm::PiiSessionPseudonymizer.tokenize_name(conversation.contact&.name),
       assignee_id: conversation.assignee_id,
       assignee_name: conversation.assignee&.name,
       inbox_id: conversation.inbox_id,

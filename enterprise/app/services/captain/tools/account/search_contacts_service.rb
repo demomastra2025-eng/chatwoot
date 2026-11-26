@@ -21,9 +21,9 @@ class Captain::Tools::Account::SearchContactsService < Captain::Tools::Account::
 
     formatted_payload(
       filters: {
-        email: email,
-        phone_number: phone_number,
-        name: name
+        email: Llm::PiiSessionPseudonymizer.tokenize_email(email),
+        phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(phone_number),
+        name: Llm::PiiSessionPseudonymizer.tokenize_name(name)
       }.compact,
       total_count: total_count,
       contacts: records
@@ -42,14 +42,15 @@ class Captain::Tools::Account::SearchContactsService < Captain::Tools::Account::
   end
 
   def contact_payload(contact)
+    Llm::PiiSessionPseudonymizer.seed_contact!(contact)
     {
       id: contact.id,
-      name: contact.name,
-      last_name: contact.last_name,
-      middle_name: contact.middle_name,
-      display_full_name: contact.display_full_name,
-      email: contact.email,
-      phone_number: contact.phone_number,
+      name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.name),
+      last_name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.last_name),
+      middle_name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.middle_name),
+      display_full_name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.display_full_name),
+      email: Llm::PiiSessionPseudonymizer.tokenize_email(contact.email),
+      phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(contact.phone_number),
       identifier: Scheduling::IinValidator.tokenize_or_sanitize_identifier(contact.identifier),
       company_id: contact.company_id,
       created_at: contact.created_at&.iso8601,

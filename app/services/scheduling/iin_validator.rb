@@ -70,9 +70,11 @@ module Scheduling::IinValidator
   def redact_customer_text(text)
     return text unless text.is_a?(String)
 
-    unmasked = defined?(Llm::PiiSessionPseudonymizer) ? Llm::PiiSessionPseudonymizer.unmask_customer_text(text) : text
-    resolved = resolve_customer_iin_tokens(unmasked)
-    defined?(Llm::PiiSessionPseudonymizer) ? Llm::PiiSessionPseudonymizer.scrub_technical_placeholders(resolved) : resolved
+    safe = safe_utf8_text(text)
+    resolved = resolve_customer_iin_tokens(safe)
+    return resolved unless defined?(Llm::PiiSessionPseudonymizer)
+
+    Llm::PiiSessionPseudonymizer.unmask_customer_text(resolved)
   end
 
   def resolve_customer_iin_tokens(text)
@@ -155,13 +157,24 @@ module Scheduling::IinValidator
   end
 
   def transform_iin_text(text, tokenize:)
-    return text if !text.is_a?(String) || text.match?(DATA_URI_BASE64_PREFIX)
+    return text unless text.is_a?(String)
 
-    safe = text.valid_encoding? ? text : text.scrub
-    return text if safe.count('0-9') < 12
+    safe = safe_utf8_text(text)
+    return text if safe.match?(DATA_URI_BASE64_PREFIX) || safe.count('0-9') < 12
 
     redacted = apply_iin_redactions(safe, tokenize: tokenize)
-    redacted == safe ? text : redacted
+    redacted == safe ? safe : redacted
+  end
+
+  def safe_utf8_text(text)
+    return text if text.encoding == Encoding::UTF_8 && text.valid_encoding?
+
+    utf8 = if text.encoding == Encoding::ASCII_8BIT
+             text.dup.force_encoding(Encoding::UTF_8)
+           else
+             text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+           end
+    utf8.valid_encoding? ? utf8 : utf8.scrub
   end
 
   def apply_iin_redactions(safe, tokenize: false)
@@ -199,7 +212,7 @@ module Scheduling::IinValidator
   end
 
   def weighted_checksum(digits, weights) = weights.each_with_index.sum { |weight, index| digits[index] * weight } % 11
-  private_class_method :transform_iin_text, :apply_iin_redactions, :weighted_checksum,
+  private_class_method :transform_iin_text, :safe_utf8_text, :apply_iin_redactions, :weighted_checksum,
                        :parsed_attributes, :sanitize_value, :resolve_customer_iin_tokens
 end
 # rubocop:enable Metrics/ModuleLength

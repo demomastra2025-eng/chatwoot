@@ -14,12 +14,17 @@ module Llm::OutboundIinRedactor
   SCALAR_SKIP_KEYS = %w[
     id tool_call_id call_id model file_data
     signature thought_signature input_audio format mime_type media_type
+    audio_data image_data media_data content_base64 base64 bytes binary
   ].to_set.freeze
+  MEDIA_CONTAINER_SKIP_KEYS = %w[input_audio audio].to_set.freeze
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze
   SENSITIVE_HASH_KEY_PATTERN = /\A(?:(?:medelement_)?iin|client_identifier|иин|жсн)\z/i
   SENSITIVE_PHONE_KEY_PATTERN = /\A(?:phone|phone_number|client_phone|caller_number|from_number|to_number)\z/i
   SENSITIVE_EMAIL_KEY_PATTERN = /\A(?:email|client_email|patient_email|contact_email)\z/i
-  SENSITIVE_PATIENT_NAME_KEY_PATTERN = /\A(?:client_name|patient_name|client_first_name|client_last_name|client_middle_name)\z/i
+  SENSITIVE_PATIENT_NAME_KEY_PATTERN = /
+    \A(?:client_name|patient_name|contact_name|display_full_name|
+       client_first_name|client_last_name|client_middle_name)\z
+  /ix
 
   module RubyLlmConnectionPatch
     def post(url, payload, &)
@@ -42,9 +47,12 @@ module Llm::OutboundIinRedactor
   def redaction_enabled? = true
 
   def redact_text(text)
-    return text unless text.is_a?(String) && text.present?
+    return text unless text.is_a?(String)
 
-    after_iin = Scheduling::IinValidator.tokenize_or_redact_text(text)
+    safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(text)
+    return safe if safe.empty? || safe.match?(Scheduling::IinValidator::DATA_URI_BASE64_PREFIX)
+
+    after_iin = Scheduling::IinValidator.tokenize_or_redact_text(safe)
     if Llm::PiiSessionPseudonymizer.active?
       Llm::PiiSessionPseudonymizer.mask_text(after_iin)
     else
@@ -80,7 +88,7 @@ module Llm::OutboundIinRedactor
 
   def redact_hash_entry(key, item, binary_media: false, func_call: false)
     key_str = key.to_s
-    return item if SCHEMA_SKIP_KEYS.include?(key_str) || (func_call && key_str == 'name')
+    return item if SCHEMA_SKIP_KEYS.include?(key_str) || MEDIA_CONTAINER_SKIP_KEYS.include?(key_str) || (func_call && key_str == 'name')
     return item if skip_entry?(key_str, item, binary_media)
 
     replacement = sensitive_scalar_replacement(key_str, item)
@@ -135,6 +143,7 @@ module Llm::OutboundIinRedactor
   def binary_media_hash?(hash)
     keys = hash.keys.map(&:to_s)
     return true if keys.include?('mime_type') || keys.include?('media_type')
+    return true if keys.include?('data') && keys.include?('format')
 
     (hash['type'] || hash[:type]).to_s == 'base64'
   end
@@ -156,8 +165,10 @@ module Llm::OutboundIinRedactor
   end
 
   def sensitive_patient_name_entry?(key_str, item)
-    key_str.strip.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) &&
-      item.is_a?(String) && item.strip.present? && item.exclude?('[PII_')
+    return false unless key_str.strip.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) && item.is_a?(String)
+
+    safe = Llm::PiiSessionPseudonymizer.safe_utf8_text(item)
+    safe.strip.present? && safe.exclude?('[PII_')
   end
 
   def resolve_account_id

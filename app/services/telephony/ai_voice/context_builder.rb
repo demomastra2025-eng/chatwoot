@@ -81,6 +81,7 @@ class Telephony::AiVoice::ContextBuilder
       ingress_number: session.to_number || ingress_number,
       ai: ai_payload,
       captain: captain_payload,
+      pii_token_map: Llm::PiiSessionPseudonymizer.session_token_map.presence,
       transfer: transfer_payload,
       recording: recording_payload,
       runtime_engine: runtime_engine,
@@ -313,6 +314,7 @@ class Telephony::AiVoice::ContextBuilder
 
   def system_prompt
     @system_prompt ||= begin
+      register_voice_clinic_contacts!
       base = []
       base << captain_agent_instructions if captain_assistant.present?
       base << ai_settings['system_prompt'] if ai_settings['system_prompt'].present?
@@ -320,8 +322,25 @@ class Telephony::AiVoice::ContextBuilder
       base << DEFAULT_SYSTEM_PROMPT
       base << response_length_prompt
       base << language_priority_prompt
-      Scheduling::IinValidator.tokenize_or_redact_text(base.compact_blank.join("\n"))
+      Llm::OutboundIinRedactor.redact_text(base.compact_blank.join("\n"))
     end
+  end
+
+  def register_voice_clinic_contacts!
+    return unless Llm::PiiSessionPseudonymizer.active?
+
+    clinic_sources = [ai_settings['system_prompt'], voice_character_prompt]
+    if captain_assistant.present?
+      clinic_sources.concat(
+        [
+          captain_assistant.description,
+          captain_assistant.prompt_clinic_context,
+          *Array(captain_assistant.response_guidelines),
+          *Array(captain_assistant.guardrails)
+        ]
+      )
+    end
+    clinic_sources.compact_blank.each { |text| Llm::PiiSessionPseudonymizer.register_clinic_contacts!(text.to_s) }
   end
 
   def voice_character_prompt
@@ -412,10 +431,12 @@ class Telephony::AiVoice::ContextBuilder
     resolved_contact = session_for_prompt&.contact || contact
     return if resolved_contact.blank?
 
+    Llm::PiiSessionPseudonymizer.seed_contact!(resolved_contact)
     {
       id: resolved_contact.id,
-      name: resolved_contact.name,
-      phone_number: resolved_contact.phone_number
+      name: Llm::PiiSessionPseudonymizer.tokenize_name(resolved_contact.name),
+      phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(resolved_contact.phone_number),
+      email: Llm::PiiSessionPseudonymizer.tokenize_email(resolved_contact.email)
     }.compact_blank
   end
 
@@ -428,8 +449,8 @@ class Telephony::AiVoice::ContextBuilder
       external_call_ref: session.external_call_ref,
       provider: session.provider,
       direction: session.direction,
-      from_number: session.from_number,
-      to_number: session.to_number
+      from_number: Llm::PiiSessionPseudonymizer.tokenize_phone(session.from_number),
+      to_number: Llm::PiiSessionPseudonymizer.tokenize_phone(session.to_number)
     }.compact_blank
   end
 

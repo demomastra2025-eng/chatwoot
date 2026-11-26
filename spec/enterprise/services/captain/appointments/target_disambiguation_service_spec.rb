@@ -106,7 +106,10 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       ) do |args|
         candidates = args[:input]['candidate_appointments']
         expect(candidates.size).to eq(2)
-        expect(candidates.map { |c| c['patient_name'] }).to include('Алия Нурланова', 'Санжар Нурланов')
+        patient_tokens = candidates.map { |c| c['patient_name'] }
+        expect(patient_tokens).to all(match(/\A\[PII_NAME_[0-9A-F]{8}\](?:\s+\[PII_NAME_[0-9A-F]{8}\])*\z/))
+        expect(patient_tokens.map { |token| Llm::PiiSessionPseudonymizer.unmask_text(token) })
+          .to include('Алия Нурланова', 'Санжар Нурланов')
 
         Llm::OpenRouterDecisionClient::Result.new(
           choice: "apt_#{son_appointment.id}",

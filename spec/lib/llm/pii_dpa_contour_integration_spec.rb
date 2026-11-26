@@ -404,5 +404,420 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
       expect(embed_body).to include('УЗИ 15 000 тг', '+7 727 250 10 20')
     end
   end
+
+  describe 'Remediation R1: QA R1 P1 & P2 Hardening' do
+    it 'P1 #1: masks caller PII in Telephony::AiVoice::ContextBuilder system_prompt and exposes internal pii_token_map' do
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      create(:captain_inbox, inbox: voice_channel.inbox, captain_assistant: assistant)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      number_binding = voice_channel.inbox.reload.telephony_number_binding
+      voice_conv = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        conversation: voice_conv,
+        inbox: voice_channel.inbox,
+        contact: contact,
+        number_binding: number_binding,
+        external_call_ref: 'call-r1-p1-1',
+        from_number: contact.phone_number,
+        to_number: '+77272501020'
+      )
+
+      allow(Telephony::AiVoice::PlatformPolicy).to receive(:new).and_wrap_original do |orig, *args, **kwargs|
+        policy = orig.call(*args, **kwargs)
+        allow(policy).to receive(:validate_runtime!)
+        policy
+      end
+      payload = Telephony::AiVoice::ContextBuilder.new(
+        params: {
+          'call_ref' => call_session.external_call_ref,
+          'account_id' => account.id,
+          'call_session_id' => call_session.id
+        }
+      ).perform
+
+      prompt = payload.dig(:ai, :system_prompt).to_s
+      expect(prompt).not_to include('Алия', 'Нурланова', '7015551234', '701 555 12 34', 'aliya.nurlanova@mail.kz', '940720300129')
+      expect(prompt).to include(clinic_phone_reception)
+      expect(payload[:pii_token_map]).to be_a(Hash)
+      expect(payload[:pii_token_map].values).to include('Алия', '+77015551234')
+    end
+
+    it 'P1 #2: pseudonymizes all candidate patient names in TargetDisambiguationService Decisions HTTP payload while keeping apt keys' do
+      account.enable_features!('scheduling')
+      son_contact = create(:contact, account: account, name: 'Санжар', last_name: 'Нурланов', phone_number: nil)
+      pediatrician = create(:scheduling_resource, account: account, name: 'Педиатр Ибраева')
+      therapist = create(:scheduling_resource, account: account, name: 'Терапевт Омаров')
+      pediatric_service = create(:scheduling_service, account: account, name: 'Прием педиатра')
+      therapy_service = create(:scheduling_service, account: account, name: 'Прием терапевта')
+
+      mother_apt = create(
+        :scheduling_appointment,
+        account: account,
+        contact: contact,
+        patient_contact: contact,
+        conversation: conversation,
+        resource: therapist,
+        service: therapy_service,
+        starts_at: 1.day.from_now.change(hour: 10, min: 0),
+        ends_at: 1.day.from_now.change(hour: 10, min: 30)
+      )
+      son_apt = create(
+        :scheduling_appointment,
+        account: account,
+        contact: contact,
+        patient_contact: son_contact,
+        conversation: conversation,
+        resource: pediatrician,
+        service: pediatric_service,
+        starts_at: 1.day.from_now.change(hour: 15, min: 0),
+        ends_at: 1.day.from_now.change(hour: 15, min: 30)
+      )
+      create(
+        :message,
+        account: account,
+        inbox: conversation.inbox,
+        conversation: conversation,
+        message_type: :incoming,
+        content: 'Сын Санжар завтра к педиатру в 15:00 не придет, отмените его прием'
+      )
+
+      captured_decision_body = nil
+      stub = stub_request(:post, 'https://openrouter.ai/api/alpha/decisions').with do |req|
+        captured_decision_body = req.body
+        true
+      end.to_return(
+        status: 200,
+        headers: { 'Content-Type' => 'application/json' },
+        body: {
+          id: 'dec-r1-p1-2',
+          model: 'perplexity/pplx-decider-v1.2',
+          provider: 'Perplexity',
+          answers: {
+            'reason' => { 'choice' => "apt_#{son_apt.id}", 'confidence' => 0.96 }
+          },
+          usage: { prompt_tokens: 90, completion_tokens: 20 }
+        }.to_json
+      )
+
+      allow(Llm::Config).to receive(:api_key).and_return('synthetic-key')
+      allow(Llm::Config).to receive(:api_base).and_return('https://openrouter.ai/api/v1')
+
+      result = Captain::Appointments::TargetDisambiguationService.new(
+        account: account,
+        conversation: conversation,
+        target_appointment: son_apt,
+        action_type: :cancel
+      ).perform
+
+      expect(stub).to have_been_requested.once
+      expect(result.confirmed?).to be(true)
+      expect(captured_decision_body).not_to include('Алия', 'Нурланова', 'Санжар', 'Нурланов')
+      expect(captured_decision_body).to include("apt_#{mother_apt.id}", "apt_#{son_apt.id}", 'PII_NAME_')
+      expect(captured_decision_body).to include('Педиатр Ибраева', 'Терапевт Омаров')
+
+      parsed_decision = JSON.parse(captured_decision_body)
+      son_msg_token = parsed_decision.dig('state', 'recent_messages', 0, 'text')[/\[PII_NAME_[0-9A-F]{8}\]/]
+      son_candidate = parsed_decision.dig('state', 'candidate_appointments').find { |c| c['key'] == "apt_#{son_apt.id}" }
+      son_criterion = parsed_decision.dig('questions', 'reason', 'criteria', "apt_#{son_apt.id}")
+      expect(son_msg_token).to be_present
+      expect(son_candidate['patient_name']).to include(son_msg_token)
+      expect(son_criterion).to include(son_msg_token)
+    end
+
+    it 'P1 #3: tokenizes another CRM contact card in Copilot get_contact and search_contacts and cleanly restores for operator' do
+      operator = create(:user, :administrator, account: account)
+      second_contact = create(
+        :contact,
+        account: account,
+        name: 'Дамир',
+        last_name: 'Касымов',
+        phone_number: '+77026667788',
+        email: 'damir.kasymov@mail.kz',
+        identifier: '910315300456'
+      )
+      get_service = Captain::Tools::Account::GetContactService.new(assistant, user: operator)
+      search_service = Captain::Tools::Account::SearchContactsService.new(assistant, user: operator)
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id,
+        scope_id: "copilot-r1-p1-3-#{conversation.id}",
+        conversation: conversation,
+        contact: contact
+      ) do
+        get_raw = get_service.execute(contact_id: second_contact.id)
+        search_raw = search_service.execute(name: 'Дамир')
+
+        [get_raw, search_raw].each do |tool_json|
+          expect(tool_json).not_to include('Дамир', 'Касымов', '7026667788', 'damir.kasymov@mail.kz', '910315300456')
+          expect(tool_json).to include('[PII_NAME_', '[PII_PHONE_', '[PII_EMAIL_', '[IIN_TOKEN_')
+        end
+
+        get_payload = JSON.parse(get_raw).fetch('contact')
+        copilot_reply = "Карточка найдена: #{get_payload['name']}, тел. #{get_payload['phone_number']}, почта #{get_payload['email']}."
+        operator_visible = Scheduling::IinValidator.redact_customer_text(copilot_reply)
+
+        expect(operator_visible).to include('Дамир', '+77026667788', 'damir.kasymov@mail.kz')
+        expect(operator_visible).not_to match(/\[PII_|\[IIN_TOKEN_/)
+      end
+    end
+
+    it 'P1 #4: detokenizes email and name/phone tokens in AI Voice create_contact while preserving confirmed_phone guard' do
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      number_binding = voice_channel.inbox.reload.telephony_number_binding
+      voice_conv = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        conversation: voice_conv,
+        inbox: voice_channel.inbox,
+        contact: contact,
+        number_binding: number_binding,
+        external_call_ref: 'call-r1-p1-4',
+        status: 'in_progress'
+      )
+
+      scope_id = Llm::IinTokenVault.voice_scope_id(call_session)
+      name_token = nil
+      phone_token = nil
+      email_token = nil
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id,
+        scope_id: scope_id,
+        conversation: voice_conv,
+        contact: contact
+      ) do
+        name_token = Llm::PiiSessionPseudonymizer.tokenize_name('Ерлан Беков')
+        phone_token = Llm::PiiSessionPseudonymizer.tokenize_phone('+77019991122')
+        email_token = Llm::PiiSessionPseudonymizer.tokenize_email('voice.patient@mail.kz')
+      end
+
+      capability = Telephony::AiVoice::ToolCapability.issue(
+        call_session: call_session,
+        runtime_session_id: 'runtime-r1-p1-4',
+        runtime_engine: 'pipecat',
+        assistant_id: nil,
+        tools: [{ name: 'create_contact' }]
+      )
+
+      expect do
+        Telephony::AiVoice::ToolExecutionService.new(
+          tool_name: 'create_contact',
+          payload: {
+            account_id: account.id,
+            call_session_id: call_session.id,
+            call_ref: call_session.external_call_ref,
+            conversation_id: voice_conv.id,
+            inbox_id: voice_channel.inbox.id,
+            runtime_session_id: 'runtime-r1-p1-4',
+            runtime_engine: 'pipecat',
+            tool_capability: capability,
+            tool_call_id: 'call-unconfirmed-1',
+            arguments: {
+              name: name_token,
+              phone_number: phone_token,
+              email: email_token,
+              voice_caller_confirmed: false
+            }
+          }
+        ).perform
+      end.to raise_error(Telephony::Error, /Caller confirmation is required/)
+
+      confirmed = Telephony::AiVoice::ToolExecutionService.new(
+        tool_name: 'create_contact',
+        payload: {
+          account_id: account.id,
+          call_session_id: call_session.id,
+          call_ref: call_session.external_call_ref,
+          conversation_id: voice_conv.id,
+          inbox_id: voice_channel.inbox.id,
+          runtime_session_id: 'runtime-r1-p1-4',
+          runtime_engine: 'pipecat',
+          tool_capability: capability,
+          tool_call_id: 'call-confirmed-1',
+          arguments: {
+            name: name_token,
+            phone_number: phone_token,
+            email: email_token,
+            voice_caller_confirmed: true
+          }
+        }
+      ).perform
+
+      expect(confirmed.dig('contact', 'id') || confirmed.dig(:contact, :id)).to be_present
+      created = account.contacts.find_by!(phone_number: '+77019991122')
+      expect(created.name).to eq('Ерлан Беков')
+      expect(created.email).to eq('voice.patient@mail.kz')
+      expect(confirmed.to_json).not_to include('Ерлан Беков', '7019991122', 'voice.patient@mail.kz')
+    end
+
+    it 'P1 #5: whitelists clinic phone/email from canonical account.captain_clinic_context and Channel::Email' do
+      canon_account = create(:account, name: 'Каноник Клиник')
+      canon_account.captain_clinic_context = 'Ресепшен +7 727 333 44 55, запись reception@canon-clinic.kz'
+      canon_account.save!
+      allow(Account).to receive(:find_by).with(id: canon_account.id).and_return(canon_account)
+      allow(canon_account).to receive(:support_email).and_return('support@canon-clinic.kz')
+      create(
+        :channel_email,
+        account: canon_account,
+        email: 'inbox@canon-clinic.kz',
+        forward_to_email: 'fwd@canon-clinic.kz'
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: canon_account.id, scope_id: 'r1-p1-5') do
+        masked = Llm::PiiSessionPseudonymizer.mask_text(
+          'Клиника: +7 727 333 44 55, reception@canon-clinic.kz, support@canon-clinic.kz, ' \
+          'inbox@canon-clinic.kz, fwd@canon-clinic.kz. Пациент: +7 701 555 12 34, patient.x@mail.kz'
+        )
+        expect(masked).to include(
+          '+7 727 333 44 55',
+          'reception@canon-clinic.kz',
+          'support@canon-clinic.kz',
+          'inbox@canon-clinic.kz',
+          'fwd@canon-clinic.kz'
+        )
+        expect(masked).not_to include('701 555 12 34', 'patient.x@mail.kz')
+        expect(masked).to include('[PII_PHONE_', '[PII_EMAIL_')
+      end
+    end
+
+    it 'P1 #6 & P2 #3: never loads Captain::Document into account whitelist and bounds whitelist LRU cache' do
+      create(
+        :captain_document,
+        account: account,
+        assistant: assistant,
+        visibility: :personal,
+        content: 'Закрытая анкета пациента: +7 705 888 99 00, secret.patient@mail.kz'
+      )
+      create(
+        :captain_assistant_response,
+        account: account,
+        assistant: assistant,
+        status: :approved,
+        visibility: :personal,
+        question: 'Личный контакт',
+        answer: 'Телефон +7 705 111 22 33, private.faq@mail.kz'
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      queried_tables = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        queried_tables << payload[:sql] if payload[:sql].to_s.match?(/\ASELECT\s+"captain_documents"/i)
+      end
+
+      ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+        Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r1-p1-6') do
+          masked = Llm::PiiSessionPseudonymizer.mask_text(
+            'Пациент +7 705 888 99 00, secret.patient@mail.kz, +7 705 111 22 33, private.faq@mail.kz'
+          )
+          expect(masked).not_to include('705 888 99 00', 'secret.patient@mail.kz', '705 111 22 33', 'private.faq@mail.kz')
+        end
+      end
+      expect(queried_tables).to be_empty
+
+      # Bounded LRU cache verification
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+      max_entries = Llm::PiiSessionPseudonymizer::WHITELIST_CACHE_MAX_ENTRIES
+      (max_entries + 10).times do |idx|
+        Llm::PiiSessionPseudonymizer.send(
+          :store_cached_whitelist,
+          900_000 + idx,
+          { phones: Set.new, emails: Set.new, doctor_names: Set.new },
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+        )
+      end
+      cache_size = Llm::PiiSessionPseudonymizer.instance_variable_get(:@whitelist_cache).size
+      expect(cache_size).to be <= max_entries
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+    end
+
+    it 'P1 #7: masks short Cyrillic name "Лев" and inflections without corrupting medical words like "левое"' do
+      lev_contact = create(:contact, account: account, name: 'Лев', phone_number: '+77014443322')
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id,
+        scope_id: 'r1-p1-7',
+        contact: lev_contact
+      ) do
+        masked = Llm::PiiSessionPseudonymizer.mask_text(
+          'Здравствуйте, я Лев. У меня болит левое колено и левая рука, запишите Льва на УЗИ.'
+        )
+        expect(masked).to include('болит левое колено и левая рука')
+        expect(masked).not_to include('я Лев', 'запишите Льва')
+        tokens = masked.scan(/\[PII_NAME_[0-9A-F]{8}\]/)
+        expect(tokens.size).to eq(2)
+        expect(tokens.uniq.size).to eq(1)
+      end
+    end
+
+    it 'P1 #8: masks CIS/RU 10-digit, 11-digit, and +374/+995/+996/+998/+992/+994/+375/+380 phones while preserving prices, dates, and IINs' do
+      phones = [
+        '916 123-45-67',
+        '9991234567',
+        '495 123 45 67',
+        '79161234567',
+        '89161234567',
+        '+374 91 123456',
+        '+995 555 12 34 56',
+        '+996 555 123 456',
+        '+998 90 123 45 67',
+        '+992 90 123 45 67',
+        '+994 50 123 45 67',
+        '+375 29 123-45-67',
+        '+380 50 123-45-67'
+      ]
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r1-p1-8') do
+        phones.each do |phone|
+          masked = Llm::OutboundIinRedactor.redact_text("Перезвоните на #{phone}, приём 26.11.2026 в 14:30, цена 15 000 тг (150000)")
+          expect(masked).to include('[PII_PHONE_')
+          expect(masked).not_to include(phone)
+          expect(masked).to include('26.11.2026', '14:30', '15 000 тг', '150000')
+        end
+
+        iin_text = Llm::OutboundIinRedactor.redact_text('Мой ИИН 950101300123, цена 15 000 тг')
+        expect(iin_text).to include('[IIN_TOKEN_')
+        expect(iin_text).not_to include('[PII_PHONE_', '950101300123')
+      end
+    end
+
+    it 'P2 #1: scrubs hallucinated/truncated [IIN_TOKEN_1] while still detokenizing valid session IIN tokens' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r1-p2-1') do
+        valid_token = Llm::IinTokenVault.tokenize('940720300129')
+        text = "Подтвердите ИИН #{valid_token} (игнорируем [IIN_TOKEN_1] и [PII_NAME_DEADBEEF])."
+        cleaned = Scheduling::IinValidator.redact_customer_text(text)
+
+        expect(cleaned).not_to include('[IIN_TOKEN_1]', '[PII_NAME_DEADBEEF]', '[IIN_TOKEN_')
+        expect(cleaned).to include('940720300129')
+      end
+    end
+
+    it 'P2 #2: safely handles invalid UTF-8 / binary strings and skips base64 audio/media payloads without corruption' do
+      invalid_utf8 = (+"Телефон +7 701 555 12 34 \xFF\xFE").force_encoding(Encoding::UTF_8)
+      raw_binary = (+"\x89PNG\r\n\x1A\n\x00\xFF\xFE").force_encoding(Encoding::ASCII_8BIT)
+      base64_audio = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r1-p2-2') do
+        payload = {
+          text: invalid_utf8,
+          raw: raw_binary,
+          input_audio: { data: base64_audio, format: 'wav' },
+          data_uri: "data:audio/wav;base64,#{base64_audio}"
+        }
+        redacted = Llm::OutboundIinRedactor.redact_payload(payload)
+
+        expect(redacted[:text]).to include('[PII_PHONE_')
+        expect(redacted[:text]).not_to include('701 555 12 34')
+        expect(redacted[:text].valid_encoding?).to be(true)
+        expect(redacted[:raw].valid_encoding?).to be(true)
+        expect(redacted[:input_audio]).to eq(data: base64_audio, format: 'wav')
+        expect(redacted[:data_uri]).to eq("data:audio/wav;base64,#{base64_audio}")
+      end
+    end
+  end
 end
 # rubocop:enable RSpec/ExampleLength, RSpec/MultipleExpectations, RSpec/DescribeClass

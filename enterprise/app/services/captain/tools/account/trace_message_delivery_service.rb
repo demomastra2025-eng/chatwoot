@@ -26,6 +26,7 @@ class Captain::Tools::Account::TraceMessageDeliveryService < Captain::Tools::Acc
   private
 
   def conversation_payload(conversation)
+    Llm::PiiSessionPseudonymizer.seed_contact!(conversation.contact)
     {
       id: conversation.id,
       display_id: conversation.display_id,
@@ -34,7 +35,7 @@ class Captain::Tools::Account::TraceMessageDeliveryService < Captain::Tools::Acc
       inbox_name: conversation.inbox&.name,
       channel_type: conversation.inbox&.channel_type,
       contact_id: conversation.contact_id,
-      contact_name: conversation.contact&.name,
+      contact_name: Llm::PiiSessionPseudonymizer.tokenize_name(conversation.contact&.name),
       assignee_id: conversation.assignee_id,
       team_id: conversation.team_id,
       last_activity_at: conversation.last_activity_at&.iso8601

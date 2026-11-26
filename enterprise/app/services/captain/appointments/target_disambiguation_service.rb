@@ -88,17 +88,36 @@ module Captain
         ).presence || 'perplexity/pplx-decider-v1.2'
         return nil unless ::Llm::OpenRouterDecisionClient.supported_model?(model)
 
-        ::Llm::Runtime.decide(
-          feature: :appointment_disambiguation,
-          account: account,
-          conversation: conversation,
-          model: model,
-          input: build_state(candidates),
-          options: {
-            decision_criteria: build_criteria(candidates),
-            decision_instructions: build_instructions
-          }
-        )
+        scope_id = ::Llm::IinTokenVault.conversation_scope_id(conversation)
+        ::Llm::PiiSessionPseudonymizer.with_session_scope(
+          account_id: account.id, scope_id: scope_id, conversation: conversation
+        ) do
+          seed_candidates_pii!(candidates)
+          ::Llm::Runtime.decide(
+            feature: :appointment_disambiguation,
+            account: account,
+            conversation: conversation,
+            model: model,
+            input: build_state(candidates),
+            options: {
+              decision_criteria: build_criteria(candidates),
+              decision_instructions: build_instructions
+            }
+          )
+        end
+      end
+
+      def seed_candidates_pii!(candidates)
+        candidates.each { |apt| ::Llm::PiiSessionPseudonymizer.seed_appointment!(apt) }
+      end
+
+      def tokenized_patient_name(apt)
+        patient = apt.patient_contact || apt.contact
+        raw = [patient&.name, patient&.try(:last_name)].map { |v| v.to_s.strip }.reject(&:empty?).join(' ').presence ||
+              apt.client_name.to_s.squish.presence
+        return nil if raw.blank?
+
+        raw.split.map { |part| ::Llm::PiiSessionPseudonymizer.tokenize_name(part) }.join(' ')
       end
 
       def build_state(candidates)
@@ -120,7 +139,7 @@ module Captain
         {
           'key' => "apt_#{apt.id}",
           'appointment_id' => apt.id,
-          'patient_name' => [patient&.name, patient&.try(:last_name)].map { |v| v.to_s.strip }.reject(&:empty?).join(' ').presence || 'Unknown',
+          'patient_name' => tokenized_patient_name(apt) || 'Unknown',
           'patient_birth_date' => patient&.custom_attributes.to_h['birth_date'] || patient&.custom_attributes.to_h['date_of_birth'],
           'is_separate_patient' => apt.patient_contact_id.present? && apt.patient_contact_id != apt.contact_id,
           'specialist' => apt.resource&.public_display_name.to_s,
@@ -158,10 +177,9 @@ module Captain
       def build_criteria(candidates)
         criteria = {}
         candidates.each do |apt|
-          patient = apt.patient_contact || apt.contact
           local_start = apt.starts_at&.in_time_zone(account_timezone)
           summary = [
-            [patient&.name, patient&.try(:last_name)].map { |v| v.to_s.strip }.reject(&:empty?).join(' ').presence,
+            tokenized_patient_name(apt),
             apt.resource&.public_display_name.to_s.strip.presence,
             apt.service&.name.to_s.strip.presence,
             local_start&.strftime('%d.%m %H:%M')
@@ -183,7 +201,7 @@ module Captain
           patient = apt.patient_contact || apt.contact
           local_start = apt.starts_at&.in_time_zone(account_timezone)
           target_label = apt.resource&.public_display_name || apt.service&.name || 'Прием'
-          "ID #{apt.id}: #{patient&.name || 'Пациент'} — #{target_label} (#{local_start&.strftime('%d.%m в %H:%M')})"
+          "ID #{apt.id}: #{::Llm::PiiSessionPseudonymizer.tokenize_name(patient&.name) || 'Пациент'} — #{target_label} (#{local_start&.strftime('%d.%m в %H:%M')})"
         end.join('; ')
         "AMBIGUOUS_APPOINTMENT_TARGET: Multiple active appointments exist on this contact (#{items}). " \
           "Ask the customer to clarify which specific appointment (patient, doctor, or time) they want to #{action_type} before calling this tool."

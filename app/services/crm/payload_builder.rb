@@ -236,7 +236,20 @@ module Crm::PayloadBuilder
   # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
 
   def ai_deal(deal)
-    deal(deal).except(:amount_minor)
+    payload = deal(deal).except(:amount_minor)
+    return payload unless Llm::PiiSessionPseudonymizer.active?
+
+    primary_contact = deal.primary_contact
+    return payload if primary_contact.blank? || !payload[:primary_contact].is_a?(Hash)
+
+    Llm::PiiSessionPseudonymizer.seed_contact!(primary_contact)
+    payload.merge(
+      primary_contact: payload[:primary_contact].merge(
+        name: Llm::PiiSessionPseudonymizer.tokenize_name(primary_contact.name),
+        email: Llm::PiiSessionPseudonymizer.tokenize_email(primary_contact.email),
+        phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(primary_contact.phone_number)
+      )
+    )
   end
 
   def compact_company(company)

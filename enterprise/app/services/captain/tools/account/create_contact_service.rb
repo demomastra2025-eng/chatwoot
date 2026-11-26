@@ -38,11 +38,12 @@ class Captain::Tools::Account::CreateContactService < Captain::Tools::Account::B
   end
 
   def contact_payload(contact)
+    Llm::PiiSessionPseudonymizer.seed_contact!(contact)
     {
       id: contact.id,
-      name: contact.name,
-      email: contact.email,
-      phone_number: contact.phone_number,
+      name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.name),
+      email: Llm::PiiSessionPseudonymizer.tokenize_email(contact.email),
+      phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(contact.phone_number),
       identifier: Scheduling::IinValidator.tokenize_or_sanitize_identifier(contact.identifier),
       company_id: contact.company_id,
       contact_type: contact.contact_type,

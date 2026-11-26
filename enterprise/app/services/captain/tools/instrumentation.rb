@@ -24,7 +24,11 @@ module Captain::Tools::Instrumentation
       )
       exec_args = detokenize_iin_arguments? ? Llm::PiiSessionPseudonymizer.unmask_deep(Llm::IinTokenVault.detokenize_deep(args)) : args
       raw_result = exec_args.equal?(args) ? super : super(**exec_args)
-      result = Llm::OutboundIinRedactor.redact_payload(raw_result)
+      result = if Llm::PiiSessionPseudonymizer.active?
+                 Llm::OutboundIinRedactor.redact_payload(raw_result)
+               else
+                 Llm::OutboundIinRedactor.redact_iin_only(raw_result)
+               end
       Captain::ToolSafety.check_result!(
         feature: tool_safety_feature,
         result: result,

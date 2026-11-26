@@ -50,6 +50,7 @@ class Captain::Tools::Account::GetConversationService < Captain::Tools::Account:
   end
 
   def base_conversation_payload(conversation)
+    Llm::PiiSessionPseudonymizer.seed_contact!(conversation.contact)
     {
       id: conversation.id,
       display_id: conversation.display_id,
@@ -58,7 +59,7 @@ class Captain::Tools::Account::GetConversationService < Captain::Tools::Account:
       inbox_id: conversation.inbox_id,
       inbox_name: conversation.inbox&.name,
       contact_id: conversation.contact_id,
-      contact_name: conversation.contact&.name,
+      contact_name: Llm::PiiSessionPseudonymizer.tokenize_name(conversation.contact&.name),
       assignee_id: conversation.assignee_id,
       assignee_name: conversation.assignee&.name,
       team_id: conversation.team_id,
@@ -101,7 +102,7 @@ class Captain::Tools::Account::GetConversationService < Captain::Tools::Account:
       private: message.private,
       sender_type: message.sender_type,
       sender_id: message.sender_id,
-      sender_name: message.sender&.try(:name),
+      sender_name: message.sender.is_a?(Contact) ? Llm::PiiSessionPseudonymizer.tokenize_name(message.sender.name) : message.sender&.try(:name),
       created_at: message.created_at&.iso8601
     }
   end

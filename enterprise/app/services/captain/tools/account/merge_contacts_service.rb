@@ -10,13 +10,14 @@ class Captain::Tools::Account::MergeContactsService < Captain::Tools::Account::B
   def execute(base_contact_id:, mergee_contact_id:)
     contact = contact_operations.merge_contacts(base_contact_id: base_contact_id, mergee_contact_id: mergee_contact_id)
 
+    Llm::PiiSessionPseudonymizer.seed_contact!(contact)
     formatted_payload(
       action: 'merge_contacts',
       contact: {
         id: contact.id,
-        name: contact.name,
-        email: contact.email,
-        phone_number: contact.phone_number,
+        name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.name),
+        email: Llm::PiiSessionPseudonymizer.tokenize_email(contact.email),
+        phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(contact.phone_number),
         identifier: Scheduling::IinValidator.tokenize_or_sanitize_identifier(contact.identifier),
         company_id: contact.company_id,
         updated_at: contact.updated_at&.iso8601

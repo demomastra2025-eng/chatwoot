@@ -471,11 +471,11 @@ class Telephony::AiVoice::ToolDispatchService
   attr_reader :tool_name, :payload
 
   def perform_find_contact
-    raw_query = arguments['phone_number'].presence || arguments['query'].presence || call_session&.from_number
-    query = Llm::PiiSessionPseudonymizer.unmask_text(raw_query.to_s).presence
+    args = unmasked_arguments
+    query = (args['phone_number'].presence || args['query'].presence || call_session&.from_number).to_s.strip.presence
     scope = account.contacts
-    contacts = if arguments['contact_id'].present?
-                 scope.where(id: arguments['contact_id'])
+    contacts = if args['contact_id'].present?
+                 scope.where(id: args['contact_id'])
                elsif query.present?
                  normalized = Contacts::PhoneNumberNormalizer.normalize(query)
                  phones = [query, normalized].compact.uniq
@@ -496,8 +496,10 @@ class Telephony::AiVoice::ToolDispatchService
   end
 
   def perform_create_contact
-    explicit_phone_number = Llm::PiiSessionPseudonymizer.unmask_text(arguments['phone_number'].to_s).strip.presence
-    unmasked_name = Llm::PiiSessionPseudonymizer.unmask_text(arguments['name'].to_s).strip.presence
+    args = unmasked_arguments
+    explicit_phone_number = args['phone_number'].to_s.strip.presence
+    unmasked_name = args['name'].to_s.strip.presence
+    unmasked_email = args['email'].to_s.strip.presence
     phone_number = explicit_phone_number || call_session&.from_number
     if phone_number.blank?
       raise Telephony::Error.new(code: 'PHONE_NUMBER_REQUIRED', message: 'phone_number is required',
@@ -506,21 +508,21 @@ class Telephony::AiVoice::ToolDispatchService
     if explicit_phone_number.present?
       ensure_confirmed_voice_phone!(
         [explicit_phone_number],
-        caller_confirmed: arguments['voice_caller_confirmed']
+        caller_confirmed: args['voice_caller_confirmed']
       )
     end
 
     contact = Contacts::PhoneLookup.find_owner_contact(account, phone_number) ||
               account.contacts.find_or_initialize_by(phone_number: phone_number)
     contact.name = unmasked_name || phone_number if contact.name.blank? || unmasked_name.present?
-    contact.email = arguments['email'] if arguments['email'].present?
+    contact.email = unmasked_email if unmasked_email.present?
     contact.save!
     { contact: contact_payload(contact) }
   end
 
   def perform_create_note
     ensure_conversation!
-    content = Llm::PiiSessionPseudonymizer.unmask_text(Llm::IinTokenVault.detokenize_text(arguments['content'].to_s)).strip
+    content = unmasked_arguments['content'].to_s.strip
     raise Telephony::Error.new(code: 'NOTE_CONTENT_REQUIRED', message: 'content is required', status: :unprocessable_content) if content.blank?
 
     message = conversation.messages.create!(
@@ -538,12 +540,13 @@ class Telephony::AiVoice::ToolDispatchService
 
   def perform_update_conversation
     ensure_conversation!
+    args = unmasked_arguments
     updates = {}
-    status = arguments['status'].to_s.presence
+    status = args['status'].to_s.presence
     updates[:status] = status if status.present? && Conversation.statuses.key?(status)
 
     additional_attributes = (conversation.additional_attributes || {}).deep_dup
-    additional_attributes.merge!(arguments['additional_attributes']) if arguments['additional_attributes'].is_a?(Hash)
+    additional_attributes.merge!(args['additional_attributes']) if args['additional_attributes'].is_a?(Hash)
     additional_attributes['ai_voice_last_tool_at'] = Time.current.iso8601
     updates[:additional_attributes] = additional_attributes
 
@@ -904,7 +907,7 @@ class Telephony::AiVoice::ToolDispatchService
   end
 
   def captain_tool_arguments
-    tool_arguments = arguments.to_h.deep_dup
+    tool_arguments = unmasked_arguments.to_h.deep_dup
     return tool_arguments.transform_keys(&:to_sym) unless tool_name == 'add_contact_note'
 
     caller_confirmed = tool_arguments.delete('voice_caller_confirmed')
@@ -1173,11 +1176,12 @@ class Telephony::AiVoice::ToolDispatchService
   end
 
   def contact_payload(contact)
+    Llm::PiiSessionPseudonymizer.seed_contact!(contact)
     {
       id: contact.id,
-      name: contact.name,
-      phone_number: contact.phone_number,
-      email: contact.email
+      name: Llm::PiiSessionPseudonymizer.tokenize_name(contact.name),
+      phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(contact.phone_number),
+      email: Llm::PiiSessionPseudonymizer.tokenize_email(contact.email)
     }.compact
   end
 
@@ -1195,6 +1199,12 @@ class Telephony::AiVoice::ToolDispatchService
 
   def arguments
     @arguments ||= (payload['arguments'].is_a?(Hash) ? payload['arguments'] : {}).deep_stringify_keys
+  end
+
+  def unmasked_arguments
+    @unmasked_arguments ||= Llm::PiiSessionPseudonymizer.unmask_deep(
+      Llm::IinTokenVault.detokenize_deep(arguments)
+    )
   end
 
   def account
