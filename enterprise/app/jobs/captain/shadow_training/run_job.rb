@@ -73,7 +73,12 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def check_prefetch
-    return false if @run.shadow_reply.present? || !@run.status.in?(%w[queued awaiting_comparison pending_routing])
+    return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+    if @run.shadow_reply.present?
+      backfill_background_draft_timestamp!
+      return false
+    end
 
     inbound = @run.inbound_message.reload
     request_id = inbound.shadow_training_prefetch_request_id
@@ -118,6 +123,58 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id] &&
       record.dig('result', 'message').present? &&
       Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @run.human_message)
+  end
+
+  def backfill_background_draft_timestamp!
+    return unless @run.comparison['source'] == 'background_draft' && @run.comparison['draft_generated_at'].blank?
+
+    record = find_matching_saved_draft
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    return if draft_generated_at.blank?
+
+    @run.update!(comparison: @run.comparison.merge('draft_generated_at' => draft_generated_at))
+  rescue Redis::BaseError, StandardError => e
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] draft_generated_at backfill skipped: #{e.class.name}")
+  end
+
+  def find_matching_saved_draft
+    inbound = @run.inbound_message.reload
+    prefetch_id = inbound.shadow_training_prefetch_request_id
+    if prefetch_id.present?
+      record = Captain::ReplySuggestion::RequestStore.fetch_raw(prefetch_id)
+      return record if matching_saved_draft?(record, inbound)
+    end
+
+    find_user_saved_draft(inbound, skip_id: prefetch_id) || find_assignee_saved_draft(inbound)
+  end
+
+  def find_user_saved_draft(inbound, skip_id:)
+    return if @run.user_id.blank?
+
+    latest_id = Captain::ReplySuggestion::RequestStore.latest_id(@run.account_id, @run.user_id, @run.conversation_id)
+    if latest_id.present? && latest_id != skip_id
+      record = Captain::ReplySuggestion::RequestStore.fetch_raw(latest_id)
+      return record if matching_saved_draft?(record, inbound)
+    end
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, @run.user_id)&.fetch('record', nil)
+    cached if matching_saved_draft?(cached, inbound)
+  end
+
+  def find_assignee_saved_draft(inbound)
+    assignee_id = @run.conversation&.assignee_id
+    return if assignee_id.blank? || assignee_id == @run.user_id
+
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, assignee_id)&.fetch('record', nil)
+    cached if matching_saved_draft?(cached, inbound)
+  end
+
+  def matching_saved_draft?(record, inbound)
+    return false unless record.is_a?(Hash) && record['status'] == 'draft'
+
+    draft_text = record.dig('result', 'message').to_s.strip
+    draft_text.present? &&
+      draft_text == @run.shadow_reply.to_s.strip &&
+      record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id]
   end
 
   def compare_actual_draft(resume: false)

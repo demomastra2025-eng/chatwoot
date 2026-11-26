@@ -36,15 +36,11 @@ const displayAccuracy = computed(() =>
 const formattedAccuracy = computed(() =>
   formatAccuracyPercent(displayAccuracy.value, unref(locale))
 );
-const accuracyNote = computed(() => {
-  if (displayAccuracy.value === null) {
-    return t('CAPTAIN.READINESS.NO_VERIFIABLE');
-  }
-  return t('CAPTAIN.READINESS.VERIFIABLE_BASE', {
-    equivalent: equivalentCount.value,
-    verifiable: verifiableCount.value,
-  });
-});
+const accuracyNote = computed(() =>
+  displayAccuracy.value === null
+    ? t('CAPTAIN.READINESS.NO_VERIFIABLE')
+    : undefined
+);
 const stats = computed(() =>
   [
     'shadow',
@@ -171,6 +167,7 @@ onBeforeUnmount(() => clearInterval(timer));
       <DsMeter
         v-if="displayAccuracy !== null"
         :value="displayAccuracy"
+        :value-text="formattedAccuracy"
         :show-value="false"
         :label="t('CAPTAIN.READINESS.ACCURACY')"
       />

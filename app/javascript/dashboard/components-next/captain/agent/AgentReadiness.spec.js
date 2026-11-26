@@ -154,14 +154,20 @@ describe('Agent readiness', () => {
     const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
     expect(groups[0].props('items')[0]).toMatchObject({
       value: '88.89%',
-      note: 'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":80,"verifiable":90}',
+      note: undefined,
     });
-    expect(wrapper.find('[role="meter"]').exists()).toBe(true);
+    const meter = wrapper.find('[role="meter"]');
+    expect(meter.exists()).toBe(true);
+    expect(meter.attributes('aria-valuenow')).toBe('88.89');
+    expect(meter.attributes('aria-valuetext')).toBe('88.89%');
     expect(
       wrapper.find('[data-testid="readiness-verifiable-base"]').text()
     ).toContain(
       'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":80,"verifiable":90}'
     );
+    const baseCopy =
+      'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":80,"verifiable":90}';
+    expect(wrapper.text().split(baseCopy).length - 1).toBe(1);
     expect(
       wrapper.find('[data-testid="readiness-uncertain-pill"]').text()
     ).toContain('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED:{"count":42}');
@@ -225,9 +231,43 @@ describe('Agent readiness', () => {
     const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
     expect(groups[0].props('items')[0]).toMatchObject({
       value: '33,33%',
-      note: 'CAPTAIN.READINESS.VERIFIABLE_BASE:{"equivalent":1,"verifiable":3}',
+      note: undefined,
     });
-    expect(wrapper.find('[role="meter"]').exists()).toBe(true);
+    const meter = wrapper.find('[role="meter"]');
+    expect(meter.exists()).toBe(true);
+    expect(meter.attributes('aria-valuenow')).toBe('33.33');
+    expect(meter.attributes('aria-valuetext')).toBe('33,33%');
+  });
+
+  it('formats Kazakh (kk / kk-KZ) fractional accuracy with comma decimal separator and matching meter aria-valuetext', async () => {
+    i18nState.locale = 'kk';
+    window.axios = {
+      get: vi.fn().mockResolvedValue({
+        data: {
+          ...state,
+          accuracy: 0,
+          evaluated: 1,
+          shadow_accuracy: 0.3333,
+          shadow_accuracy_percent: 33.33,
+          verifiable_count: 3,
+          equivalent_count: 1,
+          discrepancy_count: 2,
+          uncertain_count: 0,
+          counters: { shadow: 3, uncertain: 0 },
+        },
+      }),
+    };
+    const wrapper = render(AgentReadiness, { assistantId: 2 });
+    await flushPromises();
+
+    const groups = wrapper.findAllComponents({ name: 'DsStatGroup' });
+    expect(groups[0].props('items')[0]).toMatchObject({
+      value: '33,33%',
+      note: undefined,
+    });
+    const meter = wrapper.find('[role="meter"]');
+    expect(meter.attributes('aria-valuenow')).toBe('33.33');
+    expect(meter.attributes('aria-valuetext')).toBe('33,33%');
   });
 });
 

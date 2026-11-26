@@ -43,4 +43,25 @@ describe('DsMeter', () => {
     const wrapper = mount(DsMeter, { props: { value: 10, showValue: false } });
     expect(wrapper.text()).toBe('');
   });
+
+  it('preserves fractional accuracy and custom localized valueText for accessibility', () => {
+    const exact = mount(DsMeter, {
+      props: { value: 33.33, showValue: false, label: 'Accuracy' },
+    });
+    const exactMeter = exact.find('[role="meter"]');
+    expect(exactMeter.attributes('aria-valuenow')).toBe('33.33');
+    expect(exactMeter.attributes('aria-valuetext')).toBe('33.33%');
+
+    const localized = mount(DsMeter, {
+      props: {
+        value: 33.33,
+        valueText: '33,33%',
+        showValue: false,
+        label: 'Точность',
+      },
+    });
+    const localizedMeter = localized.find('[role="meter"]');
+    expect(localizedMeter.attributes('aria-valuenow')).toBe('33.33');
+    expect(localizedMeter.attributes('aria-valuetext')).toBe('33,33%');
+  });
 });

@@ -17,6 +17,7 @@ const props = defineProps({
   badAt: { type: Number, default: 95 },
   showValue: { type: Boolean, default: true },
   label: { type: String, default: '' },
+  valueText: { type: String, default: '' },
 });
 
 const { t } = useI18n();
@@ -24,7 +25,7 @@ const { t } = useI18n();
 const percent = computed(() => {
   if (!props.max) return 0;
   const raw = (props.value / props.max) * 100;
-  return Math.min(100, Math.max(0, Math.round(raw)));
+  return Math.min(100, Math.max(0, Math.round(raw * 100) / 100));
 });
 
 const resolvedTone = computed(() => {
@@ -40,8 +41,9 @@ const TONE_CLASSES = {
   bad: { track: 'bg-n-status-bad/15', fill: 'bg-n-status-bad' },
 };
 
-const valueText = computed(() =>
-  t('DESIGN_SYSTEM.METER.VALUE', { value: percent.value })
+const computedValueText = computed(
+  () =>
+    props.valueText || t('DESIGN_SYSTEM.METER.VALUE', { value: percent.value })
 );
 </script>
 
@@ -53,7 +55,7 @@ const valueText = computed(() =>
       aria-valuemin="0"
       aria-valuemax="100"
       :aria-valuenow="percent"
-      :aria-valuetext="valueText"
+      :aria-valuetext="computedValueText"
       class="h-1 min-w-12 flex-1 overflow-hidden rounded-full"
       :class="TONE_CLASSES[resolvedTone].track"
     >
@@ -68,7 +70,7 @@ const valueText = computed(() =>
       v-if="showValue"
       class="flex-shrink-0 text-ds-caption tabular-nums text-n-slate-12"
     >
-      {{ valueText }}
+      {{ computedValueText }}
     </span>
   </div>
 </template>

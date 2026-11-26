@@ -67,16 +67,30 @@ export const computeShadowAccuracyPercent = rowsOrRow => {
   return Math.round(((100 * totalEquivalent) / totalVerifiable) * 100) / 100;
 };
 
+const COMMA_DECIMAL_LOCALES = new Set(['ru', 'kk']);
+
+const normalizeFormatLocale = locale => {
+  const raw = String(locale || 'en').trim();
+  const base = raw.split(/[-_]/)[0].toLowerCase();
+  if (COMMA_DECIMAL_LOCALES.has(base)) return 'ru-RU';
+  return raw || 'en';
+};
+
 export const formatAccuracyPercent = (value, locale) => {
   if (value == null) return '—';
   const rounded = Math.round(Number(value) * 100) / 100;
+  const formatLocale = normalizeFormatLocale(locale);
   try {
-    const formatted = new Intl.NumberFormat(locale || 'en', {
+    const formatted = new Intl.NumberFormat(formatLocale, {
       maximumFractionDigits: 2,
       minimumFractionDigits: 0,
     }).format(rounded);
     return `${formatted}%`;
   } catch {
-    return `${rounded}%`;
+    const fallback =
+      formatLocale === 'ru-RU'
+        ? String(rounded).replace('.', ',')
+        : String(rounded);
+    return `${fallback}%`;
   }
 };

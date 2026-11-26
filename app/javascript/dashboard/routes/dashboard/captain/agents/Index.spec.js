@@ -605,5 +605,43 @@ describe('Captain agents gallery', () => {
       expect(stats[0]).toMatchObject({ value: '33,33%' });
       expect(stats[1]).toMatchObject({ value: 1 });
     });
+
+    it.each([
+      ['kk', '33,33%'],
+      ['kk-KZ', '33,33%'],
+      ['ru', '33,33%'],
+      ['en', '33.33%'],
+    ])(
+      'formats %s fractional accuracy as %s on the account overview',
+      async (testLocale, expected) => {
+        i18nState.locale = testLocale;
+        mocks.records = [
+          {
+            id: 1,
+            name: 'Bot A',
+            active: true,
+            kind: 'agent',
+            internal: false,
+          },
+        ];
+        const wrapper = await mountPage();
+
+        wrapper.findComponent({ name: 'AgentReadiness' }).vm.$emit('loaded', {
+          accuracy: 0,
+          evaluated: 1,
+          shadow_accuracy: 0.3333,
+          shadow_accuracy_percent: 33.33,
+          verifiable_count: 3,
+          equivalent_count: 1,
+          discrepancy_count: 2,
+          uncertain_count: 0,
+        });
+        await flushPromises();
+
+        expect(
+          wrapper.findComponent({ name: 'DsStatGroup' }).props('items')[0]
+        ).toMatchObject({ value: expected });
+      }
+    );
   });
 });
