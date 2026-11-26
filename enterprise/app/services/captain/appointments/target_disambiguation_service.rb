@@ -132,11 +132,34 @@ module Captain
 
         contact_words = downcased_name_words(contact_parts)
         appointment_words = downcased_name_words(appointment_parts)
+        return contact_parts if separate_patient_booker_overlap?(apt, appointment_words, contact_words)
         return appointment_parts if strict_name_superset?(appointment_words, contact_words)
         return contact_parts if (appointment_words - contact_words).empty?
         return appointment_parts if apt.patient_contact_id.blank?
 
         merge_appointment_middle_name(contact_parts, apt)
+      end
+
+      def separate_patient_contact?(apt)
+        apt.patient_contact_id.present? && apt.patient_contact_id != apt.contact_id
+      end
+
+      def booker_name_words(apt)
+        return [] unless separate_patient_contact?(apt) && apt.contact.present?
+
+        downcased_name_words(patient_contact_name_parts(apt.contact))
+      end
+
+      def separate_patient_booker_overlap?(apt, appointment_words, contact_words)
+        return false unless separate_patient_contact?(apt)
+
+        booker_words = booker_name_words(apt)
+        return false if booker_words.blank?
+
+        extra_words = appointment_words - contact_words
+        (contact_words - booker_words).empty? ||
+          (appointment_words - booker_words).empty? ||
+          extra_words.intersect?(booker_words)
       end
 
       def strict_name_superset?(candidate_words, base_words)
@@ -163,6 +186,7 @@ module Captain
 
         contact_words = downcased_name_words(contact_parts)
         return contact_parts if contact_words.include?(middle.downcase)
+        return contact_parts if separate_patient_contact?(apt) && booker_name_words(apt).include?(middle.downcase)
         return contact_parts unless appointment_non_middle_words_compatible?(contact_words, apt, middle)
 
         contact_parts + [middle]

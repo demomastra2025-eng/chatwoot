@@ -20,8 +20,11 @@ module Llm::OutboundIinRedactor
   MEDIA_CONTAINER_SKIP_KEYS = %w[input_audio audio].to_set.freeze
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze
   SENSITIVE_HASH_KEY_PATTERN = /\A(?:(?:medelement_)?iin|client_identifier|иин|жсн)\z/i
-  SENSITIVE_PHONE_KEY_PATTERN = /\A(?:phone|phone_number|client_phone|caller_number|from_number|to_number)\z/i
+  SENSITIVE_PHONE_KEY_PATTERN = /\A(?:phone|phone_number|client_phone|patient_phone|contact_phone|caller_number|from_number|to_number)\z/i
   SENSITIVE_EMAIL_KEY_PATTERN = /\A(?:email|client_email|patient_email|contact_email)\z/i
+  PATIENT_SCOPED_PHONE_KEY_PATTERN = /\A(?:client_phone|patient_phone|contact_phone|caller_number)\z/i
+  PATIENT_SCOPED_EMAIL_KEY_PATTERN = /\A(?:client_email|patient_email|contact_email)\z/i
+  PATIENT_CONTACT_CONTAINER_KEYS = %w[contact patient patient_contact].to_set.freeze
   SENSITIVE_PATIENT_NAME_KEY_PATTERN = /
     \A(?:client_name|patient_name|contact_name|display_full_name|
        client_first_name|client_last_name|client_middle_name)\z
@@ -79,45 +82,74 @@ module Llm::OutboundIinRedactor
     end
   end
 
-  def redact_hash(hash)
+  def redact_hash(hash, patient_contact: false)
     binary_media = binary_media_hash?(hash)
     func_call = function_call_hash?(hash)
     hash.each_with_object({}) do |(key, item), copy|
-      copy[key] = redact_hash_entry(key, item, binary_media: binary_media, func_call: func_call)
+      copy[key] = redact_hash_entry(key, item, binary_media: binary_media, func_call: func_call, patient_contact: patient_contact)
     end
   end
 
-  def redact_hash_entry(key, item, binary_media: false, func_call: false)
+  def redact_hash_entry(key, item, binary_media: false, func_call: false, patient_contact: false)
     key_str = key.to_s
-    return item if SCHEMA_SKIP_KEYS.include?(key_str) || MEDIA_CONTAINER_SKIP_KEYS.include?(key_str) || (func_call && key_str == 'name')
-    return item if skip_entry?(key_str, item, binary_media)
+    return item if skip_hash_entry?(key_str, item, binary_media: binary_media, func_call: func_call)
 
-    replacement = sensitive_scalar_replacement(key_str, item)
+    replacement = sensitive_scalar_replacement(key_str, item, patient_contact: patient_contact)
     return replacement unless replacement.nil?
+    return redact_hash(item, patient_contact: true) if patient_contact_container?(key_str, item)
 
     redact_payload(item)
   end
 
-  def sensitive_scalar_replacement(key_str, item)
-    if sensitive_iin_entry?(key_str, item)
-      return Llm::IinTokenVault.active? ? Llm::IinTokenVault.tokenize(item) : Scheduling::IinValidator::REDACTED_PLACEHOLDER
-    end
-    return replace_sensitive_phone(item) if sensitive_phone_entry?(key_str, item)
-    return replace_sensitive_email(item) if sensitive_email_entry?(key_str, item)
+  def skip_hash_entry?(key_str, item, binary_media:, func_call:)
+    SCHEMA_SKIP_KEYS.include?(key_str) ||
+      MEDIA_CONTAINER_SKIP_KEYS.include?(key_str) ||
+      (func_call && key_str == 'name') ||
+      skip_entry?(key_str, item, binary_media)
+  end
+
+  def patient_contact_container?(key_str, item)
+    item.is_a?(Hash) && PATIENT_CONTACT_CONTAINER_KEYS.include?(key_str)
+  end
+
+  def sensitive_scalar_replacement(key_str, item, patient_contact: false)
+    return replace_sensitive_iin(item) if sensitive_iin_entry?(key_str, item)
+    return replace_sensitive_phone(item, force_patient: patient_scoped_phone?(key_str, patient_contact)) if sensitive_phone_entry?(key_str, item)
+    return replace_sensitive_email(item, force_patient: patient_scoped_email?(key_str, patient_contact)) if sensitive_email_entry?(key_str, item)
 
     replace_sensitive_patient_name(item) if sensitive_patient_name_entry?(key_str, item)
   end
 
-  def replace_sensitive_phone(item)
-    return item if Llm::PiiSessionPseudonymizer.clinic_phone_value?(item, account_id: resolve_account_id)
+  def replace_sensitive_iin(item)
+    Llm::IinTokenVault.active? ? Llm::IinTokenVault.tokenize(item) : Scheduling::IinValidator::REDACTED_PLACEHOLDER
+  end
+
+  def patient_scoped_phone?(key_str, patient_contact)
+    patient_contact || key_str.strip.match?(PATIENT_SCOPED_PHONE_KEY_PATTERN)
+  end
+
+  def patient_scoped_email?(key_str, patient_contact)
+    patient_contact || key_str.strip.match?(PATIENT_SCOPED_EMAIL_KEY_PATTERN)
+  end
+
+  def replace_sensitive_phone(item, force_patient: false)
+    if force_patient
+      Llm::PiiSessionPseudonymizer.exclude_public_phones!(item.to_s) if Llm::PiiSessionPseudonymizer.active?
+    elsif Llm::PiiSessionPseudonymizer.clinic_phone_value?(item, account_id: resolve_account_id)
+      return item
+    end
 
     return Llm::PiiSessionPseudonymizer.tokenize_phone(item.to_s) if Llm::PiiSessionPseudonymizer.active?
 
     Llm::PiiSessionPseudonymizer::REDACTED_PHONE_PLACEHOLDER
   end
 
-  def replace_sensitive_email(item)
-    return item if Llm::PiiSessionPseudonymizer.clinic_email_value?(item, account_id: resolve_account_id)
+  def replace_sensitive_email(item, force_patient: false)
+    if force_patient
+      Llm::PiiSessionPseudonymizer.exclude_public_emails!(item.to_s) if Llm::PiiSessionPseudonymizer.active?
+    elsif Llm::PiiSessionPseudonymizer.clinic_email_value?(item, account_id: resolve_account_id)
+      return item
+    end
 
     return Llm::PiiSessionPseudonymizer.tokenize_email(item.to_s) if Llm::PiiSessionPseudonymizer.active?
 
@@ -195,7 +227,8 @@ module Llm::OutboundIinRedactor
 
     RubyLLM::Connection.prepend(RubyLlmConnectionPatch)
   end
-  private_class_method :redact_hash, :redact_hash_entry, :sensitive_scalar_replacement,
+  private_class_method :redact_hash, :redact_hash_entry, :skip_hash_entry?, :patient_contact_container?,
+                       :sensitive_scalar_replacement, :replace_sensitive_iin, :patient_scoped_phone?, :patient_scoped_email?,
                        :replace_sensitive_phone, :replace_sensitive_email, :replace_sensitive_patient_name,
                        :skip_entry?, :function_call_hash?, :binary_media_hash?, :sensitive_iin_entry?,
                        :sensitive_phone_entry?, :sensitive_email_entry?, :sensitive_patient_name_entry?,

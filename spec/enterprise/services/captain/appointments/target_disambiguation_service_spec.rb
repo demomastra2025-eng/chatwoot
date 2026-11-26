@@ -438,4 +438,82 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(captured[:input].to_json).not_to include('Ольга', 'Петровна', 'Мария', 'Иван', 'Иванов', 'Иванова')
     end
   end
+
+  describe 'Distinct patient_contact sharing first and last name with patronymic booker (QA R6 P1 #2)' do
+    let(:father_contact) { create(:contact, account: account, name: 'Иван', middle_name: 'Петрович', last_name: 'Иванов') }
+    let(:son_same_name) { create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов') }
+    let(:father_conversation) { create(:conversation, account: account, contact: father_contact) }
+    let!(:apt_father) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: father_contact,
+        patient_contact: father_contact,
+        conversation: father_conversation,
+        resource: therapist,
+        service: therapy_service,
+        client_name: 'Иван Петрович Иванов',
+        client_first_name: 'Иван',
+        client_middle_name: 'Петрович',
+        client_last_name: 'Иванов',
+        starts_at: 1.day.from_now.change(hour: 10, min: 0),
+        ends_at: 1.day.from_now.change(hour: 10, min: 30)
+      )
+    end
+    let!(:apt_son_same_name) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: father_contact,
+        patient_contact: son_same_name,
+        conversation: father_conversation,
+        resource: pediatrician,
+        service: pediatric_service,
+        client_name: 'Иван Петрович Иванов',
+        client_first_name: 'Иван',
+        client_middle_name: 'Петрович',
+        client_last_name: 'Иванов',
+        starts_at: 1.day.from_now.change(hour: 14, min: 0),
+        ends_at: 1.day.from_now.change(hour: 14, min: 30)
+      )
+    end
+
+    it 'keeps 2 tokens for distinct son without patronymic and 3 tokens for booker father across candidates, criteria, and clarification' do
+      create(:message, account: account, inbox: father_conversation.inbox, conversation: father_conversation,
+                       message_type: :incoming, content: 'Отмените запись пожалуйста')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(father_conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: scope_id, conversation: father_conversation
+      ) do
+        described_class.new(
+          account: account,
+          conversation: father_conversation,
+          target_appointment: apt_son_same_name,
+          action_type: :cancel
+        ).perform
+      end
+
+      c_father = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_father.id}" }
+      c_son = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_son_same_name.id}" }
+      expect([c_father, c_son].map { |c| c['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([3, 2])
+      expect(c_father['patient_name']).not_to eq(c_son['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_father.id}"]).to include(c_father['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_son_same_name.id}"]).to include(c_son['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_son_same_name.id}"]).not_to include(c_father['patient_name'])
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(5)
+      expect(captured[:input].to_json).not_to include('Иван', 'Петрович', 'Иванов')
+    end
+  end
 end

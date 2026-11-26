@@ -67,18 +67,26 @@ module Llm::PiiSessionPseudonymizer
     (?!\d)
   /x
   BARE_GEO_TEN_DIGIT_PHONE_PATTERN = /(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)/
+  PHONE_CONTEXT_MODIFIER_WORD =
+    "(?!(?:и|или|а|но|либо|and|or|және|немесе)(?:[[:space:]:;,—–-]|\\z))[а-яёәіңғүұқөһa-z'-]{1,24}"
   NON_PHONE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
       (?:номер(?:а|у|ом)?[[:space:]]+)?
-      (?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|
-         накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого[[:space:]]+сч[её]та) |
-      (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс)
+      (?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|артикула|
+         накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого[[:space:]]+сч[её]та|
+         кода(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|смс|sms))?) |
+      (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|артикул|
+         код(?:[[:space:]]+(?:подтверждения|проверки|доступа|заказа|товара|активации|смс|sms)))
       (?:[[:space:]]*(?:№|\#))? |
-      (?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|id)
+      (?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|article|id)
       [[:space:]]+(?:number|no\.?|\#|id) |
-      (?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference)[[:space:]]*(?:no\.?|\#) |
-      (?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек)[[:space:]]+нөмір(?:і|ім|іңіз)?
+      (?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference|article)[[:space:]]*(?:no\.?|\#) |
+      (?:confirmation|verification|access|order|promo|sms|pin)[[:space:]]+code |
+      sku |
+      (?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек)[[:space:]]+нөмір(?:і|ім|іңіз)? |
+      артикул(?:ы)? |
+      (?:растау|тапсырыс)[[:space:]]+код(?:ы)?
     )
     [[:space:]:;,—–№\#-]{0,6}
     \z
@@ -95,39 +103,31 @@ module Llm::PiiSessionPseudonymizer
         (?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
            домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого)|
            запасн(?:ой|ого)|дополнительн(?:ый|ого))[[:space:]]+номер(?:а|у|ом)?(?:[[:space:]]+телефона)?
-           (?:[[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
+           (?:[[:space:]]+для[[:space:]]+(?:(?:обратной|экстренной)[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
         номер(?:а|у|ом)?[[:space:]]+(?:
           (?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)
-          (?:[[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
-          для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона)
+          (?:[[:space:]]+для[[:space:]]+(?:(?:обратной|экстренной)[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
+          для[[:space:]]+(?:(?:обратной|экстренной)[[:space:]]+)?(?:связи|звонка|записи|перезвона)
         ) |
-        (?:phone|mobile|cell|contact|telephone|callback|my|our)[[:space:]]+number(?:[[:space:]]+for[[:space:]]+(?:contact|callback|calls?))? |
-        number[[:space:]]+for[[:space:]]+(?:contact|callback|calls?) |
-        тел(?:[[:space:]]+(?:для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона)|
-           клиента|пациента|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))? |
-        телефон(?:а|у|е|ом|ы|ым)?
-        (?:
-          [[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона) |
-          [[:space:]]+(?:клиента|пациента|регистратуры|клиники|офиса|при[её]мной|филиала|отдела|
-                         поддержки|администратора|менеджера|колл-центра|справки|справок|
-                         нөмір(?:ім|і|іңіз|іне|ге)?)
-        )? |
+        (?:phone|mobile|cell|contact|telephone|callback|emergency|my|our)[[:space:]]+number
+          (?:[[:space:]]+for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?))? |
+        number[[:space:]]+for[[:space:]]+(?:(?:emergency[[:space:]]+)?contact|callback|calls?) |
+        тел(?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,3} |
+        телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)?(?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,3} |
         (?:байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|менің|біздің)[[:space:]]+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
         байланыс(?:[[:space:]]+үшін)? |
         нөмір(?:ім|іңіз) |
         (?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|
            рабоч(?:ий|его)|контактн(?:ый|ого))(?:[[:space:]]+телефон(?:а|у|е)?)?
-           (?:[[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
+           (?:[[:space:]]+для[[:space:]]+(?:(?:обратной|экстренной)[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
         контакт(?:ы|ный|ного)? |
         ватсап[ае]? | вотсап[ае]? | whatsapp | wa |
-        (?:(?:mobile|contact|work|home|office|callback)[[:space:]]+)?
-           (?:tele)?phone(?:[[:space:]]+(?:number|for[[:space:]]+(?:contact|callback|calls?)))? |
+        (?:(?:mobile|contact|work|home|office|callback|emergency)[[:space:]]+)?
+           (?:tele)?phone(?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,3} |
         tel | mobile | contact
       )
       [[:space:]:;,—–-]{1,6} |
-      (?:тел|tel)\.
-      (?:[[:space:]]+(?:для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона)|
-         клиента|пациента|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?
+      (?:тел|tel)\.(?:[[:space:]]+#{PHONE_CONTEXT_MODIFIER_WORD}){0,3}
       [[:space:]:;,—–-]{0,6}
     )
     \z
@@ -284,6 +284,7 @@ module Llm::PiiSessionPseudonymizer
       clinic_phones: scope[:clinic_phones].dup,
       excluded_public_phones: scope[:excluded_public_phones].dup,
       clinic_emails: scope[:clinic_emails].dup,
+      excluded_public_emails: scope[:excluded_public_emails].dup,
       external_tokens: scope[:external_tokens].dup
     }
   end
@@ -302,13 +303,14 @@ module Llm::PiiSessionPseudonymizer
     return unless active?
 
     scope = current_scope
-    Array(phones).flatten.each do |raw|
-      canonical = normalize_allowlist_phone(raw)
-      next if canonical.blank?
+    Array(phones).flatten.each { |raw| exclude_public_phone_in_scope!(scope, raw) }
+  end
 
-      scope[:excluded_public_phones] << canonical
-      scope[:clinic_phones].delete(canonical)
-    end
+  def exclude_public_emails!(*emails)
+    return unless active?
+
+    scope = current_scope
+    Array(emails).flatten.each { |raw| exclude_public_email_in_scope!(scope, raw) }
   end
 
   def register_clinic_phones!(text)
@@ -326,7 +328,11 @@ module Llm::PiiSessionPseudonymizer
     return unless active? && text.is_a?(String) && text.present?
 
     scope = current_scope
-    extract_canonical_emails(text).each { |email| scope[:clinic_emails] << email }
+    extract_canonical_emails(text).each do |email|
+      next if scope[:excluded_public_emails].include?(email)
+
+      scope[:clinic_emails] << email
+    end
   end
 
   def register_clinic_contacts!(text)
@@ -578,6 +584,7 @@ module Llm::PiiSessionPseudonymizer
       clinic_phones: Set.new(snapshot[:clinic_phones]),
       excluded_public_phones: Set.new(snapshot[:excluded_public_phones]),
       clinic_emails: Set.new(snapshot[:clinic_emails]),
+      excluded_public_emails: Set.new(snapshot[:excluded_public_emails]),
       external_tokens: (snapshot[:external_tokens] || {}).dup
     }
   end
@@ -594,6 +601,7 @@ module Llm::PiiSessionPseudonymizer
       clinic_phones: Set.new,
       excluded_public_phones: Set.new,
       clinic_emails: Set.new,
+      excluded_public_emails: Set.new,
       external_tokens: {}
     }
     seed_scope!(scope, conversation: conversation, contact: contact)
@@ -627,15 +635,34 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def seed_contact_phones!(scope, contact)
-    seed_phone_candidate!(scope, contact.try(:phone_number))
-    Array(contact.try(:custom_attributes).to_h['secondary_phones']).each { |p| seed_phone_candidate!(scope, p) }
-    return unless defined?(ContactPhone) && contact.try(:id).present?
-
-    ContactPhone.where(contact_id: contact.id).pluck(:phone_number).each { |p| seed_phone_candidate!(scope, p) }
+    phones = [contact.try(:phone_number), *Array(contact.try(:custom_attributes).to_h['secondary_phones'])]
+    phones.concat(ContactPhone.where(contact_id: contact.id).pluck(:phone_number)) if defined?(ContactPhone) && contact.try(:id).present?
+    phones.each do |phone|
+      exclude_public_phone_in_scope!(scope, phone)
+      seed_phone_candidate!(scope, phone)
+    end
   end
 
   def seed_contact_emails!(scope, contact)
-    seed_email_candidate!(scope, contact.try(:email))
+    email = contact.try(:email)
+    exclude_public_email_in_scope!(scope, email)
+    seed_email_candidate!(scope, email)
+  end
+
+  def exclude_public_phone_in_scope!(scope, raw)
+    canonical = normalize_allowlist_phone(raw)
+    return if canonical.blank?
+
+    scope[:excluded_public_phones] << canonical
+    scope[:clinic_phones].delete(canonical)
+  end
+
+  def exclude_public_email_in_scope!(scope, raw)
+    canonical = canonical_email(raw)
+    return if canonical.blank?
+
+    scope[:excluded_public_emails] << canonical
+    scope[:clinic_emails].delete(canonical)
   end
 
   def seed_contact_names!(scope, contact)
@@ -810,8 +837,10 @@ module Llm::PiiSessionPseudonymizer
 
   def register_external_email!(scope, token_id, value)
     canonical = canonical_email(value) || value.downcase
-    return if canonical.blank? || clinic_email?(scope, canonical)
+    return if canonical.blank?
 
+    scope[:excluded_public_emails] << canonical
+    scope[:clinic_emails].delete(canonical)
     scope[:external_tokens]["EMAIL:#{canonical}"] = token_id
     scope[:seeded_emails] << canonical
   end
@@ -1049,7 +1078,9 @@ module Llm::PiiSessionPseudonymizer
 
   def all_clinic_emails(scope)
     base = scope[:whitelist][:clinic_emails]
-    scope[:clinic_emails].empty? ? base : (base | scope[:clinic_emails])
+    combined = scope[:clinic_emails].empty? ? base : (base | scope[:clinic_emails])
+    excluded = scope[:excluded_public_emails]
+    excluded.empty? ? combined : (combined - excluded)
   end
 
   def clinic_phone?(scope, canonical)
@@ -1059,6 +1090,8 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def clinic_email?(scope, canonical)
+    return false if scope[:excluded_public_emails].include?(canonical)
+
     scope[:clinic_emails].include?(canonical) || scope[:whitelist][:clinic_emails].include?(canonical)
   end
 
@@ -1389,6 +1422,7 @@ module Llm::PiiSessionPseudonymizer
 
   private_class_method :restore_scope_from_snapshot, :build_scope, :seed_scope!, :seed_contacts_list!,
                        :finalize_seeded_lists!, :seed_contact_into_scope!, :seed_contact_phones!, :seed_contact_emails!,
+                       :exclude_public_phone_in_scope!, :exclude_public_email_in_scope!,
                        :seed_contact_names!, :extract_contact_name_parts, :contact_name_variants,
                        :seed_conversation_appointments!, :seed_appointment_fields!, :seed_phone_candidate!, :seed_email_candidate!,
                        :seed_name_candidate!, :register_name_words_in_scope, :hydrate_scope_names_from_redis!,

@@ -700,3 +700,62 @@ def test_vault_nbsp_and_order_number_after_phone_keyword_parity():
         vault.mask_transcript("Телефон для связи:\u00A07272509988")
         == "Телефон для связи:\u00A07272509988"
     )
+
+
+@pytest.mark.asyncio
+async def test_vault_and_cascade_mask_geo_phones_after_natural_modifiers_parity():
+    vault = VoicePiiSessionVault(session_salt="42:408", public_phones=["+77272509988"])
+
+    for phrase in [
+        "Телефон ребёнка: 7272123456",
+        "Телефон для экстренной связи: 7272123456",
+        "Телефон мамы 7272123456",
+        "Телефон супруга: 7272123456",
+        "Городской телефон: 7272123456",
+        "Рабочий телефон дома: 7272123456",
+        "Телефон доверенного лица: 7272123456",
+        "Emergency contact phone: 7272123456",
+        "Child's phone: 7272123456",
+        "Phone for emergency contact: 7272123456",
+        "Баланың телефоны: 7272123456",
+        "Телефон\u00A0ребёнка:\u202F7272123456",
+    ]:
+        masked = vault.mask_transcript(phrase)
+        assert "7272123456" not in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "[PII_PHONE_" in masked
+
+    for safe_phrase in [
+        "Для проверки нужны телефон и номер заказа: 1234567890",
+        "Для проверки нужны телефон и номер заказа: 7272123456",
+        "Phone and order number: 7272123456",
+        "Телефон және тапсырыс нөмірі: 7272123456",
+        "Телефон и артикул: 7272123456",
+        "Телефон и код подтверждения: 7272123456",
+        "Телефон для экстренной связи: 7272509988",
+    ]:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    # Verify CascadePiiMaskingProcessor masks natural modifier utterances before LLM
+    emitted: list[Frame] = []
+
+    class _Collector(FrameProcessor):
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            emitted.append(frame)
+            await self.push_frame(frame, direction)
+
+    pipeline = Pipeline([CascadePiiMaskingProcessor(vault), _Collector()])
+    task = PipelineTask(pipeline, enable_rtvi=False)
+    for utterance in [
+        "Телефон ребёнка: 7272123456",
+        "Телефон для экстренной связи: 7272123456",
+    ]:
+        await task.queue_frame(TranscriptionFrame(text=utterance, user_id="u1", timestamp="0"))
+    await task.queue_frame(EndFrame())
+    await PipelineRunner(handle_sigint=False).run(task)
+
+    transcripts = [f.text for f in emitted if isinstance(f, TranscriptionFrame)]
+    assert len(transcripts) == 2
+    for text in transcripts:
+        assert "7272123456" not in text
+        assert "[PII_PHONE_" in text

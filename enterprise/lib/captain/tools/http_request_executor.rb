@@ -246,6 +246,7 @@ class Captain::Tools::HttpRequestExecutor
   end
 
   def build_request_preview(params)
+    exclude_state_contact_from_public_allowlist!(@state)
     request_params = resolve_request_params(params, @state)
     template_context = build_template_context(request_params, @state)
     masked_params = masked_preview_params(request_params)
@@ -449,9 +450,52 @@ class Captain::Tools::HttpRequestExecutor
   def pseudonymize_prompt_context(context)
     return context unless pii_pseudonymization_active?
 
+    exclude_contact_from_public_allowlist!(context['contact']) if context.is_a?(Hash)
     masked = Llm::OutboundIinRedactor.redact_payload(context)
     tokenize_contact_name_fields!(masked['contact']) if masked.is_a?(Hash) && masked['contact'].is_a?(Hash)
     masked
+  end
+
+  def exclude_state_contact_from_public_allowlist!(state)
+    return unless state.is_a?(Hash) && pii_session_pseudonymizer_active?
+
+    state_contact_candidates(state).each { |contact| exclude_contact_from_public_allowlist!(contact) }
+  end
+
+  def state_contact_candidates(state)
+    prompt_ctx = state[:prompt_context] || state['prompt_context']
+    prompt_contact = prompt_ctx[:contact] || prompt_ctx['contact'] if prompt_ctx.is_a?(Hash)
+    [state[:contact], state['contact'], prompt_contact].compact
+  end
+
+  def exclude_contact_from_public_allowlist!(contact)
+    return unless contact.present? && pii_session_pseudonymizer_active?
+
+    phones, emails = extract_contact_public_exclusions(contact)
+    Llm::PiiSessionPseudonymizer.exclude_public_phones!(phones) if phones.any?
+    Llm::PiiSessionPseudonymizer.exclude_public_emails!(emails) if emails.any?
+  end
+
+  def pii_session_pseudonymizer_active?
+    defined?(Llm::PiiSessionPseudonymizer) && Llm::PiiSessionPseudonymizer.active?
+  end
+
+  def extract_contact_public_exclusions(contact)
+    contact.is_a?(Hash) ? extract_hash_contact_exclusions(contact) : extract_object_contact_exclusions(contact)
+  end
+
+  def extract_hash_contact_exclusions(contact)
+    attrs = contact['custom_attributes'] || contact[:custom_attributes]
+    secondary = attrs.is_a?(Hash) ? (attrs['secondary_phones'] || attrs[:secondary_phones]) : nil
+    phones = [contact['phone_number'], contact[:phone_number], contact['phone'], contact[:phone], *Array(secondary)].compact_blank
+    emails = [contact['email'], contact[:email]].compact_blank
+    [phones, emails]
+  end
+
+  def extract_object_contact_exclusions(contact)
+    phones = [contact.try(:phone_number), *Array(contact.try(:custom_attributes).to_h['secondary_phones'])].compact_blank
+    emails = [contact.try(:email)].compact_blank
+    [phones, emails]
   end
 
   def tokenize_contact_name_fields!(contact_hash)

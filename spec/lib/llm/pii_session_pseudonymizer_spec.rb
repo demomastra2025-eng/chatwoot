@@ -412,4 +412,68 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.mask_text('Пациент +77015556677')).not_to include('7015556677')
     end
   end
+
+  it 'QA R6 P1 #1: exclude_public_emails! and seed_contact! give patient phone/email precedence over clinic FAQ allowlist' do
+    shared_phone = '+77015556699'
+    shared_email = 'patient.shared@clinic.kz'
+    clinic_phone = '+77272509988'
+    clinic_email = 'reception@clinic.kz'
+    patient_contact = create(:contact, account: account, name: 'Дамир', last_name: 'Сериков',
+                                       phone_number: shared_phone, email: shared_email)
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r6-exclude-email:#{conversation.id}") do
+      described_class.register_clinic_contacts!("#{clinic_phone} #{shared_phone} #{clinic_email} #{shared_email}")
+      described_class.seed_contact!(patient_contact)
+      described_class.register_clinic_contacts!("#{shared_phone} #{shared_email}")
+
+      snapshot = described_class.snapshot_scope
+      described_class.adopt_scope(snapshot) do
+        expect(described_class.tokenize_phone(shared_phone)).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+        expect(described_class.tokenize_email(shared_email)).to match(/\A\[PII_EMAIL_[0-9A-F]{8}\]\z/)
+        expect(described_class.tokenize_phone(clinic_phone)).to eq(clinic_phone)
+        expect(described_class.tokenize_email(clinic_email)).to eq(clinic_email)
+
+        masked = described_class.mask_text("Пациент #{shared_phone} #{shared_email}; клиника #{clinic_phone} #{clinic_email}")
+        expect(masked).to include('[PII_PHONE_', '[PII_EMAIL_', clinic_phone, clinic_email)
+        expect(masked).not_to include('7015556699', shared_email)
+      end
+    end
+  end
+
+  it 'QA R6 P1 #3: masks contextual 10-digit geo phones after natural modifiers while preserving non-phone order/code labels' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r6-geo-modifiers:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988')
+
+      [
+        'Телефон ребёнка: 7272123456',
+        'Телефон для экстренной связи: 7272123456',
+        'Телефон мамы 7272123456',
+        'Телефон супруга: 7272123456',
+        'Городской телефон: 7272123456',
+        'Рабочий телефон дома: 7272123456',
+        'Телефон доверенного лица: 7272123456',
+        'Emergency contact phone: 7272123456',
+        "Child's phone: 7272123456",
+        'Phone for emergency contact: 7272123456',
+        'Баланың телефоны: 7272123456',
+        "Телефон\u00A0ребёнка:\u202F7272123456"
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_'), "Expected masked phone in #{phrase.inspect}, got #{masked.inspect}"
+        expect(masked).not_to include('7272123456'), "Leaked raw phone in #{phrase.inspect}: #{masked.inspect}"
+      end
+
+      [
+        'Для проверки нужны телефон и номер заказа: 1234567890',
+        'Для проверки нужны телефон и номер заказа: 7272123456',
+        'Phone and order number: 7272123456',
+        'Телефон және тапсырыс нөмірі: 7272123456',
+        'Телефон и артикул: 7272123456',
+        'Телефон и код подтверждения: 7272123456',
+        'Телефон для экстренной связи: 7272509988'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+    end
+  end
 end
