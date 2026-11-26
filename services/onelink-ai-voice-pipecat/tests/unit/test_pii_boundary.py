@@ -671,3 +671,32 @@ def test_outbound_call_defensively_excludes_patient_phone_from_public_allowlist(
         assembly.pii_vault.mask_transcript(f"Регистратура {clinic_phone}")
         == f"Регистратура {clinic_phone}"
     )
+
+
+def test_vault_nbsp_and_order_number_after_phone_keyword_parity():
+    vault = VoicePiiSessionVault(session_salt="42:407", public_phones=["+77272509988"])
+
+    for phrase in [
+        "Телефон для связи:\u00A07272123456",
+        "Contact phone:\u202F7272123456",
+        "Телефон\u00A0для\u202Fсвязи:\u00A07272123456",
+        "Телефон клиента:\u00A07272123456",
+    ]:
+        masked = vault.mask_transcript(phrase)
+        assert "7272123456" not in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "[PII_PHONE_" in masked
+
+    for safe_phrase in [
+        "Для проверки нужны телефон и номер заказа: 1234567890",
+        "Для проверки нужны телефон и номер заказа: 7272123456",
+        "Для проверки нужны телефон и номер заказа: 4951234567",
+        "Нужны телефон для связи и номер заказа: 7272123456",
+        "Contact phone and order number: 7272123456",
+        "Телефон мен тапсырыс нөмірі: 7272123456",
+    ]:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    assert (
+        vault.mask_transcript("Телефон для связи:\u00A07272509988")
+        == "Телефон для связи:\u00A07272509988"
+    )

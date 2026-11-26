@@ -30,7 +30,7 @@ module Llm::PiiSessionPseudonymizer
     <\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*>
   /xi
 
-  PHONE_HSEP = "[ \t\u00A0().\u2010-\u2015-]"
+  PHONE_HSEP = "[ \t\u00A0\u202F().\u2010-\u2015-]"
   KZ_CIS_PHONE_PATTERN = /
     (?<![0-9A-Za-z_])
     (?:\+7|8|7)#{PHONE_HSEP}*[34789]\d{2}
@@ -43,18 +43,18 @@ module Llm::PiiSessionPseudonymizer
   LOCAL_MOBILE_TEN_DIGIT_PHONE_PATTERN = /
     (?<![0-9A-Za-z_+])
     \(?(?:9\d{2}|70[0-8]|747|75[01]|76[0-4]|77[15678])\)?
-    [ \t\u00A0.\u2010-\u2015-]*\d{3}
-    [ \t\u00A0.\u2010-\u2015-]*\d{2}
-    [ \t\u00A0.\u2010-\u2015-]*\d{2}
+    [ \t\u00A0\u202F.\u2010-\u2015-]*\d{3}
+    [ \t\u00A0\u202F.\u2010-\u2015-]*\d{2}
+    [ \t\u00A0\u202F.\u2010-\u2015-]*\d{2}
     (?!\d)
   /x
   LOCAL_GEO_TEN_DIGIT_PHONE_PATTERN = /
     (?<![0-9A-Za-z_+])
     (?:
       \((?:7[12]\d|[348]\d{2})\)#{PHONE_HSEP}* |
-      (?:7[12]\d|[348]\d{2})[ \t\u00A0.\u2010-\u2015-]+
+      (?:7[12]\d|[348]\d{2})[ \t\u00A0\u202F.\u2010-\u2015-]+
     )
-    \d{3}[ \t\u00A0.\u2010-\u2015-]*\d{2}[ \t\u00A0.\u2010-\u2015-]*\d{2}
+    \d{3}[ \t\u00A0\u202F.\u2010-\u2015-]*\d{2}[ \t\u00A0\u202F.\u2010-\u2015-]*\d{2}
     (?!\d)
   /x
   INTL_PHONE_PATTERN = /
@@ -67,41 +67,68 @@ module Llm::PiiSessionPseudonymizer
     (?!\d)
   /x
   BARE_GEO_TEN_DIGIT_PHONE_PATTERN = /(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)/
+  NON_PHONE_CONTEXT_PREFIX = /
+    (?:\A|[^[:alpha:]])
+    (?:
+      (?:номер(?:а|у|ом)?[[:space:]]+)?
+      (?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|
+         накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого[[:space:]]+сч[её]та) |
+      (?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс)
+      (?:[[:space:]]*(?:№|\#))? |
+      (?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|id)
+      [[:space:]]+(?:number|no\.?|\#|id) |
+      (?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference)[[:space:]]*(?:no\.?|\#) |
+      (?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек)[[:space:]]+нөмір(?:і|ім|іңіз)?
+    )
+    [[:space:]:;,—–№\#-]{0,6}
+    \z
+  /xiu
   PHONE_CONTEXT_PREFIX = /
     (?:\A|[^[:alpha:]])
     (?:
       (?:
-        (?:пере|по)?звон(?:ите|ить|и|ок)?(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))? |
-        набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))? |
-        call(?:\s+(?:me|us))?(?:\s+back)?(?:\s+(?:on|at|to))?(?:\s+(?:number|phone))? |
-        қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?(?:\s+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))? |
+        (?:пере|по)?звон(?:ите|ить|и|ок)?(?:[[:space:]]+(?:пожалуйста|мне|нам))?
+           (?:[[:space:]]+(?:на|по))?(?:[[:space:]]+(?:номер(?:у)?|телефон(?:у)?))? |
+        набер(?:ите|и)(?:[[:space:]]+(?:пожалуйста|мне|нам))?(?:[[:space:]]+(?:на|по))?(?:[[:space:]]+(?:номер(?:у)?|телефон(?:у)?))? |
+        call(?:[[:space:]]+(?:me|us))?(?:[[:space:]]+back)?(?:[[:space:]]+(?:on|at|to))?(?:[[:space:]]+(?:number|phone))? |
+        қоңырау(?:[[:space:]]+шал(?:ыңыз|саңыз|у))?(?:[[:space:]]+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))? |
         (?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
            домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого)|
-           запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)?
-           (?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))? |
-        номер(?:а|у|ом)?\s+(?:
+           запасн(?:ой|ого)|дополнительн(?:ый|ого))[[:space:]]+номер(?:а|у|ом)?(?:[[:space:]]+телефона)?
+           (?:[[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
+        номер(?:а|у|ом)?[[:space:]]+(?:
           (?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)
-          (?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))? |
-          для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)
+          (?:[[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
+          для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона)
         ) |
-        (?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number(?:\s+for\s+(?:contact|callback|calls?))? |
-        number\s+for\s+(?:contact|callback|calls?) |
-        тел(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))? |
-        телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһa-z-]{1,20})){0,3} |
-        (?:байланыс(?:\s+үшін)?|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
-        байланыс(?:\s+үшін)? |
+        (?:phone|mobile|cell|contact|telephone|callback|my|our)[[:space:]]+number(?:[[:space:]]+for[[:space:]]+(?:contact|callback|calls?))? |
+        number[[:space:]]+for[[:space:]]+(?:contact|callback|calls?) |
+        тел(?:[[:space:]]+(?:для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона)|
+           клиента|пациента|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))? |
+        телефон(?:а|у|е|ом|ы|ым)?
+        (?:
+          [[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона) |
+          [[:space:]]+(?:клиента|пациента|регистратуры|клиники|офиса|при[её]мной|филиала|отдела|
+                         поддержки|администратора|менеджера|колл-центра|справки|справок|
+                         нөмір(?:ім|і|іңіз|іне|ге)?)
+        )? |
+        (?:байланыс(?:[[:space:]]+үшін)?|ұялы|қалалық|менің|біздің)[[:space:]]+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
+        байланыс(?:[[:space:]]+үшін)? |
         нөмір(?:ім|іңіз) |
         (?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|
-           рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)?(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))? |
+           рабоч(?:ий|его)|контактн(?:ый|ого))(?:[[:space:]]+телефон(?:а|у|е)?)?
+           (?:[[:space:]]+для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона))? |
         контакт(?:ы|ный|ного)? |
         ватсап[ае]? | вотсап[ае]? | whatsapp | wa |
-        (?:(?:mobile|contact|work|home|office|callback)\s+)?(?:tele)?phone(?:\s+(?:number|for\s+(?:contact|callback|calls?)))? |
+        (?:(?:mobile|contact|work|home|office|callback)[[:space:]]+)?
+           (?:tele)?phone(?:[[:space:]]+(?:number|for[[:space:]]+(?:contact|callback|calls?)))? |
         tel | mobile | contact
       )
-      [\s:;,—–-]{1,6} |
+      [[:space:]:;,—–-]{1,6} |
       (?:тел|tel)\.
-      (?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?
-      [\s:;,—–-]{0,6}
+      (?:[[:space:]]+(?:для[[:space:]]+(?:обратной[[:space:]]+)?(?:связи|звонка|записи|перезвона)|
+         клиента|пациента|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?
+      [[:space:]:;,—–-]{0,6}
     )
     \z
   /xiu
@@ -255,6 +282,7 @@ module Llm::PiiSessionPseudonymizer
       seeded_phones: scope[:seeded_phones].dup,
       seeded_emails: scope[:seeded_emails].dup,
       clinic_phones: scope[:clinic_phones].dup,
+      excluded_public_phones: scope[:excluded_public_phones].dup,
       clinic_emails: scope[:clinic_emails].dup,
       external_tokens: scope[:external_tokens].dup
     }
@@ -270,11 +298,28 @@ module Llm::PiiSessionPseudonymizer
     Thread.current[THREAD_KEY] = previous if snapshot.present?
   end
 
+  def exclude_public_phones!(*phones)
+    return unless active?
+
+    scope = current_scope
+    Array(phones).flatten.each do |raw|
+      canonical = normalize_allowlist_phone(raw)
+      next if canonical.blank?
+
+      scope[:excluded_public_phones] << canonical
+      scope[:clinic_phones].delete(canonical)
+    end
+  end
+
   def register_clinic_phones!(text)
     return unless active? && text.is_a?(String) && text.present?
 
     scope = current_scope
-    extract_canonical_phones(text).each { |phone| scope[:clinic_phones] << phone }
+    extract_canonical_phones(text).each do |phone|
+      next if scope[:excluded_public_phones].include?(phone)
+
+      scope[:clinic_phones] << phone
+    end
   end
 
   def register_clinic_emails!(text)
@@ -531,6 +576,7 @@ module Llm::PiiSessionPseudonymizer
       seeded_phones: Array(snapshot[:seeded_phones]).dup,
       seeded_emails: Array(snapshot[:seeded_emails]).dup,
       clinic_phones: Set.new(snapshot[:clinic_phones]),
+      excluded_public_phones: Set.new(snapshot[:excluded_public_phones]),
       clinic_emails: Set.new(snapshot[:clinic_emails]),
       external_tokens: (snapshot[:external_tokens] || {}).dup
     }
@@ -546,6 +592,7 @@ module Llm::PiiSessionPseudonymizer
       seeded_phones: [],
       seeded_emails: [],
       clinic_phones: Set.new,
+      excluded_public_phones: Set.new,
       clinic_emails: Set.new,
       external_tokens: {}
     }
@@ -751,9 +798,11 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def register_external_phone!(scope, token_id, value)
-    canonical = canonical_phone(value) || value
-    return if canonical.blank? || clinic_phone?(scope, canonical)
+    canonical = normalize_allowlist_phone(value) || value
+    return if canonical.blank?
 
+    scope[:excluded_public_phones] << canonical
+    scope[:clinic_phones].delete(canonical)
     scope[:external_tokens]["PHONE:#{canonical}"] = token_id
     scope[:seeded_phones] << canonical
     scope[:seeded_phones] << value if value.length >= 10
@@ -825,7 +874,7 @@ module Llm::PiiSessionPseudonymizer
 
   def replace_contextual_geo_phones(text, clinic_phones)
     text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
-      next match unless Regexp.last_match.pre_match.last(64).match?(PHONE_CONTEXT_PREFIX)
+      next match unless phone_context_prefix?(Regexp.last_match.pre_match.last(64))
       next match if defined?(Scheduling::IinValidator) && Scheduling::IinValidator.birth_date_iin_candidate?(match)
 
       canonical = "+7#{match}"
@@ -833,6 +882,13 @@ module Llm::PiiSessionPseudonymizer
 
       yield(canonical)
     end
+  end
+
+  def phone_context_prefix?(prefix)
+    normalized = prefix.to_s.gsub(/[[:space:]]/, ' ')
+    return false if normalized.match?(NON_PHONE_CONTEXT_PREFIX)
+
+    normalized.match?(PHONE_CONTEXT_PREFIX)
   end
 
   def mask_emails(text, scope)
@@ -986,7 +1042,9 @@ module Llm::PiiSessionPseudonymizer
 
   def all_clinic_phones(scope)
     base = scope[:whitelist][:clinic_phones]
-    scope[:clinic_phones].empty? ? base : (base | scope[:clinic_phones])
+    combined = scope[:clinic_phones].empty? ? base : (base | scope[:clinic_phones])
+    excluded = scope[:excluded_public_phones]
+    excluded.empty? ? combined : (combined - excluded)
   end
 
   def all_clinic_emails(scope)
@@ -995,6 +1053,8 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def clinic_phone?(scope, canonical)
+    return false if scope[:excluded_public_phones].include?(canonical)
+
     scope[:clinic_phones].include?(canonical) || scope[:whitelist][:clinic_phones].include?(canonical)
   end
 
@@ -1151,7 +1211,7 @@ module Llm::PiiSessionPseudonymizer
 
     found = ALL_PHONE_PATTERNS.flat_map { |pat| text.scan(pat) }.filter_map { |raw| canonical_phone(raw) }
     text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
-      found << "+7#{match}" if Regexp.last_match.pre_match.last(64).match?(PHONE_CONTEXT_PREFIX)
+      found << "+7#{match}" if phone_context_prefix?(Regexp.last_match.pre_match.last(64))
       match
     end
     found.uniq
@@ -1234,7 +1294,18 @@ module Llm::PiiSessionPseudonymizer
     return false unless digits.length == 10
     return true if digits.match?(/\A(?:9\d{2}|70[0-8]|747|75[01]|76[0-4]|77[15678])\d{7}\z/)
 
-    digits.match?(/\A(?:7[12]\d|[348]\d{2})\d{7}\z/) && raw_str.match?(/[ \t\u00A0().\u2010-\u2015-]/)
+    digits.match?(/\A(?:7[12]\d|[348]\d{2})\d{7}\z/) && raw_str.match?(/[ \t\u00A0\u202F().\u2010-\u2015-]/)
+  end
+
+  def normalize_allowlist_phone(raw)
+    cleaned = safe_utf8_text(raw.to_s).strip
+    return nil if cleaned.blank?
+
+    canonical = canonical_phone(cleaned)
+    return canonical if canonical.present?
+
+    digits = cleaned.gsub(/\D/, '')
+    "+7#{digits}" if digits.length == 10 && digits.match?(/\A[34789]\d{9}\z/)
   end
 
   def normalize_via_contact_phone_normalizer(str, digits)
@@ -1325,7 +1396,7 @@ module Llm::PiiSessionPseudonymizer
                        :store_imported_external_token!, :register_external_token_lookup!, :register_external_phone!,
                        :register_external_email!, :register_external_name!, :invalid_seeded_name_string?,
                        :seedable_name_words?, :seedable_single_word?, :data_uri_base64?, :mask_phones,
-                       :replace_phones, :replace_contextual_geo_phones, :mask_emails, :replace_emails,
+                       :replace_phones, :replace_contextual_geo_phones, :phone_context_prefix?, :mask_emails, :replace_emails,
                        :mask_seeded_names, :excluded_name_match?, :seeded_name_pattern, :seeded_word_pattern, :special_short_name_pattern,
                        :inflected_cyrillic_word_pattern, :adjectival_cyrillic_surname?, :adjectival_surname_pattern,
                        :short_cyrillic_word_pattern, :long_cyrillic_word_pattern, :part_of_clinic_doctor_mention?,
@@ -1338,7 +1409,7 @@ module Llm::PiiSessionPseudonymizer
                        :append_channel_contact_texts!, :collect_text_leaves!, :extract_canonical_phones,
                        :extract_canonical_emails, :fetch_clinic_non_doctor_names, :build_doctor_whitelist_sets,
                        :add_whitelist_words!, :normalize_word, :word_stem, :normalize_name_key, :canonical_email,
-                       :kz_cis_eleven_digit_phone?, :kz_ru_ten_digit_phone?,
+                       :kz_cis_eleven_digit_phone?, :kz_ru_ten_digit_phone?, :normalize_allowlist_phone,
                        :normalize_via_contact_phone_normalizer, :register_token, :register_in_scope, :same_scope?,
                        :scope_key, :hmac_token_id, :scope_digest, :redis_key, :secret_material, :encryptor_for,
                        :write_redis_entry, :resolve_token, :read_redis_entry

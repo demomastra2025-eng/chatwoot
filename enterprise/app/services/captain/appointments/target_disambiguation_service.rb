@@ -132,15 +132,15 @@ module Captain
 
         contact_words = downcased_name_words(contact_parts)
         appointment_words = downcased_name_words(appointment_parts)
-        if contact_words.intersect?(appointment_words)
-          return appointment_parts + contact_parts if (contact_words - appointment_words).empty? && appointment_words.size > contact_words.size
-
-          return contact_parts + appointment_parts
-        end
-
+        return appointment_parts if strict_name_superset?(appointment_words, contact_words)
+        return contact_parts if (appointment_words - contact_words).empty?
         return appointment_parts if apt.patient_contact_id.blank?
 
         merge_appointment_middle_name(contact_parts, apt)
+      end
+
+      def strict_name_superset?(candidate_words, base_words)
+        (base_words - candidate_words).empty? && candidate_words.size > base_words.size
       end
 
       def patient_contact_name_parts(patient)
@@ -163,15 +163,19 @@ module Captain
 
         contact_words = downcased_name_words(contact_parts)
         return contact_parts if contact_words.include?(middle.downcase)
-        return contact_parts unless appointment_matches_contact?(contact_words, apt)
+        return contact_parts unless appointment_non_middle_words_compatible?(contact_words, apt, middle)
 
         contact_parts + [middle]
       end
 
-      def appointment_matches_contact?(contact_words, apt)
-        return true if apt.patient_contact_id.present?
-
-        contact_words.intersect?(downcased_name_words(appointment_client_name_parts(apt)))
+      def appointment_non_middle_words_compatible?(contact_words, apt, middle)
+        non_middle_parts = [
+          apt.try(:client_first_name),
+          apt.try(:client_last_name),
+          apt.try(:client_name)
+        ].filter_map { |part| part.to_s.squish.presence }
+        non_middle_words = downcased_name_words(non_middle_parts) - [middle.downcase]
+        (non_middle_words - contact_words).empty?
       end
 
       def downcased_name_words(parts)

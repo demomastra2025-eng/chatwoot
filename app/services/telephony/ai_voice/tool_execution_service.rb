@@ -103,14 +103,25 @@ class Telephony::AiVoice::ToolExecutionService
     end
   end
 
-  def with_voice_pii_scope(&)
+  def with_voice_pii_scope
     Llm::PiiSessionPseudonymizer.with_session_scope(
       account_id: call_session.account_id,
       scope_id: Llm::IinTokenVault.voice_scope_id(call_session),
       conversation: call_session.conversation,
-      contact: call_session.contact,
-      &
-    )
+      contact: call_session.contact
+    ) do
+      Llm::PiiSessionPseudonymizer.exclude_public_phones!(voice_patient_phone_candidates)
+      Llm::PiiSessionPseudonymizer.seed_contact!(call_session.contact || call_session.conversation&.contact)
+      yield
+    end
+  end
+
+  def voice_patient_phone_candidates
+    [
+      call_session.contact&.phone_number,
+      call_session.conversation&.contact&.phone_number,
+      call_session.direction == 'outbound' ? call_session.to_number : call_session.from_number
+    ].compact_blank
   end
 
   def finalize_owned_event!(event, result)

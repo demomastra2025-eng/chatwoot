@@ -367,4 +367,49 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.mask_text('Телефон для связи: 7272509988')).to eq('Телефон для связи: 7272509988')
     end
   end
+
+  it 'QA R5 P1 #4: masks NBSP/narrow-NBSP phone prefixes and never masks order numbers after phone keywords' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r5-nbsp-order:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988')
+
+      [
+        "Телефон для связи:\u00A07272123456",
+        "Contact phone:\u202F7272123456",
+        "Телефон\u00A0для\u202Fсвязи:\u00A07272123456",
+        "Телефон клиента:\u00A07272123456"
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_')
+        expect(masked).not_to include('7272123456')
+      end
+
+      [
+        'Для проверки нужны телефон и номер заказа: 1234567890',
+        'Для проверки нужны телефон и номер заказа: 7272123456',
+        'Для проверки нужны телефон и номер заказа: 4951234567',
+        'Нужны телефон для связи и номер заказа: 7272123456',
+        'Contact phone and order number: 7272123456',
+        'Телефон мен тапсырыс нөмірі: 7272123456'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+
+      expect(described_class.mask_text("Телефон для связи:\u00A07272509988")).to eq("Телефон для связи:\u00A07272509988")
+    end
+  end
+
+  it 'QA R5 P1 #1: exclude_public_phones! gives current patient phone precedence over clinic allowlist' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r5-exclude-phone:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988 +77015556677')
+      described_class.exclude_public_phones!('+77015556677')
+      described_class.register_clinic_phones!('+77015556677')
+
+      expect(described_class.session_public_phones).to include('+77272509988')
+      expect(described_class.session_public_phones).not_to include('+77015556677')
+      expect(described_class.tokenize_phone('+77015556677')).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+      expect(described_class.tokenize_phone('+77272509988')).to eq('+77272509988')
+      expect(described_class.mask_text('Пациент +77015556677, регистратура +77272509988')).to include('+77272509988', '[PII_PHONE_')
+      expect(described_class.mask_text('Пациент +77015556677')).not_to include('7015556677')
+    end
+  end
 end

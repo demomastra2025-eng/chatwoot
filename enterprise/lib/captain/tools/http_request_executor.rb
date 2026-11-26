@@ -893,8 +893,14 @@ class Captain::Tools::HttpRequestExecutor
   end
 
   def apply_metadata_headers(request)
-    metadata_headers = @custom_tool.build_metadata_headers(@state)
+    metadata_headers = @custom_tool.build_metadata_headers(metadata_header_state)
     metadata_headers.each { |key, value| request[key] = value }
+  end
+
+  def metadata_header_state
+    return @state unless pii_pseudonymization_active?
+
+    @state.merge(prompt_context: build_prompt_context_for_templates(@state))
   end
 
   def apply_idempotency_header(request, idempotency_key)

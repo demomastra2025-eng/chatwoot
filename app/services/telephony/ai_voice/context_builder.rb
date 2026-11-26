@@ -62,6 +62,8 @@ class Telephony::AiVoice::ContextBuilder
   def build_voice_context_payload(session)
     tools = tool_catalog
     capability = tool_capability(session, tools)
+    Llm::PiiSessionPseudonymizer.exclude_public_phones!(patient_phone_candidates(session))
+    Llm::PiiSessionPseudonymizer.seed_contact!(session.contact || session.conversation&.contact || contact)
     register_session_clinic_phone!(session)
 
     {
@@ -748,13 +750,17 @@ class Telephony::AiVoice::ContextBuilder
     Llm::PiiSessionPseudonymizer.session_public_phones.reject { |phone| excluded.include?(phone) }
   end
 
-  def patient_phone_numbers(session)
-    raw_numbers = [
+  def patient_phone_candidates(session)
+    [
       session.contact&.phone_number,
+      session.conversation&.contact&.phone_number,
       contact&.phone_number,
       session.direction == 'outbound' ? session.to_number : session.from_number
-    ]
-    raw_numbers.filter_map { |num| Llm::PiiSessionPseudonymizer.canonical_phone(num) }.to_set
+    ].compact_blank
+  end
+
+  def patient_phone_numbers(session)
+    patient_phone_candidates(session).filter_map { |num| Llm::PiiSessionPseudonymizer.canonical_phone(num) }.to_set
   end
 
   def inbox_phone_number

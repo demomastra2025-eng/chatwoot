@@ -420,6 +420,7 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         contact: contact,
         number_binding: number_binding,
         external_call_ref: 'call-r1-p1-1',
+        direction: 'inbound',
         from_number: contact.phone_number,
         to_number: '+77272501020'
       )
@@ -1402,6 +1403,148 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
       expect(parsed['card_phone']).to eq('[PII_PHONE_AABBCCDD]')
       expect(parsed['tpl_phone']).to eq('[PII_PHONE_AABBCCDD]')
       expect(captured_body).not_to include(contact.phone_number.delete_prefix('+'))
+    end
+
+    it 'QA R5 P1 #1: masks patient phone in system_prompt and pii_token_map even when it matches an approved clinic FAQ' do
+      create(
+        :captain_assistant_response,
+        account: account,
+        assistant: assistant,
+        status: :approved,
+        question: 'Телефоны',
+        answer: "Регистратура: +77272509988, контактный номер: #{contact.phone_number}"
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+      voice_conversation = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      inbound_session = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_channel.inbox,
+        number_binding: voice_channel.inbox.reload.telephony_number_binding,
+        contact: contact,
+        conversation: voice_conversation,
+        external_call_ref: 'r5-faq-overlap-inbound-call',
+        direction: 'inbound',
+        from_number: contact.phone_number,
+        to_number: '+77272501020',
+        status: 'in_progress'
+      )
+      allow(Telephony::AiVoice::PlatformPolicy).to receive(:new).and_wrap_original do |orig, *args, **kwargs|
+        policy = orig.call(*args, **kwargs)
+        allow(policy).to receive(:validate_runtime!)
+        policy
+      end
+
+      payload = Telephony::AiVoice::ContextBuilder.new(
+        params: { call_ref: inbound_session.external_call_ref, account_id: account.id }
+      ).perform
+
+      expect(payload[:public_phones]).to include('+77272509988', '+77272501020')
+      expect(payload[:public_phones]).not_to include(contact.phone_number)
+      expect(payload.dig(:ai, :system_prompt)).not_to include(contact.phone_number, contact.phone_number.delete_prefix('+'))
+      expect(payload.dig(:ai, :system_prompt)).to include('[PII_PHONE_')
+      expect(payload[:pii_token_map].values).to include(contact.phone_number)
+    end
+
+    it 'QA R5 P1 #2: voice external HTTP tool masks FAQ-matching patient phone in URL path, body, and service headers' do
+      create(
+        :captain_assistant_response,
+        account: account,
+        assistant: assistant,
+        status: :approved,
+        question: 'Контакты',
+        answer: "Справочная: +77272509988, доп: #{contact.phone_number}"
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      account.enable_features!('channel_voice')
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      voice_channel.inbox.reload.telephony_number_binding.routing_policy.update!(
+        mode: 'ai',
+        ai_deployment_mode: 'onelink_managed',
+        onelink_ai_app_ref: 'onelink-ai-voice-app'
+      )
+      custom_tool = create(
+        :captain_custom_tool,
+        :with_post,
+        account: account,
+        slug: 'custom_r5_faq_overlap_http',
+        title: 'External FAQ overlap check',
+        endpoint_url: 'https://example.com/patients/{{ contact.phone_number }}',
+        request_template: '{ "card_phone": "{{ card_phone }}", "tpl_phone": "{{ contact.phone_number }}" }',
+        response_template: 'Status: {{ response.status }}',
+        param_schema: [
+          { 'name' => 'card_phone', 'type' => 'string', 'description' => 'Card phone', 'source' => 'context',
+            'context_path' => 'contact.phone_number', 'required' => true }
+        ]
+      )
+      assistant.update!(
+        description: "Use [Check](tool://#{custom_tool.slug}).",
+        config: { tool_access: { agent: { enabled: true, tool_ids: [custom_tool.slug] } } }
+      )
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+      voice_conversation = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_channel.inbox,
+        number_binding: voice_channel.inbox.reload.telephony_number_binding,
+        contact: contact,
+        conversation: voice_conversation,
+        external_call_ref: 'r5-ext-http-faq-overlap-call',
+        direction: 'inbound',
+        from_number: contact.phone_number,
+        to_number: '+77272501020',
+        status: 'in_progress'
+      )
+      capability = Telephony::AiVoice::ToolCapability.issue(
+        call_session: call_session,
+        runtime_session_id: 'rt-r5-1',
+        runtime_engine: 'pipecat',
+        assistant_id: assistant.id,
+        tools: [{ name: custom_tool.slug }]
+      )
+      captured_request = nil
+      stub_request(:post, %r{\Ahttps://example\.com/patients/}).to_return do |request|
+        captured_request = request
+        { status: 200, body: '{"status":"ok"}', headers: { 'Content-Type' => 'application/json' } }
+      end
+
+      with_modified_env(ONELINK_AI_VOICE_INTERNAL_TOKEN: 'voice-secret-r5') do
+        post "/internal/voice/ai/tools/#{custom_tool.slug}",
+             params: {
+               call_ref: call_session.external_call_ref,
+               account_id: account.id,
+               call_session_id: call_session.id,
+               conversation_id: call_session.conversation_id,
+               inbox_id: call_session.inbox_id,
+               assistant_id: assistant.id,
+               tool_call_id: 'tc-r5-http-1',
+               runtime_session_id: 'rt-r5-1',
+               runtime_engine: 'pipecat',
+               tool_capability: capability,
+               arguments: {}
+             },
+             headers: { 'Authorization' => 'Bearer voice-secret-r5' },
+             as: :json
+      end
+
+      expect(response).to have_http_status(:ok)
+      expect(captured_request).not_to be_nil
+      parsed_body = JSON.parse(captured_request.body)
+      token = parsed_body['card_phone']
+      expect(token).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+      expect(parsed_body['tpl_phone']).to eq(token)
+      expect(captured_request.uri.path).to eq("/patients/#{token.gsub('[', '%5B').gsub(']', '%5D')}")
+      expect(captured_request.headers['X-Onelink-Contact-Phone']).to eq(token)
+      expect(captured_request.headers['X-Chatwoot-Contact-Phone']).to eq(token)
+      wire_text = [captured_request.uri.to_s, captured_request.body, captured_request.headers.to_h.to_json].join(' ')
+      expect(wire_text).not_to include(contact.phone_number.delete_prefix('+'))
     end
   end
 end

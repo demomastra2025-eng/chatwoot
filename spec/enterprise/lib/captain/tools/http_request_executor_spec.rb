@@ -761,4 +761,46 @@ RSpec.describe Captain::Tools::HttpRequestExecutor do
       expect(wire_text).not_to include('7015551234')
     end
   end
+
+  it 'QA R5 P1 #2: pseudonymizes service contact headers and percent-encodes PII tokens in URL path templates' do
+    custom_tool.update!(
+      http_method: 'POST',
+      endpoint_url: 'https://example.com/patients/{{ contact.phone_number }}',
+      request_template: '{"phone":"{{ contact.phone_number }}"}',
+      response_template: 'Patient ok: {{ response.ok }}',
+      param_schema: []
+    )
+    remove_request_stub(lead_request_stub)
+    captured_request = nil
+    stub_request(:post, %r{\Ahttps://example\.com/patients/}).to_return do |request|
+      captured_request = request
+      { status: 200, body: '{"ok":true}', headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r5-http-headers-url') do
+      expected_phone_token = Llm::PiiSessionPseudonymizer.tokenize_phone('+77015551234')
+      expected_email_token = Llm::PiiSessionPseudonymizer.tokenize_email('aliya@example.com')
+      result = described_class.new(
+        assistant: assistant,
+        custom_tool: custom_tool,
+        state: {
+          account_id: account.id,
+          assistant_id: assistant.id,
+          contact: { id: 77, name: 'Алия Каримова', phone_number: '+77015551234', email: 'aliya@example.com' }
+        }
+      ).call({})
+
+      expect(result).to eq('Patient ok: true')
+      expect(captured_request.uri.path).to eq("/patients/#{expected_phone_token.gsub('[', '%5B').gsub(']', '%5D')}")
+      expect(JSON.parse(captured_request.body)).to eq('phone' => expected_phone_token)
+      expect(captured_request.headers).to include(
+        'X-Onelink-Contact-Phone' => expected_phone_token,
+        'X-Chatwoot-Contact-Phone' => expected_phone_token,
+        'X-Onelink-Contact-Email' => expected_email_token,
+        'X-Chatwoot-Contact-Email' => expected_email_token
+      )
+      wire_text = [captured_request.uri.to_s, captured_request.body, captured_request.headers.to_h.to_json].join(' ')
+      expect(wire_text).not_to include('7015551234', 'aliya@example.com')
+    end
+  end
 end

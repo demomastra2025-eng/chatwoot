@@ -363,4 +363,79 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(captured[:input].to_json).not_to include('Дмитрий', 'Сергеевич', 'Александрович', 'Петров')
     end
   end
+
+  describe 'Distinct patient_contact with same-surname booker (QA R5 P1 #3)' do
+    let(:booker_contact) { create(:contact, account: account, name: 'Ольга', last_name: 'Иванова', middle_name: 'Петровна') }
+    let(:patient_ivan) { create(:contact, account: account, name: 'Иван', last_name: 'Иванов', middle_name: nil) }
+    let(:patient_maria) { create(:contact, account: account, name: 'Мария', last_name: 'Иванова', middle_name: nil) }
+    let!(:apt_ivan) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: booker_contact,
+        patient_contact: patient_ivan,
+        conversation: conversation,
+        resource: therapist,
+        service: therapy_service,
+        client_name: 'Ольга Иванова',
+        client_first_name: 'Ольга',
+        client_middle_name: 'Петровна',
+        client_last_name: 'Иванова',
+        starts_at: 1.day.from_now.change(hour: 10, min: 0),
+        ends_at: 1.day.from_now.change(hour: 10, min: 30)
+      )
+    end
+    let!(:apt_maria) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: booker_contact,
+        patient_contact: patient_maria,
+        conversation: conversation,
+        resource: pediatrician,
+        service: pediatric_service,
+        client_name: 'Ольга Иванова',
+        client_first_name: 'Ольга',
+        client_middle_name: 'Петровна',
+        client_last_name: 'Иванова',
+        starts_at: 1.day.from_now.change(hour: 13, min: 0),
+        ends_at: 1.day.from_now.change(hour: 13, min: 30)
+      )
+    end
+
+    it 'preserves distinct patient_contact 2-token name without mixing booker tokens when sharing surname' do
+      create(:message, account: account, inbox: conversation.inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Отмените запись пожалуйста')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: scope_id, conversation: conversation) do
+        described_class.new(
+          account: account,
+          conversation: conversation,
+          target_appointment: apt_maria,
+          action_type: :cancel
+        ).perform
+      end
+
+      c_ivan = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_ivan.id}" }
+      c_maria = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_maria.id}" }
+      expect(c_ivan['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(2)
+      expect(c_maria['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(2)
+      expect(c_ivan['patient_name']).not_to eq(c_maria['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_maria.id}"]).to include(c_maria['patient_name'])
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(4)
+      expect(captured[:input].to_json).not_to include('Ольга', 'Петровна', 'Мария', 'Иван', 'Иванов', 'Иванова')
+    end
+  end
 end

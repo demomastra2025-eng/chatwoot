@@ -51,7 +51,7 @@ PARTIAL_TOKEN_TAIL_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-_PHONE_HSEP = r"[ \t\u00A0().\u2010-\u2015-]"
+_PHONE_HSEP = r"[ \t\u00A0\u202F().\u2010-\u2015-]"
 _PHONE_PATTERNS = (
     re.compile(
         rf"(?<![0-9A-Za-z_])(?:\+7|8|7){_PHONE_HSEP}*[34789]\d{{2}}"
@@ -67,18 +67,34 @@ _PHONE_PATTERNS = (
     ),
     re.compile(
         r"(?<![0-9A-Za-z_+])\(?(?:9\d{2}|70[0-8]|747|75[01]|76[0-4]|77[15678])\)?"
-        r"[ \t\u00A0.\u2010-\u2015-]*\d{3}[ \t\u00A0.\u2010-\u2015-]*\d{2}"
-        r"[ \t\u00A0.\u2010-\u2015-]*\d{2}(?!\d)"
+        r"[ \t\u00A0\u202F.\u2010-\u2015-]*\d{3}[ \t\u00A0\u202F.\u2010-\u2015-]*\d{2}"
+        r"[ \t\u00A0\u202F.\u2010-\u2015-]*\d{2}(?!\d)"
     ),
     re.compile(
         rf"(?<![0-9A-Za-z_+])(?:"
         rf"\((?:7[12]\d|[348]\d{{2}})\){_PHONE_HSEP}*|"
-        rf"(?:7[12]\d|[348]\d{{2}})[ \t\u00A0.\u2010-\u2015-]+"
-        rf")\d{{3}}[ \t\u00A0.\u2010-\u2015-]*\d{{2}}[ \t\u00A0.\u2010-\u2015-]*\d{{2}}(?!\d)"
+        rf"(?:7[12]\d|[348]\d{{2}})[ \t\u00A0\u202F.\u2010-\u2015-]+"
+        rf")\d{{3}}[ \t\u00A0\u202F.\u2010-\u2015-]*\d{{2}}"
+        rf"[ \t\u00A0\u202F.\u2010-\u2015-]*\d{{2}}(?!\d)"
     ),
 )
 _BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
     r"(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)"
+)
+_NON_PHONE_CONTEXT_PREFIX = re.compile(
+    r"(?:\A|[\W\d_])"
+    r"(?:"
+    r"(?:номер(?:а|у|ом)?\s+)?"
+    r"(?:заказа|договора|сч[её]та|заявки|обращения|талона|полиса|карты|квитанции|"
+    r"накладной|посылки|отправления|брони(?:рования)?|билета|чека|акта|инвойса|лицевого\s+сч[её]та)|"
+    r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс)"
+    r"(?:\s*(?:№|#))?|"
+    r"(?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|id)"
+    r"\s+(?:number|no\.?|#|id)|"
+    r"(?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference)\s*(?:no\.?|#)|"
+    r"(?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек)\s+нөмір(?:і|ім|іңіз)?"
+    r")[\s:;,—–№#-]{0,6}\Z",
+    re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
@@ -94,8 +110,10 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     r"номер(?:а|у|ом)?\s+(?:(?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))?|для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))|"
     r"(?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number(?:\s+for\s+(?:contact|callback|calls?))?|"
     r"number\s+for\s+(?:contact|callback|calls?)|"
-    r"тел(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?|"
-    r"телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһa-z-]{1,20})){0,3}|"
+    r"тел(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|клиента|пациента|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?|"
+    r"телефон(?:а|у|е|ом|ы|ым)?"
+    r"(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|"
+    r"\s+(?:клиента|пациента|регистратуры|клиники|офиса|при[её]мной|филиала|отдела|поддержки|администратора|менеджера|колл-центра|справки|справок|нөмір(?:ім|і|іңіз|іне|ге)?))?|"
     r"(?:байланыс(?:\s+үшін)?|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)|"
     r"байланыс(?:\s+үшін)?|"
     r"нөмір(?:ім|іңіз)|"
@@ -106,7 +124,7 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:(?:mobile|contact|work|home|office|callback)\s+)?(?:tele)?phone(?:\s+(?:number|for\s+(?:contact|callback|calls?)))?|"
     r"tel|mobile|contact"
     r")[\s:;,—–-]{1,6}|"
-    r"(?:тел|tel)\.(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}"
+    r"(?:тел|tel)\.(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|клиента|пациента|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}"
     r")\Z",
     re.IGNORECASE | re.UNICODE,
 )
@@ -269,7 +287,7 @@ def _canonical_phone(raw: str) -> str | None:
         or digits[:2] in {"70", "76"}
         or (
             digits[0] in {"3", "4", "7", "8"}
-            and re.search(r"[ \t\u00A0().\u2010-\u2015-]", stripped)
+            and re.search(r"[ \t\u00A0\u202F().\u2010-\u2015-]", stripped)
         )
     ):
         return f"+7{digits}"
@@ -512,10 +530,17 @@ class VoicePiiSessionVault:
             self._phone_to_token[canonical] = token
         return token
 
+    @staticmethod
+    def _has_phone_context_prefix(prefix: str) -> bool:
+        normalized = re.sub(r"\s", " ", prefix)
+        if _NON_PHONE_CONTEXT_PREFIX.search(normalized):
+            return False
+        return bool(_PHONE_CONTEXT_PREFIX.search(normalized))
+
     def _replace_contextual_geo_phone(self, match: re.Match[str]) -> str:
         raw = match.group(0)
         prefix = match.string[max(0, match.start() - 64) : match.start()]
-        if not _PHONE_CONTEXT_PREFIX.search(prefix):
+        if not self._has_phone_context_prefix(prefix):
             return raw
         canonical = f"+7{raw}"
         if canonical in self._public_phones:

@@ -423,6 +423,7 @@ class Telephony::AiVoice::ToolDispatchService
 
   def perform
     ensure_call_session!
+    exclude_voice_patient_phones!
     return send("perform_#{tool_name}") if voice_tool?
     return perform_captain_tool if captain_tool_definition.present?
 
@@ -831,12 +832,23 @@ class Telephony::AiVoice::ToolDispatchService
     return state unless external_captain_tool_definition?
     return state unless Llm::PiiSessionPseudonymizer.active? || Llm::IinTokenVault.active?
 
+    exclude_voice_patient_phones!
     context_keys = %i[contact conversation communication_thread deal task appointment prompt_context]
     redacted = state.dup
     context_keys.each do |key|
       redacted[key] = Llm::OutboundIinRedactor.redact_payload(state[key]) if state.key?(key)
     end
     redacted
+  end
+
+  def exclude_voice_patient_phones!
+    return unless Llm::PiiSessionPseudonymizer.active? && call_session.present?
+
+    Llm::PiiSessionPseudonymizer.exclude_public_phones!(
+      call_session.contact&.phone_number,
+      conversation&.contact&.phone_number,
+      call_session.direction == 'outbound' ? call_session.to_number : call_session.from_number
+    )
   end
 
   def captain_runtime_context

@@ -59,7 +59,7 @@ module Concerns::Toolable
     built_url = if endpoint_url.blank? || endpoint_url.exclude?('{{')
                   endpoint_url
                 else
-                  render_template(endpoint_url, template_context)
+                  encode_rendered_url(render_template(endpoint_url, template_context))
                 end
 
     apply_query_auth_to_url(apply_query_params_to_url(built_url, params))
@@ -290,6 +290,15 @@ module Concerns::Toolable
     uri.to_s
   rescue URI::InvalidURIError
     url
+  end
+
+  def encode_rendered_url(url)
+    return url unless url.is_a?(String) && url.present?
+
+    match = url.match(%r{\A([a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*)(.*)\z}m)
+    return url unless match
+
+    "#{match[1]}#{match[2].gsub(/[\[\]\s]/) { |char| format('%%%02X', char.ord) }}"
   end
 
   def render_template(template, context)
