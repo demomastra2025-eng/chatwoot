@@ -1158,6 +1158,7 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         contact: contact,
         conversation: voice_conversation,
         external_call_ref: 'r3-public-phones-call',
+        direction: 'inbound',
         from_number: contact.phone_number,
         to_number: '+77272501020',
         status: 'in_progress'
@@ -1272,6 +1273,135 @@ RSpec.describe 'PII / DPA Server-Side Masking Contour (Contract #19)' do
         expect(response.parsed_body['result'].to_json).not_to include('Жанна')
         expect(response.parsed_body.dig('pii_token_map', minted_token)).to eq('Жанна')
       end
+    end
+
+    it 'QA R4 P1 #1: excludes patient phone from public_phones and masks it in system_prompt for outbound calls' do
+      create(
+        :captain_assistant_response,
+        account: account,
+        assistant: assistant,
+        status: :approved,
+        question: 'Телефон клиники',
+        answer: 'Телефон для связи: 7272509988'
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+      voice_conversation = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      clinic_number = '+77272501020'
+      outbound_session = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_channel.inbox,
+        number_binding: voice_channel.inbox.reload.telephony_number_binding,
+        contact: contact,
+        conversation: voice_conversation,
+        external_call_ref: 'r4-outbound-public-phones-call',
+        direction: 'outbound',
+        from_number: clinic_number,
+        to_number: contact.phone_number,
+        status: 'in_progress'
+      )
+      allow(Telephony::AiVoice::PlatformPolicy).to receive(:new).and_wrap_original do |orig, *args, **kwargs|
+        policy = orig.call(*args, **kwargs)
+        allow(policy).to receive(:validate_runtime!)
+        policy
+      end
+
+      payload = Telephony::AiVoice::ContextBuilder.new(
+        params: { call_ref: outbound_session.external_call_ref, account_id: account.id }
+      ).perform
+
+      expect(payload[:direction]).to eq('outbound')
+      expect(payload[:public_phones]).to include('+77272509988', clinic_number)
+      expect(payload[:public_phones]).not_to include(contact.phone_number)
+      expect(payload.dig(:ai, :system_prompt)).not_to include(contact.phone_number)
+      expect(payload.dig(:ai, :system_prompt)).to include('[PII_PHONE_')
+      expect(payload[:pii_token_map].values).to include(contact.phone_number)
+    end
+
+    it 'QA R4 P1 #2: pseudonymizes contact context phone in voice external HTTP custom tool requests' do
+      account.enable_features!('channel_voice')
+      voice_channel = create(:channel_voice, :sipuni, account: account)
+      Telephony::NumberBinding.sync_from_voice_channel!(voice_channel)
+      voice_channel.inbox.reload.telephony_number_binding.routing_policy.update!(
+        mode: 'ai',
+        ai_deployment_mode: 'onelink_managed',
+        onelink_ai_app_ref: 'onelink-ai-voice-app'
+      )
+      custom_tool = create(
+        :captain_custom_tool,
+        :with_post,
+        account: account,
+        slug: 'custom_r4_context_phone_check',
+        title: 'External context check',
+        endpoint_url: 'https://example.com/r4-context-check',
+        request_template: '{ "model_phone": "{{ model_phone }}", "card_phone": "{{ card_phone }}", "tpl_phone": "{{ contact.phone_number }}" }',
+        response_template: 'Status: {{ response.status }}',
+        param_schema: [
+          { 'name' => 'model_phone', 'type' => 'string', 'description' => 'Model phone', 'source' => 'agent', 'required' => true },
+          { 'name' => 'card_phone', 'type' => 'string', 'description' => 'Card phone', 'source' => 'context',
+            'context_path' => 'contact.phone_number', 'required' => true }
+        ]
+      )
+      assistant.update!(
+        description: "Use [Check](tool://#{custom_tool.slug}).",
+        config: { tool_access: { agent: { enabled: true, tool_ids: [custom_tool.slug] } } }
+      )
+      create(:captain_inbox, captain_assistant: assistant, inbox: voice_channel.inbox)
+      voice_conversation = create(:conversation, account: account, inbox: voice_channel.inbox, contact: contact)
+      call_session = create(
+        :telephony_call_session,
+        account: account,
+        inbox: voice_channel.inbox,
+        number_binding: voice_channel.inbox.reload.telephony_number_binding,
+        contact: contact,
+        conversation: voice_conversation,
+        external_call_ref: 'r4-ext-http-context-call',
+        status: 'in_progress'
+      )
+      capability = Telephony::AiVoice::ToolCapability.issue(
+        call_session: call_session,
+        runtime_session_id: 'rt-r4-1',
+        runtime_engine: 'pipecat',
+        assistant_id: assistant.id,
+        tools: [{ name: custom_tool.slug }]
+      )
+
+      captured_body = nil
+      stub_request(:post, 'https://example.com/r4-context-check').to_return do |req|
+        captured_body = req.body
+        { status: 200, body: { status: 'ok' }.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+
+      with_modified_env(ONELINK_AI_VOICE_INTERNAL_TOKEN: 'voice-secret-r4') do
+        post "/internal/voice/ai/tools/#{custom_tool.slug}",
+             params: {
+               call_ref: call_session.external_call_ref,
+               account_id: account.id,
+               call_session_id: call_session.id,
+               conversation_id: call_session.conversation_id,
+               inbox_id: call_session.inbox_id,
+               assistant_id: assistant.id,
+               runtime_session_id: 'rt-r4-1',
+               runtime_engine: 'pipecat',
+               tool_capability: capability,
+               tool_call_id: 'tc-r4-ext-ctx-1',
+               arguments: { model_phone: '[PII_PHONE_AABBCCDD]' },
+               pii_token_map: { '[PII_PHONE_AABBCCDD]' => contact.phone_number }
+             },
+             headers: { 'Authorization' => 'Bearer voice-secret-r4' },
+             as: :json
+      end
+
+      expect(response).to have_http_status(:ok)
+      parsed = JSON.parse(captured_body)
+      expect(parsed['model_phone']).to eq('[PII_PHONE_AABBCCDD]')
+      expect(parsed['card_phone']).to eq('[PII_PHONE_AABBCCDD]')
+      expect(parsed['tpl_phone']).to eq('[PII_PHONE_AABBCCDD]')
+      expect(captured_body).not_to include(contact.phone_number.delete_prefix('+'))
     end
   end
 end

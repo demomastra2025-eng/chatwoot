@@ -75,24 +75,33 @@ module Llm::PiiSessionPseudonymizer
         набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))? |
         call(?:\s+(?:me|us))?(?:\s+back)?(?:\s+(?:on|at|to))?(?:\s+(?:number|phone))? |
         қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?(?:\s+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))? |
-        (?:мой|наш|ваш|по|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
+        (?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|
            домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого)|
-           запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)? |
-        номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp) |
-        (?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number |
-        тел(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))? |
-        телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһ]{2,20}))? |
-        (?:байланыс|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
-        байланыс |
+           запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)?
+           (?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))? |
+        номер(?:а|у|ом)?\s+(?:
+          (?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)
+          (?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))? |
+          для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)
+        ) |
+        (?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number(?:\s+for\s+(?:contact|callback|calls?))? |
+        number\s+for\s+(?:contact|callback|calls?) |
+        тел(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))? |
+        телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһa-z-]{1,20})){0,3} |
+        (?:байланыс(?:\s+үшін)?|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?) |
+        байланыс(?:\s+үшін)? |
         нөмір(?:ім|іңіз) |
         (?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|
-           рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)? |
+           рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)?(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))? |
         контакт(?:ы|ный|ного)? |
         ватсап[ае]? | вотсап[ае]? | whatsapp | wa |
-        (?:mobile\s+)?phone | tel | mobile | contact
+        (?:(?:mobile|contact|work|home|office|callback)\s+)?(?:tele)?phone(?:\s+(?:number|for\s+(?:contact|callback|calls?)))? |
+        tel | mobile | contact
       )
       [\s:;,—–-]{1,6} |
-      (?:тел|tel)\.(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}
+      (?:тел|tel)\.
+      (?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?
+      [\s:;,—–-]{0,6}
     )
     \z
   /xiu
@@ -816,7 +825,7 @@ module Llm::PiiSessionPseudonymizer
 
   def replace_contextual_geo_phones(text, clinic_phones)
     text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
-      next match unless Regexp.last_match.pre_match.last(48).match?(PHONE_CONTEXT_PREFIX)
+      next match unless Regexp.last_match.pre_match.last(64).match?(PHONE_CONTEXT_PREFIX)
       next match if defined?(Scheduling::IinValidator) && Scheduling::IinValidator.birth_date_iin_candidate?(match)
 
       canonical = "+7#{match}"
@@ -1142,7 +1151,7 @@ module Llm::PiiSessionPseudonymizer
 
     found = ALL_PHONE_PATTERNS.flat_map { |pat| text.scan(pat) }.filter_map { |raw| canonical_phone(raw) }
     text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
-      found << "+7#{match}" if Regexp.last_match.pre_match.last(48).match?(PHONE_CONTEXT_PREFIX)
+      found << "+7#{match}" if Regexp.last_match.pre_match.last(64).match?(PHONE_CONTEXT_PREFIX)
       match
     end
     found.uniq
@@ -1329,7 +1338,7 @@ module Llm::PiiSessionPseudonymizer
                        :append_channel_contact_texts!, :collect_text_leaves!, :extract_canonical_phones,
                        :extract_canonical_emails, :fetch_clinic_non_doctor_names, :build_doctor_whitelist_sets,
                        :add_whitelist_words!, :normalize_word, :word_stem, :normalize_name_key, :canonical_email,
-                       :canonical_phone, :kz_cis_eleven_digit_phone?, :kz_ru_ten_digit_phone?,
+                       :kz_cis_eleven_digit_phone?, :kz_ru_ten_digit_phone?,
                        :normalize_via_contact_phone_normalizer, :register_token, :register_in_scope, :same_scope?,
                        :scope_key, :hmac_token_id, :scope_digest, :redis_key, :secret_material, :encryptor_for,
                        :write_redis_entry, :resolve_token, :read_redis_entry

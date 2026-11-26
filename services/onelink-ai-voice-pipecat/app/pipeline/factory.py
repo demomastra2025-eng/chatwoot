@@ -382,6 +382,23 @@ class PipelineAssembly:
         return instruction_token if admitted and instruction_token is not None else None
 
 
+def _excluded_public_phones_for_context(context: VoiceContext) -> list[str]:
+    raw = context.raw if isinstance(context.raw, dict) else {}
+    direction = (context.direction or str(raw.get("direction") or "")).strip().lower()
+    if direction == "outbound":
+        keys = (
+            "to_number",
+            "toNumber",
+            "ingress_number",
+            "ingressNumber",
+            "callee_number",
+            "calleeNumber",
+        )
+    else:
+        keys = ("caller_number", "callerNumber", "from_number", "fromNumber")
+    return [value for key in keys if isinstance((value := raw.get(key)), str) and value.strip()]
+
+
 def build_pipeline(
     *,
     context: VoiceContext,
@@ -396,6 +413,7 @@ def build_pipeline(
         session_salt=f"{context.account_id}:{context.call_session_id or context.call_ref}",
         token_map=context.pii_token_map,
         public_phones=context.public_phones,
+        excluded_public_phones=_excluded_public_phones_for_context(context),
     )
     if isinstance(state, SessionState):
         state.bind_pii_vault(pii_vault)

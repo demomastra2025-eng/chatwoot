@@ -88,23 +88,25 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?(?:\s+(?:на|по))?(?:\s+(?:номер(?:у)?|телефон(?:у)?))?|"
     r"call(?:\s+(?:me|us))?(?:\s+back)?(?:\s+(?:on|at|to))?(?:\s+(?:number|phone))?|"
     r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?(?:\s+(?:нөмірі(?:не|м)?|телефон(?:ына|ға)?))?|"
-    r"(?:мой|наш|ваш|по|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
+    r"(?:мой|наш|ваш|по|телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
     r"домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого)|"
-    r"запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)?|"
-    r"номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)|"
-    r"(?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number|"
-    r"тел(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?|"
-    r"телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһ]{2,20}))?|"
-    r"(?:байланыс|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)|"
-    r"байланыс|"
+    r"запасн(?:ой|ого)|дополнительн(?:ый|ого))\s+номер(?:а|у|ом)?(?:\s+телефона)?(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))?|"
+    r"номер(?:а|у|ом)?\s+(?:(?:телефона|сотового|мобильного|ватсап[ае]?|вотсап[ае]?|whatsapp)(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))?|для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))|"
+    r"(?:phone|mobile|cell|contact|telephone|callback|my|our)\s+number(?:\s+for\s+(?:contact|callback|calls?))?|"
+    r"number\s+for\s+(?:contact|callback|calls?)|"
+    r"тел(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?|"
+    r"телефон(?:а|у|е|ом|ы|ым)?(?:\s+(?:нөмір(?:ім|і|іңіз|іне|ге)?|[а-яёәіңғүұқөһa-z-]{1,20})){0,3}|"
+    r"(?:байланыс(?:\s+үшін)?|ұялы|қалалық|менің|біздің)\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)|"
+    r"байланыс(?:\s+үшін)?|"
     r"нөмір(?:ім|іңіз)|"
     r"(?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|"
-    r"рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)?|"
+    r"рабоч(?:ий|его)|контактн(?:ый|ого))(?:\s+телефон(?:а|у|е)?)?(?:\s+для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона))?|"
     r"контакт(?:ы|ный|ного)?|"
     r"ватсап[ае]?|вотсап[ае]?|whatsapp|wa|"
-    r"(?:mobile\s+)?phone|tel|mobile|contact"
+    r"(?:(?:mobile|contact|work|home|office|callback)\s+)?(?:tele)?phone(?:\s+(?:number|for\s+(?:contact|callback|calls?)))?|"
+    r"tel|mobile|contact"
     r")[\s:;,—–-]{1,6}|"
-    r"(?:тел|tel)\.(?:\s+(?:регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}"
+    r"(?:тел|tel)\.(?:\s+(?:для\s+(?:обратной\s+)?(?:связи|звонка|записи|перезвона)|регистратуры|клиники|офиса|при[её]мной|нөмір(?:ім|і)?))?[\s:;,—–-]{0,6}"
     r")\Z",
     re.IGNORECASE | re.UNICODE,
 )
@@ -305,6 +307,7 @@ class VoicePiiSessionVault:
         session_salt: str,
         token_map: dict[str, str] | None = None,
         public_phones: Iterable[str] | None = None,
+        excluded_public_phones: Iterable[str] | None = None,
     ) -> None:
         self._session_salt = session_salt
         self._token_to_value: dict[str, str] = {}
@@ -314,23 +317,43 @@ class VoicePiiSessionVault:
         self._name_patterns: list[tuple[int, re.Pattern[str], str]] = []
         self._name_pattern_keys: set[tuple[str, str]] = set()
         self._public_phones: set[str] = set()
+        self._excluded_public_phones: set[str] = set()
 
+        self.exclude_public_phones(excluded_public_phones)
         self.register_public_phones(public_phones)
         self.register_token_map(token_map)
+
+    @staticmethod
+    def _normalize_allowlist_phone(raw: str) -> str | None:
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        canonical = _canonical_phone(cleaned)
+        if not canonical:
+            digits = re.sub(r"\D", "", cleaned)
+            if len(digits) == 10 and digits[0] in {"3", "4", "7", "8", "9"}:
+                canonical = f"+7{digits}"
+        return canonical
+
+    def exclude_public_phones(self, phones: Iterable[str] | None) -> None:
+        for raw in phones or ():
+            if not isinstance(raw, str):
+                continue
+            canonical = self._normalize_allowlist_phone(raw)
+            if canonical:
+                self._excluded_public_phones.add(canonical)
+                self._public_phones.discard(canonical)
 
     def register_public_phones(self, phones: Iterable[str] | None) -> None:
         for raw in phones or ():
             if not isinstance(raw, str):
                 continue
-            cleaned = raw.strip()
-            if not cleaned:
-                continue
-            canonical = _canonical_phone(cleaned)
-            if not canonical:
-                digits = re.sub(r"\D", "", cleaned)
-                if len(digits) == 10 and digits[0] in {"3", "4", "7", "8", "9"}:
-                    canonical = f"+7{digits}"
-            if canonical:
+            canonical = self._normalize_allowlist_phone(raw)
+            if (
+                canonical
+                and canonical not in self._excluded_public_phones
+                and canonical not in self._phone_to_token
+            ):
                 self._public_phones.add(canonical)
 
     def register_token_map(self, token_map: dict[str, str] | None) -> None:
@@ -346,7 +369,9 @@ class VoicePiiSessionVault:
             self._token_to_value[token] = cleaned
             if token.startswith("[PII_PHONE_"):
                 canonical = _canonical_phone(cleaned)
-                if canonical and canonical not in self._public_phones:
+                if canonical:
+                    self._excluded_public_phones.add(canonical)
+                    self._public_phones.discard(canonical)
                     self._phone_to_token[canonical] = token
             elif token.startswith("[PII_EMAIL_"):
                 self._email_to_token[cleaned.lower()] = token
@@ -489,7 +514,7 @@ class VoicePiiSessionVault:
 
     def _replace_contextual_geo_phone(self, match: re.Match[str]) -> str:
         raw = match.group(0)
-        prefix = match.string[max(0, match.start() - 48) : match.start()]
+        prefix = match.string[max(0, match.start() - 64) : match.start()]
         if not _PHONE_CONTEXT_PREFIX.search(prefix):
             return raw
         canonical = f"+7{raw}"

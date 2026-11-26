@@ -328,4 +328,43 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       end
     end
   end
+
+  it 'masks 10-digit city phones after multi-word phone prefixes while keeping order numbers and public clinic phones intact' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r4-multiword-phone:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988')
+
+      [
+        'Телефон для связи: 7272123456',
+        'Телефон для обратной связи: 7272123456',
+        'Тел. для связи: 7272123456',
+        'Тел для связи: 7272123456',
+        'Номер для связи: 7272123456',
+        'Номер телефона для связи: 7272123456',
+        'Контактный телефон для связи: 7272123456',
+        'Контактный номер для связи: 7272123456',
+        'Рабочий телефон: 7272123456',
+        'Городской телефон: 7272123456',
+        'Байланыс телефоны: 7272123456',
+        'Байланыс нөмірі: 7272123456',
+        'Байланыс үшін телефон: 7272123456',
+        'Phone number: 7272123456',
+        'Contact phone: 7272123456',
+        'Phone for callback: 7272123456'
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_')
+        expect(masked).not_to include('7272123456')
+      end
+
+      [
+        'Номер заказа: 7272123456',
+        'Order number: 7272123456',
+        'Тапсырыс нөмірі: 7272123456'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+
+      expect(described_class.mask_text('Телефон для связи: 7272509988')).to eq('Телефон для связи: 7272509988')
+    end
+  end
 end

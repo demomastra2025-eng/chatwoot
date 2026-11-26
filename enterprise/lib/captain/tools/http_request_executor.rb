@@ -355,7 +355,9 @@ class Captain::Tools::HttpRequestExecutor
       memo[param_definition['name']] = resolve_param_value(param_definition, raw_params, state)
     end
 
-    resolved_params.merge!(raw_params.except(*parameter_definitions.map { |param_definition| param_definition['name'] }))
+    extra_params = raw_params.except(*parameter_definitions.pluck('name'))
+    extra_params = Llm::OutboundIinRedactor.redact_payload(extra_params) if pii_pseudonymization_active? && extra_params.present?
+    resolved_params.merge!(extra_params)
     validate_required_params!(resolved_params)
     resolved_params
   end
@@ -369,7 +371,7 @@ class Captain::Tools::HttpRequestExecutor
                 when Captain::CustomTool::PARAM_SOURCE_FIXED
                   resolve_fixed_value(param_definition)
                 else
-                  raw_params[param_definition['name']]
+                  pseudonymize_param_value(param_definition['name'], raw_params[param_definition['name']])
                 end
 
     Captain::CustomTool.cast_param_value(param_definition['type'], raw_value)
@@ -430,7 +432,37 @@ class Captain::Tools::HttpRequestExecutor
     }.compact
 
     source_context = state.key?(:prompt_context) ? prompt_context : fallback_prompt_context
-    source_context.deep_stringify_keys
+    pseudonymize_prompt_context(source_context.deep_stringify_keys)
+  end
+
+  def pii_pseudonymization_active?
+    (defined?(Llm::PiiSessionPseudonymizer) && Llm::PiiSessionPseudonymizer.active?) ||
+      (defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?)
+  end
+
+  def pseudonymize_param_value(name, value)
+    return value if value.nil? || !pii_pseudonymization_active?
+
+    Llm::OutboundIinRedactor.redact_payload(name.to_s => value)[name.to_s]
+  end
+
+  def pseudonymize_prompt_context(context)
+    return context unless pii_pseudonymization_active?
+
+    masked = Llm::OutboundIinRedactor.redact_payload(context)
+    tokenize_contact_name_fields!(masked['contact']) if masked.is_a?(Hash) && masked['contact'].is_a?(Hash)
+    masked
+  end
+
+  def tokenize_contact_name_fields!(contact_hash)
+    return unless defined?(Llm::PiiSessionPseudonymizer) && Llm::PiiSessionPseudonymizer.active?
+
+    %w[name first_name last_name middle_name].each do |field|
+      raw = contact_hash[field]
+      next unless raw.is_a?(String) && raw.present?
+
+      contact_hash[field] = Llm::PiiSessionPseudonymizer.tokenize_name(raw)
+    end
   end
 
   def assistant_template_context

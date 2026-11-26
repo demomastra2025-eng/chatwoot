@@ -62,7 +62,7 @@ class Telephony::AiVoice::ContextBuilder
   def build_voice_context_payload(session)
     tools = tool_catalog
     capability = tool_capability(session, tools)
-    Llm::PiiSessionPseudonymizer.register_clinic_phones!((session.to_number || ingress_number).to_s)
+    register_session_clinic_phone!(session)
 
     {
       call_ref: session.external_call_ref,
@@ -83,7 +83,7 @@ class Telephony::AiVoice::ContextBuilder
       ai: ai_payload,
       captain: captain_payload,
       pii_token_map: Llm::PiiSessionPseudonymizer.session_token_map.presence,
-      public_phones: Llm::PiiSessionPseudonymizer.session_public_phones.presence,
+      public_phones: public_phones_for_session(session).presence,
       transfer: transfer_payload,
       recording: recording_payload,
       runtime_engine: runtime_engine,
@@ -674,10 +674,10 @@ class Telephony::AiVoice::ContextBuilder
   def contact
     @contact ||= if call_session&.contact.present?
                    call_session.contact
-                 elsif caller_number.blank? || account.blank?
+                 elsif remote_party_number.blank? || account.blank?
                    nil
                  else
-                   Contacts::PhoneLookup.find_owner_contact(account, caller_number)
+                   Contacts::PhoneLookup.find_owner_contact(account, remote_party_number)
                  end
   end
 
@@ -706,13 +706,59 @@ class Telephony::AiVoice::ContextBuilder
   def from_number_for_session
     return caller_number if direction == 'inbound'
 
-    ingress_number || number_binding&.phone_number
+    explicit_ingress_number || explicit_from_number || number_binding&.phone_number
   end
 
   def to_number_for_session
     return ingress_number if direction == 'inbound'
 
-    caller_number
+    explicit_caller_number || explicit_to_number
+  end
+
+  def remote_party_number
+    direction == 'outbound' ? to_number_for_session : caller_number
+  end
+
+  def register_session_clinic_phone!(session)
+    clinic_phone = clinic_phone_for_session(session)
+    return if clinic_phone.blank?
+
+    Llm::PiiSessionPseudonymizer.register_clinic_phones!(clinic_phone.to_s)
+  end
+
+  def clinic_phone_for_session(session)
+    excluded = patient_phone_numbers(session)
+    clinic_phone_candidates(session).find do |candidate|
+      canonical = Llm::PiiSessionPseudonymizer.canonical_phone(candidate)
+      canonical.present? && excluded.exclude?(canonical)
+    end
+  end
+
+  def clinic_phone_candidates(session)
+    candidates = if session.direction == 'outbound'
+                   [session.from_number, number_binding&.phone_number, inbox_phone_number]
+                 else
+                   [session.to_number, ingress_number, number_binding&.phone_number, inbox_phone_number]
+                 end
+    candidates.compact_blank
+  end
+
+  def public_phones_for_session(session)
+    excluded = patient_phone_numbers(session)
+    Llm::PiiSessionPseudonymizer.session_public_phones.reject { |phone| excluded.include?(phone) }
+  end
+
+  def patient_phone_numbers(session)
+    raw_numbers = [
+      session.contact&.phone_number,
+      contact&.phone_number,
+      session.direction == 'outbound' ? session.to_number : session.from_number
+    ]
+    raw_numbers.filter_map { |num| Llm::PiiSessionPseudonymizer.canonical_phone(num) }.to_set
+  end
+
+  def inbox_phone_number
+    inbox&.channel&.try(:phone_number).presence
   end
 
   def transport_name
@@ -767,13 +813,27 @@ class Telephony::AiVoice::ContextBuilder
     params['number_ref'].presence || params['numberRef'].presence
   end
 
+  def explicit_caller_number
+    params['caller_number'].presence || params['callerNumber'].presence
+  end
+
+  def explicit_from_number
+    params['from_number'].presence || params['fromNumber'].presence || params['from'].presence
+  end
+
+  def explicit_ingress_number
+    params['ingress_number'].presence || params['ingressNumber'].presence
+  end
+
+  def explicit_to_number
+    params['to_number'].presence || params['toNumber'].presence || params['to'].presence
+  end
+
   def caller_number
-    params['caller_number'].presence || params['callerNumber'].presence || params['from_number'].presence || params['fromNumber'].presence ||
-      params['from'].presence
+    explicit_caller_number || explicit_from_number
   end
 
   def ingress_number
-    params['ingress_number'].presence || params['ingressNumber'].presence || params['to_number'].presence || params['toNumber'].presence ||
-      params['to'].presence
+    explicit_ingress_number || explicit_to_number
   end
 end

@@ -824,7 +824,19 @@ class Telephony::AiVoice::ToolDispatchService
     state[:reply_window] ||= reply_window_state if conversation.present?
     state.compact!
     state[:prompt_context] = captain_assistant.prompt_context_state(state)
-    state
+    pseudonymize_external_tool_runtime_state(state)
+  end
+
+  def pseudonymize_external_tool_runtime_state(state)
+    return state unless external_captain_tool_definition?
+    return state unless Llm::PiiSessionPseudonymizer.active? || Llm::IinTokenVault.active?
+
+    context_keys = %i[contact conversation communication_thread deal task appointment prompt_context]
+    redacted = state.dup
+    context_keys.each do |key|
+      redacted[key] = Llm::OutboundIinRedactor.redact_payload(state[key]) if state.key?(key)
+    end
+    redacted
   end
 
   def captain_runtime_context

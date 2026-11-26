@@ -122,8 +122,25 @@ module Captain
         patient = apt.patient_contact || apt.contact
         contact_parts = patient_contact_name_parts(patient)
         appointment_parts = appointment_client_name_parts(apt)
-        parts = contact_parts.presence ? merge_appointment_middle_name(contact_parts, apt) : appointment_parts
+        parts = resolve_patient_name_parts(contact_parts, appointment_parts, apt)
         combine_patient_name_parts(*parts).presence
+      end
+
+      def resolve_patient_name_parts(contact_parts, appointment_parts, apt)
+        return appointment_parts if contact_parts.blank?
+        return contact_parts if appointment_parts.blank?
+
+        contact_words = downcased_name_words(contact_parts)
+        appointment_words = downcased_name_words(appointment_parts)
+        if contact_words.intersect?(appointment_words)
+          return appointment_parts + contact_parts if (contact_words - appointment_words).empty? && appointment_words.size > contact_words.size
+
+          return contact_parts + appointment_parts
+        end
+
+        return appointment_parts if apt.patient_contact_id.blank?
+
+        merge_appointment_middle_name(contact_parts, apt)
       end
 
       def patient_contact_name_parts(patient)
@@ -167,9 +184,15 @@ module Captain
           apt.try(:client_middle_name),
           apt.try(:client_last_name)
         ].filter_map { |part| part.to_s.squish.presence }
-        return structured if structured.present?
+        full = apt.try(:client_name).to_s.squish.presence
+        return [full].compact if structured.blank?
+        return structured if full.blank?
 
-        [apt.client_name.to_s.squish.presence].compact
+        structured_words = downcased_name_words(structured)
+        full_words = downcased_name_words([full])
+        return [full] if (structured_words - full_words).empty? && full_words.size > structured_words.size
+
+        structured
       end
 
       def combine_patient_name_parts(*parts)

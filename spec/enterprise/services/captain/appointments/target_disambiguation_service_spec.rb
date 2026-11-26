@@ -287,4 +287,80 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(6)
     end
   end
+
+  describe 'Legacy single-field full FIO patronymic preservation (QA R4 P1 #3)' do
+    let(:two_part_patient_a) { create(:contact, account: account, name: 'Дмитрий', last_name: 'Петров', middle_name: nil) }
+    let(:two_part_patient_b) { create(:contact, account: account, name: 'Дмитрий', last_name: 'Петров', middle_name: nil) }
+    let!(:legacy_apt_a) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: mother_contact,
+        patient_contact: two_part_patient_a,
+        conversation: conversation,
+        resource: therapist,
+        service: therapy_service,
+        client_name: 'Дмитрий Сергеевич Петров',
+        client_first_name: nil,
+        client_middle_name: nil,
+        client_last_name: nil,
+        starts_at: 1.day.from_now.change(hour: 11, min: 0),
+        ends_at: 1.day.from_now.change(hour: 11, min: 30)
+      )
+    end
+    let!(:legacy_apt_b) do
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: mother_contact,
+        patient_contact: two_part_patient_b,
+        conversation: conversation,
+        resource: pediatrician,
+        service: pediatric_service,
+        client_name: 'Дмитрий Александрович Петров',
+        client_first_name: nil,
+        client_middle_name: nil,
+        client_last_name: nil,
+        starts_at: 1.day.from_now.change(hour: 14, min: 0),
+        ends_at: 1.day.from_now.change(hour: 14, min: 30)
+      )
+    end
+
+    it 'preserves all 3 FIO tokens from legacy single-field client_name across candidates, criteria, and clarification' do
+      create(:message, account: account, inbox: conversation.inbox, conversation: conversation,
+                       message_type: :incoming, content: 'Отмените запись Дмитрия Сергеевича Петрова на 11:00')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: scope_id, conversation: conversation) do
+        described_class.new(
+          account: account,
+          conversation: conversation,
+          target_appointment: legacy_apt_a,
+          action_type: :cancel
+        ).perform
+      end
+
+      c1 = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{legacy_apt_a.id}" }
+      c2 = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{legacy_apt_b.id}" }
+      expect([c1, c2].map { |c| c['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([3, 3])
+      expect(c1['patient_name']).not_to eq(c2['patient_name'])
+      expect(captured[:criteria]["apt_#{legacy_apt_a.id}"]).to include(c1['patient_name'])
+      expect(captured[:criteria]["apt_#{legacy_apt_b.id}"]).to include(c2['patient_name'])
+      customer_msg = captured[:input]['recent_messages'].reverse.find { |m| m['role'] == 'customer' }
+      expect(customer_msg['text']).to include(c1['patient_name'])
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(6)
+      expect(captured[:input].to_json).not_to include('Дмитрий', 'Сергеевич', 'Александрович', 'Петров')
+    end
+  end
 end

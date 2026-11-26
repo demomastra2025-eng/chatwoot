@@ -581,3 +581,93 @@ def test_vault_bare_geo_phone_context_parity_and_clinic_public_phones():
     assert assembly.pii_vault is not None
     assert assembly.pii_vault.mask_transcript("Телефон: 7272509988") == "Телефон: 7272509988"
     assert "[PII_PHONE_" in assembly.pii_vault.mask_transcript("Телефон: 7272501234")
+
+
+def test_vault_multiword_phone_context_prefixes_and_exclusions():
+    vault = VoicePiiSessionVault(
+        session_salt="42:405",
+        public_phones=["+77272509988"],
+    )
+
+    for phrase in [
+        "Телефон для связи: 7272123456",
+        "Телефон для обратной связи: 7272123456",
+        "Тел. для связи: 7272123456",
+        "Тел для связи: 7272123456",
+        "Номер для связи: 7272123456",
+        "Номер телефона для связи: 7272123456",
+        "Контактный телефон для связи: 7272123456",
+        "Контактный номер для связи: 7272123456",
+        "Рабочий телефон: 7272123456",
+        "Городской телефон: 7272123456",
+        "Байланыс телефоны: 7272123456",
+        "Байланыс нөмірі: 7272123456",
+        "Байланыс үшін телефон: 7272123456",
+        "Phone number: 7272123456",
+        "Contact phone: 7272123456",
+        "Phone for callback: 7272123456",
+    ]:
+        masked = vault.mask_transcript(phrase)
+        assert "7272123456" not in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "[PII_PHONE_" in masked
+
+    for safe_phrase in [
+        "Номер заказа: 7272123456",
+        "Order number: 7272123456",
+        "Тапсырыс нөмірі: 7272123456",
+    ]:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    assert vault.mask_transcript("Телефон для связи: 7272509988") == "Телефон для связи: 7272509988"
+
+
+def test_outbound_call_defensively_excludes_patient_phone_from_public_allowlist():
+    patient_phone = "+77015554321"
+    clinic_phone = "+77272509988"
+
+    # Even if a polluted allowlist contains the patient's phone alongside token_map,
+    # patient phone must ALWAYS be masked to its token while clinic phone stays public.
+    vault = VoicePiiSessionVault(
+        session_salt="42:406",
+        token_map={"[PII_PHONE_DEADBEEF]": patient_phone},
+        public_phones=[clinic_phone, patient_phone],
+    )
+    assert vault.mask_transcript(f"Мой номер {patient_phone}") == "Мой номер [PII_PHONE_DEADBEEF]"
+    assert vault.mask_transcript(f"Клиника {clinic_phone}") == f"Клиника {clinic_phone}"
+
+    # Outbound VoiceContext excludes the callee (to_number / ingress_number) even without token_map
+    ctx = VoiceContext.model_validate(
+        {
+            "call_ref": "call-outbound-pii-1",
+            "account_id": 42,
+            "call_session_id": 100,
+            "direction": "outbound",
+            "caller_number": clinic_phone,
+            "ingress_number": patient_phone,
+            "public_phones": [clinic_phone, patient_phone],
+            "ai": {
+                "provider": "fish",
+                "stt_provider": "elevenlabs",
+                "model": "openai/gpt-5.4-mini",
+                "voice": "fish-voice-ref",
+                "language": "ru-KZ",
+                "system_prompt": "Вы голосовой ассистент клиники.",
+            },
+            "tools": [],
+        }
+    )
+    assembly = build_pipeline(
+        context=ctx,
+        state=MagicMock(),
+        recorder=None,
+        runtime_stream=MagicMock(),
+        settings=_settings(),
+    )
+    assert assembly.pii_vault is not None
+    masked_patient = assembly.pii_vault.mask_transcript(f"Перезвоните на {patient_phone}")
+    assert "7015554321" not in masked_patient
+    assert "[PII_PHONE_" in masked_patient
+    assert (
+        assembly.pii_vault.mask_transcript(f"Регистратура {clinic_phone}")
+        == f"Регистратура {clinic_phone}"
+    )
