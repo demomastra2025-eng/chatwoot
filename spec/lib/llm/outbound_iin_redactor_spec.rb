@@ -466,4 +466,101 @@ RSpec.describe Llm::OutboundIinRedactor do
       end
     end
   end
+
+  describe 'QA R17 remediation: UTF-8 token-bracket safety, ellipsis truncated JSON, phone punctuation parity, and dict AOR email' do
+    let(:account) { create(:account) }
+
+    it 'does not raise ArgumentError on [P/[I followed by multi-byte Cyrillic, Kazakh, or emoji UTF-8' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r17-brackets:#{account.id}") do
+        plain_repros = [
+          'Пациент [Pимя] звонит',
+          'Документ [Iинн] готов',
+          'Статус [P🏥] проверен',
+          '{"a":1,"b":2,"c":3} [Pаа]'
+        ]
+
+        plain_repros.each do |raw|
+          out = described_class.redact_payload({ 'content' => raw })['content']
+          expect(out).to eq(raw)
+          expect(out.encoding).to eq(Encoding::UTF_8)
+          expect(out.valid_encoding?).to be(true)
+        end
+
+        json_repro = '{"note":"ok","tag":[Pациент],"patient":{"contact_id":9,"name":"Нурлан Садыков"'
+        masked = described_class.redact_payload({ 'content' => json_repro })['content']
+        expect(masked.valid_encoding?).to be(true)
+        expect(masked).not_to include('Нурлан', 'Садыков')
+        expect(masked).to include('[PII_NAME_')
+      end
+    end
+
+    it 'masks patient names on truncated JSON containing Unicode ellipsis U+2026 in closed strings' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r17-ellipsis-closed:#{account.id}") do
+        closed_ellipsis_repros = [
+          '{"patient":{"note":"Пациент жалуется…","contact_id":9,"name":"Нурлан Садыков"',
+          '{"summary":"Короткий текст…","client_name":"Нурлан Садыков","contact_id":9',
+          '{"note":"Начало… конец","patient":{"contact_id":9,"name":"Нурлан Садыков"',
+          '{"resources":[{"name":"Нурлан Садыков…","role":"contact","extra":"x"',
+          '{"ok":1} {"patient":{"bio":"текст…","name":"Нурлан Садыков"'
+        ]
+
+        closed_ellipsis_repros.each do |raw|
+          out = described_class.redact_payload({ 'content' => raw })['content']
+          expect(out.valid_encoding?).to be(true)
+          expect(out).not_to include('Нурлан', 'Садыков')
+          expect(out).to include('[PII_NAME_')
+        end
+      end
+    end
+
+    it 'masks patient names on truly truncated JSON values ending with Unicode ellipsis at EOF or newline' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r17-ellipsis-eof:#{account.id}") do
+        eof_trunc = described_class.redact_payload(
+          { 'content' => '{"patient":{"contact_id":9,"name":"Нурлан Садыков…' }
+        )['content']
+        expect(eof_trunc).not_to include('Нурлан', 'Садыков')
+        expect(eof_trunc).to end_with('…')
+        expect(eof_trunc).to include('[PII_NAME_')
+
+        nl_trunc = described_class.redact_payload(
+          { 'content' => %({"patient":{"contact_id":9,"name":"Нурлан Садыков…\nnext line) }
+        )['content']
+        expect(nl_trunc).not_to include('Нурлан', 'Садыков')
+        expect(nl_trunc).to include("…\nnext line")
+
+        mid_unclosed = described_class.redact_payload(
+          { 'content' => '{"patient":{"contact_id":9,"name":"Нурлан… Садыков' }
+        )['content']
+        expect(mid_unclosed).not_to include('Нурлан', 'Садыков')
+      end
+    end
+
+    it 'matches Pipecat parity on structured phone trailing punctuation and negative controls' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r17-phones:#{account.id}") do
+        Llm::PiiSessionPseudonymizer.register_clinic_phones!('+77270009999')
+
+        ['7270000137;', '7270000137,', '7270000137/'].each do |raw_phone|
+          res = described_class.redact_payload({ 'phone' => raw_phone })
+          expect(res['phone']).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+        end
+
+        expect(described_class.redact_payload({ 'phone' => '7270000137!!!' })['phone']).to eq('7270000137!!!')
+        expect(described_class.redact_payload({ 'phone' => 'order 7270000137' })['phone']).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+        expect(described_class.redact_payload({ 'phone' => '[PII_PHONE_ABCD1234]' })['phone']).to eq('[PII_PHONE_ABCD1234]')
+        expect(described_class.redact_payload({ 'clinic' => { 'phone' => '7270009999;' } }).dig('clinic', 'phone')).to eq('7270009999;')
+        expect(described_class.redact_payload({ 'order_id' => '7270000137' })['order_id']).to eq('7270000137')
+        expect(described_class.redact_payload({ 'client_phone' => '7270009999;' })['client_phone']).to match(/\A\[PII_PHONE_[0-9A-F]{8}\]\z/)
+      end
+    end
+
+    it 'masks clinic emails inside dict operator_agent_aor containers without poisoning FAQ turns' do
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: "r17-aor-dict:#{account.id}") do
+        Llm::PiiSessionPseudonymizer.register_clinic_emails!('info@clinic.kz')
+
+        dict_aor = described_class.redact_payload({ 'operator_agent_aor' => { 'email' => 'info@clinic.kz' } })
+        expect(dict_aor.dig('operator_agent_aor', 'email')).to match(/\A\[PII_EMAIL_[0-9A-F]{8}\]\z/)
+        expect(described_class.redact_payload({ 'faq' => 'Пишите на info@clinic.kz' })['faq']).to include('info@clinic.kz')
+      end
+    end
+  end
 end

@@ -2029,3 +2029,80 @@ def test_qa_r16_p1_2_p1_3_p1_4_bare_phones_reference_code_curly_quotes_and_aor_e
 
     valid_sip = vault.mask_tool_result({"operator_agent_aor": "sip:agent1@pbx.clinic.kz:5060"})
     assert valid_sip["operator_agent_aor"] == "sip:agent1@pbx.clinic.kz:5060"
+
+
+def test_qa_r17_p0_1_p0_2_brackets_and_ellipsis_truncated_json() -> None:
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r17-p0",
+        public_names=["Алия Нуртаева"],
+    )
+
+    for raw in (
+        "Пациент [Pимя] звонит",
+        "Документ [Iинн] готов",
+        "Статус [P🏥] проверен",
+        '{"a":1,"b":2,"c":3} [Pаа]',
+    ):
+        assert vault.mask_tool_result({"content": raw})["content"] == raw
+
+    tag_json = '{"note":"ok","tag":[Pациент],"patient":{"contact_id":9,"name":"Нурлан Садыков"'
+    masked_tag = vault.mask_tool_result({"content": tag_json})["content"]
+    assert "Нурлан" not in masked_tag and "Садыков" not in masked_tag
+    assert "[PII_NAME_" in masked_tag
+
+    closed_ellipsis_repros = [
+        '{"patient":{"note":"Пациент жалуется…","contact_id":9,"name":"Нурлан Садыков"',
+        '{"summary":"Короткий текст…","client_name":"Нурлан Садыков","contact_id":9',
+        '{"note":"Начало… конец","patient":{"contact_id":9,"name":"Нурлан Садыков"',
+        '{"resources":[{"name":"Нурлан Садыков…","role":"contact","extra":"x"',
+        '{"ok":1} {"patient":{"bio":"текст…","name":"Нурлан Садыков"',
+    ]
+    for raw in closed_ellipsis_repros:
+        out = vault.mask_tool_result({"content": raw})["content"]
+        assert "Нурлан" not in out and "Садыков" not in out, raw
+        assert "[PII_NAME_" in out, raw
+
+    eof_trunc = vault.mask_tool_result(
+        {"content": '{"patient":{"contact_id":9,"name":"Нурлан Садыков…'}
+    )["content"]
+    assert "Нурлан" not in eof_trunc and "Садыков" not in eof_trunc
+    assert eof_trunc.endswith("…")
+    assert "[PII_NAME_" in eof_trunc
+
+    nl_trunc = vault.mask_tool_result(
+        {"content": '{"patient":{"contact_id":9,"name":"Нурлан Садыков…\nnext line'}
+    )["content"]
+    assert "Нурлан" not in nl_trunc and "Садыков" not in nl_trunc
+    assert "…\nnext line" in nl_trunc
+
+    mid_unclosed = vault.mask_tool_result(
+        {"content": '{"patient":{"contact_id":9,"name":"Нурлан… Садыков'}
+    )["content"]
+    assert "Нурлан" not in mid_unclosed and "Садыков" not in mid_unclosed
+
+
+def test_qa_r17_p1_1_structured_phone_trailing_punctuation_parity() -> None:
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r17-p1",
+        public_phones=["+77270009999"],
+    )
+
+    for raw_phone in ("7270000137;", "7270000137,", "7270000137/", " 7270000137; "):
+        res = vault.mask_tool_result({"phone": raw_phone})
+        assert res["phone"].startswith("[PII_PHONE_"), raw_phone
+        assert "7270000137" not in res["phone"]
+
+    assert vault.mask_tool_result({"phone": "7270000137!!!"})["phone"] == "7270000137!!!"
+    assert vault.mask_tool_result({"phone": "order 7270000137"})["phone"].startswith("[PII_PHONE_")
+    assert (
+        vault.mask_tool_result({"phone": "[PII_PHONE_ABCD1234]"})["phone"]
+        == "[PII_PHONE_ABCD1234]"
+    )
+    assert (
+        vault.mask_tool_result({"clinic": {"phone": "7270009999;"}})["clinic"]["phone"]
+        == "7270009999;"
+    )
+    assert vault.mask_tool_result({"order_id": "7270000137"})["order_id"] == "7270000137"
+    assert vault.mask_tool_result({"client_phone": "7270009999;"})["client_phone"].startswith(
+        "[PII_PHONE_"
+    )

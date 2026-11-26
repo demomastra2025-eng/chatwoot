@@ -617,9 +617,9 @@ _JSON_UNESCAPE_MAP = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _SURROGATE_CHAR_PATTERN = re.compile(r"[\ud800-\udfff]")
 _JSON_CTX_OPEN_RE = re.compile(r"[{[]")
 _JSON_CTX_TOKEN_RE = re.compile(r'["{}\[\],]')
-_TRUNCATED_VAL_STOP_RE = re.compile(r'["\\\r\n…]')
+_TRUNCATED_VAL_STOP_RE = re.compile(r'["\\\r\n]')
 _TRUNCATED_ROLES_TOKEN_RE = re.compile(r'["{}\[\]]')
-_PURE_PHONE_VALUE_RE = re.compile(r"^[\s+\d().\u00A0\u202F\u2010-\u2015-]+$")
+_PURE_PHONE_VALUE_RE = re.compile(r"^[\s+\d().\u00A0\u202F\u2010-\u2015-]+[,;/]?$")
 
 
 def _sanitize_surrogates(text: str) -> str:
@@ -1473,22 +1473,37 @@ class VoicePiiSessionVault:
 
         return _sanitize_surrogates(_JSON_STRING_ESCAPE_PATTERN.sub(_replace, raw_content))
 
-    @staticmethod
-    def _scan_truncated_json_value_bounds(text_slice: str, quote_idx: int) -> tuple[int, int]:
+    @classmethod
+    def _scan_truncated_json_value_bounds(cls, text_slice: str, quote_idx: int) -> tuple[int, int]:
         i = quote_idx + 1
         length = len(text_slice)
         while i < length:
             m = _TRUNCATED_VAL_STOP_RE.search(text_slice, i)
             if m is None:
-                return (length, length)
+                return cls._truncated_unclosed_value_bounds(text_slice, quote_idx, length)
             hit = m.start()
             ch = text_slice[hit]
-            if ch in {'"', "…"}:
+            if ch == '"':
                 return (hit, hit + 1)
             if ch in {"\n", "\r"}:
-                return (hit, hit)
+                return cls._truncated_unclosed_value_bounds(text_slice, quote_idx, hit)
             i = hit + 2
-        return (length, length)
+        return cls._truncated_unclosed_value_bounds(text_slice, quote_idx, length)
+
+    @staticmethod
+    def _truncated_unclosed_value_bounds(
+        text_slice: str, quote_idx: int, end_idx: int
+    ) -> tuple[int, int]:
+        ell_idx = end_idx - 1
+        if ell_idx >= quote_idx + 1 and text_slice[ell_idx] == "…":
+            bs = 0
+            j = ell_idx - 1
+            while j > quote_idx and text_slice[j] == "\\":
+                bs += 1
+                j -= 1
+            if not (bs & 1):
+                return (ell_idx, end_idx)
+        return (end_idx, end_idx)
 
     @classmethod
     def _next_truncated_json_string_pair(

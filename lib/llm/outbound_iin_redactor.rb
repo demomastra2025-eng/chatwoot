@@ -299,18 +299,37 @@ module Llm::OutboundIinRedactor
     }
   end
 
+  TRUNCATED_VAL_STOP_RE = /["\\\r\n]/
+  PII_TOKEN_PREFIX_BYTES = '[PII_'.b.freeze
+  IIN_TOKEN_PREFIX_BYTES = '[IIN_'.b.freeze
+
   def scan_truncated_json_value_bounds(slice, quote_byte)
     i = quote_byte + 1
     len = slice.bytesize
-    while i < len && (hit = slice.byteindex(/["\\\r\n]|…/, i))
+    while i < len && (hit = slice.byteindex(TRUNCATED_VAL_STOP_RE, i))
       b = slice.getbyte(hit)
       return [hit, hit + 1] if b == 34
-      return [hit, hit] if b == 10 || b == 13
-      return [hit, hit + 3] unless b == 92
+      return truncated_unclosed_value_bounds(slice, quote_byte, hit) if b == 10 || b == 13
 
       i = next_utf8_boundary(slice, hit + 2)
     end
-    [len, len]
+    truncated_unclosed_value_bounds(slice, quote_byte, len)
+  end
+
+  def truncated_unclosed_value_bounds(slice, quote_byte, end_byte)
+    return [end_byte - 3, end_byte] if trailing_ellipsis_at?(slice, quote_byte, end_byte)
+
+    [end_byte, end_byte]
+  end
+
+  def trailing_ellipsis_at?(slice, quote_byte, end_byte)
+    ell_start = end_byte - 3
+    return false if ell_start < quote_byte + 1
+
+    slice.getbyte(ell_start) == 0xE2 &&
+      slice.getbyte(ell_start + 1) == 0x80 &&
+      slice.getbyte(ell_start + 2) == 0xA6 &&
+      !odd_preceding_backslashes?(slice, ell_start, quote_byte)
   end
 
   def truncated_json_pair_action(full_text, slice, slice_start, pair, ctx)
@@ -668,7 +687,10 @@ module Llm::OutboundIinRedactor
     return false unless text.getbyte(idx) == 91
 
     b1 = text.getbyte(idx + 1)
-    (b1 == 80 || b1 == 73) && text.byteslice(idx, 5).match?(/\A\[(?:PII|IIN)_/)
+    return false unless b1 == 80 || b1 == 73
+
+    raw = text.byteslice(idx, 5)&.b
+    raw == PII_TOKEN_PREFIX_BYTES || raw == IIN_TOKEN_PREFIX_BYTES
   end
 
   def extract_embedded_json_span(text, start_byte)
@@ -809,7 +831,7 @@ module Llm::OutboundIinRedactor
       doctor_resource: child_doctor,
       protocol_skips: context[:protocol_skips],
       depth: context[:depth] + 1,
-      ignore_clinic_emails: context[:ignore_clinic_emails]
+      ignore_clinic_emails: context[:ignore_clinic_emails] || key_norm == 'operator_agent_aor'
     )
   end
 
@@ -1064,6 +1086,7 @@ module Llm::OutboundIinRedactor
                        :redact_embedded_json_text, :collect_embedded_json_segments, :redact_embedded_json_object,
                        :redact_text_with_truncated_json_context, :collect_truncated_json_name_actions,
                        :next_truncated_json_string_pair, :parse_truncated_json_pair_value, :scan_truncated_json_value_bounds,
+                       :truncated_unclosed_value_bounds, :trailing_ellipsis_at?,
                        :truncated_json_pair_action, :truncated_name_key?, :truncated_pair_effective_roles,
                        :build_truncated_name_action, :truncated_patient_name_pair?, :truncated_doctor_name_pair?,
                        :masked_truncated_name_segment, :rebuild_slice_with_actions,

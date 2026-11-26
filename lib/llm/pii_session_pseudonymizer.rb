@@ -887,13 +887,19 @@ module Llm::PiiSessionPseudonymizer
     0
   end
 
+  PURE_PHONE_VALUE_PATTERN = %r{\A[\s+\d().\u00A0\u202F\u2010-\u2015-]+[,;/]?\z}
+
   def phone_like_value?(value, allow_bare_local: false)
     return false unless value.is_a?(String) || value.is_a?(Integer)
 
     raw = value.to_s
     return false if raw.match?(/\[(?:PII|IIN)_/)
 
-    canonical_phone(raw, allow_bare_local: allow_bare_local && !raw.match?(/[[:alpha:]]/)).present?
+    stripped = safe_utf8_text(raw).strip
+    return false if stripped.empty?
+
+    allow_bare = allow_bare_local && (value.is_a?(Integer) || stripped.match?(PURE_PHONE_VALUE_PATTERN))
+    canonical_phone(stripped, allow_bare_local: allow_bare).present?
   end
 
   def email_like_value?(value)
