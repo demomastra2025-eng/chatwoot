@@ -403,5 +403,29 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
       expect(described_class.unanswered_inbound_terminal?(same_id_b)).to be(false)
       expect(described_class.unanswered_inbound_terminal?(blank_id_b)).to be(true)
     end
+
+    it 'does not re-open waiting_for_callback when a newer answered call already resolved the missed call (QA R8 callback safety)' do
+      binding = voice_inbox.telephony_number_binding || create(:telephony_number_binding, account: account, inbox: voice_inbox, provider: 'beeline')
+      base = Time.zone.parse('2026-11-26 06:35:00.000 UTC')
+      missed = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:301:r8-missed', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.seconds, started_at: base + 2.seconds, ended_at: base + 2.5.seconds
+      )
+      create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'completed',
+        external_call_ref: 'beeline:janus:302:r8-newer-answered', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 10.seconds, started_at: base + 10.seconds, answered_at: base + 10.1.seconds, ended_at: base + 15.seconds
+      )
+
+      expect(described_class.resolved_by_newer_answered_call?(missed)).to be(true)
+      expect(described_class.pending_callback_for?(missed)).to be(false)
+      expect(described_class.sync_for_call_session!(missed)).to eq(:noop)
+      expect(described_class.waiting_for_callback?(conversation.reload)).to be(false)
+    end
   end
 end

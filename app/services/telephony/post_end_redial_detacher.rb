@@ -140,13 +140,11 @@ class Telephony::PostEndRedialDetacher
 
     def finalize_entry!(entry)
       return if (session = entry[:session]&.reload).blank?
-      return cleanup_reattached_answered!(session, entry[:target_owner]) if entry[:state] == :reattached_answered
+      return Telephony::PostEndRedialDetacher::Reattacher.finalize!(session, entry) if entry[:state].to_s.start_with?('reattached_')
       return reingest_terminal_redial!(session, entry[:terminal_report]) if entry[:state] == :terminal
 
       broadcast_restored_incoming!(session) if entry[:state] == :ringing
     end
-
-    def cleanup_reattached_answered!(session, target) = Telephony::OverlappingSiblingReconciler.cleanup_suppressed_sibling!(session, target)
 
     def reingest_terminal_redial!(session, report)
       status = Telephony::CallSession.normalize_status(report['status']) || 'no_answer'

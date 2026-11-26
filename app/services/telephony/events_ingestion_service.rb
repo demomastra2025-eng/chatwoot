@@ -2152,7 +2152,7 @@ class Telephony::EventsIngestionService
     end
     data['data']['summary'] = call_session.summary if call_session.summary.present?
     data['data']['duration'] = call_session.duration_seconds if call_session.duration_seconds.present?
-    if Telephony::MissedCallCallbackTracker.unanswered_inbound_terminal?(call_session)
+    if Telephony::MissedCallCallbackTracker.pending_callback_for?(call_session)
       data['data']['waiting_for_callback'] = true
     elsif data['data'].key?('waiting_for_callback') && Telephony::MissedCallCallbackTracker.answered_call?(call_session)
       data['data']['waiting_for_callback'] = false

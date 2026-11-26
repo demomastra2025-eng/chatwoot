@@ -1307,5 +1307,105 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       )
       expect(two_answered_report_summary).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
     end
+
+    def assert_missed_cards_and_callback!(conv, count:, waiting:)
+      missed_cards = conv.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards.size).to eq(count)
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conv)).to be(waiting)
+    end
+
+    def assert_single_missed_redial!(winner, expected_missed_leg, waiting_for_callback: true)
+      expect(two_answered_report_summary).to include(logical_call_count: 2, answered_count: 1, unanswered_count: 1)
+      history = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call
+      expect(history.map(&:id)).to contain_exactly(winner.id, expected_missed_leg.id)
+      conv = expected_missed_leg.reload.conversation&.reload || winner.reload.conversation&.reload
+      assert_missed_cards_and_callback!(conv, count: 1, waiting: waiting_for_callback)
+    end
+
+    def finish_r8_probe!(winner, answer_time:, complete_offset:, key_prefix:)
+      ingest_delayed_completion!(
+        winner,
+        arrived_at: answer_time + complete_offset,
+        actual_ended_at: answer_time + 1.second,
+        event_key: "#{key_prefix}-end",
+        with_usec: true
+      )
+    end
+
+    def run_probe_3a_broadcast_missed!(answer_time:, key_prefix:, complete_offset: 3.seconds)
+      winner = start_answered_call_a!(answer_time, key_prefix)
+      leg_b = report_leg_at(1, "#{key_prefix}-b", at: answer_time + 2.seconds, physical_call_id: "#{key_prefix}-id2")
+      leg_c = report_leg_at(2, "#{key_prefix}-c", at: answer_time + 2.1.seconds, physical_call_id: "#{key_prefix}-id2")
+      reject_redial!(1, leg_b, at: answer_time + 2.116.seconds, with_usec: true)
+      reject_redial!(2, leg_c.reload, at: answer_time + 2.5.seconds, with_usec: true)
+      yield(winner, leg_b.reload, leg_c.reload) if block_given?
+      finish_r8_probe!(winner, answer_time: answer_time, complete_offset: complete_offset, key_prefix: key_prefix)
+      [winner.reload, leg_b.reload, leg_c.reload]
+    end
+
+    def run_probe_3g_delayed_completion!(key_prefix:)
+      winner, leg_b = seed_r7_p1_one!(answer_time: answered_at, key_prefix: key_prefix, leg_b_id: "#{key_prefix}-id2")
+      leg_c = report_leg_at(2, "#{key_prefix}-c", at: answered_at + 2.25.seconds, physical_call_id: "#{key_prefix}-id2")
+      reject_redial!(2, leg_c.reload, at: answered_at + 35.seconds, with_usec: true)
+      yield(winner, leg_b.reload, leg_c.reload) if block_given?
+      finish_r8_probe!(winner, answer_time: answered_at, complete_offset: 40.seconds, key_prefix: key_prefix)
+      [winner.reload, leg_b.reload, leg_c.reload]
+    end
+
+    it 're-attaches detached C into terminal-unanswered B on +44.066s broadcast missed redial (QA R8 Probe 3A)' do
+      winner, leg_b, leg_c = run_probe_3a_broadcast_missed!(answer_time: answered_at, key_prefix: 'r8-3a-long')
+
+      expect(logical_key(leg_c)).to eq(logical_key(leg_b))
+      expect(leg_c).to have_attributes(status: 'no_answer', end_reason: 'remote_hangup')
+      expect(leg_c.metadata.dig('metadata', 'reconciled_group_membership')).to eq('confirmed_physical_id')
+      expect(leg_c.metadata.dig('metadata', 'answered_call_ref')).to be_nil
+      assert_single_missed_redial!(winner, leg_b, waiting_for_callback: true)
+    end
+
+    it 're-attaches detached C into terminal-unanswered B on +2.000s broadcast missed redial (QA R8 Probe 3A-short)' do
+      winner, leg_b, leg_c = run_probe_3a_broadcast_missed!(answer_time: t0 + 2.seconds, key_prefix: 'r8-3a-short')
+
+      expect(logical_key(leg_c)).to eq(logical_key(leg_b))
+      expect(leg_c).to have_attributes(status: 'no_answer', end_reason: 'remote_hangup')
+      assert_single_missed_redial!(winner, leg_b, waiting_for_callback: true)
+    end
+
+    it 're-attaches detached B into terminal-unanswered C when A completes at +40s past OVERLAP_GRACE (QA R8 Probe 3G)' do
+      winner, leg_b, leg_c = run_probe_3g_delayed_completion!(key_prefix: 'r8-3g')
+
+      expect(logical_key(leg_b)).to eq(logical_key(leg_c))
+      expect(leg_b).to have_attributes(status: 'no_answer', end_reason: 'remote_hangup')
+      expect(leg_b.metadata.dig('metadata', 'reconciled_group_membership')).to eq('confirmed_physical_id')
+      assert_single_missed_redial!(winner, leg_c, waiting_for_callback: true)
+    end
+
+    it 'does not re-open waiting_for_callback in Probe 3A when redial E (ID_3) answered before A completes (QA R8 callback)' do
+      leg_e = nil
+      winner, leg_b, leg_c = run_probe_3a_broadcast_missed!(answer_time: answered_at, key_prefix: 'r8-3a-cb', complete_offset: 15.seconds) do
+        leg_e = report_leg_at(2, 'r8-3a-cb-e', at: answered_at + 10.seconds, physical_call_id: 'r8-3a-cb-id3')
+        claim_and_answer_leg!(2, leg_e, at: answered_at + 10.1.seconds)
+        travel_to(answered_at + 12.seconds, with_usec: true) { end_call!(2, leg_e.reload, 'completed') }
+      end
+
+      expect(logical_key(leg_c)).to eq(logical_key(leg_b))
+      expect(two_answered_report_summary).to include(logical_call_count: 3, answered_count: 2, unanswered_count: 1)
+      history = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call
+      expect(history.map(&:id)).to contain_exactly(winner.id, leg_b.id, leg_e.reload.id)
+      assert_missed_cards_and_callback!(leg_b.reload.conversation.reload, count: 1, waiting: false)
+    end
+
+    it 'does not re-open waiting_for_callback in Probe 3G when redial E (ID_3) answered before A completes (QA R8 callback)' do
+      leg_e = nil
+      winner, leg_b, leg_c = run_probe_3g_delayed_completion!(key_prefix: 'r8-3g-cb') do
+        leg_e = report_leg_at(1, 'r8-3g-cb-e', at: answered_at + 37.seconds, physical_call_id: 'r8-3g-cb-id3')
+        claim_and_answer_leg!(1, leg_e, at: answered_at + 37.1.seconds)
+      end
+
+      expect(logical_key(leg_b)).to eq(logical_key(leg_c))
+      expect(two_answered_report_summary).to include(logical_call_count: 3, answered_count: 2, unanswered_count: 1)
+      history = Telephony::LogicalCallHistoryQuery.new(relation: account.telephony_call_sessions, limit: 20).call
+      expect(history.map(&:id)).to contain_exactly(winner.id, leg_c.id, leg_e.reload.id)
+      assert_missed_cards_and_callback!(leg_c.reload.conversation.reload, count: 1, waiting: false)
+    end
   end
 end

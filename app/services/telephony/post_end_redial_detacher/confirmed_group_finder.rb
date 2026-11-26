@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-# Finds an existing active or answered redial group in the same channel/caller
-# scope that already owns a detached group's exact confirmed physical_call_id,
-# and builds confirmed reattachment attributes for already-answered targets.
+# Finds an existing answered, active, or terminal-unanswered redial group in the
+# same channel/caller scope that already owns a detached group's exact confirmed
+# physical_call_id, and orchestrates detaching or confirmed reattachment.
 class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
   LONG_RING_WINDOW = Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW
   PHYSICAL_KEYS = Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS
@@ -19,11 +19,7 @@ class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
 
     def detach_group!(group, owner:, owner_ids: nil)
       target = find(group, owner: owner)
-      if target&.fetch(:type) == :answered
-        return reattach_answered_group!(
-          group, owner: owner, target_owner: target[:session], owner_ids: owner_ids
-        )
-      end
+      return reattach_target_group!(group, owner: owner, target: target, owner_ids: owner_ids) if reattachable_target?(target)
 
       group_key, group_ref = detach_group_identity(group, target&.fetch(:session))
       group.filter_map do |leg|
@@ -38,64 +34,18 @@ class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
       [Telephony::SiblingLegGrouping.standalone_group_key(root), root.external_call_ref]
     end
 
-    def reattach_answered_group!(group, owner:, target_owner:, owner_ids: nil)
-      group_key = Telephony::SiblingLegGrouping.group_key(target_owner)
-      group_ref = Telephony::SiblingLegGrouping.group_ref(target_owner)
-      group.filter_map do |leg|
-        reattach_answered_leg!(leg, owner: owner, target_owner: target_owner, group: { key: group_key, ref: group_ref }, owner_ids: owner_ids)
-      end
-    end
-
-    def reattached_attributes(leg, target_owner:, report:, base_metadata:)
-      {
-        status: reattached_status(leg, report),
-        ended_at: reattached_ended_at(leg, report),
-        ended_by: report&.fetch('ended_by', nil).presence || leg.ended_by || 'caller',
-        end_reason: END_REASON,
-        duration_seconds: 0,
-        metadata: reattached_metadata(leg, target_owner: target_owner, report: report, base_metadata: base_metadata)
-      }
-    end
-
     private
 
-    def reattach_answered_leg!(leg, owner:, target_owner:, group:, owner_ids: nil)
-      leg.lock!
-      return unless Telephony::PostEndRedialDetacher.send(:post_end_redial_candidate?, leg, owner, owner_ids: owner_ids)
-
-      base_meta = Telephony::PostEndRedialDetacher.send(:detached_metadata, leg, owner, group_key: group[:key], group_ref: group[:ref])
-      report = Telephony::PostEndRedialDetacher.send(:extract_terminal_report, leg)
-      leg.update!(reattached_attributes(leg, target_owner: target_owner, report: report, base_metadata: base_meta))
-      { session: leg, state: :reattached_answered, target_owner: target_owner }
+    def reattachable_target?(target)
+      %i[answered terminal_unanswered].include?(target&.fetch(:type, nil))
     end
 
-    def reattached_status(leg, report)
-      return leg.status if report.blank?
-
-      Telephony::CallSession.normalize_status(report['status']) || 'no_answer'
-    end
-
-    def reattached_ended_at(leg, report)
-      parsed = report ? Telephony::PostEndRedialDetacher.send(:parse_interval_time, report['ended_at']) : nil
-      parsed || leg.ended_at || leg.started_at || leg.created_at
-    end
-
-    def reattached_metadata(leg, target_owner:, report:, base_metadata:)
-      route = base_metadata['metadata'].merge(
-        'answered_call_ref' => target_owner.external_call_ref,
-        'reconciled_from_terminal' => report.present?,
-        'reconciled_group_membership' => reattached_membership(leg, target_owner)
-      )
-      orig_reason = report&.fetch('reason', nil).presence
-      route['original_end_reason'] = orig_reason if orig_reason.present? && orig_reason != END_REASON
-      base_metadata.merge('metadata' => route)
-    end
-
-    def reattached_membership(leg, target_owner)
-      if Telephony::OverlappingAnsweredSiblingMatcher.matching_physical_call_id?(leg, target_owner)
-        Telephony::OverlappingSiblingReconciler::CONFIRMED_PHYSICAL_ID_MEMBERSHIP
+    def reattach_target_group!(group, owner:, target:, owner_ids: nil)
+      reattacher = Telephony::PostEndRedialDetacher::Reattacher
+      if target[:type] == :answered
+        reattacher.reattach_answered_group!(group, owner: owner, target_owner: target[:session], owner_ids: owner_ids)
       else
-        Telephony::OverlappingSiblingReconciler::HEURISTIC_MEMBERSHIP
+        reattacher.reattach_terminal_unanswered_group!(group, owner: owner, target_session: target[:session], owner_ids: owner_ids)
       end
     end
 
@@ -132,20 +82,25 @@ class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
     end
 
     def resolve_target(matches, owner:, reference_leg:, phys_id:)
-      owner_key = Telephony::SiblingLegGrouping.group_key(owner)
-      visited = Set.new
-      active_fallback = nil
+      context = { owner: owner, owner_key: Telephony::SiblingLegGrouping.group_key(owner),
+                  reference_leg: reference_leg, phys_id: phys_id, visited: Set.new }
+      fallbacks = {}
 
       matches.each do |candidate|
-        next if visited.include?(candidate.id) || !eligible_candidate?(candidate, owner, owner_key, reference_leg)
+        next unless (target = candidate_target(candidate, context))
+        return target if target[:type] == :answered
 
-        target = inspect_candidate_group(candidate, owner: owner, phys_id: phys_id, visited: visited)
-        return target if target&.fetch(:type) == :answered
-
-        active_fallback ||= target
+        fallbacks[target[:type]] ||= target
       end
 
-      active_fallback
+      fallbacks[:active] || fallbacks[:terminal_unanswered]
+    end
+
+    def candidate_target(candidate, context)
+      return if context[:visited].include?(candidate.id)
+      return unless eligible_candidate?(candidate, context[:owner], context[:owner_key], context[:reference_leg])
+
+      inspect_candidate_group(candidate, owner: context[:owner], phys_id: context[:phys_id], visited: context[:visited])
     end
 
     def inspect_candidate_group(candidate, owner:, phys_id:, visited:)
@@ -153,7 +108,9 @@ class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
       visited.merge(sessions.map(&:id))
       return if sessions.any? { |session| session.id == owner.id }
 
-      answered_target(sessions, phys_id) || active_target(sessions, phys_id)
+      answered_target(sessions, phys_id) ||
+        active_target(sessions, phys_id) ||
+        terminal_unanswered_target(sessions, phys_id)
     end
 
     def answered_target(sessions, phys_id)
@@ -166,6 +123,11 @@ class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
       { type: :active, session: active } if active.present? && confirmed_id_in_group?(sessions, active, phys_id)
     end
 
+    def terminal_unanswered_target(sessions, phys_id)
+      terminal = select_terminal_unanswered_session(sessions)
+      { type: :terminal_unanswered, session: terminal } if terminal.present? && confirmed_id_in_group?(sessions, terminal, phys_id)
+    end
+
     def select_answered_session(sessions)
       sessions.select { |session| Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(session) }
               .max_by { |session| [session.canonical_status == 'in_progress' ? 1 : 0, session.answered_at || Time.zone.at(0), session.id] }
@@ -173,6 +135,17 @@ class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
 
     def select_active_session(sessions)
       sessions.reject(&:terminal?).min_by { |session| [session.started_at || session.created_at || Time.zone.at(0), session.id] }
+    end
+
+    def select_terminal_unanswered_session(sessions)
+      sessions.select { |session| terminal_unanswered_candidate?(session) }
+              .min_by { |session| [session.started_at || session.created_at || Time.zone.at(0), session.id] }
+    end
+
+    def terminal_unanswered_candidate?(session)
+      Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(session) &&
+        session.end_reason.to_s != END_REASON &&
+        !Telephony::OverlappingSiblingReconciler.heuristically_reconciled?(session)
     end
 
     def confirmed_id_in_group?(sessions, owner, phys_id)

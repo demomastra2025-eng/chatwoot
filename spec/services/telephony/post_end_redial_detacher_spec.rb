@@ -263,5 +263,132 @@ RSpec.describe Telephony::PostEndRedialDetacher do
       expect(other_id3.reload.logical_call_key).not_to eq('native-sip-group:r7-leg-c')
       expect(other_id3.logical_call_key).not_to eq(group_key)
     end
+
+    def create_terminal_unanswered_target(ref, physical_call_id:, **overrides)
+      create(
+        :telephony_call_session,
+        {
+          account: account, inbox: inbox, number_binding: binding, provider: 'beeline', direction: 'inbound',
+          status: 'no_answer', end_reason: 'remote_hangup', external_call_ref: ref,
+          from_number: '+77015556677', to_number: '+77085012233',
+          created_at: answered_at + 2.seconds, started_at: answered_at + 2.seconds, ended_at: answered_at + 2.116.seconds,
+          metadata: { 'metadata' => { 'logical_call_key' => "native-sip-group:#{ref}", 'logical_call_group_ref' => ref,
+                                      'physical_call_id' => physical_call_id, 'target_sip_profile_id' => 112 }.compact }
+        }.merge(overrides)
+      )
+    end
+
+    it 're-attaches a detached terminal leg to a terminal-unanswered ID_2 group without duplicating the card (QA R8 P1)' do
+      contact = create(:contact, account: account, phone_number: '+77015556677')
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact)
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      target_b = create_terminal_unanswered_target(
+        'beeline:janus:112:r8-target-b', physical_call_id: 'phys-r8-id-2', conversation: conv, contact: contact
+      )
+      existing_card = create(:message, account: account, inbox: inbox, conversation: conv, content_type: :voice_call,
+                                       source_id: target_b.voice_call_source_id, content_attributes: { data: { status: 'no_answer' } })
+      leg_c = create_suppressed_leg(
+        'beeline:janus:111:r8-detached-c',
+        started_at: answered_at + 2.1.seconds, profile_id: 111, physical_call_id: 'phys-r8-id-2',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic',
+                       'original_end_reason' => 'remote_hangup' }
+      )
+      leg_c.update!(ended_at: answered_at + 2.5.seconds, conversation: conv, contact: contact,
+                    metadata: leg_c.metadata.merge('history_handoff' => { 'group_ref' => owner_ref }))
+      stray_card = create(:message, account: account, inbox: inbox, conversation: conv, content_type: :voice_call,
+                                    source_id: leg_c.voice_call_source_id, content_attributes: { data: { status: 'no_answer' } })
+
+      detached = described_class.detach!(owner)
+      described_class.finalize!(detached)
+
+      expect(detached.first).to include(session: leg_c, state: :reattached_terminal_unanswered, target_session: target_b)
+      expect(leg_c.reload).to have_attributes(
+        status: 'no_answer', end_reason: 'remote_hangup', duration_seconds: 0,
+        logical_call_key: target_b.logical_call_key, logical_call_group_ref: target_b.external_call_ref
+      )
+      expect(leg_c.metadata['metadata']).to include('reconciled_group_membership' => 'confirmed_physical_id')
+      expect(leg_c.metadata.dig('metadata', 'answered_call_ref')).to be_nil
+      expect(leg_c.metadata['history_handoff']).to be_nil
+      expect(conv.reload.messages.voice_calls.pluck(:id)).to eq([existing_card.id])
+      expect(Message.exists?(stray_card.id)).to be(false)
+    end
+
+    it 'emits one missed-call card and callback entry when re-attaching into a terminal-unanswered group with no card yet (QA R8 edge)' do
+      contact = create(:contact, account: account, phone_number: '+77015556677')
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact)
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      target_b = create_terminal_unanswered_target(
+        'beeline:janus:112:r8-nocard-b', physical_call_id: 'phys-r8-nocard', conversation: conv, contact: contact
+      )
+      leg_c = create_suppressed_leg(
+        'beeline:janus:111:r8-nocard-c',
+        started_at: answered_at + 2.1.seconds, profile_id: 111, physical_call_id: 'phys-r8-nocard',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic',
+                       'original_end_reason' => 'remote_hangup' }
+      )
+      leg_c.update!(ended_at: answered_at + 2.5.seconds, conversation: conv, contact: contact)
+
+      detached = described_class.detach!(owner)
+      described_class.finalize!(detached)
+
+      expect(detached.first).to include(session: leg_c, state: :reattached_terminal_unanswered, target_session: target_b)
+      expect(conv.reload.messages.voice_calls.count).to eq(1)
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conv)).to be(true)
+    end
+
+    it 'never cross-attaches terminal-unanswered groups with ID_3, blank, wazo:cdr, janus-server, or other inbox (QA R8 controls)' do
+      other_inbox = create(:inbox, account: account)
+      other_binding = create(:telephony_number_binding, account: account, inbox: other_inbox, provider: 'beeline')
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      t_id3 = create_terminal_unanswered_target('beeline:janus:112:r8-neg-id3', physical_call_id: 'phys-r8-id-3')
+      t_blank = create_terminal_unanswered_target('beeline:janus:113:r8-neg-blank', physical_call_id: nil)
+      t_cdr = create_terminal_unanswered_target('wazo:cdr:r8-neg-cdr', physical_call_id: 'phys-r8-neg-id2')
+      t_srv = create_terminal_unanswered_target('beeline:janus-server:r8-neg-srv', physical_call_id: 'phys-r8-neg-id2')
+      t_inbox = create_terminal_unanswered_target(
+        'beeline:janus:114:r8-neg-inbox', physical_call_id: 'phys-r8-neg-id2', inbox: other_inbox, number_binding: other_binding
+      )
+      leg_c = create_suppressed_leg(
+        'beeline:janus:111:r8-neg-c',
+        started_at: answered_at + 2.1.seconds, profile_id: 111, physical_call_id: 'phys-r8-neg-id2',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic' }
+      )
+      leg_c.update!(ended_at: answered_at + 2.5.seconds)
+
+      detached = described_class.detach!(owner)
+
+      expect(detached.first[:state]).to eq(:terminal)
+      forbidden_keys = [group_key] + [t_id3, t_blank, t_cdr, t_srv, t_inbox].map(&:logical_call_key)
+      expect(forbidden_keys).not_to include(leg_c.reload.logical_call_key)
+    end
+
+    it 'prefers answered over active over terminal-unanswered targets and enforces account isolation (QA R8 tier precedence)' do
+      other_account = create(:account)
+      other_inbox = create(:inbox, account: other_account)
+      owner.update!(metadata: { 'metadata' => { 'logical_call_key' => group_key, 'logical_call_group_ref' => owner_ref } })
+      create_terminal_unanswered_target(
+        'beeline:janus:119:r8-other-acct', physical_call_id: 'phys-r8-tier',
+                                           account: other_account, inbox: other_inbox, number_binding: nil
+      )
+      t_term = create_terminal_unanswered_target('beeline:janus:112:r8-tier-term', physical_call_id: 'phys-r8-tier')
+      leg_c = create_suppressed_leg(
+        'beeline:janus:111:r8-tier-c',
+        started_at: answered_at + 2.1.seconds, profile_id: 111, physical_call_id: 'phys-r8-tier',
+        extra_route: { 'reconciled_from_terminal' => true, 'reconciled_group_membership' => 'heuristic' }
+      )
+      leg_c.update!(ended_at: answered_at + 2.5.seconds)
+
+      expect(Telephony::PostEndRedialDetacher::ConfirmedGroupFinder.find([leg_c], owner: owner)).to eq(type: :terminal_unanswered, session: t_term)
+
+      t_active = create_terminal_unanswered_target(
+        'beeline:janus:113:r8-tier-active', physical_call_id: 'phys-r8-tier', status: 'ringing', end_reason: nil, ended_at: nil
+      )
+      expect(Telephony::PostEndRedialDetacher::ConfirmedGroupFinder.find([leg_c], owner: owner)).to eq(type: :active, session: t_active)
+
+      t_answered = create_terminal_unanswered_target(
+        'beeline:janus:114:r8-tier-ans', physical_call_id: 'phys-r8-tier', status: 'completed', end_reason: nil,
+                                         answered_at: answered_at + 2.3.seconds, ended_at: answered_at + 8.seconds
+      )
+      expect(Telephony::PostEndRedialDetacher::ConfirmedGroupFinder.find([leg_c], owner: owner)).to eq(type: :answered, session: t_answered)
+    end
   end
 end

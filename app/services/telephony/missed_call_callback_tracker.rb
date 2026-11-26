@@ -12,6 +12,14 @@ class Telephony::MissedCallCallbackTracker
       Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session).blank?
     end
 
+    def pending_callback_for?(call_session)
+      unanswered_inbound_terminal?(call_session) && !resolved_by_newer_answered_call?(call_session)
+    end
+
+    def resolved_by_newer_answered_call?(call_session)
+      Telephony::MissedCallCallbackTracker::NewerAnsweredCallChecker.resolved?(call_session)
+    end
+
     def answered_call?(call_session)
       return false if call_session.blank?
       return false if call_session.end_reason.to_s == Telephony::SiblingLegCloser::END_REASON
@@ -168,7 +176,7 @@ class Telephony::MissedCallCallbackTracker
     end
 
     def sync_callback_state!(call_session)
-      if unanswered_inbound_terminal?(call_session)
+      if pending_callback_for?(call_session)
         mark_waiting_for_callback!(call_session)
         :missed_marked
       elsif answered_call?(call_session)
