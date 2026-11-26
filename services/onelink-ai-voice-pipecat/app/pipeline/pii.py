@@ -81,9 +81,33 @@ _PHONE_PATTERNS = (
 _BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
     r"(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)"
 )
+_PHONE_CONTEXT_LOOKBACK_CHARS = 180
+_PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
+    r"\([а-яёәіңғүұқөһa-z ,./'\u2019—–-]{1,80}\)",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_CONTEXT_ABBREV_END_PATTERN = re.compile(
+    r"(?:\A|[\W\d_])(?:тел|tel|no|доп|конт|моб|раб|дом|гор)\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_PHONE_CONTEXT_NON_PHONE_KEYWORD = re.compile(
+    r"(?:\A|[\W\d_])(?:"
+    r"заказ(?:а|у|ом|е|ы|ов)?|договор(?:а|у|ом|е|ы|ов)?|сч[её]т(?:а|у|ом|е|ы|ов)?|"
+    r"артикул(?:а|у|ом|е|ы|ов)?|промокод(?:а|у|ом|е|ы)?|пин-?код(?:а|у|ом|е)?|штрих-?код(?:а|у|ом|е)?|"
+    r"код(?:а|у|ом|е|ы|ов)?|инвойс(?:а|у|ом|е|ы)?|"
+    r"талон(?:а|у|ом|е|ы)?|полис(?:а|у|ом|е|ы)?|квитанци(?:я|и|ю|ей)|накладн(?:ая|ой|ую)|"
+    r"заявк(?:а|и|у|е|ой)|обращени(?:е|я|ю|ем)|карт(?:а|ы|у|е|ой)|"
+    r"брон(?:ь|и|ью|ировани(?:е|я|ю|ем))|билет(?:а|у|ом|е|ы)?|чек(?:а|у|ом|е|и)?|акт(?:а|у|ом|е|ы)?|"
+    r"посылк(?:а|и|у|е|ой)|отправлени(?:е|я|ю|ем)|лицевого|иин|жсн|инн|бин|снилс|"
+    r"order|contract|invoice|article|sku|code|ticket|policy|tracking|receipt|promo|pin|iin|bin|"
+    r"тапсырыс(?:тың|ы)?|шарт(?:тың|ы)?|шот(?:тың|ы)?|түбіртек(?:тің|і)?|өтінім(?:нің|і)?"
+    r")(?:\Z|[\W\d_])",
+    re.IGNORECASE | re.UNICODE,
+)
 _PHONE_CONTEXT_MODIFIER_WORD = (
     r"(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен|"
-    r"заказ|заказа|договор|договора|сч[её]т|сч[её]та|артикул|артикула|код|кода|инвойс|инвойса|"
+    r"заказ|заказа|договор|договора|сч[её]т|сч[её]та|артикул|артикула|промокод|промокода|"
+    r"пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|инвойс|инвойса|"
     r"талон|талона|полис|полиса|квитанция|квитанции|накладная|накладной|заявка|заявки|обращение|обращения|"
     r"карта|карты|бронь|брони|бронирования|билет|билета|чек|чека|акт|акта|посылка|посылки|отправление|отправления|"
     r"лицевого|иин|жсн|инн|бин|снилс|"
@@ -92,8 +116,7 @@ _PHONE_CONTEXT_MODIFIER_WORD = (
     r"(?:[\s:;,—–)-]|\Z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}"
 )
 _PHONE_CONTEXT_MODIFIERS = (
-    rf"(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,6}}"
-    rf"(?:\s+\({_PHONE_CONTEXT_MODIFIER_WORD}(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,3}}\))?"
+    rf"(?:(?:\s*[:—–-])?(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{1,8}})?"
 )
 _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
@@ -105,18 +128,18 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r"кода(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms))?)|"
     r"(?:заказ|договор|сч[её]т|заявка|талон|полис|карта|квитанция|накладная|посылка|бронь|билет|чек|акт|инвойс|"
     r"артикул(?:\s+товара)?|промокод|пин-?код|штрих-?код|иин|жсн|инн|бин|снилс|"
-    r"код(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms)))"
+    r"код(?:\s+(?:подтверждения|проверки|доступа|заказа|товара|активации|брони|записи|клиента|пациента|смс|sms))?)"
     r"(?:\s*(?:№|#))?|"
     r"(?:order|contract|invoice|account|ticket|booking|policy|card|tracking|receipt|reference|case|claim|document|doc|article|id)"
     r"\s+(?:number|no\.?|#|id)|"
     r"(?:order|contract|invoice|ticket|booking|policy|tracking|receipt|reference|article)\s*(?:no\.?|#)|"
     r"(?:order|article|sku|iin|bin)|"
-    r"(?:confirmation|verification|access|order|promo|sms|pin)\s+code|"
+    r"(?:(?:confirmation|verification|access|order|promo|sms|pin)\s+)?code|"
     r"(?:тапсырыс|шарт|шот|өтінім|талон|полис|карта|түбіртек|бронь|билет|чек)\s+нөмір(?:і|ім|іңіз)?|"
     r"тапсырыс|"
     r"артикул(?:ы)?|"
-    r"(?:растау|тапсырыс)\s+код(?:ы)?"
-    r")[\s:;,—–№#-]{0,6}\Z",
+    r"(?:(?:растау|тапсырыс)\s+)?код(?:ы)?"
+    r")[\s:;,—–№#)-]{0,6}\Z",
     re.IGNORECASE | re.UNICODE,
 )
 _PHONE_CONTEXT_PREFIX = re.compile(
@@ -132,13 +155,13 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     rf"запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))\s+номер(?:а|у|ом)?{_PHONE_CONTEXT_MODIFIERS}|"
     r"номер(?:а|у|ом)?\s+(?:"
     rf"(?:телефона|сотового|мобильного|городского|домашнего|рабочего|ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|"
-    rf"(?:для\s+(?:(?:обратной|экстренной)\s+)?(?:связи|звонка|записи|перезвона)|(?:обратной|экстренной)\s+связи)(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,4}}|"
+    rf"(?:для\s+(?:(?:обратной|экстренной)\s+)?(?:связи|звонка|записи|перезвона)|(?:обратной|экстренной)\s+связи){_PHONE_CONTEXT_MODIFIERS}|"
     r"(?:мамы|матери|папы|отца|реб[её]нка|сына|дочери|жены|супруги|мужа|супруга|"
-    rf"родственника|родителя|родителей|опекуна|представителя|абонента)(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,3}}"
+    rf"родственника|родителя|родителей|опекуна|представителя|абонента){_PHONE_CONTEXT_MODIFIERS}"
     r")|"
     r"(?:phone|mobile|cell|contact|telephone|callback|emergency|work|home|office|personal|backup|additional|my|our)"
     rf"\s+number{_PHONE_CONTEXT_MODIFIERS}|"
-    rf"number\s+for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching)(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,3}}|"
+    rf"number\s+for\s+(?:(?:emergency\s+)?contact|callback|calls?|reaching){_PHONE_CONTEXT_MODIFIERS}|"
     rf"тел{_PHONE_CONTEXT_MODIFIERS}|"
     rf"телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)?{_PHONE_CONTEXT_MODIFIERS}|"
     r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)"
@@ -146,9 +169,10 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     r"байланыс(?:\s+үшін)?|"
     r"нөмір(?:ім|іңіз)|"
     r"(?:сотов(?:ый|ого)|мобильн(?:ый|ого)|городск(?:ой|ого)|домашн(?:ий|его)|"
-    r"рабоч(?:ий|его)|контактн(?:ый|ого)|запасн(?:ой|ого)|экстренн(?:ый|ого))"
+    r"рабоч(?:ий|его)|контактн(?:ый|ого)|запасн(?:ой|ого)|экстренн(?:ый|ого)|"
+    r"резервн(?:ый|ого)|дополнительн(?:ый|ого))"
     r"(?:\s+телефон(?:а|у|е)?)?"
-    rf"(?:\s+для\s+(?:(?:обратной|экстренной)\s+)?(?:связи|звонка|записи|перезвона)(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,3}})?|"
+    rf"(?:\s+для\s+(?:(?:обратной|экстренной)\s+)?(?:связи|звонка|записи|перезвона){_PHONE_CONTEXT_MODIFIERS})?|"
     rf"контакт(?:а|ы|ов|ный|ного)?{_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|wa|"
     rf"(?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup)\s+)?(?:tele)?phone{_PHONE_CONTEXT_MODIFIERS}|"
@@ -561,16 +585,39 @@ class VoicePiiSessionVault:
             self._phone_to_token[canonical] = token
         return token
 
-    @staticmethod
-    def _has_phone_context_prefix(prefix: str) -> bool:
-        normalized = re.sub(r"\s", " ", prefix)
-        if _NON_PHONE_CONTEXT_PREFIX.search(normalized):
+    @classmethod
+    def _has_phone_context_prefix(cls, prefix: str) -> bool:
+        normalized = re.sub(r"[^\S\r\n]", " ", prefix)
+        raw_clause = re.split(r"[\r\n;!?]", normalized)[-1]
+        if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause):
             return False
-        return bool(_PHONE_CONTEXT_PREFIX.search(normalized))
+        collapsed = cls._collapse_safe_phone_parentheticals(raw_clause)
+        clause = re.sub(r" {2,}", " ", cls._trim_phone_context_sentences(collapsed))
+        if _NON_PHONE_CONTEXT_PREFIX.search(clause):
+            return False
+        return bool(_PHONE_CONTEXT_PREFIX.search(clause))
+
+    @staticmethod
+    def _collapse_safe_phone_parentheticals(text: str) -> str:
+        return _PHONE_CONTEXT_SAFE_PAREN_PATTERN.sub(
+            lambda m: m.group(0) if _PHONE_CONTEXT_NON_PHONE_KEYWORD.search(m.group(0)) else " ",
+            text,
+        )
+
+    @staticmethod
+    def _trim_phone_context_sentences(clause: str) -> str:
+        if "." not in clause:
+            return clause
+        last_split = -1
+        for m in re.finditer(r"\.", clause):
+            idx = m.start()
+            if not _PHONE_CONTEXT_ABBREV_END_PATTERN.search(clause[:idx]):
+                last_split = idx
+        return clause[last_split + 1 :] if last_split >= 0 else clause
 
     def _replace_contextual_geo_phone(self, match: re.Match[str]) -> str:
         raw = match.group(0)
-        prefix = match.string[max(0, match.start() - 96) : match.start()]
+        prefix = match.string[max(0, match.start() - _PHONE_CONTEXT_LOOKBACK_CHARS) : match.start()]
         if not self._has_phone_context_prefix(prefix):
             return raw
         canonical = f"+7{raw}"

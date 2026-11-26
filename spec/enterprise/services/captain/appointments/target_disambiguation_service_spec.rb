@@ -591,4 +591,129 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Сергеевич', 'Сергеевича', 'Александрович', 'Иванов', 'Иванова')
     end
   end
+
+  describe 'Booker legacy patronymic copied to separate same-name patient when both cards lack patronymic (QA R8 P1 #1)' do
+    let(:booker_no_middle) { create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов') }
+    let(:r8_conversation) { create(:conversation, account: account, contact: booker_no_middle) }
+
+    def create_r8_appointment(patient:, full_name:, hour:, resource:, service:)
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: booker_no_middle,
+        patient_contact: patient,
+        conversation: r8_conversation,
+        resource: resource,
+        service: service,
+        client_name: full_name,
+        client_first_name: nil,
+        client_middle_name: nil,
+        client_last_name: nil,
+        starts_at: 1.day.from_now.change(hour: hour, min: 0),
+        ends_at: 1.day.from_now.change(hour: hour, min: 30)
+      )
+    end
+
+    it 'does not leak booker legacy patronymic onto separate same-name patient (3/2 distinct signatures)' do
+      separate_patient = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      apt_booker = create_r8_appointment(
+        patient: nil, full_name: 'Иван Петрович Иванов', hour: 9, resource: therapist, service: therapy_service
+      )
+      apt_separate = create_r8_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов', hour: 11, resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r8_conversation.inbox, conversation: r8_conversation,
+                       message_type: :incoming, content: 'Отмените запись пожалуйста')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(r8_conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: scope_id, conversation: r8_conversation
+      ) do
+        described_class.new(
+          account: account,
+          conversation: r8_conversation,
+          target_appointment: apt_separate,
+          action_type: :cancel
+        ).perform
+      end
+
+      c_booker = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_booker.id}" }
+      c_separate = captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt_separate.id}" }
+      expect([c_booker, c_separate].map { |c| c['patient_name'].scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([3, 2])
+      expect(c_booker['patient_name']).not_to eq(c_separate['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_booker.id}"]).to include(c_booker['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_separate.id}"]).to include(c_separate['patient_name'])
+      expect(captured[:criteria]["apt_#{apt_separate.id}"]).not_to include(c_booker['patient_name'])
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(5)
+      expect(captured[:input].to_json).not_to include('Иван', 'Петрович', 'Иванов')
+    end
+
+    it 'yields 4 distinct signatures (3/3/3/2) when booker legacy patronymic coexists with distinct separate patronymics' do
+      patient_copied = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      patient_serg = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      patient_alex = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      apt_booker = create_r8_appointment(
+        patient: booker_no_middle, full_name: 'Иван Петрович Иванов', hour: 9, resource: therapist, service: therapy_service
+      )
+      apt_serg = create_r8_appointment(
+        patient: patient_serg, full_name: 'Иван Сергеевич Иванов', hour: 11, resource: pediatrician, service: pediatric_service
+      )
+      apt_alex = create_r8_appointment(
+        patient: patient_alex, full_name: 'Иван Александрович Иванов', hour: 13, resource: therapist, service: therapy_service
+      )
+      apt_copied = create_r8_appointment(
+        patient: patient_copied, full_name: 'Иван Петрович Иванов', hour: 15, resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r8_conversation.inbox, conversation: r8_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Сергеевича Иванова')
+
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(
+          choice: 'ambiguous_need_clarification',
+          confidence: 0.90,
+          model: 'perplexity/pplx-decider-v1.2'
+        )
+      end
+
+      scope_id = Llm::IinTokenVault.conversation_scope_id(r8_conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: scope_id, conversation: r8_conversation
+      ) do
+        described_class.new(
+          account: account,
+          conversation: r8_conversation,
+          target_appointment: apt_serg,
+          action_type: :cancel
+        ).perform
+      end
+
+      appointments = [apt_booker, apt_serg, apt_alex, apt_copied]
+      signatures = appointments.map do |apt|
+        captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt.id}" }['patient_name']
+      end
+      customer_msg = captured[:input]['recent_messages'].reverse.find { |m| m['role'] == 'customer' }
+
+      expect(signatures.map { |sig| sig.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([3, 3, 3, 2])
+      expect(signatures.uniq.size).to eq(4)
+      expect(appointments.zip(signatures).all? { |apt, sig| captured[:criteria]["apt_#{apt.id}"].include?(sig) }).to be(true)
+      expect(customer_msg['text']).to include(signatures[1])
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(11)
+      expect(signatures.all? { |sig| result.clarification_message.include?(sig) }).to be(true)
+      expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Сергеевич', 'Сергеевича', 'Александрович', 'Иванов', 'Иванова')
+    end
+  end
 end

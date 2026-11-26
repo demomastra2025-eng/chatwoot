@@ -77,7 +77,7 @@ module Captain
                  else
                    base_scope.where(conversation_id: conversation.id)
                  end
-        scoped.includes(:resource, :service, :contact, :patient_contact).order(:starts_at, :id).limit(8).to_a
+        @candidates = scoped.includes(:resource, :service, :contact, :patient_contact).order(:starts_at, :id).limit(8).to_a
       end
 
       def request_decision(candidates)
@@ -147,7 +147,25 @@ module Captain
       def booker_name_words(apt)
         return [] unless separate_patient_contact?(apt) && apt.contact.present?
 
-        downcased_name_words(patient_contact_name_parts(apt.contact))
+        card_words = downcased_name_words(patient_contact_name_parts(apt.contact))
+        (card_words + booker_own_appointment_words(apt.contact, card_words)).uniq
+      end
+
+      def booker_own_appointment_words(booker, card_words)
+        return [] if card_words.blank?
+
+        Array(@candidates).flat_map do |cand|
+          next [] unless booker_own_appointment?(cand, booker, card_words)
+
+          cand_words = downcased_name_words(appointment_client_name_parts(cand))
+          strict_name_superset?(cand_words, card_words) ? cand_words : []
+        end
+      end
+
+      def booker_own_appointment?(cand, booker, card_words)
+        return true if cand.patient_contact_id == booker.id
+
+        cand.patient_contact_id.nil? && cand.contact_id == booker.id && card_words.size >= 2
       end
 
       def separate_patient_booker_overlap?(apt, appointment_words, contact_words)
