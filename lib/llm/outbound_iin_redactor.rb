@@ -7,8 +7,9 @@ require_relative 'egress_guard'
 module Llm; end
 
 # Server-side pre-LLM redaction gateway guaranteeing that Kazakhstan 12-digit personal IINs
-# and session-scoped patient PII (FIO + phone numbers) never leave OneLink to external LLM providers
+# and patient PII (contact card FIO, email, and phone numbers) never leave OneLink to external LLM providers
 # (chat completions, tool results, decisions, embeddings, rerank, moderation or transcription prompts).
+# rubocop:disable Metrics/ModuleLength
 module Llm::OutboundIinRedactor
   SCALAR_SKIP_KEYS = %w[
     id tool_call_id call_id model file_data
@@ -17,6 +18,8 @@ module Llm::OutboundIinRedactor
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze
   SENSITIVE_HASH_KEY_PATTERN = /\A(?:(?:medelement_)?iin|client_identifier|иин|жсн)\z/i
   SENSITIVE_PHONE_KEY_PATTERN = /\A(?:phone|phone_number|client_phone|caller_number|from_number|to_number)\z/i
+  SENSITIVE_EMAIL_KEY_PATTERN = /\A(?:email|client_email|patient_email|contact_email)\z/i
+  SENSITIVE_PATIENT_NAME_KEY_PATTERN = /\A(?:client_name|patient_name|client_first_name|client_last_name|client_middle_name)\z/i
 
   module RubyLlmConnectionPatch
     def post(url, payload, &)
@@ -36,20 +39,20 @@ module Llm::OutboundIinRedactor
 
   module_function
 
-  def redaction_enabled?
-    defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
-  end
+  def redaction_enabled? = true
 
   def redact_text(text)
-    return text unless redaction_enabled?
+    return text unless text.is_a?(String) && text.present?
 
     after_iin = Scheduling::IinValidator.tokenize_or_redact_text(text)
-    Llm::PiiSessionPseudonymizer.active? ? Llm::PiiSessionPseudonymizer.mask_text(after_iin) : after_iin
+    if Llm::PiiSessionPseudonymizer.active?
+      Llm::PiiSessionPseudonymizer.mask_text(after_iin)
+    else
+      Llm::PiiSessionPseudonymizer.redact_text_stateless(after_iin, account_id: resolve_account_id)
+    end
   end
 
   def redact_iin_only(value)
-    return value unless redaction_enabled?
-
     case value
     when String then Scheduling::IinValidator.tokenize_or_redact_text(value)
     when Array then value.map { |item| redact_iin_only(item) }
@@ -59,8 +62,6 @@ module Llm::OutboundIinRedactor
   end
 
   def redact_payload(value)
-    return value unless redaction_enabled?
-
     case value
     when String then redact_text(value)
     when Array then value.map { |item| redact_payload(item) }
@@ -92,8 +93,32 @@ module Llm::OutboundIinRedactor
     if sensitive_iin_entry?(key_str, item)
       return Llm::IinTokenVault.active? ? Llm::IinTokenVault.tokenize(item) : Scheduling::IinValidator::REDACTED_PLACEHOLDER
     end
+    return replace_sensitive_phone(item) if sensitive_phone_entry?(key_str, item)
+    return replace_sensitive_email(item) if sensitive_email_entry?(key_str, item)
 
-    Llm::PiiSessionPseudonymizer.tokenize_phone(item.to_s) if sensitive_phone_entry?(key_str, item)
+    replace_sensitive_patient_name(item) if sensitive_patient_name_entry?(key_str, item)
+  end
+
+  def replace_sensitive_phone(item)
+    return item if Llm::PiiSessionPseudonymizer.clinic_phone_value?(item, account_id: resolve_account_id)
+
+    return Llm::PiiSessionPseudonymizer.tokenize_phone(item.to_s) if Llm::PiiSessionPseudonymizer.active?
+
+    Llm::PiiSessionPseudonymizer::REDACTED_PHONE_PLACEHOLDER
+  end
+
+  def replace_sensitive_email(item)
+    return item if Llm::PiiSessionPseudonymizer.clinic_email_value?(item, account_id: resolve_account_id)
+
+    return Llm::PiiSessionPseudonymizer.tokenize_email(item.to_s) if Llm::PiiSessionPseudonymizer.active?
+
+    Llm::PiiSessionPseudonymizer::REDACTED_EMAIL_PLACEHOLDER
+  end
+
+  def replace_sensitive_patient_name(item)
+    return item if Llm::PiiSessionPseudonymizer.clinic_doctor_name?(item, account_id: resolve_account_id)
+
+    Llm::PiiSessionPseudonymizer.active? ? Llm::PiiSessionPseudonymizer.tokenize_name(item.to_s) : Llm::PiiSessionPseudonymizer::REDACTED_PLACEHOLDER
   end
 
   def skip_entry?(key_str, item, binary_media)
@@ -121,9 +146,35 @@ module Llm::OutboundIinRedactor
   end
 
   def sensitive_phone_entry?(key_str, item)
-    Llm::PiiSessionPseudonymizer.active? &&
-      key_str.strip.match?(SENSITIVE_PHONE_KEY_PATTERN) &&
+    key_str.strip.match?(SENSITIVE_PHONE_KEY_PATTERN) &&
       Llm::PiiSessionPseudonymizer.phone_like_value?(item)
+  end
+
+  def sensitive_email_entry?(key_str, item)
+    key_str.strip.match?(SENSITIVE_EMAIL_KEY_PATTERN) &&
+      Llm::PiiSessionPseudonymizer.email_like_value?(item)
+  end
+
+  def sensitive_patient_name_entry?(key_str, item)
+    key_str.strip.match?(SENSITIVE_PATIENT_NAME_KEY_PATTERN) &&
+      item.is_a?(String) && item.strip.present? && item.exclude?('[PII_')
+  end
+
+  def resolve_account_id
+    event_bus_account_id || current_account_id
+  rescue StandardError
+    nil
+  end
+
+  def event_bus_account_id
+    return unless defined?(Llm::EventBus)
+
+    ctx = Llm::EventBus.snapshot_context
+    ctx[:account_id] || ctx['account_id'] if ctx.is_a?(Hash)
+  end
+
+  def current_account_id
+    Current.account&.id if defined?(Current) && Current.respond_to?(:account)
   end
 
   def install!
@@ -132,8 +183,13 @@ module Llm::OutboundIinRedactor
 
     RubyLLM::Connection.prepend(RubyLlmConnectionPatch)
   end
-  private_class_method :redact_hash, :redact_hash_entry, :skip_entry?, :function_call_hash?,
-                       :binary_media_hash?, :sensitive_iin_entry?, :sensitive_phone_entry?
+  private_class_method :redact_hash, :redact_hash_entry, :sensitive_scalar_replacement,
+                       :replace_sensitive_phone, :replace_sensitive_email, :replace_sensitive_patient_name,
+                       :skip_entry?, :function_call_hash?, :binary_media_hash?, :sensitive_iin_entry?,
+                       :sensitive_phone_entry?, :sensitive_email_entry?, :sensitive_patient_name_entry?,
+                       :resolve_account_id, :event_bus_account_id, :current_account_id
 end
+
+# rubocop:enable Metrics/ModuleLength
 
 Llm::OutboundIinRedactor.install!

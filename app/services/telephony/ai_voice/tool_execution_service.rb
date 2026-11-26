@@ -26,7 +26,9 @@ class Telephony::AiVoice::ToolExecutionService
     raise_call_session_terminal! if call_session.terminal?
     mark_execution_started!(event)
     v_scope_id = Llm::IinTokenVault.voice_scope_id(call_session)
-    result = Llm::IinTokenVault.with_scope(account_id: call_session.account_id, scope_id: v_scope_id) do
+    result = Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: call_session.account_id, scope_id: v_scope_id, conversation: call_session.conversation, contact: call_session.contact
+    ) do
       dispatch_with_current_capability!
     end
     if business_failure_result?(result)

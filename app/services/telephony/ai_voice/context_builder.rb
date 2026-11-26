@@ -52,7 +52,9 @@ class Telephony::AiVoice::ContextBuilder
     session = call_session || create_call_session!
     @call_session ||= session
     v_scope_id = Llm::IinTokenVault.voice_scope_id(session)
-    Llm::IinTokenVault.with_scope(account_id: account&.id, scope_id: v_scope_id) do
+    Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: account&.id, scope_id: v_scope_id, conversation: session.conversation, contact: session.contact
+    ) do
       build_voice_context_payload(session)
     end
   end

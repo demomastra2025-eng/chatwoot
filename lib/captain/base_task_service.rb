@@ -48,23 +48,40 @@ class Captain::BaseTaskService
 
     request_context = request_event_context(model)
     Llm::EventBus.with_context(request_context) do
-      blocked_response = moderate_task_input(messages)
-      return blocked_response if blocked_response
-
-      instrumentation_params = build_instrumentation_params(model, messages)
-      instrumentation_method = tools.any? ? :instrument_tool_session : :instrument_llm_call
-
-      response = send(instrumentation_method, instrumentation_params) do
-        execute_ruby_llm_request(model: model, messages: messages, schema: schema, tools: tools)
+      with_task_pii_scope(request_context) do
+        perform_scoped_api_call(model: model, messages: messages, schema: schema, tools: tools, request_id: request_context[:request_id])
       end
-
-      return response if response[:error]
-
-      blocked_response = moderate_task_output(response[:message], messages)
-      return blocked_response if blocked_response
-
-      finalize_task_response(messages, response, request_context[:request_id])
     end
+  end
+
+  def perform_scoped_api_call(model:, messages:, schema:, tools:, request_id:)
+    blocked_response = moderate_task_input(messages)
+    return blocked_response if blocked_response
+
+    instrumentation_method = tools.any? ? :instrument_tool_session : :instrument_llm_call
+    response = send(instrumentation_method, build_instrumentation_params(model, messages)) do
+      execute_ruby_llm_request(model: model, messages: messages, schema: schema, tools: tools)
+    end
+    return response if response[:error]
+
+    response = unmask_task_response(response)
+    blocked_response = moderate_task_output(response[:message], messages)
+    return blocked_response if blocked_response
+
+    finalize_task_response(messages, response, request_id)
+  end
+
+  def with_task_pii_scope(request_context, &)
+    scope_id = Llm::IinTokenVault.conversation_scope_id(conversation) || "task:#{request_context[:request_id]}"
+    Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: account&.id, scope_id: scope_id, conversation: conversation, &
+    )
+  end
+
+  def unmask_task_response(response)
+    return response unless response.is_a?(Hash) && response[:message].present?
+
+    response.merge(message: Scheduling::IinValidator.redact_customer_payload(response[:message]))
   end
 
   def finalize_task_response(messages, response, request_id)

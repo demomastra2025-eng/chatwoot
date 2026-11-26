@@ -484,11 +484,15 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(Llm::PiiSessionPseudonymizer).not_to be_active
   end
 
-  it 'preserves live non-shadow outbound pass-through outside ShadowTraining::DataScope' do
+  it 'enforces outbound DPA phone and IIN redaction outside ShadowTraining::DataScope while keeping unseeded free-text names' do
     sample = 'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН 950412400123.'
     expect(Captain::ShadowTraining::DataScope).not_to be_active
-    expect(Llm::OutboundIinRedactor.redact_text(sample)).to eq(sample)
-    expect(Llm::OutboundIinRedactor.redact_payload({ text: sample })).to eq({ text: sample })
-    expect(Scheduling::IinValidator.tokenize_or_redact_text(sample)).to eq(sample)
+    expect(Llm::OutboundIinRedactor.redact_text(sample)).to eq('Меня зовут Айгерим Ахметова, телефон [ТЕЛЕФОН СКРЫТ], ИИН [ИИН СКРЫТ].')
+    expect(Llm::OutboundIinRedactor.redact_payload({ text: sample })).to eq(
+      { text: 'Меня зовут Айгерим Ахметова, телефон [ТЕЛЕФОН СКРЫТ], ИИН [ИИН СКРЫТ].' }
+    )
+    expect(Scheduling::IinValidator.tokenize_or_redact_text(sample)).to eq(
+      'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН [ИИН СКРЫТ].'
+    )
   end
 end

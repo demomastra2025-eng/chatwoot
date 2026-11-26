@@ -11,7 +11,7 @@ class LlmFormatter::ContactLlmFormatter < LlmFormatter::DefaultLlmFormatter
                   'No notes for this contact'
                 end
 
-    Scheduling::IinValidator.tokenize_or_redact_text(sections.join("\n"))
+    Llm::PiiSessionPseudonymizer.mask_text(Scheduling::IinValidator.tokenize_or_redact_text(sections.join("\n")))
   end
 
   private
@@ -22,9 +22,9 @@ class LlmFormatter::ContactLlmFormatter < LlmFormatter::DefaultLlmFormatter
 
   def build_attributes
     attributes = []
-    attributes << "Name: #{@record.name}"
-    attributes << "Email: #{@record.email}"
-    attributes << "Phone: #{@record.phone_number}"
+    attributes << "Name: #{Llm::PiiSessionPseudonymizer.tokenize_name(@record.name)}"
+    attributes << "Email: #{Llm::PiiSessionPseudonymizer.tokenize_email(@record.email)}"
+    attributes << "Phone: #{Llm::PiiSessionPseudonymizer.tokenize_phone(@record.phone_number)}"
     attributes << "Location: #{@record.location}"
     attributes << "Country Code: #{@record.country_code}"
     @record.account.custom_attribute_definitions.with_attribute_model('contact_attribute').each do |attribute|

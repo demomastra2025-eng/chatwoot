@@ -59,12 +59,10 @@ module Scheduling::IinValidator
   end
 
   def redact_text(text)
-    text
+    transform_iin_text(text, tokenize: false)
   end
 
   def tokenize_or_redact_text(text)
-    return text unless defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
-
     vault_active = defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?
     transform_iin_text(text, tokenize: vault_active)
   end
@@ -73,7 +71,16 @@ module Scheduling::IinValidator
     return text unless text.is_a?(String)
 
     unmasked = defined?(Llm::PiiSessionPseudonymizer) ? Llm::PiiSessionPseudonymizer.unmask_customer_text(text) : text
-    defined?(Llm::IinTokenVault) ? Llm::IinTokenVault.detokenize_text(unmasked) : unmasked
+    resolved = resolve_customer_iin_tokens(unmasked)
+    defined?(Llm::PiiSessionPseudonymizer) ? Llm::PiiSessionPseudonymizer.scrub_technical_placeholders(resolved) : resolved
+  end
+
+  def resolve_customer_iin_tokens(text)
+    return redact_text(text) unless defined?(Llm::IinTokenVault)
+
+    protected_known = Llm::IinTokenVault.active? ? Llm::IinTokenVault.retokenize_known_digits(text) : text
+    detokenized = Llm::IinTokenVault.detokenize_text(redact_text(protected_known))
+    Llm::IinTokenVault.strip_tokens(detokenized, REDACTED_PLACEHOLDER)
   end
 
   def redact_customer_payload(value)
@@ -86,19 +93,42 @@ module Scheduling::IinValidator
   end
 
   def sanitize_identifier(value)
-    value&.to_s
+    return nil if value.nil?
+
+    text = value.to_s
+    text.strip.match?(/\A[\d -]+\z/) && iin_like?(text) ? nil : redact_text(text)
   end
 
   def tokenize_or_sanitize_identifier(value)
-    value&.to_s
+    return nil if value.nil?
+
+    text = value.to_s
+    if text.strip.match?(/\A[\d -]+\z/) && iin_like?(text)
+      return defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active? ? Llm::IinTokenVault.tokenize(text) : nil
+    end
+
+    tokenize_or_redact_text(text)
   end
 
   def sanitize_custom_attributes(attributes)
-    attributes
+    return attributes unless attributes.is_a?(Hash)
+
+    attributes.each_with_object({}) do |(key, val), result|
+      result[key] = sanitize_value(val, tokenize: false) unless sensitive_attribute_key?(key)
+    end
   end
 
   def tokenize_or_sanitize_custom_attributes(attributes)
-    attributes
+    return attributes unless attributes.is_a?(Hash)
+    return sanitize_custom_attributes(attributes) unless defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?
+
+    attributes.each_with_object({}) do |(key, val), result|
+      if sensitive_attribute_key?(key)
+        result[key] = Llm::IinTokenVault.tokenize(val) if iin_like?(val)
+      else
+        result[key] = sanitize_value(val, tokenize: true)
+      end
+    end
   end
 
   def validate!(value)
@@ -169,6 +199,7 @@ module Scheduling::IinValidator
   end
 
   def weighted_checksum(digits, weights) = weights.each_with_index.sum { |weight, index| digits[index] * weight } % 11
-  private_class_method :transform_iin_text, :apply_iin_redactions, :weighted_checksum, :parsed_attributes, :sanitize_value
+  private_class_method :transform_iin_text, :apply_iin_redactions, :weighted_checksum,
+                       :parsed_attributes, :sanitize_value, :resolve_customer_iin_tokens
 end
 # rubocop:enable Metrics/ModuleLength

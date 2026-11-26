@@ -91,6 +91,7 @@ module Captain
         ::Llm::Runtime.decide(
           feature: :appointment_disambiguation,
           account: account,
+          conversation: conversation,
           model: model,
           input: build_state(candidates),
           options: {

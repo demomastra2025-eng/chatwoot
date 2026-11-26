@@ -151,7 +151,7 @@ class Whatsapp::CallTranscriptionService < Llm::BaseAiService # rubocop:disable 
     options = build_transcription_options(temperature, response_format, timestamp_granularities)
     instrument_audio_transcription(observability) do
       Llm::Runtime.transcribe(
-        feature: :audio_transcription, account: account, model: model, input: file_path,
+        feature: :audio_transcription, account: account, conversation: call&.conversation, model: model, input: file_path,
         observability: observability.merge(provider: 'openrouter'), options: options
       )
     end
@@ -192,6 +192,7 @@ class Whatsapp::CallTranscriptionService < Llm::BaseAiService # rubocop:disable 
     Llm::Runtime.chat(
       feature: :audio_transcription,
       account: account,
+      conversation: call&.conversation,
       model: model,
       messages: [{ role: 'user', content: RubyLLM::Content.new(openrouter_transcription_prompt, [provider_file_path]) }],
       observability: observability.merge(provider: 'openrouter'),
@@ -207,6 +208,7 @@ class Whatsapp::CallTranscriptionService < Llm::BaseAiService # rubocop:disable 
     Llm::Runtime.transcribe(
       feature: :audio_transcription,
       account: account,
+      conversation: call&.conversation,
       model: model,
       input: provider_file_path,
       observability: observability.merge(provider: 'openrouter'),

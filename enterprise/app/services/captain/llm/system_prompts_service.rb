@@ -83,11 +83,12 @@ class Captain::Llm::SystemPromptsService
     end
 
     def contact_basic_lines(contact)
+      identifier = Scheduling::IinValidator.tokenize_or_sanitize_identifier(sanitize_attr(contact[:identifier])) if contact[:identifier].present?
       [
-        (["- Name: #{sanitize_attr(contact[:name])}"] if contact[:name].present?),
-        (["- Email: #{sanitize_attr(contact[:email])}"] if contact[:email].present?),
-        (["- Phone: #{sanitize_attr(contact[:phone_number])}"] if contact[:phone_number].present?),
-        (["- Identifier: #{sanitize_attr(contact[:identifier])}"] if contact[:identifier].present?)
+        (["- Name: #{Llm::PiiSessionPseudonymizer.tokenize_name(sanitize_attr(contact[:name]))}"] if contact[:name].present?),
+        (["- Email: #{Llm::PiiSessionPseudonymizer.tokenize_email(sanitize_attr(contact[:email]))}"] if contact[:email].present?),
+        (["- Phone: #{Llm::PiiSessionPseudonymizer.tokenize_phone(sanitize_attr(contact[:phone_number]))}"] if contact[:phone_number].present?),
+        (["- Identifier: #{identifier}"] if identifier.present?)
       ].flatten.compact
     end
 
@@ -95,7 +96,8 @@ class Captain::Llm::SystemPromptsService
       custom = contact[:custom_attributes]
       return [] unless custom.is_a?(Hash)
 
-      custom.filter_map { |key, value| "- #{sanitize_attr(key)}: #{sanitize_attr(value)}" unless value.nil? }
+      sanitized = Scheduling::IinValidator.tokenize_or_sanitize_custom_attributes(custom)
+      sanitized.filter_map { |key, value| "- #{sanitize_attr(key)}: #{sanitize_attr(value)}" unless value.nil? }
     end
 
     # Cap at 200 chars to prevent oversized attribute values from eating context window

@@ -33,7 +33,7 @@ RSpec.describe Llm::OutboundIinRedactor do
 
       expect(sample_payload).to eq(snapshot)
       expect(redacted[:messages][0][:content]).to eq('Карточка пациента: [ИИН СКРЫТ]')
-      expect(redacted[:messages][1][:content][0][:text]).to eq('Мой ИИН [ИИН СКРЫТ] и телефон +7 701 123 45 67')
+      expect(redacted[:messages][1][:content][0][:text]).to eq('Мой ИИН [ИИН СКРЫТ] и телефон [ТЕЛЕФОН СКРЫТ]')
       expect(redacted[:messages][2][:content]).to eq('{"contact":{"name":"Асет","iin":"[ИИН СКРЫТ]","note":"[ИИН СКРЫТ]"}}')
       expect(redacted[:extra]['iin']).to eq('[ИИН СКРЫТ]')
     end

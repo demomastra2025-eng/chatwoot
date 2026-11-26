@@ -25,24 +25,39 @@ class Captain::Copilot::ChatService < Llm::BaseAiService
 
   def generate_response(input)
     Llm::EventBus.with_context(request_event_context) do
-      input_moderation_response = moderate_input_response(input)
-      return input_moderation_response if input_moderation_response
+      with_copilot_pii_scope do
+        input_moderation_response = moderate_input_response(input)
+        return input_moderation_response if input_moderation_response
 
-      @messages << { role: 'user', content: input } if input.present?
-      response = request_chat_completion
+        @messages << { role: 'user', content: input } if input.present?
+        response = unmask_copilot_response(request_chat_completion)
 
-      Rails.logger.debug { "#{self.class.name} Assistant: #{@assistant.id}, Received response #{response}" }
-      Rails.logger.info(
-        "#{self.class.name} Assistant: #{@assistant.id}, Incrementing response usage for account #{@account.id}"
-      )
-      @account.increment_response_usage
-      @account.increment_token_usage(response.dig('usage', 'total_tokens'))
+        Rails.logger.debug { "#{self.class.name} Assistant: #{@assistant.id}, Received response #{response}" }
+        Rails.logger.info(
+          "#{self.class.name} Assistant: #{@assistant.id}, Incrementing response usage for account #{@account.id}"
+        )
+        @account.increment_response_usage
+        @account.increment_token_usage(response.dig('usage', 'total_tokens'))
 
-      response
+        response
+      end
     end
   end
 
   private
+
+  def with_copilot_pii_scope(&)
+    scope_id = Llm::IinTokenVault.conversation_scope_id(@conversation) || "copilot:#{@copilot_thread&.id || @user&.id || 'session'}"
+    Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: @account&.id, scope_id: scope_id, conversation: @conversation, &
+    )
+  end
+
+  def unmask_copilot_response(response)
+    return response unless response.is_a?(Hash) && response['content'].is_a?(String)
+
+    response.merge('content' => Scheduling::IinValidator.redact_customer_text(response['content']))
+  end
 
   def setup_conversation(config)
     @conversation_id = config[:conversation_id]

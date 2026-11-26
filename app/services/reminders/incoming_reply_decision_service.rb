@@ -41,6 +41,7 @@ class Reminders::IncomingReplyDecisionService
     decision = Llm::Runtime.decide(
       feature: :outbound_reply_classification,
       account: account,
+      conversation: conversation,
       model: model,
       input: build_state,
       options: {

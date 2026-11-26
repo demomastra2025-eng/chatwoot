@@ -7,64 +7,61 @@ require_relative 'pii_shadow_auditor'
 module Llm; end
 
 # Reversible, tenant- and conversation-scoped server-side PII pseudonymization vault.
-# Masks patient full names (FIO) and phone numbers into deterministic session tokens
-# ([PII_NAME_XXXXXXXX], [PII_PHONE_XXXXXXXX]) before prompts/payloads leave OneLink,
-# while preserving clinic doctors, services, medical terms, and detokenizing back
-# strictly inside the same (account_id, scope_id) for built-in tools and customer replies.
+# Masks contact card full names (FIO), emails, and free-text/structured phone numbers into deterministic
+# session tokens ([PII_NAME_XXXXXXXX], [PII_PHONE_XXXXXXXX], [PII_EMAIL_XXXXXXXX]) before prompts/payloads
+# leave OneLink, while preserving clinic doctors, services, clinic KB phones/emails, prices, dates, times,
+# and detokenizing back strictly inside the same (account_id, scope_id) for built-in tools and customer replies.
 # rubocop:disable Metrics/ModuleLength, Metrics/CollectionLiteralLength
 module Llm::PiiSessionPseudonymizer
   THREAD_KEY = :llm_pii_session_pseudonymizer_scope
   REDIS_KEY_PREFIX = 'pii_vault:v1'
   REDIS_TTL_SECONDS = 7.days.to_i
   WHITELIST_TTL_SECONDS = 300
-  TOKEN_PATTERN = /\[PII_(NAME|PHONE)_([0-9A-F]{8})\]/
+  TOKEN_PATTERN = /\[PII_(NAME|PHONE|EMAIL)_([0-9A-F]{8})\]/
   REDACTED_PLACEHOLDER = '[СКРЫТО]'
+  REDACTED_PHONE_PLACEHOLDER = '[ТЕЛЕФОН СКРЫТ]'
+  REDACTED_EMAIL_PLACEHOLDER = '[EMAIL СКРЫТ]'
 
-  KZ_CIS_PHONE_PATTERN = /(?<![0-9A-Za-z_])(?:\+7|8)[\s().-]*7\d{2}[\s().-]*\d{3}[\s().-]*\d{2}[\s().-]*\d{2}(?!\d)/
-  INTL_PHONE_PATTERN = /(?<![0-9A-Za-z_])\+(?:996|998|992|993|994|374|375|380|90|971|1|44|49)[\s().-]*(?:\d[\s().-]*){8,12}\d(?!\d)/
+  RAW_TECHNICAL_PLACEHOLDER_PATTERN = /
+    \[(?:REDACTED|IIN|PHONE|EMAIL|NAME|PII(?:_[A-Z0-9_]+)?)\] |
+    \{\{\s*(?:PII_[A-Z0-9_]+|REDACTED|IIN)\s*\}\} |
+    <\s*(?:PII_[A-Z0-9_]+|REDACTED|IIN)\s*>
+  /xi
 
-  CYR_UPPER = 'А-ЯЁӘІҢҒҮҰҚӨҺ'
-  CYR_LOWER = 'а-яёәіңғүұқөһ'
-  CYR_WORD = "[#{CYR_UPPER}][#{CYR_LOWER}]{1,24}(?:-[#{CYR_UPPER}][#{CYR_LOWER}]{1,24})?".freeze
-  CYR_CASED_WORD = "[#{CYR_UPPER}][#{CYR_UPPER}#{CYR_LOWER}]{1,24}(?:-[#{CYR_UPPER}#{CYR_LOWER}]{1,24})?".freeze
-  CYR_ANYCASE_WORD = "[#{CYR_UPPER}#{CYR_LOWER}]{2,24}(?:-[#{CYR_UPPER}#{CYR_LOWER}]{2,24})?".freeze
-  LAT_WORD = '[A-Z][a-z]{1,24}(?:-[A-Z][a-z]{1,24})?'
-  LAT_ANYCASE_WORD = '[A-Za-z]{2,24}(?:-[A-Za-z]{2,24})?'
-
-  SELF_INTRO_CYRILLIC = /
-    (?<![[:alpha:]])
+  PHONE_HSEP = "[ \t\u00A0().\u2010-\u2015-]"
+  KZ_CIS_PHONE_PATTERN = /
+    (?<![0-9A-Za-z_])
     (?:
-      ((?i:меня\s+зовут|менің\s+атым|аты-жөнім|аты-жөні|фио|запишите\s+на\s+имя)\s*[:=-]?\s*)
-      (#{CYR_ANYCASE_WORD}(?:\s+#{CYR_ANYCASE_WORD}){0,2})
-      |
-      ((?i:запишите\s+пациента|пациент(?:ка)?|клиент|емделуші|(?:здравствуйте|привет|сәлеметсіз\s+бе|салеметсиз\s+бе)\s*,?\s*я)\s*[:=-]?\s*)
-      (#{CYR_CASED_WORD}(?:\s+#{CYR_CASED_WORD}){0,2})
+      (?:\+7|8)#{PHONE_HSEP}*[79]\d{2} |
+      7#{PHONE_HSEP}*7\d{2}
     )
-    (?![[:alpha:]])
-  /xu
-
-  SELF_INTRO_LATIN = /
-    (?<![[:alpha:]])
     (?:
-      ((?i:my\s+name\s+is|patient\s+name|full\s+name)\s*[:=-]?\s*)
-      (#{LAT_ANYCASE_WORD}(?:\s+#{LAT_ANYCASE_WORD}){0,2})
-      |
-      ((?i:i\s+am)\s*[:=-]?\s*)
-      (#{LAT_WORD}(?:\s+#{LAT_WORD}){0,2})
+      #{PHONE_HSEP}*\d{3}#{PHONE_HSEP}*\d{2}#{PHONE_HSEP}*\d{2} |
+      \d#{PHONE_HSEP}*\d{2}#{PHONE_HSEP}*\d{2}#{PHONE_HSEP}*\d{2}
     )
-    (?![[:alpha:]])
+    (?!\d)
   /x
-
-  CYRILLIC_FIO_CANDIDATE = /(?<![[:alpha:]\[])(#{CYR_WORD}(?:\s+#{CYR_WORD}){0,3})(?![[:alpha:]\]])/u
-  LATIN_FIO_CANDIDATE = /(?<![[:alpha:]\[])(#{LAT_WORD}(?:\s+#{LAT_WORD}){0,3})(?![[:alpha:]\]])/
-
-  SURNAME_OR_PATRONYMIC_CYR = /
-    (?:ова|ева|ёва|ина|ов|ев|ёв|ин|ская|ский|цкая|цкий|кызы|қызы|улы|ұлы|
-       ович|евич|овна|евна|ична|тегі|оглы|угли|ко|дзе|швили|ян)
-    (?:а|у|ом|е|ой|ей|ым|ім|ға|ге|қа|ке|дан|ден|тан|тен)?\z
-  /xiu
-
-  SURNAME_OR_PATRONYMIC_LAT = /(?:ova|eva|ina|ov|ev|uly|kyzy|ovich|evna|skaya|skiy)\z/i
+  KZ_LOCAL_TEN_DIGIT_PHONE_PATTERN = /
+    (?<![0-9A-Za-z_+])
+    \(?(?:70[0125678]|747|75[01]|76[0-4]|77[15678])\)?
+    [ \t\u00A0.\u2010-\u2015-]*\d{3}
+    [ \t\u00A0.\u2010-\u2015-]*\d{2}
+    [ \t\u00A0.\u2010-\u2015-]*\d{2}
+    (?!\d)
+  /x
+  INTL_PHONE_PATTERN = /
+    (?<![0-9A-Za-z_])
+    \+(?:996|998|992|993|994|374|375|380|90|971|1|44|49)
+    #{PHONE_HSEP}*(?:\d#{PHONE_HSEP}*){8,12}\d
+    (?!\d)
+  /x
+  ALL_PHONE_PATTERNS = [KZ_CIS_PHONE_PATTERN, INTL_PHONE_PATTERN, KZ_LOCAL_TEN_DIGIT_PHONE_PATTERN].freeze
+  EMAIL_PATTERN = /
+    (?<![A-Za-z0-9_%+-])
+    [A-Za-z0-9_%+-][A-Za-z0-9._%+-]*
+    @[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}
+    (?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])
+  /x
 
   DOCTOR_CONTEXT_SUFFIX = /
     (?:\A|[^[:alpha:]])
@@ -110,14 +107,24 @@ module Llm::PiiSessionPseudonymizer
 
   @whitelist_cache = {}
   @whitelist_mutex = Mutex.new
+  @seeded_pattern_cache = {}.freeze
 
   module_function
 
   def current_scope = Thread.current[THREAD_KEY]
   def active? = current_scope.present?
+  def redaction_enabled? = true
 
   def clear_whitelist_cache!
     @whitelist_mutex.synchronize { @whitelist_cache.clear }
+  end
+
+  def with_session_scope(account_id:, scope_id:, conversation: nil, contact: nil, &)
+    return yield if account_id.blank? || scope_id.blank?
+
+    Llm::IinTokenVault.with_scope(account_id: account_id, scope_id: scope_id) do
+      with_scope(account_id: account_id, scope_id: scope_id, conversation: conversation, contact: contact, &)
+    end
   end
 
   def with_scope(account_id:, scope_id:, conversation: nil, contact: nil, &)
@@ -153,7 +160,10 @@ module Llm::PiiSessionPseudonymizer
       memory: scope[:memory].dup,
       whitelist: scope[:whitelist],
       seeded_names: scope[:seeded_names].dup,
-      seeded_phones: scope[:seeded_phones].dup
+      seeded_phones: scope[:seeded_phones].dup,
+      seeded_emails: scope[:seeded_emails].dup,
+      clinic_phones: scope[:clinic_phones].dup,
+      clinic_emails: scope[:clinic_emails].dup
     }
   end
 
@@ -161,54 +171,76 @@ module Llm::PiiSessionPseudonymizer
     return yield if snapshot.blank?
 
     previous = Thread.current[THREAD_KEY]
-    Thread.current[THREAD_KEY] = {
-      account_id: snapshot[:account_id],
-      scope_id: snapshot[:scope_id],
-      memory: snapshot[:memory].dup,
-      whitelist: snapshot[:whitelist] || empty_whitelist,
-      seeded_names: Array(snapshot[:seeded_names]).dup,
-      seeded_phones: Array(snapshot[:seeded_phones]).dup
-    }
+    Thread.current[THREAD_KEY] = restore_scope_from_snapshot(snapshot)
     yield
   ensure
     Thread.current[THREAD_KEY] = previous if snapshot.present?
   end
 
-  def redaction_enabled?
-    defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
+  def register_clinic_phones!(text)
+    return unless active? && text.is_a?(String) && text.present?
+
+    scope = current_scope
+    extract_canonical_phones(text).each { |phone| scope[:clinic_phones] << phone }
+  end
+
+  def register_clinic_emails!(text)
+    return unless active? && text.is_a?(String) && text.present?
+
+    scope = current_scope
+    extract_canonical_emails(text).each { |email| scope[:clinic_emails] << email }
+  end
+
+  def register_clinic_contacts!(text)
+    register_clinic_phones!(text)
+    register_clinic_emails!(text)
   end
 
   def tokenize_name(raw_value)
-    return raw_value unless redaction_enabled?
-
     cleaned = raw_value.to_s.squish
-    return raw_value if !active? || cleaned.blank?
+    return raw_value if !active? || cleaned.blank? || IGNORED_CONTACT_NAMES.include?(cleaned.downcase)
+    return raw_value if cleaned.include?('[PII_') || cleaned.include?('[IIN_')
 
     register_token('NAME', normalize_name_key(cleaned), cleaned)
   end
 
   def tokenize_phone(raw_value)
-    return raw_value unless redaction_enabled?
-
     cleaned = raw_value.to_s.strip
-    return raw_value if !active? || cleaned.blank?
+    return raw_value if !active? || cleaned.blank? || cleaned.include?('[PII_')
 
     canonical = canonical_phone(cleaned)
-    return raw_value if canonical.blank?
+    return raw_value if canonical.blank? || clinic_phone?(current_scope, canonical)
 
     register_token('PHONE', canonical, canonical)
   end
 
+  def tokenize_email(raw_value)
+    cleaned = raw_value.to_s.strip
+    return raw_value if !active? || cleaned.blank? || cleaned.include?('[PII_')
+
+    canonical = canonical_email(cleaned)
+    return raw_value if canonical.blank? || clinic_email?(current_scope, canonical)
+
+    register_token('EMAIL', canonical, canonical)
+  end
+
   def mask_text(text)
-    return text unless redaction_enabled? && active? && text.is_a?(String) && text.present?
+    return text unless active? && text.is_a?(String) && text.present?
 
     scope = current_scope
     out = mask_phones(text, scope)
-    out = mask_seeded_names(out, scope)
-    out = mask_self_introductions(out, scope)
-    masked = mask_fio_phrases(out, scope)
+    out = mask_emails(out, scope)
+    masked = mask_seeded_names(out, scope)
     Llm::PiiShadowAuditor.record_mask_pass!(text, masked, account_id: scope[:account_id]) if defined?(Llm::PiiShadowAuditor)
     masked
+  end
+
+  def redact_text_stateless(text, account_id: nil)
+    return text unless text.is_a?(String) && text.present?
+
+    whitelist = account_id.present? ? clinic_whitelist_for(account_id.to_i) : empty_whitelist
+    out = replace_phones(text, whitelist[:clinic_phones]) { REDACTED_PHONE_PLACEHOLDER }
+    replace_emails(out, whitelist[:clinic_emails]) { REDACTED_EMAIL_PLACEHOLDER }
   end
 
   def unmask_text(text)
@@ -224,11 +256,20 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def unmask_customer_text(text)
-    return strip_tokens(text) unless active?
-    return text unless text.is_a?(String) && text.include?('[PII_')
+    return text unless text.is_a?(String)
 
-    unmasked = unmask_text(text)
-    strip_tokens(unmasked)
+    unmasked = active? && text.include?('[PII_') ? unmask_text(text) : text
+    stripped = strip_tokens(unmasked, REDACTED_PLACEHOLDER)
+    scrub_technical_placeholders(stripped)
+  end
+
+  def scrub_technical_placeholders(text)
+    return text unless text.is_a?(String) && text.match?(RAW_TECHNICAL_PLACEHOLDER_PATTERN)
+
+    text.gsub(RAW_TECHNICAL_PLACEHOLDER_PATTERN, '')
+        .gsub(/[ \t]{2,}/, ' ')
+        .gsub(/[ \t]+([,.;:!?])/, '\1')
+        .strip
   end
 
   def unmask_deep(value)
@@ -263,6 +304,54 @@ module Llm::PiiSessionPseudonymizer
     canonical_phone(value.to_s).present?
   end
 
+  def email_like_value?(value)
+    value.is_a?(String) && canonical_email(value).present?
+  end
+
+  def clinic_phone_value?(value, account_id: nil)
+    canonical = canonical_phone(value.to_s)
+    return false if canonical.blank?
+    return clinic_phone?(current_scope, canonical) if active?
+
+    account_id.present? && clinic_whitelist_for(account_id.to_i)[:clinic_phones].include?(canonical)
+  end
+
+  def clinic_email_value?(value, account_id: nil)
+    canonical = canonical_email(value.to_s)
+    return false if canonical.blank?
+    return clinic_email?(current_scope, canonical) if active?
+
+    account_id.present? && clinic_whitelist_for(account_id.to_i)[:clinic_emails].include?(canonical)
+  end
+
+  def clinic_doctor_name?(value, account_id: nil)
+    words = value.to_s.scan(/[[:alpha:]-]{2,}/)
+    return false if words.empty?
+
+    whitelist = if active?
+                  current_scope[:whitelist]
+                elsif account_id.present?
+                  clinic_whitelist_for(account_id.to_i)
+                else
+                  empty_whitelist
+                end
+    matches_clinic_doctor?(words, whitelist)
+  end
+
+  def restore_scope_from_snapshot(snapshot)
+    {
+      account_id: snapshot[:account_id],
+      scope_id: snapshot[:scope_id],
+      memory: snapshot[:memory].dup,
+      whitelist: snapshot[:whitelist] || empty_whitelist,
+      seeded_names: Array(snapshot[:seeded_names]).dup,
+      seeded_phones: Array(snapshot[:seeded_phones]).dup,
+      seeded_emails: Array(snapshot[:seeded_emails]).dup,
+      clinic_phones: Set.new(snapshot[:clinic_phones]),
+      clinic_emails: Set.new(snapshot[:clinic_emails])
+    }
+  end
+
   def build_scope(account_id:, scope_id:, conversation:, contact:)
     scope = {
       account_id: account_id,
@@ -270,7 +359,10 @@ module Llm::PiiSessionPseudonymizer
       memory: {},
       whitelist: clinic_whitelist_for(account_id),
       seeded_names: [],
-      seeded_phones: []
+      seeded_phones: [],
+      seeded_emails: [],
+      clinic_phones: Set.new,
+      clinic_emails: Set.new
     }
     seed_scope!(scope, conversation: conversation, contact: contact)
     scope
@@ -285,16 +377,18 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def seed_contacts_list!(scope, raw_contacts)
-    raw_contacts.compact.uniq(&:id).each { |item| seed_contact!(scope, item) }
+    raw_contacts.compact.uniq { |item| item.try(:id) || item.object_id }.each { |item| seed_contact!(scope, item) }
   end
 
   def finalize_seeded_lists!(scope)
     scope[:seeded_names] = scope[:seeded_names].uniq.sort_by { |n| -n.length }
     scope[:seeded_phones] = scope[:seeded_phones].uniq.sort_by { |p| -p.length }
+    scope[:seeded_emails] = scope[:seeded_emails].uniq.sort_by { |e| -e.length }
   end
 
   def seed_contact!(scope, contact)
     seed_contact_phones!(scope, contact)
+    seed_contact_emails!(scope, contact)
     seed_contact_names!(scope, contact)
   end
 
@@ -306,10 +400,17 @@ module Llm::PiiSessionPseudonymizer
     ContactPhone.where(contact_id: contact.id).pluck(:phone_number).each { |p| seed_phone_candidate!(scope, p) }
   end
 
+  def seed_contact_emails!(scope, contact)
+    seed_email_candidate!(scope, contact.try(:email))
+  end
+
   def seed_contact_names!(scope, contact)
     parts = extract_contact_name_parts(contact)
     contact_name_variants(parts).each { |phrase| seed_name_candidate!(scope, phrase, allow_single: true) }
-    parts.each_value { |part| seed_name_candidate!(scope, part, allow_single: true) }
+    parts.each_value do |part|
+      seed_name_candidate!(scope, part, allow_single: true)
+      part.scan(/[[:alpha:]-]+/).each { |word| seed_name_candidate!(scope, word, allow_single: true) }
+    end
   end
 
   def extract_contact_name_parts(contact)
@@ -347,12 +448,20 @@ module Llm::PiiSessionPseudonymizer
 
   def seed_phone_candidate!(scope, raw_phone)
     canonical = canonical_phone(raw_phone)
-    return if canonical.blank?
+    return if canonical.blank? || clinic_phone?(scope, canonical)
 
     register_in_scope(scope, 'PHONE', canonical, canonical)
     scope[:seeded_phones] << canonical
     raw_clean = raw_phone.to_s.strip
     scope[:seeded_phones] << raw_clean if raw_clean.length >= 10
+  end
+
+  def seed_email_candidate!(scope, raw_email)
+    canonical = canonical_email(raw_email)
+    return if canonical.blank? || clinic_email?(scope, canonical)
+
+    register_in_scope(scope, 'EMAIL', canonical, canonical)
+    scope[:seeded_emails] << canonical
   end
 
   def seed_name_candidate!(scope, raw_name, allow_single: false)
@@ -379,7 +488,7 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def seedable_single_word?(word, whitelist)
-    word.length >= 3 && !stopword_or_service_word?(word, whitelist)
+    word.length >= 3 && !stopword_or_service_word?(word, whitelist) && !whitelisted_word?(word, whitelist)
   end
 
   def mask_phones(text, scope)
@@ -387,16 +496,39 @@ module Llm::PiiSessionPseudonymizer
     scope[:seeded_phones].each do |seeded_phone|
       next unless out.include?(seeded_phone)
 
-      token = register_in_scope(scope, 'PHONE', canonical_phone(seeded_phone), canonical_phone(seeded_phone))
+      canonical = canonical_phone(seeded_phone)
+      next if canonical.blank? || clinic_phone?(scope, canonical)
+
+      token = register_in_scope(scope, 'PHONE', canonical, canonical)
       out.gsub!(/(?<!\d)#{Regexp.escape(seeded_phone)}(?!\d)/, token)
     end
-    [KZ_CIS_PHONE_PATTERN, INTL_PHONE_PATTERN].each do |pattern|
-      out.gsub!(pattern) do |match|
+    replace_phones(out, all_clinic_phones(scope)) { |canonical| register_in_scope(scope, 'PHONE', canonical, canonical) }
+  end
+
+  def replace_phones(text, clinic_phones)
+    ALL_PHONE_PATTERNS.reduce(text) do |acc, pattern|
+      acc.gsub(pattern) do |match|
         canonical = canonical_phone(match)
-        canonical.present? ? register_in_scope(scope, 'PHONE', canonical, canonical) : match
+        next match if canonical.blank? || clinic_phones.include?(canonical)
+
+        yield(canonical)
       end
     end
-    out
+  end
+
+  def mask_emails(text, scope)
+    replace_emails(text, all_clinic_emails(scope)) { |canonical| register_in_scope(scope, 'EMAIL', canonical, canonical) }
+  end
+
+  def replace_emails(text, clinic_emails)
+    return text unless text.include?('@')
+
+    text.gsub(EMAIL_PATTERN) do |match|
+      canonical = canonical_email(match)
+      next match if canonical.blank? || clinic_emails.include?(canonical)
+
+      yield(canonical)
+    end
   end
 
   def mask_seeded_names(text, scope)
@@ -408,8 +540,8 @@ module Llm::PiiSessionPseudonymizer
       next unless out.match?(pattern)
 
       out = out.gsub(pattern) do |matched|
-        prefix = Regexp.last_match.pre_match.last(32)
-        if doctor_context?(prefix)
+        m = Regexp.last_match
+        if doctor_context?(m.pre_match.last(32)) || part_of_clinic_doctor_mention?(m.pre_match, matched, m.post_match, scope[:whitelist])
           matched
         else
           register_in_scope(scope, 'NAME', normalize_name_key(seeded), seeded)
@@ -418,9 +550,6 @@ module Llm::PiiSessionPseudonymizer
     end
     out
   end
-
-  # Ephemeral patterns are scoped only to the active thread scope; no global plaintext cache is kept.
-  @seeded_pattern_cache = {}.freeze
 
   def seeded_name_pattern(seeded)
     words = seeded.scan(/[[:alpha:]-]+/)
@@ -431,94 +560,17 @@ module Llm::PiiSessionPseudonymizer
         stem = Llm::PiiNameLexicon.stem_word(normalize_word(w))
         stem.length >= 3 ? "#{Regexp.escape(stem)}[[:alpha:]]{0,4}" : Regexp.escape(w)
       end
-      /(?<![[:alpha:]\[])#{flex_parts.join('\s+')}(?![[:alpha:]\]])/iu
+      /(?<![[:alpha:]\[])#{flex_parts.join('[ \t\u00A0]+')}(?![[:alpha:]\]])/iu
     end
   end
 
-  def mask_self_introductions(text, scope)
-    out = replace_self_intro_pattern(text, SELF_INTRO_CYRILLIC, scope)
-    replace_self_intro_pattern(out, SELF_INTRO_LATIN, scope)
-  end
+  def part_of_clinic_doctor_mention?(pre_match, matched, post_match, whitelist)
+    return false unless whitelist.is_a?(Hash) && whitelist[:doctor_sets].present?
 
-  def replace_self_intro_pattern(text, pattern, scope)
-    text.gsub(pattern) do |full|
-      prefix = Regexp.last_match(1) || Regexp.last_match(3)
-      captured_name = Regexp.last_match(2) || Regexp.last_match(4)
-      words = captured_name.to_s.split(/\s+/)
-      lead, core, tail = trim_boundary_stopwords(words, scope[:whitelist])
-      if core.empty? || lead.any?
-        full
-      else
-        core_str = core.join(' ')
-        tail_str = tail.empty? ? '' : " #{tail.join(' ')}"
-        "#{prefix}#{register_in_scope(scope, 'NAME', normalize_name_key(core_str), core_str)}#{tail_str}"
-      end
-    end
-  end
-
-  def mask_fio_phrases(text, scope)
-    out = text.gsub(CYRILLIC_FIO_CANDIDATE) do |phrase|
-      replace_fio_candidate(phrase, Regexp.last_match.pre_match.last(32), scope, SURNAME_OR_PATRONYMIC_CYR)
-    end
-
-    out.gsub(LATIN_FIO_CANDIDATE) do |phrase|
-      replace_fio_candidate(phrase, Regexp.last_match.pre_match.last(32), scope, SURNAME_OR_PATRONYMIC_LAT)
-    end
-  end
-
-  def replace_fio_candidate(phrase, prefix, scope, suffix_pattern)
-    whitelist = scope[:whitelist]
-    words = phrase.split(/\s+/)
-    lead, core, tail = trim_boundary_stopwords(words, whitelist)
-    return phrase if core.empty?
-
-    eff_prefix = lead.empty? ? prefix : "#{prefix}#{lead.join(' ')} ".last(32)
-    core_phrase = core.join(' ')
-    return phrase unless valid_fio_phrase?(core_phrase, eff_prefix, whitelist, suffix_pattern)
-
-    token = register_in_scope(scope, 'NAME', normalize_name_key(core_phrase), core_phrase)
-    lead_str = lead.empty? ? '' : "#{lead.join(' ')} "
-    tail_str = tail.empty? ? '' : " #{tail.join(' ')}"
-    "#{lead_str}#{token}#{tail_str}"
-  end
-
-  def trim_boundary_stopwords(words, whitelist)
-    idx_start = 0
-    idx_start += 1 while idx_start < words.size && stopword_or_service_word?(words[idx_start], whitelist)
-    idx_end = words.size - 1
-    idx_end -= 1 while idx_end >= idx_start && stopword_or_service_word?(words[idx_end], whitelist)
-    return [words, [], []] if idx_start > idx_end
-
-    [words[0...idx_start], words[idx_start..idx_end], words[(idx_end + 1)..] || []]
-  end
-
-  def valid_fio_phrase?(phrase, prefix, whitelist, suffix_pattern)
-    return false if doctor_context?(prefix)
-
-    words = phrase.split(/\s+/)
-    return valid_single_person_word?(words.first, whitelist) if words.one?
-
-    valid_multiword_fio?(words, whitelist, suffix_pattern)
-  end
-
-  def valid_multiword_fio?(words, whitelist, suffix_pattern)
-    return false unless words.size.between?(2, 3)
-    return false if words.any? { |w| stopword_or_service_word?(w, whitelist) }
-    return false if matches_clinic_doctor?(words, whitelist)
-
-    multiword_person_match?(words, suffix_pattern)
-  end
-
-  def multiword_person_match?(words, suffix_pattern)
-    return words.all? { |w| Llm::PiiNameLexicon.known_person_name_word?(w) } unless words.any? { |w| w.match?(suffix_pattern) }
-
-    words.count { |w| w.match?(suffix_pattern) || Llm::PiiNameLexicon.known_person_name_word?(w) } >= words.size - 1
-  end
-
-  def valid_single_person_word?(word, whitelist)
-    return false if whitelisted_word?(word, whitelist)
-
-    Llm::PiiNameLexicon.unambiguous_single_name?(word, stopwords: STATIC_STOPWORDS)
+    before_words = pre_match.to_s.split(/[\r\n,.!?;:()\[\]{}]+/).last.to_s.scan(/[[:alpha:]-]{2,}/).last(2)
+    matched_words = matched.to_s.scan(/[[:alpha:]-]{2,}/)
+    after_words = post_match.to_s.split(/[\r\n,.!?;:()\[\]{}]+/).first.to_s.scan(/[[:alpha:]-]{2,}/).first(2)
+    matches_clinic_doctor?(before_words + matched_words + after_words, whitelist)
   end
 
   def doctor_context?(prefix)
@@ -555,8 +607,32 @@ module Llm::PiiSessionPseudonymizer
     set.present? && (set.include?(norm) || set.include?(word_stem(norm)))
   end
 
+  def all_clinic_phones(scope)
+    base = scope[:whitelist][:clinic_phones]
+    scope[:clinic_phones].empty? ? base : (base | scope[:clinic_phones])
+  end
+
+  def all_clinic_emails(scope)
+    base = scope[:whitelist][:clinic_emails]
+    scope[:clinic_emails].empty? ? base : (base | scope[:clinic_emails])
+  end
+
+  def clinic_phone?(scope, canonical)
+    scope[:clinic_phones].include?(canonical) || scope[:whitelist][:clinic_phones].include?(canonical)
+  end
+
+  def clinic_email?(scope, canonical)
+    scope[:clinic_emails].include?(canonical) || scope[:whitelist][:clinic_emails].include?(canonical)
+  end
+
   def empty_whitelist
-    { service_words: Set.new.freeze, doctor_sets: [].freeze, all_words: Set.new.freeze }.freeze
+    {
+      service_words: Set.new.freeze,
+      doctor_sets: [].freeze,
+      all_words: Set.new.freeze,
+      clinic_phones: Set.new.freeze,
+      clinic_emails: Set.new.freeze
+    }.freeze
   end
 
   def clinic_whitelist_for(account_id)
@@ -580,7 +656,83 @@ module Llm::PiiSessionPseudonymizer
     fetch_clinic_non_doctor_names(account_id).each { |entry| add_whitelist_words!(service_words, entry) }
     doctor_sets = build_doctor_whitelist_sets(account_id)
     all_words = (service_words + doctor_sets.flat_map { |d| d[:terms].to_a }).to_set
-    { service_words: service_words.freeze, doctor_sets: doctor_sets.freeze, all_words: all_words.freeze }.freeze
+    clinic_phones, clinic_emails = extract_clinic_contacts(account_id)
+    {
+      service_words: service_words.freeze,
+      doctor_sets: doctor_sets.freeze,
+      all_words: all_words.freeze,
+      clinic_phones: clinic_phones.freeze,
+      clinic_emails: clinic_emails.freeze
+    }.freeze
+  end
+
+  def extract_clinic_contacts(account_id)
+    phones = Set.new
+    emails = Set.new
+    fetch_clinic_contact_texts(account_id).each do |chunk|
+      extract_canonical_phones(chunk).each { |p| phones << p }
+      extract_canonical_emails(chunk).each { |e| emails << e }
+    end
+    [phones, emails]
+  end
+
+  def fetch_clinic_contact_texts(account_id)
+    texts = []
+    append_account_and_assistant_texts!(texts, account_id)
+    append_kb_texts!(texts, account_id)
+    append_channel_phone_texts!(texts, account_id)
+    texts
+  end
+
+  def append_account_and_assistant_texts!(texts, account_id)
+    if defined?(Account)
+      attrs = Account.where(id: account_id).pick(:custom_attributes)
+      texts << attrs['captain_clinic_context'].to_s if attrs.is_a?(Hash) && attrs['captain_clinic_context'].present?
+    end
+    return unless defined?(Captain::Assistant)
+
+    Captain::Assistant.where(account_id: account_id).pluck(:description, :config, :response_guidelines, :guardrails).each do |row|
+      row.each { |item| collect_text_leaves!(texts, item) }
+    end
+  end
+
+  def append_kb_texts!(texts, account_id)
+    if defined?(Captain::AssistantResponse)
+      Captain::AssistantResponse.where(account_id: account_id).approved.limit(200).pluck(:answer).each { |a| texts << a.to_s if a.present? }
+    end
+    return unless defined?(Captain::Document)
+
+    Captain::Document.where(account_id: account_id).limit(100).pluck(:content).each { |c| texts << c.to_s if c.present? }
+  end
+
+  def append_channel_phone_texts!(texts, account_id)
+    texts.concat(Channel::Whatsapp.where(account_id: account_id).pluck(:phone_number).compact_blank) if defined?(Channel::Whatsapp)
+    texts.concat(Channel::WhatsappWeb.where(account_id: account_id).pluck(:phone_number).compact_blank) if defined?(Channel::WhatsappWeb)
+    return unless defined?(Telephony::NumberBinding)
+
+    Telephony::NumberBinding.where(account_id: account_id).pluck(:phone_number, :display_phone_number, :ingress_number).flatten.each do |num|
+      texts << num.to_s if num.present?
+    end
+  end
+
+  def collect_text_leaves!(texts, value)
+    case value
+    when String then texts << value if value.present?
+    when Array then value.each { |item| collect_text_leaves!(texts, item) }
+    when Hash then value.each_value { |item| collect_text_leaves!(texts, item) }
+    end
+  end
+
+  def extract_canonical_phones(text)
+    return [] unless text.is_a?(String) && text.present?
+
+    ALL_PHONE_PATTERNS.flat_map { |pat| text.scan(pat) }.filter_map { |raw| canonical_phone(raw) }.uniq
+  end
+
+  def extract_canonical_emails(text)
+    return [] unless text.is_a?(String) && text.include?('@')
+
+    text.scan(EMAIL_PATTERN).filter_map { |raw| canonical_email(raw) }.uniq
   end
 
   def fetch_clinic_non_doctor_names(account_id)
@@ -627,12 +779,18 @@ module Llm::PiiSessionPseudonymizer
     value.to_s.unicode_normalize(:nfkc).squish.downcase
   end
 
+  def canonical_email(raw_value)
+    str = raw_value.to_s.strip.downcase
+    str.match?(/\A[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\z/) ? str : nil
+  end
+
   def canonical_phone(raw_value)
     str = raw_value.to_s.strip
     return nil if str.blank?
 
     digits = str.gsub(/\D/, '')
-    return "+7#{digits[1..]}" if kz_eleven_digit_phone?(digits)
+    return "+7#{digits[1..]}" if kz_cis_eleven_digit_phone?(digits)
+    return "+7#{digits}" if kz_ten_digit_phone?(digits)
     return "+#{digits}" if str.start_with?('+') && digits.length.between?(10, 15)
 
     normalize_via_contact_phone_normalizer(str, digits)
@@ -640,8 +798,12 @@ module Llm::PiiSessionPseudonymizer
     nil
   end
 
-  def kz_eleven_digit_phone?(digits)
-    digits.length == 11 && digits.start_with?('77', '87')
+  def kz_cis_eleven_digit_phone?(digits)
+    digits.length == 11 && digits.start_with?('77', '87', '79', '89')
+  end
+
+  def kz_ten_digit_phone?(digits)
+    digits.length == 10 && digits.match?(/\A(?:70[0125678]|747|75[01]|76[0-4]|77[15678])\d{7}\z/)
   end
 
   def normalize_via_contact_phone_normalizer(str, digits)
@@ -723,15 +885,24 @@ module Llm::PiiSessionPseudonymizer
     nil
   end
 
-  private_class_method :build_scope, :seed_scope!, :seed_contact!, :seed_conversation_appointments!,
-                       :seed_phone_candidate!, :seed_name_candidate!, :mask_phones, :mask_seeded_names,
-                       :mask_self_introductions, :mask_fio_phrases, :replace_fio_candidate, :trim_boundary_stopwords,
-                       :seeded_name_pattern, :valid_fio_phrase?, :valid_multiword_fio?, :valid_single_person_word?, :doctor_context?,
-                       :stopword_or_service_word?, :matches_clinic_doctor?, :whitelisted_word?, :word_in_set?,
-                       :empty_whitelist, :clinic_whitelist_for, :load_clinic_whitelist,
-                       :fetch_clinic_non_doctor_names, :build_doctor_whitelist_sets,
-                       :normalize_word, :word_stem, :normalize_name_key, :canonical_phone, :register_token,
-                       :register_in_scope, :same_scope?, :scope_key, :hmac_token_id, :scope_digest, :redis_key,
-                       :secret_material, :encryptor_for, :write_redis_entry, :resolve_token, :read_redis_entry
+  private_class_method :restore_scope_from_snapshot, :build_scope, :seed_scope!, :seed_contacts_list!,
+                       :finalize_seeded_lists!, :seed_contact!, :seed_contact_phones!, :seed_contact_emails!,
+                       :seed_contact_names!, :extract_contact_name_parts, :contact_name_variants,
+                       :seed_conversation_appointments!, :seed_phone_candidate!, :seed_email_candidate!,
+                       :seed_name_candidate!, :invalid_seeded_name_string?, :seedable_name_words?,
+                       :seedable_single_word?, :mask_phones, :replace_phones, :mask_emails, :replace_emails,
+                       :mask_seeded_names, :seeded_name_pattern, :part_of_clinic_doctor_mention?,
+                       :doctor_context?, :stopword_or_service_word?, :matches_clinic_doctor?,
+                       :whitelisted_word?, :word_in_set?, :all_clinic_phones, :all_clinic_emails,
+                       :clinic_phone?, :clinic_email?, :empty_whitelist, :clinic_whitelist_for,
+                       :load_clinic_whitelist, :extract_clinic_contacts, :fetch_clinic_contact_texts,
+                       :append_account_and_assistant_texts!, :append_kb_texts!, :append_channel_phone_texts!,
+                       :collect_text_leaves!, :extract_canonical_phones, :extract_canonical_emails,
+                       :fetch_clinic_non_doctor_names, :build_doctor_whitelist_sets, :add_whitelist_words!,
+                       :normalize_word, :word_stem, :normalize_name_key, :canonical_email, :canonical_phone,
+                       :kz_cis_eleven_digit_phone?, :kz_ten_digit_phone?, :normalize_via_contact_phone_normalizer,
+                       :register_token, :register_in_scope, :same_scope?, :scope_key, :hmac_token_id,
+                       :scope_digest, :redis_key, :secret_material, :encryptor_for, :write_redis_entry,
+                       :resolve_token, :read_redis_entry
 end
 # rubocop:enable Metrics/ModuleLength, Metrics/CollectionLiteralLength

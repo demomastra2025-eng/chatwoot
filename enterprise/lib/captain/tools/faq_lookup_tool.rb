@@ -27,11 +27,20 @@ class Captain::Tools::FaqLookupTool < Captain::Tools::BasePublicTool
   # another runtime with its own contract and keeps the full answer.
   def perform(tool_context, query:, semantic: true, voice_realtime: false)
     payload = lookup_payload(query: query, semantic: semantic, voice_realtime: voice_realtime)
+    register_clinic_contacts_from_payload!(payload)
     record_outcome(tool_context, payload)
     voice_realtime ? JSON.pretty_generate(payload) : JSON.generate(compact_output(payload))
   end
 
   private
+
+  def register_clinic_contacts_from_payload!(payload)
+    return unless Llm::PiiSessionPseudonymizer.active?
+
+    Array(payload['matches']).each do |match|
+      Llm::PiiSessionPseudonymizer.register_clinic_contacts!(match['answer'].to_s)
+    end
+  end
 
   def record_outcome(tool_context, payload)
     return unless tool_context.respond_to?(:context) && tool_context.context.respond_to?(:[]=)

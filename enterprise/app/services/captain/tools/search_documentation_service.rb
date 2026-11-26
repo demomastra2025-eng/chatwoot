@@ -78,7 +78,17 @@ class Captain::Tools::SearchDocumentationService < Captain::Tools::BaseTool
   def formatted_responses_or_empty(responses)
     return 'No FAQs found for the given query' if responses.empty?
 
+    register_clinic_contacts!(responses)
     responses.map { |response| format_response(response) }.join
+  end
+
+  def register_clinic_contacts!(responses)
+    return unless Llm::PiiSessionPseudonymizer.active?
+
+    responses.each do |response|
+      text = response.is_a?(Captain::DocumentChunk) ? response.content : response.answer
+      Llm::PiiSessionPseudonymizer.register_clinic_contacts!(text.to_s)
+    end
   end
 
   def log_semantic_unavailable(error)
@@ -97,6 +107,7 @@ class Captain::Tools::SearchDocumentationService < Captain::Tools::BaseTool
   end
 
   def structured_fallback_payload(query:, translated_query:, responses:, fallback_reason:)
+    register_clinic_contacts!(responses)
     JSON.pretty_generate(
       {
         query: query,

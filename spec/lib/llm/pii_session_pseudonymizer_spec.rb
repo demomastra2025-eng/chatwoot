@@ -12,7 +12,8 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       name: 'Айгерим',
       last_name: 'Ахметова',
       middle_name: 'Сериковна',
-      phone_number: '+77015556677'
+      phone_number: '+77015556677',
+      email: 'aigerim.akhmetova@mail.kz'
     )
   end
   let(:inbox) { create(:inbox, account: account) }
@@ -25,16 +26,16 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
   end
 
   # rubocop:disable RSpec/ExampleLength, RSpec/MultipleExpectations
-  it 'masks patient FIO (even when sharing a patronymic with a doctor), phones, and IINs while keeping clinic doctors and services' do
+  it 'masks contact card FIO, email, free-text phones and IINs reversibly while keeping clinic doctors and services' do
     intro_text = [
-      'Здравствуйте! Меня зовут Оспанова Динара Сергеевна, мой номер 8 (701) 555-66-77,',
+      'Здравствуйте! Я Ахметова Айгерим Сериковна, мой номер 8 (701) 555-66-77, почта aigerim.akhmetova@mail.kz,',
       'ИИН 950412400123. Запишите меня на УЗИ брюшной полости к Иванову Петру Сергеевичу в Алматы.'
     ].join(' ')
     payload = {
       model: 'openai/gpt-6-luna',
       messages: [
         { role: 'user', content: intro_text },
-        { role: 'user', content: 'Также со мной придёт муж Нурлан Сергеевич, телефон +7 707 888 99 00.' }
+        { role: 'user', content: 'Дополнительный номер мужа +7 707 888 99 00 и запасной 701 222 33 44.' }
       ],
       tools: [
         {
@@ -48,58 +49,41 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
     }
 
     redacted = nil
-    Llm::IinTokenVault.with_scope(account_id: account.id, scope_id: "conv:#{conversation.id}") do
-      described_class.with_scope(account_id: account.id, scope_id: "conv:#{conversation.id}", conversation: conversation) do
-        redacted = Llm::OutboundIinRedactor.redact_payload(payload)
-        msg1 = redacted[:messages][0][:content]
-        msg2 = redacted[:messages][1][:content]
+    described_class.with_session_scope(account_id: account.id, scope_id: "conv:#{conversation.id}", conversation: conversation) do
+      redacted = Llm::OutboundIinRedactor.redact_payload(payload)
+      msg1 = redacted[:messages][0][:content]
+      msg2 = redacted[:messages][1][:content]
 
-        expect(msg1).not_to include('Оспанова')
-        expect(msg1).not_to include('Динара')
-        expect(msg1).not_to include('555-66-77')
-        expect(msg1).not_to include('950412400123')
-        expect(msg1).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-        expect(msg1).to match(/\[PII_PHONE_[0-9A-F]{8}\]/)
-        expect(msg1).to match(/\[IIN_TOKEN_[0-9A-F]{10}\]/)
+      expect(msg1).not_to include('Ахметова', 'Айгерим', '555-66-77', '950412400123', 'aigerim.akhmetova@mail.kz')
+      expect(msg1).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
+      expect(msg1).to match(/\[PII_PHONE_[0-9A-F]{8}\]/)
+      expect(msg1).to match(/\[PII_EMAIL_[0-9A-F]{8}\]/)
+      expect(msg1).to match(/\[IIN_TOKEN_[0-9A-F]{10}\]/)
 
-        expect(msg1).to include('УЗИ брюшной полости')
-        expect(msg1).to include('Иванову Петру Сергеевичу')
-        expect(msg1).to include('Алматы')
+      expect(msg1).to include('УЗИ брюшной полости', 'Иванову Петру Сергеевичу', 'Алматы')
 
-        expect(msg2).not_to include('Нурлан Сергеевич')
-        expect(msg2).not_to include('888 99 00')
-        expect(msg2).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-        expect(msg2).to match(/\[PII_PHONE_[0-9A-F]{8}\]/)
-        expect(redacted[:tools][0][:function][:name]).to eq('create_appointment')
+      expect(msg2).not_to include('888 99 00', '222 33 44')
+      expect(msg2.scan(/\[PII_PHONE_[0-9A-F]{8}\]/).size).to eq(2)
+      expect(redacted[:tools][0][:function][:name]).to eq('create_appointment')
 
-        name_token = msg1[/\[PII_NAME_[0-9A-F]{8}\]/]
-        husband_token = msg2[/\[PII_NAME_[0-9A-F]{8}\]/]
-        phone_token = msg1[/\[PII_PHONE_[0-9A-F]{8}\]/]
-        iin_token = msg1[/\[IIN_TOKEN_[0-9A-F]{10}\]/]
+      name_token = msg1[/\[PII_NAME_[0-9A-F]{8}\]/]
+      phone_token = msg1[/\[PII_PHONE_[0-9A-F]{8}\]/]
+      email_token = msg1[/\[PII_EMAIL_[0-9A-F]{8}\]/]
+      iin_token = msg1[/\[IIN_TOKEN_[0-9A-F]{10}\]/]
 
-        raw_tool_args = { client_name: name_token, client_phone: phone_token, iin: iin_token }
-        detokenized_tool_args = described_class.unmask_deep(Llm::IinTokenVault.detokenize_deep(raw_tool_args))
-        expect(detokenized_tool_args[:client_name]).to include('Оспанова Динара Сергеевна')
-        expect(detokenized_tool_args[:client_phone]).to eq('+77015556677')
-        expect(detokenized_tool_args[:iin]).to eq('950412400123')
+      raw_tool_args = { client_name: name_token, client_phone: phone_token, email: email_token, iin: iin_token }
+      detokenized_tool_args = described_class.unmask_deep(Llm::IinTokenVault.detokenize_deep(raw_tool_args))
+      expect(detokenized_tool_args[:client_name]).to include('Ахметова Айгерим Сериковна')
+      expect(detokenized_tool_args[:client_phone]).to eq('+77015556677')
+      expect(detokenized_tool_args[:email]).to eq('aigerim.akhmetova@mail.kz')
+      expect(detokenized_tool_args[:iin]).to eq('950412400123')
 
-        unmasked_husband = described_class.unmask_deep({ first_name: husband_token, last_name: husband_token })
-        assistant = instance_double(Captain::Assistant, id: 1, account_id: account.id, account: account)
-        booking_ctx = Captain::Tools::Agent::PatientBookingContext.new(
-          assistant: assistant, conversation: conversation, patient: unmasked_husband
-        )
-        expect(booking_ctx.send(:patient)[:first_name]).to eq('Нурлан')
-        expect(booking_ctx.send(:patient)[:last_name]).to eq('Сергеевич')
-
-        customer_out = Scheduling::IinValidator.redact_customer_text(
-          "Готово, #{name_token}! Номер #{phone_token}, ИИН #{iin_token}, чужой [PII_NAME_DEADBEEF]."
-        )
-        expect(customer_out).to include('Оспанова Динара Сергеевна')
-        expect(customer_out).to include('+77015556677')
-        expect(customer_out).to include('[ИИН СКРЫТ]')
-        expect(customer_out).not_to include('DEADBEEF')
-        expect(customer_out).to include('[СКРЫТО]')
-      end
+      customer_out = Scheduling::IinValidator.redact_customer_text(
+        "Готово, #{name_token}! Номер #{phone_token}, email #{email_token}, ИИН #{iin_token}, чужой [PII_NAME_DEADBEEF], {{PII_PHONE_1}}."
+      )
+      expect(customer_out).to include('Ахметова Айгерим Сериковна', '+77015556677', 'aigerim.akhmetova@mail.kz', '950412400123')
+      expect(customer_out).not_to include('DEADBEEF', '{{PII_PHONE_1}}')
+      expect(customer_out).to include('[СКРЫТО]')
     end
 
     token_from_msg = redacted[:messages][0][:content][/\[PII_NAME_[0-9A-F]{8}\]/]
@@ -109,53 +93,36 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
     end
   end
 
-  it 'masks inflected FIO, single first names, and non-suffix surnames while keeping doctor context' do
-    Llm::PiiNameLexicon.clear_cache!
-    Llm::IinTokenVault.with_scope(account_id: account.id, scope_id: "conv:#{conversation.id}") do
-      described_class.with_scope(account_id: account.id, scope_id: "conv:#{conversation.id}", conversation: conversation) do
-        expect(Llm::OutboundIinRedactor.redact_text('Запишите Серика Оспанова на завтра')).not_to include('Оспанова')
-        expect(Llm::OutboundIinRedactor.redact_text('Здравствуйте Айгуль Сейтова хотела записаться')).not_to include('Сейтова')
-        expect(Llm::OutboundIinRedactor.redact_text('Это Айжан, можно на завтра к лору?')).not_to include('Айжан')
-        expect(Llm::OutboundIinRedactor.redact_text('ИИН ребенка 190825 501 234')).not_to include('190825')
-        expect(Llm::OutboundIinRedactor.redact_text('Дәрігер Сейітова қашан қабылдайды?')).to include('Сейітова')
+  it 'masks contact card names including inflections without heuristically corrupting unseeded free-text names or clinic doctors' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "conv:#{conversation.id}", conversation: conversation) do
+      expect(Llm::OutboundIinRedactor.redact_text('Запишите Айгерим Ахметову на завтра')).not_to include('Ахметову')
+      expect(Llm::OutboundIinRedactor.redact_text('ИИН ребенка 190825 501 234')).not_to include('190825')
+      expect(Llm::OutboundIinRedactor.redact_text('Дәрігер Сейітова қашан қабылдайды?')).to include('Сейітова')
 
-        kim_redacted = Llm::OutboundIinRedactor.redact_text('Запишите Ким Анна на УЗИ')
-        expect(kim_redacted).not_to include('Ким')
-        expect(kim_redacted).not_to include('Анна')
-        kim_token = kim_redacted[/\[PII_NAME_[0-9A-F]{8}\]/]
-
-        unmasked_kim = described_class.unmask_deep({ first_name: kim_token, last_name: kim_token })
-        assistant = instance_double(Captain::Assistant, id: 1, account_id: account.id, account: account)
-        booking_ctx = Captain::Tools::Agent::PatientBookingContext.new(
-          assistant: assistant, conversation: conversation, patient: unmasked_kim
-        )
-        expect(booking_ctx.send(:patient)[:first_name]).to eq('Анна')
-        expect(booking_ctx.send(:patient)[:last_name]).to eq('Ким')
-      end
-    end
-  end
-
-  it 'handles lower/UPPER/TitleCase RU/KK/LAT self-introductions, hyphenated foreign names, and preserves doctor and product negatives' do
-    described_class.with_scope(account_id: account.id, scope_id: "conv:#{conversation.id}", conversation: conversation) do
-      expect(described_class.mask_text('My name is JOHN SMITH')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-      expect(described_class.mask_text('my name is john smith')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-      expect(described_class.mask_text('My name is John Smith')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-      expect(described_class.mask_text('меня зовут иван петров')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-      expect(described_class.mask_text('МЕНЯ ЗОВУТ ИВАН ПЕТРОВ')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-      expect(described_class.mask_text('Пациент Айгүл Сейтова')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-      expect(described_class.mask_text('Patient name Anne-Marie Smith')).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
-
-      expect(described_class.mask_text('Can Doctor John Smith see me?')).to eq('Can Doctor John Smith see me?')
-      expect(described_class.mask_text('Dr John Smith')).to eq('Dr John Smith')
-      expect(described_class.mask_text('Дәрігер Сейітова қашан қабылдайды?')).to eq('Дәрігер Сейітова қашан қабылдайды?')
-      expect(described_class.mask_text('Можно записать ребёнка 7 лет к травматологу-ортопеду Жумабеку Жанибеку?'))
-        .to include('Жумабеку Жанибеку')
-      expect(described_class.mask_text('Open John Smith Report')).to eq('Open John Smith Report')
-      expect(described_class.mask_text('У меня Samsung Galaxy')).to eq('У меня Samsung Galaxy')
+      # Unseeded arbitrary free-text names and product names MUST NOT be heuristically corrupted (DPA Spec #3)
+      expect(Llm::OutboundIinRedactor.redact_text('Хочу записать Серика Оспанова к доктору Иванову Петру Сергеевичу'))
+        .to eq('Хочу записать Серика Оспанова к доктору Иванову Петру Сергеевичу')
+      expect(Llm::OutboundIinRedactor.redact_text('У меня Samsung Galaxy и цена 15 000 тг на 26.11.2026 в 14:30'))
+        .to eq('У меня Samsung Galaxy и цена 15 000 тг на 26.11.2026 в 14:30')
     end
 
     cache = described_class.instance_variable_get(:@seeded_pattern_cache)
     expect(cache).to be_empty
+  end
+
+  it 'protects clinic doctor names even when sharing surname or first name with the patient' do
+    create(:scheduling_resource, account: account, name: 'Ахметова Динара Сериковна')
+    described_class.clear_whitelist_cache!
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "conv:#{conversation.id}", conversation: conversation) do
+      text = 'Я Айгерим Ахметова, запишите меня к врачу Ахметовой Динаре Сериковне на 14:30.'
+      masked = Llm::OutboundIinRedactor.redact_text(text)
+
+      expect(masked).not_to include('Айгерим')
+      expect(masked).to match(/\[PII_NAME_[0-9A-F]{8}\]/)
+      expect(masked).to include('Ахметовой Динаре Сериковне')
+      expect(masked).to include('14:30')
+    end
   end
 
   it 'enforces shadow audit kill-switch, deduplication, ZDR provider routing, hostile-decider quarantine, and tenant/key isolation' do
