@@ -716,4 +716,124 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Сергеевич', 'Сергеевича', 'Александрович', 'Иванов', 'Иванова')
     end
   end
+
+  describe 'Booker card duplicates and completed historical appointment patronymic confirmation (QA R9 P1 #1)' do
+    let(:r9_booker) do
+      create(
+        :contact,
+        account: account,
+        name: 'Иван',
+        middle_name: nil,
+        last_name: 'Иванов',
+        custom_attributes: {
+          'medelement_first_name' => 'Иван',
+          'medelement_last_name' => 'Иванов'
+        }
+      )
+    end
+    let(:r9_conversation) { create(:conversation, account: account, contact: r9_booker) }
+
+    def create_r9_appointment(patient:, full_name:, starts_at:, **opts)
+      create(
+        :scheduling_appointment,
+        account: account,
+        contact: r9_booker,
+        patient_contact: patient,
+        conversation: opts.key?(:conversation) ? opts[:conversation] : r9_conversation,
+        resource: opts.fetch(:resource, therapist),
+        service: opts.fetch(:service, therapy_service),
+        status: opts.fetch(:status, 'scheduled'),
+        client_name: full_name,
+        client_first_name: nil,
+        client_middle_name: nil,
+        client_last_name: nil,
+        starts_at: starts_at,
+        ends_at: starts_at + 30.minutes
+      )
+    end
+
+    def perform_r9_disambiguation(target_appointment)
+      captured = {}
+      allow(Llm::Runtime).to receive(:decide) do |args|
+        captured[:input] = Llm::OutboundIinRedactor.redact_payload(args[:input])
+        captured[:criteria] = Llm::OutboundIinRedactor.redact_payload(args[:options][:decision_criteria])
+        Llm::OpenRouterDecisionClient::Result.new(choice: 'ambiguous_need_clarification', confidence: 0.90, model: 'perplexity/pplx-decider-v1.2')
+      end
+      scope_id = Llm::IinTokenVault.conversation_scope_id(r9_conversation)
+      result = Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: scope_id, conversation: r9_conversation) do
+        described_class.new(account: account, conversation: r9_conversation, target_appointment: target_appointment, action_type: :cancel).perform
+      end
+      [result, captured]
+    end
+
+    def r9_candidate_signature(captured, apt)
+      captured[:input]['candidate_appointments'].find { |c| c['key'] == "apt_#{apt.id}" }['patient_name']
+    end
+
+    def expect_r9_booker_vs_separate(result, captured, apt_booker, apt_separate)
+      booker_sig = r9_candidate_signature(captured, apt_booker)
+      separate_sig = r9_candidate_signature(captured, apt_separate)
+      expect_r9_signatures(captured, booker_sig, separate_sig)
+      expect_r9_criteria_and_clarification(result, captured, [apt_booker, apt_separate], [booker_sig, separate_sig])
+    end
+
+    def expect_r9_signatures(captured, booker_sig, separate_sig)
+      customer_text = captured[:input]['recent_messages'].reverse.find { |m| m['role'] == 'customer' }['text']
+      expect([booker_sig, separate_sig].map { |sig| sig.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([3, 2])
+      expect(booker_sig).not_to eq(separate_sig)
+      expect([customer_text.include?(booker_sig), customer_text.include?(separate_sig)]).to eq([true, false])
+    end
+
+    def expect_r9_criteria_and_clarification(result, captured, appointments, signatures)
+      booker_crit, separate_crit = captured[:criteria].values_at(*appointments.map { |apt| "apt_#{apt.id}" })
+      expect(booker_crit).to include(signatures[0])
+      expect(separate_crit).to include(signatures[1])
+      expect(separate_crit).not_to include(signatures[0])
+      expect(result.clarification_message).to include(*signatures)
+    end
+
+    it 'deduplicates repeated MedElement sync words in booker card so separate patient does not inherit booker patronymic (3/2)' do
+      separate_patient = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      apt_booker = create_r9_appointment(patient: nil, full_name: 'Иван Петрович Иванов', starts_at: 1.day.from_now.change(hour: 9))
+      apt_separate = create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов',
+        starts_at: 1.day.from_now.change(hour: 11), resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r9_conversation.inbox, conversation: r9_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Петровича Иванова')
+
+      result, captured = perform_r9_disambiguation(apt_separate)
+
+      expect_r9_booker_vs_separate(result, captured, apt_booker, apt_separate)
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(5)
+      expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Петровича', 'Иванов', 'Иванова')
+    end
+
+    it 'uses booker confirmed completed appointment patronymic for booker upcoming visit and blocks leak onto separate patient (3/2)' do
+      separate_patient = create(:contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов')
+      create_r9_appointment(
+        patient: r9_booker, full_name: 'Иван Петрович Иванов', starts_at: 10.days.ago.change(hour: 10), status: 'completed', conversation: nil
+      )
+      create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Сергеевич Иванов',
+        starts_at: 8.days.ago.change(hour: 10), resource: pediatrician, service: pediatric_service, status: 'completed', conversation: nil
+      )
+      create_r9_appointment(
+        patient: r9_booker, full_name: 'Иван Дмитриевич Иванов', starts_at: 3.days.ago.change(hour: 10), status: 'cancelled', conversation: nil
+      )
+      apt_booker = create_r9_appointment(patient: r9_booker, full_name: 'Иван Иванов', starts_at: 1.day.from_now.change(hour: 9))
+      apt_separate = create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов',
+        starts_at: 1.day.from_now.change(hour: 11), resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r9_conversation.inbox, conversation: r9_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Петровича Иванова')
+
+      result, captured = perform_r9_disambiguation(apt_separate)
+
+      expect_r9_booker_vs_separate(result, captured, apt_booker, apt_separate)
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(5)
+      expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Петровича', 'Сергеевич', 'Дмитриевич', 'Иванов', 'Иванова')
+    end
+  end
 end

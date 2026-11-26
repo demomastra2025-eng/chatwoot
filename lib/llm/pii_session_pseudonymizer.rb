@@ -68,6 +68,7 @@ module Llm::PiiSessionPseudonymizer
   /x
   BARE_GEO_TEN_DIGIT_PHONE_PATTERN = /(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)/
   PHONE_CONTEXT_LOOKBACK_CHARS = 180
+  PHONE_CONTEXT_TRAILING_COLON_NEWLINE = /: *(?:\r?\n) *\z/
   PHONE_CONTEXT_SAFE_PAREN_PATTERN = %r{\([а-яёәіңғүұқөһa-z ,./'\u2019—–-]{1,80}\)}iu
   PHONE_CONTEXT_ABBREV_END_PATTERN = /(?:\A|[^[:alpha:]])(?:тел|tel|no|доп|конт|моб|раб|дом|гор)\z/iu
   PHONE_CONTEXT_NON_PHONE_KEYWORD = /
@@ -175,9 +176,9 @@ module Llm::PiiSessionPseudonymizer
     )
     \z
   /xiu
-  ALL_PHONE_PATTERNS = [
-    KZ_CIS_PHONE_PATTERN, INTL_PHONE_PATTERN, LOCAL_MOBILE_TEN_DIGIT_PHONE_PATTERN, LOCAL_GEO_TEN_DIGIT_PHONE_PATTERN
-  ].freeze
+  EXPLICIT_PHONE_PATTERNS = [KZ_CIS_PHONE_PATTERN, INTL_PHONE_PATTERN].freeze
+  LOCAL_TEN_DIGIT_PHONE_PATTERNS = [LOCAL_MOBILE_TEN_DIGIT_PHONE_PATTERN, LOCAL_GEO_TEN_DIGIT_PHONE_PATTERN].freeze
+  ALL_PHONE_PATTERNS = (EXPLICIT_PHONE_PATTERNS + LOCAL_TEN_DIGIT_PHONE_PATTERNS).freeze
 
   SPECIAL_SHORT_NAME_FORMS = {
     'лев' => %w[лев льва льву львом льве],
@@ -932,8 +933,7 @@ module Llm::PiiSessionPseudonymizer
   def replace_phones(text, clinic_phones, &)
     replaced = ALL_PHONE_PATTERNS.reduce(text) do |acc, pattern|
       acc.gsub(pattern) do |match|
-        next match if !match.lstrip.start_with?('+') && defined?(Scheduling::IinValidator) &&
-                      Scheduling::IinValidator.birth_date_iin_candidate?(match)
+        next match if skip_phone_match?(pattern, match, Regexp.last_match.pre_match)
 
         canonical = canonical_phone(match)
         next match if canonical.blank? || clinic_phones.include?(canonical)
@@ -942,6 +942,15 @@ module Llm::PiiSessionPseudonymizer
       end
     end
     replace_contextual_geo_phones(replaced, clinic_phones, &)
+  end
+
+  def skip_phone_match?(pattern, match, pre_match)
+    return true if !match.lstrip.start_with?('+') && defined?(Scheduling::IinValidator) &&
+                   Scheduling::IinValidator.birth_date_iin_candidate?(match)
+
+    LOCAL_TEN_DIGIT_PHONE_PATTERNS.include?(pattern) &&
+      !match.lstrip.start_with?('(') &&
+      non_phone_context_prefix?(pre_match.last(PHONE_CONTEXT_LOOKBACK_CHARS))
   end
 
   def replace_contextual_geo_phones(text, clinic_phones)
@@ -957,15 +966,31 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def phone_context_prefix?(prefix)
-    normalized = prefix.to_s.gsub(/[[:space:]&&[^\r\n]]/, ' ')
-    raw_clause = normalized.split(/[\r\n;!?]/, -1).last.to_s
+    raw_clause = phone_context_raw_clause(prefix)
     return false if raw_clause.match?(NON_PHONE_CONTEXT_PREFIX)
 
-    collapsed = collapse_safe_phone_parentheticals(raw_clause)
-    clause = trim_phone_context_sentences(collapsed).gsub(/ {2,}/, ' ')
+    clause = normalize_phone_context_clause(raw_clause)
     return false if clause.match?(NON_PHONE_CONTEXT_PREFIX)
 
     clause.match?(PHONE_CONTEXT_PREFIX)
+  end
+
+  def non_phone_context_prefix?(prefix)
+    raw_clause = phone_context_raw_clause(prefix)
+    return true if raw_clause.match?(NON_PHONE_CONTEXT_PREFIX)
+
+    normalize_phone_context_clause(raw_clause).match?(NON_PHONE_CONTEXT_PREFIX)
+  end
+
+  def phone_context_raw_clause(prefix)
+    normalized = prefix.to_s.gsub(/[[:space:]&&[^\r\n]]/, ' ')
+    normalized = normalized.sub(PHONE_CONTEXT_TRAILING_COLON_NEWLINE, ': ')
+    normalized.split(/[\r\n;!?]/, -1).last.to_s
+  end
+
+  def normalize_phone_context_clause(raw_clause)
+    collapsed = collapse_safe_phone_parentheticals(raw_clause)
+    trim_phone_context_sentences(collapsed).gsub(/ {2,}/, ' ')
   end
 
   def collapse_safe_phone_parentheticals(text)
@@ -1307,12 +1332,26 @@ module Llm::PiiSessionPseudonymizer
   def extract_canonical_phones(text)
     return [] unless text.is_a?(String) && text.present?
 
-    found = ALL_PHONE_PATTERNS.flat_map { |pat| text.scan(pat) }.filter_map { |raw| canonical_phone(raw) }
+    found = extract_pattern_canonical_phones(text)
     text.gsub(BARE_GEO_TEN_DIGIT_PHONE_PATTERN) do |match|
       found << "+7#{match}" if phone_context_prefix?(Regexp.last_match.pre_match.last(PHONE_CONTEXT_LOOKBACK_CHARS))
       match
     end
     found.uniq
+  end
+
+  def extract_pattern_canonical_phones(text)
+    found = []
+    ALL_PHONE_PATTERNS.each do |pat|
+      text.gsub(pat) do |raw|
+        unless skip_phone_match?(pat, raw, Regexp.last_match.pre_match)
+          canonical = canonical_phone(raw)
+          found << canonical if canonical.present?
+        end
+        raw
+      end
+    end
+    found
   end
 
   def extract_canonical_emails(text)
@@ -1495,7 +1534,8 @@ module Llm::PiiSessionPseudonymizer
                        :store_imported_external_token!, :register_external_token_lookup!, :register_external_phone!,
                        :register_external_email!, :register_external_name!, :invalid_seeded_name_string?,
                        :seedable_name_words?, :seedable_single_word?, :data_uri_base64?, :mask_phones,
-                       :replace_phones, :replace_contextual_geo_phones, :phone_context_prefix?,
+                       :replace_phones, :skip_phone_match?, :replace_contextual_geo_phones, :phone_context_prefix?,
+                       :non_phone_context_prefix?, :phone_context_raw_clause, :normalize_phone_context_clause,
                        :collapse_safe_phone_parentheticals, :trim_phone_context_sentences, :mask_emails, :replace_emails,
                        :mask_seeded_names, :excluded_name_match?, :seeded_name_pattern, :seeded_word_pattern, :special_short_name_pattern,
                        :inflected_cyrillic_word_pattern, :adjectival_cyrillic_surname?, :adjectival_surname_pattern,
@@ -1506,7 +1546,7 @@ module Llm::PiiSessionPseudonymizer
                        :fetch_cached_whitelist, :store_cached_whitelist, :whitelist_loader_mutex_for,
                        :load_clinic_whitelist, :extract_clinic_contacts, :fetch_clinic_contact_texts,
                        :append_account_and_assistant_texts!, :append_account_clinic_texts!, :append_kb_texts!,
-                       :append_channel_contact_texts!, :collect_text_leaves!, :extract_canonical_phones,
+                       :append_channel_contact_texts!, :collect_text_leaves!, :extract_canonical_phones, :extract_pattern_canonical_phones,
                        :extract_canonical_emails, :fetch_clinic_non_doctor_names, :build_doctor_whitelist_sets,
                        :add_whitelist_words!, :normalize_word, :word_stem, :normalize_name_key, :canonical_email,
                        :kz_cis_eleven_digit_phone?, :kz_ru_ten_digit_phone?, :normalize_allowlist_phone,

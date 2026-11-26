@@ -81,7 +81,10 @@ _PHONE_PATTERNS = (
 _BARE_GEO_TEN_DIGIT_PHONE_PATTERN = re.compile(
     r"(?<![0-9A-Za-z_+])(?:7[12]\d|[348]\d{2})\d{7}(?!\d)"
 )
+_EXPLICIT_PHONE_PATTERNS = _PHONE_PATTERNS[:2]
+_LOCAL_TEN_DIGIT_PHONE_PATTERNS = _PHONE_PATTERNS[2:]
 _PHONE_CONTEXT_LOOKBACK_CHARS = 180
+_PHONE_CONTEXT_TRAILING_COLON_NEWLINE = re.compile(r": *(?:\r?\n) *\Z")
 _PHONE_CONTEXT_SAFE_PAREN_PATTERN = re.compile(
     r"\([а-яёәіңғүұқөһa-z ,./'\u2019—–-]{1,80}\)",
     re.IGNORECASE | re.UNICODE,
@@ -482,8 +485,10 @@ class VoicePiiSessionVault:
             return text
 
         out = _IIN_PATTERN.sub(self._replace_iin, text)
-        for pattern in _PHONE_PATTERNS:
+        for pattern in _EXPLICIT_PHONE_PATTERNS:
             out = pattern.sub(self._replace_phone, out)
+        for pattern in _LOCAL_TEN_DIGIT_PHONE_PATTERNS:
+            out = pattern.sub(self._replace_local_phone, out)
         out = _BARE_GEO_TEN_DIGIT_PHONE_PATTERN.sub(self._replace_contextual_geo_phone, out)
         if "@" in out:
             out = _EMAIL_PATTERN.sub(self._replace_email, out)
@@ -585,14 +590,39 @@ class VoicePiiSessionVault:
             self._phone_to_token[canonical] = token
         return token
 
+    def _replace_local_phone(self, match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if not raw.lstrip().startswith("("):
+            start = max(0, match.start() - _PHONE_CONTEXT_LOOKBACK_CHARS)
+            if self._has_non_phone_context_prefix(match.string[start : match.start()]):
+                return raw
+        return self._replace_phone(match)
+
+    @classmethod
+    def _phone_context_raw_clause(cls, prefix: str) -> str:
+        normalized = re.sub(r"[^\S\r\n]", " ", prefix)
+        normalized = _PHONE_CONTEXT_TRAILING_COLON_NEWLINE.sub(": ", normalized)
+        return re.split(r"[\r\n;!?]", normalized)[-1]
+
+    @classmethod
+    def _normalize_phone_context_clause(cls, raw_clause: str) -> str:
+        collapsed = cls._collapse_safe_phone_parentheticals(raw_clause)
+        return re.sub(r" {2,}", " ", cls._trim_phone_context_sentences(collapsed))
+
+    @classmethod
+    def _has_non_phone_context_prefix(cls, prefix: str) -> bool:
+        raw_clause = cls._phone_context_raw_clause(prefix)
+        if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause):
+            return True
+        clause = cls._normalize_phone_context_clause(raw_clause)
+        return bool(_NON_PHONE_CONTEXT_PREFIX.search(clause))
+
     @classmethod
     def _has_phone_context_prefix(cls, prefix: str) -> bool:
-        normalized = re.sub(r"[^\S\r\n]", " ", prefix)
-        raw_clause = re.split(r"[\r\n;!?]", normalized)[-1]
+        raw_clause = cls._phone_context_raw_clause(prefix)
         if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause):
             return False
-        collapsed = cls._collapse_safe_phone_parentheticals(raw_clause)
-        clause = re.sub(r" {2,}", " ", cls._trim_phone_context_sentences(collapsed))
+        clause = cls._normalize_phone_context_clause(raw_clause)
         if _NON_PHONE_CONTEXT_PREFIX.search(clause):
             return False
         return bool(_PHONE_CONTEXT_PREFIX.search(clause))

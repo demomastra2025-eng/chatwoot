@@ -577,4 +577,49 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       end
     end
   end
+
+  it 'QA R9 P1 #2 & P2 #1: preserves phone label context across colon newlines while keeping new-line and hyphenated order numbers open' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r9-geo-newlines:#{conversation.id}") do
+      described_class.register_clinic_phones!("Телефон:\n7272509988")
+
+      [
+        "Телефон:\n7272123456",
+        "Телефон:\r\n7272123456",
+        "Телефон:\n  7272123456",
+        "Phone:\n7272123456",
+        "Phone:\r\n  7272123456",
+        "Телефон: \n\t7272123456",
+        "Телефон (мамы):\n  7272123456",
+        "Тел.:\n7272123456",
+        "Байланыс нөмірі:\n7272123456",
+        "Телефон нөмірі:\r\n  7272123456",
+        'Телефон: 727-212-34-56',
+        'Заказ 123, звоните 727-212-34-56'
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_'), "Expected masked phone in #{phrase.inspect}, got #{masked.inspect}"
+        expect(masked).not_to include('7272123456', '727-212-34-56'), "Leaked raw phone in #{phrase.inspect}: #{masked.inspect}"
+      end
+
+      [
+        "Телефон:\nНомер заказа: 7272123456",
+        "Телефон клиента записан.\nНомер заказа: 7272123456",
+        "Заказ:\n7272123456",
+        "Номер заказа:\r\n  7272123456",
+        "Код:\n7272123456",
+        "Order:\r\n  7272123456",
+        "Телефон (артикул):\n7272123456",
+        "Телефон:\n7272509988",
+        "Телефон мамы.\n7272123456",
+        'Номер заказа: 727-212-34-56',
+        'Order number: 495-123-45-67',
+        'Заказ: 701-234-56-78',
+        "Номер заказа:\n727-212-34-56"
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+
+      expect(described_class.mask_text('Номер заказа: +7 701 234-56-78')).to include('[PII_PHONE_')
+    end
+  end
 end

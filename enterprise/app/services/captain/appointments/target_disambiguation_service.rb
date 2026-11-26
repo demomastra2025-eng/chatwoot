@@ -6,6 +6,11 @@ module Captain
       CONFIDENCE_THRESHOLD = 0.85
       AMBIGUOUS_CHOICE = 'ambiguous_need_clarification'
       ALL_APPOINTMENTS_CHOICE = 'all_appointments'
+      CONFIRMED_BOOKER_HISTORY_STATUSES = %w[scheduled confirmed completed].freeze
+      BOOKER_HISTORY_LIMIT = 50
+      BookerNameSnapshot = Struct.new(
+        :client_name, :client_first_name, :client_middle_name, :client_last_name, keyword_init: true
+      )
 
       Result = Struct.new(:confirmed, :choice, :confidence, :candidates, :clarification_message, keyword_init: true) do
         def confirmed?
@@ -109,6 +114,27 @@ module Captain
 
       def seed_candidates_pii!(candidates)
         candidates.each { |apt| ::Llm::PiiSessionPseudonymizer.seed_appointment!(apt) }
+        seed_booker_confirmed_names!(candidates)
+      end
+
+      def seed_booker_confirmed_names!(candidates)
+        candidate_ids = candidates.map(&:id)
+        candidates.filter_map(&:contact).uniq(&:id).each do |booker|
+          card_words = downcased_name_words(patient_contact_name_parts(booker))
+          confirmed = booker_confirmed_own_appointment(booker, card_words)
+          next if confirmed.blank? || candidate_ids.include?(confirmed.id)
+
+          ::Llm::PiiSessionPseudonymizer.seed_appointment!(booker_name_snapshot(confirmed))
+        end
+      end
+
+      def booker_name_snapshot(apt)
+        BookerNameSnapshot.new(
+          client_name: apt.client_name,
+          client_first_name: apt.client_first_name,
+          client_middle_name: apt.client_middle_name,
+          client_last_name: apt.client_last_name
+        )
       end
 
       def tokenized_patient_name(apt)
@@ -134,10 +160,18 @@ module Captain
         appointment_words = downcased_name_words(appointment_parts)
         return contact_parts if separate_patient_booker_overlap?(apt, appointment_words, contact_words)
         return appointment_parts if strict_name_superset?(appointment_words, contact_words)
-        return contact_parts if (appointment_words - contact_words).empty?
+        return booker_confirmed_parts_or(contact_parts, apt, contact_words) if (appointment_words - contact_words).empty?
         return appointment_parts if apt.patient_contact_id.blank?
 
         merge_appointment_middle_name(contact_parts, apt)
+      end
+
+      def booker_confirmed_parts_or(contact_parts, apt, contact_words)
+        return contact_parts if separate_patient_contact?(apt) || apt.contact.blank?
+        return contact_parts unless booker_own_appointment?(apt, apt.contact, contact_words)
+
+        confirmed = booker_confirmed_own_appointment(apt.contact, contact_words)
+        confirmed ? appointment_client_name_parts(confirmed) : contact_parts
       end
 
       def separate_patient_contact?(apt)
@@ -152,13 +186,66 @@ module Captain
       end
 
       def booker_own_appointment_words(booker, card_words)
-        return [] if card_words.blank?
+        booker_confirmed_superset_appointments(booker, card_words).flat_map do |cand|
+          downcased_name_words(appointment_client_name_parts(cand))
+        end.uniq
+      end
 
-        Array(@candidates).flat_map do |cand|
-          next [] unless booker_own_appointment?(cand, booker, card_words)
+      def booker_confirmed_own_appointment(booker, card_words)
+        matches = booker_confirmed_superset_appointments(booker, card_words)
+        return nil if matches.empty?
+        return matches.first if matches.first.patient_contact_id == booker.id
 
-          cand_words = downcased_name_words(appointment_client_name_parts(cand))
-          strict_name_superset?(cand_words, card_words) ? cand_words : []
+        unique_word_sets = matches.map { |cand| downcased_name_words(appointment_client_name_parts(cand)).sort }.uniq
+        unique_word_sets.one? ? matches.first : nil
+      end
+
+      def booker_confirmed_superset_appointments(booker, card_words)
+        return [] if booker.blank? || card_words.blank?
+
+        own = booker_own_appointments(booker)
+        explicit = explicit_booker_supersets(own, booker, card_words)
+        return explicit if explicit.any?
+
+        legacy_booker_supersets(own, booker, card_words)
+      end
+
+      def explicit_booker_supersets(own, booker, card_words)
+        own.select { |cand| cand.patient_contact_id == booker.id && superset_appointment?(cand, card_words) }
+      end
+
+      def legacy_booker_supersets(own, booker, card_words)
+        return [] unless card_words.size >= 2
+
+        own.select { |cand| cand.patient_contact_id.nil? && cand.contact_id == booker.id && superset_appointment?(cand, card_words) }
+      end
+
+      def superset_appointment?(cand, card_words)
+        cand_words = downcased_name_words(appointment_client_name_parts(cand))
+        strict_name_superset?(cand_words, card_words)
+      end
+
+      def booker_own_appointments(booker)
+        @booker_own_appointments_cache ||= {}
+        @booker_own_appointments_cache[booker.id] ||= (fetch_booker_own_appointments(booker) + in_memory_booker_appointments(booker)).uniq(&:id)
+      end
+
+      def fetch_booker_own_appointments(booker)
+        base = account.scheduling_appointments.where(status: CONFIRMED_BOOKER_HISTORY_STATUSES)
+        base.where(patient_contact_id: booker.id)
+            .or(base.where(patient_contact_id: nil, contact_id: booker.id))
+            .select(:id, :contact_id, :patient_contact_id, :client_name,
+                    :client_first_name, :client_middle_name, :client_last_name, :starts_at, :status)
+            .order(starts_at: :desc, id: :desc)
+            .limit(BOOKER_HISTORY_LIMIT)
+            .to_a
+      end
+
+      def in_memory_booker_appointments(booker)
+        Array(@candidates).select do |cand|
+          next false unless cand.status.blank? || CONFIRMED_BOOKER_HISTORY_STATUSES.include?(cand.status.to_s)
+
+          cand.patient_contact_id == booker.id || (cand.patient_contact_id.nil? && cand.contact_id == booker.id)
         end
       end
 
@@ -219,7 +306,7 @@ module Captain
       end
 
       def downcased_name_words(parts)
-        parts.flat_map { |part| part.split.map(&:downcase) }
+        parts.flat_map { |part| part.split.map(&:downcase) }.uniq
       end
 
       def appointment_client_name_parts(apt)
