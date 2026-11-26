@@ -240,4 +240,39 @@ RSpec.describe Telephony::SiblingLegCloser do
       expect(described_class.close_late_leg(second_leg).status).to eq('ringing')
     end
   end
+
+  describe '#perform reconciling already-closed overlapping no_answer legs (QA R1 P1 #2)' do
+    it 'merges a separate-group closed no_answer sibling, removes its stray card, and clears last_missed_call_ref' do
+      t_ans = winner_leg.answered_at
+      stray_leg = create(
+        :telephony_call_session,
+        account: account, inbox: inbox, number_binding: winner_leg.number_binding,
+        conversation: conversation, contact: conversation.contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:199:stray-closed',
+        from_number: winner_leg.from_number, to_number: winner_leg.to_number,
+        created_at: t_ans - 1.second, started_at: t_ans - 1.second, ended_at: t_ans + 0.2.seconds,
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:separate-group',
+            'logical_call_group_ref' => 'beeline:janus:199:stray-closed'
+          }
+        }
+      )
+      stray_card = conversation.messages.create!(
+        account: account, inbox: inbox, message_type: :incoming, content: 'Voice Call', content_type: :voice_call,
+        source_id: stray_leg.voice_call_source_id,
+        content_attributes: { 'data' => { 'call_sid' => stray_leg.external_call_ref, 'status' => 'no_answer' } }
+      )
+      Telephony::MissedCallCallbackTracker.mark_waiting_for_callback!(stray_leg)
+
+      described_class.new(call_session: winner_leg).perform
+
+      expect(stray_leg.reload.end_reason).to eq('answered_by_other_operator')
+      expect(stray_leg.logical_call_key).to eq(winner_leg.logical_call_key)
+      expect(Message.exists?(stray_card.id)).to be(false)
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation.reload)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+    end
+  end
 end

@@ -422,6 +422,11 @@ class Telephony::EventsIngestionService
         failure = e
       end
       with_call_intake_lock(call_session, account) do
+        call_session.reload
+        if answered_by_other_operator_leg?(call_session)
+          skipped = true
+          next
+        end
         step.call do
           call_session = attach_duplicate_broadcast_branch_to_canonical_conversation!(call_session, account) || call_session
           call_session.reload
@@ -846,31 +851,24 @@ class Telephony::EventsIngestionService
   end
 
   def reconcile_late_overlapping_answered_sibling!(call_session)
+    if Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(call_session)
+      reconcile_overlapping_unanswered_siblings!(call_session)
+      return
+    end
+
     return if answered_by_other_operator_leg?(call_session)
     return unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(call_session)
 
     owner = Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session)
     return if owner.blank?
 
-    metadata = (call_session.metadata || {}).deep_dup
-    route = metadata['metadata'].is_a?(Hash) ? metadata['metadata'].deep_dup : {}
-    route['logical_call_key'] = Telephony::SiblingLegGrouping.group_key(owner)
-    route['logical_call_group_ref'] = Telephony::SiblingLegGrouping.group_ref(owner)
-    route['answered_call_ref'] = owner.external_call_ref
-    metadata['metadata'] = route
-
-    call_session.update!(end_reason: Telephony::SiblingLegCloser::END_REASON, metadata: metadata)
-    destroy_stray_late_sibling_voice_message!(call_session, owner)
+    Telephony::OverlappingSiblingReconciler.reconcile_leg!(call_session, owner)
   end
 
-  def destroy_stray_late_sibling_voice_message!(call_session, owner)
-    message = exact_voice_message_for(call_session)
-    return if message.blank? || message.id == owner.logical_group_voice_message&.id
-
-    msg_status = Telephony::CallSession.normalize_status(normalized_content_attributes(message).dig('data', 'status'))
-    return if %w[in_progress completed].include?(msg_status)
-
-    message.destroy!
+  def reconcile_overlapping_unanswered_siblings!(call_session)
+    Telephony::OverlappingAnsweredSiblingMatcher.find_unanswered_for(call_session).each do |sibling|
+      Telephony::OverlappingSiblingReconciler.reconcile_leg!(sibling, call_session)
+    end
   end
 
   def close_unanswered_beeline_sibling_legs!(call_session)

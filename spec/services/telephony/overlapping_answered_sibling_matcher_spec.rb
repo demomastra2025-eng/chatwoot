@@ -175,4 +175,82 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     expect(described_class.match?(wazo_cdr, wazo_answered)).to be(false)
     expect(described_class.find_for(wazo_cdr)).to be_nil
   end
+
+  it 'never treats wazo:cdr:* as an answered_target and enforces strict completion boundary (QA R1 P1 #3)' do
+    wazo_inbox = create(:inbox, account: account)
+    wazo_binding = create(:telephony_number_binding, account: account, inbox: wazo_inbox, provider: 'wazo')
+    cdr_start = Time.zone.parse('2026-11-26 06:40:00 UTC')
+    cdr_answer = Time.zone.parse('2026-11-26 06:40:05 UTC')
+    cdr_end = Time.zone.parse('2026-11-26 06:40:20 UTC')
+
+    wazo_cdr_answered = build_session(
+      'wazo:cdr:answered-1',
+      provider: 'wazo',
+      inbox: wazo_inbox,
+      number_binding: wazo_binding,
+      status: 'completed',
+      created_at: cdr_start,
+      started_at: cdr_start,
+      answered_at: cdr_answer,
+      ended_at: cdr_end,
+      duration_seconds: 15
+    )
+    next_call_missed = build_session(
+      'wazo:janus:109:same-second-missed',
+      provider: 'wazo',
+      inbox: wazo_inbox,
+      number_binding: wazo_binding,
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: cdr_end,
+      started_at: cdr_end,
+      ended_at: cdr_end + 3.seconds,
+      duration_seconds: 0
+    )
+
+    expect(described_class.answered_target?(wazo_cdr_answered)).to be(false)
+    expect(described_class.match?(next_call_missed, wazo_cdr_answered)).to be(false)
+    expect(described_class.find_for(next_call_missed)).to be_nil
+
+    # Even for a non-CDR browser answered leg, a new call starting at the exact completion second is separate
+    browser_answered = build_session(
+      'wazo:janus:108:answered-1',
+      provider: 'wazo',
+      inbox: wazo_inbox,
+      number_binding: wazo_binding,
+      status: 'completed',
+      created_at: cdr_start,
+      started_at: cdr_start,
+      answered_at: cdr_answer,
+      ended_at: cdr_end,
+      duration_seconds: 15
+    )
+
+    expect(described_class.match?(next_call_missed, browser_answered)).to be(false)
+    expect(described_class.find_for(next_call_missed)).to be_nil
+  end
+
+  it 'finds recently closed overlapping unanswered siblings for an answered session via .find_unanswered_for (QA R1 P1 #2)' do
+    overlapping = build_session(
+      'beeline:janus:111:closed-before-answer-event',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at - 1.second,
+      started_at: answered_at - 1.second,
+      ended_at: answered_at + 0.2.seconds,
+      duration_seconds: 1
+    )
+    unrelated_after = build_session(
+      'beeline:janus:111:after-grace',
+      status: 'no_answer',
+      end_reason: 'remote_hangup',
+      created_at: answered_at + 38.seconds,
+      started_at: answered_at + 38.seconds,
+      ended_at: answered_at + 40.seconds,
+      duration_seconds: 2
+    )
+
+    expect(described_class.find_unanswered_for(answered_leg)).to eq([overlapping])
+    expect(described_class.find_unanswered_for(answered_leg)).not_to include(unrelated_after)
+  end
 end

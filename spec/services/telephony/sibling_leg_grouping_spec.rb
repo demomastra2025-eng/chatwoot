@@ -216,6 +216,36 @@ RSpec.describe Telephony::SiblingLegGrouping do
         expect(root_leg(operator_profile_id: 111)).to be_nil
       end
     end
+
+    context 'when an active answered call is beyond the 30-second post-answer window (QA R1 P1 #1)' do
+      let!(:answered) do
+        create_leg(
+          'beeline:janus:109:delayed-hangup',
+          created_at: now - 43.seconds,
+          status: 'in_progress',
+          answered_at: now - 38.seconds,
+          metadata: {
+            'metadata' => {
+              'target_sip_profile_id' => 109,
+              'logical_call_group_ref' => 'beeline:janus:109:delayed-hangup',
+              'physical_call_id' => 'phys-call-1'
+            }
+          }
+        )
+      end
+
+      it 'does not join a redial at +38s after answer by caller number alone when hangup is delayed' do
+        expect(root_leg(operator_profile_id: 111)).to be_nil
+      end
+
+      it 'does not join at +38s after answer when physical_call_id differs' do
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-call-2')).to be_nil
+      end
+
+      it 'joins beyond 30s after answer only when physical_call_id matches' do
+        expect(root_leg(operator_profile_id: 111, physical_call_id: 'phys-call-1')).to eq(answered)
+      end
+    end
   end
 
   describe '.group_key and .group_ref' do

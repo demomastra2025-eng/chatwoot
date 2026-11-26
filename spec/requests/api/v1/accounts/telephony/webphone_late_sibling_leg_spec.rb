@@ -438,5 +438,83 @@ RSpec.describe 'Telephony webphone leg reported after the call was taken', type:
       expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(true)
       expect(conversation.messages.voice_calls.count).to eq(1)
     end
+
+    it 'preserves a redial arriving at +38s after answer when the first call ended at +36s and its hangup arrives at +39s (QA R1 P1 #1)' do
+      report_initial_ring_group!
+      answer_winning_leg!
+      winner = leg_session(profiles[2], 'call-51099')
+
+      # New redial arrives at +38s after answer while first call's completed event has not yet arrived
+      travel_to(answered_at + 38.seconds) { report_leg(profiles[1], 'call-redial-38s') }
+      redial = leg_session(profiles[1], 'call-redial-38s')
+
+      expect(redial).to have_attributes(status: 'ringing', end_reason: nil)
+      expect(logical_key(redial)).not_to eq(logical_key(winner))
+      expect(ActionCable.server).to have_broadcast_incoming(redial, to: operators[1].pubsub_token)
+
+      # Delayed hangup for the first call arrives at +39s (with actual call end at +36s)
+      travel_to(answered_at + 39.seconds) do
+        Telephony::EventsIngestionService.new(
+          payload: {
+            event_key: 'delayed-hangup-51099', account_id: account.id, call_ref: winner.external_call_ref,
+            provider: 'beeline', event: 'session_completed', status: 'completed', direction: 'inbound',
+            occurred_at: (answered_at + 36.seconds).iso8601(3), ended_at: (answered_at + 36.seconds).iso8601(3)
+          }
+        ).perform
+      end
+
+      # Redial goes unanswered at +45s: genuine missed call card, callback flag, and report row preserved
+      travel_to(answered_at + 45.seconds) do
+        Telephony::OperatorCallRejectService.new(
+          account: account, user: operators[1], call_ref: redial.external_call_ref,
+          status: 'no_answer', reason: 'remote_hangup'
+        ).perform
+      end
+
+      expect(redial.reload).to have_attributes(status: 'no_answer', end_reason: 'remote_hangup')
+      conversation = redial.conversation.reload
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(true)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to eq(redial.external_call_ref)
+      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards.size).to eq(1)
+    end
+
+    it 'cleans up fake no_answer card, group, and last_missed_call_ref when answer arrives 2s after no_answer at +0.2s (QA R1 P1 #2)' do
+      report_initial_ring_group!
+      winner = leg_session(profiles[2], 'call-51099')
+
+      # Separate-group late leg arrives before winner is claimed/answered (after 20s ringing window)
+      travel_to(answered_at - 0.5.seconds) { report_leg(profiles[1], 'call-51102-out-of-order') }
+      late_leg = leg_session(profiles[1], 'call-51102-out-of-order')
+      expect(logical_key(late_leg)).not_to eq(logical_key(winner))
+
+      # Operator claims at actual answer time, but answer event is delayed by 2s; late leg terminates at +0.2s first
+      travel_to(answered_at) { claim!(2, winner) }
+      travel_to(answered_at + 0.2.seconds) do
+        Telephony::OperatorCallRejectService.new(
+          account: account, user: operators[1], call_ref: late_leg.external_call_ref,
+          status: 'no_answer', reason: 'remote_hangup'
+        ).perform
+      end
+
+      conversation = late_leg.reload.conversation.reload
+      expect(conversation.additional_attributes['last_missed_call_ref']).to eq(late_leg.external_call_ref)
+
+      # Delayed answer event arrives 2s after actual answer
+      travel_to(answered_at + 2.seconds) do
+        Telephony::OperatorCallAnsweredService.new(
+          account: account, user: operators[2], call_ref: winner.external_call_ref,
+          answered_at: answered_at
+        ).perform
+      end
+
+      expect(late_leg.reload).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
+      expect(logical_key(late_leg)).to eq(logical_key(winner.reload))
+      conversation.reload
+      expect(Telephony::MissedCallCallbackTracker.waiting_for_callback?(conversation)).to be(false)
+      expect(conversation.additional_attributes).not_to include('last_missed_call_ref', 'last_missed_call_at')
+      missed_cards = conversation.messages.voice_calls.select { |m| m.content_attributes.dig('data', 'status') == 'no_answer' }
+      expect(missed_cards).to be_empty
+    end
   end
 end

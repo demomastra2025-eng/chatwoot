@@ -2,6 +2,7 @@ class Telephony::LogicalCallHistoryQuery
   BATCH_SIZE = 200
   MAX_BATCH_SIZE = 10_000
   MAX_SQL_WINDOW_CLAUSES = 20
+  WINDOW_TIME_CONDITION = '(COALESCE(started_at, created_at) BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?)'.freeze
   CANONICAL_SIBLING_TIME_PADDING = 2.days
   CANONICAL_GROUP_KEY_PATHS = {
     history_group_ref: ['{history_handoff,group_ref}'],
@@ -138,26 +139,40 @@ class Telephony::LogicalCallHistoryQuery
   def query_window_siblings(inbound, windows, sessions_by_id)
     return [] if windows.empty?
 
-    base_scope = relation.where(
+    base_scope = sibling_window_base_scope(inbound, sessions_by_id)
+    return query_exact_window_siblings(base_scope, windows) if windows.size <= MAX_SQL_WINDOW_CLAUSES
+
+    query_spanning_window_siblings(base_scope, windows)
+  end
+
+  def sibling_window_base_scope(inbound, sessions_by_id)
+    relation.where(
       direction: 'inbound',
       provider: inbound.map(&:provider).uniq,
       inbox_id: inbound.map(&:inbox_id).uniq
     ).where.not(id: sessions_by_id.keys)
+  end
 
-    if windows.size <= MAX_SQL_WINDOW_CLAUSES
-      clauses = windows.map { '(created_at BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?)' }.join(' OR ')
-      binds = windows.flat_map { |from, to| [from, to, from, to] }
-      base_scope.where(clauses, *binds).to_a
-    else
-      min_from = windows.first[0]
-      max_to = windows.last[1]
-      base_scope.where(
-        'created_at BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?',
-        min_from, max_to, min_from, max_to
-      ).to_a.select do |session|
-        in_any_window?(session.created_at, windows) || in_any_window?(session.answered_at, windows)
-      end
+  def query_exact_window_siblings(base_scope, windows)
+    clauses = Array.new(windows.size, WINDOW_TIME_CONDITION).join(' OR ')
+    binds = windows.flat_map { |from, to| [from, to, from, to] }
+    base_scope.where(clauses, *binds).to_a
+  end
+
+  def query_spanning_window_siblings(base_scope, windows)
+    min_from = windows.first[0]
+    max_to = windows.last[1]
+    base_scope.where(WINDOW_TIME_CONDITION, min_from, max_to, min_from, max_to).to_a.select do |session|
+      session_in_any_window?(session, windows)
     end
+  end
+
+  def session_in_any_window?(session, windows)
+    in_any_window?(session_event_time(session), windows) || in_any_window?(session.answered_at, windows)
+  end
+
+  def session_event_time(session)
+    session.started_at || session.created_at
   end
 
   def in_any_window?(timestamp, windows)
@@ -215,9 +230,10 @@ class Telephony::LogicalCallHistoryQuery
 
   def sibling_windows(sessions)
     window = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
-    sessions.filter_map(&:created_at).sort.each_with_object([]) do |created_at, windows|
-      from = created_at - window
-      to = created_at + window
+    timestamps = sessions.flat_map { |session| [session_event_time(session), session.answered_at] }.compact.sort
+    timestamps.each_with_object([]) do |event_time, windows|
+      from = event_time - window
+      to = event_time + window
       if windows.any? && from <= windows.last[1]
         windows.last[1] = to
       else

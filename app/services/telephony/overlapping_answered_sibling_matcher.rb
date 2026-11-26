@@ -5,13 +5,22 @@
 # overlapping answered sibling call from the same caller on the same channel.
 #
 # Strict temporal bounds ensure genuine missed calls that ended BEFORE a separate
-# answered call started, or that arrived AFTER a completed call ended, are NEVER
-# matched or suppressed.
+# answered call started, or that arrived AT OR AFTER a completed call ended, are
+# NEVER matched or suppressed. `wazo:cdr:*` sessions are excluded on both sides.
 class Telephony::OverlappingAnsweredSiblingMatcher
   OVERLAP_GRACE = 30.seconds
   CLOCK_SKEW = 2.seconds
+  ANSWER_EVENT_DELAY_GRACE = 3.seconds
   UNANSWERED_TERMINAL_STATUSES = Telephony::CallSession::UNANSWERED_TERMINAL_STATUSES
+  UNANSWERED_DB_STATUSES = (
+    UNANSWERED_TERMINAL_STATUSES +
+    Telephony::CallSession::STATUS_ALIASES.filter_map { |raw, canonical| raw if UNANSWERED_TERMINAL_STATUSES.include?(canonical) }
+  ).uniq.freeze
   ANSWERED_STATUSES = %w[in_progress completed].freeze
+  ANSWERED_DB_STATUSES = (
+    ANSWERED_STATUSES +
+    Telephony::CallSession::STATUS_ALIASES.filter_map { |raw, canonical| raw if ANSWERED_STATUSES.include?(canonical) }
+  ).uniq.freeze
 
   class << self
     def unanswered_candidate?(session)
@@ -20,7 +29,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       return false if session.answered_at.present?
       return false unless UNANSWERED_TERMINAL_STATUSES.include?(session.canonical_status.to_s)
 
-      !excluded_candidate_ref?(session.external_call_ref)
+      !excluded_ref?(session.external_call_ref)
     end
 
     def answered_target?(session)
@@ -29,7 +38,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       return false if session.answered_at.blank?
       return false unless ANSWERED_STATUSES.include?(session.canonical_status.to_s)
 
-      session.external_call_ref.to_s.exclude?(':janus-server:')
+      !excluded_ref?(session.external_call_ref)
     end
 
     def match?(candidate, answered)
@@ -49,27 +58,50 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       answered_scope_for(session, u_start).detect { |answered| match?(session, answered) }
     end
 
+    def find_unanswered_for(answered)
+      return [] unless answered_target?(answered)
+
+      a_start = session_start(answered)
+      a_answered = answered.answered_at
+      return [] if a_start.blank? || a_answered.blank?
+
+      unanswered_scope_for(answered, a_start, a_answered).select { |candidate| match?(candidate, answered) }
+    end
+
     private
 
-    def answered_scope_for(session, u_start)
-      u_end = [session.ended_at, u_start].compact.max
+    def base_sibling_scope(session)
       scope = Telephony::CallSession.where(
         account_id: session.account_id,
         inbox_id: session.inbox_id,
         provider: session.provider,
-        direction: 'inbound',
-        status: ANSWERED_STATUSES,
-        answered_at: (u_start - OVERLAP_GRACE)..(u_end + CLOCK_SKEW)
+        direction: 'inbound'
       )
-      scope = scope.where.not(id: session.id) if session.id.present?
-      scope.order(answered_at: :desc, id: :desc)
+      scope = scope.where.not("external_call_ref LIKE 'wazo:cdr:%'").where.not('external_call_ref LIKE ?', '%:janus-server:%')
+      session.id.present? ? scope.where.not(id: session.id) : scope
+    end
+
+    def answered_scope_for(session, u_start)
+      u_end = [session.ended_at, u_start].compact.max
+      base_sibling_scope(session)
+        .where(status: ANSWERED_DB_STATUSES, answered_at: (u_start - OVERLAP_GRACE)..(u_end + ANSWER_EVENT_DELAY_GRACE))
+        .order(answered_at: :desc, id: :desc)
+    end
+
+    def unanswered_scope_for(answered, a_start, a_answered)
+      base_sibling_scope(answered)
+        .where(answered_at: nil, status: UNANSWERED_DB_STATUSES)
+        .where('COALESCE(started_at, created_at) BETWEEN ? AND ?', a_start - CLOCK_SKEW, a_answered + OVERLAP_GRACE)
+        .where('COALESCE(ended_at, started_at, created_at) BETWEEN ? AND ?',
+               a_answered - ANSWER_EVENT_DELAY_GRACE, a_answered + OVERLAP_GRACE)
+        .order(id: :asc)
     end
 
     def per_operator_inbound?(session)
       Telephony::SiblingLegGrouping.applies?(provider: session.provider, direction: session.direction)
     end
 
-    def excluded_candidate_ref?(call_ref)
+    def excluded_ref?(call_ref)
       ref = call_ref.to_s
       ref.start_with?('wazo:cdr:') || ref.include?(':janus-server:')
     end
@@ -121,7 +153,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       route = session.metadata.to_h['metadata']
       return unless route.is_a?(Hash)
 
-      (route['wazo_conversation_id'].presence || route['physical_call_id'].presence)&.to_s&.strip.presence
+      Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
     end
 
     def overlapping_times?(candidate, answered)
@@ -137,13 +169,13 @@ class Telephony::OverlappingAnsweredSiblingMatcher
 
     def started_during_answer_window?(u_start, a_start, a_answered, a_end)
       u_start >= a_start - CLOCK_SKEW &&
-        (a_end.blank? || u_start <= a_end) &&
+        (a_end.blank? || u_start < a_end) &&
         u_start <= a_answered + OVERLAP_GRACE
     end
 
     def ended_around_answer?(u_end, a_start, a_answered)
       u_end >= a_start &&
-        u_end >= a_answered - CLOCK_SKEW &&
+        u_end >= a_answered - ANSWER_EVENT_DELAY_GRACE &&
         u_end <= a_answered + OVERLAP_GRACE
     end
 

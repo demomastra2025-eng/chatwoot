@@ -21,17 +21,10 @@ class Telephony::MissedCallCallbackTracker
 
   class << self
     def unanswered_inbound_terminal?(call_session)
-      return false if call_session.blank?
-      return false unless call_session.direction.to_s == 'inbound'
-      return false unless call_session.terminal?
-      return false if call_session.answered_at.present?
-      return false if call_session.end_reason.to_s == Telephony::SiblingLegCloser::END_REASON
-      return false unless UNANSWERED_TERMINAL_STATUSES.include?(call_session.canonical_status.to_s)
-
+      return false unless unanswered_inbound_terminal_leg?(call_session)
       return false unless unanswered_logical_group_terminal?(call_session)
-      return false if Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session).present?
 
-      true
+      Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session).blank?
     end
 
     def answered_call?(call_session)
@@ -120,23 +113,54 @@ class Telephony::MissedCallCallbackTracker
 
       return false if conversations.empty?
 
-      conversations.each do |conv|
-        custom = (conv.custom_attributes || {}).deep_dup
-        additional = (conv.additional_attributes || {}).deep_dup
-        custom['waiting_for_callback'] = false
-        additional['waiting_for_callback'] = false
-        conv.update!(
-          custom_attributes: custom,
-          additional_attributes: additional
-        )
-        clear_voice_messages_waiting_flag!(conv)
-        refresh_thread_if_present!(conv)
-      end
+      conversations.each { |conv| clear_conversation_callback!(conv) }
 
       true
     end
 
+    def clear_for_suppressed_missed_call!(call_session)
+      conversations = conversations_referencing_missed_call(call_session)
+      return false if conversations.empty?
+
+      conversations.each { |conv| clear_conversation_callback!(conv, clear_ref: true) }
+      true
+    end
+
     private
+
+    def unanswered_inbound_terminal_leg?(call_session)
+      return false if call_session.blank? || call_session.direction.to_s != 'inbound' || !call_session.terminal?
+      return false if call_session.answered_at.present? || call_session.end_reason.to_s == Telephony::SiblingLegCloser::END_REASON
+
+      UNANSWERED_TERMINAL_STATUSES.include?(call_session.canonical_status.to_s)
+    end
+
+    def conversations_referencing_missed_call(call_session)
+      ref = call_session&.external_call_ref
+      account = call_session&.account
+      return [] if account.blank? || ref.blank?
+
+      scope = missed_call_conversations_scope(account, call_session)
+      convs = scope.where("additional_attributes ->> 'last_missed_call_ref' = ?", ref).to_a
+      session_conv = call_session.conversation
+      convs << session_conv if session_conv&.additional_attributes.to_h['last_missed_call_ref'] == ref
+      convs.uniq(&:id)
+    end
+
+    def missed_call_conversations_scope(account, call_session)
+      contact_id = call_session.contact_id || call_session.conversation&.contact_id
+      contact_id.present? ? account.conversations.where(contact_id: contact_id) : account.conversations
+    end
+
+    def clear_conversation_callback!(conv, clear_ref: false)
+      custom = (conv.custom_attributes || {}).deep_dup.merge('waiting_for_callback' => false)
+      additional = (conv.additional_attributes || {}).deep_dup.merge('waiting_for_callback' => false)
+      additional.delete('last_missed_call_ref') if clear_ref
+      additional.delete('last_missed_call_at') if clear_ref
+      conv.update!(custom_attributes: custom, additional_attributes: additional)
+      clear_voice_messages_waiting_flag!(conv)
+      refresh_thread_if_present!(conv)
+    end
 
     def sync_callback_state!(call_session)
       if unanswered_inbound_terminal?(call_session)

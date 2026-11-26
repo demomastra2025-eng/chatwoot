@@ -139,6 +139,43 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
       expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
     end
 
+    it 'clears last_missed_call_ref, last_missed_call_at, and waiting_for_callback when a false missed leg is suppressed (QA R1 P1 #2)' do
+      false_missed = Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:111:false-missed-leg', direction: 'inbound',
+        status: 'no_answer', end_reason: 'remote_hangup', from_number: '+77015556677', to_number: '+77085012233',
+        ended_at: Time.current
+      )
+      described_class.mark_waiting_for_callback!(false_missed)
+      expect(conversation.reload.additional_attributes['last_missed_call_ref']).to eq('beeline:janus:111:false-missed-leg')
+
+      expect(described_class.clear_for_suppressed_missed_call!(false_missed)).to be(true)
+      conversation.reload
+      expect(described_class.waiting_for_callback?(conversation)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+      expect(conversation.additional_attributes['last_missed_call_at']).to be_nil
+    end
+
+    it 'leaves an unrelated earlier last_missed_call_ref untouched when suppressing another leg' do
+      conversation.update!(
+        custom_attributes: { 'waiting_for_callback' => true },
+        additional_attributes: {
+          'waiting_for_callback' => true,
+          'last_missed_call_ref' => 'beeline:janus:109:earlier-real-missed',
+          'last_missed_call_at' => 10.minutes.ago.iso8601
+        }
+      )
+      other_leg = Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:111:suppressed-other', direction: 'inbound',
+        status: 'no_answer', end_reason: 'remote_hangup', from_number: '+77015556677', to_number: '+77085012233',
+        ended_at: Time.current
+      )
+
+      expect(described_class.clear_for_suppressed_missed_call!(other_leg)).to be(false)
+      expect(conversation.reload.additional_attributes['last_missed_call_ref']).to eq('beeline:janus:109:earlier-real-missed')
+    end
+
     it 'clears waiting_for_callback across all conversations of the contact when an operator sends a non-private outgoing message, but ignores private notes and auto-followup messages' do
       conversation.update!(
         custom_attributes: { 'waiting_for_callback' => true },

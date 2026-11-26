@@ -21,9 +21,10 @@
 # identical non-blank provider physical-call ID (`wazo_conversation_id`).
 class Telephony::SiblingLegGrouping
   SIBLING_LEG_WINDOW = 20.seconds
-  OWNED_LEG_WINDOW = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
-  OWNED_LEG_ANSWER_GRACE = 30.seconds
+  POST_ANSWER_RING_GRACE_SECONDS = 30
+  OWNED_LEG_ANSWER_GRACE = POST_ANSWER_RING_GRACE_SECONDS.seconds
   LONG_RING_OWNER_WINDOW = 10.minutes
+  PHYSICAL_CALL_ID_KEYS = %w[wazo_conversation_id physical_call_id linked_id linkedid call_group_id].freeze
   WAZO_CDR_CORRELATION_WINDOW = 90.seconds
   WAZO_CDR_POST_END_GRACE = 15.seconds
   # Providers whose legs are per-operator browser registrations.
@@ -98,7 +99,8 @@ class Telephony::SiblingLegGrouping
       return [] if number_binding.inbox_id.blank?
 
       base = base_candidate_scope(number_binding)
-      legs = (base.where(created_at: (now - SIBLING_LEG_WINDOW)..).to_a + recent_owned_legs(base, now)).uniq(&:id)
+      legs = (base.where(created_at: (now - SIBLING_LEG_WINDOW)..).to_a +
+              recent_owned_legs(base, now, physical_call_id)).uniq(&:id)
       legs = (legs + recent_wazo_cdr_legs(base, now)).uniq(&:id) if wazo_cdr_lookup?(number_binding, physical_call_id)
       legs.select { |leg| candidate_active_for_join?(leg, now, physical_call_id) }
     end
@@ -107,10 +109,23 @@ class Telephony::SiblingLegGrouping
       number_binding.provider.to_s == 'wazo' && physical_call_id.to_s.strip.present?
     end
 
-    def recent_owned_legs(base, now)
-      base.where(status: OWNING_STATUSES, ended_at: nil)
-          .where('created_at >= ? OR answered_at >= ?', now - OWNED_LEG_WINDOW, now - OWNED_LEG_ANSWER_GRACE)
-          .to_a
+    def recent_owned_legs(base, now, physical_call_id)
+      owned = base.where(status: OWNING_STATUSES, ended_at: nil)
+      recent_answered = owned.where('answered_at >= ?', now - OWNED_LEG_ANSWER_GRACE).to_a
+      recent_connecting = owned.where(status: 'connecting', answered_at: nil)
+                               .where('COALESCE(last_event_at, created_at) >= ?', now - OWNED_LEG_ANSWER_GRACE)
+                               .to_a
+      legs = recent_answered + recent_connecting
+      legs.concat(physical_call_owned_legs(owned, physical_call_id)) if physical_call_id.to_s.strip.present?
+      legs.uniq(&:id)
+    end
+
+    def physical_call_owned_legs(owned, physical_call_id)
+      wanted = physical_call_id.to_s.strip.presence
+      return [] if wanted.blank?
+
+      clauses = PHYSICAL_CALL_ID_KEYS.map { |key| "metadata -> 'metadata' ->> '#{key}' = :id" }.join(' OR ')
+      owned.where(clauses, id: wanted).to_a
     end
 
     def find_owner_in_group(leg, except, window: nil)
@@ -136,9 +151,21 @@ class Telephony::SiblingLegGrouping
     end
 
     def candidate_active_for_join?(leg, now, physical_call_id)
-      return true unless leg.terminal?
+      return joinable_terminal_wazo_cdr_leg?(leg, now, physical_call_id) if leg.terminal?
+      return true unless owning_leg?(leg)
+      return true if matching_physical_call_id?(leg, physical_call_id)
 
-      joinable_terminal_wazo_cdr_leg?(leg, now, physical_call_id)
+      owned_leg_within_join_window?(leg, now)
+    end
+
+    def owned_leg_within_join_window?(leg, now)
+      if leg.answered_at.present?
+        leg.answered_at >= now - OWNED_LEG_ANSWER_GRACE
+      elsif leg.canonical_status == 'connecting'
+        (leg.last_event_at || leg.created_at) >= now - OWNED_LEG_ANSWER_GRACE
+      else
+        leg.created_at >= now - SIBLING_LEG_WINDOW
+      end
     end
 
     def joinable_terminal_wazo_cdr_leg?(leg, now, physical_call_id)
@@ -169,7 +196,7 @@ class Telephony::SiblingLegGrouping
       route = leg.metadata.to_h['metadata']
       return unless route.is_a?(Hash)
 
-      (route['wazo_conversation_id'].presence || route['physical_call_id'].presence)&.to_s&.strip.presence
+      PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
     end
 
     def owning_leg?(leg)

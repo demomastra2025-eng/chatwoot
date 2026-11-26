@@ -522,5 +522,67 @@ RSpec.describe Reports::CallsQuery do
       report = call_report_for(account: account, date: '2026-11-26')
       expect(report[:summary]).to include(logical_call_count: 4, answered_count: 1, unanswered_count: 3)
     end
+
+    it 'keeps LogicalCallHistoryQuery no_answer filter aligned with CallsQuery when a late leg is saved +3m late (QA R1 P2 #1)' do
+      winner = create_case977_ring_group!
+      create_call(
+        account: account, inbox: inbox, conversation: conversation, provider: 'beeline',
+        external_call_ref: 'beeline:janus:111:51102-delayed-insert',
+        started_at: answered_at + 0.807.seconds,
+        created_at: answered_at + 3.minutes,
+        status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: answered_at + 0.923.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: {
+          'metadata' => {
+            'logical_call_key' => 'janus-inbound:case977-delayed-insert',
+            'logical_call_group_ref' => 'beeline:janus:111:51102-delayed-insert'
+          }
+        }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+      expect(report[:rows].map { |row| row[:id] }).to eq([winner.id])
+
+      missed_history = Telephony::LogicalCallHistoryQuery.new(
+        relation: account.telephony_call_sessions, limit: 20, status: 'no_answer'
+      ).call
+      expect(missed_history).to be_empty
+    end
+
+    it 'keeps a Wazo missed call starting at the exact completion second of a Wazo CDR separate in reports and history (QA R1 P1 #3)' do
+      wazo_inbox = create(:inbox, account: account)
+      wazo_conv = create(:conversation, account: account, inbox: wazo_inbox)
+      cdr_start = Time.zone.parse('2026-11-26 07:00:00 UTC')
+      cdr_answer = Time.zone.parse('2026-11-26 07:00:04 UTC')
+      cdr_end = Time.zone.parse('2026-11-26 07:00:20 UTC')
+
+      create_call(
+        account: account, inbox: wazo_inbox, conversation: wazo_conv, provider: 'wazo',
+        external_call_ref: 'wazo:cdr:boundary-answered-1',
+        started_at: cdr_start, created_at: cdr_start,
+        status: 'completed', answered_at: cdr_answer, ended_at: cdr_end, duration_seconds: 16,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'wazo-cdr:boundary-1' } }
+      )
+      missed = create_call(
+        account: account, inbox: wazo_inbox, conversation: wazo_conv, provider: 'wazo',
+        external_call_ref: 'wazo:janus:109:boundary-missed-2',
+        started_at: cdr_end, created_at: cdr_end,
+        status: 'no_answer', end_reason: 'remote_hangup',
+        answered_at: nil, ended_at: cdr_end + 4.seconds, duration_seconds: 0,
+        from_number: '+77015556677', to_number: '+77085012233',
+        metadata: { 'metadata' => { 'logical_call_key' => 'wazo-janus:boundary-2' } }
+      )
+
+      report = call_report_for(account: account, date: '2026-11-26')
+      expect(report[:summary]).to include(logical_call_count: 2, answered_count: 1, unanswered_count: 1)
+
+      missed_history = Telephony::LogicalCallHistoryQuery.new(
+        relation: account.telephony_call_sessions, limit: 20, status: 'no_answer'
+      ).call
+      expect(missed_history.map(&:id)).to eq([missed.id])
+    end
   end
 end
