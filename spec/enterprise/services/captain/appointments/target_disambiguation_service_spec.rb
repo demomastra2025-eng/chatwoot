@@ -835,5 +835,62 @@ RSpec.describe Captain::Appointments::TargetDisambiguationService do
       expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(5)
       expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Петровича', 'Сергеевич', 'Дмитриевич', 'Иванов', 'Иванова')
     end
+
+    def expect_r10_separate_vs_booker(result, captured, apt_booker, apt_separate)
+      booker_sig = r9_candidate_signature(captured, apt_booker)
+      separate_sig = r9_candidate_signature(captured, apt_separate)
+      customer_text = captured[:input]['recent_messages'].reverse.find { |m| m['role'] == 'customer' }['text']
+      expect([booker_sig, separate_sig].map { |sig| sig.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size }).to eq([2, 3])
+      expect(booker_sig).not_to eq(separate_sig)
+      expect([customer_text.include?(booker_sig), customer_text.include?(separate_sig)]).to eq([false, true])
+      expect_r9_criteria_and_clarification(result, captured, [apt_separate, apt_booker], [separate_sig, booker_sig])
+    end
+
+    it 'QA R10 P1 #2: does not transfer patronymic from legacy unlinked completed appointment with separate patient birth_date (2/3)' do
+      r9_booker.update!(custom_attributes: r9_booker.custom_attributes.merge('birth_date' => '1988-05-10'))
+      separate_patient = create(
+        :contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов',
+                  custom_attributes: { 'birth_date' => '2016-09-01' }
+      )
+      create_r9_appointment(
+        patient: nil, full_name: 'Иван Петрович Иванов', starts_at: 10.days.ago.change(hour: 10),
+        status: 'completed', conversation: nil
+      ).update!(client_birth_date: Date.new(2016, 9, 1))
+      apt_booker = create_r9_appointment(patient: r9_booker, full_name: 'Иван Иванов', starts_at: 1.day.from_now.change(hour: 9))
+      apt_separate = create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов',
+        starts_at: 1.day.from_now.change(hour: 11), resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r9_conversation.inbox, conversation: r9_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Петровича Иванова')
+
+      result, captured = perform_r9_disambiguation(apt_separate)
+
+      expect_r10_separate_vs_booker(result, captured, apt_booker, apt_separate)
+      expect(result.clarification_message.scan(/\[PII_NAME_[0-9A-F]{8}\]/).size).to eq(5)
+      expect(captured[:input].to_json).not_to include('Иван', 'Ивана', 'Петрович', 'Петровича', 'Иванов', 'Иванова')
+    end
+
+    it 'QA R10 P1 #2: excludes legacy unlinked completed appointment matching separate patient birth_date when booker card has no birth_date (2/3)' do
+      separate_patient = create(
+        :contact, account: account, name: 'Иван', middle_name: nil, last_name: 'Иванов',
+                  custom_attributes: { 'medelement_birth_date' => '01.09.2016' }
+      )
+      create_r9_appointment(
+        patient: nil, full_name: 'Иван Петрович Иванов', starts_at: 10.days.ago.change(hour: 10),
+        status: 'completed', conversation: nil
+      ).update!(client_birth_date: Date.new(2016, 9, 1))
+      apt_booker = create_r9_appointment(patient: r9_booker, full_name: 'Иван Иванов', starts_at: 1.day.from_now.change(hour: 9))
+      apt_separate = create_r9_appointment(
+        patient: separate_patient, full_name: 'Иван Петрович Иванов',
+        starts_at: 1.day.from_now.change(hour: 11), resource: pediatrician, service: pediatric_service
+      )
+      create(:message, account: account, inbox: r9_conversation.inbox, conversation: r9_conversation,
+                       message_type: :incoming, content: 'Отмените запись Ивана Петровича Иванова')
+
+      result, captured = perform_r9_disambiguation(apt_separate)
+
+      expect_r10_separate_vs_booker(result, captured, apt_booker, apt_separate)
+    end
   end
 end

@@ -125,6 +125,7 @@ class VoiceContext(ContextModel):
     tools: list[ToolDefinition] = Field(default_factory=list)
     pii_token_map: dict[str, str] = Field(default_factory=dict, repr=False)
     public_phones: list[str] = Field(default_factory=list)
+    public_names: list[str] = Field(default_factory=list)
     recording: RecordingSettings = Field(default_factory=RecordingSettings)
     runtime_engine: Literal["pipecat"] = "pipecat"
     runtime_session_id: str = Field(default_factory=lambda: str(uuid4()))

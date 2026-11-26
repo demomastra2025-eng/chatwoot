@@ -980,3 +980,96 @@ async def test_vault_and_cascade_mask_geo_phones_colon_newlines_r9_parity():
     for text in transcripts:
         assert "7272123456" not in text
         assert "[PII_PHONE_" in text
+
+
+@pytest.mark.asyncio
+async def test_vault_and_cascade_mask_order_clarification_phones_r10_parity() -> None:
+    """QA R10 P1 #1: phone labels mentioning order clarification/confirmation must mask."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r10-phone-order",
+        public_phones=["+77272509988"],
+    )
+
+    must_mask = [
+        "Телефон для уточнения заказа: 727-212-34-56",
+        "Phone for questions about the order: 727-212-34-56",
+        "Телефон для подтверждения заказа:\n727-212-34-56",
+        "Телефон для уточнения заказа: 7272123456",
+        "Телефон по заказу: 727-212-34-56",
+        "Байланыс нөмірі тапсырыс бойынша: 727-212-34-56",
+    ]
+    for phrase in must_mask:
+        masked = vault.mask_transcript(phrase)
+        assert "[PII_PHONE_" in masked, f"Expected masked phone in {phrase!r}, got {masked!r}"
+        assert "727-212-34-56" not in masked
+        assert "7272123456" not in masked
+
+    must_stay_open = [
+        "Номер заказа: 727-212-34-56",
+        "Order #: 727-212-34-56",
+        "Order ID: 727-212-34-56",
+        "Заказ №: 727-212-34-56",
+        "Артикул: 727-212-34-56",
+        "Код: 727-212-34-56",
+        "Телефон:\nНомер заказа: 727-212-34-56",
+        "Заказ:\n727-212-34-56",
+        "Телефон (номер заказа): 727-212-34-56",
+        "Phone (SKU): 727-212-34-56",
+        "Телефон для уточнения заказа: 727-250-99-88",
+    ]
+    for safe_phrase in must_stay_open:
+        assert vault.mask_transcript(safe_phrase) == safe_phrase
+
+    emitted: list[Frame] = []
+
+    class _Collector(FrameProcessor):
+        async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+            await super().process_frame(frame, direction)
+            emitted.append(frame)
+            await self.push_frame(frame, direction)
+
+    pipeline = Pipeline([CascadePiiMaskingProcessor(vault), _Collector()])
+    task = PipelineTask(pipeline, enable_rtvi=False)
+    for utterance in must_mask + must_stay_open:
+        await task.queue_frame(TranscriptionFrame(text=utterance, user_id="u1", timestamp="0"))
+    await task.queue_frame(EndFrame())
+    await PipelineRunner(handle_sigint=False).run(task)
+
+    transcripts = [f.text for f in emitted if isinstance(f, TranscriptionFrame)]
+    expected = [vault.mask_transcript(u) for u in must_mask + must_stay_open]
+    assert transcripts == expected
+
+
+def test_vault_public_names_protects_clinic_doctors_and_keeps_namesake_patient_masked() -> None:
+    """Clinic doctor whitelist protects RU/KK inflections without weakening namesake patient PII."""
+    vault = VoicePiiSessionVault(
+        session_salt="acc:r10-doctors",
+        public_names=["Сарсенов Ерлан", "Мирзоев Бахтияр", "Иванова Анна"],
+        token_map={
+            "[PII_NAME_11111111]": "Сарсенов Алмас",
+            "[PII_NAME_22222222]": "Сарсенов",
+            "[PII_NAME_33333333]": "Алмас",
+            "[PII_NAME_44444444]": "Лев",
+        },
+    )
+
+    # Clinic doctor mentions (RU prepositions/cases and KK postpositions) stay open
+    assert "Сарсенову Ерлану" in vault.mask_transcript("Запишите к Сарсенову Ерлану")
+    assert "врачу Сарсенову" in vault.mask_transcript("Подойдите к врачу Сарсенову")
+    assert "к Сарсенову" in vault.mask_transcript("Запись к Сарсенову на 10:00")
+    assert "Сарсенов дәрігерінің" in vault.mask_transcript("Сарсенов дәрігерінің қабылдауы")
+    assert "Мирзоев дәрігерінің" in vault.mask_transcript("Мирзоев дәрігерінің кестесі")
+    assert "Ивановқа" in vault.mask_transcript("Ивановқа жазыламын")
+
+    # Namesake patient stays strictly masked outside doctor context
+    patient_masked = vault.mask_transcript("Пациент Сарсенов Алмас подтвердил визит")
+    assert "[PII_NAME_11111111]" in patient_masked
+    assert "Сарсенов" not in patient_masked
+    assert "Алмас" not in patient_masked
+
+    surname_only = vault.mask_transcript("Пациент Сарсенов опаздывает на 5 минут")
+    assert "[PII_NAME_22222222]" in surname_only
+    assert "Сарсенов" not in surname_only
+
+    # Non-doctor patient after preposition "у " must STILL be masked
+    assert vault.mask_transcript("у Льва температура") == "у [PII_NAME_44444444] температура"

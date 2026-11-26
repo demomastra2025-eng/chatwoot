@@ -86,6 +86,7 @@ class Telephony::AiVoice::ContextBuilder
       captain: captain_payload,
       pii_token_map: Llm::PiiSessionPseudonymizer.session_token_map.presence,
       public_phones: public_phones_for_session(session).presence,
+      public_names: Llm::PiiSessionPseudonymizer.session_public_names.presence,
       transfer: transfer_payload,
       recording: recording_payload,
       runtime_engine: runtime_engine,

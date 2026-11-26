@@ -495,4 +495,26 @@ RSpec.describe Captain::ShadowTraining::RunJob do
       'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН [ИИН СКРЫТ].'
     )
   end
+
+  it 'keeps clinic doctor surnames and Kazakh/Russian inflections unmasked in ShadowTraining while masking patient FIO' do
+    create(:scheduling_resource, account: account, name: 'Мирзоев Бахтияр',
+                                 custom_attributes: { 'public_display_name' => 'Сарсенов Ерлан' })
+    Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+    inbound.update!(content: 'Айгерим Ахметова, Мирзоев дәрігерінің қабылдауына және Сарсеновқа жазыламын.')
+    run = capture
+    captured_prompt = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_prompt = Llm::OutboundIinRedactor.redact_payload(request.fetch(:messages)).to_json
+      Struct.new(:content).new({ 'response' => 'Мирзоев дәрігерінің қабылдауы ертең 10:00-де, Сарсеновқа 12:00-де.' })
+    end
+
+    stub_judge
+    described_class.perform_now(run.id)
+    run.reload
+
+    expect(captured_prompt).to include('Мирзоев дәрігерінің', 'Сарсеновқа')
+    expect(captured_prompt).not_to include('Айгерим', 'Ахметова')
+    expect(run.shadow_reply).to include('Мирзоев дәрігерінің', 'Сарсеновқа')
+    expect(run.shadow_reply).not_to include('[PII_NAME_')
+  end
 end

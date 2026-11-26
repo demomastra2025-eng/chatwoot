@@ -413,6 +413,7 @@ def build_pipeline(
         session_salt=f"{context.account_id}:{context.call_session_id or context.call_ref}",
         token_map=context.pii_token_map,
         public_phones=context.public_phones,
+        public_names=context.public_names,
         excluded_public_phones=_excluded_public_phones_for_context(context),
     )
     if isinstance(state, SessionState):

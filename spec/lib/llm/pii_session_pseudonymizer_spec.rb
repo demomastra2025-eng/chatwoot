@@ -622,4 +622,63 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       expect(described_class.mask_text('Номер заказа: +7 701 234-56-78')).to include('[PII_PHONE_')
     end
   end
+
+  it 'QA R10 P1 #1: masks phones with order clarification/confirmation labels while keeping explicit service labels open' do
+    described_class.with_session_scope(account_id: account.id, scope_id: "r10-phone-order:#{conversation.id}") do
+      described_class.register_clinic_phones!('+77272509988')
+
+      [
+        'Телефон для уточнения заказа: 727-212-34-56',
+        'Phone for questions about the order: 727-212-34-56',
+        "Телефон для подтверждения заказа:\n727-212-34-56",
+        'Телефон для уточнения заказа: 7272123456',
+        'Телефон по заказу: 727-212-34-56',
+        'Байланыс нөмірі тапсырыс бойынша: 727-212-34-56'
+      ].each do |phrase|
+        masked = described_class.mask_text(phrase)
+        expect(masked).to include('[PII_PHONE_'), "Expected masked phone in #{phrase.inspect}, got #{masked.inspect}"
+        expect(masked).not_to include('727-212-34-56', '7272123456'), "Leaked raw phone in #{phrase.inspect}: #{masked.inspect}"
+      end
+
+      [
+        'Номер заказа: 727-212-34-56',
+        'Order #: 727-212-34-56',
+        'Order ID: 727-212-34-56',
+        'Заказ №: 727-212-34-56',
+        'Артикул: 727-212-34-56',
+        'Код: 727-212-34-56',
+        "Телефон:\nНомер заказа: 727-212-34-56",
+        "Заказ:\n727-212-34-56",
+        'Телефон (номер заказа): 727-212-34-56',
+        'Phone (SKU): 727-212-34-56',
+        'Телефон для уточнения заказа: 727-250-99-88'
+      ].each do |safe_phrase|
+        expect(described_class.mask_text(safe_phrase)).to eq(safe_phrase)
+      end
+    end
+  end
+
+  it 'whitelists clinic Scheduling::Resource doctors (RU/KK inflections and display names) without weakening namesake patient masking' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                                 custom_attributes: { 'public_display_name' => 'Мирзоев Бахтияр' })
+    create(:scheduling_resource, account: account, name: 'Иванова Анна Сергеевна')
+    described_class.clear_whitelist_cache!
+    namesake = create(:contact, account: account, name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77015551234')
+    namesake_conv = create(:conversation, account: account, inbox: conversation.inbox, contact: namesake)
+
+    described_class.with_session_scope(account_id: account.id, scope_id: "r10-doc-wl:#{namesake_conv.id}",
+                                       conversation: namesake_conv, contact: namesake) do
+      expect(described_class.session_public_names).to include('Сарсенов Ерлан', 'Мирзоев Бахтияр', 'Иванова Анна Сергеевна')
+      expect(%w[Мирзоев Ивановқа Сарсенов].map { |n| described_class.clinic_doctor_name?(n) }).to eq([true, true, false])
+      expect(Llm::OutboundIinRedactor.redact_payload({ name: 'Мирзоев' })[:name]).to eq('Мирзоев')
+      expect(Llm::OutboundIinRedactor.redact_payload({ name: 'Сарсенов' })[:name]).to include('[PII_NAME_')
+
+      doc_text = 'Мирзоев дәрігерінің қабылдауы, запись к Сарсенову Ерлану, к Иванову и Ивановқа.'
+      expect(described_class.mask_text(doc_text)).to eq(doc_text)
+
+      patient_masked = described_class.mask_text('Пациент Сарсенов Алмас и Сарсенов подтвердили визит, а Сарсенов дәрігерінің кестесі ашық.')
+      expect(patient_masked).to include('[PII_NAME_', 'Сарсенов дәрігерінің')
+      expect(patient_masked.split('а Сарсенов').first).not_to include('Сарсенов', 'Алмас')
+    end
+  end
 end

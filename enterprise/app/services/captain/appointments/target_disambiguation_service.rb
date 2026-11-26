@@ -8,6 +8,10 @@ module Captain
       ALL_APPOINTMENTS_CHOICE = 'all_appointments'
       CONFIRMED_BOOKER_HISTORY_STATUSES = %w[scheduled confirmed completed].freeze
       BOOKER_HISTORY_LIMIT = 50
+      BIRTH_DATE_ATTR_KEYS = %w[client_birth_date patient_birth_date birth_date date_of_birth medelement_birth_date].freeze
+      CONTACT_BIRTH_DATE_ATTR_KEYS = %w[medelement_birth_date birth_date date_of_birth patient_birth_date].freeze
+      IIN_ATTR_KEYS = %w[client_identifier patient_iin iin medelement_iin].freeze
+      CONTACT_IIN_ATTR_KEYS = %w[medelement_iin iin patient_iin client_identifier].freeze
       BookerNameSnapshot = Struct.new(
         :client_name, :client_first_name, :client_middle_name, :client_last_name, keyword_init: true
       )
@@ -217,7 +221,10 @@ module Captain
       def legacy_booker_supersets(own, booker, card_words)
         return [] unless card_words.size >= 2
 
-        own.select { |cand| cand.patient_contact_id.nil? && cand.contact_id == booker.id && superset_appointment?(cand, card_words) }
+        own.select do |cand|
+          legacy_appointment_belongs_to_booker?(cand, booker, card_words) &&
+            superset_appointment?(cand, card_words)
+        end
       end
 
       def superset_appointment?(cand, card_words)
@@ -235,7 +242,8 @@ module Captain
         base.where(patient_contact_id: booker.id)
             .or(base.where(patient_contact_id: nil, contact_id: booker.id))
             .select(:id, :contact_id, :patient_contact_id, :client_name,
-                    :client_first_name, :client_middle_name, :client_last_name, :starts_at, :status)
+                    :client_first_name, :client_middle_name, :client_last_name,
+                    :client_birth_date, :client_identifier, :custom_attributes, :starts_at, :status)
             .order(starts_at: :desc, id: :desc)
             .limit(BOOKER_HISTORY_LIMIT)
             .to_a
@@ -252,7 +260,157 @@ module Captain
       def booker_own_appointment?(cand, booker, card_words)
         return true if cand.patient_contact_id == booker.id
 
-        cand.patient_contact_id.nil? && cand.contact_id == booker.id && card_words.size >= 2
+        card_words.size >= 2 && legacy_appointment_belongs_to_booker?(cand, booker, card_words)
+      end
+
+      def legacy_appointment_belongs_to_booker?(cand, booker, card_words)
+        return false unless cand.patient_contact_id.nil? && cand.contact_id == booker.id
+        return false if appointment_identity_conflicts_with_contact?(cand, booker)
+
+        !legacy_appointment_matches_separate_patient?(cand, booker, card_words)
+      end
+
+      def appointment_identity_conflicts_with_contact?(cand, contact)
+        cand_dob = appointment_birth_date(cand)
+        contact_dob = effective_contact_birth_date(contact)
+        return true if cand_dob.present? && contact_dob.present? && cand_dob != contact_dob
+
+        cand_iin = appointment_iin(cand)
+        contact_iin = effective_contact_iin(contact)
+        cand_iin.present? && contact_iin.present? && cand_iin != contact_iin
+      end
+
+      def legacy_appointment_matches_separate_patient?(cand, booker, card_words)
+        separate_patient_appointments_for_booker(booker).any? do |sep_apt|
+          separate_patient_claims_legacy_appointment?(sep_apt, cand, booker, card_words)
+        end
+      end
+
+      def separate_patient_appointments_for_booker(booker)
+        Array(@candidates).select { |apt| separate_patient_contact?(apt) && apt.contact_id == booker.id }
+      end
+
+      def separate_patient_claims_legacy_appointment?(sep_apt, cand, booker, card_words)
+        patient = sep_apt.patient_contact
+        sep_words = downcased_name_words(patient_contact_name_parts(patient))
+        cand_words = downcased_name_words(appointment_client_name_parts(cand))
+        return false if sep_words.blank? || (sep_words - cand_words).any?
+
+        matching_separate_dob?(patient, sep_apt, cand, booker) ||
+          matching_separate_iin?(patient, sep_apt, cand, booker) ||
+          matching_separate_middle?(patient, sep_apt, cand_words, card_words)
+      end
+
+      def matching_separate_dob?(patient, sep_apt, cand, booker)
+        cand_dob = appointment_birth_date(cand)
+        sep_dob = contact_birth_date(patient) || appointment_birth_date(sep_apt)
+        cand_dob.present? && sep_dob.present? && cand_dob == sep_dob && effective_contact_birth_date(booker) != cand_dob
+      end
+
+      def matching_separate_iin?(patient, sep_apt, cand, booker)
+        cand_iin = appointment_iin(cand)
+        sep_iin = contact_iin(patient) || appointment_iin(sep_apt)
+        cand_iin.present? && sep_iin.present? && cand_iin == sep_iin && effective_contact_iin(booker) != cand_iin
+      end
+
+      def matching_separate_middle?(patient, sep_apt, cand_words, card_words)
+        sep_middle = contact_middle_name_word(patient) || appointment_middle_name_word(sep_apt)
+        sep_middle.present? && (cand_words - card_words).include?(sep_middle)
+      end
+
+      def effective_contact_birth_date(contact)
+        contact_birth_date(contact) || linked_candidate_birth_date(contact)
+      end
+
+      def effective_contact_iin(contact)
+        contact_iin(contact) || linked_candidate_iin(contact)
+      end
+
+      def linked_candidate_birth_date(contact)
+        Array(@candidates).each do |apt|
+          next unless apt.patient_contact_id == contact.id
+
+          dob = appointment_birth_date(apt)
+          return dob if dob.present?
+        end
+        nil
+      end
+
+      def linked_candidate_iin(contact)
+        Array(@candidates).each do |apt|
+          next unless apt.patient_contact_id == contact.id
+
+          iin = appointment_iin(apt)
+          return iin if iin.present?
+        end
+        nil
+      end
+
+      def appointment_middle_name_word(apt)
+        apt.try(:client_middle_name).to_s.squish.downcase.presence
+      end
+
+      def contact_middle_name_word(contact)
+        attrs = contact.try(:custom_attributes).to_h
+        raw = contact.try(:middle_name).presence || attrs['medelement_middle_name'].presence
+        raw.to_s.squish.downcase.presence
+      end
+
+      def contact_birth_date(contact)
+        attrs = contact.try(:custom_attributes).to_h
+        first_normalized_birth_date(CONTACT_BIRTH_DATE_ATTR_KEYS.map { |key| attrs[key] })
+      end
+
+      def appointment_birth_date(apt)
+        attrs = apt.try(:custom_attributes).to_h
+        raw_values = [apt.try(:client_birth_date)] + BIRTH_DATE_ATTR_KEYS.map { |key| attrs[key] }
+        first_normalized_birth_date(raw_values)
+      end
+
+      def first_normalized_birth_date(values)
+        values.each do |value|
+          normalized = normalize_birth_date(value)
+          return normalized if normalized.present?
+        end
+        nil
+      end
+
+      def normalize_birth_date(value)
+        return value.strftime('%Y-%m-%d') if value.is_a?(Date) || value.is_a?(Time)
+
+        parse_birth_date_string(value.to_s.strip)
+      end
+
+      def parse_birth_date_string(text)
+        return nil if text.blank?
+
+        if (match = Scheduling::BirthDate::ISO_PREFIX.match(text))
+          format_valid_date(match[1], match[2], match[3])
+        elsif (match = Scheduling::BirthDate::DOTTED_PREFIX.match(text))
+          format_valid_date(match[3], match[2], match[1])
+        end
+      end
+
+      def format_valid_date(year, month, day)
+        Date.valid_date?(year.to_i, month.to_i, day.to_i) ? "#{year}-#{month}-#{day}" : nil
+      end
+
+      def contact_iin(contact)
+        attrs = contact.try(:custom_attributes).to_h
+        first_normalized_iin(CONTACT_IIN_ATTR_KEYS.map { |key| attrs[key] } + [contact.try(:identifier)])
+      end
+
+      def appointment_iin(apt)
+        attrs = apt.try(:custom_attributes).to_h
+        first_normalized_iin([apt.try(:client_identifier)] + IIN_ATTR_KEYS.map { |key| attrs[key] })
+      end
+
+      def first_normalized_iin(values)
+        values.each do |value|
+          digits = value.to_s.gsub(/\D/, '')
+          return digits if digits.length == 12
+        end
+        nil
       end
 
       def separate_patient_booker_overlap?(apt, appointment_words, contact_words)

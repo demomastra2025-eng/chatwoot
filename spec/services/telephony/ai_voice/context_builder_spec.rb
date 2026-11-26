@@ -123,5 +123,19 @@ RSpec.describe Telephony::AiVoice::ContextBuilder do
     it 'has no clinic block when the account has no clinic context' do
       expect(builder.send(:fast_captain_voice_prompt)).not_to include('Clinic:')
     end
+
+    it 'exposes clinic doctor display names in public_names when building voice context payload' do
+      create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                                   custom_attributes: { 'public_display_name' => 'Мирзоев Бахтияр' })
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-public-names:#{conversation.id}", conversation: conversation
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:public_names]).to include('Сарсенов Ерлан', 'Мирзоев Бахтияр')
+    end
   end
 end

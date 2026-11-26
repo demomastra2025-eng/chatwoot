@@ -145,6 +145,46 @@ _NON_PHONE_CONTEXT_PREFIX = re.compile(
     r")[\s:;,—–№#)-]{0,6}\Z",
     re.IGNORECASE | re.UNICODE,
 )
+_PHONE_PURPOSE_TAIL_WORD = (
+    r"(?!(?:и|или|а|но|либо|and|or|but|және|немесе|мен|"
+    r"номер|номера|номеру|номером|number|no|id|"
+    r"артикул|артикула|артикулы|article|sku|"
+    r"промокод|промокода|пин-?код|пин-?кода|штрих-?код|штрих-?кода|код|кода|коды|code|"
+    r"иин|жсн|инн|бин|снилс|iin|bin|нөмір|нөмірі|нөмірім|нөміріңіз)"
+    r"(?:[\s:;,—–-]|\Z))[а-яёәіңғүұқөһa-z'\u2019-]{1,24}"
+)
+_PHONE_PURPOSE_CONTEXT_PREFIX = re.compile(
+    r"(?:\A|[\W\d_])"
+    r"(?:"
+    r"телефон(?:а|у|е|ом|ы|ым|ына|ыңыз|ға)?|"
+    r"(?:тел|tel)\.?|"
+    r"(?:телефонн(?:ый|ого|ому)|сотов(?:ый|ого|ому)|мобильн(?:ый|ого|ому)|городск(?:ой|ого|ому)|"
+    r"домашн(?:ий|его|ему)|рабоч(?:ий|его|ему)|контактн(?:ый|ого|ому)|личн(?:ый|ого|ому)|"
+    r"запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))"
+    r"\s+номер(?:а|у|ом)?|"
+    r"номер(?:а|у|ом)?\s+(?:телефона|сотового|мобильного|городского|домашнего|рабочего|"
+    r"ватсап[ае]?|вотсап[ае]?|whatsapp)|"
+    r"контакт(?:а|ы|ов|ный|ного)?|"
+    r"(?:пере|по)?звон(?:ите|ить|и|ок)?(?:\s+(?:пожалуйста|мне|нам))?|"
+    r"набер(?:ите|и)(?:\s+(?:пожалуйста|мне|нам))?|"
+    r"ватсап[ае]?|вотсап[ае]?|whatsapp|"
+    r"(?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup|additional)\s+)?"
+    r"(?:(?:tele)?phone|contact)(?:\s+number)?|"
+    r"call(?:\s+(?:me|us))?(?:\s+back)?|"
+    r"(?:(?:шұғыл\s+)?байланыс(?:\s+үшін)?|ұялы|қалалық|үй|жұмыс|жеке|қосымша|менің|біздің)"
+    r"\s+(?:нөмір(?:ім|і|іңіз|іне)?|телефон(?:ым|ы|ына)?)|"
+    r"байланыс(?:\s+үшін)?|"
+    r"қоңырау(?:\s+шал(?:ыңыз|саңыз|у))?"
+    r")"
+    rf"(?:\s+{_PHONE_CONTEXT_MODIFIER_WORD}){{0,2}}"
+    r"(?:"
+    r"\s+(?:для|по|о|об|про|насч[её]т|касательно|относительно|при|for|about|regarding|concerning|on)"
+    rf"(?:\s+{_PHONE_PURPOSE_TAIL_WORD}){{1,6}}|"
+    rf"(?:\s+{_PHONE_PURPOSE_TAIL_WORD}){{1,4}}\s+(?:бойынша|үшін|туралы)"
+    r")"
+    r"[\s:;,—–-]{1,6}\Z",
+    re.IGNORECASE | re.UNICODE,
+)
 _PHONE_CONTEXT_PREFIX = re.compile(
     r"(?:\A|[\W\d_])"
     r"(?:"
@@ -158,7 +198,7 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     rf"запасн(?:ой|ого|ому)|экстренн(?:ый|ого|ому)|резервн(?:ый|ого|ому)|дополнительн(?:ый|ого|ому))\s+номер(?:а|у|ом)?{_PHONE_CONTEXT_MODIFIERS}|"
     r"номер(?:а|у|ом)?\s+(?:"
     rf"(?:телефона|сотового|мобильного|городского|домашнего|рабочего|ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|"
-    rf"(?:для\s+(?:(?:обратной|экстренной)\s+)?(?:связи|звонка|записи|перезвона)|(?:обратной|экстренной)\s+связи){_PHONE_CONTEXT_MODIFIERS}|"
+    rf"(?:для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона)|(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+связи){_PHONE_CONTEXT_MODIFIERS}|"
     r"(?:мамы|матери|папы|отца|реб[её]нка|сына|дочери|жены|супруги|мужа|супруга|"
     rf"родственника|родителя|родителей|опекуна|представителя|абонента){_PHONE_CONTEXT_MODIFIERS}"
     r")|"
@@ -175,7 +215,7 @@ _PHONE_CONTEXT_PREFIX = re.compile(
     r"рабоч(?:ий|его)|контактн(?:ый|ого)|запасн(?:ой|ого)|экстренн(?:ый|ого)|"
     r"резервн(?:ый|ого)|дополнительн(?:ый|ого))"
     r"(?:\s+телефон(?:а|у|е)?)?"
-    rf"(?:\s+для\s+(?:(?:обратной|экстренной)\s+)?(?:связи|звонка|записи|перезвона){_PHONE_CONTEXT_MODIFIERS})?|"
+    rf"(?:\s+для\s+(?:(?:обратн(?:ой|ого)|экстренн(?:ой|ого))\s+)?(?:связи|звонка|записи|перезвона){_PHONE_CONTEXT_MODIFIERS})?|"
     rf"контакт(?:а|ы|ов|ный|ного)?{_PHONE_CONTEXT_MODIFIERS}|"
     rf"(?:ватсап[ае]?|вотсап[ае]?|whatsapp){_PHONE_CONTEXT_MODIFIERS}|wa|"
     rf"(?:(?:mobile|contact|work|home|office|callback|emergency|personal|backup)\s+)?(?:tele)?phone{_PHONE_CONTEXT_MODIFIERS}|"
@@ -240,6 +280,40 @@ _CASE_SUFFIX_PATTERN = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _NAME_WORD_PATTERN = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*", re.UNICODE)
+_ALPHA_WORD_PATTERN = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+_CLAUSE_SPLIT_PATTERN = re.compile(r"[\r\n,.!?;:()\[\]{}]+")
+_KAZAKH_SUFFIX_STRIP_PATTERN = re.compile(
+    r"(?:дың|дің|тың|тің|ның|нің|нда|нде|нан|нен|дан|ден|тан|тен|мен|бен|пен|"
+    r"ға|ге|қа|ке|га|на|не|ны|ні|ды|ді|ты|ті|да|де|та|те)\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_RUSSIAN_SUFFIX_STRIP_PATTERN = re.compile(
+    r"(?:ого|его|ому|ему|ыми|ими|ами|ями|ою|ею|ой|ей|ом|ем|ём|ым|им|ах|ях|ую|юю|"
+    r"ий|ый|ая|яя|а|я|у|ю|е|ы|и|й|ь)\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_DOCTOR_TITLE_PRE_CONTEXT_SUFFIX = re.compile(
+    r"(?:\A|[\W\d_])"
+    r"(?:врач[ауеоміңғ]*|доктор[а-яёәіңғүұқөһ]*|специалист[ауеом]*|профессор[а-яёәіңғүұқөһ]*|"
+    r"дәрігер[а-яёәіңғүұқөһ]*|маман(?:ға|ның|ы|ының|ына|ымен|мен|дар(?:ға|дың)?)?|"
+    r"doctor|dr\.?|prof\.?|physician|specialist|"
+    r"[а-яёәіңғүұқөһ-]+(?:лог|певт|иатр|ург|ортопед|окулист|стоматолог|акушер|узист|массажист)"
+    r"[а-яёәіңғүұқөһ]*|лор[ауеоміңғ]*)\s+\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_DOCTOR_PREPOSITION_PRE_CONTEXT_SUFFIX = re.compile(
+    r"(?:\A|[\W\d_])(?:к|у)\s+\Z",
+    re.IGNORECASE | re.UNICODE,
+)
+_DOCTOR_POST_CONTEXT_PREFIX = re.compile(
+    r"\A(?:\s+|\s*[—–-]\s*)"
+    r"(?:дәрігер[а-яёәіңғүұқөһ]*|маман(?:ға|ның|ы|ының|ына|ымен|мен|дар(?:ға|дың)?)?|"
+    r"врач[ауеоміңғ]*|доктор[а-яёәіңғүұқөһ]*|специалист[ауеом]*|профессор[а-яёәіңғүұқөһ]*|"
+    r"doctor|dr\.?|prof\.?|physician|specialist|"
+    r"[а-яёәіңғүұқөһ-]+(?:лог|певт|иатр|ург|ортопед|окулист|стоматолог|акушер|узист|массажист)"
+    r"[а-яёәіңғүұқөһ]*|лор[ауеоміңғ]*)(?:\Z|[\W\d_])",
+    re.IGNORECASE | re.UNICODE,
+)
 _TOOL_RESULT_SKIP_MASK_KEYS: frozenset[str] = frozenset(
     {
         "action",
@@ -268,6 +342,59 @@ def _stem_cyrillic_word(norm: str) -> str:
         return norm
     stemmed = _CASE_SUFFIX_PATTERN.sub("", norm)
     return stemmed if len(stemmed) >= 3 else norm
+
+
+def _word_stem(norm: str) -> str:
+    if len(norm) < 4:
+        return norm
+    stripped = _RUSSIAN_SUFFIX_STRIP_PATTERN.sub("", norm)
+    return stripped if len(stripped) >= 3 else norm
+
+
+def _strip_kazakh_suffix(norm: str) -> str | None:
+    if len(norm) < 5:
+        return None
+    stripped = _KAZAKH_SUFFIX_STRIP_PATTERN.sub("", norm)
+    return stripped if stripped != norm and len(stripped) >= 3 else None
+
+
+def _add_word_lookup_keys(target: set[str], norm: str) -> None:
+    if not norm:
+        return
+    target.add(norm)
+    folded = norm.replace("ё", "е")
+    target.add(folded)
+    stem = _word_stem(folded)
+    if len(stem) >= 3:
+        target.add(stem)
+    for form in _SPECIAL_SHORT_NAME_FORMS.get(norm, ()):
+        target.add(form)
+
+
+def _word_lookup_candidates(norm: str) -> tuple[str, ...]:
+    if not norm:
+        return ()
+    folded = norm.replace("ё", "е")
+    candidates: list[str] = [norm]
+    if folded != norm:
+        candidates.append(folded)
+    ru_stem = _word_stem(folded)
+    if len(ru_stem) >= 3 and ru_stem not in candidates:
+        candidates.append(ru_stem)
+    kz_base = _strip_kazakh_suffix(folded)
+    if kz_base:
+        if kz_base not in candidates:
+            candidates.append(kz_base)
+        kz_ru_stem = _word_stem(kz_base)
+        if len(kz_ru_stem) >= 3 and kz_ru_stem not in candidates:
+            candidates.append(kz_ru_stem)
+    return tuple(candidates)
+
+
+def _word_in_set(norm: str, word_set: set[str] | frozenset[str]) -> bool:
+    if not word_set:
+        return False
+    return any(candidate in word_set for candidate in _word_lookup_candidates(norm))
 
 
 def _adjectival_cyrillic_surname(norm: str) -> bool:
@@ -383,6 +510,7 @@ class VoicePiiSessionVault:
         session_salt: str,
         token_map: dict[str, str] | None = None,
         public_phones: Iterable[str] | None = None,
+        public_names: Iterable[str] | None = None,
         excluded_public_phones: Iterable[str] | None = None,
     ) -> None:
         self._session_salt = session_salt
@@ -394,9 +522,13 @@ class VoicePiiSessionVault:
         self._name_pattern_keys: set[tuple[str, str]] = set()
         self._public_phones: set[str] = set()
         self._excluded_public_phones: set[str] = set()
+        self._doctor_sets: list[list[frozenset[str]]] = []
+        self._doctor_words: set[str] = set()
+        self._patient_name_words: set[str] = set()
 
         self.exclude_public_phones(excluded_public_phones)
         self.register_public_phones(public_phones)
+        self.register_public_names(public_names)
         self.register_token_map(token_map)
 
     @staticmethod
@@ -432,6 +564,23 @@ class VoicePiiSessionVault:
             ):
                 self._public_phones.add(canonical)
 
+    def register_public_names(self, names: Iterable[str] | None) -> None:
+        for raw in names or ():
+            if not isinstance(raw, str):
+                continue
+            tokens = _ALPHA_WORD_PATTERN.findall(raw)
+            if not tokens:
+                continue
+            term_groups: list[frozenset[str]] = []
+            for token in tokens:
+                norm = _normalize_word(token)
+                group: set[str] = set()
+                _add_word_lookup_keys(group, norm)
+                term_groups.append(frozenset(group))
+                if len(norm) >= 3 and norm not in _MEDICAL_AND_SIDE_EXCLUSIONS:
+                    _add_word_lookup_keys(self._doctor_words, norm)
+            self._doctor_sets.append(term_groups)
+
     def register_token_map(self, token_map: dict[str, str] | None) -> None:
         if not isinstance(token_map, dict) or not token_map:
             return
@@ -459,6 +608,10 @@ class VoicePiiSessionVault:
                 norm = _normalize_word(cleaned)
                 if norm in _MEDICAL_AND_SIDE_EXCLUSIONS:
                     continue
+                for word in _ALPHA_WORD_PATTERN.findall(cleaned):
+                    word_norm = _normalize_word(word)
+                    if word_norm not in _MEDICAL_AND_SIDE_EXCLUSIONS:
+                        _add_word_lookup_keys(self._patient_name_words, word_norm)
                 key = (token, norm)
                 if key not in self._name_pattern_keys:
                     self._name_pattern_keys.add(key)
@@ -564,7 +717,71 @@ class VoicePiiSessionVault:
         matched = match.group(0)
         if _normalize_word(matched) in _MEDICAL_AND_SIDE_EXCLUSIONS:
             return matched
+        pre_match = match.string[: match.start()]
+        post_match = match.string[match.end() :]
+        if _DOCTOR_TITLE_PRE_CONTEXT_SUFFIX.search(pre_match[-32:]):
+            return matched
+        if self._part_of_clinic_doctor_mention(pre_match, matched, post_match):
+            return matched
+        if not self._clinic_doctor_words_match(matched):
+            return token
+        if (
+            not self._patient_name_words_overlap(matched)
+            or _DOCTOR_PREPOSITION_PRE_CONTEXT_SUFFIX.search(pre_match[-32:])
+            or _DOCTOR_POST_CONTEXT_PREFIX.search(post_match[:48])
+        ):
+            return matched
         return token
+
+    def _matches_clinic_doctor(self, words: list[str]) -> bool:
+        if not self._doctor_sets:
+            return False
+        norm_words = list(dict.fromkeys(_normalize_word(w) for w in words))
+        if len(norm_words) < 2:
+            return False
+        for term_groups in self._doctor_sets:
+            if len(term_groups) < 2:
+                continue
+            matched_groups = sum(
+                1 for group in term_groups if any(_word_in_set(w, group) for w in norm_words)
+            )
+            if matched_groups >= 2:
+                return True
+        return False
+
+    def _part_of_clinic_doctor_mention(self, pre_match: str, matched: str, post_match: str) -> bool:
+        if not self._doctor_sets:
+            return False
+        before_chunk = _CLAUSE_SPLIT_PATTERN.split(pre_match)[-1]
+        after_chunk = _CLAUSE_SPLIT_PATTERN.split(post_match)[0]
+        before_words = _ALPHA_WORD_PATTERN.findall(before_chunk)[-2:]
+        matched_words = _ALPHA_WORD_PATTERN.findall(matched)
+        after_words = _ALPHA_WORD_PATTERN.findall(after_chunk)[:2]
+        window_words = before_words + matched_words + after_words
+        if not self._matches_clinic_doctor(window_words):
+            return False
+        doctor_matched = list(
+            dict.fromkeys(
+                _normalize_word(w)
+                for w in window_words
+                if _word_in_set(_normalize_word(w), self._doctor_words)
+            )
+        )
+        return any(not _word_in_set(w, self._patient_name_words) for w in doctor_matched)
+
+    def _clinic_doctor_words_match(self, text: str) -> bool:
+        if not self._doctor_words:
+            return False
+        words = _ALPHA_WORD_PATTERN.findall(text)
+        return bool(words) and all(
+            _word_in_set(_normalize_word(w), self._doctor_words) for w in words
+        )
+
+    def _patient_name_words_overlap(self, text: str) -> bool:
+        if not self._patient_name_words:
+            return False
+        words = _ALPHA_WORD_PATTERN.findall(text)
+        return any(_word_in_set(_normalize_word(w), self._patient_name_words) for w in words)
 
     def _replace_iin(self, match: re.Match[str]) -> str:
         raw = match.group(0)
@@ -612,18 +829,21 @@ class VoicePiiSessionVault:
     @classmethod
     def _has_non_phone_context_prefix(cls, prefix: str) -> bool:
         raw_clause = cls._phone_context_raw_clause(prefix)
-        if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause):
-            return True
         clause = cls._normalize_phone_context_clause(raw_clause)
-        return bool(_NON_PHONE_CONTEXT_PREFIX.search(clause))
+        if _PHONE_PURPOSE_CONTEXT_PREFIX.search(clause):
+            return False
+        return bool(
+            _NON_PHONE_CONTEXT_PREFIX.search(raw_clause)
+            or _NON_PHONE_CONTEXT_PREFIX.search(clause)
+        )
 
     @classmethod
     def _has_phone_context_prefix(cls, prefix: str) -> bool:
         raw_clause = cls._phone_context_raw_clause(prefix)
-        if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause):
-            return False
         clause = cls._normalize_phone_context_clause(raw_clause)
-        if _NON_PHONE_CONTEXT_PREFIX.search(clause):
+        if _PHONE_PURPOSE_CONTEXT_PREFIX.search(clause):
+            return True
+        if _NON_PHONE_CONTEXT_PREFIX.search(raw_clause) or _NON_PHONE_CONTEXT_PREFIX.search(clause):
             return False
         return bool(_PHONE_CONTEXT_PREFIX.search(clause))
 
