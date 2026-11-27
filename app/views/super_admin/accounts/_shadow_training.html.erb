@@ -15,6 +15,27 @@
       <dd class="admin-kv__value tabular-nums"><%= spend[:pairs] %></dd>
     </div>
     <div class="admin-kv__row">
+      <dt class="admin-kv__key"><%= t('super_admin.shadow_training.accuracy') %></dt>
+      <dd class="admin-kv__value tabular-nums" data-testid="shadow-training-accuracy">
+        <% if spend[:verifiable_count].to_i.positive? %>
+          <%= number_to_percentage(spend[:accuracy_percent], precision: 2, strip_insignificant_zeros: true) %> (<%= spend[:equivalent_count] %> / <%= spend[:verifiable_count] %>)
+        <% else %>
+          —
+        <% end %>
+      </dd>
+    </div>
+    <div class="admin-kv__row">
+      <dt class="admin-kv__key"><%= t('super_admin.shadow_training.uncertain') %></dt>
+      <dd class="admin-kv__value tabular-nums" data-testid="shadow-training-uncertain"><%= spend[:uncertain_count].to_i %></dd>
+    </div>
+    <div class="admin-kv__row">
+      <dt class="admin-kv__key"><%= t('super_admin.shadow_training.factual_errors') %></dt>
+      <dd class="admin-kv__value tabular-nums" data-testid="shadow-training-factual-errors">
+        <% factual_errors = spend[:factual_errors].to_h %>
+        <%= Captain::ShadowTraining::AccuracySummary::FACTUAL_CATEGORIES.map { |category| "#{t("super_admin.shadow_training.categories.#{category}")}: #{factual_errors[category.to_sym].to_i}" }.join(' · ') %>
+      </dd>
+    </div>
+    <div class="admin-kv__row">
       <dt class="admin-kv__key"><%= t('super_admin.shadow_training.spend') %></dt>
       <dd class="admin-kv__value tabular-nums"><%= number_to_currency(spend[:usd], unit: '$', precision: 4) %> · <%= number_to_currency(spend[:kzt], unit: '₸', format: '%n %u', precision: 2) %></dd>
     </div>

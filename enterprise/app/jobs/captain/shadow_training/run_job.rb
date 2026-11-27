@@ -26,7 +26,22 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   def ready_run?(run_id)
     @run = Captain::ShadowTraining::Run.find_by(id: run_id)
-    @run && !prefetch_pending_or_unusable? && !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+    @run && !skip_unstarted_non_evaluable_human_reply? && !prefetch_pending_or_unusable? &&
+      !Captain::ShadowTraining::MonthlySpend.skip_run_if_exceeded!(@run)
+  end
+
+  def skip_unstarted_non_evaluable_human_reply?
+    return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply)
+    return false if reason.blank?
+
+    @run.with_lock do
+      return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+      @run.update!(status: 'skipped', error_code: reason)
+    end
+    true
   end
 
   def reserve_shadow_budget!
@@ -58,7 +73,12 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def check_prefetch
-    return false if @run.shadow_reply.present? || !@run.status.in?(%w[queued awaiting_comparison pending_routing])
+    return false unless @run.status.in?(%w[queued awaiting_comparison pending_routing])
+
+    if @run.shadow_reply.present?
+      backfill_background_draft_timestamp!
+      return false
+    end
 
     inbound = @run.inbound_message.reload
     request_id = inbound.shadow_training_prefetch_request_id
@@ -91,7 +111,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
     agents = Captain::AgentGraph.new(Captain::ChannelScope.for_conversation(@run.conversation)).candidates
     actor = Captain::ShadowTraining::CaptureService.draft_assistant(record, agents)
-    @run.update!(assistant: actor, shadow_reply: record.dig('result', 'message'), comparison: @run.comparison.merge('source' => 'background_draft'))
+    comparison = @run.comparison.merge('source' => 'background_draft')
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    comparison['draft_generated_at'] = draft_generated_at if draft_generated_at
+    @run.update!(assistant: actor, shadow_reply: record.dig('result', 'message'), comparison: comparison)
   end
 
   def usable_prefetch?(record, inbound)
@@ -100,6 +123,58 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id] &&
       record.dig('result', 'message').present? &&
       Captain::ReplySuggestion::HistoryBuilder.safe_for_shadow?(record, inbound: inbound, human: @run.human_message)
+  end
+
+  def backfill_background_draft_timestamp!
+    return unless @run.comparison['source'] == 'background_draft' && @run.comparison['draft_generated_at'].blank?
+
+    record = find_matching_saved_draft
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    return if draft_generated_at.blank?
+
+    @run.update!(comparison: @run.comparison.merge('draft_generated_at' => draft_generated_at))
+  rescue Redis::BaseError, StandardError => e
+    Rails.logger.warn("[CAPTAIN][ShadowTraining] draft_generated_at backfill skipped: #{e.class.name}")
+  end
+
+  def find_matching_saved_draft
+    inbound = @run.inbound_message.reload
+    prefetch_id = inbound.shadow_training_prefetch_request_id
+    if prefetch_id.present?
+      record = Captain::ReplySuggestion::RequestStore.fetch_raw(prefetch_id)
+      return record if matching_saved_draft?(record, inbound)
+    end
+
+    find_user_saved_draft(inbound, skip_id: prefetch_id) || find_assignee_saved_draft(inbound)
+  end
+
+  def find_user_saved_draft(inbound, skip_id:)
+    return if @run.user_id.blank?
+
+    latest_id = Captain::ReplySuggestion::RequestStore.latest_id(@run.account_id, @run.user_id, @run.conversation_id)
+    if latest_id.present? && latest_id != skip_id
+      record = Captain::ReplySuggestion::RequestStore.fetch_raw(latest_id)
+      return record if matching_saved_draft?(record, inbound)
+    end
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, @run.user_id)&.fetch('record', nil)
+    cached if matching_saved_draft?(cached, inbound)
+  end
+
+  def find_assignee_saved_draft(inbound)
+    assignee_id = @run.conversation&.assignee_id
+    return if assignee_id.blank? || assignee_id == @run.user_id
+
+    cached = Captain::ReplySuggestion::BackgroundDraft.read(@run.conversation, assignee_id)&.fetch('record', nil)
+    cached if matching_saved_draft?(cached, inbound)
+  end
+
+  def matching_saved_draft?(record, inbound)
+    return false unless record.is_a?(Hash) && record['status'] == 'draft'
+
+    draft_text = record.dig('result', 'message').to_s.strip
+    draft_text.present? &&
+      draft_text == @run.shadow_reply.to_s.strip &&
+      record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id]
   end
 
   def compare_actual_draft(resume: false)
@@ -116,7 +191,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
     @shadow_budget_cost_incurred = true
     comparison = Captain::ShadowTraining::Decider.compare(@run)
-    complete(comparison.merge(@run.comparison.slice('source', 'capture_reason')))
+    complete(comparison.merge(@run.comparison.slice('source', 'capture_reason', 'draft_generated_at')))
   rescue Llm::DecisionChain::ExhaustedError
     update_owned!(status: 'awaiting_comparison', error_code: 'semantic_gate_unavailable')
   end
@@ -138,10 +213,19 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def ready_for_actual_comparison?
+    return false if skip_non_evaluable_human_reply!
     return update_owned!(status: 'skipped', error_code: 'non_substantive') && false unless semantic_substantive?
     return update_owned!(status: 'pending_input', error_code: 'draft_author_unknown') && false if @run.shadow_reply.present? && @run.assistant.nil?
 
     native_draft_ready?
+  end
+
+  def skip_non_evaluable_human_reply!
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@run.human_message, @run.human_reply)
+    return false if reason.blank?
+
+    update_owned!(status: 'skipped', error_code: reason)
+    true
   end
 
   def native_draft_ready?
@@ -157,6 +241,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   def run_pipeline(judge)
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
+    return if skip_non_evaluable_human_reply!
     return unless select_agent
 
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
@@ -164,7 +249,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
     Captain::ShadowTraining::Eligibility.ensure_run!(@run)
     @shadow_budget_cost_incurred = true
-    complete(judge.compare(@run))
+    complete(judge.compare(@run).merge(@run.comparison.slice('source', 'capture_reason', 'draft_generated_at')))
   end
 
   def permitted?
@@ -202,7 +287,8 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   def generate
     @shadow_budget_cost_incurred = true
     text = Captain::ShadowTraining::Generator.new(@run).call
-    update_owned!(shadow_reply: text, status: 'comparing', phase_started_at: Time.current)
+    comparison = @run.comparison.merge('draft_generated_at' => Time.current.utc.iso8601(3))
+    update_owned!(shadow_reply: text, status: 'comparing', phase_started_at: Time.current, comparison: comparison)
   end
 
   def select_agent

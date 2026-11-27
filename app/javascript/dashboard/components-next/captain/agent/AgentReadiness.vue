@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, computed } from 'vue';
+import { onMounted, onBeforeUnmount, ref, computed, unref } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import Button from 'dashboard/components-next/button/Button.vue';
@@ -7,6 +7,11 @@ import Input from 'dashboard/components-next/input/Input.vue';
 import Banner from 'dashboard/components-next/banner/Banner.vue';
 import { DsMeter, DsStatGroup } from 'dashboard/components-next/ds';
 import SectionLayout from 'dashboard/routes/dashboard/settings/account/components/SectionLayout.vue';
+import {
+  computeShadowAccuracyPercent,
+  extractShadowCounts,
+  formatAccuracyPercent,
+} from './shadowAccuracy';
 
 const props = defineProps({
   assistantId: { type: Number, required: true },
@@ -21,6 +26,21 @@ const busy = ref(false);
 const failed = ref(false);
 const resolutionReason = ref('');
 let timer;
+const shadowCounts = computed(() => extractShadowCounts(state.value));
+const equivalentCount = computed(() => shadowCounts.value.equivalent);
+const verifiableCount = computed(() => shadowCounts.value.verifiable);
+const uncertainCount = computed(() => shadowCounts.value.uncertain);
+const displayAccuracy = computed(() =>
+  computeShadowAccuracyPercent(state.value)
+);
+const formattedAccuracy = computed(() =>
+  formatAccuracyPercent(displayAccuracy.value, unref(locale))
+);
+const accuracyNote = computed(() =>
+  displayAccuracy.value === null
+    ? t('CAPTAIN.READINESS.NO_VERIFIABLE')
+    : undefined
+);
 const stats = computed(() =>
   [
     'shadow',
@@ -99,16 +119,13 @@ onBeforeUnmount(() => clearInterval(timer));
       <DsStatGroup
         :items="[
           {
+            key: 'accuracy',
             label: t('CAPTAIN.READINESS.ACCURACY'),
-            value: `${state.accuracy}%`,
-            note: t(
-              state.evaluated < 50
-                ? 'CAPTAIN.READINESS.STUDIED'
-                : 'CAPTAIN.READINESS.EVALUATED',
-              { count: state.evaluated }
-            ),
+            value: formattedAccuracy,
+            note: accuracyNote,
           },
           {
+            key: 'stage',
             label: t('CAPTAIN.READINESS.STAGE'),
             value: `${state.percentage}%`,
             note: '0% → 10% → 30% → 60% → 100%',
@@ -148,9 +165,41 @@ onBeforeUnmount(() => clearInterval(timer));
         />
       </div>
       <DsMeter
-        :value="state.accuracy"
+        v-if="displayAccuracy !== null"
+        :value="displayAccuracy"
+        :value-text="formattedAccuracy"
+        :show-value="false"
         :label="t('CAPTAIN.READINESS.ACCURACY')"
       />
+      <div
+        v-if="verifiableCount > 0 || uncertainCount > 0"
+        class="flex flex-wrap items-center gap-2 text-ds-caption text-n-slate-11"
+        data-testid="readiness-accuracy-breakdown"
+      >
+        <span
+          v-if="verifiableCount > 0"
+          class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-solid border-n-weak bg-n-alpha-1 px-2.5 py-1 text-n-slate-12 tabular-nums break-words"
+          data-testid="readiness-verifiable-base"
+        >
+          {{
+            t('CAPTAIN.READINESS.VERIFIABLE_BASE', {
+              equivalent: equivalentCount,
+              verifiable: verifiableCount,
+            })
+          }}
+        </span>
+        <span
+          v-if="uncertainCount > 0"
+          class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-solid border-n-weak bg-n-alpha-1 px-2.5 py-1 text-n-slate-11 tabular-nums break-words"
+          data-testid="readiness-uncertain-pill"
+        >
+          {{
+            t('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED', {
+              count: uncertainCount,
+            })
+          }}
+        </span>
+      </div>
       <DsStatGroup :items="stats" />
       <p class="text-body-main text-n-slate-11">
         {{

@@ -3286,7 +3286,10 @@
       "ACCOUNT_ACCURACY": "Агенттердің дәлдігі",
       "ACCOUNT_STUDIED": "Агенттер бойынша диалог бағалары",
       "SHADOW": "Көлеңкеде зерттелді",
-      "EVALUATED": "{count} диалог зерттелді"
+      "EVALUATED": "{count} диалог зерттелді",
+      "NO_VERIFIABLE": "Тексерілетін жауаптар әзірге жоқ",
+      "VERIFIABLE_BASE": "Көлеңкеде тексерілгені: {equivalent} / {verifiable}",
+      "UNCERTAIN_EXCLUDED": "Есептен алынды: {count}"
     }
   }
 }

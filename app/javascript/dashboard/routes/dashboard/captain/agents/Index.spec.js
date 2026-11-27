@@ -18,10 +18,12 @@ const mocks = vi.hoisted(() => ({
   switchOffOpen: vi.fn(),
 }));
 
+const i18nState = vi.hoisted(() => ({ locale: 'en' }));
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key),
     te: () => true,
+    locale: i18nState.locale,
   }),
 }));
 
@@ -471,5 +473,175 @@ describe('Captain agents gallery', () => {
 
     expect(wrapper.find('[data-testid="paywall"]').exists()).toBe(true);
     expect(mocks.dispatch).not.toHaveBeenCalled();
+  });
+
+  describe('account readiness stats', () => {
+    beforeEach(() => {
+      i18nState.locale = 'en';
+    });
+
+    it('shows 40% across two agents (2/2 + 0/3) regardless of per-dialog evaluated counts', async () => {
+      mocks.records = [
+        { id: 1, name: 'Bot A', active: true, kind: 'agent', internal: false },
+        { id: 2, name: 'Bot B', active: true, kind: 'agent', internal: false },
+      ];
+      const wrapper = await mountPage();
+
+      const readinessCards = wrapper.findAllComponents({
+        name: 'AgentReadiness',
+      });
+      readinessCards[0].vm.$emit('loaded', {
+        accuracy: 100,
+        evaluated: 1,
+        verifiable_count: 2,
+        equivalent_count: 2,
+        discrepancy_count: 0,
+        uncertain_count: 1,
+      });
+      readinessCards[1].vm.$emit('loaded', {
+        accuracy: 0,
+        evaluated: 1,
+        verifiable_count: 3,
+        equivalent_count: 0,
+        discrepancy_count: 3,
+        uncertain_count: 2,
+      });
+      await flushPromises();
+
+      const stats = wrapper
+        .findComponent({ name: 'DsStatGroup' })
+        .props('items');
+      expect(stats[0]).toMatchObject({
+        value: '40%',
+        note: 'CAPTAIN.READINESS.UNCERTAIN_EXCLUDED {"count":3}',
+      });
+      expect(stats[1]).toMatchObject({ value: 2 });
+    });
+
+    it('shows 40% for 2/2 + 0/3 verifiable replies even when zero dialog evaluations exist', async () => {
+      mocks.records = [
+        { id: 1, name: 'Bot A', active: true, kind: 'agent', internal: false },
+        { id: 2, name: 'Bot B', active: true, kind: 'agent', internal: false },
+      ];
+      const wrapper = await mountPage();
+
+      const readinessCards = wrapper.findAllComponents({
+        name: 'AgentReadiness',
+      });
+      readinessCards[0].vm.$emit('loaded', {
+        accuracy: 0,
+        evaluated: 0,
+        verifiable_count: 2,
+        equivalent_count: 2,
+        discrepancy_count: 0,
+        uncertain_count: 0,
+      });
+      readinessCards[1].vm.$emit('loaded', {
+        accuracy: 0,
+        evaluated: 0,
+        verifiable_count: 3,
+        equivalent_count: 0,
+        discrepancy_count: 3,
+        uncertain_count: 0,
+      });
+      await flushPromises();
+
+      const stats = wrapper
+        .findComponent({ name: 'DsStatGroup' })
+        .props('items');
+      expect(stats[0]).toMatchObject({ value: '40%' });
+      expect(stats[1]).toMatchObject({ value: 0 });
+    });
+
+    it('shows dash when verifiable_count is 0 even if 8 uncertain and 1 clean dialog exist', async () => {
+      mocks.records = [
+        { id: 1, name: 'Bot A', active: true, kind: 'agent', internal: false },
+      ];
+      const wrapper = await mountPage();
+
+      wrapper.findComponent({ name: 'AgentReadiness' }).vm.$emit('loaded', {
+        accuracy: 100,
+        evaluated: 1,
+        shadow_accuracy: null,
+        verifiable_count: 0,
+        equivalent_count: 0,
+        discrepancy_count: 0,
+        uncertain_count: 8,
+      });
+      await flushPromises();
+
+      const stats = wrapper
+        .findComponent({ name: 'DsStatGroup' })
+        .props('items');
+      expect(stats[0]).toMatchObject({
+        value: '—',
+        note: 'CAPTAIN.READINESS.UNCERTAIN_EXCLUDED {"count":8}',
+      });
+      expect(stats[1]).toMatchObject({ value: 1 });
+    });
+
+    it('shows 33,33% (ru) / 33.33% (en) for 1/3 verifiable replies even when dialog accuracy is 0%', async () => {
+      i18nState.locale = 'ru';
+      mocks.records = [
+        { id: 1, name: 'Bot A', active: true, kind: 'agent', internal: false },
+      ];
+      const wrapper = await mountPage();
+
+      wrapper.findComponent({ name: 'AgentReadiness' }).vm.$emit('loaded', {
+        accuracy: 0,
+        evaluated: 1,
+        shadow_accuracy: 0.3333,
+        shadow_accuracy_percent: 33.33,
+        verifiable_count: 3,
+        equivalent_count: 1,
+        discrepancy_count: 2,
+        uncertain_count: 0,
+      });
+      await flushPromises();
+
+      const stats = wrapper
+        .findComponent({ name: 'DsStatGroup' })
+        .props('items');
+      expect(stats[0]).toMatchObject({ value: '33,33%' });
+      expect(stats[1]).toMatchObject({ value: 1 });
+    });
+
+    it.each([
+      ['kk', '33,33%'],
+      ['kk-KZ', '33,33%'],
+      ['ru', '33,33%'],
+      ['en', '33.33%'],
+    ])(
+      'formats %s fractional accuracy as %s on the account overview',
+      async (testLocale, expected) => {
+        i18nState.locale = testLocale;
+        mocks.records = [
+          {
+            id: 1,
+            name: 'Bot A',
+            active: true,
+            kind: 'agent',
+            internal: false,
+          },
+        ];
+        const wrapper = await mountPage();
+
+        wrapper.findComponent({ name: 'AgentReadiness' }).vm.$emit('loaded', {
+          accuracy: 0,
+          evaluated: 1,
+          shadow_accuracy: 0.3333,
+          shadow_accuracy_percent: 33.33,
+          verifiable_count: 3,
+          equivalent_count: 1,
+          discrepancy_count: 2,
+          uncertain_count: 0,
+        });
+        await flushPromises();
+
+        expect(
+          wrapper.findComponent({ name: 'DsStatGroup' }).props('items')[0]
+        ).toMatchObject({ value: expected });
+      }
+    );
   });
 });

@@ -19,6 +19,7 @@ class Captain::ShadowTraining::CaptureService
 
   def call
     return unless Captain::ShadowTraining::Eligibility.human_message_candidate?(@message)
+    return if skip_non_evaluable_human_reply?
 
     account = refreshed_account
     return unless eligible_turn?(account)
@@ -37,6 +38,14 @@ class Captain::ShadowTraining::CaptureService
 
     conversation = refreshed_conversation(account)
     !Compliance::ExplicitAiConsentGate.blocked?(conversation)
+  end
+
+  def skip_non_evaluable_human_reply?
+    reason = Captain::ShadowTraining::Prefilter.human_reply_skip_reason(@message)
+    return false if reason.blank?
+
+    Rails.logger.info("[CAPTAIN][ShadowTraining] capture skipped account_id=#{@message.account_id} reason=#{reason}")
+    true
   end
 
   def monthly_budget_exceeded?(account)
@@ -98,7 +107,8 @@ class Captain::ShadowTraining::CaptureService
                                                     .limit(10)
     preceding.none? do |candidate|
       candidate.conversation = @message.conversation
-      Captain::ShadowTraining::Eligibility.human_message_candidate?(candidate)
+      Captain::ShadowTraining::Eligibility.human_message_candidate?(candidate) &&
+        !Captain::ShadowTraining::Prefilter.auto_greeting_reply?(candidate.content)
     end
   end
 
@@ -117,11 +127,13 @@ class Captain::ShadowTraining::CaptureService
   end
 
   def comparison_source(inbound, record)
-    if inbound.shadow_training_capture_reason.present?
-      return { 'source' => 'forced_capture', 'capture_reason' => inbound.shadow_training_capture_reason }
-    end
-
-    { 'source' => record ? 'background_draft' : 'shadow_capture' }
+    base = if inbound.shadow_training_capture_reason.present?
+             { 'source' => 'forced_capture', 'capture_reason' => inbound.shadow_training_capture_reason }
+           else
+             { 'source' => record ? 'background_draft' : 'shadow_capture' }
+           end
+    draft_generated_at = Captain::ShadowTraining::SlotRaceGuard.draft_timestamp_from_record(record)
+    draft_generated_at ? base.merge('draft_generated_at' => draft_generated_at) : base
   end
 
   def actual_draft(inbound)

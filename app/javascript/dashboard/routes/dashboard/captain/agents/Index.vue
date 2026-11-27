@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, unref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useMapGetter, useStore } from 'dashboard/composables/store';
@@ -22,8 +22,13 @@ import {
   isAgentActive,
   switchOffWarnings,
 } from 'dashboard/components-next/captain/agent/agentSwitchOff';
+import {
+  computeShadowAccuracyPercent,
+  extractShadowCounts,
+  formatAccuracyPercent,
+} from 'dashboard/components-next/captain/agent/shadowAccuracy';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const store = useStore();
@@ -66,15 +71,26 @@ const readinessStats = computed(() => {
   const rows = agents.value
     .map(agent => readiness.value[agent.id])
     .filter(Boolean);
-  const total = rows.reduce((sum, row) => sum + row.evaluated, 0);
-  const accuracy = total
-    ? Math.floor(
-        rows.reduce((sum, row) => sum + row.accuracy * row.evaluated, 0) / total
-      )
-    : 0;
+  const totalDialogs = rows.reduce(
+    (sum, row) => sum + Number(row.evaluated || 0),
+    0
+  );
+  const uncertain = rows.reduce(
+    (sum, row) => sum + extractShadowCounts(row).uncertain,
+    0
+  );
+  const accuracy = computeShadowAccuracyPercent(rows);
+  const accuracyNote =
+    uncertain > 0
+      ? t('CAPTAIN.READINESS.UNCERTAIN_EXCLUDED', { count: uncertain })
+      : undefined;
   return [
-    { label: t('CAPTAIN.READINESS.ACCOUNT_ACCURACY'), value: `${accuracy}%` },
-    { label: t('CAPTAIN.READINESS.ACCOUNT_STUDIED'), value: total },
+    {
+      label: t('CAPTAIN.READINESS.ACCOUNT_ACCURACY'),
+      value: formatAccuracyPercent(accuracy, unref(locale)),
+      note: accuracyNote,
+    },
+    { label: t('CAPTAIN.READINESS.ACCOUNT_STUDIED'), value: totalDialogs },
   ];
 });
 

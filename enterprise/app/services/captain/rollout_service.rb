@@ -48,10 +48,12 @@ class Captain::RolloutService
   def summary
     @rollout.reload
     counts = readiness_counts
+    shadow = shadow_summary
     { assistant_id: @assistant.id, percentage: @rollout.percentage, accuracy: counts[:accuracy].floor,
-      evaluated: counts[:evaluated], stage_clean: counts[:stage_clean], open_critical: counts[:critical], pause: @rollout.pause,
-      can_advance: advance_allowed?(counts), counters: counters,
-      critical_reviews: evidence.where(kind: 'critical', resolved_at: nil).limit(20).pluck(:id, :created_at) }
+      evaluated: counts[:evaluated], clean_count: counts[:clean], stage_clean: counts[:stage_clean],
+      open_critical: counts[:critical], pause: @rollout.pause, can_advance: advance_allowed?(counts),
+      counters: counters(shadow),
+      critical_reviews: evidence.where(kind: 'critical', resolved_at: nil).limit(20).pluck(:id, :created_at) }.merge(shadow_summary_fields(shadow))
   end
 
   def advance!
@@ -121,17 +123,30 @@ class Captain::RolloutService
   def readiness_counts
     bad_dialogs = evidence.where(kind: BAD).select(:conversation_id)
     clean = evidence.where(kind: GOOD).where.not(conversation_id: bad_dialogs)
+    clean_count = clean.distinct.count(:conversation_id)
     evaluated = evidence.where(kind: GOOD + BAD).distinct.count(:conversation_id)
-    accuracy = evaluated.zero? ? 0 : 100.0 * clean.distinct.count(:conversation_id) / evaluated
+    accuracy = evaluated.zero? ? 0 : 100.0 * clean_count / evaluated
     stage_clean = stage_clean_dialogs(clean)
-    { evaluated: evaluated, accuracy: accuracy, stage_clean: stage_clean,
+    { evaluated: evaluated, clean: clean_count, accuracy: accuracy, stage_clean: stage_clean,
       critical: evidence.where(kind: 'critical', resolved_at: nil).count }
   end
 
-  def counters
+  def shadow_summary
+    Captain::ShadowTraining::AccuracySummary.new(account: @assistant.account_id, assistant_id: @assistant.id).call
+  end
+
+  def shadow_summary_fields(shadow)
+    { shadow_accuracy: shadow[:accuracy], shadow_accuracy_percent: shadow[:accuracy_percent],
+      evaluated_count: shadow[:evaluated_count], verifiable_count: shadow[:verifiable_count],
+      equivalent_count: shadow[:equivalent_count], discrepancy_count: shadow[:discrepancy_count],
+      uncertain_count: shadow[:uncertain_count], factual_errors: shadow[:factual_errors], shadow_training: shadow }
+  end
+
+  def counters(shadow = shadow_summary)
     counts = evidence.group(:kind).count
     counts['error'] = counts.values_at('error', 'discrepancy').sum(&:to_i)
-    counts['shadow'] = Captain::ShadowTraining::Run.where(account_id: @assistant.account_id, assistant_id: @assistant.id, status: 'completed').count
+    counts['shadow'] = shadow[:completed_count]
+    counts['uncertain'] = shadow[:uncertain_count]
     selected = { @assistant.id.to_s => { selected: true, generation: @rollout.generation } }
     open_ids = ::Conversation.where(account_id: @assistant.account_id).where.not(status: :resolved).select(:id)
     counts['live'] = Captain::RolloutEnrollment.where(account_id: @assistant.account_id, human_owned: false, conversation_id: open_ids)
