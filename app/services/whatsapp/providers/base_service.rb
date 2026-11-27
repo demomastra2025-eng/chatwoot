@@ -55,7 +55,7 @@ class Whatsapp::Providers::BaseService
   end
 
   def handle_error(response, message)
-    Rails.logger.error sanitized_provider_data(response.body)
+    log_provider_error(response, message)
     record_provider_authorization_error(response)
     return if message.blank?
 
@@ -66,6 +66,10 @@ class Whatsapp::Providers::BaseService
     message.external_error = error_message
     message.status = :failed
     message.save!
+  end
+
+  def log_provider_error(response, _message = nil)
+    Rails.logger.error sanitized_provider_data(response.body)
   end
 
   def record_provider_authorization_error(response)
