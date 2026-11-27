@@ -21,7 +21,7 @@ class Captain::ShadowTraining::Generator
     Captain::ShadowTraining::DataScope.with(@run) do
       check_safety!(:input, patient_input_text)
       Captain::ShadowTraining::Eligibility.ensure_run!(@run)
-      response = Llm::Runtime.chat(**chat_request_kwargs)
+      response = Llm::OutboundIinRedactor.with_static_system_prefix { Llm::Runtime.chat(**chat_request_kwargs) }
       Captain::ShadowTraining::Eligibility.ensure_run!(@run)
       text = response_text(response)
       check_safety!(:output, text)

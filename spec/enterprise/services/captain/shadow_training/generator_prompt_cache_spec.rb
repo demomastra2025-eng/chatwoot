@@ -146,4 +146,59 @@ RSpec.describe Captain::ShadowTraining::Generator do
     expect(captured.last[:content]).to include('Patient Fact Card', 'Достык', 'аллергия на лидокаин', 'Запишите на субботу пожалуйста.')
     expect(captured.last[:content]).not_to include('Уточнение 1:')
   end
+
+  context 'when executing redacted shadow runs across conversations' do
+    let(:clinic_rules) { 'МО «Әлия», проспект Алии Молдагуловой, 12; ул. Рыскулова, 45. Тел: +7 701 758 55 21. Тест ИИН 940720300129.' }
+    let(:facts) { [{ 'ref' => 'service:10', 'updated_at' => '2026-11-26T08:00:00Z', 'data' => { 'name' => 'УЗИ', 'base_price' => 15_000 } }] }
+    let(:run_a) do
+      build_run(message_text: 'Меня зовут Айгуль Серикова, +7 705 111 22 33, ИИН 900101300123',
+                now_text: 'Current time: 2026-11-26 10:00 +05:00', facts: facts)
+    end
+    let(:run_b) do
+      build_run(message_text: 'Меня зовут Марат Омаров, +7 707 444 55 66, ИИН 940720300129',
+                now_text: 'Current time: 2026-11-26 10:07 +05:00', facts: facts)
+    end
+    let(:captured_redacted) { [] }
+    let(:captured_cache_keys) { [] }
+    let(:captured_flags) { [] }
+
+    before do
+      [run_a, run_b].each do |run|
+        ctx = run.snapshot.dig('agent_contexts', assistant.id.to_s).merge('stable_system_prompt' => clinic_rules)
+        run.update!(snapshot: run.snapshot.merge('agent_contexts' => { assistant.id.to_s => ctx }))
+      end
+      allow(Llm::Config).to receive(:model_for).and_return('openai/gpt-6-luna')
+      allow(Llm::Models).to receive(:model_config).and_return('supported_parameters' => %w[temperature max_tokens])
+      allow(Llm::Runtime).to receive(:chat) do |**kwargs|
+        captured_flags << Llm::OutboundIinRedactor.static_system_prefix?
+        captured_redacted << Llm::OutboundIinRedactor.redact_payload({ model: 'openai/gpt-6-luna', messages: kwargs[:messages] })
+        compiled = Llm::OpenRouterRequestCompiler.call(request: Llm::FeatureRequest.new(**kwargs), model: 'openai/gpt-6-luna')
+        captured_cache_keys << compiled.params[:prompt_cache_key]
+        Struct.new(:content).new({ 'response' => 'Запишем вас, +7 705 111 22 33.' })
+      end
+    end
+
+    it 'emits byte-identical redacted messages[0] and identical prompt_cache_key across different shadow conversations' do
+      described_class.new(run_a).call
+      described_class.new(run_b).call
+
+      expect(captured_flags).to eq([true, true])
+      expect(captured_redacted[0][:messages][0][:content]).to eq(captured_redacted[1][:messages][0][:content])
+      expect(captured_redacted[0][:messages][0][:content]).to include(
+        'проспект Алии Молдагуловой', 'ул. Рыскулова', '+7 701 758 55 21', '[IIN_REDACTED]'
+      )
+      expect(captured_redacted[0][:messages][0][:content]).not_to include('940720300129', '[PII_', '[IIN_TOKEN_')
+      expect(captured_cache_keys).to eq(["llm:captain_agent:#{account.id}:assistant_#{assistant.id}:shadow"] * 2)
+    end
+
+    it 'still applies conversation-scoped pseudonymization to shadow messages[1..] and reply output' do
+      replies = [described_class.new(run_a).call, described_class.new(run_b).call]
+
+      expect(captured_redacted[0][:messages].last[:content]).to include('[PII_PHONE_', '[IIN_TOKEN_')
+      expect(captured_redacted[0][:messages].last[:content]).not_to include('+7 705 111 22 33', '900101300123')
+      expect(captured_redacted[1][:messages].last[:content]).to include('[PII_PHONE_', '[IIN_TOKEN_')
+      expect(captured_redacted[1][:messages].last[:content]).not_to include('+7 707 444 55 66', '940720300129')
+      expect(replies).to all(include('[PII_PHONE_'))
+    end
+  end
 end

@@ -4,6 +4,7 @@ require 'json'
 require_relative 'iin_token_vault'
 require_relative 'pii_session_pseudonymizer'
 require_relative 'egress_guard'
+require_relative 'outbound_static_prefix_redactor'
 
 module Llm; end
 
@@ -25,7 +26,7 @@ module Llm::OutboundIinRedactor
     )
     (?::\d{1,5})?\z
   }xi
-  CHAT_MESSAGE_ROLES = %w[user assistant system tool].to_set.freeze
+  CHAT_MESSAGE_ROLES = %w[user assistant system developer tool].to_set.freeze
   MEDIA_CONTAINER_SKIP_KEYS = %w[input_audio audio].to_set.freeze
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze
   SENSITIVE_HASH_KEY_PATTERN = /\A(?:(?:medelement_)?iin|client_identifier|иин|жсн)\z/i
@@ -107,6 +108,7 @@ module Llm::OutboundIinRedactor
     starts_at ends_at scheduled_at
   ].to_set.freeze
   PATIENT_OR_CONTACT_INDICATOR_KEYS = (STRICT_PATIENT_OR_CONTACT_INDICATOR_KEYS | GENERIC_PERSON_NAME_INDICATOR_KEYS).freeze
+  STATIC_IIN_REDACTED_PLACEHOLDER = Llm::OutboundStaticPrefixRedactor::REDACTED_PLACEHOLDER
 
   module RubyLlmConnectionPatch
     def post(url, payload, &)
@@ -127,6 +129,14 @@ module Llm::OutboundIinRedactor
   module_function
 
   def redaction_enabled? = true
+
+  def static_system_prefix?
+    Llm::OutboundStaticPrefixRedactor.active?
+  end
+
+  def with_static_system_prefix(enabled: true, &)
+    Llm::OutboundStaticPrefixRedactor.with_scope(enabled: enabled, &)
+  end
 
   def redact_text(text, ignore_clinic_emails: false)
     return text unless text.is_a?(String)
@@ -156,6 +166,14 @@ module Llm::OutboundIinRedactor
   end
 
   def redact_payload(value)
+    if static_system_prefix? && value.is_a?(Hash)
+      return Llm::OutboundStaticPrefixRedactor.redact_root_hash(
+        value,
+        ->(item) { redact_value(item, DEFAULT_REDACT_OPTS) },
+        message_redactor: ->(item) { redact_value(item, DEFAULT_REDACT_OPTS.merge(depth: 2)) }
+      )
+    end
+
     redact_value(value, DEFAULT_REDACT_OPTS)
   end
 
@@ -954,7 +972,7 @@ module Llm::OutboundIinRedactor
     return false if strict_patient_or_contact_hash?(hash, norm_keys: keys)
     return true if inherited
 
-    explicit_resource_kind?(hash) || keys.include?('resource_id')
+    explicit_resource_kind?(hash) || keys.include?('resource_id') || resource_ref_hash?(hash)
   end
 
   def strict_patient_or_contact_hash?(hash, norm_keys: nil)

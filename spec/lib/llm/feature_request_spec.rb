@@ -190,6 +190,36 @@ RSpec.describe Llm::FeatureRequest do
     expect(request.session_cache_key).to eq('llm:copilot:42:original')
   end
 
+  it 'shares per-assistant cache key for feature: :assistant across shadow runs and exposes assistant_id' do
+    requests = %w[shadow:4940 shadow:4943].map do |session|
+      described_class.new(
+        feature: :assistant,
+        account: account,
+        assistant: { id: 77, account_id: 42 },
+        session_id: session,
+        options: { prompt_cache_key_scope: 'shadow' }
+      )
+    end
+
+    expect(requests.map(&:assistant_id)).to eq([77, 77])
+    expect(requests.map(&:session_cache_key)).to eq(['llm:captain_agent:42:assistant_77'] * 2)
+
+    unaliased = described_class.new(
+      feature: :assistant,
+      account: account,
+      assistant: { id: 77, account_id: 42 },
+      session_id: 'shadow:4940'
+    )
+    allow(unaliased).to receive(:feature_key).and_return('assistant')
+    expect(unaliased.session_cache_key).to eq('llm:assistant:42:assistant_77')
+  end
+
+  it 'falls back to session_id for feature: :assistant when assistant metadata is absent' do
+    request = described_class.new(feature: :assistant, account: account, session_id: 'playground:1')
+    expect(request.assistant_id).to be_nil
+    expect(request.session_cache_key).to eq('llm:captain_agent:42:playground:1')
+  end
+
   it 'detects native endpoint preference without forcing chat-audio requests onto native endpoints' do
     embedding_request = described_class.new(feature: :embedding, account: account, input: 'knowledge')
     prompted_audio_request = described_class.new(

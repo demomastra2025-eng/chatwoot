@@ -98,7 +98,7 @@ class Captain::Runtime::ChatFactory
 
       # A council part's agent owns the request, even when the outer LLM context
       # still names the main conversation actor. Standalone agents use prepared state.
-      { id: agent.assistant_id.presence || state[:assistant_id], account_id: account.id }
+      { id: agent.assistant_id.presence || context_wrapper.context[:acting_assistant_id].presence || state[:assistant_id], account_id: account.id }
     end
 
     # The answer of a reply suggestion streams (see Captain::Runtime::AnswerStream): the request is compiled for it, so it carries
@@ -119,8 +119,7 @@ class Captain::Runtime::ChatFactory
         account: account
       )
 
-      system_prompt = system_prompt_for(agent, context_wrapper, finalization_only: finalization_only)
-      chat.with_instructions(system_prompt) if system_prompt.present?
+      apply_system_prompt_parts!(chat, agent, context_wrapper, finalization_only: finalization_only)
       track_tool_call_batches!(chat, context_wrapper)
       report_model_steps!(chat, agent, context_wrapper)
       shorten_consumed_tool_results!(chat)
@@ -135,6 +134,19 @@ class Captain::Runtime::ChatFactory
       agent.tools.map do |tool|
         Captain::Runtime::ToolWrapper.new(tool, context_wrapper)
       end
+    end
+
+    def apply_system_prompt_parts!(chat, agent, context_wrapper, finalization_only: false)
+      context_wrapper.static_system_prefix_safe = false if context_wrapper.respond_to?(:static_system_prefix_safe=)
+      parts = system_prompt_parts(agent, context_wrapper, finalization_only: finalization_only)
+      if parts.stable.present?
+        chat.with_instructions(parts.stable)
+      elsif context_wrapper.respond_to?(:static_system_prefix_safe=)
+        context_wrapper.static_system_prefix_safe = false
+      end
+      return unless context_wrapper.respond_to?(:volatile_system_prompt=)
+
+      context_wrapper.volatile_system_prompt = parts.volatile.presence
     end
 
     def system_prompt_for(agent, context_wrapper, finalization_only: false)

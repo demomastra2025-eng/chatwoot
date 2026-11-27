@@ -4,6 +4,7 @@ class Llm::FeatureRequest
   IMAGE_EXTENSIONS = %w[.gif .jpeg .jpg .png .webp].freeze
   AUDIO_EXTENSIONS = %w[.aac .flac .m4a .mp3 .mp4 .mpeg .mpga .oga .ogg .wav .webm].freeze
   ACCOUNT_OPTIONAL_FEATURES = %w[moderation].freeze
+  ASSISTANT_SCOPED_CACHE_KEY_FEATURES = %w[captain_agent assistant].freeze
   TOOL_CHOICE_VALUES = %w[auto none required].freeze
   BOOLEAN = ActiveModel::Type::Boolean.new
 
@@ -110,6 +111,10 @@ class Llm::FeatureRequest
     return unless account.respond_to?(:id)
 
     account.id
+  end
+
+  def assistant_id
+    object_attribute(assistant, :id)
   end
 
   def requires_tools?
@@ -295,14 +300,14 @@ class Llm::FeatureRequest
   # Affinity belongs to the effective actor, while session_id remains the trace's
   # conversation identity. Missing or mismatched ownership keeps session affinity.
   def captain_assistant_cache_key
-    return unless feature_key == 'captain_agent'
+    return unless ASSISTANT_SCOPED_CACHE_KEY_FEATURES.include?(feature_key)
 
-    assistant_id = object_attribute(assistant, :id)
+    resolved_assistant_id = assistant_id
     assistant_account_id = object_attribute(assistant, :account_id)
-    return unless [account_id, assistant_id].all? { |id| id.to_s.match?(/\A[1-9]\d*\z/) }
+    return unless [account_id, resolved_assistant_id].all? { |id| id.to_s.match?(/\A[1-9]\d*\z/) }
     return unless assistant_account_id.to_s == account_id.to_s
 
-    "llm:#{feature_key}:#{account_id}:assistant_#{assistant_id}"
+    "llm:#{feature_key}:#{account_id}:assistant_#{resolved_assistant_id}"
   end
 
   def normalize_optional_boolean(value)
