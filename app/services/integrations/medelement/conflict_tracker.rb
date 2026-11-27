@@ -26,16 +26,7 @@ class Integrations::Medelement::ConflictTracker
       entity_key_digests = entity_keys.map { |entity_key| Integrations::Medelement::ErrorSanitizer.digest(entity_key) }
       scope = scope.where(entity_key_digest: entity_key_digests)
     end
-    resolution_exclusions.each do |(excluded_phase, entity_type, conflict_type), excluded_key_digests|
-      next unless excluded_phase == phase.to_s && excluded_key_digests.any?
-
-      conflicts = scope.klass.arel_table
-      exclusion = conflicts[:entity_type].eq(entity_type)
-      exclusion = exclusion.and(conflicts[:conflict_type].eq(conflict_type))
-      exclusion = exclusion.and(conflicts[:entity_key_digest].in(excluded_key_digests.uniq))
-      scope = scope.where(Arel::Nodes::Not.new(exclusion))
-    end
-    scope.find_each(&:resolve_automatically!)
+    apply_resolution_exclusions(scope, phase).find_each(&:resolve_automatically!)
   end
 
   # Keep a prior conflict open when this snapshot included its entity but the row was not reconciled.
@@ -66,11 +57,13 @@ class Integrations::Medelement::ConflictTracker
 
   def assign_conflict(conflict, entity_key_digest, attributes)
     now = Time.current
+    sanitized_details = Integrations::Medelement::ErrorSanitizer.sanitize_details(attributes[:details])
+    reopen_ignored = ignored_phone_owner_changed?(conflict, attributes[:conflict_type], sanitized_details)
     conflict.assign_attributes(
       attributes.merge(
         hook: sync_run.hook,
         entity_key_digest: entity_key_digest,
-        details: Integrations::Medelement::ErrorSanitizer.sanitize_details(attributes[:details]),
+        details: sanitized_details,
         first_sync_run: conflict.first_sync_run || sync_run,
         last_sync_run: sync_run,
         first_seen_at: conflict.first_seen_at || now,
@@ -78,15 +71,36 @@ class Integrations::Medelement::ConflictTracker
         occurrences: conflict.persisted? ? conflict.occurrences + 1 : 1
       )
     )
-    reopen_resolved_conflict(conflict)
+    reopen_resolved_conflict(conflict, force_reopen: reopen_ignored)
   end
 
-  def reopen_resolved_conflict(conflict)
-    conflict.status = 'open' if conflict.new_record? || conflict.resolved?
+  def reopen_resolved_conflict(conflict, force_reopen: false)
+    conflict.status = 'open' if conflict.new_record? || conflict.resolved? || force_reopen
     return unless conflict.open?
 
     conflict.resolved_at = nil
+    conflict.resolved_by = nil
     conflict.resolution_note = nil
+  end
+
+  def ignored_phone_owner_changed?(conflict, conflict_type, sanitized_details)
+    return false unless conflict_type.to_s == 'phone_owned_by_another_contact' && conflict.ignored?
+
+    previous_conflicting_id = Integer(conflict.details.to_h['conflicting_contact_id'], exception: false)
+    current_conflicting_id = Integer(sanitized_details['conflicting_contact_id'], exception: false)
+    current_conflicting_id.present? && previous_conflicting_id != current_conflicting_id
+  end
+
+  def apply_resolution_exclusions(scope, phase)
+    resolution_exclusions.reduce(scope) do |current_scope, ((excluded_phase, entity_type, conflict_type), excluded_key_digests)|
+      next current_scope unless excluded_phase == phase.to_s && excluded_key_digests.any?
+
+      conflicts = current_scope.klass.arel_table
+      exclusion = conflicts[:entity_type].eq(entity_type)
+                                         .and(conflicts[:conflict_type].eq(conflict_type))
+                                         .and(conflicts[:entity_key_digest].in(excluded_key_digests.uniq))
+      current_scope.where(Arel::Nodes::Not.new(exclusion))
+    end
   end
 
   def conflict_scope

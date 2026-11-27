@@ -762,7 +762,7 @@ class Integrations::Medelement::ContactResolverService
   def conflicting_contact_changed?(conflict, sanitized)
     previous_id = Integer(conflict.details.to_h['conflicting_contact_id'], exception: false)
     current_id = Integer(sanitized['conflicting_contact_id'], exception: false)
-    previous_id.present? && current_id.present? && previous_id != current_id
+    current_id.present? && previous_id != current_id
   end
 
   def resolve_medelement_hook

@@ -443,6 +443,94 @@ RSpec.describe Integrations::Medelement::ContactResolverService do
       expect(client).to have_received(:get_patient).with(patient_code: 'patient-a').once
       expect(conflict.reload).to be_resolved
     end
+
+    context 'when keep_separate (ignored) approval encounters ConflictTracker or legacy rows (P0-R2-1)' do
+      def run_receptions_sync_with_tracker(phone:)
+        next_sync_run = Integrations::Medelement::SyncRun.create!(account: account, hook: hook, trigger: 'manual', status: 'running')
+        row = build_reception_row
+        seed_fresh_appointment_fingerprint!(appointment, row)
+        allow(client).to receive(:get_receptions).and_return([row])
+        allow(client).to receive(:get_reception)
+        stub_provider_patient(phone: phone)
+
+        Integrations::Medelement::ReceptionsSyncService.new(
+          account: account,
+          client: client,
+          configuration: configuration,
+          hook: hook,
+          sync_run: next_sync_run,
+          conflict_tracker: Integrations::Medelement::ConflictTracker.new(sync_run: next_sync_run)
+        ).perform
+      end
+
+      def expect_reopened_and_blocked_for_stranger_c!
+        expect_reopened_for_stranger_c!
+        expect_blocked_from_delivery!
+      end
+
+      def expect_reopened_for_stranger_c!
+        expect(conflict.reload).to have_attributes(
+          status: 'open', resolved_at: nil, resolved_by: nil, resolution_note: nil
+        )
+        expect(conflict.details['conflicting_contact_id']).to eq(contact_c.id)
+      end
+
+      def expect_blocked_from_delivery!
+        expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
+        reminder = create_chatless_reminder(appointment.reload)
+        expect do
+          Reminders::ExecuteService.new(reminder: reminder).perform
+        end.to raise_error(Reminders::UndeliverableTargetError).and not_change(Message, :count)
+      end
+
+      it 'reopens keep_separate conflict via ConflictTracker when phone changes from Parent B to Stranger C and blocks ExecuteService',
+         :aggregate_failures do
+        contact_c.update!(custom_attributes: contact_c.custom_attributes.merge('medelement_patient_code' => 'stranger-c'))
+        conflict.ignore!(user: admin, note: 'Confirmed parent and child')
+
+        run_receptions_sync_with_tracker(phone: new_owned_phone)
+
+        expect_reopened_and_blocked_for_stranger_c!
+      end
+
+      it 'reopens a legacy ignored row missing conflicting_contact_id via ConflictTracker when phone changes to Stranger C',
+         :aggregate_failures do
+        contact_c.update!(custom_attributes: contact_c.custom_attributes.merge('medelement_patient_code' => 'stranger-c'))
+        conflict.ignore!(user: admin, note: 'Legacy keep_separate')
+        conflict.update!(details: { 'contact_id' => patient_a.id, 'provider_phone_last4' => '0538' })
+
+        run_receptions_sync_with_tracker(phone: new_owned_phone)
+
+        expect_reopened_and_blocked_for_stranger_c!
+      end
+
+      it 'reopens a legacy ignored row missing conflicting_contact_id without ConflictTracker when phone changes to Stranger C',
+         :aggregate_failures do
+        contact_c.update!(custom_attributes: contact_c.custom_attributes.merge('medelement_patient_code' => 'stranger-c'))
+        conflict.ignore!(user: admin, note: 'Legacy keep_separate')
+        conflict.update!(details: { 'contact_id' => patient_a.id, 'provider_phone_last4' => '0538' })
+        stub_provider_patient(phone: new_owned_phone)
+
+        described_class.new(account: account, client: client, organization_id: 'company-1', hook: hook)
+                       .sync_patient!('patient-a', preferred_contact: patient_a, force_refresh: true)
+
+        expect_reopened_and_blocked_for_stranger_c!
+      end
+
+      it 'keeps keep_separate ignored and continues routing to Parent B when phone is unchanged during ConflictTracker sync',
+         :aggregate_failures do
+        conflict.ignore!(user: admin, note: 'Confirmed parent and child')
+
+        run_receptions_sync_with_tracker(phone: old_phone)
+
+        expect(conflict.reload).to have_attributes(
+          status: 'ignored', resolved_by: admin, resolution_note: 'Confirmed parent and child'
+        )
+        expect(conflict.details['conflicting_contact_id']).to eq(stranger_b.id)
+        expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox))
+          .to have_attributes(contact: stranger_b, conversation: stranger_b_chat, kind: :holder)
+      end
+    end
   end
 
   describe 'remediation guards (P0-1, P0-2, P0-4): medical PII leak bypasses stay blocked end-to-end' do
