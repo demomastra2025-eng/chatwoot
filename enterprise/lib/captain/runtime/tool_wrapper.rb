@@ -86,9 +86,11 @@ class Captain::Runtime::ToolWrapper
   end
 
   def call(args)
-    return call_tool(args) unless mutating_tool?
+    Llm::OutboundIinRedactor.with_static_system_prefix(enabled: false) do
+      next call_tool(args) unless mutating_tool?
 
-    @context_wrapper.with_mutating_tool_execution { call_tool(args) }
+      @context_wrapper.with_mutating_tool_execution { call_tool(args) }
+    end
   end
 
   def call_tool(args)

@@ -544,7 +544,11 @@ RSpec.describe Captain::Runtime::Runner do
       allow(Llm::Models).to receive(:supports?).and_return(true)
       expect(Llm::Runtime).to receive(:build_chat).and_return(chat)
       expect(Llm::Runtime).not_to receive(:ask)
-      expect(Llm::Runtime).to receive(:complete).once.and_call_original
+      observed_user_content = nil
+      expect(Llm::Runtime).to receive(:complete).once.and_wrap_original do |original, target_chat, **kwargs, &block|
+        observed_user_content = target_chat.messages.reverse.find { |m| m.role == :user }&.content
+        original.call(target_chat, **kwargs, &block)
+      end
 
       result = runner.run(
         agent,
@@ -558,7 +562,10 @@ RSpec.describe Captain::Runtime::Runner do
       )
 
       expect(result.output).to eq('Deal created')
-      expect(chat.instructions).to include('using only the completed tool result messages')
+      expect(chat.instructions).to eq('Primary instructions')
+      expect(chat.instructions).not_to include('using only the completed tool result messages')
+      expect(observed_user_content).to include('using only the completed tool result messages', 'Create a deal')
+      expect(result.context[:conversation_history].find { |m| m[:role] == :user }[:content]).to eq('Create a deal')
       expect(chat.tools).to be_nil
       expect(chat.messages.map(&:role)).to include(:tool)
       expect(chat.messages.count { |message| message.role == :user }).to eq(1)

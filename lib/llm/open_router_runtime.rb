@@ -442,6 +442,7 @@ class Llm::OpenRouterRuntime
       provider: OPENROUTER_PROVIDER,
       feature: runtime_observability_feature(request),
       account_id: request_account(request)&.id,
+      assistant_id: request.observability[:assistant_id].presence || request.assistant_id,
       session_id: request.session_id,
       user_id: request.user_id,
       runtime_mode: 'openrouter_runtime'

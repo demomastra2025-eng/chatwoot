@@ -3,6 +3,7 @@
 require_relative 'iin_token_vault'
 require_relative 'pii_session_pseudonymizer'
 require_relative 'egress_guard'
+require_relative 'outbound_static_prefix_redactor'
 
 module Llm; end
 
@@ -17,6 +18,7 @@ module Llm::OutboundIinRedactor
   SCHEMA_SKIP_KEYS = %w[tools tool_choice response_format].to_set.freeze
   SENSITIVE_HASH_KEY_PATTERN = /\A(?:(?:medelement_)?iin|client_identifier|иин|жсн)\z/i
   SENSITIVE_PHONE_KEY_PATTERN = /\A(?:phone|phone_number|client_phone|caller_number|from_number|to_number)\z/i
+  STATIC_IIN_REDACTED_PLACEHOLDER = Llm::OutboundStaticPrefixRedactor::REDACTED_PLACEHOLDER
 
   module RubyLlmConnectionPatch
     def post(url, payload, &)
@@ -40,6 +42,14 @@ module Llm::OutboundIinRedactor
     defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
   end
 
+  def static_system_prefix?
+    Llm::OutboundStaticPrefixRedactor.active?
+  end
+
+  def with_static_system_prefix(enabled: true, &)
+    Llm::OutboundStaticPrefixRedactor.with_scope(enabled: enabled, &)
+  end
+
   def redact_text(text)
     return text unless redaction_enabled?
 
@@ -61,9 +71,15 @@ module Llm::OutboundIinRedactor
   def redact_payload(value)
     return value unless redaction_enabled?
 
+    return Llm::OutboundStaticPrefixRedactor.redact_root_hash(value, method(:redact_value)) if static_system_prefix? && value.is_a?(Hash)
+
+    redact_value(value)
+  end
+
+  def redact_value(value)
     case value
     when String then redact_text(value)
-    when Array then value.map { |item| redact_payload(item) }
+    when Array then value.map { |item| redact_value(item) }
     when Hash then redact_hash(value)
     else value
     end
@@ -85,7 +101,7 @@ module Llm::OutboundIinRedactor
     replacement = sensitive_scalar_replacement(key_str, item)
     return replacement unless replacement.nil?
 
-    redact_payload(item)
+    redact_value(item)
   end
 
   def sensitive_scalar_replacement(key_str, item)
@@ -132,7 +148,7 @@ module Llm::OutboundIinRedactor
 
     RubyLLM::Connection.prepend(RubyLlmConnectionPatch)
   end
-  private_class_method :redact_hash, :redact_hash_entry, :skip_entry?, :function_call_hash?,
+  private_class_method :redact_value, :redact_hash, :redact_hash_entry, :skip_entry?, :function_call_hash?,
                        :binary_media_hash?, :sensitive_iin_entry?, :sensitive_phone_entry?
 end
 

@@ -566,4 +566,22 @@ RSpec.describe Llm::OpenRouterRuntime do
     ).and_return(diagnostic)
     expect(runtime.diagnose_model('openai/gpt-5.4-mini', :captain_agent)).to eq(diagnostic)
   end
+
+  it 'populates assistant_id in runtime_observability from request.assistant_id when observability omits it' do
+    request = Llm::FeatureRequest.new(
+      feature: :captain_agent,
+      account: account,
+      assistant: { id: 77, account_id: account.id },
+      session_id: 'conv-1'
+    )
+    explicit_request = Llm::FeatureRequest.new(
+      feature: :captain_agent,
+      account: account,
+      assistant: { id: 77, account_id: account.id },
+      observability: { assistant_id: 99 }
+    )
+
+    expect(runtime.send(:runtime_observability, request)[:assistant_id]).to eq(77)
+    expect(runtime.send(:runtime_observability, explicit_request)[:assistant_id]).to eq(99)
+  end
 end

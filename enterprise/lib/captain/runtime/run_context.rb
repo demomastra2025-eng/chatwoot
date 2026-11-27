@@ -3,7 +3,11 @@
 module Captain::Runtime
   class RunContext
     attr_reader :context, :usage, :callbacks, :callback_manager
-    attr_accessor :council_mutation_guard
+    attr_accessor :council_mutation_guard, :volatile_system_prompt, :static_system_prefix_safe
+
+    def static_system_prefix_safe?
+      @static_system_prefix_safe == true
+    end
 
     def initialize(context, callbacks: {})
       @context = context

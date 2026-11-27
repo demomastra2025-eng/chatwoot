@@ -15,7 +15,10 @@ module Concerns::Agentable
       response_schema: time_agent_phase('agent_response_schema') { agent_output_schema(suggestion_tools) },
       read_only_tools: read_only_tools,
       suggestion_tools: suggestion_tools
-    )
+    ).tap do |runtime_agent|
+      resolved_id = resolved_agent_assistant_id
+      runtime_agent.assistant_id = resolved_id if resolved_id.present?
+    end
   end
 
   def resolved_agent_model
@@ -38,6 +41,9 @@ module Concerns::Agentable
       suggestion = (state[:source] || state['source']).to_s == 'reply_suggestion'
       enhanced_context[:patient_language] = context&.context&.[](:patient_language)
       enhanced_context[:staff_reply_signature] = context&.context&.[](:staff_reply_signature) if suggestion
+      if context.respond_to?(:static_system_prefix_safe=)
+        context.static_system_prefix_safe = static_prompt_texts_free_of_patient_fields?(enhanced_context)
+      end
       return compact_agent_instructions(
         enhanced_context, state, prompt_state, part: part, suggestion: suggestion, done: Captain::DoneActions.for_run(context&.context),
                                                preload: (context&.context&.[](:suggestion_preload) if suggestion)
@@ -97,6 +103,7 @@ module Concerns::Agentable
     append_appointment_context_blocks(enhanced_context, prompt_state)
     append_context_summaries(enhanced_context, prompt_state)
 
+    context.static_system_prefix_safe = false if context.respond_to?(:static_system_prefix_safe=)
     Captain::PromptParts.stable_only(
       time_agent_phase('prompt_render') { Captain::PromptRenderer.render(template_name, enhanced_context.with_indifferent_access) }
     )
@@ -107,6 +114,19 @@ module Concerns::Agentable
   # The agent template (assistant.liquid) is the compact prompt: the rules, the clinic instruction, the time and the patient.
   # The prompt-text parts are built by Captain::AssistantPrompt; the run state itself (prompt_state, runtime_clock) stays complete
   # data for tools and notices. Every other template (the legacy scenario one) keeps its snippets and the path below.
+  def resolved_agent_assistant_id
+    return assistant_id if respond_to?(:assistant_id) && assistant_id.present?
+    return id if respond_to?(:id) && id.present?
+
+    nil
+  end
+
+  def static_prompt_texts_free_of_patient_fields?(enhanced_context)
+    %i[instruction global_system_instruction clinic_context].all? do |key|
+      Captain::ContextFields.extract_field_ids_from_text(enhanced_context[key]).empty?
+    end
+  end
+
   def compact_prompt_template?
     template_name == 'assistant'
   end

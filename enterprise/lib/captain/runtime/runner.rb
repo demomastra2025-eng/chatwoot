@@ -180,11 +180,21 @@ class Captain::Runtime::Runner
   def perform_turn_request(session)
     options = chat_request_options(session)
     stream = answer_stream(session)
-    if first_turn?(session) && !session[:input_already_in_history]
-      Llm::Runtime.ask(session[:chat], session[:input], **options, &stream)
-    else
-      Llm::Runtime.complete(session[:chat], **options, &stream)
+    wrapper = session[:context_wrapper]
+    volatile = wrapper.respond_to?(:volatile_system_prompt) ? wrapper.volatile_system_prompt : nil
+    with_static_system_prefix_scope(wrapper) do
+      if first_turn?(session) && !session[:input_already_in_history]
+        Captain::Runtime::VolatilePromptInjector.ask(session[:chat], session[:input], volatile: volatile, **options, &stream)
+      else
+        Captain::Runtime::VolatilePromptInjector.complete(session[:chat], volatile: volatile, **options, &stream)
+      end
     end
+  end
+
+  def with_static_system_prefix_scope(wrapper, &)
+    return yield unless wrapper.respond_to?(:static_system_prefix_safe?) && wrapper.static_system_prefix_safe?
+
+    Llm::OutboundIinRedactor.with_static_system_prefix(&)
   end
 
   def switch_to_refusal_fallback!(session, fallback_model, error)
@@ -220,7 +230,7 @@ class Captain::Runtime::Runner
     state = context[:state] || {}
     conversation = state[:conversation] || {}
     observability = {
-      assistant_id: state[:assistant_id],
+      assistant_id: resolved_assistant_id(session, context, state),
       current_agent: session[:current_agent].name,
       account_id: session[:account]&.id || state[:account_id],
       conversation_record_id: conversation[:id],
@@ -233,6 +243,10 @@ class Captain::Runtime::Runner
     { model: Captain::Runtime::ProviderRefusalFallback.effective_model(session), observability: observability }.tap do |options|
       options[:account] = session[:account] if session[:account].present?
     end
+  end
+
+  def resolved_assistant_id(session, context, state)
+    session[:current_agent].assistant_id.presence || context[:acting_assistant_id].presence || state[:assistant_id]
   end
 
   def emit_agent_thinking(session)

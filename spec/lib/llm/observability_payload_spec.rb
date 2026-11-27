@@ -230,4 +230,13 @@ RSpec.describe Llm::ObservabilityPayload do
       expect(payload).not_to have_key('openrouter_generation_id')
     end
   end
+
+  it 'includes openrouter_prompt_cache_key_enabled in OPENROUTER_METADATA_KEYS and normalized payloads' do
+    expect(described_class::OPENROUTER_METADATA_KEYS).to include(:openrouter_prompt_cache_key_enabled)
+
+    normalized = described_class.normalize(
+      { feature: 'captain_agent', model: 'openai/gpt-6-luna', openrouter_prompt_cache_key_enabled: true }
+    )
+    expect(normalized[:openrouter_prompt_cache_key_enabled]).to be(true)
+  end
 end
