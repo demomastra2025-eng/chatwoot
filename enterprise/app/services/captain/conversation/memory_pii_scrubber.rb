@@ -17,8 +17,51 @@ class Captain::Conversation::MemoryPiiScrubber # rubocop:disable Metrics/ClassLe
   PII_NAME_TOKEN = /\[PII_NAME_[0-9A-F]{8}\]/
   PII_PHONE_TOKEN = /\[PII_PHONE_[0-9A-F]{8}\]/
 
-  CYR_ALLCAPS_WORD = "[#{Llm::PiiSessionPseudonymizer::CYR_UPPER}]{2,24}(?:-[#{Llm::PiiSessionPseudonymizer::CYR_UPPER}]{2,24})?".freeze
+  CYR_UPPER = 'А-ЯЁӘІҢҒҮҰҚӨҺ'
+  CYR_LOWER = 'а-яёәіңғүұқөһ'
+  CYR_WORD = "[#{CYR_UPPER}][#{CYR_LOWER}]{1,24}(?:-[#{CYR_UPPER}][#{CYR_LOWER}]{1,24})?".freeze
+  CYR_CASED_WORD = "[#{CYR_UPPER}][#{CYR_UPPER}#{CYR_LOWER}]{1,24}(?:-[#{CYR_UPPER}#{CYR_LOWER}]{1,24})?".freeze
+  CYR_ANYCASE_WORD = "[#{CYR_UPPER}#{CYR_LOWER}]{2,24}(?:-[#{CYR_UPPER}#{CYR_LOWER}]{2,24})?".freeze
+  CYR_ALLCAPS_WORD = "[#{CYR_UPPER}]{2,24}(?:-[#{CYR_UPPER}]{2,24})?".freeze
+  LAT_WORD = '[A-Z][a-z]{1,24}(?:-[A-Z][a-z]{1,24})?'
+  LAT_ANYCASE_WORD = '[A-Za-z]{2,24}(?:-[A-Za-z]{2,24})?'
   LAT_CASED_WORD = '[A-Z][A-Za-z]{1,24}(?:-[A-Z][A-Za-z]{1,24})?'
+
+  SELF_INTRO_CYRILLIC = /
+    (?<![[:alpha:]])
+    (?:
+      ((?i:меня\s+зовут|менің\s+атым|аты-жөнім|аты-жөні|фио|запишите\s+на\s+имя)\s*[:=-]?\s*)
+      (#{CYR_ANYCASE_WORD}(?:\s+#{CYR_ANYCASE_WORD}){0,2})
+      |
+      ((?i:запишите\s+пациента|пациент(?:ка)?|клиент|емделуші|(?:здравствуйте|привет|сәлеметсіз\s+бе|салеметсиз\s+бе)\s*,?\s*я)\s*[:=-]?\s*)
+      (#{CYR_CASED_WORD}(?:\s+#{CYR_CASED_WORD}){0,2})
+    )
+    (?![[:alpha:]])
+  /xu
+
+  SELF_INTRO_LATIN = /
+    (?<![[:alpha:]])
+    (?:
+      ((?i:my\s+name\s+is|patient\s+name|full\s+name)\s*[:=-]?\s*)
+      (#{LAT_ANYCASE_WORD}(?:\s+#{LAT_ANYCASE_WORD}){0,2})
+      |
+      ((?i:i\s+am)\s*[:=-]?\s*)
+      (#{LAT_WORD}(?:\s+#{LAT_WORD}){0,2})
+    )
+    (?![[:alpha:]])
+  /x
+
+  CYRILLIC_FIO_CANDIDATE = /(?<![[:alpha:]\[])(#{CYR_WORD}(?:\s+#{CYR_WORD}){0,3})(?![[:alpha:]\]])/u
+  LATIN_FIO_CANDIDATE = /(?<![[:alpha:]\[])(#{LAT_WORD}(?:\s+#{LAT_WORD}){0,3})(?![[:alpha:]\]])/
+  SURNAME_OR_PATRONYMIC_LAT = /(?:ova|eva|ina|ov|ev|uly|kyzy|ovich|evna|skaya|skiy)\z/i
+
+  DOCTOR_CONTEXT_SUFFIX = /
+    (?:\A|[^[:alpha:]])
+    (?:к|у|врач[ауеом]*|доктор[ауеом]*|специалист[ауеом]*|профессор[ауеом]*|дәрігер[гедің]*|маман[ғадр]*|
+       doctor|dr\.?|prof\.?|physician|specialist|
+       [а-яёәіңғүұқөһ-]+(?:лог|певт|иатр|ург|ортопед|окулист|стоматолог|акушер|узист|массажист)[ауеом]*|лор[уаом]*)
+    \s+\z
+  /xiu
 
   SURNAME_OR_PATRONYMIC_CYR = /
     (?:ова|ева|ёва|ина|ов|ев|ёв|ин|ская|ский|скую|ской|цкая|цкий|цкую|цкой|кызы|қызы|улы|ұлы|
@@ -38,7 +81,7 @@ class Captain::Conversation::MemoryPiiScrubber # rubocop:disable Metrics/ClassLe
   BOOKING_FIO_CYRILLIC = /
     (?<![[:alpha:]])
     ((?i:запишите|записать|запись\s+на|запись\s+для|для\s+пациента|жазыңызшы|жазып\s+қойыңыз|тіркеңізші)\s+)
-    (#{Llm::PiiSessionPseudonymizer::CYR_ANYCASE_WORD}(?:\s+#{Llm::PiiSessionPseudonymizer::CYR_ANYCASE_WORD}){0,2})
+    (#{CYR_ANYCASE_WORD}(?:\s+#{CYR_ANYCASE_WORD}){0,2})
     (?![[:alpha:]])
   /xu
 
@@ -135,8 +178,8 @@ class Captain::Conversation::MemoryPiiScrubber # rubocop:disable Metrics/ClassLe
     end
 
     def mask_self_intro_names(text, doctor_words)
-      out = replace_self_intro(text, pii_mod::SELF_INTRO_CYRILLIC, doctor_words)
-      replace_self_intro(out, pii_mod::SELF_INTRO_LATIN, doctor_words)
+      out = replace_self_intro(text, SELF_INTRO_CYRILLIC, doctor_words)
+      replace_self_intro(out, SELF_INTRO_LATIN, doctor_words)
     end
 
     def replace_self_intro(text, pattern, doctor_words)
@@ -173,8 +216,8 @@ class Captain::Conversation::MemoryPiiScrubber # rubocop:disable Metrics/ClassLe
     def mask_fio_phrases(text, doctor_words)
       [
         [ALLCAPS_CYRILLIC_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_CYR],
-        [pii_mod::CYRILLIC_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_CYR],
-        [pii_mod::LATIN_FIO_CANDIDATE, pii_mod::SURNAME_OR_PATRONYMIC_LAT]
+        [CYRILLIC_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_CYR],
+        [LATIN_FIO_CANDIDATE, SURNAME_OR_PATRONYMIC_LAT]
       ].reduce(text) do |acc, (pat, suf)|
         acc.gsub(pat) { |phrase| replace_fio_candidate(phrase, Regexp.last_match.pre_match.last(32), doctor_words, suf) }
       end
@@ -258,7 +301,7 @@ class Captain::Conversation::MemoryPiiScrubber # rubocop:disable Metrics/ClassLe
 
     def protected_context?(prefix)
       prefix_str = prefix.to_s
-      prefix_str.match?(pii_mod::DOCTOR_CONTEXT_SUFFIX) || prefix_str.match?(LOCATION_CONTEXT_SUFFIX)
+      prefix_str.match?(DOCTOR_CONTEXT_SUFFIX) || prefix_str.match?(LOCATION_CONTEXT_SUFFIX)
     end
 
     def seeded_name_pattern(seeded)

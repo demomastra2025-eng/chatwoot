@@ -14,9 +14,7 @@ module Llm::OutboundStaticPrefixRedactor
 
   module_function
 
-  def active?
-    ActiveSupport::IsolatedExecutionState[STATE_KEY] == true
-  end
+  def active? = ActiveSupport::IsolatedExecutionState[STATE_KEY] == true
 
   def with_scope(enabled: true)
     previous = ActiveSupport::IsolatedExecutionState[STATE_KEY]
@@ -92,10 +90,9 @@ module Llm::OutboundStaticPrefixRedactor
 
   def binary_media_hash?(hash)
     keys = hash.keys.map(&:to_s)
-    return true if keys.include?('mime_type') || keys.include?('media_type')
-    return true if keys.include?('data') && keys.include?('format')
-
-    (hash['type'] || hash[:type]).to_s == 'base64'
+    keys.include?('mime_type') || keys.include?('media_type') ||
+      (keys.include?('data') && keys.include?('format')) ||
+      (hash['type'] || hash[:type]).to_s == 'base64'
   end
   private_class_method :binary_media_hash?
 
