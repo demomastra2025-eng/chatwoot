@@ -3,10 +3,10 @@ module Enterprise::MessageTemplates::HookExecutionService
 
   def trigger_templates
     return super unless should_process_captain_response?
+    return if Captain::Instagram::NoiseFilter.skip_with_log?(message)
 
     auto_reply_allowed = inbox.captain_auto_reply_allowed?
     if auto_reply_allowed && inbox.captain_active?
-      return if Captain::Instagram::NoiseFilter.skip_with_log?(message)
       return unless Compliance::ExplicitAiConsentGate.evaluate_incoming!(conversation: conversation, message: message) == :allow
 
       return schedule_captain_response

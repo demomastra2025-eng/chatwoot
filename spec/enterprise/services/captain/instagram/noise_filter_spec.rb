@@ -318,5 +318,87 @@ RSpec.describe Captain::Instagram::NoiseFilter do
       expect(described_class.skip_reason(mention_on_other)).to be_nil
       expect(described_class.skip_reason(reel_on_other)).to eq(:empty_reel)
     end
+
+    it 'guards dual Channel::FacebookPage inboxes so Facebook Messenger conversations are allowed while linked Instagram Direct is filtered' do
+      fb_channel = create(:channel_facebook_page, account: account, instagram_id: 'ig_dual_999', skip_auto_subscribe: true)
+      fb_inbox = fb_channel.inbox
+      fb_messenger_conv = create(
+        :conversation,
+        account: account, inbox: fb_inbox, contact: contact,
+        status: :pending, additional_attributes: { 'type' => 'facebook' }
+      )
+      fb_plain_conv = create(
+        :conversation,
+        account: account, inbox: fb_inbox, contact: contact,
+        status: :pending, additional_attributes: {}
+      )
+      ig_direct_conv = create(
+        :conversation,
+        account: account, inbox: fb_inbox, contact: contact,
+        status: :pending, additional_attributes: { 'type' => 'instagram_direct_message' }
+      )
+
+      configure_filter('ignore_empty_reels' => true)
+
+      messenger_reel = build_message(content: nil, attachment_types: [:ig_reel], inbox: fb_inbox, conv: fb_messenger_conv)
+      plain_fb_reel = build_message(content: nil, attachment_types: [:ig_reel], inbox: fb_inbox, conv: fb_plain_conv)
+      ig_direct_reel = build_message(content: nil, attachment_types: [:ig_reel], inbox: fb_inbox, conv: ig_direct_conv)
+
+      expect(fb_inbox).to be_facebook
+      expect(fb_inbox).to be_instagram
+      expect(described_class.skip_reason(messenger_reel)).to be_nil
+      expect(described_class.skip_reason(plain_fb_reel)).to be_nil
+      expect(described_class.skip_reason(ig_direct_reel)).to eq(:empty_reel)
+    end
+  end
+
+  describe '.skip_with_log?' do
+    it 'persists captain_noise_filtered callback-free on persisted messages and preserves existing attributes' do
+      message = create(
+        :message,
+        account: account, inbox: ig_inbox, conversation: conversation,
+        sender: contact, message_type: :incoming, content: nil,
+        additional_attributes: { 'existing_key' => 'keep' }
+      )
+      message.attachments.create!(account_id: account.id, file_type: :ig_reel, external_url: 'https://example.test/media/reel')
+      message.reload
+      original_updated_at = message.updated_at
+
+      configure_filter('ignore_empty_reels' => true)
+      expect(ActionCable.server).not_to receive(:broadcast)
+
+      expect(described_class.skip_with_log?(message)).to be(true)
+      expect(message.additional_attributes).to eq('existing_key' => 'keep', 'captain_noise_filtered' => 'empty_reel')
+      expect(message.reload.additional_attributes).to eq('existing_key' => 'keep', 'captain_noise_filtered' => 'empty_reel')
+      expect(message.updated_at).to eq(original_updated_at)
+    end
+
+    it 'safely marks persisted messages whose additional_attributes is nil' do
+      message = create(
+        :message,
+        account: account, inbox: ig_inbox, conversation: conversation,
+        sender: contact, message_type: :incoming, content: nil
+      )
+      message.attachments.create!(account_id: account.id, file_type: :ig_reel, external_url: 'https://example.test/media/reel')
+      message.update_column(:additional_attributes, nil) # rubocop:disable Rails/SkipsModelValidations
+      message.reload
+
+      configure_filter('ignore_empty_reels' => true)
+
+      expect(described_class.skip_with_log?(message)).to be(true)
+      expect(message.additional_attributes).to eq('captain_noise_filtered' => 'empty_reel')
+      expect(message.reload.additional_attributes).to eq('captain_noise_filtered' => 'empty_reel')
+    end
+
+    it 'sets captain_noise_filtered in memory on unsaved messages without saving and leaves it unset when filter is off' do
+      unsaved_reel = build_message(content: nil, attachment_types: [:ig_reel])
+      expect(described_class.skip_with_log?(unsaved_reel)).to be(false)
+      expect(unsaved_reel.additional_attributes).not_to have_key('captain_noise_filtered')
+
+      configure_filter('ignore_empty_reels' => true)
+      expect(described_class.skip_with_log?(unsaved_reel)).to be(true)
+      expect(unsaved_reel).not_to be_persisted
+      expect(unsaved_reel.additional_attributes['captain_noise_filtered']).to eq('empty_reel')
+    end
   end
 end

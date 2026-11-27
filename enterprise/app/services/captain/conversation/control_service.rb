@@ -21,7 +21,10 @@ class Captain::Conversation::ControlService
   # Incoming buffers and response fences belong to one delivery conversation.
   # Thread history and human takeover remain shared across linked channels.
   def self.incoming_messages_scope(conversation)
-    conversation.messages.where(account_id: conversation.account_id).incoming
+    conversation.messages
+                .where(account_id: conversation.account_id)
+                .incoming
+                .where("COALESCE(messages.additional_attributes ->> 'captain_noise_filtered', '') = ''")
   end
 
   def initialize(conversation, fresh_control_owner: false)

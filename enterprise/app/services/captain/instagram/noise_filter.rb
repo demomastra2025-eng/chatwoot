@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 class Captain::Instagram::NoiseFilter
+  NOISE_FILTERED_ATTRIBUTE = 'captain_noise_filtered'
   STORY_REPLY_IMAGE_TYPES = %w[ig_story_reply ig_story].freeze
   MEDIA_ATTACHMENT_TYPES = %w[image video story_mention].freeze
   STORY_MENTION_CONTENT_PATTERN = /\A\S+\s+(?:упомянул(?:а)?\s+Вас\s+в\s+истории|mentioned\s+you\s+in\s+(?:the|their)\s+story):?\s*\z/i
@@ -32,6 +33,7 @@ class Captain::Instagram::NoiseFilter
     reason = skip_reason
     return false if reason.blank?
 
+    mark_noise_filtered(reason)
     log_skipped(reason)
     true
   end
@@ -55,9 +57,14 @@ class Captain::Instagram::NoiseFilter
 
   def instagram_inbox?
     return false if inbox.blank?
+    return true if inbox.respond_to?(:instagram_direct?) && inbox.instagram_direct?
 
-    (inbox.respond_to?(:instagram_direct?) && inbox.instagram_direct?) ||
-      (inbox.respond_to?(:instagram?) && inbox.instagram?)
+    inbox.respond_to?(:instagram?) && inbox.instagram? && instagram_direct_conversation?
+  end
+
+  def instagram_direct_conversation?
+    attributes = @message.conversation&.additional_attributes
+    attributes.is_a?(Hash) && attributes['type'] == 'instagram_direct_message'
   end
 
   def effective_flags
@@ -69,6 +76,30 @@ class Captain::Instagram::NoiseFilter
     return :empty_reel if flags['ignore_empty_reels'] && empty_reel?
 
     story_reply? ? story_reply_reason(flags) : nil
+  end
+
+  def mark_noise_filtered(reason)
+    reason_value = reason.to_s
+    return mark_persisted_noise_filtered(reason_value) if @message.persisted?
+
+    attributes = normalized_additional_attributes(@message.additional_attributes)
+    @message.additional_attributes = attributes.merge(NOISE_FILTERED_ATTRIBUTE => reason_value)
+  end
+
+  def mark_persisted_noise_filtered(reason_value)
+    @message.with_lock do
+      attributes = normalized_additional_attributes(@message.additional_attributes)
+      next if attributes[NOISE_FILTERED_ATTRIBUTE] == reason_value
+
+      # Callback-free JSONB marker so Captain buffer/fence queries ignore skipped noise.
+      # rubocop:disable Rails/SkipsModelValidations
+      @message.update_column(:additional_attributes, attributes.merge(NOISE_FILTERED_ATTRIBUTE => reason_value))
+      # rubocop:enable Rails/SkipsModelValidations
+    end
+  end
+
+  def normalized_additional_attributes(raw)
+    raw.is_a?(Hash) ? raw.dup : {}
   end
 
   def log_skipped(reason)

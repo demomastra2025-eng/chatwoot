@@ -124,7 +124,10 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
     @scope = Captain::ChannelScope.for_conversation(conversation)
     @input_assistant = current_input_assistant
     @buffer_token = buffer_token
-    @expected_last_message_id = expected_last_message_id || conversation.messages.incoming.last&.id
+    @expected_last_message_id = expected_last_message_id ||
+                                Captain::Conversation::ControlService.incoming_messages_scope(conversation)
+                                                                     .reorder(created_at: :desc, id: :desc)
+                                                                     .pick(:id)
     @expected_control_generation = expected_control_generation || message_control_generation || conversation.current_captain_control_generation
     @expected_status_transition_id = message_status_transition_id
   end
@@ -1560,7 +1563,9 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   end
 
   def latest_incoming_message_content
-    @conversation.messages.incoming.order(created_at: :desc, id: :desc).pick(:content)
+    Captain::Conversation::ControlService.incoming_messages_scope(@conversation)
+                                         .reorder(created_at: :desc, id: :desc)
+                                         .pick(:content)
   end
 
   def listed_sendable_document_artifact_ids
