@@ -1,24 +1,27 @@
 # rubocop:disable Metrics/ClassLength
 class Integrations::Medelement::ContactResolverService
   FRESHNESS_WINDOW = 24.hours
+  PHONE_CONFLICT_TYPES = %w[phone_owned_by_another_contact phone_mismatch].freeze
   GENDER_MAP = {
     '1' => 'female',
     '2' => 'male'
   }.freeze
 
-  def initialize(account:, client:, conflict_tracker: nil, organization_id: nil)
+  def initialize(account:, client:, conflict_tracker: nil, organization_id: nil, hook: nil)
     @account = account
     @client = client
     @conflict_tracker = conflict_tracker
     @organization_id = organization_id
+    @hook = hook
   end
 
-  def sync_patient!(patient_code, preferred_contact: nil, prefetched_patient: :not_prefetched, require_verified_card: false)
+  def sync_patient!(patient_code, preferred_contact: nil, prefetched_patient: :not_prefetched, require_verified_card: false,
+                    force_refresh: false)
     validate_preferred_contact!(preferred_contact)
     return nil if tombstoned_patient?(patient_code: patient_code)
 
     existing_contact = preferred_contact || find_by_patient_code(patient_code)
-    return existing_contact if use_fresh_contact?(existing_contact, require_verified_card)
+    return existing_contact if use_fresh_contact?(existing_contact, require_verified_card, force_refresh: force_refresh)
 
     patient, patient_code, existing_contact = fetch_or_resolve_patient(patient_code, existing_contact, prefetched_patient)
     return nil if tombstoned_patient?(patient: patient, patient_code: patient_code)
@@ -71,10 +74,10 @@ class Integrations::Medelement::ContactResolverService
 
   private
 
-  attr_reader :account, :client, :conflict_tracker, :organization_id
+  attr_reader :account, :client, :conflict_tracker, :organization_id, :hook
 
-  def use_fresh_contact?(contact, require_verified_card)
-    !require_verified_card && fresh?(contact)
+  def use_fresh_contact?(contact, require_verified_card, force_refresh: false)
+    !require_verified_card && !force_refresh && fresh?(contact)
   end
 
   def verified_fallback(contact, require_verified_card)
@@ -373,7 +376,8 @@ class Integrations::Medelement::ContactResolverService
     synced_at = contact&.custom_attributes&.dig('medelement_last_synced_at')
     return false if synced_at.blank?
 
-    Time.zone.parse(synced_at.to_s) >= FRESHNESS_WINDOW.ago
+    parsed = Time.zone.parse(synced_at.to_s)
+    parsed.present? && parsed >= FRESHNESS_WINDOW.ago
   rescue ArgumentError, TypeError
     false
   end
@@ -420,11 +424,19 @@ class Integrations::Medelement::ContactResolverService
     Integrations::Medelement::PhoneNumber.patient_phones(patient)
   end
 
-  def secondary_phones(contact, patient, primary_phone)
+  def secondary_phones(contact, patient, primary_phone, previous_share: nil)
     existing = Integrations::Medelement::PhoneNumber.contact_phones(contact)
-    (existing + provider_phones(patient)).uniq.reject do |phone|
-      phone == primary_phone || (primary_phone.present? && account.contacts.where(phone_number: phone).where.not(id: contact.id).exists?)
+    provider = provider_phones(patient)
+    (existing + provider).uniq.reject do |phone|
+      excluded_secondary_phone?(contact, phone, primary_phone, provider, previous_share&.phone)
     end
+  end
+
+  def excluded_secondary_phone?(contact, phone, primary_phone, provider, replaced_shared)
+    return true if phone == primary_phone
+    return true if replaced_shared.present? && phone == replaced_shared && provider.present? && provider.exclude?(phone)
+
+    primary_phone.present? && account.contacts.where(phone_number: phone).where.not(id: contact.id).exists?
   end
 
   # Coordinates identity lookup, uniqueness checks and custom-attribute persistence as one unit.
@@ -517,6 +529,7 @@ class Integrations::Medelement::ContactResolverService
 
   def persist_patient_contact!(contact:, patient:, identity:, phone_conflict_comment:)
     before_state = contact_meaningful_state(contact)
+    previous_share = Contacts::SharedPhone.share_of(contact)
     assigned_phone = assignable_provider_phone(contact, patient, phone_conflict_comment)
     primary_phone = Integrations::Medelement::PhoneNumber.normalize(assigned_phone.presence || contact.phone_number)
 
@@ -540,15 +553,13 @@ class Integrations::Medelement::ContactResolverService
       'medelement_last_synced_at' => Time.current.iso8601,
       'medelement_patient_code' => primary_patient_code_for(contact, identity[:patient_code]),
       'phone_conflict_comment' => phone_conflict_comment,
-      'secondary_phones' => secondary_phones(contact, patient, primary_phone)
+      'secondary_phones' => secondary_phones(contact, patient, primary_phone, previous_share: previous_share)
     ).compact
-    update_shared_phone_owner!(contact, patient)
+    update_shared_phone_owner!(contact, patient, previous_share: previous_share)
     meaningful_change = !contact.persisted? || contact_meaningful_state(contact) != before_state
     contact.save!
     contact.dispatch_shared_phone_update_event if Current.executed_by.nil? && meaningful_change
-    if phone_conflict_comment.present?
-      record_phone_conflict(identity[:patient_code], contact, phone_conflict_comment, provider_phone: provider_phones(patient).first)
-    end
+    reconcile_phone_conflicts!(identity[:patient_code], contact, phone_conflict_comment, provider_phone: provider_phones(patient).first)
     enqueue_shared_phone_promotion(contact)
     contact
   end
@@ -588,18 +599,22 @@ class Integrations::Medelement::ContactResolverService
   # The MedElement phone of a card without its own primary is recorded as a share with whoever holds it (primary
   # holder, the single contact chatting from it, or the owner of an unresolved hidden share). A recorded share whose
   # number nobody holds any more is kept: the number stays the card's доп. номер until it is promoted.
-  def update_shared_phone_owner!(contact, patient)
+  def update_shared_phone_owner!(contact, patient, previous_share: nil)
     return Contacts::SharedPhone.clear_share!(contact.custom_attributes) if contact.phone_number.present?
 
     phone = provider_phones(patient).first
     return if phone.blank?
 
-    current = Contacts::SharedPhone.share_of(contact)
+    current = previous_share || Contacts::SharedPhone.share_of(contact)
+    same_phone = current&.phone == phone
     share = Contacts::SharedPhone.existing_share_for(account_id: account.id, phone: phone, excluding: [contact.id],
-                                                     preferred_owner_id: current&.owner_id)
-    return if share.blank?
+                                                     preferred_owner_id: (current.owner_id if same_phone))
+    if share.blank?
+      Contacts::SharedPhone.clear_share!(contact.custom_attributes) if current.present? && !same_phone
+      return
+    end
 
-    conversation_id = share[:conversation_id] || (current.conversation_id if current&.owner_id == share[:owner_id])
+    conversation_id = share[:conversation_id] || (current.conversation_id if same_phone && current&.owner_id == share[:owner_id])
     Contacts::SharedPhone.record_share!(contact.custom_attributes, phone: phone, owner_id: share[:owner_id], via: share[:via],
                                                                    conversation_id: conversation_id)
   end
@@ -639,22 +654,121 @@ class Integrations::Medelement::ContactResolverService
     contact
   end
 
+  def reconcile_phone_conflicts!(patient_code, contact, comment, provider_phone:)
+    if comment.present?
+      conflict_type = record_phone_conflict(patient_code, contact, comment, provider_phone: provider_phone)
+      resolve_open_phone_conflicts!(patient_code, contact, types: PHONE_CONFLICT_TYPES - [conflict_type])
+    else
+      resolve_open_phone_conflicts!(patient_code, contact, types: PHONE_CONFLICT_TYPES)
+    end
+  end
+
   def record_phone_conflict(patient_code, contact, comment, provider_phone:)
     conflict_type = comment.include?('belongs to') ? 'phone_owned_by_another_contact' : 'phone_mismatch'
     conflicting_contact_id = comment[/contact #(\d+)/, 1]&.to_i
-    conflict_tracker&.record!(
+    details = {
+      contact_id: contact.id,
+      conflicting_contact_id: conflicting_contact_id,
+      reason: conflict_type,
+      local_phone_last4: Integrations::Medelement::PhoneNumber.normalize(contact.phone_number).to_s.last(4),
+      provider_phone_last4: provider_phone.to_s.last(4)
+    }.compact
+    if conflict_tracker
+      conflict_tracker.record!(
+        phase: 'contacts',
+        entity_type: 'contact',
+        conflict_type: conflict_type,
+        entity_key: patient_code.presence || "contact:#{contact.id}",
+        details: details
+      )
+    else
+      refresh_open_phone_conflicts!(patient_code, contact, conflict_type: conflict_type, details: details)
+    end
+    conflict_type
+  end
+
+  def open_phone_conflicts_scope(patient_code, contact, types:)
+    entity_keys = [patient_code.to_s.presence, ("contact:#{contact.id}" if contact.persisted?)].compact.uniq
+    digests = entity_keys.map { |key| Integrations::Medelement::ErrorSanitizer.digest(key) }
+    scope = Integrations::Medelement::SyncConflict.where(
+      account_id: account.id, phase: 'contacts', entity_type: 'contact', status: 'open', conflict_type: types
+    )
+    if digests.any? && contact.persisted?
+      scope.where("entity_key_digest IN (:digests) OR details ->> 'contact_id' = :contact_id",
+                  digests: digests, contact_id: contact.id.to_s)
+    elsif digests.any?
+      scope.where(entity_key_digest: digests)
+    elsif contact.persisted?
+      scope.where("details ->> 'contact_id' = ?", contact.id.to_s)
+    else
+      scope.none
+    end
+  end
+
+  def resolve_open_phone_conflicts!(patient_code, contact, types:)
+    open_phone_conflicts_scope(patient_code, contact, types: types).find_each(&:resolve_automatically!)
+  end
+
+  def refresh_open_phone_conflicts!(patient_code, contact, conflict_type:, details:)
+    sanitized = Integrations::Medelement::ErrorSanitizer.sanitize_details(details)
+    open_conflicts = open_phone_conflicts_scope(patient_code, contact, types: [conflict_type]).to_a
+    if open_conflicts.any?
+      open_conflicts.each { |conflict| conflict.update!(details: sanitized, last_seen_at: Time.current) }
+      return
+    end
+
+    upsert_phone_owner_conflict!(patient_code, contact, sanitized) if conflict_type == 'phone_owned_by_another_contact'
+  end
+
+  def upsert_phone_owner_conflict!(patient_code, contact, sanitized)
+    resolved_hook = resolve_medelement_hook
+    entity_key = patient_code.presence || "contact:#{contact.id}"
+    entity_key_digest = Integrations::Medelement::ErrorSanitizer.digest(entity_key)
+    fingerprint = Integrations::Medelement::ErrorSanitizer.digest(
+      [account.id, resolved_hook&.id, 'contacts', 'contact', 'phone_owned_by_another_contact', entity_key_digest].join(':')
+    )
+    Integrations::Medelement::SyncConflict.transaction(requires_new: true) do
+      conflict = Integrations::Medelement::SyncConflict.where(account_id: account.id)
+                                                       .lock.find_or_initialize_by(fingerprint: fingerprint)
+      assign_phone_owner_conflict(conflict, resolved_hook, entity_key_digest, sanitized, Time.current)
+      conflict.save!
+    end
+  rescue ActiveRecord::RecordNotUnique
+    retry
+  end
+
+  def assign_phone_owner_conflict(conflict, resolved_hook, entity_key_digest, sanitized, now)
+    reopen = conflict.new_record? || conflict.resolved? || conflicting_contact_changed?(conflict, sanitized)
+    conflict.assign_attributes(
+      hook: conflict.hook || resolved_hook,
       phase: 'contacts',
       entity_type: 'contact',
-      conflict_type: conflict_type,
-      entity_key: patient_code.presence || "contact:#{contact.id}",
-      details: {
-        contact_id: contact.id,
-        conflicting_contact_id: conflicting_contact_id,
-        reason: conflict_type,
-        local_phone_last4: Integrations::Medelement::PhoneNumber.normalize(contact.phone_number).to_s.last(4),
-        provider_phone_last4: provider_phone.to_s.last(4)
-      }.compact
+      conflict_type: 'phone_owned_by_another_contact',
+      severity: 'warning',
+      entity_key_digest: entity_key_digest,
+      details: sanitized,
+      first_seen_at: conflict.first_seen_at || now,
+      last_seen_at: now,
+      occurrences: conflict.persisted? ? conflict.occurrences + 1 : 1
     )
+    return unless reopen
+
+    conflict.status = 'open'
+    conflict.resolved_at = nil
+    conflict.resolved_by = nil
+    conflict.resolution_note = nil
+  end
+
+  def conflicting_contact_changed?(conflict, sanitized)
+    previous_id = Integer(conflict.details.to_h['conflicting_contact_id'], exception: false)
+    current_id = Integer(sanitized['conflicting_contact_id'], exception: false)
+    current_id.present? && previous_id != current_id
+  end
+
+  def resolve_medelement_hook
+    hook ||
+      account.hooks.where(app_id: 'medelement', status: :enabled).order(:id).last ||
+      account.hooks.where(app_id: 'medelement').order(:id).last
   end
 
   # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity

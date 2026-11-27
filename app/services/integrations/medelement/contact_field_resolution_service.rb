@@ -13,6 +13,7 @@ class Integrations::Medelement::ContactFieldResolutionService
     end
   end
 
+  SUPPORTED_CONFLICT_TYPES = %w[phone_mismatch phone_owned_by_another_contact].freeze
   FIELDS = %w[first_name last_name middle_name phone iin birth_date gender email address].freeze
   OUTBOUND_FIELDS = (FIELDS - ['address']).freeze
   DIRECTIONS = %w[medelement_to_onelink onelink_to_medelement].freeze
@@ -63,6 +64,19 @@ class Integrations::Medelement::ContactFieldResolutionService
     raise
   end
 
+  def refresh_from_medelement!
+    ensure_supported_conflict!('Refresh from MedElement is only available for phone conflicts')
+    raise ResolutionError, 'Only open conflicts can be resolved' unless conflict.open?
+
+    contact = conflict.account.contacts.find(conflict.details.fetch('contact_id'))
+    patient_code = contact.custom_attributes['medelement_patient_code'].to_s
+    raise ResolutionError, 'MedElement patient reference is missing' if patient_code.blank?
+
+    synced_contact = contact_resolver.sync_patient!(patient_code, preferred_contact: contact, force_refresh: true)
+    finalize_refreshed_conflict!(synced_contact)
+    synced_contact
+  end
+
   private
 
   attr_reader :conflict, :user, :client
@@ -89,6 +103,7 @@ class Integrations::Medelement::ContactFieldResolutionService
       desired_provider = provider.merge(local.slice(*outbound_fields))
       apply_provider_fields!(contact, provider, inbound_fields, desired_provider) if inbound_fields.present?
       apply_onelink_fields!(contact, current_code, outbound_fields, provider, local)
+      return if phone_conflict_still_active?(contact, directions)
 
       conflict.update!(
         status: 'resolved',
@@ -270,6 +285,8 @@ class Integrations::Medelement::ContactFieldResolutionService
       ensure_unique_inbound_fields!(contact, provider, inbound_fields)
       apply_provider_fields!(contact, provider, inbound_fields, desired_provider) if inbound_fields.present?
       persist_resolved_provider_snapshot!(contact, desired_provider, directions)
+      next false if phone_conflict_still_active?(contact, directions)
+
       conflict.update!(
         status: 'resolved',
         resolved_by: user,
@@ -293,7 +310,10 @@ class Integrations::Medelement::ContactFieldResolutionService
   def persist_resolved_provider_snapshot!(contact, desired_provider, directions)
     custom = contact.reload.custom_attributes.to_h
     apply_provider_snapshot!(custom, desired_provider)
-    custom.delete('phone_conflict_comment') if directions.key?('phone')
+    if directions.key?('phone')
+      custom.delete('phone_conflict_comment')
+      Contacts::SharedPhone.clear_share!(custom) if contact.phone_number.present?
+    end
     return if custom == contact.custom_attributes.to_h
 
     contact.skip_runtime_events = true
@@ -312,11 +332,61 @@ class Integrations::Medelement::ContactFieldResolutionService
   end
 
   def validate_request!(directions)
-    raise ResolutionError, 'Field synchronization is only available for phone mismatches' unless conflict.conflict_type == 'phone_mismatch'
+    ensure_supported_conflict!('Field synchronization is only available for phone conflicts')
     raise ArgumentError, 'Select at least one supported field direction' if directions.empty? || (directions.keys - FIELDS).any?
     raise ArgumentError, 'Unsupported synchronization direction' if (directions.values - DIRECTIONS).any?
 
+    ensure_phone_conflict_direction!(directions)
     validate_outbound_request!(directions)
+  end
+
+  def ensure_phone_conflict_direction!(directions)
+    return unless conflict.conflict_type == 'phone_owned_by_another_contact' && !directions.key?('phone')
+
+    raise ResolutionError, 'Phone direction is required to resolve a shared phone conflict'
+  end
+
+  def phone_conflict_still_active?(contact, directions)
+    conflict.conflict_type == 'phone_owned_by_another_contact' &&
+      (!directions.key?('phone') || contact.reload.custom_attributes.to_h['phone_conflict_comment'].present?)
+  end
+
+  def ensure_supported_conflict!(message)
+    return if conflict.conflict_type.in?(SUPPORTED_CONFLICT_TYPES)
+
+    raise ResolutionError, message
+  end
+
+  def contact_resolver
+    Integrations::Medelement::ContactResolverService.new(
+      account: conflict.account,
+      client: medelement_client,
+      organization_id: configuration.organization_id,
+      hook: conflict.hook
+    )
+  end
+
+  def finalize_refreshed_conflict!(synced_contact)
+    conflict.with_lock do
+      conflict.reload
+      if conflict.resolved?
+        conflict.update!(resolved_by: user, resolution_note: 'Refreshed from MedElement') if conflict.resolved_by_id.nil?
+        next
+      end
+      next unless conflict.open?
+      next if synced_contact.blank?
+      next if synced_contact.custom_attributes.to_h['phone_conflict_comment'].present? && !superseded_phone_mismatch?(synced_contact)
+
+      conflict.update!(status: 'resolved', resolved_by: user, resolved_at: Time.current, resolution_note: 'Refreshed from MedElement')
+    end
+  end
+
+  def superseded_phone_mismatch?(synced_contact)
+    return false unless conflict.conflict_type == 'phone_mismatch'
+
+    Integrations::Medelement::SyncConflict
+      .where(account_id: conflict.account_id, status: 'open', conflict_type: 'phone_owned_by_another_contact')
+      .exists?(["details ->> 'contact_id' = ?", synced_contact.id.to_s])
   end
 
   def validate_outbound_request!(directions)
@@ -345,22 +415,21 @@ class Integrations::Medelement::ContactFieldResolutionService
     @configuration ||= Integrations::Medelement::Configuration.new(hook: conflict.hook)
   end
 
-  # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
+  # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def apply_provider_fields!(contact, provider, fields, provider_snapshot)
     attributes = {}
     custom = contact.custom_attributes.to_h
+    previous_share = Contacts::SharedPhone.share_of(contact)
+    shared_owner = rebindable_shared_phone_owner(contact, provider, fields)
     attributes['name'] = provider['first_name'] if fields.include?('first_name')
     attributes['last_name'] = provider['last_name'] if fields.include?('last_name')
     attributes['middle_name'] = provider['middle_name'] if fields.include?('middle_name')
-    attributes['phone_number'] = provider['phone'] if fields.include?('phone')
+    attributes['phone_number'] = provider['phone'] if fields.include?('phone') && shared_owner.blank?
     attributes['identifier'] = provider['iin'] if fields.include?('iin')
     attributes['email'] = provider['email'] if fields.include?('email')
     %w[birth_date gender address].each { |field| custom[field] = provider[field] if fields.include?(field) }
     apply_provider_snapshot!(custom, provider_snapshot)
-    if fields.include?('phone')
-      custom['secondary_phones'] = merged_secondary_phones(contact, provider['phone'])
-      custom.delete('phone_conflict_comment')
-    end
+    apply_provider_phone!(contact, custom, provider['phone'], previous_share: previous_share, shared_owner: shared_owner) if fields.include?('phone')
 
     contact.skip_runtime_events = true
     persist_provider_fields!(contact, attributes.merge('custom_attributes' => custom))
@@ -371,7 +440,58 @@ class Integrations::Medelement::ContactFieldResolutionService
     raise collision
   end
 
-  # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
+  def apply_provider_phone!(contact, custom, provider_phone, previous_share:, shared_owner:)
+    if shared_owner.present?
+      rebind_shared_phone!(custom, provider_phone, shared_owner, previous_share: previous_share)
+    else
+      Contacts::SharedPhone.clear_share!(custom)
+      custom['secondary_phones'] = merged_secondary_phones(contact, provider_phone, previous_share: previous_share)
+    end
+    custom.delete('phone_conflict_comment')
+  end
+
+  def rebind_shared_phone!(custom, provider_phone, shared_owner, previous_share:)
+    replaced = previous_share&.phone
+    custom['secondary_phones'] = Array(custom['secondary_phones']).compact_blank - [replaced] if replaced.present? && replaced != provider_phone
+    Contacts::SharedPhone.record_share!(
+      custom,
+      phone: provider_phone,
+      owner_id: shared_owner.id,
+      via: Contacts::SharedPhone::VIA_OWNER_PRIMARY,
+      conversation_id: nil
+    )
+  end
+
+  def rebindable_shared_phone_owner(contact, provider, fields)
+    return unless conflict.conflict_type == 'phone_owned_by_another_contact'
+    return unless fields.include?('phone') && contact.phone_number.blank? && provider['phone'].present?
+
+    owner = Contacts::SharedPhone.primary_holder(account_id: contact.account_id, phone: provider['phone'], excluding: [contact.id])
+    return if owner.blank?
+
+    conflicting_id = conflicting_contact_id(contact)
+    return if conflicting_id.present? && owner.id == conflicting_id
+    return if distinct_medelement_patient?(contact, owner)
+
+    owner
+  end
+
+  def conflicting_contact_id(contact)
+    Integer(
+      conflict.details['conflicting_contact_id'].presence ||
+        contact.custom_attributes.to_h['phone_conflict_comment'].to_s[/contact #(\d+)/, 1],
+      exception: false
+    )
+  end
+
+  def distinct_medelement_patient?(contact, owner)
+    owner_code = owner.custom_attributes.to_h['medelement_patient_code'].to_s.strip
+    return false if owner_code.blank?
+
+    owner_code != contact.custom_attributes.to_h['medelement_patient_code'].to_s.strip
+  end
+
+  # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def apply_onelink_fields!(contact, patient_code, fields, provider, local)
     return provider if fields.empty?
 
@@ -455,15 +575,22 @@ class Integrations::Medelement::ContactFieldResolutionService
       'medelement_birth_date' => values['birth_date'],
       'medelement_gender' => values['gender'],
       'medelement_email' => values['email'],
-      'medelement_address' => values['address']
+      'medelement_address' => values['address'],
+      Contacts::SharedPhone::MEDELEMENT_PHONE_KEY => values['phone'].to_s,
+      'medelement_last_synced_at' => Time.current.iso8601
     )
   end
 
-  def merged_secondary_phones(contact, provider_phone)
+  def merged_secondary_phones(contact, provider_phone, previous_share: nil)
     current = Integrations::Medelement::PhoneNumber.normalize(contact.phone_number)
-    (Array(contact.custom_attributes['secondary_phones']) + [current]).compact_blank.filter_map do |phone|
+    replaced_shared = previous_share&.phone
+    phones = (Array(contact.custom_attributes['secondary_phones']) + [current]).compact_blank.filter_map do |phone|
       Integrations::Medelement::PhoneNumber.normalize(phone)
     end.uniq - [provider_phone]
+    phones.reject do |phone|
+      replaced_shared.present? && phone == replaced_shared &&
+        contact.account.contacts.where(phone_number: phone).where.not(id: contact.id).exists?
+    end
   end
 
   def ensure_selected_values!(values, fields, source)
@@ -472,7 +599,8 @@ class Integrations::Medelement::ContactFieldResolutionService
   end
 
   def ensure_unique_inbound_fields!(contact, provider, fields)
-    error = unique_inbound_collision(contact, provider, fields)
+    checked_fields = rebindable_shared_phone_owner(contact, provider, fields) ? (fields - ['phone']) : fields
+    error = unique_inbound_collision(contact, provider, checked_fields)
     raise error if error
   end
 
@@ -516,6 +644,7 @@ class Integrations::Medelement::ContactFieldResolutionService
 
   def persist_provider_fields!(contact, attributes)
     Contact.transaction(requires_new: true) do
+      Contacts::PhoneIdentityLock.acquire!(account_id: contact.account_id)
       contact.update!(attributes)
     end
   end

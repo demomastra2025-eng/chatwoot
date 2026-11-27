@@ -467,6 +467,19 @@ RSpec.describe 'Integration Hooks API', type: :request do
       expect(conflict.reload).to have_attributes(status: 'resolved', resolved_by: admin)
     end
 
+    it 'dispatches force refresh from MedElement for a phone conflict' do
+      field_service = instance_double(Integrations::Medelement::ContactFieldResolutionService, refresh_from_medelement!: primary_contact)
+      allow(Integrations::Medelement::ContactFieldResolutionService).to receive(:new).and_return(field_service)
+
+      post resolve_sync_conflict_api_v1_account_integrations_hook_url(account_id: account.id, id: hook.id),
+           params: { conflict_id: conflict.id, resolution: 'refresh_from_medelement' },
+           headers: admin.create_new_auth_token,
+           as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(field_service).to have_received(:refresh_from_medelement!)
+    end
+
     it 'dispatches selected field synchronization with its direction' do
       field_service = instance_double(Integrations::Medelement::ContactFieldResolutionService, perform: nil)
       allow(Integrations::Medelement::ContactFieldResolutionService).to receive(:new).and_return(field_service)

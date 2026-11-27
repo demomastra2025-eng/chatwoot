@@ -92,6 +92,11 @@ class Api::V1::Accounts::Integrations::HooksController < Api::V1::Accounts::Base
         conflict: conflict,
         user: Current.user
       ).perform(field_directions: params[:field_directions])
+    when 'refresh_from_medelement'
+      Integrations::Medelement::ContactFieldResolutionService.new(
+        conflict: conflict,
+        user: Current.user
+      ).refresh_from_medelement!
     else
       return render json: { code: 'invalid_resolution', message: 'Unsupported contact conflict resolution' },
                     status: :unprocessable_content

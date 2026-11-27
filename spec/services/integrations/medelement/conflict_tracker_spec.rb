@@ -113,6 +113,76 @@ RSpec.describe Integrations::Medelement::ConflictTracker do
     expect(conflict.reload).to have_attributes(status: 'ignored', occurrences: 2)
   end
 
+  it 'reopens an ignored phone_owned_by_another_contact conflict when conflicting_contact_id changes', :aggregate_failures do
+    admin = create(:user, account: account, role: :administrator)
+    tracker = described_class.new(sync_run: first_run)
+    tracker.record!(
+      phase: 'contacts', entity_type: 'contact', conflict_type: 'phone_owned_by_another_contact', entity_key: 'patient-985',
+      details: { contact_id: 10, conflicting_contact_id: 20, provider_phone_last4: '0538' }
+    )
+    conflict = Integrations::Medelement::SyncConflict.last
+    conflict.ignore!(user: admin, note: 'Confirmed parent and child')
+    first_run.update!(status: 'succeeded')
+    second_run = Integrations::Medelement::SyncRun.create!(account: account, hook: hook, trigger: 'manual', status: 'running')
+
+    described_class.new(sync_run: second_run).record!(
+      phase: 'contacts', entity_type: 'contact', conflict_type: 'phone_owned_by_another_contact', entity_key: 'patient-985',
+      details: { contact_id: 10, conflicting_contact_id: 30, provider_phone_last4: '6494' }
+    )
+
+    expect(conflict.reload).to have_attributes(
+      status: 'open', occurrences: 2, resolved_at: nil, resolved_by: nil, resolution_note: nil
+    )
+    expect(conflict.details['conflicting_contact_id']).to eq(30)
+  end
+
+  it 'reopens a legacy ignored phone_owned_by_another_contact conflict missing conflicting_contact_id', :aggregate_failures do
+    admin = create(:user, account: account, role: :administrator)
+    tracker = described_class.new(sync_run: first_run)
+    tracker.record!(
+      phase: 'contacts', entity_type: 'contact', conflict_type: 'phone_owned_by_another_contact', entity_key: 'patient-legacy',
+      details: { contact_id: 10, provider_phone_last4: '0538' }
+    )
+    conflict = Integrations::Medelement::SyncConflict.last
+    conflict.ignore!(user: admin, note: 'Legacy keep_separate')
+    first_run.update!(status: 'succeeded')
+    second_run = Integrations::Medelement::SyncRun.create!(account: account, hook: hook, trigger: 'manual', status: 'running')
+
+    described_class.new(sync_run: second_run).record!(
+      phase: 'contacts', entity_type: 'contact', conflict_type: 'phone_owned_by_another_contact', entity_key: 'patient-legacy',
+      details: { contact_id: 10, conflicting_contact_id: 30, provider_phone_last4: '6494' }
+    )
+
+    expect(conflict.reload).to have_attributes(
+      status: 'open', occurrences: 2, resolved_at: nil, resolved_by: nil, resolution_note: nil
+    )
+    expect(conflict.details['conflicting_contact_id']).to eq(30)
+  end
+
+  it 'preserves an ignored phone_owned_by_another_contact conflict when conflicting_contact_id is unchanged', :aggregate_failures do
+    admin = create(:user, account: account, role: :administrator)
+    tracker = described_class.new(sync_run: first_run)
+    tracker.record!(
+      phase: 'contacts', entity_type: 'contact', conflict_type: 'phone_owned_by_another_contact', entity_key: 'patient-same',
+      details: { contact_id: 10, conflicting_contact_id: 20, provider_phone_last4: '0538' }
+    )
+    conflict = Integrations::Medelement::SyncConflict.last
+    conflict.ignore!(user: admin, note: 'Confirmed parent and child')
+    first_run.update!(status: 'succeeded')
+    second_run = Integrations::Medelement::SyncRun.create!(account: account, hook: hook, trigger: 'manual', status: 'running')
+
+    described_class.new(sync_run: second_run).record!(
+      phase: 'contacts', entity_type: 'contact', conflict_type: 'phone_owned_by_another_contact', entity_key: 'patient-same',
+      details: { contact_id: 10, conflicting_contact_id: 20, provider_phone_last4: '0538' }
+    )
+
+    expect(conflict.reload).to have_attributes(
+      status: 'ignored', occurrences: 2, resolved_by: admin, resolution_note: 'Confirmed parent and child'
+    )
+    expect(conflict.resolved_at).to be_present
+    expect(conflict.details['conflicting_contact_id']).to eq(20)
+  end
+
   it 'keeps identical provider conflicts isolated between hooks in the same account' do
     other_hook = create(:integrations_hook, account: account, app_id: 'webhook')
     other_run = Integrations::Medelement::SyncRun.create!(

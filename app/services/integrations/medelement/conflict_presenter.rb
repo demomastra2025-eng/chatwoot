@@ -23,7 +23,6 @@ class Integrations::Medelement::ConflictPresenter
 
   attr_reader :conflict, :entity_preloader
 
-  # rubocop:disable Metrics/CyclomaticComplexity
   def contact_resolution_payload
     return unless contact_conflict?
 
@@ -36,13 +35,13 @@ class Integrations::Medelement::ConflictPresenter
       conflicting_contact: contact_payload(conflicting_contact),
       field_comparisons: field_comparisons(primary_contact),
       can_merge: immutable_conflicting_contact? && mergeable_contacts?(primary_contact, conflicting_contact),
-      can_sync_fields: conflict.open? && conflict.conflict_type == 'phone_mismatch' && primary_contact.present?,
+      can_sync_fields: phone_field_resolvable?(primary_contact),
+      can_refresh_from_medelement: refreshable_from_medelement?(primary_contact),
       can_delete_primary: deletable?(primary_contact),
       can_delete_conflicting: immutable_conflicting_contact? && deletable?(conflicting_contact)
     }
   end
 
-  # rubocop:enable Metrics/CyclomaticComplexity
   def conflicting_contact_id(primary_contact)
     conflict.details['conflicting_contact_id'].presence ||
       primary_contact&.custom_attributes&.dig('phone_conflict_comment').to_s[/contact #(\d+)/, 1]
@@ -129,10 +128,21 @@ class Integrations::Medelement::ConflictPresenter
 
   # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
   def provider_phone(contact)
-    comment_phone = contact.custom_attributes['phone_conflict_comment'].to_s[/Medelement phone (\+\d+)/, 1]
-    comment_phone.presence || Array(contact.custom_attributes['secondary_phones']).compact_blank.find do |phone|
-      Integrations::Medelement::PhoneNumber.normalize(phone) != Integrations::Medelement::PhoneNumber.normalize(contact.phone_number)
-    end
+    comment = contact.custom_attributes['phone_conflict_comment'].to_s
+    comment_phone = comment[/Medelement phone (\+\d+)/, 1] || comment[/Phone (\+\d+) already belongs/, 1]
+    comment_phone.presence || contact.custom_attributes[Contacts::SharedPhone::MEDELEMENT_PHONE_KEY].presence ||
+      Array(contact.custom_attributes['secondary_phones']).compact_blank.find do |phone|
+        Integrations::Medelement::PhoneNumber.normalize(phone) != Integrations::Medelement::PhoneNumber.normalize(contact.phone_number)
+      end
+  end
+
+  def phone_field_resolvable?(contact)
+    conflict.open? && contact.present? &&
+      conflict.conflict_type.in?(Integrations::Medelement::ContactFieldResolutionService::SUPPORTED_CONFLICT_TYPES)
+  end
+
+  def refreshable_from_medelement?(contact)
+    phone_field_resolvable?(contact) && contact.custom_attributes.to_h['medelement_patient_code'].to_s.present?
   end
 
   def medelement_writes_enabled?

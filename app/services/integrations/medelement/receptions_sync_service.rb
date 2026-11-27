@@ -30,6 +30,8 @@ class Integrations::Medelement::ReceptionsSyncService
   ].freeze
   PROVIDER_BINDING_GRACE_PERIOD = Integrations::Medelement::SpecialistsSyncService::MISSING_GRACE_PERIOD
   PROVIDER_LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
+  CONFLICT_PATIENT_REFRESH_WINDOW = 15.minutes
+  MAX_CONFLICT_PATIENT_REFRESHES_PER_RUN = 20
 
   def initialize(account:, client:, configuration:, **options)
     @account = account
@@ -789,7 +791,78 @@ class Integrations::Medelement::ReceptionsSyncService
   def synced_contacts(snapshot)
     return {} unless configuration.sync_patients?
 
-    build_patients_sync_service.sync_patient_codes(reception_patient_codes(snapshot))
+    patients_sync = build_patients_sync_service
+    fetched_codes = reception_patient_codes(snapshot)
+    force_refresh_codes = conflict_refresh_patient_codes(snapshot)
+    codes = (fetched_codes + force_refresh_codes).uniq
+    return {} if codes.empty?
+
+    options = force_refresh_codes.any? ? { force_refresh_codes: force_refresh_codes } : {}
+    patients_sync.sync_patient_codes(codes, **options)
+  end
+
+  def conflict_refresh_patient_codes(snapshot)
+    all_codes = active_snapshot_patient_codes(snapshot)
+    return [] if all_codes.empty?
+
+    conflict_codes = open_phone_conflict_patient_codes(all_codes)
+    contacts_by_code = preload_snapshot_contacts(all_codes)
+    all_codes.select do |code|
+      contact = contacts_by_code[code]
+      contact.present? && conflict_refresh_due?(contact) &&
+        (conflict_codes.include?(code) || stale_or_conflicted_shared_phone?(contact))
+    end.first(MAX_CONFLICT_PATIENT_REFRESHES_PER_RUN)
+  end
+
+  def active_snapshot_patient_codes(snapshot)
+    snapshot.filter_map { |item| item['PATIENT_CODE'].to_s.presence if item['REMOVED'].to_i != 1 }.uniq
+  end
+
+  def open_phone_conflict_patient_codes(codes)
+    digest_to_code = codes.index_by { |code| Integrations::Medelement::ErrorSanitizer.digest(code) }
+    digests = Integrations::Medelement::SyncConflict.where(
+      account_id: account.id, phase: 'contacts', entity_type: 'contact',
+      status: 'open', conflict_type: 'phone_owned_by_another_contact',
+      entity_key_digest: digest_to_code.keys
+    ).pluck(:entity_key_digest)
+    digests.filter_map { |digest| digest_to_code[digest] }.to_set
+  end
+
+  def preload_snapshot_contacts(codes)
+    account.contacts
+           .where("custom_attributes ->> 'medelement_patient_code' IN (?)", codes)
+           .index_by { |contact| contact.custom_attributes['medelement_patient_code'].to_s }
+  end
+
+  def conflict_refresh_due?(contact)
+    synced_at = contact.custom_attributes.to_h['medelement_last_synced_at']
+    return true if synced_at.blank?
+
+    parsed = Time.zone.parse(synced_at.to_s)
+    parsed.nil? || parsed < CONFLICT_PATIENT_REFRESH_WINDOW.ago
+  rescue ArgumentError, TypeError
+    true
+  end
+
+  def stale_or_conflicted_shared_phone?(contact)
+    return false if contact.phone_number.present?
+
+    attrs = contact.custom_attributes.to_h
+    return true if attrs['phone_conflict_comment'].to_s.include?('belongs to')
+
+    share = Contacts::SharedPhone.share_of(contact)
+    return false if share.blank?
+
+    stale_shared_phone_owner?(contact, attrs, share)
+  end
+
+  def stale_shared_phone_owner?(contact, attrs, share)
+    medelement_phone = attrs[Contacts::SharedPhone::MEDELEMENT_PHONE_KEY].to_s.presence
+    return true if medelement_phone.present? && medelement_phone != share.phone
+    return false unless share.via == Contacts::SharedPhone::VIA_OWNER_PRIMARY
+
+    holder = Contacts::SharedPhone.primary_holder(account_id: account.id, phone: share.phone, excluding: [contact.id])
+    holder.blank? || (share.owner_id.present? && holder.id != share.owner_id)
   end
 end
 # rubocop:enable Metrics/ClassLength
