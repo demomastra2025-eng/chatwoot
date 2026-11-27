@@ -49,6 +49,14 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
     JSON.parse(call('search_booking_options', **arguments))
   end
 
+  def wrapped_call(**arguments)
+    context = Captain::Runtime::RunContext.new(
+      { state: { account_id: account.id, conversation: { id: conversation.id, display_id: conversation.display_id } } }
+    )
+    adapter = Captain::Tools::Agent::AccountToolAdapter.new(assistant, tool_id: 'search_booking_options')
+    Captain::Runtime::ToolWrapper.new(adapter, context).call(arguments)
+  end
+
   describe 'one request' do
     let!(:aigerim) { doctor('Асланова Айгерим') }
     let!(:dinara) { doctor('Бекова Динара') }
@@ -271,6 +279,202 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       expect(result['days'].pluck('resource_id').uniq.size).to eq(4)
       expect(result['doctors_not_shown']).to eq(2)
       expect(result['more_days']).to eq(4)
+      expect(result['total_matching_specialists']).to eq(6)
+      expect(result['checked_specialists']).to eq(6)
+    end
+  end
+
+  describe 'specialty completeness beyond four alphabetical specialists and clinic priority' do
+    let!(:gynecologists) do
+      Array.new(13) do |index|
+        label = format('%<num>02d', num: index + 1)
+        resource = create(:scheduling_resource, account: account, name: "Врач #{label} Гинеколог", specialty: 'акушер-гинеколог',
+                                                timezone: 'Asia/Almaty')
+        end_minute = index < 4 ? 13 * 60 : 18 * 60
+        create(:scheduling_work_rule, resource: resource, account: account, weekday: 3, start_minute: 9 * 60, end_minute: end_minute)
+        resource
+      end
+    end
+
+    it 'checks all 13 matching specialists so doctors with afternoon slots are never crowded out by the first four alphabetical doctors' do
+      block = search(doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23')['specialists']
+
+      expect(block['total_matching_specialists']).to eq(13)
+      expect(block['checked_specialists']).to eq(13)
+      expect(block['days'].pluck('resource_id')).to eq(gynecologists[4..7].map(&:id))
+      expect(block['doctors_not_shown']).to eq(5)
+      expect(block['resources'].size).to eq(6)
+      expect(block['resources'].first(4).pluck('id')).to eq(gynecologists[4..7].map(&:id))
+    end
+
+    it 'batch-preloads scheduling rules and appointments without N+1 queries across all 13 specialists' do
+      queries = []
+      subscriber = lambda do |_name, _start, _finish, _id, payload|
+        next if payload[:name] == 'SCHEMA' || payload[:cached]
+
+        queries << payload[:sql]
+      end
+
+      ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+        search(doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23')
+      end
+
+      expect(queries.count { |sql| sql.include?('scheduling_work_rules') }).to be <= 2
+      expect(queries.count { |sql| sql.include?('scheduling_appointments') }).to be <= 2
+    end
+
+    it 'ranks priority_resource_ids and preferred_doctors first when available and falls back cleanly when priority doctors have no slots' do
+      preferred_available = gynecologists[11]
+      preferred_second = gynecologists[9]
+      preferred_busy = gynecologists[0]
+
+      by_ids = search(
+        doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23',
+        priority_resource_ids: [preferred_busy.id, preferred_available.id, preferred_second.id]
+      )['specialists']
+      expect(by_ids['days'].first(2).pluck('resource_id')).to eq([preferred_available.id, preferred_second.id])
+      expect(by_ids['days'].pluck('resource_id')).not_to include(preferred_busy.id)
+
+      by_names = search(
+        doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23',
+        preferred_doctors: ['Врач 01', 'Врач 12']
+      )['specialists']
+      expect(by_names['days'].first['resource_id']).to eq(preferred_available.id)
+
+      only_busy = search(
+        doctor: 'акушер-гинеколог', from: '2026-04-22T14:00', to: '2026-04-23',
+        priority_resource_ids: [preferred_busy.id]
+      )['specialists']
+      expect(only_busy['days'].pluck('resource_id')).to eq(gynecologists[4..7].map(&:id))
+    end
+  end
+
+  describe 'ToolWrapper argument validation and priority handling (P1 #2)' do
+    let!(:five_doctors) do
+      Array.new(5) do |index|
+        doctor("Доктор 0#{index + 1} Терапевт", specialty: 'терапевт')
+      end
+    end
+
+    it 'accepts integer, string, and mixed IDs/names through ToolWrapper and ranks prioritized specialists first' do
+      first_doc = five_doctors.first
+      last_doc = five_doctors.last
+
+      by_int = JSON.parse(wrapped_call(doctor: 'терапевт', from: '2026-04-22', to: '2026-04-23', priority_resource_ids: [last_doc.id]))
+      expect(by_int.dig('specialists', 'days').first['resource_id']).to eq(last_doc.id)
+
+      by_str = JSON.parse(wrapped_call(doctor: 'терапевт', from: '2026-04-22', to: '2026-04-23', priority_resource_ids: [last_doc.id.to_s]))
+      expect(by_str.dig('specialists', 'days').first['resource_id']).to eq(last_doc.id)
+
+      by_mixed_ids = JSON.parse(
+        wrapped_call(doctor: 'терапевт', from: '2026-04-22', to: '2026-04-23', priority_resource_ids: [last_doc.id, first_doc.id.to_s])
+      )
+      expect(by_mixed_ids.dig('specialists', 'days').first(2).pluck('resource_id')).to eq([last_doc.id, first_doc.id])
+
+      by_mixed_preferred = JSON.parse(
+        wrapped_call(doctor: 'терапевт', from: '2026-04-22', to: '2026-04-23', preferred_doctors: [last_doc.id, first_doc.name])
+      )
+      expect(by_mixed_preferred.dig('specialists', 'days').first(2).pluck('resource_id')).to eq([last_doc.id, first_doc.id])
+
+      with_garbage_strings = JSON.parse(
+        wrapped_call(doctor: 'терапевт', from: '2026-04-22', to: '2026-04-23', priority_resource_ids: ['invalid', '0', last_doc.id])
+      )
+      expect(with_garbage_strings.dig('specialists', 'days').first['resource_id']).to eq(last_doc.id)
+    end
+
+    it 'rejects non-positive numeric IDs, booleans, and objects cleanly at ToolWrapper validation' do
+      [
+        { priority_resource_ids: [0] },
+        { priority_resource_ids: [-1] },
+        { priority_resource_ids: [true] },
+        { priority_resource_ids: [{ id: five_doctors.last.id }] },
+        { preferred_doctors: [0] },
+        { preferred_doctors: [true] },
+        { preferred_doctors: [{ name: five_doctors.first.name }] }
+      ].each do |invalid_arg|
+        raw = wrapped_call(doctor: 'терапевт', from: '2026-04-22', to: '2026-04-23', **invalid_arg)
+        expect(raw).to start_with('ERROR:')
+        expect(raw).to include('Invalid tool arguments')
+      end
+    end
+  end
+
+  describe 'more than 50 matching specialists with out-of-page priority (P1 #1 and P1 #3)' do
+    it 'sanitizes priority specialist cards beyond 50 through CatalogPayload.resource without leaking admin fields' do
+      doctors = Array.new(55) do |index|
+        num = format('%<n>02d', n: index + 1)
+        attrs = index == 50 ? { custom_attributes: { 'secret_marker' => 'DO_NOT_LEAK', 'internal_compensation_rate' => '99999' } } : {}
+        resource = create(:scheduling_resource, account: account, name: "QA Doctor #{num}", specialty: 'гинеколог',
+                                                timezone: 'Asia/Almaty', **attrs)
+        if [48, 50].include?(index)
+          create(:scheduling_work_rule, resource: resource, account: account, weekday: 3, start_minute: 10 * 60, end_minute: 11 * 60)
+        end
+        resource
+      end
+      doc51 = doctors[50]
+      doc49 = doctors[48]
+      allowed_keys = %w[id name specialty active best_match cabinets]
+
+      [
+        { preferred_doctors: ['QA Doctor 51'] },
+        { priority_resource_ids: [doc51.id] },
+        { priority_resource_ids: [doc51.id.to_s] }
+      ].each do |priority_args|
+        raw = wrapped_call(doctor: 'гинеколог', from: '2026-04-22T10:00', to: '2026-04-22T10:30', **priority_args)
+        payload = JSON.parse(raw)
+        block = payload.fetch('specialists')
+
+        expect(block['days'].pluck('resource_id')).to eq([doc51.id, doc49.id])
+        expect(block['resources'].first['id']).to eq(doc51.id)
+        doc51_card = block['resources'].find { |card| card['id'] == doc51.id }
+        doc49_card = block['resources'].find { |card| card['id'] == doc49.id }
+        expect(doc51_card.keys).to match_array(doc49_card.keys)
+        expect(block['resources'].flat_map(&:keys).uniq - allowed_keys).to be_empty
+        expect(raw).not_to include('DO_NOT_LEAK', '99999', 'custom_attributes', 'user_id', 'account_id')
+      end
+    end
+
+    it 'does not evict the only free specialist at position 50 when a busy specialist at position 51 is prioritized' do
+      doctors = Array.new(55) do |index|
+        num = format('%<n>02d', n: index + 1)
+        resource = create(:scheduling_resource, account: account, name: "Врач #{num} Гинеколог", specialty: 'акушер-гинеколог',
+                                                timezone: 'Asia/Almaty')
+        if index == 49
+          create(:scheduling_work_rule, resource: resource, account: account, weekday: 3, start_minute: 10 * 60, end_minute: (10 * 60) + 30)
+        end
+        resource
+      end
+      doc50 = doctors[49]
+      doc51 = doctors[50]
+
+      baseline = JSON.parse(wrapped_call(doctor: 'акушер-гинеколог', from: '2026-04-22T10:00', to: '2026-04-22T10:00'))['specialists']
+      expect(baseline).to include('total' => 1, 'total_matching_specialists' => 55, 'checked_specialists' => 50,
+                                  'specialists_not_checked' => 5, 'has_more' => true)
+      expect(baseline['days'].pluck('resource_id')).to eq([doc50.id])
+
+      [
+        { preferred_doctors: ['Врач 51'] },
+        { priority_resource_ids: [doc51.id] },
+        { priority_resource_ids: [doc51.id.to_s] }
+      ].each do |priority_args|
+        queries = []
+        subscriber = lambda do |_name, _start, _finish, _id, payload|
+          queries << payload[:sql] unless payload[:name] == 'SCHEMA' || payload[:cached]
+        end
+
+        block = nil
+        ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') do
+          block = JSON.parse(
+            wrapped_call(doctor: 'акушер-гинеколог', from: '2026-04-22T10:00', to: '2026-04-22T10:00', **priority_args)
+          )['specialists']
+        end
+
+        expect(block).to include('total' => 1, 'total_matching_specialists' => 55, 'checked_specialists' => 51,
+                                 'specialists_not_checked' => 4, 'has_more' => true)
+        expect(block['days'].pluck('resource_id')).to eq([doc50.id])
+        expect(queries.count { |sql| sql.include?('scheduling_work_rules') }).to be <= 2
+        expect(queries.count { |sql| sql.include?('scheduling_appointments') }).to be <= 2
+      end
     end
   end
 
@@ -279,7 +483,8 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       output = call('search_booking_options')
 
       expect(Captain::ToolResult.error?(output)).to be(true)
-      expect(output).to include('QUERY_REQUIRED')
+      expect(Captain::ToolResult.render(output)).to include('QUERY_REQUIRED')
+      expect(Captain::ToolResult.normalize(output).dig(:audit, :failure_metadata, :error_code)).to eq('query_required')
       expect(Captain::Runtime::ToolFailure.technical?(output)).to be(false)
     end
 
@@ -289,7 +494,8 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       output = call('search_booking_options', services: ['терапевт'], from: '2026-04-22', to: '2026-12-31')
 
       expect(Captain::ToolResult.error?(output)).to be(true)
-      expect(output).to include('INVALID_DATE_RANGE')
+      expect(Captain::ToolResult.render(output)).to include('INVALID_DATE_RANGE')
+      expect(Captain::ToolResult.normalize(output).dig(:audit, :failure_metadata, :error_code)).to eq('invalid_date_range')
     end
 
     it 'is not available to staff or Copilot: it reads for the patient agent' do

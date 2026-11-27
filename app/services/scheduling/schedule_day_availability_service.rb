@@ -4,6 +4,8 @@ class Scheduling::ScheduleDayAvailabilityService
   # The sync refreshes days 0-1 hourly, days 2-13 every 12 hours and later days daily.
   FRESHNESS_MARGIN_MINUTES = [Integer(ENV.fetch('MEDELEMENT_SCHEDULE_FRESHNESS_MARGIN_MINUTES', 240), exception: false) || 240, 0].max
 
+  NOT_PROVIDED = Scheduling::ResourceHoursPolicy::NOT_PROVIDED
+
   def initialize(resource:, from:, to:, **options)
     @resource = resource
     @from = from
@@ -12,10 +14,13 @@ class Scheduling::ScheduleDayAvailabilityService
     @duration_min = options[:duration_min]
     @cabinet_code = options[:cabinet_code].to_s.presence
     @allow_live = options.fetch(:allow_live, true)
+    @preloaded_hook = options.fetch(:hook, NOT_PROVIDED)
+    @preloaded_schedule_days = options[:schedule_days]
+    @preloaded_availability = options.slice(:holidays, :workday_overrides, :time_offs, :appointments).compact
   end
 
   def perform
-    policy = Scheduling::ResourceHoursPolicy.new(resource: @resource)
+    policy = Scheduling::ResourceHoursPolicy.new(resource: @resource, hook: @preloaded_hook)
     return local_result unless policy.provider_hours?
 
     provider_result(policy)
@@ -105,14 +110,14 @@ class Scheduling::ScheduleDayAvailabilityService
     Scheduling::ResourceAvailabilityQueryService.new(
       resource: @resource, from: range.first, to: range.last, service: @service,
       duration_min: @duration_min, provider_working_windows: matching,
-      replace_work_rules: true, uncapped: true
+      replace_work_rules: true, uncapped: true, **@preloaded_availability
     ).perform.fetch(:slots).map { |slot| slot.merge(cabinet_code: code) }
   end
 
   def local_result
     slots = Scheduling::ResourceAvailabilityQueryService.new(
       resource: @resource, from: @from, to: @to, service: @service,
-      duration_min: @duration_min, uncapped: true
+      duration_min: @duration_min, uncapped: true, **@preloaded_availability
     ).perform.fetch(:slots)
     Result.new(slots: slots, state: 'ok', checked_at: Time.current,
                source: 'local_rules', last_bookable_date: nil)
@@ -124,7 +129,13 @@ class Scheduling::ScheduleDayAvailabilityService
   end
 
   def hook
-    @hook ||= @resource.account.hooks.enabled.find_by(app_id: 'medelement')
+    return @hook if defined?(@hook)
+
+    @hook = if @preloaded_hook.equal?(NOT_PROVIDED)
+              @resource.account.hooks.enabled.find_by(app_id: 'medelement')
+            elsif @preloaded_hook&.enabled?
+              @preloaded_hook
+            end
   end
 
   def provider_zone
@@ -143,7 +154,7 @@ class Scheduling::ScheduleDayAvailabilityService
   def schedule_days(from, to)
     first_date = from.in_time_zone(provider_zone).to_date
     last_date = (to - 1.second).in_time_zone(provider_zone).to_date
-    stored = Integrations::Medelement::ScheduleDay.where(
+    stored = @preloaded_schedule_days || Integrations::Medelement::ScheduleDay.where(
       account_id: @resource.account_id, hook_id: hook.id, resource_id: @resource.id,
       specialist_code: @resource.custom_attributes.to_h['medelement_specialist_code'].to_s,
       date: first_date..last_date

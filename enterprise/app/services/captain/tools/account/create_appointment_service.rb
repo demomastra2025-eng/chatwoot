@@ -57,11 +57,11 @@ class Captain::Tools::Account::CreateAppointmentService < Captain::Tools::Accoun
       ::Scheduling::ToolPayloadBuilder.appointment_payload(action: 'create_appointment', appointment: appointment)
     )
   rescue Scheduling::Error => e
-    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e)) if patient_scope
+    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e, account: account).except(:audit)) if patient_scope
 
     Captain::ToolResult.failure_output(error: e.message, data: { code: e.code, reason: e.details.to_h[:reason] }.compact, retryable: false)
   rescue StandardError => e
-    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e)) if patient_scope
+    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e, account: account).except(:audit)) if patient_scope
 
     e.is_a?(ArgumentError) || e.is_a?(ActiveRecord::RecordInvalid) || e.is_a?(ActiveRecord::RecordNotFound) ? tool_failure(e) : scheduling_tool_failure(e)
   end

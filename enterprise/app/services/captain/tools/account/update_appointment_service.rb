@@ -11,8 +11,10 @@ class Captain::Tools::Account::UpdateAppointmentService < Captain::Tools::Accoun
               'A new start that is not on the specialist\'s schedule grid fails with START_OFF_GRID and nearest_starts: offer one of ' \
               'them once search_available_slots shows it is free.'
   param :appointment_id, type: :number, desc: 'Exact appointment ID returned by get_appointment or a previous appointment mutation', required: false
-  param :appointment_access_token, type: :string, desc: 'Opaque token from search_appointments for a specifically identified other patient appointment', required: false
-  param :patient_confirmed, type: :boolean, desc: 'True only after the caller confirms the specific patient, doctor, time and requested change', required: false
+  param :appointment_access_token, type: :string,
+                                   desc: 'Opaque token from search_appointments for a specifically identified other patient appointment', required: false
+  param :patient_confirmed, type: :boolean, desc: 'True only after the caller confirms the specific patient, doctor, time and requested change',
+                            required: false
   param :resource_id, type: :number, desc: 'Updated specialist resource ID', required: false
   param :service_id, type: :number, desc: 'Updated local service ID returned by search_scheduling_services', required: false
   param :starts_at, type: :string, desc: 'Updated appointment start datetime in ISO 8601 format', required: false
@@ -55,11 +57,11 @@ class Captain::Tools::Account::UpdateAppointmentService < Captain::Tools::Accoun
 
     formatted_payload(payload.merge(unchanged: true, note: Captain::Tools::Agent::AppointmentResult.unchanged_note(appointment)))
   rescue Scheduling::Error => e
-    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e)) if patient_scope
+    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e, account: account).except(:audit)) if patient_scope
 
     Captain::ToolResult.failure_output(error: e.message, data: { code: e.code, reason: e.details.to_h[:reason] }.compact, retryable: false)
   rescue StandardError => e
-    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e)) if patient_scope
+    return formatted_payload(Captain::Tools::Agent::AppointmentResult.failure(e, account: account).except(:audit)) if patient_scope
 
     e.is_a?(ArgumentError) || e.is_a?(ActiveRecord::RecordInvalid) || e.is_a?(ActiveRecord::RecordNotFound) ? tool_failure(e) : scheduling_tool_failure(e)
   end

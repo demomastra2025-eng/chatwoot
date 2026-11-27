@@ -206,4 +206,154 @@ RSpec.describe Captain::ToolResult do
       %w[requested invalid_date] => 1, %w[complete invalid_date] => 1
     )
   end
+
+  it 'classifies AppointmentResult failures and Scheduling/Crm exceptions with concrete telemetry codes' do
+    account.enable_features!('scheduling')
+    cases = [
+      [Scheduling::Error.new(code: 'SLOT_CONFLICT', message: 'Taken', status: :conflict), 'slot_unavailable', 'data'],
+      [Scheduling::Error.new(code: 'START_OFF_GRID', message: 'Off grid', status: :unprocessable_content,
+                             details: { nearest_starts: ['2026-04-22T10:00:00+05:00'] }), 'start_off_grid', 'input'],
+      [Scheduling::Error.new(code: 'START_IN_PAST', message: 'In past', status: :unprocessable_content,
+                             details: { now: '2026-04-21 12:00' }), 'start_in_past', 'input'],
+      [Scheduling::Error.new(code: 'SERVICE_REQUIRED', message: 'Pick service', status: :unprocessable_content,
+                             details: { services: [{ id: 1, name: 'Прием' }] }), 'service_required', 'input'],
+      [Scheduling::Error.new(code: 'MEDELEMENT_SERVICE_UNMAPPED', message: 'Unmapped', status: :unprocessable_content,
+                             details: { mutation_executed: false }), 'medelement_service_unmapped', 'catalog'],
+      [Scheduling::Error.new(code: 'OUTSIDE_WORKING_HOURS', message: 'Outside hours', status: :unprocessable_content),
+       'validation_error', 'input'],
+      [Scheduling::Error.new(code: 'MEDELEMENT_PATIENT_NAME_INCOMPLETE', message: 'Missing name', status: :unprocessable_content),
+       'provider_confirmation_failed', 'transport'],
+      [Crm::Error.new(code: 'VALIDATION_ERROR', message: 'custom_attributes.insurance_number is required', status: :unprocessable_content),
+       'custom_field_required', 'input']
+    ]
+
+    cases.each do |error, expected_code, expected_category|
+      output = Captain::Tools::Agent::AppointmentResult.failure_output(error, account: account)
+      expect(described_class.normalize(output).dig(:audit, :failure_metadata)).to include(
+        error_code: expected_code, error_category: expected_category
+      )
+    end
+    expect(described_class.exception_metadata(
+             Scheduling::Error.new(code: 'MEDELEMENT_PATIENT_NAME_INCOMPLETE', message: 'Missing name', status: :unprocessable_content)
+           )).to include(error_code: 'patient_details_missing', error_category: 'input', http_status: 422)
+  end
+
+  it 'persists concrete telemetry codes for SlotSearchGuard, ActionApprovalService, and compact appointment failures' do
+    account.enable_features!('scheduling')
+    resource = create(:scheduling_resource, account: account, name: 'Dr. Aliya', timezone: 'Asia/Almaty')
+    callbacks = Captain::Runtime::EventBusCallbacks.new
+    hooks = %i[tool_requested tool_start tool_complete].index_with { |event| [callbacks.method("on_#{event}").to_proc] }
+    Llm::EventSubscriber.install!
+    context = Captain::Runtime::RunContext.new({ state: { account_id: account.id, source: 'reply_suggestion' } }, callbacks: hooks)
+
+    outcomes = [
+      Captain::ReplySuggestion::SlotSearchGuard.refusal(
+        tool_name: 'create_appointment', arguments: { resource_id: resource.id, starts_at: '2026-04-22T14:20' },
+        context: { state: { account_id: account.id } }
+      ),
+      Captain::ReplySuggestion::ActionApprovalService.send(
+        :business_failure, 'Invalid IIN', reason: 'validation_error', failure_code: 'invalid_iin'
+      ),
+      JSON.generate(success: false, reason: 'time_taken', error_class: 'business')
+    ]
+    outcomes.each do |outcome|
+      callbacks.on_tool_requested('create_appointment', {}, context)
+      callbacks.on_tool_start('create_appointment', {}, context)
+      callbacks.on_tool_complete('create_appointment', outcome, context)
+    end
+
+    saved = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete', tool_name: 'create_appointment').order(:id)
+    expect(saved.pluck(:error_code)).to eq(%w[slot_not_searched invalid_iin slot_unavailable])
+  end
+
+  describe 'rendered model guidance and LlmEvent telemetry for appointment refusals through ToolWrapper' do
+    let(:inbox) { create(:inbox, account: account, timezone: 'Asia/Almaty') }
+    let(:contact) { create(:contact, account: account) }
+    let(:conversation) { create(:conversation, account: account, inbox: inbox, contact: contact) }
+    let(:assistant) { create(:captain_assistant, account: account) }
+    let(:resource) { create(:scheduling_resource, account: account, name: 'Dr. Aliya', timezone: 'Asia/Almaty') }
+    let(:service_a) { create(:scheduling_service, account: account, name: 'Консультация первичная', duration_min: 30) }
+    let(:service_b) { create(:scheduling_service, account: account, name: 'Консультация повторная', duration_min: 30) }
+    let(:existing_appointment) do
+      create(:scheduling_appointment, account: account, resource: resource, service: service_a, contact: contact,
+                                      conversation_id: conversation.id,
+                                      starts_at: Time.zone.parse('2026-04-22 10:00:00 +0500'),
+                                      ends_at: Time.zone.parse('2026-04-22 10:30:00 +0500'), duration_min: 30)
+    end
+
+    before do
+      account.enable_features!('scheduling')
+      create(:scheduling_service_price, account: account, service: service_a, resource: resource)
+      create(:scheduling_service_price, account: account, service: service_b, resource: resource)
+      create(:scheduling_work_rule, account: account, resource: resource, weekday: 3, start_minute: 9 * 60, end_minute: 18 * 60)
+      Llm::EventSubscriber.install!
+    end
+
+    def run_wrapped(tool, arguments)
+      callbacks = Captain::Runtime::EventBusCallbacks.new
+      hooks = %i[tool_requested tool_start tool_complete].index_with { |event| [callbacks.method("on_#{event}").to_proc] }
+      context = Captain::Runtime::RunContext.new(
+        { state: { account_id: account.id, assistant_id: assistant.id,
+                   conversation: { id: conversation.id, display_id: conversation.display_id },
+                   contact: { id: contact.id }, appointment: { id: existing_appointment.id } } },
+        callbacks: hooks
+      )
+      Captain::Runtime::ToolWrapper.new(tool, context).call(arguments)
+    end
+
+    def stub_operation_error(tool, method_name, error)
+      operations = instance_double(Captain::Tools::Operations::AppointmentOperations)
+      allow(operations).to receive(method_name).and_raise(error)
+      allow(tool).to receive(:operations).and_return(operations)
+      tool
+    end
+
+    it 'preserves correction text and records telemetry without leaking audit for START_IN_PAST and SERVICE_REQUIRED' do
+      travel_to(Time.zone.parse('2026-04-21 12:00:00 +0500')) do
+        past_output = run_wrapped(
+          Captain::Tools::CreateAppointmentTool.new(assistant),
+          { resource_id: resource.id, service_id: service_a.id, starts_at: '2026-04-21T10:00' }
+        )
+        expect(past_output).to include('START_IN_PAST', 'That start has passed', 'search_available_slots')
+        expect(past_output).not_to include('"audit"')
+
+        service_error = Scheduling::Error.new(
+          code: 'SERVICE_REQUIRED', message: 'The specialist offers several services', status: :unprocessable_content,
+          details: { services: [{ id: service_a.id, name: service_a.name }, { id: service_b.id, name: service_b.name }] }
+        )
+        service_tool = stub_operation_error(Captain::Tools::CreateAppointmentTool.new(assistant), :create_appointment, service_error)
+        service_output = run_wrapped(service_tool, { resource_id: resource.id, starts_at: '2026-04-22T14:00' })
+        expect(service_output).to include('SERVICE_REQUIRED', 'services', Captain::Tools::Agent::AppointmentResult::SERVICE_REQUIRED_GUIDANCE)
+        expect(service_output).not_to include('"audit"')
+      end
+
+      events = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete').order(:id)
+      expect(events.map { |e| [e.tool_name, e.error_code, e.payload.dig('failure_metadata', 'http_status')] }).to eq(
+        [['create_appointment', 'start_in_past', 422], ['create_appointment', 'service_required', 422]]
+      )
+    end
+
+    it 'preserves correction text and records telemetry without leaking audit for START_OFF_GRID on create and reschedule' do
+      off_grid_error = Scheduling::Error.new(
+        code: 'START_OFF_GRID', message: 'Start 14:25 is not on the grid', status: :unprocessable_content,
+        details: { step_min: 30, nearest_starts: %w[2026-04-22T14:00:00+05:00 2026-04-22T14:30:00+05:00] }
+      )
+      travel_to(Time.zone.parse('2026-04-21 12:00:00 +0500')) do
+        create_tool = stub_operation_error(Captain::Tools::CreateAppointmentTool.new(assistant), :create_appointment, off_grid_error)
+        create_out = run_wrapped(create_tool, { resource_id: resource.id, service_id: service_a.id, starts_at: '2026-04-22T14:25' })
+        expect(create_out).to include('START_OFF_GRID', 'nearest_starts', Captain::Tools::Agent::AppointmentResult::OFF_GRID_GUIDANCE)
+        expect(create_out).not_to include('"audit"')
+
+        update_tool = stub_operation_error(Captain::Tools::UpdateAppointmentTool.new(assistant), :update_current_appointment, off_grid_error)
+        update_out = run_wrapped(update_tool, { appointment_id: existing_appointment.id, starts_at: '2026-04-22T14:25', patient_confirmed: true })
+        expect(update_out).to include('START_OFF_GRID', 'nearest_starts', Captain::Tools::Agent::AppointmentResult::OFF_GRID_GUIDANCE)
+        expect(update_out).not_to include('"audit"')
+      end
+
+      events = LlmEvent.where(account_id: account.id, event_name: 'llm.tool.complete').order(:id)
+      expect(events.map { |e| [e.tool_name, e.error_code, e.payload.dig('failure_metadata', 'http_status')] }).to eq(
+        [['create_appointment', 'start_off_grid', 422], ['update_appointment', 'start_off_grid', 422]]
+      )
+    end
+  end
 end

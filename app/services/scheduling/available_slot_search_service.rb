@@ -88,7 +88,7 @@ class Scheduling::AvailableSlotSearchService
       scope = @account.scheduling_resources.available_for_scheduling
       scope = scope.where(id: @resource_ids) if @resource_ids.present?
       scope = scope.where(id: service_resource_ids) if service.present? && @resource_ids.blank?
-      resolved = scope.ordered.to_a
+      resolved = scope.includes(:work_rules, :break_rules).ordered.to_a
 
       if @resource_ids.present?
         missing_ids = @resource_ids - resolved.map(&:id)
@@ -165,11 +165,11 @@ class Scheduling::AvailableSlotSearchService
       return decorate_local_slots(slots, resource)
     end
 
-    policy = Scheduling::ResourceHoursPolicy.new(resource: resource)
+    policy = Scheduling::ResourceHoursPolicy.new(resource: resource, hook: preloaded_medelement_hook)
     payload = Scheduling::ResourceAvailabilityQueryService.new(
       resource: resource, from: from, to: to, service: service,
       duration_min: visit_duration(resource), limit: @limit,
-      **policy.availability_options(provider_working_windows), uncapped: uncapped
+      **policy.availability_options(provider_working_windows), **preloaded_availability_for(resource), uncapped: uncapped
     ).perform
     decorate_local_slots(payload.fetch(:slots, []), resource)
   end
@@ -249,24 +249,32 @@ class Scheduling::AvailableSlotSearchService
   end
 
   def integrated_slots(resource)
-    range = Scheduling::ResourceHoursPolicy.new(resource: resource).clipped_range(from: @from, to: query_to(resource))
+    range = Scheduling::ResourceHoursPolicy.new(resource: resource, hook: preloaded_medelement_hook)
+                                           .clipped_range(from: @from, to: query_to(resource))
     return [] if range.nil?
 
-    result = Scheduling::ScheduleDayAvailabilityService.new(
-      resource: resource, from: range.first, to: range.last,
-      service: service, duration_min: visit_duration(resource)
-    ).perform
+    result = Scheduling::ScheduleDayAvailabilityService.new(**schedule_day_service_options(resource, range)).perform
     record_availability(
-      resource_id: resource.id,
-      provider: 'medelement',
-      status: result.state == 'ok' ? 'fresh' : result.state,
-      checked_at: result.checked_at&.iso8601(6)
+      resource_id: resource.id, provider: 'medelement',
+      status: result.state == 'ok' ? 'fresh' : result.state, checked_at: result.checked_at&.iso8601(6)
     )
-    slots = starting_in_window(result.slots).first(@limit).map do |slot|
-      slot.merge(resource_name: resource.public_display_name, timezone: resource.timezone,
-                 availability_source: 'medelement', medelement_cabinet_code: slot[:cabinet_code])
-    end
+    slots = starting_in_window(result.slots).first(@limit).map { |slot| format_integrated_slot(slot, resource) }
     label_service_eligibility(slots, 'price_link_unverified')
+  end
+
+  def schedule_day_service_options(resource, range)
+    {
+      resource: resource, from: range.first, to: range.last,
+      service: service, duration_min: visit_duration(resource),
+      hook: preloaded_enabled_medelement_hook, schedule_days: preloaded_schedule_days_for(resource)
+    }.merge(preloaded_availability_for(resource))
+  end
+
+  def format_integrated_slot(slot, resource)
+    slot.merge(
+      resource_name: resource.public_display_name, timezone: resource.timezone,
+      availability_source: 'medelement', medelement_cabinet_code: slot[:cabinet_code]
+    )
   end
 
   def label_service_eligibility(slots, status)
@@ -378,6 +386,94 @@ class Scheduling::AvailableSlotSearchService
 
   def duration_stats
     @duration_stats ||= Scheduling::VisitDuration.stats_for(service: service, resource_ids: resources.map(&:id))
+  end
+
+  def batch_preload
+    return @batch_preload if defined?(@batch_preload)
+
+    ids = resources.map(&:id)
+    max_to = resources.map { |resource| query_to(resource) }.max || @to
+    enabled_hook = @account.hooks.enabled.find_by(app_id: 'medelement')
+    global_time_offs, resource_time_offs = preload_time_offs(ids, max_to)
+    @batch_preload = {
+      medelement_hook: enabled_hook || @account.hooks.find_by(app_id: 'medelement'),
+      enabled_medelement_hook: enabled_hook,
+      holidays: @account.scheduling_holidays.ordered.to_a,
+      workday_overrides: preload_workday_overrides(ids, max_to),
+      global_time_offs: global_time_offs,
+      time_offs_by_resource: resource_time_offs.group_by(&:resource_id),
+      appointments: preload_appointments(ids, max_to),
+      schedule_days: preload_schedule_days(enabled_hook, max_to)
+    }
+  end
+
+  def preload_time_offs(ids, max_to)
+    @account.scheduling_time_offs
+            .where(resource_id: [nil, *ids])
+            .where('starts_at < ? AND ends_at > ?', max_to, @from)
+            .ordered.to_a
+            .partition { |item| item.resource_id.nil? }
+  end
+
+  def preload_workday_overrides(ids, max_to)
+    Scheduling::WorkdayOverride.where(resource_id: ids, date: (@from.to_date - 1)..(max_to.to_date + 1))
+                               .ordered.group_by(&:resource_id)
+  end
+
+  def preload_appointments(ids, max_to)
+    @account.scheduling_appointments
+            .where(resource_id: ids)
+            .where('starts_at < ? AND ends_at > ?', max_to, @from)
+            .ordered.group_by(&:resource_id)
+  end
+
+  def preload_schedule_days(enabled_hook, max_to)
+    provider_ids = resources.select { |resource| medelement_resource?(resource) }.map(&:id)
+    date_range = schedule_day_date_range(enabled_hook, max_to)
+    return {} unless date_range && provider_ids.any?
+
+    Integrations::Medelement::ScheduleDay.where(
+      account_id: @account.id, hook_id: enabled_hook.id, resource_id: provider_ids, date: date_range
+    ).group_by { |day| [day.resource_id, day.specialist_code.to_s] }.transform_values { |days| days.index_by(&:date) }
+  end
+
+  def schedule_day_date_range(enabled_hook, max_to)
+    return unless enabled_hook
+
+    provider_zone = ActiveSupport::TimeZone[Integrations::Medelement::Configuration.new(hook: enabled_hook).time_zone] || Time.zone
+    first_date = @from.in_time_zone(provider_zone).to_date
+    last_date = (max_to - 1.second).in_time_zone(provider_zone).to_date
+    first_date..last_date if last_date >= first_date
+  end
+
+  def preloaded_medelement_hook
+    return Scheduling::ResourceHoursPolicy::NOT_PROVIDED if @snapshots
+
+    batch_preload[:medelement_hook]
+  end
+
+  def preloaded_enabled_medelement_hook
+    return Scheduling::ResourceHoursPolicy::NOT_PROVIDED if @snapshots
+
+    batch_preload[:enabled_medelement_hook]
+  end
+
+  def preloaded_schedule_days_for(resource)
+    return if @snapshots
+
+    code = resource.custom_attributes.to_h['medelement_specialist_code'].to_s
+    batch_preload[:schedule_days].fetch([resource.id, code], {})
+  end
+
+  def preloaded_availability_for(resource)
+    return {} if @snapshots
+
+    {
+      holidays: batch_preload[:holidays],
+      workday_overrides: batch_preload[:workday_overrides].fetch(resource.id, []),
+      time_offs: batch_preload[:global_time_offs] + batch_preload[:time_offs_by_resource].fetch(resource.id, []),
+      appointments: batch_preload[:appointments].fetch(resource.id, [])
+    }
   end
 
   # One length for the whole answer, when the searched specialists share it; otherwise none (each slot carries its own duration_min).

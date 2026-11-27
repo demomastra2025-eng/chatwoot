@@ -1,6 +1,9 @@
 class Scheduling::ResourceHoursPolicy
-  def initialize(resource:)
+  NOT_PROVIDED = Object.new.freeze
+
+  def initialize(resource:, hook: NOT_PROVIDED)
     @resource = resource
+    @hook = hook
   end
 
   def provider_hours?
@@ -42,7 +45,7 @@ class Scheduling::ResourceHoursPolicy
 
   def time_zone
     @time_zone ||= begin
-      hook = @resource.account.hooks.find_by(app_id: 'medelement')
+      hook = @hook.equal?(NOT_PROVIDED) ? @resource.account.hooks.find_by(app_id: 'medelement') : @hook
       name = hook ? Integrations::Medelement::Configuration.new(hook: hook).time_zone : @resource.timezone
       ActiveSupport::TimeZone[name] || Time.zone
     end

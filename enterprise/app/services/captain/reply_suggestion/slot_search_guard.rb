@@ -91,7 +91,7 @@ class Captain::ReplySuggestion::SlotSearchGuard
       data: { code: FAILURE_REASON, resource_id: resource.id, starts_at: exact, next_tool: 'search_available_slots' },
       retryable: true,
       audit: { failure_stage: 'tool_arguments', failure_reason: FAILURE_REASON, tool_name: @tool_name, mutation_executed: false,
-               provider_call_blocked: true }
+               provider_call_blocked: true, failure_metadata: Captain::ToolResult.failure_metadata(code: FAILURE_REASON) }
     )
   end
 end
