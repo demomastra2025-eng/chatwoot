@@ -11,7 +11,7 @@ class Captain::Tools::Account::AddContactNoteService < Captain::Tools::Account::
     formatted_payload(
       action: 'add_contact_note',
       contact_id: current_contact.id,
-      contact_name: current_contact.name,
+      contact_name: Llm::PiiSessionPseudonymizer.tokenize_name(current_contact.name),
       note_id: created_note.id,
       note: created_note.content,
       created_at: created_note.created_at&.iso8601

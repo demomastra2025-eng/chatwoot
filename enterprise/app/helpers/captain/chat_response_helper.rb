@@ -11,6 +11,7 @@ module Captain::ChatResponseHelper
     parsed = normalize_response_content(response.content)
     parsed = normalize_ui_actions_payload(parsed)
     parsed = moderate_response_payload(parsed) if respond_to?(:moderate_response_payload, true)
+    parsed = unmask_copilot_response(parsed) if respond_to?(:unmask_copilot_response, true)
     parsed['usage'] = usage_payload(response)
     attach_tool_trace(parsed)
     record_tool_omission(parsed)
@@ -23,6 +24,7 @@ module Captain::ChatResponseHelper
     parsed = normalize_response_content(payload)
     parsed = normalize_ui_actions_payload(parsed)
     parsed = moderate_response_payload(parsed) if respond_to?(:moderate_response_payload, true)
+    parsed = unmask_copilot_response(parsed) if respond_to?(:unmask_copilot_response, true)
     parsed['usage'] ||= zero_usage_payload
     attach_tool_trace(parsed)
 

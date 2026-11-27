@@ -123,5 +123,102 @@ RSpec.describe Telephony::AiVoice::ContextBuilder do
     it 'has no clinic block when the account has no clinic context' do
       expect(builder.send(:fast_captain_voice_prompt)).not_to include('Clinic:')
     end
+
+    it 'exposes clinic doctor display names in public_names when building voice context payload' do
+      create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан',
+                                   custom_attributes: { 'public_display_name' => 'Мирзоев Бахтияр' })
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-public-names:#{conversation.id}", conversation: conversation
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:public_names]).to include('Сарсенов Ерлан', 'Мирзоев Бахтияр')
+    end
+
+    it 'QA R11 P1 #4: seeds third-party patients from conversation-linked appointments into pii_token_map' do
+      resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+      service = create(:scheduling_service, account: account, name: 'Консультация')
+      third_party = create(:contact, account: account, name: 'Тимур', last_name: 'Жунусов', phone_number: '+77019993344')
+      create(
+        :scheduling_appointment,
+        account: account, contact: conversation.contact, patient_contact: third_party, conversation: conversation,
+        resource: resource, service: service, client_name: 'Тимур Жунусов',
+        client_first_name: 'Тимур', client_last_name: 'Жунусов',
+        starts_at: 1.day.from_now.change(hour: 10), ends_at: 1.day.from_now.change(hour: 10, min: 30)
+      )
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-conv-apts:#{conversation.id}"
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:pii_token_map].values).to include('Тимур', 'Жунусов', '+77019993344')
+    end
+
+    it 'QA R12 P1 #5: includes the oldest (21st) linked appointment patient in voice pii_token_map while excluding foreign accounts' do
+      resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+      service = create(:scheduling_service, account: account, name: 'Консультация')
+      oldest_patient = create(:contact, account: account, name: 'Данияр', last_name: 'Тулегенов', phone_number: '+77018880001')
+      create(
+        :scheduling_appointment,
+        account: account, contact: conversation.contact, patient_contact: oldest_patient, conversation: conversation,
+        resource: resource, service: service, client_name: 'Данияр Тулегенов',
+        client_first_name: 'Данияр', client_last_name: 'Тулегенов',
+        starts_at: 30.days.ago, ends_at: 30.days.ago + 30.minutes
+      )
+      20.times do |idx|
+        p = create(:contact, account: account, name: "Пациент#{idx}", last_name: "Фамилия#{idx}",
+                             phone_number: format('+77018882%03d', idx))
+        create(
+          :scheduling_appointment,
+          account: account, contact: conversation.contact, patient_contact: p, conversation: conversation,
+          resource: resource, service: service, client_name: "Пациент#{idx} Фамилия#{idx}",
+          client_first_name: "Пациент#{idx}", client_last_name: "Фамилия#{idx}",
+          starts_at: (20 - idx).days.ago, ends_at: (20 - idx).days.ago + 30.minutes
+        )
+      end
+      foreign_account = create(:account)
+      foreign_conv = create(:conversation, account: foreign_account)
+      create(
+        :scheduling_appointment,
+        account: foreign_account, conversation: foreign_conv,
+        resource: create(:scheduling_resource, account: foreign_account, name: 'Врач Чужой'),
+        client_name: 'Чужак Скрытый', starts_at: 1.day.from_now, ends_at: 1.day.from_now + 30.minutes
+      )
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-r12-21-apts:#{conversation.id}"
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:pii_token_map].values).to include('Данияр', 'Тулегенов', '+77018880001')
+      expect(payload[:pii_token_map].values).not_to include('Чужак', 'Скрытый')
+    end
+
+    it 'QA R13 P1 #5: includes appointment surname when calling contact is patient_contact booked by another contact' do
+      resource = create(:scheduling_resource, account: account, name: 'Каримова Дана')
+      booker = create(:contact, account: account, name: 'Бахыт', last_name: 'Калиев')
+      other_conversation = create(:conversation, account: account, contact: booker)
+      conversation.contact.update!(name: 'Раиса', last_name: 'Лайтова')
+      create(
+        :scheduling_appointment,
+        account: account, contact: booker, patient_contact: conversation.contact, conversation: other_conversation,
+        resource: resource, client_name: 'Раиса Озернова', client_first_name: 'Раиса', client_last_name: 'Озернова',
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 30.minutes
+      )
+
+      payload = Llm::PiiSessionPseudonymizer.with_session_scope(
+        account_id: account.id, scope_id: "voice-r13-patient-contact:#{conversation.id}"
+      ) do
+        builder.send(:build_voice_context_payload, call_session)
+      end
+
+      expect(payload[:pii_token_map].values).to include('Раиса', 'Лайтова', 'Озернова')
+    end
   end
 end

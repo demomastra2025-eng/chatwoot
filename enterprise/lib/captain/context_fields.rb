@@ -1047,7 +1047,20 @@ class Captain::ContextFields
       rendered = plain_value(value, time_zone, json: !customer).presence
       return customer ? '' : NOT_SPECIFIED if rendered.blank?
 
-      customer ? Scheduling::IinValidator.redact_customer_text(rendered) : Scheduling::IinValidator.tokenize_or_redact_text(rendered)
+      customer ? Scheduling::IinValidator.redact_customer_text(rendered) : prompt_pii_reference_text(rendered, field_id)
+    end
+
+    def prompt_pii_reference_text(rendered, field_id)
+      case field_id
+      when 'contact.name', 'contact.last_name', 'contact.middle_name', 'appointment.client_name'
+        Llm::PiiSessionPseudonymizer.tokenize_name(rendered)
+      when 'contact.phone_number', 'appointment.client_phone'
+        Llm::PiiSessionPseudonymizer.tokenize_phone(rendered)
+      when 'contact.email'
+        Llm::PiiSessionPseudonymizer.tokenize_email(rendered)
+      else
+        Scheduling::IinValidator.tokenize_or_redact_text(rendered)
+      end
     end
 
     def prompt_hidden_field_id?(field_id)

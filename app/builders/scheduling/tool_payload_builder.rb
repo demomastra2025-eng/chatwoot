@@ -39,16 +39,26 @@ module Scheduling::ToolPayloadBuilder
   end
 
   def sanitized_appointment(appointment)
+    Llm::PiiSessionPseudonymizer.seed_appointment!(appointment)
     data = Scheduling::PayloadBuilder.appointment(appointment)
     data = data.merge(resource_name: appointment.resource.public_display_name) if appointment.resource.present?
     sanitize_appointment_payload(data)
   end
 
   def sanitize_appointment_payload(data)
-    data.merge(
+    sanitized = data.merge(
       client_identifier: Scheduling::IinValidator.tokenize_or_sanitize_identifier(data[:client_identifier]),
       custom_attributes: Scheduling::IinValidator.tokenize_or_sanitize_custom_attributes(data[:custom_attributes])
     )
+    return sanitized unless Llm::PiiSessionPseudonymizer.active?
+
+    pii_overrides = {}
+    %i[client_name client_first_name client_last_name client_middle_name].each do |key|
+      pii_overrides[key] = Llm::PiiSessionPseudonymizer.tokenize_name(data[key]) if data.key?(key)
+    end
+    pii_overrides[:client_phone] = Llm::PiiSessionPseudonymizer.tokenize_phone(data[:client_phone]) if data.key?(:client_phone)
+    pii_overrides[:client_email] = Llm::PiiSessionPseudonymizer.tokenize_email(data[:client_email]) if data.key?(:client_email)
+    sanitized.merge(pii_overrides)
   end
 
   def provider_confirmation_required?(appointment)

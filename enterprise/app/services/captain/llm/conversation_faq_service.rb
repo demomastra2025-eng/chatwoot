@@ -160,15 +160,20 @@ class Captain::Llm::ConversationFaqService < Llm::BaseAiService
   end
 
   def generate
-    response = instrument_llm_call(instrumentation_params) do
-      llm_chat = apply_chat_features(
-        chat,
-        schema: Captain::Llm::Schemas::FaqCollection
-      ).with_instructions(system_prompt).with_params(max_tokens: MAX_OUTPUT_TOKENS)
+    scope_id = Llm::IinTokenVault.conversation_scope_id(@conversation)
+    Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: @conversation.account_id, scope_id: scope_id, conversation: @conversation
+    ) do
+      response = instrument_llm_call(instrumentation_params) do
+        llm_chat = apply_chat_features(
+          chat,
+          schema: Captain::Llm::Schemas::FaqCollection
+        ).with_instructions(system_prompt).with_params(max_tokens: MAX_OUTPUT_TOKENS)
 
-      ask_chat(llm_chat, @content)
+        ask_chat(llm_chat, @content)
+      end
+      parse_response(response.content)
     end
-    parse_response(response.content)
   rescue RubyLLM::Error, Llm::StructuredOutputPolicy::StructuredOutputError => e
     raise if @raise_on_error
 

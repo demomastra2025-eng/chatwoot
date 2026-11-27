@@ -281,6 +281,7 @@ RSpec.describe Telephony::CallRecordingTranscriptionService, type: :service do
     expect(Llm::Runtime).to receive(:transcribe).with(
       feature: :audio_transcription,
       account: account,
+      conversation: call_session.conversation,
       model: 'openai/gpt-4o-mini-transcribe',
       input: recording_path.to_s,
       observability: hash_including(runtime_mode: 'call_recording_transcription'),

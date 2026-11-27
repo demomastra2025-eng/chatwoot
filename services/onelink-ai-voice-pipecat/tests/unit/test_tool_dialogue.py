@@ -1982,3 +1982,138 @@ async def test_stale_gemini_pending_result_is_delivered_without_running_llm():
     assert callback_properties[0] is not None
     assert callback_properties[0].run_llm is False
     assert coordinator.awaiting_continuation is False
+
+
+def test_long_scheduling_resources_projection_preserves_structured_resources_for_pii() -> None:
+    long_schedule = {
+        "status": "ok",
+        "resources": [
+            {
+                "id": idx,
+                "name": "Сарсенов" if idx == 1 else f"Специалист {idx}",
+                "specialty": "Кардиолог",
+                "slots": [f"2026-11-27T{hour:02d}:00:00+05:00" for hour in range(8, 20)],
+                "description": "Подробное описание приёма " * 15,
+            }
+            for idx in range(1, 15)
+        ],
+    }
+
+    projected = _voice_result_projection("scheduling_list_resources", long_schedule)
+
+    assert "resources" in projected
+    assert projected["resources"][0]["name"] == "Сарсенов"
+    assert projected["truncated"] is True
+    assert len(json.dumps(projected, ensure_ascii=False)) <= 2_400
+def test_r15_p1_5_nested_doctor_catalogs_preserve_names_across_all_three_voice_paths() -> None:
+    """QA R15 P1 #5: all 6 large catalog shapes preserve doctor names without [details omitted]."""
+    from app.pipeline.tool_dialogue import _deferred_result_instruction, _late_result_instruction
+
+    doctors = [
+        {
+            "id": idx,
+            "resource_id": 100 + idx,
+            "name": f"Доктор Имя{idx} Фамилия{idx}",
+            "specialty": "Кардиолог",
+            "branch": "Алматы Центр",
+            "description": (
+                "Подробное описание врача, опыт работы более 15 лет, приём пациентов. " * 3
+            ),
+        }
+        for idx in range(1, 51)
+    ]
+    shapes = {
+        "direct": {"resources": doctors, "total_count": 50},
+        "nested_items": {"resources": {"items": doctors, "total_count": 50}},
+        "nested_data": {"resources": {"data": doctors, "total_count": 50}},
+        "nested_results": {"resources": {"results": doctors, "total_count": 50}},
+        "serialized_items": {
+            "resources": {"items": json.dumps(doctors, ensure_ascii=False), "total_count": 50}
+        },
+        "data_resources": {"data": {"resources": doctors, "total_count": 50}},
+    }
+    for shape_name, payload in shapes.items():
+        assert len(json.dumps(payload, ensure_ascii=False)) > 15_000
+
+        projected = _voice_result_projection("search_resources", payload)
+        proj_json = json.dumps(projected, ensure_ascii=False)
+        assert "Доктор Имя1 Фамилия1" in proj_json, shape_name
+        assert "[details omitted]" not in proj_json, shape_name
+
+        for fn in (_late_result_instruction, _deferred_result_instruction):
+            text = fn("search_resources", payload)
+            start = text.find("{")
+            end = text.rfind("}")
+            extracted = text[start : end + 1]
+            parsed = json.loads(extracted)
+            assert isinstance(parsed, dict), shape_name
+            assert "Доктор Имя1 Фамилия1" in extracted, shape_name
+            assert "[details omitted]" not in extracted, shape_name
+
+
+def test_qa_r16_p1_1_small_responses_preserve_metadata_slots_and_appointments() -> None:
+    from app.pipeline.tool_dialogue import (
+        _deferred_result_instruction,
+        _late_result_instruction,
+    )
+
+    small_resources = {
+        "resources": [{"id": 1, "name": "Доктор Айгуль", "specialty": "Терапевт"}],
+        "has_more": True,
+        "next_offset": 10,
+        "search_status": "partial",
+        "instruction": "Спроси, нужен ли следующий список.",
+    }
+    proj_res = _voice_result_projection("search_scheduling_resources", small_resources)
+    assert proj_res["has_more"] is True
+    assert proj_res["next_offset"] == 10
+    assert proj_res["search_status"] == "partial"
+    assert proj_res["instruction"] == "Спроси, нужен ли следующий список."
+
+    small_slots = {
+        "resource_name": "Доктор Айгуль",
+        "days": [{"date": "2026-11-27", "times": ["10:00", "11:00"]}],
+        "times_note": "Алматы",
+    }
+    proj_slots = _voice_result_projection("search_available_slots", small_slots)
+    assert proj_slots["days"][0]["times"] == ["10:00", "11:00"]
+    assert proj_slots["times_note"] == "Алматы"
+    for fn in (_late_result_instruction, _deferred_result_instruction):
+        text = fn("search_available_slots", small_slots)
+        assert "10:00" in text and "11:00" in text
+
+    small_appts = {
+        "appointments": [
+            {
+                "appointment_id": 501,
+                "name": "Доктор Айгуль",
+                "starts_at": "2026-11-27T10:00:00+05:00",
+                "ends_at": "2026-11-27T10:30:00+05:00",
+                "status": "confirmed",
+            }
+        ],
+        "has_more": False,
+    }
+    proj_appts = _voice_result_projection("search_appointments", small_appts)
+    assert proj_appts["appointments"][0]["appointment_id"] == 501
+    assert proj_appts["appointments"][0]["starts_at"] == "2026-11-27T10:00:00+05:00"
+    assert proj_appts["appointments"][0]["status"] == "confirmed"
+    assert proj_appts["has_more"] is False
+
+    large_appts = {
+        "appointments": [
+            {
+                "appointment_id": 600 + i,
+                "name": f"Доктор Имя{i}",
+                "starts_at": f"2026-11-27T{9 + (i % 8):02d}:00:00+05:00",
+                "status": "confirmed",
+                "notes": "Запись на первичный приём к врачу в клинике. " * 3,
+            }
+            for i in range(30)
+        ]
+    }
+    assert len(json.dumps(large_appts, ensure_ascii=False)) > 2400
+    proj_large_appts = _voice_result_projection("search_appointments", large_appts)
+    serialized = json.dumps(proj_large_appts, ensure_ascii=False)
+    assert "appointment_id" in serialized
+    assert "starts_at" in serialized

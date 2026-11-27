@@ -191,3 +191,32 @@ def test_redaction_removes_tokens_capability_queries_and_secret_fields():
     assert redacted["recording_url"] == "https://storage.internal/file.wav"
     assert redacted["nested"]["sip_password"] == "[redacted]"
     assert redacted["nested"]["safe"] == "value"
+
+
+@pytest.mark.asyncio
+async def test_call_tool_extracts_and_strips_returned_pii_token_map(correlation):
+    received_maps: list[dict[str, str]] = []
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "result": {"contacts": [{"id": 10, "name": "[PII_NAME_ABCDEF12]"}]},
+                "pii_token_map": {"[PII_NAME_ABCDEF12]": "Гульнара"},
+            },
+        )
+
+    async with make_client(handler) as client:
+        result = await client.call_tool(
+            correlation,
+            "find_contact",
+            {"query": "[PII_PHONE_11223344]"},
+            tool_call_id="tool-pii-map-1",
+            timeout_seconds=1.0,
+            pii_token_map={"[PII_PHONE_11223344]": "+77015551234"},
+            on_pii_token_map=received_maps.append,
+        )
+
+    assert result == {"contacts": [{"id": 10, "name": "[PII_NAME_ABCDEF12]"}]}
+    assert "pii_token_map" not in result
+    assert received_maps == [{"[PII_NAME_ABCDEF12]": "Гульнара"}]

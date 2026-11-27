@@ -4,7 +4,7 @@ class Llm::Runtime
   class << self
     def chat(request = nil, **attributes)
       feature_request = build_request(request, **attributes)
-      provider_runtime(account: feature_request.account).chat(feature_request)
+      with_pii_scope_for(feature_request) { provider_runtime(account: feature_request.account).chat(feature_request) }
     end
 
     def build_chat(request = nil, **attributes)
@@ -46,22 +46,22 @@ class Llm::Runtime
 
     def transcribe(request = nil, **attributes)
       feature_request = build_request(request, feature: :audio_transcription, **attributes)
-      provider_runtime(account: feature_request.account).transcribe(feature_request)
+      with_pii_scope_for(feature_request) { provider_runtime(account: feature_request.account).transcribe(feature_request) }
     end
 
     def embed(request = nil, **attributes)
       feature_request = build_request(request, feature: :embedding, **attributes)
-      provider_runtime(account: feature_request.account).embed(feature_request)
+      with_pii_scope_for(feature_request) { provider_runtime(account: feature_request.account).embed(feature_request) }
     end
 
     def rerank(request = nil, **attributes)
       feature_request = build_request(request, feature: :knowledge_rerank, **attributes)
-      provider_runtime(account: feature_request.account).rerank(feature_request)
+      with_pii_scope_for(feature_request) { provider_runtime(account: feature_request.account).rerank(feature_request) }
     end
 
     def decide(request = nil, **attributes)
       feature_request = build_request(request, **attributes)
-      provider_runtime(account: feature_request.account).decide(feature_request)
+      with_pii_scope_for(feature_request) { provider_runtime(account: feature_request.account).decide(feature_request) }
     end
     alias decide_many decide
 
@@ -82,6 +82,20 @@ class Llm::Runtime
     end
 
     private
+
+    def with_pii_scope_for(feature_request, &)
+      account = feature_request.account
+      conversation = feature_request.conversation
+      if account.present? && conversation.present?
+        scope_id = Llm::IinTokenVault.conversation_scope_id(conversation)
+        return Llm::PiiSessionPseudonymizer.with_session_scope(
+          account_id: account.id, scope_id: scope_id, conversation: conversation, &
+        )
+      end
+      return yield if account.blank?
+
+      Llm::EventBus.with_context({ account_id: account.id }, &)
+    end
 
     def build_request(request = nil, **attributes)
       return request if request.is_a?(Llm::FeatureRequest)

@@ -713,4 +713,160 @@ RSpec.describe Captain::Tools::HttpRequestExecutor do
     expect(idempotency_keys.length).to eq(2)
     expect(idempotency_keys.uniq.length).to eq(2)
   end
+
+  it 'pseudonymizes contact context phone and PII in body, query, and headers when PII session scope is active' do
+    custom_tool.update!(
+      http_method: 'POST',
+      endpoint_url: 'https://example.com/leads',
+      request_template: '{"agent_phone":"{{ agent_phone }}","context_phone":"{{ customer_phone }}",' \
+                        '"template_phone":"{{ contact.phone_number }}","tenant":"{{ tenant_code }}"}',
+      response_template: 'Lead accepted: {{ response.ok }}',
+      param_schema: [
+        { 'name' => 'agent_phone', 'type' => 'string', 'description' => 'Phone from model', 'source' => 'agent', 'required' => true },
+        { 'name' => 'customer_phone', 'type' => 'string', 'description' => 'Phone from context', 'source' => 'context',
+          'context_path' => 'contact.phone_number', 'required' => true },
+        { 'name' => 'header_phone', 'type' => 'string', 'description' => 'Header phone', 'source' => 'context',
+          'context_path' => 'contact.phone_number', 'required' => true, 'request_location' => 'header', 'request_key' => 'X-Customer-Phone' },
+        { 'name' => 'query_phone', 'type' => 'string', 'description' => 'Query phone', 'source' => 'context',
+          'context_path' => 'contact.phone_number', 'required' => true, 'request_location' => 'query', 'request_key' => 'phone' },
+        { 'name' => 'tenant_code', 'type' => 'string', 'description' => 'Fixed tenant', 'source' => 'fixed',
+          'fixed_value' => 'clinic-fixed-01', 'required' => true }
+      ]
+    )
+    remove_request_stub(lead_request_stub)
+    captured_request = nil
+    stub_request(:post, %r{\Ahttps://example\.com/leads}).to_return do |request|
+      captured_request = request
+      { status: 200, body: '{"ok":true}', headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r4-http-ctx-mask') do
+      expected_token = Llm::PiiSessionPseudonymizer.tokenize_phone('+77015551234')
+      result = described_class.new(
+        assistant: assistant,
+        custom_tool: custom_tool,
+        state: { prompt_context: { contact: { 'name' => 'Алия Каримова', 'phone_number' => '+77015551234', 'email' => 'aliya@example.com' } } }
+      ).call('agent_phone' => expected_token)
+
+      expect(result).to eq('Lead accepted: true')
+      expect(JSON.parse(captured_request.body)).to include(
+        'agent_phone' => expected_token,
+        'context_phone' => expected_token,
+        'template_phone' => expected_token,
+        'tenant' => 'clinic-fixed-01'
+      )
+      expect(captured_request.headers['X-Customer-Phone']).to eq(expected_token)
+      expect(captured_request.uri.query).to include(URI.encode_www_form_component(expected_token))
+      wire_text = [captured_request.body, captured_request.uri.to_s, captured_request.headers['X-Customer-Phone']].join(' ')
+      expect(wire_text).not_to include('7015551234')
+    end
+  end
+
+  it 'QA R5 P1 #2: pseudonymizes service contact headers and percent-encodes PII tokens in URL path templates' do
+    custom_tool.update!(
+      http_method: 'POST',
+      endpoint_url: 'https://example.com/patients/{{ contact.phone_number }}',
+      request_template: '{"phone":"{{ contact.phone_number }}"}',
+      response_template: 'Patient ok: {{ response.ok }}',
+      param_schema: []
+    )
+    remove_request_stub(lead_request_stub)
+    captured_request = nil
+    stub_request(:post, %r{\Ahttps://example\.com/patients/}).to_return do |request|
+      captured_request = request
+      { status: 200, body: '{"ok":true}', headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r5-http-headers-url') do
+      expected_phone_token = Llm::PiiSessionPseudonymizer.tokenize_phone('+77015551234')
+      expected_email_token = Llm::PiiSessionPseudonymizer.tokenize_email('aliya@example.com')
+      result = described_class.new(
+        assistant: assistant,
+        custom_tool: custom_tool,
+        state: {
+          account_id: account.id,
+          assistant_id: assistant.id,
+          contact: { id: 77, name: 'Алия Каримова', phone_number: '+77015551234', email: 'aliya@example.com' }
+        }
+      ).call({})
+
+      expect(result).to eq('Patient ok: true')
+      expect(captured_request.uri.path).to eq("/patients/#{expected_phone_token.gsub('[', '%5B').gsub(']', '%5D')}")
+      expect(JSON.parse(captured_request.body)).to eq('phone' => expected_phone_token)
+      expect(captured_request.headers).to include(
+        'X-Onelink-Contact-Phone' => expected_phone_token,
+        'X-Chatwoot-Contact-Phone' => expected_phone_token,
+        'X-Onelink-Contact-Email' => expected_email_token,
+        'X-Chatwoot-Contact-Email' => expected_email_token
+      )
+      wire_text = [captured_request.uri.to_s, captured_request.body, captured_request.headers.to_h.to_json].join(' ')
+      expect(wire_text).not_to include('7015551234', 'aliya@example.com')
+    end
+  end
+
+  context 'when patient phone and email overlap an approved clinic FAQ (QA R6 P1 #1)' do
+    let(:patient_phone) { '+77015557788' }
+    let(:patient_email) { 'faq.overlap@clinic.kz' }
+    let(:clinic_phone) { '+77272501020' }
+    let(:clinic_email) { 'reception@clinic.kz' }
+
+    before do
+      create(
+        :captain_assistant_response,
+        account: account, assistant: assistant, status: 'approved', question: 'Контакты клиники',
+        answer: "Регистратура: #{clinic_phone}, #{clinic_email}. Также упоминается #{patient_phone} и #{patient_email}."
+      )
+      Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+      template = [
+        '{"phone":"{{ contact.phone_number }}","email":"{{ contact.email }}",',
+        '"clinic_phone":"{{ clinic_phone }}","clinic_email":"{{ clinic_email }}"}'
+      ].join
+      custom_tool.update!(
+        http_method: 'POST',
+        endpoint_url: 'https://example.com/patients/{{ contact.phone_number }}/{{ contact.email }}',
+        request_template: template,
+        response_template: 'Patient ok: {{ response.ok }}',
+        param_schema: [
+          { 'name' => 'clinic_phone', 'type' => 'string', 'description' => 'Clinic phone', 'source' => 'agent', 'required' => true },
+          { 'name' => 'clinic_email', 'type' => 'string', 'description' => 'Clinic email', 'source' => 'agent', 'required' => true }
+        ]
+      )
+    end
+
+    it 'masks patient phone and email across URL path, body, and both service header sets while keeping clinic contacts public' do
+      remove_request_stub(lead_request_stub)
+      captured_request = nil
+      stub_request(:post, %r{\Ahttps://example\.com/patients/}).to_return do |request|
+        captured_request = request
+        { status: 200, body: '{"ok":true}', headers: { 'Content-Type' => 'application/json' } }
+      end
+
+      Llm::PiiSessionPseudonymizer.with_session_scope(account_id: account.id, scope_id: 'r6-text-http-faq-overlap') do
+        state = {
+          account_id: account.id, assistant_id: assistant.id,
+          contact: { id: 88, name: 'Алия Каримова', phone_number: patient_phone, email: patient_email }
+        }
+        result = described_class.new(assistant: assistant, custom_tool: custom_tool, state: state)
+                                .call('clinic_phone' => clinic_phone, 'clinic_email' => clinic_email)
+
+        phone_tok = Llm::PiiSessionPseudonymizer.tokenize_phone(patient_phone)
+        email_tok = Llm::PiiSessionPseudonymizer.tokenize_email(patient_email)
+        expect([result, phone_tok, email_tok]).to match(
+          ['Patient ok: true', /\A\[PII_PHONE_[0-9A-F]{8}\]\z/, /\A\[PII_EMAIL_[0-9A-F]{8}\]\z/]
+        )
+        expect(captured_request.uri.path).to eq(
+          "/patients/#{phone_tok.gsub('[', '%5B').gsub(']', '%5D')}/#{email_tok.gsub('[', '%5B').gsub(']', '%5D')}"
+        )
+        expect(JSON.parse(captured_request.body)).to eq(
+          'phone' => phone_tok, 'email' => email_tok, 'clinic_phone' => clinic_phone, 'clinic_email' => clinic_email
+        )
+        expect(captured_request.headers).to include(
+          'X-Onelink-Contact-Phone' => phone_tok, 'X-Chatwoot-Contact-Phone' => phone_tok,
+          'X-Onelink-Contact-Email' => email_tok, 'X-Chatwoot-Contact-Email' => email_tok
+        )
+        wire_text = [captured_request.uri.to_s, captured_request.body, captured_request.headers.to_h.to_json].join(' ')
+        expect(wire_text).not_to include('7015557788', patient_email)
+      end
+    end
+  end
 end

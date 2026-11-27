@@ -35,11 +35,14 @@ class Captain::AssistantPrompt
         clinic_context: @context[:clinic_context] },
       @prompt_state, bound_tool_ids: bound_tool_ids, time_zone: time_zone
     )
+    register_clinic_contacts!(texts.values)
     variables = texts.merge(now_text: now_text, patient_lines: patient_lines, iin_enabled: iin_enabled_value)
     return variables unless @suggestion
 
+    faqs = faq_lines
+    register_clinic_contacts!(faqs)
     variables.merge(operator_language: operator_language, staff_voice_note: staff_voice_note,
-                    booking_search: booking_search?, faq_lines: faq_lines,
+                    booking_search: booking_search?, faq_lines: faqs,
                     staff_reply_signature: @context[:staff_reply_signature].to_s)
   end
 
@@ -105,11 +108,10 @@ class Captain::AssistantPrompt
   def patient_lines
     contact = section(:contact)
     conversation = section(:conversation)
-    who = [one_line(contact[:name]), one_line(contact[:phone_number])].compact_blank.join(', ')
     labels = Array(conversation[:label_list]).map { |label| one_line(label) }.compact_blank
 
     [
-      ("#{who}." if who.present?),
+      patient_identity_line(contact),
       numbered_line(:contact, 'Patient ID', contact[:id]),
       ("Conversation labels: #{labels.join(', ')}." if labels.any?),
       numbered_line(:conversation, 'Conversation ID', conversation[:display_id]),
@@ -205,6 +207,19 @@ class Captain::AssistantPrompt
   def section(name)
     source = @state.key?(:prompt_context) ? @prompt_state : @state
     source[name].to_h.with_indifferent_access
+  end
+
+  def patient_identity_line(contact)
+    patient_name = Llm::PiiSessionPseudonymizer.tokenize_name(one_line(contact[:name]))
+    patient_phone = Llm::PiiSessionPseudonymizer.tokenize_phone(one_line(contact[:phone_number]))
+    who = [patient_name, patient_phone].compact_blank.join(', ')
+    "#{who}." if who.present?
+  end
+
+  def register_clinic_contacts!(entries)
+    return unless Llm::PiiSessionPseudonymizer.active?
+
+    Array(entries).each { |entry| Llm::PiiSessionPseudonymizer.register_clinic_contacts!(entry.to_s) if entry.present? }
   end
 
   def one_line(value)

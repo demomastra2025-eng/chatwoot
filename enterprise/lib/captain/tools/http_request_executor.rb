@@ -246,6 +246,7 @@ class Captain::Tools::HttpRequestExecutor
   end
 
   def build_request_preview(params)
+    exclude_state_contact_from_public_allowlist!(@state)
     request_params = resolve_request_params(params, @state)
     template_context = build_template_context(request_params, @state)
     masked_params = masked_preview_params(request_params)
@@ -355,7 +356,9 @@ class Captain::Tools::HttpRequestExecutor
       memo[param_definition['name']] = resolve_param_value(param_definition, raw_params, state)
     end
 
-    resolved_params.merge!(raw_params.except(*parameter_definitions.map { |param_definition| param_definition['name'] }))
+    extra_params = raw_params.except(*parameter_definitions.pluck('name'))
+    extra_params = Llm::OutboundIinRedactor.redact_payload(extra_params) if pii_pseudonymization_active? && extra_params.present?
+    resolved_params.merge!(extra_params)
     validate_required_params!(resolved_params)
     resolved_params
   end
@@ -369,7 +372,7 @@ class Captain::Tools::HttpRequestExecutor
                 when Captain::CustomTool::PARAM_SOURCE_FIXED
                   resolve_fixed_value(param_definition)
                 else
-                  raw_params[param_definition['name']]
+                  pseudonymize_param_value(param_definition['name'], raw_params[param_definition['name']])
                 end
 
     Captain::CustomTool.cast_param_value(param_definition['type'], raw_value)
@@ -430,7 +433,80 @@ class Captain::Tools::HttpRequestExecutor
     }.compact
 
     source_context = state.key?(:prompt_context) ? prompt_context : fallback_prompt_context
-    source_context.deep_stringify_keys
+    pseudonymize_prompt_context(source_context.deep_stringify_keys)
+  end
+
+  def pii_pseudonymization_active?
+    (defined?(Llm::PiiSessionPseudonymizer) && Llm::PiiSessionPseudonymizer.active?) ||
+      (defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?)
+  end
+
+  def pseudonymize_param_value(name, value)
+    return value if value.nil? || !pii_pseudonymization_active?
+
+    Llm::OutboundIinRedactor.redact_payload(name.to_s => value)[name.to_s]
+  end
+
+  def pseudonymize_prompt_context(context)
+    return context unless pii_pseudonymization_active?
+
+    exclude_contact_from_public_allowlist!(context['contact']) if context.is_a?(Hash)
+    masked = Llm::OutboundIinRedactor.redact_payload(context)
+    tokenize_contact_name_fields!(masked['contact']) if masked.is_a?(Hash) && masked['contact'].is_a?(Hash)
+    masked
+  end
+
+  def exclude_state_contact_from_public_allowlist!(state)
+    return unless state.is_a?(Hash) && pii_session_pseudonymizer_active?
+
+    state_contact_candidates(state).each { |contact| exclude_contact_from_public_allowlist!(contact) }
+  end
+
+  def state_contact_candidates(state)
+    prompt_ctx = state[:prompt_context] || state['prompt_context']
+    prompt_contact = prompt_ctx[:contact] || prompt_ctx['contact'] if prompt_ctx.is_a?(Hash)
+    [state[:contact], state['contact'], prompt_contact].compact
+  end
+
+  def exclude_contact_from_public_allowlist!(contact)
+    return unless contact.present? && pii_session_pseudonymizer_active?
+
+    phones, emails = extract_contact_public_exclusions(contact)
+    Llm::PiiSessionPseudonymizer.exclude_public_phones!(phones) if phones.any?
+    Llm::PiiSessionPseudonymizer.exclude_public_emails!(emails) if emails.any?
+  end
+
+  def pii_session_pseudonymizer_active?
+    defined?(Llm::PiiSessionPseudonymizer) && Llm::PiiSessionPseudonymizer.active?
+  end
+
+  def extract_contact_public_exclusions(contact)
+    contact.is_a?(Hash) ? extract_hash_contact_exclusions(contact) : extract_object_contact_exclusions(contact)
+  end
+
+  def extract_hash_contact_exclusions(contact)
+    attrs = contact['custom_attributes'] || contact[:custom_attributes]
+    secondary = attrs.is_a?(Hash) ? (attrs['secondary_phones'] || attrs[:secondary_phones]) : nil
+    phones = [contact['phone_number'], contact[:phone_number], contact['phone'], contact[:phone], *Array(secondary)].compact_blank
+    emails = [contact['email'], contact[:email]].compact_blank
+    [phones, emails]
+  end
+
+  def extract_object_contact_exclusions(contact)
+    phones = [contact.try(:phone_number), *Array(contact.try(:custom_attributes).to_h['secondary_phones'])].compact_blank
+    emails = [contact.try(:email)].compact_blank
+    [phones, emails]
+  end
+
+  def tokenize_contact_name_fields!(contact_hash)
+    return unless defined?(Llm::PiiSessionPseudonymizer) && Llm::PiiSessionPseudonymizer.active?
+
+    %w[name first_name last_name middle_name].each do |field|
+      raw = contact_hash[field]
+      next unless raw.is_a?(String) && raw.present?
+
+      contact_hash[field] = Llm::PiiSessionPseudonymizer.tokenize_name(raw)
+    end
   end
 
   def assistant_template_context
@@ -861,8 +937,14 @@ class Captain::Tools::HttpRequestExecutor
   end
 
   def apply_metadata_headers(request)
-    metadata_headers = @custom_tool.build_metadata_headers(@state)
+    metadata_headers = @custom_tool.build_metadata_headers(metadata_header_state)
     metadata_headers.each { |key, value| request[key] = value }
+  end
+
+  def metadata_header_state
+    return @state unless pii_pseudonymization_active?
+
+    @state.merge(prompt_context: build_prompt_context_for_templates(@state))
   end
 
   def apply_idempotency_header(request, idempotency_key)

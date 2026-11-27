@@ -386,4 +386,32 @@ RSpec.describe Telephony::AiVoice::ToolExecutionService do
       described_class.new(tool_name: 'create_note', payload: base_payload.except(:account_id, :tool_call_id)).perform
     end.to raise_error(Telephony::Error) { |error| expect(error.code).to eq('ACCOUNT_SCOPE_REQUIRED') }
   end
+
+  it 'captures Rails-minted pii_token_map for newly retrieved contacts on fresh execution and idempotent replay' do
+    retrieved_contact = create(:contact, account: account, name: 'Гульнара', phone_number: '+77015559900')
+    payload = {
+      account_id: account.id,
+      call_session_id: call_session.id,
+      call_ref: call_session.external_call_ref,
+      conversation_id: conversation.id,
+      inbox_id: voice_channel.inbox.id,
+      runtime_session_id: runtime_session_id,
+      runtime_engine: runtime_engine,
+      tool_call_id: 'pii-token-map-forward-1',
+      tool_capability: tool_capability('find_contact'),
+      arguments: { contact_id: retrieved_contact.id.to_s }
+    }
+
+    service = described_class.new(tool_name: 'find_contact', payload: payload)
+    result = service.perform
+
+    name_token = result.dig('contacts', 0, 'name')
+    expect(name_token).to match(/\A\[PII_NAME_[0-9A-F]{8}\]\z/)
+    expect(service.pii_token_map[name_token]).to eq('Гульнара')
+
+    replayed_service = described_class.new(tool_name: 'find_contact', payload: payload)
+    replayed_result = replayed_service.perform
+    expect(replayed_result).to eq(result)
+    expect(replayed_service.pii_token_map[name_token]).to eq('Гульнара')
+  end
 end

@@ -155,6 +155,7 @@ class Messages::AudioTranscriptionService < Llm::BaseAiService
     Llm::Runtime.transcribe(
       feature: :audio_transcription,
       account: account,
+      conversation: message.conversation,
       model: model,
       input: temp_file_path,
       observability: observability.merge(runtime_mode: 'audio_transcription', provider: 'openrouter'),
@@ -166,6 +167,7 @@ class Messages::AudioTranscriptionService < Llm::BaseAiService
     response = Llm::Runtime.chat(
       feature: :audio_transcription,
       account: account,
+      conversation: message.conversation,
       model: model,
       messages: [
         {

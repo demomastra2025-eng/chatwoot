@@ -347,6 +347,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
       Llm::Runtime.transcribe(
         feature: :audio_transcription,
         account: account,
+        conversation: call_session&.conversation,
         model: model,
         input: file_path,
         observability: observability.merge(runtime_mode: 'call_recording_transcription', provider: 'openrouter'),
@@ -391,7 +392,7 @@ class Telephony::CallRecordingTranscriptionService < Llm::BaseAiService
   end
 
   def invoke_runtime_chat(feature:, target_model:, messages:, observability:, options:)
-    kwargs = { feature: feature, account: account, messages: messages, options: options }
+    kwargs = { feature: feature, account: account, conversation: call_session&.conversation, messages: messages, options: options }
     kwargs[:model] = target_model if target_model.present?
     kwargs[:observability] = observability if observability.present?
     Llm::Runtime.chat(**kwargs)

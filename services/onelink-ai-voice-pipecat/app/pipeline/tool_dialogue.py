@@ -1743,10 +1743,19 @@ def _tool_progress_phrase(tool_name: str, stage: str, fallback: str) -> str:
     return phrases.get(activity, fallback)
 
 
-def _late_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
+def _serialize_voice_result_for_instruction(tool_name: str, result: dict[str, Any]) -> str:
     serialized = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
+    if len(serialized) <= VOICE_RESULT_MAX_CHARS:
+        return serialized
+    projected = _voice_result_projection(tool_name, result)
+    serialized = json.dumps(projected, ensure_ascii=False, sort_keys=True, default=str)
     if len(serialized) > VOICE_RESULT_MAX_CHARS:
-        serialized = f"{serialized[:VOICE_RESULT_MAX_CHARS]}…"
+        return f"{serialized[:VOICE_RESULT_MAX_CHARS]}…"
+    return serialized
+
+
+def _late_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
+    serialized = _serialize_voice_result_for_instruction(tool_name, result)
     return (
         f"Фоновая операция «{_tool_activity_label(tool_name)}» завершилась. "
         f"Её результат: {serialized}\n"
@@ -1757,9 +1766,7 @@ def _late_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
 
 
 def _deferred_result_instruction(tool_name: str, result: dict[str, Any]) -> str:
-    serialized = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
-    if len(serialized) > VOICE_RESULT_MAX_CHARS:
-        serialized = f"{serialized[:VOICE_RESULT_MAX_CHARS]}…"
+    serialized = _serialize_voice_result_for_instruction(tool_name, result)
     return (
         f"Результат предыдущей операции «{_tool_activity_label(tool_name)}» ещё не был "
         f"надёжно озвучен клиенту. Результат: {serialized}\n"
@@ -1826,6 +1833,16 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
             include_stages=False,
         )
     else:
+        cleaned = _strip_voice_noise_keys(normalized)
+        cleaned_dict = cleaned if isinstance(cleaned, dict) else {"result": cleaned}
+        cleaned_serialized = json.dumps(
+            cleaned_dict, ensure_ascii=False, sort_keys=True, default=str
+        )
+        if len(cleaned_serialized) <= VOICE_RESULT_MAX_CHARS:
+            return cleaned_dict
+        structured_resources = _project_doctor_resources(normalized, tool_name=normalized_name)
+        if structured_resources is not None:
+            return structured_resources
         projected = _compact_voice_value(normalized)
 
     if not isinstance(projected, dict):
@@ -1841,6 +1858,220 @@ def _voice_result_projection(tool_name: str, result: dict[str, Any]) -> dict[str
         "summary": f"{serialized[: VOICE_RESULT_MAX_CHARS - 300]}…",
         "truncated": True,
     }
+
+
+_RESOURCE_LIST_KEYS = ("resources", "specialists", "doctors", "physicians")
+_RESOURCE_WRAPPER_KEYS = (
+    "items",
+    "data",
+    "results",
+    "list",
+    "records",
+    "entries",
+    "rows",
+    "nodes",
+    "values",
+)
+_RESOURCE_ITEM_SIGNAL_KEYS = frozenset(
+    {
+        "resource_id",
+        "resource_name",
+        "doctor_name",
+        "specialist_name",
+        "specialty",
+        "specialties",
+        "next_available_slot",
+        "available_slots",
+        "slots",
+    }
+)
+_RESOURCE_ITEM_SIGNAL_KINDS = frozenset({"resource", "doctor", "specialist", "physician"})
+_RESOURCE_TOOL_NAME_TOKENS = ("resource", "doctor", "specialist", "physician", "schedul", "slot")
+_APPOINTMENT_ITEM_EXCLUSION_KEYS = frozenset(
+    {"appointment_id", "starts_at", "ends_at", "scheduled_at", "booking_id"}
+)
+_CONTACT_ITEM_EXCLUSION_KEYS = frozenset(
+    {"contact_id", "patient_id", "patient_contact_id", "client_id", "customer_id", "lead_id"}
+)
+_VOICE_NOISE_KEYS = frozenset(
+    {"_runtime_suppressed", "debug", "embedding", "embeddings", "raw", "schema", "trace"}
+)
+_RESOURCE_ITEM_FIELDS = (
+    "id",
+    "resource_id",
+    "kind",
+    "type",
+    "entity_type",
+    "role",
+    "name",
+    "full_name",
+    "first_name",
+    "last_name",
+    "middle_name",
+    "patronymic",
+    "resource_name",
+    "doctor_name",
+    "specialist_name",
+    "specialty",
+    "specialties",
+    "branch",
+    "branch_name",
+    "clinic",
+    "title",
+    "next_available_slot",
+    "available_slots",
+    "slots",
+)
+
+
+def _unwrap_resource_container(
+    val: Any, *, max_depth: int = 4
+) -> tuple[list[Any], int | None] | None:
+    if max_depth <= 0:
+        return None
+    if isinstance(val, str):
+        stripped = val.strip()
+        if stripped.startswith(("{", "[")):
+            try:
+                val = json.loads(stripped)
+            except (TypeError, ValueError):
+                return None
+    if isinstance(val, list):
+        return val, None
+    if isinstance(val, dict):
+        nested_total = val.get("total_count")
+        for wrap_key in _RESOURCE_WRAPPER_KEYS:
+            if wrap_key not in val:
+                continue
+            unwrapped = _unwrap_resource_container(val[wrap_key], max_depth=max_depth - 1)
+            if unwrapped is not None:
+                items, inner_total = unwrapped
+                return items, (inner_total if inner_total is not None else nested_total)
+    return None
+
+
+def _strip_voice_noise_keys(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_strip_voice_noise_keys(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _strip_voice_noise_keys(item)
+            for key, item in value.items()
+            if str(key).lower() not in _VOICE_NOISE_KEYS
+        }
+    return value
+
+
+def _looks_like_resource_items(items: list[Any], *, tool_name: str = "") -> bool:
+    if not items:
+        return False
+    sample = [item for item in items[:5] if isinstance(item, dict)]
+    if not sample:
+        return False
+    if any(
+        any(k in item for k in _APPOINTMENT_ITEM_EXCLUSION_KEYS)
+        for item in sample
+    ):
+        return False
+    is_resource_tool = any(tok in tool_name for tok in _RESOURCE_TOOL_NAME_TOKENS)
+    for item in sample:
+        if any(k in item for k in _CONTACT_ITEM_EXCLUSION_KEYS):
+            continue
+        if any(k in item for k in _RESOURCE_ITEM_SIGNAL_KEYS):
+            return True
+        if any(
+            str(item.get(k) or "").strip().lower() in _RESOURCE_ITEM_SIGNAL_KINDS
+            for k in ("kind", "type", "entity_type", "role")
+        ):
+            return True
+        if is_resource_tool and any(
+            k in item for k in ("name", "full_name", "first_name", "last_name")
+        ):
+            return True
+    return False
+
+
+def _extract_resource_list(
+    result: dict[str, Any], *, tool_name: str = ""
+) -> tuple[str, list[Any], int | None] | None:
+    for key in _RESOURCE_LIST_KEYS:
+        if key not in result:
+            continue
+        unwrapped = _unwrap_resource_container(result[key])
+        if unwrapped is not None:
+            items, nested_total = unwrapped
+            return key, items, nested_total
+    for container_key in ("data", "payload", "result"):
+        nested = result.get(container_key)
+        if isinstance(nested, dict):
+            extracted = _extract_resource_list(nested, tool_name=tool_name)
+            if extracted is not None:
+                return extracted
+            nested_total = nested.get("total_count")
+            for wrap_key in _RESOURCE_WRAPPER_KEYS:
+                if wrap_key not in nested:
+                    continue
+                unwrapped = _unwrap_resource_container(nested[wrap_key])
+                if unwrapped is not None:
+                    items, inner_total = unwrapped
+                    if _looks_like_resource_items(items, tool_name=tool_name):
+                        return (
+                            "resources",
+                            items,
+                            (inner_total if inner_total is not None else nested_total),
+                        )
+    return None
+
+
+def _project_doctor_resources(result: Any, *, tool_name: str = "") -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    extracted = _extract_resource_list(result, tool_name=tool_name)
+    if extracted is None:
+        return None
+    list_key, raw_items, nested_total = extracted
+    projected_items: list[Any] = []
+    for item in raw_items[:12]:
+        if not isinstance(item, dict):
+            projected_items.append(_compact_voice_value(item))
+            continue
+        fields = {
+            field: _compact_voice_value(item[field], depth=1)
+            for field in _RESOURCE_ITEM_FIELDS
+            if field in item and item[field] not in (None, "")
+        }
+        if fields:
+            projected_items.append(fields)
+    total_count = result.get("total_count")
+    if total_count is None:
+        total_count = nested_total if nested_total is not None else len(raw_items)
+    projected: dict[str, Any] = {
+        "status": result.get("status", "ok"),
+        "total_count": total_count,
+        "returned_count": len(projected_items),
+        list_key: projected_items,
+        "truncated": len(projected_items) < len(raw_items),
+    }
+    if result.get("action") is not None:
+        projected["action"] = result.get("action")
+    if result.get("error"):
+        projected["error"] = _compact_voice_value(result["error"])
+    def _serialized_len() -> int:
+        return len(json.dumps(projected, ensure_ascii=False, sort_keys=True, default=str))
+
+    if _serialized_len() > VOICE_RESULT_MAX_CHARS:
+        for item in projected_items:
+            if isinstance(item, dict):
+                item.pop("slots", None)
+                item.pop("available_slots", None)
+        projected["truncated"] = True
+    while projected_items and _serialized_len() > VOICE_RESULT_MAX_CHARS:
+        projected_items.pop()
+        projected["returned_count"] = len(projected_items)
+        projected["truncated"] = True
+    if _serialized_len() <= VOICE_RESULT_MAX_CHARS:
+        return projected
+    return None
 
 
 def _project_deals(result: dict[str, Any]) -> dict[str, Any]:
@@ -2014,16 +2245,7 @@ def _compact_voice_value(value: Any, *, depth: int = 0) -> Any:
         return {
             str(key): _compact_voice_value(item, depth=depth + 1)
             for key, item in list(value.items())[:16]
-            if str(key).lower()
-            not in {
-                "_runtime_suppressed",
-                "debug",
-                "embedding",
-                "embeddings",
-                "raw",
-                "schema",
-                "trace",
-            }
+            if str(key).lower() not in _VOICE_NOISE_KEYS
         }
     return value
 

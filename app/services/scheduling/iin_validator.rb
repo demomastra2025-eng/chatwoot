@@ -59,12 +59,10 @@ module Scheduling::IinValidator
   end
 
   def redact_text(text)
-    text
+    transform_iin_text(text, tokenize: false)
   end
 
   def tokenize_or_redact_text(text)
-    return text unless defined?(Captain::ShadowTraining::DataScope) && Captain::ShadowTraining::DataScope.active?
-
     vault_active = defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?
     transform_iin_text(text, tokenize: vault_active)
   end
@@ -72,8 +70,19 @@ module Scheduling::IinValidator
   def redact_customer_text(text)
     return text unless text.is_a?(String)
 
-    unmasked = defined?(Llm::PiiSessionPseudonymizer) ? Llm::PiiSessionPseudonymizer.unmask_customer_text(text) : text
-    defined?(Llm::IinTokenVault) ? Llm::IinTokenVault.detokenize_text(unmasked) : unmasked
+    safe = safe_utf8_text(text)
+    resolved = resolve_customer_iin_tokens(safe)
+    return resolved unless defined?(Llm::PiiSessionPseudonymizer)
+
+    Llm::PiiSessionPseudonymizer.unmask_customer_text(resolved)
+  end
+
+  def resolve_customer_iin_tokens(text)
+    return redact_text(text) unless defined?(Llm::IinTokenVault)
+
+    protected_known = Llm::IinTokenVault.active? ? Llm::IinTokenVault.retokenize_known_digits(text) : text
+    detokenized = Llm::IinTokenVault.detokenize_text(redact_text(protected_known))
+    Llm::IinTokenVault.strip_tokens(detokenized, REDACTED_PLACEHOLDER)
   end
 
   def redact_customer_payload(value)
@@ -86,19 +95,42 @@ module Scheduling::IinValidator
   end
 
   def sanitize_identifier(value)
-    value&.to_s
+    return nil if value.nil?
+
+    text = value.to_s
+    text.strip.match?(/\A[\d -]+\z/) && iin_like?(text) ? nil : redact_text(text)
   end
 
   def tokenize_or_sanitize_identifier(value)
-    value&.to_s
+    return nil if value.nil?
+
+    text = value.to_s
+    if text.strip.match?(/\A[\d -]+\z/) && iin_like?(text)
+      return defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active? ? Llm::IinTokenVault.tokenize(text) : nil
+    end
+
+    tokenize_or_redact_text(text)
   end
 
   def sanitize_custom_attributes(attributes)
-    attributes
+    return attributes unless attributes.is_a?(Hash)
+
+    attributes.each_with_object({}) do |(key, val), result|
+      result[key] = sanitize_value(val, tokenize: false) unless sensitive_attribute_key?(key)
+    end
   end
 
   def tokenize_or_sanitize_custom_attributes(attributes)
-    attributes
+    return attributes unless attributes.is_a?(Hash)
+    return sanitize_custom_attributes(attributes) unless defined?(Llm::IinTokenVault) && Llm::IinTokenVault.active?
+
+    attributes.each_with_object({}) do |(key, val), result|
+      if sensitive_attribute_key?(key)
+        result[key] = Llm::IinTokenVault.tokenize(val) if iin_like?(val)
+      else
+        result[key] = sanitize_value(val, tokenize: true)
+      end
+    end
   end
 
   def validate!(value)
@@ -125,13 +157,24 @@ module Scheduling::IinValidator
   end
 
   def transform_iin_text(text, tokenize:)
-    return text if !text.is_a?(String) || text.match?(DATA_URI_BASE64_PREFIX)
+    return text unless text.is_a?(String)
 
-    safe = text.valid_encoding? ? text : text.scrub
-    return text if safe.count('0-9') < 12
+    safe = safe_utf8_text(text)
+    return text if safe.match?(DATA_URI_BASE64_PREFIX) || safe.count('0-9') < 12
 
     redacted = apply_iin_redactions(safe, tokenize: tokenize)
-    redacted == safe ? text : redacted
+    redacted == safe ? safe : redacted
+  end
+
+  def safe_utf8_text(text)
+    return text if text.encoding == Encoding::UTF_8 && text.valid_encoding?
+
+    utf8 = if text.encoding == Encoding::ASCII_8BIT
+             text.dup.force_encoding(Encoding::UTF_8)
+           else
+             text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+           end
+    utf8.valid_encoding? ? utf8 : utf8.scrub
   end
 
   def apply_iin_redactions(safe, tokenize: false)
@@ -169,6 +212,7 @@ module Scheduling::IinValidator
   end
 
   def weighted_checksum(digits, weights) = weights.each_with_index.sum { |weight, index| digits[index] * weight } % 11
-  private_class_method :transform_iin_text, :apply_iin_redactions, :weighted_checksum, :parsed_attributes, :sanitize_value
+  private_class_method :transform_iin_text, :safe_utf8_text, :apply_iin_redactions, :weighted_checksum,
+                       :parsed_attributes, :sanitize_value, :resolve_customer_iin_tokens
 end
 # rubocop:enable Metrics/ModuleLength

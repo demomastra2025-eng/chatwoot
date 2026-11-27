@@ -485,12 +485,117 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(Llm::PiiSessionPseudonymizer).not_to be_active
   end
 
-  it 'preserves live non-shadow outbound pass-through outside ShadowTraining::DataScope' do
+  it 'enforces outbound DPA phone and IIN redaction outside ShadowTraining::DataScope while keeping unseeded free-text names' do
     sample = 'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН 950412400123.'
     expect(Captain::ShadowTraining::DataScope).not_to be_active
-    expect(Llm::OutboundIinRedactor.redact_text(sample)).to eq(sample)
-    expect(Llm::OutboundIinRedactor.redact_payload({ text: sample })).to eq({ text: sample })
-    expect(Scheduling::IinValidator.tokenize_or_redact_text(sample)).to eq(sample)
+    expect(Llm::OutboundIinRedactor.redact_text(sample)).to eq('Меня зовут Айгерим Ахметова, телефон [ТЕЛЕФОН СКРЫТ], ИИН [ИИН СКРЫТ].')
+    expect(Llm::OutboundIinRedactor.redact_payload({ text: sample })).to eq(
+      { text: 'Меня зовут Айгерим Ахметова, телефон [ТЕЛЕФОН СКРЫТ], ИИН [ИИН СКРЫТ].' }
+    )
+    expect(Scheduling::IinValidator.tokenize_or_redact_text(sample)).to eq(
+      'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН [ИИН СКРЫТ].'
+    )
+  end
+
+  it 'keeps clinic doctor surnames and Kazakh/Russian inflections unmasked in ShadowTraining while masking patient FIO' do
+    create(:scheduling_resource, account: account, name: 'Мирзоев Бахтияр',
+                                 custom_attributes: { 'public_display_name' => 'Сарсенов Ерлан' })
+    Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+    inbound.update!(content: 'Айгерим Ахметова, Мирзоев дәрігерінің қабылдауына және Сарсеновқа жазыламын.')
+    run = capture
+    captured_prompt = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_prompt = Llm::OutboundIinRedactor.redact_payload(request.fetch(:messages)).to_json
+      Struct.new(:content).new({ 'response' => 'Мирзоев дәрігерінің қабылдауы ертең 10:00-де, Сарсеновқа 12:00-де.' })
+    end
+
+    stub_judge
+    described_class.perform_now(run.id)
+    run.reload
+
+    expect(captured_prompt).to include('Мирзоев дәрігерінің', 'Сарсеновқа')
+    expect(captured_prompt).not_to include('Айгерим', 'Ахметова')
+    expect(run.shadow_reply).to include('Мирзоев дәрігерінің', 'Сарсеновқа')
+    expect(run.shadow_reply).not_to include('[PII_NAME_')
+  end
+
+  it 'QA R11 P1 #3: masks namesake patient surname after bare prepositions across LLM request, shadow draft, and local judge input' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов Ерлан')
+    Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+    contact.update!(name: 'Алмас', last_name: 'Сарсенов')
+    inbound.update!(content: 'У Сарсенова температура, поднимитесь к Сарсенову домой.')
+    run = capture
+    captured_prompt = nil
+    captured_judge_body = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_prompt = Llm::OutboundIinRedactor.redact_payload(request.fetch(:messages)).to_json
+      Struct.new(:content).new({ 'response' => 'Понял, у Сарсенова температура; поднимитесь к Сарсенову домой позже.' })
+    end
+    stub_request(:get, 'http://127.0.0.1:18080/health').to_return(status: 200, body: '{"status":"ok"}')
+    stub_request(:post, 'http://127.0.0.1:18080/completion').to_return do |request|
+      captured_judge_body = request.body
+      { status: 200, body: { content: judge_json }.to_json, headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    described_class.perform_now(run.id)
+    run.reload
+
+    expect(captured_prompt).not_to include('Сарсенова', 'Сарсенову')
+    expect(run.shadow_reply).not_to include('Сарсенова', 'Сарсенову')
+    expect(captured_judge_body).not_to include('Сарсенова', 'Сарсенову')
+  end
+
+  it 'QA R12 P1 #3: preserves confirmed single-word doctor name in Shadow Training generator catalog JSON even under patient surname collision' do
+    create(:scheduling_resource, account: account, name: 'Сарсенов', specialty: 'Кардиолог')
+    Llm::PiiSessionPseudonymizer.clear_whitelist_cache!
+    contact.update!(name: 'Алмас', last_name: 'Сарсенов')
+    inbound.update!(content: 'У Сарсенова температура, запишите к врачу Сарсенову.')
+    run = capture
+    captured_messages = nil
+    captured_wire_payload = nil
+    captured_judge_body = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_messages = request.fetch(:messages)
+      captured_wire_payload = Llm::OutboundIinRedactor.redact_payload(captured_messages)
+      Struct.new(:content).new({ 'response' => 'Запись к врачу Сарсенову открыта.' })
+    end
+    stub_request(:get, 'http://127.0.0.1:18080/health').to_return(status: 200, body: '{"status":"ok"}')
+    stub_request(:post, 'http://127.0.0.1:18080/completion').to_return do |request|
+      captured_judge_body = request.body
+      { status: 200, body: { content: judge_json }.to_json, headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    described_class.perform_now(run.id)
+
+    user_json = JSON.parse(captured_wire_payload.last[:content])
+    resource_fact = user_json.fetch('catalog').find { |entry| entry['ref'].to_s.start_with?('resource:') }
+    expect(resource_fact.dig('data', 'name')).to eq('Сарсенов')
+    expect(user_json.fetch('message')).to match(/У \[PII_NAME_[0-9A-F]{8}\] температура/)
+    expect(user_json.fetch('message')).to include('к врачу Сарсенову')
+    expect(JSON.parse(captured_judge_body).fetch('prompt')).to include('"name":"Сарсенов"')
+  end
+
+  it 'QA R13 P1 #6: masks PII inside protocol-named keys of JSON user utterance in Shadow Training' do
+    contact.update!(name: 'Алмас', last_name: 'Сарсенов', phone_number: '+77270000137')
+    inbound.update!(content: JSON.generate({ 'status' => 'Перезвоните +77270000137, Алмас Сарсенов',
+                                             'error' => 'Перезвоните +77270000137, Алмас Сарсенов' }))
+    run = capture
+    captured_wire_payload = nil
+    captured_judge_body = nil
+    allow(Llm::Runtime).to receive(:chat) do |**request|
+      captured_wire_payload = Llm::OutboundIinRedactor.redact_payload(request.fetch(:messages))
+      Struct.new(:content).new({ 'response' => 'Принято.' })
+    end
+    stub_request(:get, 'http://127.0.0.1:18080/health').to_return(status: 200, body: '{"status":"ok"}')
+    stub_request(:post, 'http://127.0.0.1:18080/completion').to_return do |request|
+      captured_judge_body = request.body
+      { status: 200, body: { content: judge_json }.to_json, headers: { 'Content-Type' => 'application/json' } }
+    end
+
+    described_class.perform_now(run.id)
+
+    expect(captured_wire_payload.last[:content]).not_to include('77270000137', 'Алмас', 'Сарсенов')
+    expect(captured_judge_body).not_to include('77270000137', 'Алмас', 'Сарсенов')
   end
 
   it 'skips queued runs with monthly_budget_exceeded and zero LLM calls when monthly shadow budget is hit' do

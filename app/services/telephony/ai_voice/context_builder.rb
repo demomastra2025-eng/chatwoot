@@ -52,7 +52,9 @@ class Telephony::AiVoice::ContextBuilder
     session = call_session || create_call_session!
     @call_session ||= session
     v_scope_id = Llm::IinTokenVault.voice_scope_id(session)
-    Llm::IinTokenVault.with_scope(account_id: account&.id, scope_id: v_scope_id) do
+    Llm::PiiSessionPseudonymizer.with_session_scope(
+      account_id: account&.id, scope_id: v_scope_id, conversation: session.conversation, contact: session.contact
+    ) do
       build_voice_context_payload(session)
     end
   end
@@ -60,6 +62,10 @@ class Telephony::AiVoice::ContextBuilder
   def build_voice_context_payload(session)
     tools = tool_catalog
     capability = tool_capability(session, tools)
+    Llm::PiiSessionPseudonymizer.exclude_public_phones!(patient_phone_candidates(session))
+    seed_linked_contacts_for_session!(session)
+    Llm::PiiSessionPseudonymizer.seed_conversation!(session.conversation)
+    register_session_clinic_phone!(session)
 
     {
       call_ref: session.external_call_ref,
@@ -79,6 +85,9 @@ class Telephony::AiVoice::ContextBuilder
       ingress_number: session.to_number || ingress_number,
       ai: ai_payload,
       captain: captain_payload,
+      pii_token_map: Llm::PiiSessionPseudonymizer.session_token_map.presence,
+      public_phones: public_phones_for_session(session).presence,
+      public_names: Llm::PiiSessionPseudonymizer.session_public_names.presence,
       transfer: transfer_payload,
       recording: recording_payload,
       runtime_engine: runtime_engine,
@@ -311,6 +320,7 @@ class Telephony::AiVoice::ContextBuilder
 
   def system_prompt
     @system_prompt ||= begin
+      register_voice_clinic_contacts!
       base = []
       base << captain_agent_instructions if captain_assistant.present?
       base << ai_settings['system_prompt'] if ai_settings['system_prompt'].present?
@@ -318,8 +328,23 @@ class Telephony::AiVoice::ContextBuilder
       base << DEFAULT_SYSTEM_PROMPT
       base << response_length_prompt
       base << language_priority_prompt
-      Scheduling::IinValidator.tokenize_or_redact_text(base.compact_blank.join("\n"))
+      Llm::OutboundIinRedactor.redact_text(base.compact_blank.join("\n"))
     end
+  end
+
+  def register_voice_clinic_contacts!
+    return unless Llm::PiiSessionPseudonymizer.active?
+
+    clinic_sources = [ai_settings['system_prompt'], voice_character_prompt]
+    if captain_assistant.present?
+      clinic_sources.push(
+        captain_assistant.description,
+        captain_assistant.prompt_clinic_context,
+        *Array(captain_assistant.response_guidelines),
+        *Array(captain_assistant.guardrails)
+      )
+    end
+    clinic_sources.compact_blank.each { |text| Llm::PiiSessionPseudonymizer.register_clinic_contacts!(text.to_s) }
   end
 
   def voice_character_prompt
@@ -410,10 +435,12 @@ class Telephony::AiVoice::ContextBuilder
     resolved_contact = session_for_prompt&.contact || contact
     return if resolved_contact.blank?
 
+    Llm::PiiSessionPseudonymizer.seed_contact!(resolved_contact)
     {
       id: resolved_contact.id,
-      name: resolved_contact.name,
-      phone_number: resolved_contact.phone_number
+      name: Llm::PiiSessionPseudonymizer.tokenize_name(resolved_contact.name),
+      phone_number: Llm::PiiSessionPseudonymizer.tokenize_phone(resolved_contact.phone_number),
+      email: Llm::PiiSessionPseudonymizer.tokenize_email(resolved_contact.email)
     }.compact_blank
   end
 
@@ -426,8 +453,8 @@ class Telephony::AiVoice::ContextBuilder
       external_call_ref: session.external_call_ref,
       provider: session.provider,
       direction: session.direction,
-      from_number: session.from_number,
-      to_number: session.to_number
+      from_number: Llm::PiiSessionPseudonymizer.tokenize_phone(session.from_number),
+      to_number: Llm::PiiSessionPseudonymizer.tokenize_phone(session.to_number)
     }.compact_blank
   end
 
@@ -651,10 +678,10 @@ class Telephony::AiVoice::ContextBuilder
   def contact
     @contact ||= if call_session&.contact.present?
                    call_session.contact
-                 elsif caller_number.blank? || account.blank?
+                 elsif remote_party_number.blank? || account.blank?
                    nil
                  else
-                   Contacts::PhoneLookup.find_owner_contact(account, caller_number)
+                   Contacts::PhoneLookup.find_owner_contact(account, remote_party_number)
                  end
   end
 
@@ -683,13 +710,69 @@ class Telephony::AiVoice::ContextBuilder
   def from_number_for_session
     return caller_number if direction == 'inbound'
 
-    ingress_number || number_binding&.phone_number
+    explicit_ingress_number || explicit_from_number || number_binding&.phone_number
   end
 
   def to_number_for_session
     return ingress_number if direction == 'inbound'
 
-    caller_number
+    explicit_caller_number || explicit_to_number
+  end
+
+  def remote_party_number
+    direction == 'outbound' ? to_number_for_session : caller_number
+  end
+
+  def seed_linked_contacts_for_session!(session)
+    [session.contact, session.conversation&.contact, contact].compact.uniq(&:id).each do |linked_contact|
+      Llm::PiiSessionPseudonymizer.seed_contact!(linked_contact)
+    end
+  end
+
+  def register_session_clinic_phone!(session)
+    clinic_phone = clinic_phone_for_session(session)
+    return if clinic_phone.blank?
+
+    Llm::PiiSessionPseudonymizer.register_clinic_phones!(clinic_phone.to_s)
+  end
+
+  def clinic_phone_for_session(session)
+    excluded = patient_phone_numbers(session)
+    clinic_phone_candidates(session).find do |candidate|
+      canonical = Llm::PiiSessionPseudonymizer.canonical_phone(candidate)
+      canonical.present? && excluded.exclude?(canonical)
+    end
+  end
+
+  def clinic_phone_candidates(session)
+    candidates = if session.direction == 'outbound'
+                   [session.from_number, number_binding&.phone_number, inbox_phone_number]
+                 else
+                   [session.to_number, ingress_number, number_binding&.phone_number, inbox_phone_number]
+                 end
+    candidates.compact_blank
+  end
+
+  def public_phones_for_session(session)
+    excluded = patient_phone_numbers(session)
+    Llm::PiiSessionPseudonymizer.session_public_phones.reject { |phone| excluded.include?(phone) }
+  end
+
+  def patient_phone_candidates(session)
+    [
+      session.contact&.phone_number,
+      session.conversation&.contact&.phone_number,
+      contact&.phone_number,
+      session.direction == 'outbound' ? session.to_number : session.from_number
+    ].compact_blank
+  end
+
+  def patient_phone_numbers(session)
+    patient_phone_candidates(session).filter_map { |num| Llm::PiiSessionPseudonymizer.canonical_phone(num) }.to_set
+  end
+
+  def inbox_phone_number
+    inbox&.channel&.try(:phone_number).presence
   end
 
   def transport_name
@@ -744,13 +827,27 @@ class Telephony::AiVoice::ContextBuilder
     params['number_ref'].presence || params['numberRef'].presence
   end
 
+  def explicit_caller_number
+    params['caller_number'].presence || params['callerNumber'].presence
+  end
+
+  def explicit_from_number
+    params['from_number'].presence || params['fromNumber'].presence || params['from'].presence
+  end
+
+  def explicit_ingress_number
+    params['ingress_number'].presence || params['ingressNumber'].presence
+  end
+
+  def explicit_to_number
+    params['to_number'].presence || params['toNumber'].presence || params['to'].presence
+  end
+
   def caller_number
-    params['caller_number'].presence || params['callerNumber'].presence || params['from_number'].presence || params['fromNumber'].presence ||
-      params['from'].presence
+    explicit_caller_number || explicit_from_number
   end
 
   def ingress_number
-    params['ingress_number'].presence || params['ingressNumber'].presence || params['to_number'].presence || params['toNumber'].presence ||
-      params['to'].presence
+    explicit_ingress_number || explicit_to_number
   end
 end
