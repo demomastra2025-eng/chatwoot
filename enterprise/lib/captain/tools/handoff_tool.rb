@@ -2,19 +2,20 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
   AUTHORIZED_CONTEXT_KEY = :captain_v2_handoff_authorized_tool_call
 
   description 'Hand off the current conversation to a human team'
-  param :clinic_related, type: 'boolean', desc: 'True only for a clinic-related request or clinical escalation, never a pure off-topic refusal',
-                         required: true
+  param :in_scope, type: 'boolean',
+                   desc: 'True only for a workspace-relevant request or legitimate escalation to staff, never a pure off-topic refusal',
+                   required: true
   param :reason, type: 'string', desc: 'Optional handoff reason for the human team', required: false
 
-  # The tool writes no customer message. The platform sends the clinic-configured notice when enabled.
-  # An older `message` argument is accepted and ignored.
-  def perform(tool_context, reason: nil, clinic_related: nil, **_legacy_options)
+  # The tool writes no customer message. The platform sends the configured handoff notice when enabled.
+  # Older `message` and `clinic_related` arguments are accepted for backward compatibility.
+  def perform(tool_context, reason: nil, in_scope: nil, clinic_related: nil, **_legacy_options)
     return tool_failure('Handoff tool is not enabled for this assistant') unless handoff_enabled?
 
     conversation = find_conversation(tool_context.state)
     return 'Conversation not found' unless conversation
 
-    preflight = handoff_preflight(tool_context.context, clinic_related)
+    preflight = handoff_preflight(tool_context.context, in_scope, clinic_related)
     return preflight if preflight
 
     # Log the handoff with reason
@@ -33,19 +34,24 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
     tool_failure('Failed to handoff conversation')
   end
 
-  def self.clinical_refusal
-    Captain::ToolResult.failure(error: 'Handoff requires a clinic-related request', retryable: false,
+  def self.off_topic_refusal
+    Captain::ToolResult.failure(error: 'Handoff requires a workspace-relevant request', retryable: false,
                                 audit: { failure_metadata: Captain::ToolResult.failure_metadata(code: 'tool_policy_denied') })
   end
 
-  def self.clinical_eligible?(context, clinic_related)
+  def self.handoff_eligible?(context, in_scope)
     ctx = context.is_a?(Hash) ? context : {}
-    return false if ctx[:captain_clinical_topic] == false
+    return false if ctx[:captain_in_scope] == false || ctx[:captain_clinical_topic] == false
 
-    return clinic_related == true unless clinic_related.nil?
+    return in_scope == true unless in_scope.nil?
 
     # Legacy internal callers have neither the routing verdict nor the required LLM argument.
-    !ctx.key?(:captain_clinical_topic) && !ctx.key?(:captain_v2_current_input)
+    !ctx.key?(:captain_in_scope) && !ctx.key?(:captain_clinical_topic) && !ctx.key?(:captain_v2_current_input)
+  end
+
+  class << self
+    alias clinical_refusal off_topic_refusal
+    alias clinical_eligible? handoff_eligible?
   end
 
   private
@@ -54,8 +60,9 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
     assistant.handoff_enabled? && assistant.selected_agent_tool_ids.include?('handoff')
   end
 
-  def handoff_preflight(context, clinic_related)
-    return clinical_refusal unless clinical_eligible?(context, clinic_related)
+  def handoff_preflight(context, in_scope, clinic_related = nil)
+    scope_flag = in_scope.nil? ? clinic_related : in_scope
+    return off_topic_refusal unless handoff_eligible?(context, scope_flag)
     return unless context[:pending_human_handoff]
 
     tool_success(
@@ -64,13 +71,15 @@ class Captain::Tools::HandoffTool < Captain::Tools::BasePublicTool
     )
   end
 
-  def clinical_refusal
-    self.class.clinical_refusal
+  def off_topic_refusal
+    self.class.off_topic_refusal
   end
+  alias clinical_refusal off_topic_refusal
 
-  def clinical_eligible?(context, clinic_related)
-    self.class.clinical_eligible?(context, clinic_related)
+  def handoff_eligible?(context, in_scope)
+    self.class.handoff_eligible?(context, in_scope)
   end
+  alias clinical_eligible? handoff_eligible?
 
   def request_handoff(tool_context, reason)
     faq_result = tool_context.context[:captain_faq_outcome].to_h

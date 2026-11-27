@@ -519,6 +519,7 @@ tools:
   handoff:
     description: "Hand the conversation to staff. Call it when the patient asks for a person, or when only staff can do the request or answer the question: first ask for the details the clinic instructions or FAQ say staff need for it (all in one message); if they name none, hand over at once."
     params:
+      in_scope: "True when the request relates to this workspace/business or is a legitimate escalation to staff; false only for pure off-topic chatter."
       reason: "Short reason for staff."
     hidden_params: []
 

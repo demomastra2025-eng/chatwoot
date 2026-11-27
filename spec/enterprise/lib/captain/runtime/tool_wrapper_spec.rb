@@ -874,7 +874,7 @@ RSpec.describe Captain::Runtime::ToolWrapper do
       expect(terminal_tool).to receive(:perform).and_return(Captain::ToolResult.success(message: 'control applied'))
 
       arguments = { reason: 'All customer requests were processed' }
-      arguments[:clinic_related] = true if terminal_tool.is_a?(Captain::Tools::HandoffTool)
+      arguments[:in_scope] = true if terminal_tool.is_a?(Captain::Tools::HandoffTool)
       result = described_class.new(terminal_tool, context_wrapper).call(**arguments)
 
       expect(result).not_to be_a(RubyLLM::Tool::Halt)
@@ -892,7 +892,7 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     later_tool = ToolWrapperSpecMutatingTool.new
     later_wrapper = described_class.new(later_tool, context_wrapper)
 
-    handoff_result = handoff_wrapper.call(reason: 'Customer requested a human', clinic_related: true)
+    handoff_result = handoff_wrapper.call(reason: 'Customer requested a human', in_scope: true)
     later_result = later_wrapper.call(title: 'must not create after handoff')
 
     expect(handoff_result).not_to be_a(RubyLLM::Tool::Halt)
@@ -919,10 +919,10 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     resolve_wrapper = described_class.new(Captain::Tools::ResolveConversationTool.new(assistant), context_wrapper)
     note_wrapper = described_class.new(Captain::Tools::AddPrivateNoteTool.new(assistant), context_wrapper)
 
-    handoff_wrapper.call(reason: 'Operator requested', clinic_related: true)
+    handoff_wrapper.call(reason: 'Operator requested', in_scope: true)
     resolve_result = resolve_wrapper.call(reason: 'Done')
     note_result = note_wrapper.call(note: 'Context note for operator')
-    second_handoff = handoff_wrapper.call(reason: 'Operator requested', clinic_related: true)
+    second_handoff = handoff_wrapper.call(reason: 'Operator requested', in_scope: true)
 
     expect(JSON.parse(resolve_result)).to include('data' => include('status' => 'skipped_after_handoff'))
     expect(conversation.reload.status).to eq('pending')
@@ -939,7 +939,7 @@ RSpec.describe Captain::Runtime::ToolWrapper do
     later_tool = ToolWrapperSpecMutatingTool.new
     later_wrapper = described_class.new(later_tool, context_wrapper)
 
-    handoff_wrapper.call(reason: 'Escalate to staff', clinic_related: true)
+    handoff_wrapper.call(reason: 'Escalate to staff', in_scope: true)
     results = []
     20.times do |idx|
       context_wrapper.context[:captain_v2_current_tool_batch_id] = "post-handoff-batch-#{idx}"

@@ -2837,7 +2837,7 @@ RSpec.describe Captain::Assistant::AgentRunnerService, :captain_live_rollout do
       handoff_tool = Captain::Tools::HandoffTool.new(assistant)
       wrapper = Captain::Runtime::ToolWrapper.new(handoff_tool, run_context)
 
-      first_result = wrapper.call(reason: 'Model supplied reason', clinic_related: true)
+      first_result = wrapper.call(reason: 'Model supplied reason', in_scope: true)
 
       expect(first_result).not_to be_a(RubyLLM::Tool::Halt)
       expect(first_result.to_s).to include('Conversation handed off to human support team')

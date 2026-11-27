@@ -58,7 +58,7 @@ RSpec.describe Captain::Runtime::DecisionRouter do
 
     question = calls.sole
     expect(question).to include(feature: :agent_routing, total_timeout: described_class::Settings::CHAIN_BUDGET_SECONDS, models: nil)
-    expect(question[:question][:questions].keys).to eq(%w[route_mode clinical_topic include_agent_84 include_agent_119 include_agent_120])
+    expect(question[:question][:questions].keys).to eq(%w[route_mode workspace_topic include_agent_84 include_agent_119 include_agent_120])
     expect(question[:question][:questions]['route_mode'][:instructions]).to eq(described_class::INSTRUCTIONS)
     expect(question[:question][:state]).to include(current_agent_id: nil, latest_message: snapshot.latest_message,
                                                    agents: agents.map { |agent| { id: agent.id, label: agent.label, handles: agent.card } })
@@ -433,51 +433,58 @@ RSpec.describe Captain::Runtime::DecisionRouter do
     expect(instructions).not_to include('greets')
   end
 
-  describe 'clinical verdicts on human_handoff' do
+  describe 'workspace scope verdicts on human_handoff' do
     let(:snapshot) do
       Captain::Runtime::RoutingSnapshot.new(agents: agents, latest_message: 'Оператор, помогите выбрать видеокарту', human_available: true)
     end
-    let(:clinical) { 'no' }
+    let(:topic_verdict) { 'no' }
     let(:included) { [] }
     let(:result) do
       response = chain_answer('human_handoff', yes: included)
-      response.answers['clinical_topic'] = Llm::OpenRouterDecisionClient::Answer.new(choice: clinical) if clinical
+      response.answers['workspace_topic'] = Llm::OpenRouterDecisionClient::Answer.new(choice: topic_verdict) if topic_verdict
       response
     end
 
     before { answer_chain(result) }
 
-    [[], [84]].each do |included_ids|
-      context "with include answers #{included_ids.empty? ? 'no' : 'yes'}" do
-        let(:included) { included_ids }
+    context 'when no workspace agent matches (pure off-topic)' do
+      let(:included) { [] }
 
-        it 'blocks human in singles questions and selects only an eligible agent' do
-          questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: :singles)
+      it 'blocks human in singles questions and returns nobody' do
+        questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: :singles)
 
-          expect(questions.resolve(result.answers)).to have_attributes(
-            kind: included.empty? ? 'none' : 'agent', key: included.empty? ? 'nobody' : 'route_agent_84', clinical_topic: false
-          )
-        end
+        expect(questions.resolve(result.answers)).to have_attributes(
+          kind: 'none', key: 'nobody', in_scope: false, clinical_topic: false
+        )
+      end
 
-        it 'blocks human when redeciding a nonclinical council part' do
-          expect(router.redecide(fragment: snapshot.latest_message, without: [119])).to have_attributes(
-            kind: included.empty? ? 'none' : 'agent', key: included.empty? ? 'nobody' : 'route_agent_84', clinical_topic: false, mode: 'part'
-          )
-        end
+      it 'blocks human when redeciding an off-topic council part' do
+        expect(router.redecide(fragment: snapshot.latest_message, without: [119])).to have_attributes(
+          kind: 'none', key: 'nobody', in_scope: false, clinical_topic: false, mode: 'part'
+        )
+      end
 
-        it 'keeps routing a full nonclinical turn to the most likely agent even below the include threshold' do
-          expect(router.decide).to have_attributes(kind: 'agent', key: 'route_agent_84', clinical_topic: false)
-        end
+      it 'keeps routing a full off-topic turn to the most likely agent with in_scope false' do
+        expect(router.decide).to have_attributes(kind: 'agent', key: 'route_agent_84', in_scope: false, clinical_topic: false)
+      end
+    end
+
+    context 'when a workspace agent matches include >= 0.5' do
+      let(:included) { [84] }
+
+      it 'treats the turn as in_scope instead of forcing off-topic' do
+        expect(router.decide).to have_attributes(kind: 'human', key: 'human_handoff', in_scope: true, clinical_topic: true)
       end
     end
 
     ['yes', nil].each do |verdict|
-      context "with #{verdict || 'omitted legacy'} clinical verdict" do
-        let(:clinical) { verdict }
+      context "with #{verdict || 'omitted legacy'} workspace scope verdict" do
+        let(:topic_verdict) { verdict }
 
         it 'preserves human when redeciding' do
+          expected = verdict == 'yes' ? true : nil
           expect(router.redecide(fragment: 'Оператор, помогите перенести приём', without: [119])).to have_attributes(
-            kind: 'human', key: 'human_handoff', clinical_topic: verdict == 'yes' ? true : nil
+            kind: 'human', key: 'human_handoff', in_scope: expected, clinical_topic: expected
           )
         end
       end
@@ -486,18 +493,20 @@ RSpec.describe Captain::Runtime::DecisionRouter do
     context 'without agents' do
       let(:agents) { [] }
 
-      clinical_verdicts = ['yes', nil]
+      topic_verdicts = ['yes', nil]
       [:full, :singles].each do |mode|
-        it "returns nobody for a negative clinical verdict in #{mode} mode" do
+        it "returns nobody for a negative scope verdict in #{mode} mode" do
           questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: mode)
 
-          expect(questions.resolve(result.answers)).to have_attributes(kind: 'none', key: 'nobody', agent_ids: [], clinical_topic: false)
+          expect(questions.resolve(result.answers)).to have_attributes(
+            kind: 'none', key: 'nobody', agent_ids: [], in_scope: false, clinical_topic: false
+          )
         end
 
-        clinical_verdicts.each do |verdict|
-          it "preserves human for a #{verdict || 'legacy'} clinical verdict in #{mode} mode" do
-            answers = result.answers.except('clinical_topic')
-            answers['clinical_topic'] = Llm::OpenRouterDecisionClient::Answer.new(choice: verdict) if verdict
+        topic_verdicts.each do |verdict|
+          it "preserves human for a #{verdict || 'legacy'} scope verdict in #{mode} mode" do
+            answers = result.answers.except('workspace_topic')
+            answers['workspace_topic'] = Llm::OpenRouterDecisionClient::Answer.new(choice: verdict) if verdict
             questions = described_class::Questions.build(snapshot, instructions: described_class::INSTRUCTIONS, mode: mode)
 
             expect(questions.resolve(answers)).to have_attributes(kind: 'human', key: 'human_handoff')
@@ -521,7 +530,7 @@ RSpec.describe Captain::Runtime::DecisionRouter do
 
       expect(decision).to have_attributes(key: 'route_agent_120', agent_ids: [120], mode: 'part')
       questions = calls.sole[:question][:questions]
-      expect(questions.keys).to eq(%w[route_mode clinical_topic include_agent_84 include_agent_120])
+      expect(questions.keys).to eq(%w[route_mode workspace_topic include_agent_84 include_agent_120])
       expect(questions['route_mode'][:criteria].keys).to eq(%w[route_agent human_handoff nobody])
       expect(calls.sole[:question][:state][:latest_message]).to eq('сколько стоит септопластика')
     end
