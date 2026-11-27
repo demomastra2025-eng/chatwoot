@@ -103,6 +103,7 @@ class Integrations::Medelement::ContactFieldResolutionService
       desired_provider = provider.merge(local.slice(*outbound_fields))
       apply_provider_fields!(contact, provider, inbound_fields, desired_provider) if inbound_fields.present?
       apply_onelink_fields!(contact, current_code, outbound_fields, provider, local)
+      return if phone_conflict_still_active?(contact, directions)
 
       conflict.update!(
         status: 'resolved',
@@ -284,6 +285,8 @@ class Integrations::Medelement::ContactFieldResolutionService
       ensure_unique_inbound_fields!(contact, provider, inbound_fields)
       apply_provider_fields!(contact, provider, inbound_fields, desired_provider) if inbound_fields.present?
       persist_resolved_provider_snapshot!(contact, desired_provider, directions)
+      next false if phone_conflict_still_active?(contact, directions)
+
       conflict.update!(
         status: 'resolved',
         resolved_by: user,
@@ -333,7 +336,19 @@ class Integrations::Medelement::ContactFieldResolutionService
     raise ArgumentError, 'Select at least one supported field direction' if directions.empty? || (directions.keys - FIELDS).any?
     raise ArgumentError, 'Unsupported synchronization direction' if (directions.values - DIRECTIONS).any?
 
+    ensure_phone_conflict_direction!(directions)
     validate_outbound_request!(directions)
+  end
+
+  def ensure_phone_conflict_direction!(directions)
+    return unless conflict.conflict_type == 'phone_owned_by_another_contact' && !directions.key?('phone')
+
+    raise ResolutionError, 'Phone direction is required to resolve a shared phone conflict'
+  end
+
+  def phone_conflict_still_active?(contact, directions)
+    conflict.conflict_type == 'phone_owned_by_another_contact' &&
+      (!directions.key?('phone') || contact.reload.custom_attributes.to_h['phone_conflict_comment'].present?)
   end
 
   def ensure_supported_conflict!(message)
@@ -346,7 +361,8 @@ class Integrations::Medelement::ContactFieldResolutionService
     Integrations::Medelement::ContactResolverService.new(
       account: conflict.account,
       client: medelement_client,
-      organization_id: configuration.organization_id
+      organization_id: configuration.organization_id,
+      hook: conflict.hook
     )
   end
 
@@ -358,10 +374,19 @@ class Integrations::Medelement::ContactFieldResolutionService
         next
       end
       next unless conflict.open?
-      next if synced_contact.blank? || synced_contact.custom_attributes.to_h['phone_conflict_comment'].present?
+      next if synced_contact.blank?
+      next if synced_contact.custom_attributes.to_h['phone_conflict_comment'].present? && !superseded_phone_mismatch?(synced_contact)
 
       conflict.update!(status: 'resolved', resolved_by: user, resolved_at: Time.current, resolution_note: 'Refreshed from MedElement')
     end
+  end
+
+  def superseded_phone_mismatch?(synced_contact)
+    return false unless conflict.conflict_type == 'phone_mismatch'
+
+    Integrations::Medelement::SyncConflict
+      .where(account_id: conflict.account_id, status: 'open', conflict_type: 'phone_owned_by_another_contact')
+      .exists?(["details ->> 'contact_id' = ?", synced_contact.id.to_s])
   end
 
   def validate_outbound_request!(directions)
@@ -444,10 +469,26 @@ class Integrations::Medelement::ContactFieldResolutionService
     owner = Contacts::SharedPhone.primary_holder(account_id: contact.account_id, phone: provider['phone'], excluding: [contact.id])
     return if owner.blank?
 
-    conflicting_id = Integer(conflict.details['conflicting_contact_id'], exception: false)
+    conflicting_id = conflicting_contact_id(contact)
     return if conflicting_id.present? && owner.id == conflicting_id
+    return if distinct_medelement_patient?(contact, owner)
 
     owner
+  end
+
+  def conflicting_contact_id(contact)
+    Integer(
+      conflict.details['conflicting_contact_id'].presence ||
+        contact.custom_attributes.to_h['phone_conflict_comment'].to_s[/contact #(\d+)/, 1],
+      exception: false
+    )
+  end
+
+  def distinct_medelement_patient?(contact, owner)
+    owner_code = owner.custom_attributes.to_h['medelement_patient_code'].to_s.strip
+    return false if owner_code.blank?
+
+    owner_code != contact.custom_attributes.to_h['medelement_patient_code'].to_s.strip
   end
 
   # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity

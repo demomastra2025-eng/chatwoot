@@ -217,12 +217,38 @@ class Reminders::PatientSubjectGuard
   def self.unresolved_phone_conflict_holder?(patient, holder)
     return false if patient.blank? || holder.blank? || patient.id == holder.id
 
-    Integrations::Medelement::SyncConflict
-      .where(account_id: patient.account_id, status: 'open', conflict_type: 'phone_owned_by_another_contact')
-      .exists?(["details ->> 'contact_id' = :patient_id AND details ->> 'conflicting_contact_id' = :holder_id",
-                { patient_id: patient.id.to_s, holder_id: holder.id.to_s }])
+    attrs = patient.custom_attributes.to_h
+    comment_id = Integer(attrs['phone_conflict_comment'].to_s[/contact #(\d+)/, 1], exception: false)
+    shared_id = Integer(attrs[Contacts::SharedPhone::SHARED_OWNER_KEY], exception: false)
+    conflicts = phone_owner_conflicts_for(patient, attrs['medelement_patient_code'])
+    phone_conflict_blocks_holder?(conflicts, holder.id, comment_id, shared_id)
   end
-  private_class_method :unresolved_phone_conflict_holder?
+
+  def self.phone_conflict_blocks_holder?(conflicts, holder_id, comment_id, shared_id)
+    return true if conflicts.any? { |c| c.open? && conflict_matches_holder?(c, holder_id, comment_id, shared_id) }
+    return false unless comment_id == holder_id
+
+    conflicts.none? { |c| c.ignored? && conflict_matches_holder?(c, holder_id, comment_id) }
+  end
+
+  def self.phone_owner_conflicts_for(patient, patient_code)
+    digests = [patient_code.to_s.presence, "contact:#{patient.id}"].compact.map { |k| Integrations::Medelement::ErrorSanitizer.digest(k) }
+    Integrations::Medelement::SyncConflict
+      .where(account_id: patient.account_id, status: %w[open ignored], conflict_type: 'phone_owned_by_another_contact')
+      .where("details ->> 'contact_id' = :patient_id OR entity_key_digest IN (:digests)",
+             patient_id: patient.id.to_s, digests: digests)
+      .select { |c| Integer(c.details.to_h['contact_id'], exception: false).then { |id| id.nil? || id == patient.id } }
+  end
+
+  def self.conflict_matches_holder?(conflict, holder_id, comment_id, shared_id = :ignored)
+    conflicting_id = Integer(conflict.details.to_h['conflicting_contact_id'], exception: false)
+    return conflicting_id == holder_id if conflicting_id.present?
+    return holder_id == comment_id if shared_id == :ignored
+
+    (comment_id.nil? && shared_id.nil?) || holder_id == comment_id || holder_id == shared_id
+  end
+  private_class_method :unresolved_phone_conflict_holder?, :phone_conflict_blocks_holder?,
+                       :phone_owner_conflicts_for, :conflict_matches_holder?
 
   def self.shared_number?(owner, phone_number)
     return false if owner.blank?

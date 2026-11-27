@@ -7,11 +7,12 @@ class Integrations::Medelement::ContactResolverService
     '2' => 'male'
   }.freeze
 
-  def initialize(account:, client:, conflict_tracker: nil, organization_id: nil)
+  def initialize(account:, client:, conflict_tracker: nil, organization_id: nil, hook: nil)
     @account = account
     @client = client
     @conflict_tracker = conflict_tracker
     @organization_id = organization_id
+    @hook = hook
   end
 
   def sync_patient!(patient_code, preferred_contact: nil, prefetched_patient: :not_prefetched, require_verified_card: false,
@@ -73,7 +74,7 @@ class Integrations::Medelement::ContactResolverService
 
   private
 
-  attr_reader :account, :client, :conflict_tracker, :organization_id
+  attr_reader :account, :client, :conflict_tracker, :organization_id, :hook
 
   def use_fresh_contact?(contact, require_verified_card, force_refresh: false)
     !require_verified_card && !force_refresh && fresh?(contact)
@@ -375,7 +376,8 @@ class Integrations::Medelement::ContactResolverService
     synced_at = contact&.custom_attributes&.dig('medelement_last_synced_at')
     return false if synced_at.blank?
 
-    Time.zone.parse(synced_at.to_s) >= FRESHNESS_WINDOW.ago
+    parsed = Time.zone.parse(synced_at.to_s)
+    parsed.present? && parsed >= FRESHNESS_WINDOW.ago
   rescue ArgumentError, TypeError
     false
   end
@@ -709,9 +711,64 @@ class Integrations::Medelement::ContactResolverService
 
   def refresh_open_phone_conflicts!(patient_code, contact, conflict_type:, details:)
     sanitized = Integrations::Medelement::ErrorSanitizer.sanitize_details(details)
-    open_phone_conflicts_scope(patient_code, contact, types: [conflict_type]).find_each do |conflict|
-      conflict.update!(details: sanitized, last_seen_at: Time.current)
+    open_conflicts = open_phone_conflicts_scope(patient_code, contact, types: [conflict_type]).to_a
+    if open_conflicts.any?
+      open_conflicts.each { |conflict| conflict.update!(details: sanitized, last_seen_at: Time.current) }
+      return
     end
+
+    upsert_phone_owner_conflict!(patient_code, contact, sanitized) if conflict_type == 'phone_owned_by_another_contact'
+  end
+
+  def upsert_phone_owner_conflict!(patient_code, contact, sanitized)
+    resolved_hook = resolve_medelement_hook
+    entity_key = patient_code.presence || "contact:#{contact.id}"
+    entity_key_digest = Integrations::Medelement::ErrorSanitizer.digest(entity_key)
+    fingerprint = Integrations::Medelement::ErrorSanitizer.digest(
+      [account.id, resolved_hook&.id, 'contacts', 'contact', 'phone_owned_by_another_contact', entity_key_digest].join(':')
+    )
+    Integrations::Medelement::SyncConflict.transaction(requires_new: true) do
+      conflict = Integrations::Medelement::SyncConflict.where(account_id: account.id)
+                                                       .lock.find_or_initialize_by(fingerprint: fingerprint)
+      assign_phone_owner_conflict(conflict, resolved_hook, entity_key_digest, sanitized, Time.current)
+      conflict.save!
+    end
+  rescue ActiveRecord::RecordNotUnique
+    retry
+  end
+
+  def assign_phone_owner_conflict(conflict, resolved_hook, entity_key_digest, sanitized, now)
+    reopen = conflict.new_record? || conflict.resolved? || conflicting_contact_changed?(conflict, sanitized)
+    conflict.assign_attributes(
+      hook: conflict.hook || resolved_hook,
+      phase: 'contacts',
+      entity_type: 'contact',
+      conflict_type: 'phone_owned_by_another_contact',
+      severity: 'warning',
+      entity_key_digest: entity_key_digest,
+      details: sanitized,
+      first_seen_at: conflict.first_seen_at || now,
+      last_seen_at: now,
+      occurrences: conflict.persisted? ? conflict.occurrences + 1 : 1
+    )
+    return unless reopen
+
+    conflict.status = 'open'
+    conflict.resolved_at = nil
+    conflict.resolved_by = nil
+    conflict.resolution_note = nil
+  end
+
+  def conflicting_contact_changed?(conflict, sanitized)
+    previous_id = Integer(conflict.details.to_h['conflicting_contact_id'], exception: false)
+    current_id = Integer(sanitized['conflicting_contact_id'], exception: false)
+    previous_id.present? && current_id.present? && previous_id != current_id
+  end
+
+  def resolve_medelement_hook
+    hook ||
+      account.hooks.where(app_id: 'medelement', status: :enabled).order(:id).last ||
+      account.hooks.where(app_id: 'medelement').order(:id).last
   end
 
   # rubocop:enable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity

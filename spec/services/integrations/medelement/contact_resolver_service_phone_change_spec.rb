@@ -15,7 +15,20 @@ RSpec.describe Integrations::Medelement::ContactResolverService do
   let(:client) { instance_double(Integrations::Medelement::Client) }
   let(:whatsapp_inbox) do
     stub_request(:post, 'https://waba.360dialog.io/v1/configs/webhook')
-    create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false).inbox
+    create(
+      :channel_whatsapp,
+      account: account,
+      sync_templates: false,
+      validate_provider_config: false,
+      message_templates: [
+        {
+          'name' => 'appointment_confirmation',
+          'language' => 'ru',
+          'status' => 'APPROVED',
+          'components' => [{ 'type' => 'BODY', 'text' => 'Confidential medical appointment reminder' }]
+        }
+      ]
+    ).inbox
   end
 
   let(:sync_run) { Integrations::Medelement::SyncRun.create!(account: account, hook: hook, trigger: 'manual', status: 'partial') }
@@ -107,6 +120,25 @@ RSpec.describe Integrations::Medelement::ContactResolverService do
     payload
   end
 
+  def stub_fresh_appointment_verifier!
+    fresh_result = Integrations::Medelement::AppointmentFreshnessVerifier::Result.new(
+      status: 'fresh', reason: nil, checked_at: Time.current, command_id: nil, command_status: nil
+    )
+    allow(Integrations::Medelement::AppointmentFreshnessVerifier).to receive(:new)
+      .and_return(instance_double(Integrations::Medelement::AppointmentFreshnessVerifier, perform: fresh_result))
+  end
+
+  def create_chatless_reminder(appt = appointment)
+    stub_fresh_appointment_verifier!
+    Reminder.create!(
+      account: account, creator: admin, owner: admin, remindable: appt,
+      conversation: nil, target_conversation: nil, target_inbox: whatsapp_inbox, target_contact: appt.contact,
+      action_type: 'send_message', content_kind: 'channel_template', text_mode: 'static',
+      timing_mode: 'absolute', repeat_mode: 'once', status: 'processing', timezone: 'UTC',
+      scheduled_at: 1.minute.ago, body: nil, template_params: { 'name' => 'appointment_confirmation', 'language' => 'ru' }
+    )
+  end
+
   describe 'medical PII safety guard before resolution' do
     it 'fails closed (UNROUTABLE) instead of leaking a chatless appointment reminder to Stranger B' do
       route = Reminders::PatientSubjectGuard.notification_route(appointment, inbox: whatsapp_inbox)
@@ -169,9 +201,8 @@ RSpec.describe Integrations::Medelement::ContactResolverService do
       expect(route).to have_attributes(contact: contact_c, conversation: contact_c_chat, kind: :holder)
     end
 
-    it 'rebinds shared_phone_owner safely via ContactFieldResolutionService#perform even when Contact C is another MedElement patient',
+    it 'rebinds shared_phone_owner safely via ContactFieldResolutionService#perform when Contact C is a plain WhatsApp contact',
        :aggregate_failures do
-      contact_c.update!(custom_attributes: contact_c.custom_attributes.merge('medelement_patient_code' => 'contact-c'))
       stub_provider_patient(phone: new_owned_phone)
       service = Integrations::Medelement::ContactFieldResolutionService.new(conflict: conflict, user: admin, client: client)
 
@@ -192,6 +223,28 @@ RSpec.describe Integrations::Medelement::ContactResolverService do
 
       route = Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)
       expect(route).to have_attributes(contact: contact_c, conversation: contact_c_chat, kind: :holder)
+    end
+
+    it 'rejects sync_fields(phone) with FieldAlreadyUsedError when Contact C is another MedElement patient and keeps route unroutable',
+       :aggregate_failures do
+      contact_c.update!(custom_attributes: contact_c.custom_attributes.merge('medelement_patient_code' => 'stranger-c'))
+      stub_provider_patient(phone: new_owned_phone)
+      service = Integrations::Medelement::ContactFieldResolutionService.new(conflict: conflict, user: admin, client: client)
+
+      expect do
+        service.perform(field_directions: { phone: 'medelement_to_onelink' })
+      end.to raise_error(Integrations::Medelement::ContactFieldResolutionService::FieldAlreadyUsedError) { |error|
+        expect(error).to have_attributes(field: 'phone', contact_id: contact_c.id)
+      }
+
+      expect(conflict.reload).to be_open
+      expect(conflict.details['conflicting_contact_id']).to eq(contact_c.id)
+      expect(patient_a.reload.custom_attributes['phone_conflict_comment']).to be_present
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
+      reminder = create_chatless_reminder(appointment.reload)
+      expect do
+        Reminders::ExecuteService.new(reminder: reminder).perform
+      end.to raise_error(Reminders::UndeliverableTargetError).and not_change(Message, :count)
     end
   end
 
@@ -370,6 +423,117 @@ RSpec.describe Integrations::Medelement::ContactResolverService do
 
       expect(client).to have_received(:get_receptions)
       expect(client).not_to have_received(:get_patient)
+    end
+
+    it 'does not crash on malformed medelement_last_synced_at and refreshes the conflicted patient cleanly', :aggregate_failures do
+      patient_a.update!(custom_attributes: patient_a.custom_attributes.merge('medelement_last_synced_at' => 'not-a-timestamp'))
+      row = build_reception_row
+      seed_fresh_appointment_fingerprint!(appointment, row)
+      allow(client).to receive(:get_receptions).and_return([row])
+      allow(client).to receive(:get_reception)
+      stub_provider_patient(phone: new_owned_phone)
+
+      resolver = described_class.new(account: account, client: client, organization_id: 'company-1')
+      expect(resolver.fresh_contact?(patient_a)).to be(false)
+
+      Integrations::Medelement::ReceptionsSyncService.new(
+        account: account, client: client, configuration: configuration, hook: hook, sync_run: sync_run
+      ).perform
+
+      expect(client).to have_received(:get_patient).with(patient_code: 'patient-a').once
+      expect(conflict.reload).to be_resolved
+    end
+  end
+
+  describe 'remediation guards (P0-1, P0-2, P0-4): medical PII leak bypasses stay blocked end-to-end' do
+    it 'refuses non-phone sync_fields on phone_owned_by_another_contact and sends zero messages via ExecuteService',
+       :aggregate_failures do
+      stub_provider_patient(phone: old_phone)
+      service = Integrations::Medelement::ContactFieldResolutionService.new(conflict: conflict, user: admin, client: client)
+
+      expect do
+        service.perform(field_directions: { first_name: 'medelement_to_onelink' })
+      end.to raise_error(Integrations::Medelement::ContactFieldResolutionService::ResolutionError, /Phone direction is required/)
+
+      expect(conflict.reload).to be_open
+      expect(patient_a.reload.custom_attributes['phone_conflict_comment']).to include("contact ##{stranger_b.id}")
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
+      reminder = create_chatless_reminder(appointment.reload)
+      expect do
+        Reminders::ExecuteService.new(reminder: reminder).perform
+      end.to raise_error(Reminders::UndeliverableTargetError).and not_change(Message, :count)
+    end
+
+    it 'blocks delivery via PatientSubjectGuard when phone_conflict_comment is active even with zero open conflicts unless ignored',
+       :aggregate_failures do
+      conflict.update!(status: 'resolved', resolved_at: Time.current)
+
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
+      reminder = create_chatless_reminder(appointment.reload)
+      expect do
+        Reminders::ExecuteService.new(reminder: reminder).perform
+      end.to raise_error(Reminders::UndeliverableTargetError).and not_change(Message, :count)
+
+      conflict.update!(status: 'ignored', resolved_by: admin, resolution_note: 'Confirmed parent and child')
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox))
+        .to have_attributes(contact: stranger_b, conversation: stranger_b_chat, kind: :holder)
+    end
+
+    it 'creates an open phone_owned_by_another_contact conflict when refresh_from_medelement! transitions from phone_mismatch',
+       :aggregate_failures do
+      conflict.destroy!
+      contact_c.update!(custom_attributes: contact_c.custom_attributes.merge('medelement_patient_code' => 'stranger-c'))
+      mismatch = Integrations::Medelement::ConflictTracker.new(sync_run: sync_run).record!(
+        phase: 'contacts',
+        entity_type: 'contact',
+        conflict_type: 'phone_mismatch',
+        entity_key: 'patient-a',
+        details: { contact_id: patient_a.id, reason: 'phone_mismatch', provider_phone_last4: '0538' }
+      )
+      stub_provider_patient(phone: new_owned_phone)
+      service = Integrations::Medelement::ContactFieldResolutionService.new(conflict: mismatch, user: admin, client: client)
+
+      service.refresh_from_medelement!
+
+      expect(mismatch.reload).to be_resolved
+      open_owner_conflict = Integrations::Medelement::SyncConflict.find_by(
+        account_id: account.id,
+        hook_id: hook.id,
+        status: 'open',
+        conflict_type: 'phone_owned_by_another_contact'
+      )
+      expect(open_owner_conflict).to be_present
+      expect(open_owner_conflict.details).to include('contact_id' => patient_a.id, 'conflicting_contact_id' => contact_c.id)
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
+      reminder = create_chatless_reminder(appointment.reload)
+      expect do
+        Reminders::ExecuteService.new(reminder: reminder).perform
+      end.to raise_error(Reminders::UndeliverableTargetError).and not_change(Message, :count)
+    end
+
+    it 'fails closed when conflict.details omits conflicting_contact_id in both PatientSubjectGuard and sync_fields',
+       :aggregate_failures do
+      conflict.update!(details: { 'contact_id' => patient_a.id })
+      stub_provider_patient(phone: old_phone)
+
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
+      reminder = create_chatless_reminder(appointment.reload)
+      expect do
+        Reminders::ExecuteService.new(reminder: reminder).perform
+      end.to raise_error(Reminders::UndeliverableTargetError).and not_change(Message, :count)
+
+      service = Integrations::Medelement::ContactFieldResolutionService.new(conflict: conflict, user: admin, client: client)
+      expect do
+        service.perform(field_directions: { phone: 'medelement_to_onelink' })
+      end.to raise_error(Integrations::Medelement::ContactFieldResolutionService::FieldAlreadyUsedError) { |error|
+        expect(error).to have_attributes(field: 'phone', contact_id: stranger_b.id)
+      }
+      expect(conflict.reload).to be_open
+
+      # Also fail closed when phone_conflict_comment is absent and only shared_owner matches holder.
+      patient_a.update!(custom_attributes: patient_a.custom_attributes.except('phone_conflict_comment'))
+      conflict.update!(details: { 'contact_id' => patient_a.id })
+      expect(Reminders::PatientSubjectGuard.notification_route(appointment.reload, inbox: whatsapp_inbox)).to be_unroutable
     end
   end
 end

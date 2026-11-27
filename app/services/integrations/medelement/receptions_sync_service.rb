@@ -838,7 +838,8 @@ class Integrations::Medelement::ReceptionsSyncService
     synced_at = contact.custom_attributes.to_h['medelement_last_synced_at']
     return true if synced_at.blank?
 
-    Time.zone.parse(synced_at.to_s) < CONFLICT_PATIENT_REFRESH_WINDOW.ago
+    parsed = Time.zone.parse(synced_at.to_s)
+    parsed.nil? || parsed < CONFLICT_PATIENT_REFRESH_WINDOW.ago
   rescue ArgumentError, TypeError
     true
   end
