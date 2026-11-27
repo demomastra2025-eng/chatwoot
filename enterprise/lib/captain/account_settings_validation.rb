@@ -36,7 +36,7 @@ class Captain::AccountSettingsValidation
 
   def structured_field?(key)
     Captain::AccountSettings::MESSAGE_FIELDS.include?(key) || Captain::AccountSettings::REASON_FIELDS.include?(key) ||
-      %w[custom_rules message_collapse_window_seconds].include?(key)
+      %w[custom_rules message_collapse_window_seconds instagram_noise_filter].include?(key)
   end
 
   def routing_mode_errors(value, path)
@@ -47,6 +47,7 @@ class Captain::AccountSettingsValidation
     return message_errors(value, path) if Captain::AccountSettings::MESSAGE_FIELDS.include?(key)
     return reason_errors(value, path) if Captain::AccountSettings::REASON_FIELDS.include?(key)
     return rule_errors(value) if key == 'custom_rules'
+    return instagram_noise_filter_errors(value, path) if key == 'instagram_noise_filter'
 
     integer_errors(value, path)
   end
@@ -130,6 +131,40 @@ class Captain::AccountSettingsValidation
     end
     Captain::Safety::CustomRulesConfig.errors(converted).map do |violation|
       error(violation[:path].sub('safety_settings', 'safety'), violation[:code], violation[:message])
+    end
+  end
+
+  def instagram_noise_filter_errors(value, path)
+    return [error(path, 'invalid_type', 'must be an object')] unless value.is_a?(Hash)
+
+    value.flat_map { |key, item| instagram_noise_filter_field_errors(key, item, "#{path}.#{key}") }
+  end
+
+  def instagram_noise_filter_field_errors(key, item, path)
+    return boolean_errors(item, path) if Captain::AccountSettings::INSTAGRAM_NOISE_FILTER_FLAGS.include?(key)
+    return inbox_overrides_errors(item, path) if key == 'inbox_overrides'
+
+    [error(path, 'unknown_field', 'is not a setting')]
+  end
+
+  def inbox_overrides_errors(value, path)
+    return [error(path, 'invalid_type', 'must be an object')] unless value.is_a?(Hash)
+
+    value.flat_map { |inbox_id, override| inbox_override_entry_errors(inbox_id, override, "#{path}.#{inbox_id}") }
+  end
+
+  def inbox_override_entry_errors(inbox_id, override, path)
+    unless inbox_id.is_a?(String) && Captain::AccountSettings::INSTAGRAM_NOISE_FILTER_INBOX_ID_PATTERN.match?(inbox_id)
+      return [error(path, 'invalid_value', 'must be a positive integer inbox ID')]
+    end
+    return [error(path, 'invalid_type', 'must be an object')] unless override.is_a?(Hash)
+
+    override.flat_map do |flag, flag_value|
+      unless Captain::AccountSettings::INSTAGRAM_NOISE_FILTER_FLAGS.include?(flag)
+        next [error("#{path}.#{flag}", 'unknown_field', 'is not a setting')]
+      end
+
+      boolean_errors(flag_value, "#{path}.#{flag}")
     end
   end
 

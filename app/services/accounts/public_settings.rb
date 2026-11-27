@@ -23,6 +23,12 @@ class Accounts::PublicSettings
   MESSAGE = { 'enabled' => :boolean, 'mode' => :string, 'text' => :string, 'instruction' => :string }.freeze
   REASON = { 'id' => :string, 'label' => :string, 'enabled' => :boolean, 'builtin' => :boolean }.freeze
   RULE = %w[id name direction instruction action].index_with { :string }.merge('enabled' => :boolean).freeze
+  INSTAGRAM_NOISE_FILTER_FLAGS = %w[
+    ignore_story_mentions ignore_empty_reels ignore_emoji_story_replies ignore_all_story_replies
+  ].index_with { :boolean }.freeze
+  INSTAGRAM_NOISE_FILTER = INSTAGRAM_NOISE_FILTER_FLAGS.merge(
+    'inbox_overrides' => PublicJsonFields.map(key_pattern: /\A[1-9]\d*\z/, value_schema: INSTAGRAM_NOISE_FILTER_FLAGS)
+  ).freeze
   EXTRA_BUSINESS = {
     'reporting_timezone' => :string, 'dashboard_sidebar_hidden_items_version' => :scalar, 'dashboard_sidebar_hidden_items' => [:string],
     'workspace_greeting' => { 'enabled' => :boolean, 'message' => :string, 'excluded_inbox_ids' => [:scalar] },
@@ -67,7 +73,10 @@ class Accounts::PublicSettings
     schema = Captain::AccountSettings::BOOLEAN_FIELDS.transform_values { |keys| keys.index_with { :boolean } }
     schema['handoff'].merge!(%w[handoff_message resolution_message].index_with { MESSAGE })
     schema['handoff'].merge!(%w[handoff_reasons completion_reasons].index_with { [REASON] })
-    schema['conversation'] = { 'message_collapse_window_seconds' => :number }
+    schema['conversation'] = {
+      'message_collapse_window_seconds' => :number,
+      'instagram_noise_filter' => INSTAGRAM_NOISE_FILTER
+    }
     schema['routing']['auto_reply_mode'] = :string
     schema['safety'].merge!('prompt_injection_action' => :string, 'sensitive_info_action' => :string, 'custom_rules' => [RULE])
     schema

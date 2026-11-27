@@ -11,6 +11,14 @@ class Captain::AccountSettings
     'safety' => %w[moderation_enabled require_explicit_ai_consent],
     'routing' => %w[ai_enabled]
   }.freeze
+  INSTAGRAM_NOISE_FILTER_FLAGS = %w[
+    ignore_story_mentions
+    ignore_empty_reels
+    ignore_emoji_story_replies
+    ignore_all_story_replies
+  ].freeze
+  INSTAGRAM_NOISE_FILTER_INBOX_ID_PATTERN = /\A[1-9]\d*\z/
+  BOOLEAN_VALUES = [true, false].freeze
   MESSAGE_FIELDS = %w[handoff_message resolution_message].freeze
   # The owner's short "how to write" guide for an AI-written handoff or closing message.
   MESSAGE_INSTRUCTION_MAX_LENGTH = 500
@@ -54,6 +62,20 @@ class Captain::AccountSettings
     section('conversation')['message_collapse_window_seconds'].to_i
   end
 
+  def instagram_noise_filter_for(inbox = nil)
+    config = section('conversation')['instagram_noise_filter']
+    config = {} unless config.is_a?(Hash)
+    resolved = INSTAGRAM_NOISE_FILTER_FLAGS.index_with { |flag| config[flag] == true }
+    inbox_id = inbox.respond_to?(:id) ? inbox.id : inbox
+    override = config['inbox_overrides'].is_a?(Hash) ? config['inbox_overrides'][inbox_id.to_s] : nil
+    return resolved unless override.is_a?(Hash)
+
+    INSTAGRAM_NOISE_FILTER_FLAGS.each do |flag|
+      resolved[flag] = override[flag] if BOOLEAN_VALUES.include?(override[flag])
+    end
+    resolved
+  end
+
   def update!(patch)
     patch = patch.to_unsafe_h if patch.respond_to?(:to_unsafe_h)
     patch = patch.deep_stringify_keys if patch.is_a?(Hash)
@@ -62,7 +84,7 @@ class Captain::AccountSettings
 
     @account.with_lock do
       @account.reload
-      merged = value.deep_merge(patch)
+      merged = merge_patch(value, patch)
       @account.update!(settings: @account.settings.to_h.merge(KEY => merged.except('availability')))
     end
     value
@@ -76,7 +98,8 @@ class Captain::AccountSettings
                      'handoff_message' => default_message(true), 'resolution_message' => default_message(false),
                      'auto_completion_enabled' => true, 'auto_reply_on_last_incoming' => false },
       'faq' => { 'generate_from_resolved' => false },
-      'conversation' => { 'message_collapse_window_seconds' => 15 },
+      'conversation' => { 'message_collapse_window_seconds' => 15,
+                          'instagram_noise_filter' => default_instagram_noise_filter },
       'routing' => { 'ai_enabled' => true, 'auto_reply_mode' => 'always' },
       # Workspace-wide safety checks edited on the AI settings page. The switch
       # and the two actions are read at run time by
@@ -121,6 +144,19 @@ class Captain::AccountSettings
 
   def default_message(enabled)
     { 'enabled' => enabled, 'mode' => 'fixed', 'text' => '', 'instruction' => '' }
+  end
+
+  def default_instagram_noise_filter
+    INSTAGRAM_NOISE_FILTER_FLAGS.index_with { false }.merge('inbox_overrides' => {})
+  end
+
+  def merge_patch(current, patch)
+    merged = current.deep_merge(patch)
+    noise_patch = patch.dig('conversation', 'instagram_noise_filter')
+    if noise_patch.is_a?(Hash) && noise_patch.key?('inbox_overrides')
+      merged['conversation']['instagram_noise_filter']['inbox_overrides'] = noise_patch['inbox_overrides']
+    end
+    merged
   end
 
   def web_access_configured?

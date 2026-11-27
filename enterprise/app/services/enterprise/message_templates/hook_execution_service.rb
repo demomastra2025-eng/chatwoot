@@ -6,6 +6,7 @@ module Enterprise::MessageTemplates::HookExecutionService
 
     auto_reply_allowed = inbox.captain_auto_reply_allowed?
     if auto_reply_allowed && inbox.captain_active?
+      return if Captain::Instagram::NoiseFilter.skip_with_log?(message)
       return unless Compliance::ExplicitAiConsentGate.evaluate_incoming!(conversation: conversation, message: message) == :allow
 
       return schedule_captain_response
@@ -64,19 +65,9 @@ module Enterprise::MessageTemplates::HookExecutionService
 
   def schedule_response_builder(attachment_wait_time)
     conversation.stamp_captain_control_generation!(message)
-    if attachment_wait_time.zero?
-      return Captain::Conversation::ResponseBuilderJob.perform_later(
-        conversation,
-        expected_last_message_id: message.id
-      )
-    end
-
-    Captain::Conversation::ResponseBuilderJob
-      .set(wait: attachment_wait_time)
-      .perform_later(
-        conversation,
-        expected_last_message_id: message.id
-      )
+    job = Captain::Conversation::ResponseBuilderJob
+    job = job.set(wait: attachment_wait_time) unless attachment_wait_time.zero?
+    job.perform_later(conversation, expected_last_message_id: message.id)
   end
 
   def schedule_buffered_response(attachment_wait_time)
