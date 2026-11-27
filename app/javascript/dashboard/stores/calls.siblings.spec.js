@@ -89,6 +89,46 @@ describe('useCallsStore sibling legs of one physical call', () => {
       expect(store.calls).toEqual([]);
     });
 
+    it('accepts a +2s live redial with a standalone logical call key after Call 1 was claimed by another operator', async () => {
+      const store = useCallsStore();
+      store.addCall(keyed('beeline:janus:101:call-51098'));
+
+      await store.handleCallClaimed(
+        {
+          call_sid: 'beeline:janus:103:call-51099',
+          provider: 'beeline',
+          call_direction: 'inbound',
+          account_id: 1,
+          inbox_id: 5,
+          logical_call_key: 'janus-inbound:one-call',
+          related_call_sids: [
+            'beeline:janus:101:call-51098',
+            'beeline:janus:103:call-51099',
+          ],
+          claimed_by_user_id: 9,
+        },
+        7
+      );
+      expect(store.calls).toEqual([]);
+
+      vi.advanceTimersByTime(2000);
+      store.addCall(
+        ownLeg({
+          callSid: 'beeline:janus:101:call-redial-2s',
+          logicalCallKey: 'janus-inbound:redial-2s',
+          status: 'ringing',
+        })
+      );
+
+      expect(store.calls).toHaveLength(1);
+      expect(store.calls[0]).toMatchObject({
+        callSid: 'beeline:janus:101:call-redial-2s',
+        logicalCallKey: 'janus-inbound:redial-2s',
+        status: 'ringing',
+        isActive: false,
+      });
+    });
+
     it('removes every ringing card of the call when one leg ends', () => {
       const store = useCallsStore();
       store.addCall(keyed('beeline:janus:101:call-id-a'));

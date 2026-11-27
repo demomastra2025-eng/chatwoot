@@ -64,11 +64,12 @@ RSpec.shared_context 'with three Beeline operator browsers' do
     profile.update_browser_registration!(registered: true, registration_context: sip_presence_params(profile))
   end
 
-  def leg_params(profile, call_id, from: caller_number)
+  def leg_params(profile, call_id, from: caller_number, physical_call_id: nil)
     {
       inbox_id: channel.inbox.id, provider: leg_provider, call_ref: "#{leg_provider}:janus:#{profile.id}:#{call_id}@sbc.example.test",
-      from: "sip:#{from}@cloudpbx.beeline.kz", to: voice_phone_number
-    }.merge(sip_presence_params(profile))
+      from: "sip:#{from}@cloudpbx.beeline.kz", to: voice_phone_number,
+      physical_call_id: physical_call_id
+    }.compact.merge(sip_presence_params(profile))
   end
 
   # One login per operator: a second token would replace the first session.
@@ -78,8 +79,9 @@ RSpec.shared_context 'with three Beeline operator browsers' do
     auth_tokens[user.id] ||= user.create_new_auth_token
   end
 
-  def report_leg(profile, call_id, from: caller_number)
-    post incoming_path, params: leg_params(profile, call_id, from: from), headers: auth_headers(profile.user), as: :json
+  def report_leg(profile, call_id, from: caller_number, physical_call_id: nil)
+    post incoming_path, params: leg_params(profile, call_id, from: from, physical_call_id: physical_call_id),
+                        headers: auth_headers(profile.user), as: :json
     expect(response).to have_http_status(:ok), "leg #{call_id} was refused: #{response.body}"
   end
 

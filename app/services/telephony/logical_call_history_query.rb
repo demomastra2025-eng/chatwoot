@@ -2,6 +2,7 @@ class Telephony::LogicalCallHistoryQuery
   BATCH_SIZE = 200
   MAX_BATCH_SIZE = 10_000
   MAX_SQL_WINDOW_CLAUSES = 20
+  WINDOW_TIME_CONDITION = '(COALESCE(started_at, created_at) BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?)'.freeze
   CANONICAL_SIBLING_TIME_PADDING = 2.days
   CANONICAL_GROUP_KEY_PATHS = {
     history_group_ref: ['{history_handoff,group_ref}'],
@@ -138,21 +139,40 @@ class Telephony::LogicalCallHistoryQuery
   def query_window_siblings(inbound, windows, sessions_by_id)
     return [] if windows.empty?
 
-    base_scope = relation.where(
+    base_scope = sibling_window_base_scope(inbound, sessions_by_id)
+    return query_exact_window_siblings(base_scope, windows) if windows.size <= MAX_SQL_WINDOW_CLAUSES
+
+    query_spanning_window_siblings(base_scope, windows)
+  end
+
+  def sibling_window_base_scope(inbound, sessions_by_id)
+    relation.where(
       direction: 'inbound',
       provider: inbound.map(&:provider).uniq,
       inbox_id: inbound.map(&:inbox_id).uniq
     ).where.not(id: sessions_by_id.keys)
+  end
 
-    if windows.size <= MAX_SQL_WINDOW_CLAUSES
-      base_scope.where(windows.map { 'created_at BETWEEN ? AND ?' }.join(' OR '), *windows.flatten).to_a
-    else
-      min_from = windows.first[0]
-      max_to = windows.last[1]
-      base_scope.where(created_at: min_from..max_to).to_a.select do |session|
-        in_any_window?(session.created_at, windows)
-      end
+  def query_exact_window_siblings(base_scope, windows)
+    clauses = Array.new(windows.size, WINDOW_TIME_CONDITION).join(' OR ')
+    binds = windows.flat_map { |from, to| [from, to, from, to] }
+    base_scope.where(clauses, *binds).to_a
+  end
+
+  def query_spanning_window_siblings(base_scope, windows)
+    min_from = windows.first[0]
+    max_to = windows.last[1]
+    base_scope.where(WINDOW_TIME_CONDITION, min_from, max_to, min_from, max_to).to_a.select do |session|
+      session_in_any_window?(session, windows)
     end
+  end
+
+  def session_in_any_window?(session, windows)
+    in_any_window?(session_event_time(session), windows) || in_any_window?(session.answered_at, windows)
+  end
+
+  def session_event_time(session)
+    session.started_at || session.created_at
   end
 
   def in_any_window?(timestamp, windows)
@@ -169,9 +189,7 @@ class Telephony::LogicalCallHistoryQuery
     return [] if signatures.empty?
 
     timestamps = batch.filter_map(&:created_at)
-    time_range = if timestamps.any?
-                   (timestamps.min - CANONICAL_SIBLING_TIME_PADDING)..(timestamps.max + CANONICAL_SIBLING_TIME_PADDING)
-                 end
+    time_range = ((timestamps.min - CANONICAL_SIBLING_TIME_PADDING)..(timestamps.max + CANONICAL_SIBLING_TIME_PADDING) if timestamps.any?)
 
     scopes = signatures.group_by { |provider, inbox_id, key_type, _logical_key| [provider, inbox_id, key_type] }
     scoped_relations = scopes.map do |(provider, inbox_id, key_type), scoped_signatures|
@@ -212,9 +230,10 @@ class Telephony::LogicalCallHistoryQuery
 
   def sibling_windows(sessions)
     window = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
-    sessions.filter_map(&:created_at).sort.each_with_object([]) do |created_at, windows|
-      from = created_at - window
-      to = created_at + window
+    timestamps = sessions.flat_map { |session| [session_event_time(session), session.answered_at] }.compact.sort
+    timestamps.each_with_object([]) do |event_time, windows|
+      from = event_time - window
+      to = event_time + window
       if windows.any? && from <= windows.last[1]
         windows.last[1] = to
       else
@@ -261,6 +280,7 @@ class Telephony::LogicalCallHistoryQuery
     disjoint_set = sessions.to_h { |session| [session.id, session.id] }
     union_matching_logical_keys!(disjoint_set, sessions)
     union_parent_chains!(disjoint_set, sessions)
+    union_overlapping_answered_sibling_legs!(disjoint_set, sessions)
 
     sessions.group_by { |session| root_id(disjoint_set, session.id) }.values.map do |group_sessions|
       build_group(group_sessions)
@@ -282,8 +302,82 @@ class Telephony::LogicalCallHistoryQuery
     sessions_by_ref = sessions.index_by(&:external_call_ref)
     sessions.each do |session|
       parent = sessions_by_ref[session.logical_call_group_ref]
-      union!(disjoint_set, session.id, parent.id) if parent.present? && groupable_together?(session, parent)
+      next unless parent.present? && groupable_together?(session, parent)
+      next if Telephony::OverlappingSiblingReconciler.heuristically_reconciled?(parent)
+
+      union!(disjoint_set, session.id, parent.id)
     end
+  end
+
+  def union_overlapping_answered_sibling_legs!(disjoint_set, sessions)
+    answered_roots = answered_group_roots(disjoint_set, sessions)
+    id_context = build_overlap_id_context(disjoint_set, sessions)
+    overlap_buckets(sessions).each_value do |bucket|
+      answered_legs = bucket.select { |session| Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(session) }
+      next if answered_legs.empty?
+
+      union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, id_context)
+    end
+  end
+
+  def build_overlap_id_context(disjoint_set, sessions)
+    original_roots = sessions.to_h { |session| [session.id, root_id(disjoint_set, session.id)] }
+    {
+      original_roots: original_roots,
+      sessions_by_root: sessions.group_by { |session| original_roots.fetch(session.id) },
+      answered_ids_by_id: {}
+    }
+  end
+
+  def answered_group_roots(disjoint_set, sessions)
+    sessions.each_with_object(Set.new) do |session, roots|
+      roots.add(root_id(disjoint_set, session.id)) if session.answered_at.present?
+    end
+  end
+
+  def overlap_buckets(sessions)
+    sessions.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |session, buckets|
+      next unless Telephony::SiblingLegGrouping.applies?(provider: session.provider, direction: session.direction)
+
+      digits = Telephony::SiblingLegGrouping.phone_digits(session.from_number)
+      next if digits.blank?
+
+      buckets[[session.provider, session.inbox_id, digits]] << session
+    end
+  end
+
+  def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, id_context)
+    bucket.each do |candidate|
+      next unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(candidate)
+
+      candidate_root = root_id(disjoint_set, candidate.id)
+      next if answered_roots.include?(candidate_root)
+
+      match = find_matching_answered_leg(candidate, answered_legs, id_context)
+      next if match.blank?
+
+      merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots)
+    end
+  end
+
+  def find_matching_answered_leg(candidate, answered_legs, id_context)
+    candidate_ids = confirmed_ids_for_session(candidate, id_context)
+    answered_legs.find do |answered|
+      answered_ids = id_context[:answered_ids_by_id][answered.id] ||= confirmed_ids_for_session(answered, id_context)
+      Telephony::OverlappingAnsweredSiblingMatcher.match?(
+        candidate, answered, candidate_group_ids: candidate_ids, answered_group_ids: answered_ids
+      )
+    end
+  end
+
+  def confirmed_ids_for_session(session, id_context)
+    group_sessions = id_context[:sessions_by_root].fetch(id_context[:original_roots].fetch(session.id), [session])
+    Telephony::OverlappingAnsweredSiblingMatcher.confirmed_group_physical_call_ids(group_sessions, owner: session)
+  end
+
+  def merge_overlapping_sibling_roots!(disjoint_set, candidate, match, answered_roots)
+    union!(disjoint_set, candidate.id, match.id)
+    answered_roots.add(root_id(disjoint_set, candidate.id))
   end
 
   def build_group(sessions)

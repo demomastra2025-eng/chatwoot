@@ -76,13 +76,14 @@ RSpec.describe 'Sipuni broadcast claims', type: :request do
     expect(local.reload.status).to eq('ringing')
   end
 
-  it 'keeps simultaneous callers separate and closes a late sibling without a missed call' do
+  it 'keeps simultaneous callers separate and closes a confirmed late sibling without a missed call' do
+    root.update!(metadata: root.metadata.deep_merge('metadata' => { 'physical_call_id' => 'sipuni-phys-1' }))
     report_leg(profiles[2], 'other-caller', from: '+70000000002')
     other = leg_session(profiles[2], 'other-caller')
     expect(logical_key(other)).not_to eq(logical_key(root))
     claim_root(operators[1])
     expect(response).to have_http_status(:ok)
-    report_leg(profiles[3], 'late')
+    report_leg(profiles[3], 'late', physical_call_id: 'sipuni-phys-1')
     expect(leg_session(profiles[3], 'late')).to have_attributes(status: 'no_answer', end_reason: 'answered_by_other_operator')
     expect(other.reload.status).to eq('ringing')
   end

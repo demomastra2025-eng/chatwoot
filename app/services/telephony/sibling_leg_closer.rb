@@ -46,7 +46,9 @@ class Telephony::SiblingLegCloser
     return [] unless answered_leg?
 
     Telephony::CallIntakeLock.with_lock(account_id: call_session.account_id, phone_number: call_session.from_number) do
-      open_sibling_legs.filter_map { |sibling| close_leg!(sibling) }
+      closed = open_sibling_legs.filter_map { |sibling| close_leg!(sibling) }
+      reconciled = reconcile_overlapping_closed_siblings!
+      (closed + reconciled).uniq(&:id)
     end
   end
 
@@ -73,6 +75,27 @@ class Telephony::SiblingLegCloser
 
   def open_sibling_legs
     call_session.logical_group_sessions.select { |leg| closable_leg?(leg) }
+  end
+
+  def reconcile_overlapping_closed_siblings!
+    return [] unless Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(call_session)
+
+    Telephony::OverlappingAnsweredSiblingMatcher.find_unanswered_for(call_session).filter_map do |sibling|
+      reconcile_closed_sibling!(sibling)
+    end
+  end
+
+  def reconcile_closed_sibling!(sibling)
+    changed = Telephony::CallSession.transaction(requires_new: true) do
+      Telephony::OverlappingSiblingReconciler.reconcile_leg!(sibling, call_session)
+    end
+    sibling.reload if changed
+  rescue StandardError => e
+    Rails.logger.warn(
+      "TELEPHONY_SIBLING_LEG_RECONCILE_FAILED call_ref=#{sibling.external_call_ref} " \
+      "account_id=#{sibling.account_id} error=#{e.class.name}: #{e.message}"
+    )
+    nil
   end
 
   def closable_leg?(leg)

@@ -206,6 +206,7 @@ class Telephony::EventsIngestionService
   def process_event!(account, event)
     call_session = nil
     linked_runtime_call_sessions = []
+    detached_redials = []
     immutable_ai_finalized_late_event = false
     terminal_late_non_terminal_event = false
     terminal_late_terminal_event = false
@@ -244,12 +245,14 @@ class Telephony::EventsIngestionService
 
         if terminal_late_terminal_event?(call_session)
           bind_sipuni_terminal_provider_sid!(call_session)
+          record_suppressed_terminal_report!(call_session)
           terminal_late_terminal_event = true
           event.update!(call_session: call_session, status: 'processed', processed_at: Time.current, error_message: nil)
           next
         end
 
         call_session = upsert_call_session!(call_session, account)
+        detached_redials = reconcile_late_overlapping_answered_sibling!(call_session)
         linked_runtime_call_sessions = reconcile_linked_runtime_call_sessions!(account, call_session)
         close_unanswered_beeline_sibling_legs!(call_session)
         event.update!(call_session: call_session, status: 'processed', processed_at: Time.current, error_message: nil)
@@ -275,6 +278,7 @@ class Telephony::EventsIngestionService
     end
     close_sibling_legs!(call_session) if call_session.present? && operator_answered_inbound_leg?(call_session)
     cancel_telegram_legs_if_terminal!(call_session) if call_session.present? && call_session.terminal?
+    Telephony::PostEndRedialDetacher.finalize!(detached_redials) if detached_redials.present?
     call_session
   end
 
@@ -349,6 +353,18 @@ class Telephony::EventsIngestionService
     status.present? && !terminal_status?(status)
   end
 
+  def record_suppressed_terminal_report!(call_session)
+    return if event_key.to_s.start_with?("#{Telephony::SiblingLegCloser::END_REASON}:")
+
+    Telephony::PostEndRedialDetacher.record_browser_terminal_report!(
+      call_session,
+      status: resolved_status,
+      reason: resolved_end_reason.presence || 'remote_hangup',
+      ended_at: resolved_ended_at || resolved_occurred_at || Time.current,
+      ended_by: resolved_ended_by.presence || 'caller'
+    )
+  end
+
   # Browser legs can finish before the provider reports the group's SID.
   def bind_sipuni_terminal_provider_sid!(call_session)
     return unless call_session.provider == 'sipuni' && call_session.provider_call_sid.blank?
@@ -421,6 +437,11 @@ class Telephony::EventsIngestionService
         failure = e
       end
       with_call_intake_lock(call_session, account) do
+        call_session.reload
+        if answered_by_other_operator_leg?(call_session)
+          skipped = true
+          next
+        end
         step.call do
           call_session = attach_duplicate_broadcast_branch_to_canonical_conversation!(call_session, account) || call_session
           call_session.reload
@@ -842,6 +863,26 @@ class Telephony::EventsIngestionService
 
     session.update_column(:provider_call_sid, nil) if session.provider_call_sid.present?
     winner
+  end
+
+  def reconcile_late_overlapping_answered_sibling!(call_session)
+    if Telephony::OverlappingAnsweredSiblingMatcher.answered_target?(call_session)
+      reconcile_overlapping_unanswered_siblings!(call_session)
+      return Telephony::PostEndRedialDetacher.detach!(call_session)
+    end
+
+    return [] if answered_by_other_operator_leg?(call_session)
+    return [] unless Telephony::OverlappingAnsweredSiblingMatcher.unanswered_candidate?(call_session)
+
+    owner = Telephony::OverlappingAnsweredSiblingMatcher.find_for(call_session)
+    Telephony::OverlappingSiblingReconciler.reconcile_leg!(call_session, owner) if owner.present?
+    []
+  end
+
+  def reconcile_overlapping_unanswered_siblings!(call_session)
+    Telephony::OverlappingAnsweredSiblingMatcher.find_unanswered_for(call_session).each do |sibling|
+      Telephony::OverlappingSiblingReconciler.reconcile_leg!(sibling, call_session)
+    end
   end
 
   def close_unanswered_beeline_sibling_legs!(call_session)
@@ -2111,7 +2152,7 @@ class Telephony::EventsIngestionService
     end
     data['data']['summary'] = call_session.summary if call_session.summary.present?
     data['data']['duration'] = call_session.duration_seconds if call_session.duration_seconds.present?
-    if Telephony::MissedCallCallbackTracker.unanswered_inbound_terminal?(call_session)
+    if Telephony::MissedCallCallbackTracker.pending_callback_for?(call_session)
       data['data']['waiting_for_callback'] = true
     elsif data['data'].key?('waiting_for_callback') && Telephony::MissedCallCallbackTracker.answered_call?(call_session)
       data['data']['waiting_for_callback'] = false

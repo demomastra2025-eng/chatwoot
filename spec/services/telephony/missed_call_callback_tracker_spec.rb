@@ -114,6 +114,68 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
       expect(described_class.waiting_for_callback?(conversation.reload)).to be(false)
     end
 
+    it 'does not mark waiting_for_callback for an ungrouped late ring-group leg overlapping an answered call (Case #977)' do
+      t0 = Time.zone.parse('2026-11-26 06:34:19 UTC')
+      answered_at = Time.zone.parse('2026-11-26 06:35:03.066 UTC')
+      Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:109:51099', direction: 'inbound',
+        status: 'in_progress', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: t0, started_at: t0, answered_at: answered_at,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-a' } }
+      )
+      late_leg = Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:111:51102', direction: 'inbound',
+        status: 'no_answer', end_reason: 'remote_hangup', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: answered_at + 0.807.seconds, started_at: answered_at + 0.807.seconds,
+        ended_at: answered_at + 0.923.seconds, duration_seconds: 0,
+        metadata: { 'metadata' => { 'logical_call_key' => 'janus-inbound:group-b' } }
+      )
+
+      expect(described_class.unanswered_inbound_terminal?(late_leg)).to be(false)
+      expect(described_class.sync_for_call_session!(late_leg)).to eq(:noop)
+      expect(described_class.waiting_for_callback?(conversation.reload)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+    end
+
+    it 'clears last_missed_call_ref, last_missed_call_at, and waiting_for_callback when a false missed leg is suppressed (QA R1 P1 #2)' do
+      false_missed = Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:111:false-missed-leg', direction: 'inbound',
+        status: 'no_answer', end_reason: 'remote_hangup', from_number: '+77015556677', to_number: '+77085012233',
+        ended_at: Time.current
+      )
+      described_class.mark_waiting_for_callback!(false_missed)
+      expect(conversation.reload.additional_attributes['last_missed_call_ref']).to eq('beeline:janus:111:false-missed-leg')
+
+      expect(described_class.clear_for_suppressed_missed_call!(false_missed)).to be(true)
+      conversation.reload
+      expect(described_class.waiting_for_callback?(conversation)).to be(false)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to be_nil
+      expect(conversation.additional_attributes['last_missed_call_at']).to be_nil
+    end
+
+    it 'leaves an unrelated earlier last_missed_call_ref untouched when suppressing another leg' do
+      conversation.update!(
+        custom_attributes: { 'waiting_for_callback' => true },
+        additional_attributes: {
+          'waiting_for_callback' => true,
+          'last_missed_call_ref' => 'beeline:janus:109:earlier-real-missed',
+          'last_missed_call_at' => 10.minutes.ago.iso8601
+        }
+      )
+      other_leg = Telephony::CallSession.create!(
+        account: account, inbox: voice_inbox, contact: contact, conversation: conversation,
+        provider: 'beeline', external_call_ref: 'beeline:janus:111:suppressed-other', direction: 'inbound',
+        status: 'no_answer', end_reason: 'remote_hangup', from_number: '+77015556677', to_number: '+77085012233',
+        ended_at: Time.current
+      )
+
+      expect(described_class.clear_for_suppressed_missed_call!(other_leg)).to be(false)
+      expect(conversation.reload.additional_attributes['last_missed_call_ref']).to eq('beeline:janus:109:earlier-real-missed')
+    end
+
     it 'clears waiting_for_callback across all conversations of the contact when an operator sends a non-private outgoing message, but ignores private notes and auto-followup messages' do
       conversation.update!(
         custom_attributes: { 'waiting_for_callback' => true },
@@ -279,6 +341,91 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
       described_class.sync_for_call_session!(session)
 
       expect([chat.reload.status, call.reload.status]).to eq(%w[open open])
+    end
+
+    it 'does not clear waiting_for_callback when a delayed completed event belongs to an earlier answered call (QA R2 P1 #1)' do
+      binding = voice_inbox.telephony_number_binding || create(:telephony_number_binding, account: account, inbox: voice_inbox, provider: 'beeline')
+      earlier_start = Time.zone.parse('2026-11-26 06:35:00 UTC')
+      earlier_answered = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'completed',
+        external_call_ref: 'beeline:janus:109:earlier-answered',
+        from_number: '+77015556677', to_number: '+77085012233',
+        started_at: earlier_start, answered_at: earlier_start + 2.seconds, ended_at: earlier_start + 10.seconds
+      )
+      newer_missed = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:111:newer-missed',
+        from_number: '+77015556677', to_number: '+77085012233',
+        started_at: earlier_start + 12.seconds, ended_at: earlier_start + 12.5.seconds
+      )
+      described_class.mark_waiting_for_callback!(newer_missed)
+
+      described_class.sync_for_call_session!(earlier_answered)
+
+      conversation.reload
+      expect(described_class.waiting_for_callback?(conversation)).to be(true)
+      expect(conversation.additional_attributes['last_missed_call_ref']).to eq(newer_missed.external_call_ref)
+    end
+
+    it 'treats a confirmed ID_2 leg ended 134ms before answered C as non-missed, while preserving different/blank IDs (QA R7 P1 #1)' do
+      binding = voice_inbox.telephony_number_binding || create(:telephony_number_binding, account: account, inbox: voice_inbox, provider: 'beeline')
+      base = Time.zone.parse('2026-11-26 06:35:44.066 UTC')
+      create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'in_progress',
+        external_call_ref: 'beeline:janus:202:r7-c', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.25.seconds, started_at: base + 2.25.seconds, answered_at: base + 2.35.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'native-sip-group:r7-tc', 'logical_call_group_ref' => 'beeline:janus:202:r7-c',
+                                    'physical_call_id' => 'phys-r7-tr-id2' } }
+      )
+      same_id_b = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:201:r7-b', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.seconds, started_at: base + 2.seconds, ended_at: base + 2.116.seconds,
+        metadata: { 'metadata' => { 'logical_call_key' => 'native-sip-group:r7-tb', 'logical_call_group_ref' => 'beeline:janus:201:r7-b',
+                                    'physical_call_id' => 'phys-r7-tr-id2' } }
+      )
+      blank_id_b = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:203:r7-blank', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.seconds, started_at: base + 2.seconds, ended_at: base + 2.116.seconds
+      )
+
+      expect(described_class.unanswered_inbound_terminal?(same_id_b)).to be(false)
+      expect(described_class.unanswered_inbound_terminal?(blank_id_b)).to be(true)
+    end
+
+    it 'does not re-open waiting_for_callback when a newer answered call already resolved the missed call (QA R8 callback safety)' do
+      binding = voice_inbox.telephony_number_binding || create(:telephony_number_binding, account: account, inbox: voice_inbox, provider: 'beeline')
+      base = Time.zone.parse('2026-11-26 06:35:00.000 UTC')
+      missed = create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'no_answer', end_reason: 'remote_hangup',
+        external_call_ref: 'beeline:janus:301:r8-missed', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 2.seconds, started_at: base + 2.seconds, ended_at: base + 2.5.seconds
+      )
+      create(
+        :telephony_call_session,
+        account: account, inbox: voice_inbox, number_binding: binding, conversation: conversation, contact: contact,
+        provider: 'beeline', direction: 'inbound', status: 'completed',
+        external_call_ref: 'beeline:janus:302:r8-newer-answered', from_number: '+77015556677', to_number: '+77085012233',
+        created_at: base + 10.seconds, started_at: base + 10.seconds, answered_at: base + 10.1.seconds, ended_at: base + 15.seconds
+      )
+
+      expect(described_class.resolved_by_newer_answered_call?(missed)).to be(true)
+      expect(described_class.pending_callback_for?(missed)).to be(false)
+      expect(described_class.sync_for_call_session!(missed)).to eq(:noop)
+      expect(described_class.waiting_for_callback?(conversation.reload)).to be(false)
     end
   end
 end

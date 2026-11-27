@@ -4233,4 +4233,91 @@ describe('useCallSession', () => {
     newReport.resolve(payload);
     await newIncoming;
   });
+
+  it('keeps a +2s live Beeline redial ringing with zero SIP decline and lets the operator answer it after Call 1 was claimed', async () => {
+    const call1Card = {
+      callSid: 'beeline:janus:80:call-51098',
+      provider: 'beeline',
+      callDirection: 'inbound',
+      status: 'ringing',
+      accountId: 1,
+      inboxId: 194,
+      sipProfileId: 80,
+      janusSessionKey: 'sip_profile:80',
+      logicalCallKey: 'janus-inbound:call-1',
+      fromNumber: '+77015556677',
+    };
+    const { session, send, store } = prepare(call1Card);
+    const call1Claimed = {
+      call_sid: 'beeline:janus:80:call-51098',
+      provider: 'beeline',
+      call_direction: 'inbound',
+      account_id: 1,
+      inbox_id: 194,
+      sip_profile_id: 80,
+      janus_session_key: 'sip_profile:80',
+      logical_call_key: 'janus-inbound:call-1',
+      related_call_sids: [
+        'beeline:janus:80:call-51098',
+        'beeline:janus:81:call-51099',
+      ],
+      claimed_by_user_id: 99,
+    };
+    await store.handleCallClaimed(call1Claimed, 7);
+    expect(store.calls).toEqual([]);
+
+    const redialEvent = {
+      provider: 'beeline',
+      inboxId: 194,
+      sipProfileId: 80,
+      sessionKey: 'sip_profile:80',
+      callRef: 'redial-2s-raw',
+      janusCallRef: 'redial-2s-raw',
+      from: '+77015556677',
+      registrationInstanceId: 'REG-2',
+      janusSessionId: 'REG-2-s',
+      janusHandleId: 'REG-2-h',
+    };
+    const redialPayload = {
+      call_ref: 'beeline:janus:80:call-redial-2s',
+      callSid: 'beeline:janus:80:call-redial-2s',
+      status: 'ringing',
+      provider: 'beeline',
+      direction: 'inbound',
+      inbox_id: 194,
+      sip_profile_id: 80,
+      janus_session_key: 'sip_profile:80',
+      janus_call_ref: 'redial-2s-raw',
+      logical_call_key: 'janus-inbound:redial-2s',
+      from_number: '+77015556677',
+      route_action: 'operator',
+    };
+    hasPendingIncomingCallMock.mockReturnValue(true);
+    reportBrowserSipIncomingMock.mockResolvedValueOnce(redialPayload);
+
+    await send('call:incoming', redialEvent);
+
+    expect(rejectClientCallMock).not.toHaveBeenCalled();
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({
+      callSid: 'beeline:janus:80:call-redial-2s',
+      logicalCallKey: 'janus-inbound:redial-2s',
+      status: 'ringing',
+      isActive: false,
+    });
+
+    VoiceAPI.claimIncomingCall.mockResolvedValueOnce(redialPayload);
+    joinClientCallMock.mockResolvedValueOnce({
+      answered: true,
+      provider: 'beeline',
+    });
+
+    await session.joinCall(store.calls[0]);
+
+    expect(VoiceAPI.claimIncomingCall).toHaveBeenCalledWith(
+      'beeline:janus:80:call-redial-2s'
+    );
+    expect(joinClientCallMock).toHaveBeenCalled();
+    expect(rejectClientCallMock).not.toHaveBeenCalled();
+  });
 });
