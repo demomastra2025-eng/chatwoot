@@ -34,7 +34,9 @@
 # canonical key of an outcome (stay_current, route_agent_<id>, council_<a>_<b>[_<c>], human_handoff, no_reply_needed, nobody) names
 # the decision in events and in the evaluation harness.
 class Captain::Runtime::DecisionRouter::Questions
-  CLINICAL = 'clinical_topic'
+  WORKSPACE_TOPIC = 'workspace_topic'
+  LEGACY_CLINICAL_TOPIC = 'clinical_topic'
+  CLINICAL = WORKSPACE_TOPIC
   MODE = 'route_mode'
   STAY = 'stay_current'
   ROUTE = 'route_agent'
@@ -123,7 +125,7 @@ class Captain::Runtime::DecisionRouter::Questions
   TEXT
 
   # confidence: the probability of the route_mode key that decided (nil when the model gave none).
-  Outcome = Struct.new(:kind, :agent_ids, :key, :confidence, :clinical_topic, keyword_init: true)
+  Outcome = Struct.new(:kind, :agent_ids, :key, :confidence, :in_scope, :clinical_topic, keyword_init: true)
 
   # mode: :full (a patient turn) or :singles (a council part that was not its owner's: one agent, staff or nobody, never a council).
   def self.build(snapshot, instructions:, mode: :full)
@@ -143,22 +145,28 @@ class Captain::Runtime::DecisionRouter::Questions
 
   def include_name(agent_id) = "#{INCLUDE_PREFIX}#{agent_id}"
   def agent_ids = @agents.map(&:id)
-  def names = [MODE, CLINICAL, *agent_ids.map { |id| include_name(id) }]
+  def names = [MODE, WORKSPACE_TOPIC, *agent_ids.map { |id| include_name(id) }]
   def size = names.size
 
   # { name => { criteria: { key => description }, instructions: } } in the order of the call.
   def to_h
-    questions = { MODE => { criteria: mode_criteria, instructions: @instructions }, CLINICAL => clinical_question }
+    questions = { MODE => { criteria: mode_criteria, instructions: @instructions }, WORKSPACE_TOPIC => workspace_topic_question }
     questions.merge(@agents.to_h do |agent|
       [include_name(agent.id), { criteria: include_criteria(agent), instructions: INCLUDE_INSTRUCTIONS }]
     end)
   end
 
-  def clinical_question
-    { criteria: { YES => 'Medicine, clinic services, doctors, appointments or contact with clinic staff.',
-                  NO => 'Purely unrelated topic, such as cooking, weather or programming; no clinic request.' },
-      instructions: 'Read the latest request with recent dialog. A clinical question without FAQ is still clinical.' }
+  def workspace_topic_question
+    { criteria: { YES => 'Request related to the business, services, topics of the listed workspace agents, or contact with staff ' \
+                         '(including complaints, escalations, emergencies, commercial/advertising inquiries, or explicit requests ' \
+                         'for a human/manager/operator).',
+                  NO => 'Purely unrelated off-topic chatter (such as weather, cooking recipes, riddles, trivia, or casual small talk) ' \
+                        'with no relevance to the workspace business or listed agents.' },
+      instructions: 'Read the latest request with recent dialog and the listed workspace agents. ' \
+                    'Answer yes if the request relates to the workspace business, any listed agent topic, or legitimate contact/escalation ' \
+                    'to staff, even if no FAQ covers it.' }
   end
+  alias clinical_question workspace_topic_question
 
   def mode_keys = mode_criteria.keys
 
@@ -167,13 +175,15 @@ class Captain::Runtime::DecisionRouter::Questions
   # key. nil only for a route_mode key this call does not offer (the endpoint answers with offered keys only).
   def resolve(answers)
     answers = answers.to_h.transform_keys(&:to_s)
-    @clinical_topic = (answers[CLINICAL].choice == YES if answers[CLINICAL])
+    yes = include_probabilities(answers)
+    @in_scope = resolve_in_scope(answers, yes)
     mode = top_mode(answers[MODE])
     resolver = RESOLVERS[mode]
-    outcome = resolve_mode(mode, resolver, answers)
+    outcome = resolve_mode(mode, resolver, yes)
     outcome&.tap do |item|
       item.confidence = probability(answers[MODE], mode)
-      item.clinical_topic = @clinical_topic
+      item.in_scope = @in_scope
+      item.clinical_topic = @in_scope
     end
   end
 
@@ -190,11 +200,20 @@ class Captain::Runtime::DecisionRouter::Questions
 
   private
 
-  def resolve_mode(mode, resolver, answers)
-    return unless resolver && mode_criteria.key?(mode)
-    return human_outcome({}) if full_human_available? && human_requested?
+  def resolve_in_scope(answers, yes)
+    return true if any_agent_included?(yes)
 
-    yes = include_probabilities(answers)
+    topic_answer = answers[WORKSPACE_TOPIC] || answers[LEGACY_CLINICAL_TOPIC]
+    topic_answer.choice == YES if topic_answer
+  end
+
+  def any_agent_included?(yes)
+    yes.values.any? { |prob| prob >= YES_PROBABILITY }
+  end
+
+  def resolve_mode(mode, resolver, yes)
+    return unless resolver && mode_criteria.key?(mode)
+    return human_outcome(yes) if full_human_available? && human_requested?
     return complaint_outcome(mode, yes) if full_human_available? && complaint_requested?
 
     send(resolver, yes)
@@ -210,13 +229,13 @@ class Captain::Runtime::DecisionRouter::Questions
 
   def nobody_outcome(_yes) = Outcome.new(kind: 'none', agent_ids: [], key: NOBODY)
 
-  # Staff take the turn only when the words say the patient asks for a person or complains (a refund, a legal matter), or when there is
+  # Staff take the turn only when the words say the user asks for a person or complains (a refund, a legal matter), or when there is
   # no agent to ask. The include answers of a human_handoff are all no by the instructions of the call, so they cannot tell whether an
   # agent fits: any other message goes to the agent with the highest include probability (the first message of a dialog asking for free
   # times for a child, a question about a booking), and that agent can still end with human_needed when only staff can answer. A
-  # council part keeps the model's word unless the topic is explicitly nonclinical.
+  # council part keeps the model's word unless the topic is explicitly off-topic.
   def human_outcome(yes)
-    return nonclinical_outcome(yes) if @clinical_topic == false
+    return off_topic_outcome(yes) if @in_scope == false
     return Outcome.new(kind: 'human', agent_ids: [], key: HUMAN) if direct_human_outcome?
 
     agent_outcome(likeliest_agent(yes))
@@ -226,7 +245,7 @@ class Captain::Runtime::DecisionRouter::Questions
     @mode != :full || human_requested? || complaint_requested? || agent_ids.empty?
   end
 
-  def nonclinical_outcome(yes)
+  def off_topic_outcome(yes)
     agent = likeliest_agent(yes)
     return nobody_outcome(yes) unless agent
     return nobody_outcome(yes) if @mode == :singles && yes[agent] < YES_PROBABILITY
@@ -235,11 +254,11 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   def human_requested?
-    @clinical_topic != false && Captain::PatientIntent.human_request?(@snapshot.latest_message)
+    @in_scope != false && Captain::PatientIntent.human_request?(@snapshot.latest_message)
   end
 
   def complaint_requested?
-    @clinical_topic != false && Captain::PatientIntent.complaint?(@snapshot.latest_message)
+    @in_scope != false && Captain::PatientIntent.complaint?(@snapshot.latest_message)
   end
 
   def complaint_outcome(mode, yes)

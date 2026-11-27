@@ -133,7 +133,8 @@ module Captain::Assistant::RoutingHelper
   def publish_routed(context, decision)
     return unless decision
 
-    context[:captain_clinical_topic] = decision.clinical_topic
+    context[:captain_in_scope] = decision.in_scope
+    context[:captain_clinical_topic] = decision.in_scope
     context[:routing_decision] = decision.to_event_payload
     Captain::Runtime::RoutingEvents.routed(context: context, decision: decision, from_agent_id: @routing_snapshot&.current_agent_id,
                                            routing_request_id: @routing_request_id)

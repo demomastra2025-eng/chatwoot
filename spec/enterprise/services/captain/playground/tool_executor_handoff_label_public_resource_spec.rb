@@ -171,6 +171,7 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
         {
           agent_session: agent_session,
           captain_v2_current_input: 'Строительство склада 5000 м2, земля в собственности, нужен NDA и поэтапная оплата',
+          captain_in_scope: true,
           captain_clinical_topic: true,
           captain_v2_current_tool_batch_id: 'batch-1',
           captain_v2_mutating_tool_calls_by_batch: {},
@@ -188,7 +189,7 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
       ]
       label_results = labels.map { |label_name| label_wrapper.call(label_name: label_name) }
       note_result = note_wrapper.call(note: 'Лид B2B: склад 5000 м2, участок в собственности, запросил NDA и поэтапную оплату.')
-      handoff_result = handoff_wrapper.call(reason: 'Qualified B2B warehouse lead', clinic_related: true)
+      handoff_result = handoff_wrapper.call(reason: 'Qualified B2B warehouse lead', in_scope: true)
       post_handoff_label = label_wrapper.call(label_name: 'тендер')
 
       all_results = [*label_results, note_result, handoff_result, post_handoff_label]
@@ -562,7 +563,7 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
       end
     end
 
-    it 'P2-10 & P2-11: deduplicates case-variant labels (VIP vs vip) and rejects clinic_related=false handoff in Playground' do
+    it 'P2-10 & P2-11: deduplicates case-variant labels (VIP vs vip) and rejects in_scope=false handoff in Playground' do
       create(:label, account: account, title: 'vip')
       session = Captain::Playground::Session.new(account: account, user: user, mode: 'workspace', isolated: true)
 
@@ -576,8 +577,8 @@ RSpec.describe Captain::Playground::ToolExecutor, :captain_live_rollout do
 
         ctx = playground_context(workspace)
         ctx.context[:captain_v2_current_input] = 'Решите задачку по физике'
-        denied_handoff = execute_sim(workspace, 'handoff', clinic_related: false, reason: 'Off-topic')
-        expect(denied_handoff).to include('success' => false, 'error' => 'Handoff requires a clinic-related request')
+        denied_handoff = execute_sim(workspace, 'handoff', in_scope: false, reason: 'Off-topic')
+        expect(denied_handoff).to include('success' => false, 'error' => 'Handoff requires a workspace-relevant request')
         expect(workspace.scenario.data.dig('conversation', 'status')).to eq('pending')
         expect(ctx.context[:pending_human_handoff]).to be_nil
         expect(ctx.context[Captain::Tools::HandoffTool::AUTHORIZED_CONTEXT_KEY]).to be_nil

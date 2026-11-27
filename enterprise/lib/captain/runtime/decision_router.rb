@@ -65,7 +65,7 @@ class Captain::Runtime::DecisionRouter
   # the chosen key of every question.
   Decision = Struct.new(
     :key, :kind, :agent_ids, :decided_by, :confidence, :answers, :chain_position, :criteria_count, :candidate_count, :first_message,
-    :chain_ms, :total_ms, :mode, :clinical_topic,
+    :chain_ms, :total_ms, :mode, :in_scope, :clinical_topic,
     keyword_init: true
   ) do
     def stay? = kind == 'stay'
@@ -121,7 +121,7 @@ class Captain::Runtime::DecisionRouter
     raise UnavailableError.new(reason: 'decision_unresolved', models_tried: [result.model]) unless outcome
 
     Decision.new(
-      key: outcome.key, kind: outcome.kind, clinical_topic: outcome.clinical_topic, agent_ids: outcome.agent_ids,
+      key: outcome.key, kind: outcome.kind, in_scope: outcome.in_scope, clinical_topic: outcome.in_scope, agent_ids: outcome.agent_ids,
       decided_by: result.model, confidence: outcome.confidence,
       answers: Questions.summary(result.answers.transform_values(&:choice)), chain_position: result.position,
       criteria_count: questions.size, candidate_count: snapshot.agents.size, first_message: snapshot.first_message?, mode: mode,

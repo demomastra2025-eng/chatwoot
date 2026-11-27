@@ -129,8 +129,8 @@ module Captain::Playground::ConversationTools
 
   def simulate_handoff
     context_hash = @context&.context.is_a?(Hash) ? @context.context : {}
-    clinic_related = @args.key?('clinic_related') ? @args['clinic_related'] : nil
-    return Captain::Tools::HandoffTool.clinical_refusal unless Captain::Tools::HandoffTool.clinical_eligible?(context_hash, clinic_related)
+    in_scope = handoff_in_scope_arg
+    return Captain::Tools::HandoffTool.off_topic_refusal unless Captain::Tools::HandoffTool.handoff_eligible?(context_hash, in_scope)
 
     @data['conversation']['status'] = 'open'
     reason = @args['reason'].presence
@@ -159,6 +159,13 @@ module Captain::Playground::ConversationTools
       end
     end
     { action: 'handoff', reason: @args['reason'], simulated: true, external_delivery: false }
+  end
+
+  def handoff_in_scope_arg
+    return @args['in_scope'] if @args.key?('in_scope')
+    return @args['clinic_related'] if @args.key?('clinic_related')
+
+    nil
   end
 
   def assign_conversation

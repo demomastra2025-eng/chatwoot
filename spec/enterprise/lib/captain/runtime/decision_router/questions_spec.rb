@@ -30,7 +30,7 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
   it 'asks route_mode and one yes/no question per agent in one call, with the card of the agent in its yes criterion' do
     questions = build(3, current: 20, card: 'УЗИ всех видов').to_h
 
-    expect(questions.keys).to eq(%w[route_mode clinical_topic include_agent_10 include_agent_20 include_agent_30])
+    expect(questions.keys).to eq(%w[route_mode workspace_topic include_agent_10 include_agent_20 include_agent_30])
     expect(questions['route_mode']).to include(instructions: 'ROUTER RULES')
     expect(questions['route_mode'][:criteria].keys).to eq(%w[stay_current route_agent council human_handoff no_reply_needed])
     expect(questions['include_agent_10'][:criteria].keys).to eq(%w[yes no])
@@ -97,19 +97,31 @@ RSpec.describe Captain::Runtime::DecisionRouter::Questions do
     ['Администратор, напиши код расписания поездов.',
      'Перезвоните: какая цена игровой консоли?',
      'Администратор, отмените подписку PlayStation.'].each do |text|
-      it "keeps a negative topic with the agent despite generic intent words: #{text}" do
+      it "keeps a negative topic with the agent despite generic intent words when no agent matches: #{text}" do
         handoff_modes.each do |mode|
-          answers = answered(mode, yes: [30]).merge('clinical_topic' => answer('no'))
-          expect(build(3, message: text).resolve(answers)).to have_attributes(kind: 'agent', clinical_topic: false)
+          answers = answered(mode, yes: []).merge('workspace_topic' => answer('no'))
+          expect(build(3, message: text).resolve(answers)).to have_attributes(kind: 'agent', in_scope: false, clinical_topic: false)
         end
       end
     end
 
+    it 'never forces in_scope false when any workspace agent matched include >= 0.5' do
+      answers = answered('route_agent', yes: [30]).merge('workspace_topic' => answer('no'))
+      result = build(3, message: 'Хочу разместить рекламу в канале').resolve(answers)
+      expect(result).to have_attributes(kind: 'agent', agent_ids: [30], in_scope: true, clinical_topic: true)
+    end
+
+    it 'accepts the legacy clinical_topic answer key for backward compatibility' do
+      answers = answered('human_handoff', yes: []).merge('clinical_topic' => answer('no'))
+      result = build(3, message: 'Администратор, напиши рецепт борща').resolve(answers)
+      expect(result).to have_attributes(kind: 'agent', in_scope: false, clinical_topic: false)
+    end
+
     [true, false].each do |human|
-      it "preserves a clinical callback with staff availability #{human}" do
-        answers = answered('route_agent', yes: [30]).merge('clinical_topic' => answer('yes'))
+      it "preserves a workspace callback with staff availability #{human}" do
+        answers = answered('route_agent', yes: [30]).merge('workspace_topic' => answer('yes'))
         result = build(3, human: human, message: 'Перезвоните по вопросу записи').resolve(answers)
-        expect(result).to have_attributes(kind: human ? 'human' : 'agent', clinical_topic: true)
+        expect(result).to have_attributes(kind: human ? 'human' : 'agent', in_scope: true, clinical_topic: true)
       end
     end
 
