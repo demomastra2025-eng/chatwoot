@@ -101,12 +101,18 @@ RSpec.describe Reminders::AppointmentProviderGuard do
   end
 
   context 'with an appointment_cancelled automation notification' do
+    let(:appointment) do
+      starts_at = 1.day.from_now
+      create(:scheduling_appointment, account: account, conversation: conversation, starts_at: starts_at, ends_at: starts_at + 30.minutes)
+    end
+    let(:guard) { described_class.new(reminder: reminder, phase: :delivery) }
     let(:command) do
       instance_double(
         Integrations::Medelement::ProviderCommand,
         id: 77,
         succeeded?: true,
         terminal?: true,
+        executed_at: nil,
         logical_status: 'succeeded',
         request_snapshot_valid?: true,
         confirmation_matches_request_snapshot?: true,
@@ -139,7 +145,6 @@ RSpec.describe Reminders::AppointmentProviderGuard do
     it 'allows delivery after the exact remove command succeeded' do
       expect(Integrations::Medelement::AppointmentFreshnessVerifier).not_to receive(:new)
 
-      guard = described_class.new(reminder: reminder, phase: :delivery)
       expect(guard.verify).to be_nil
       expect(guard.perform).to eq(described_class::CONTINUE)
 
@@ -162,16 +167,39 @@ RSpec.describe Reminders::AppointmentProviderGuard do
     end
 
     it 'defers when the current command binding is not visible yet' do
-      appointment.update!(
-        custom_attributes: appointment.custom_attributes.except(
-          Integrations::Medelement::AppointmentProviderStatus::CANCELLATION_COMMAND_ID_KEY
-        )
-      )
+      remove_command_binding
 
       expect(described_class.new(reminder: reminder, phase: :materialization).perform).to eq(described_class::STOP)
 
       expect(reminder.reload).to be_pending
       expect(reminder.last_error).to eq('provider_remove_command_missing')
+    end
+
+    it 'allows a new retry once the exact command appears' do
+      original_attributes = appointment.custom_attributes
+      remove_command_binding
+      expect(guard.perform).to eq(described_class::STOP)
+
+      appointment.update!(custom_attributes: original_attributes)
+      reminder.mark_processing!
+
+      expect(guard.perform).to eq(described_class::CONTINUE)
+      expect(reminder.reload).to be_processing
+    end
+
+    it 'cancels a command-backed notification at the TTL boundary' do
+      travel_to(reminder.created_at + 2.hours, with_usec: true) do
+        expect(guard.perform).to eq(described_class::STOP)
+      end
+
+      expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale')
+    end
+
+    it 'uses the confirmed removal time when a command-backed notification was created late' do
+      allow(command).to receive(:executed_at).and_return(3.hours.ago)
+
+      expect(guard.perform).to eq(described_class::STOP)
+      expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale')
     end
 
     it 'suppresses delivery after a terminal provider failure' do
@@ -201,6 +229,166 @@ RSpec.describe Reminders::AppointmentProviderGuard do
 
       expect(described_class.new(reminder: reminder, phase: :delivery).perform).to eq(described_class::CONTINUE)
       expect(Integrations::Medelement::ProviderCommand).not_to have_received(:find_by)
+    end
+
+    it 'cancels a local-only notification created after its cancellation window closed' do
+      appointment.update!(custom_attributes: appointment.custom_attributes.merge(
+        Integrations::Medelement::LocalCancellation::MARKER_KEY => { 'reception_code' => 'reception-1', 'at' => 3.hours.ago.iso8601 }
+      ))
+
+      expect(guard.perform).to eq(described_class::STOP)
+      expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale')
+      expect(Integrations::Medelement::ProviderCommand).not_to have_received(:find_by)
+    end
+
+    context 'without a remove command' do
+      before { remove_command_binding }
+
+      it 'allows a fresh cancellation confirmed by MedElement reconciliation' do
+        reconcile_missing_appointment(confirmed: true)
+
+        expect(guard.perform).to eq(described_class::CONTINUE)
+        expect(reminder.reload).to be_processing
+        expect(Integrations::Medelement::ProviderCommand).not_to have_received(:find_by)
+      end
+
+      it 'allows a fresh cancellation after two authoritative snapshots' do
+        2.times { reconcile_missing_appointment(confirmed: false) }
+
+        expect(appointment.reload.custom_attributes.dig('provider_status_audit', 'reason')).to eq('missing_from_two_authoritative_snapshots')
+        expect(guard.perform).to eq(described_class::CONTINUE)
+      end
+
+      it 'keeps an untrusted tombstone blocked' do
+        reconcile_missing_appointment(confirmed: true)
+        attributes = appointment.custom_attributes
+        attributes['provider_status_audit']['reason'] = 'preserved_local_cancellation'
+        appointment.update!(custom_attributes: attributes)
+
+        expect(guard.perform).to eq(described_class::STOP)
+        expect(reminder.reload).to have_attributes(status: 'pending', last_error: 'provider_remove_command_missing')
+      end
+
+      it 'cancels a stale tombstone even when reconciliation recently observed it again' do
+        travel_to(3.hours.ago) { reconcile_missing_appointment(confirmed: true) }
+        reconcile_missing_appointment(confirmed: true)
+
+        expect(guard.perform).to eq(described_class::STOP)
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale')
+      end
+
+      it 'cancels a recent tombstone for a visit that already started' do
+        starts_at = 1.minute.ago
+        appointment.update!(starts_at: starts_at, ends_at: starts_at + 30.minutes)
+        reconcile_missing_appointment(confirmed: true)
+
+        expect(guard.perform).to eq(described_class::STOP)
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale')
+      end
+
+      it 'cancels a stale pre-release retry before creating or queuing any message' do
+        travel_to(3.hours.ago) { reconcile_missing_appointment(confirmed: true) }
+        seed_pre_release_retry(created_at: 3.hours.ago)
+
+        execute_pre_release_retry
+
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale', processing_claim_token: nil)
+      end
+
+      it 'cancels a fresh pre-release retry even when a command has since appeared' do
+        reconcile_missing_appointment(confirmed: true)
+        seed_pre_release_retry(created_at: 10.minutes.ago)
+        appointment.update!(custom_attributes: { Integrations::Medelement::AppointmentProviderStatus::CANCELLATION_COMMAND_ID_KEY => command.id })
+
+        execute_pre_release_retry
+
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_previously_blocked')
+      end
+
+      it 'cancels a fresh pre-release tombstone retry even inside the TTL' do
+        reconcile_missing_appointment(confirmed: true)
+        seed_pre_release_retry(created_at: 10.minutes.ago)
+
+        execute_pre_release_retry
+
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_previously_blocked')
+      end
+
+      it 'fails a materialized cancellation notice before dispatch when its TTL expires' do
+        reconcile_missing_appointment(confirmed: true)
+        claim = reminder.mark_processing!
+        message = materialize_cancellation
+        reminder.complete!
+        expect(SendReplyJob).not_to receive(:perform_now)
+
+        travel 2.hours do
+          Reminders::DeliverMaterializedMessageJob.perform_now(reminder.id, message.id, claim)
+        end
+
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale', processing_claim_token: nil)
+        expect(message.reload).to have_attributes(status: 'failed', external_error: 'cancellation_notification_stale', source_id: nil)
+      end
+
+      it 'rechecks TTL at the outbound boundary for an already materialized notice' do
+        reconcile_missing_appointment(confirmed: true)
+        message = materialize_cancellation
+        expect(described_class.allow_current_delivery?(message)).to be(true)
+
+        travel 2.hours do
+          expect(described_class.allow_current_delivery?(message)).to be(false)
+        end
+
+        expect(reminder.reload).to have_attributes(status: 'cancelled', last_error: 'cancellation_notification_stale')
+        expect(message.reload).to have_attributes(status: 'failed', source_id: nil)
+      end
+    end
+
+    def remove_command_binding
+      appointment.update!(custom_attributes: appointment.custom_attributes.except(
+        Integrations::Medelement::AppointmentProviderStatus::CANCELLATION_COMMAND_ID_KEY
+      ))
+    end
+
+    def reconcile_missing_appointment(confirmed:)
+      Integrations::Medelement::MissingAppointmentReconciler.new(
+        appointment: appointment.reload, snapshot_version: appointment.updated_at, provider_removal_confirmed: confirmed
+      ).perform
+    end
+
+    def seed_pre_release_retry(created_at:)
+      reminder.update!(
+        created_at: created_at, status: :pending, last_error: 'provider_remove_command_missing',
+        metadata: reminder.metadata.merge(
+          described_class::METADATA_KEY => {
+            'phase' => 'materialization', 'status' => 'blocked',
+            'reason' => 'provider_remove_command_missing', 'checked_at' => Time.current.iso8601(6)
+          }
+        )
+      )
+    end
+
+    def execute_pre_release_retry
+      claim = reminder.mark_processing!
+      expect(reminder.last_error).to be_nil
+      expect(Reminders::DeliverMaterializedMessageJob).not_to receive(:perform_later)
+
+      expect do
+        Reminders::ExecuteReminderJob.perform_now(reminder.id, claim)
+      end.not_to change(Message.outgoing, :count)
+    end
+
+    def materialize_cancellation
+      message = create(
+        :message,
+        account: account,
+        inbox: conversation.inbox,
+        conversation: conversation,
+        message_type: :outgoing,
+        skip_send_reply: true,
+        additional_attributes: { 'touch_id' => reminder.id, described_class::START_SNAPSHOT_KEY => described_class.start_snapshot([appointment]) }
+      )
+      reminder.mark_delivery_materialized!(message.id)
+      message
     end
   end
 

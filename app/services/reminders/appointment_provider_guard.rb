@@ -5,6 +5,11 @@ class Reminders::AppointmentProviderGuard
   STOP = :stop
   RETRY_DELAY = 5.minutes
   METADATA_KEY = 'medelement_provider_freshness'.freeze
+  CANCELLATION_TTL = 2.hours
+  STALE_CANCELLATION_REASON = 'cancellation_notification_stale'.freeze
+  LEGACY_CANCELLATION_REASON = 'cancellation_notification_previously_blocked'.freeze
+  MISSING_CANCELLATION_COMMAND_REASON = 'provider_remove_command_missing'.freeze
+  CANCELLATION_POLICY_CHECKED_KEY = 'cancellation_notification_policy_checked'.freeze
 
   START_SNAPSHOT_KEY = 'appointment_start_snapshot'.freeze
   STALE_SNAPSHOT_REASON = 'appointment_changed_after_message_render'.freeze
@@ -143,22 +148,70 @@ class Reminders::AppointmentProviderGuard
     verification = cancellation_verification(appointment)
     return CONTINUE if verification.allowed?
 
-    verification.terminal? ? cancel!(verification) : defer!(verification)
+    verification.terminal? ? cancel!(verification, fail_materialized_delivery: true) : defer!(verification)
     STOP
   end
 
   def cancellation_verification(appointment)
     return cancellation_result('cancelled', 'cancellation_event_superseded') unless appointment.status == 'cancelled'
+
+    removed_at = provider_tombstone_removed_at(appointment)
+    return cancellation_result('cancelled', STALE_CANCELLATION_REASON) if cancellation_notification_expired?(appointment, removed_at)
+    return cancellation_result('cancelled', LEGACY_CANCELLATION_REASON) if previously_blocked_cancellation?
+
     # A local-only cancellation is final in OneLink by design (no MedElement removal will ever confirm it).
     return cancellation_result('fresh', 'medelement_local_only_cancellation') if Integrations::Medelement::LocalCancellation.marked?(appointment)
+    return cancellation_result('fresh', 'medelement_provider_tombstone') if removed_at
 
+    cancellation_command_verification(appointment)
+  end
+
+  def cancellation_command_verification(appointment)
     command = cancellation_command(appointment)
-    return cancellation_result('blocked', 'provider_remove_command_missing') if command.blank?
+    return cancellation_result('blocked', MISSING_CANCELLATION_COMMAND_REASON) if command.blank?
     return cancellation_result('cancelled', 'provider_remove_command_mismatch', command) unless trusted_cancellation_command?(command, appointment)
+    return cancellation_result('cancelled', STALE_CANCELLATION_REASON, command) if cancellation_expired?(command.executed_at)
     return cancellation_result('fresh', nil, command) if command.succeeded?
     return cancellation_result('blocked', "provider_command_#{command.logical_status}", command) unless command.terminal?
 
     cancellation_result('cancelled', "provider_command_#{command.logical_status}", command)
+  end
+
+  def cancellation_notification_expired?(appointment, removed_at)
+    return true if appointment.starts_at <= Time.current
+
+    marker = Integrations::Medelement::LocalCancellation.marker_attributes(appointment)
+    cancellation_expired?([reminder.created_at, removed_at, iso8601_time(marker['at'])].compact.min)
+  end
+
+  def cancellation_expired?(timestamp)
+    timestamp.present? && timestamp <= CANCELLATION_TTL.ago
+  end
+
+  def provider_tombstone_removed_at(appointment)
+    attributes = appointment.custom_attributes.to_h
+    audit = attributes['provider_status_audit']
+    return unless attributes['source_mode'] == 'provider_tombstone' && audit.is_a?(Hash)
+    return unless audit.values_at('source', 'status') == %w[medelement_missing_reconciliation cancelled]
+    return unless audit['reason'].in?(%w[provider_removed missing_from_two_authoritative_snapshots])
+
+    removed_at = iso8601_time(attributes['medelement_removed_at'])
+    removed_at if removed_at && removed_at <= Time.current
+  end
+
+  def iso8601_time(value)
+    Time.iso8601(value) if value.is_a?(String)
+  rescue ArgumentError
+    nil
+  end
+
+  def previously_blocked_cancellation?
+    check = reminder.metadata.to_h[METADATA_KEY]
+    check = {} unless check.is_a?(Hash)
+    # Claims clear last_error, but keep the prior verification. New deferrals can still wait for a command.
+    return false if check[CANCELLATION_POLICY_CHECKED_KEY] == true
+
+    reminder.last_error == MISSING_CANCELLATION_COMMAND_REASON || check['reason'] == MISSING_CANCELLATION_COMMAND_REASON
   end
 
   def cancellation_command(appointment)
@@ -195,19 +248,25 @@ class Reminders::AppointmentProviderGuard
     )
   end
 
-  def cancel!(verification)
+  def cancel!(verification, fail_materialized_delivery: false)
     reminder.with_lock do
       reminder.reload
       next unless guardable? || (reminder.failed? && materialized_message.present?)
 
-      reminder.update!(
-        status: :cancelled,
-        cancelled_at: Time.current,
+      fail_message!(materialized_message, verification.reason) if fail_materialized_delivery
+      cancelled_at = Time.current
+      # The runtime transition clears the claim without running metadata preservation or rematerializing the schedule.
+      # rubocop:disable Rails/SkipsModelValidations
+      reminder.update_columns(
+        status: Reminder.statuses.fetch('cancelled'),
+        cancelled_at: cancelled_at,
         completed_at: nil,
         processing_started_at: nil,
         last_error: verification.reason,
-        metadata: metadata(verification)
+        metadata: metadata(verification),
+        updated_at: cancelled_at
       )
+      # rubocop:enable Rails/SkipsModelValidations
     end
   end
 
@@ -265,7 +324,14 @@ class Reminders::AppointmentProviderGuard
     return STALE_SNAPSHOT_REASON if stale_start_snapshot?(snapshot, appointments)
 
     reminder.remindable = appointment
-    delivery_timing_error
+    cancellation_delivery_error(appointment) || delivery_timing_error
+  end
+
+  def cancellation_delivery_error(appointment)
+    return unless provider_cancellation_notification?(appointment)
+
+    verification = cancellation_verification(appointment)
+    verification.reason unless verification.allowed?
   end
 
   def delivery_state_error(message, snapshot)
@@ -287,7 +353,7 @@ class Reminders::AppointmentProviderGuard
   end
 
   def fail_message!(message, reason)
-    return if message.source_id.present? || message.read? || message.delivered?
+    return if message.nil? || message.source_id.present? || message.read? || message.delivered?
 
     message.update!(status: :failed, external_error: reason)
   end
@@ -329,7 +395,8 @@ class Reminders::AppointmentProviderGuard
         'reason' => verification.reason,
         'checked_at' => verification.checked_at.iso8601(6),
         'provider_command_id' => verification.command_id,
-        'provider_command_status' => verification.command_status
+        'provider_command_status' => verification.command_status,
+        CANCELLATION_POLICY_CHECKED_KEY => (true if verification.reason == MISSING_CANCELLATION_COMMAND_REASON)
       }.compact
     )
   end
