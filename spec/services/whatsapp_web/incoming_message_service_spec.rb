@@ -51,6 +51,19 @@ RSpec.describe WhatsappWeb::IncomingMessageService do
       expect(reply_message.content_attributes['in_reply_to_external_id']).to eq('ORIGINAL_MESSAGE_ID')
     end
 
+    [false, true].each do |outgoing_echo|
+      direction = outgoing_echo ? 'an external echo' : 'an incoming message'
+
+      it "keeps the quoted provider ID for #{direction} when the original has not arrived" do
+        params = base_payload.deep_merge(key: { fromMe: outgoing_echo }, contextInfo: { stanzaId: 'MISSING_ORIGINAL' })
+        described_class.new(inbox: inbox, params: params, outgoing_echo: outgoing_echo).perform
+
+        reply_message = conversation.messages.find_by!(source_id: 'REPLY_MESSAGE_ID')
+        expect(reply_message.content_attributes['in_reply_to_external_id']).to eq('MISSING_ORIGINAL')
+        expect(reply_message.content_attributes['in_reply_to']).to be_nil
+      end
+    end
+
     it 'maps nested message.contextInfo replies to in_reply_to' do
       params = base_payload.deep_merge(
         message: {

@@ -10,8 +10,17 @@ class Messages::InReplyToMessageBuilder
   private
 
   def set_in_reply_to_attribute
-    @message.content_attributes[:in_reply_to_external_id] = in_reply_to_message.try(:source_id)
-    @message.content_attributes[:in_reply_to] = in_reply_to_message.try(:id)
+    reply_to_message = in_reply_to_message
+    @message.content_attributes[:in_reply_to] = reply_to_message&.id
+    return if reply_to_message.nil? && preserve_whatsapp_web_reply_reference?
+
+    @message.content_attributes[:in_reply_to_external_id] = reply_to_message&.source_id
+  end
+
+  def preserve_whatsapp_web_reply_reference?
+    return false if @in_reply_to.present? || @message.source_id.blank? || !@message.inbox&.whatsapp_web?
+
+    @message.incoming? || (@message.sender_id.nil? && @message.content_attributes[:external_echo] == true)
   end
 
   def in_reply_to_message
