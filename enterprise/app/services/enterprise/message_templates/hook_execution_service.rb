@@ -130,9 +130,9 @@ module Enterprise::MessageTemplates::HookExecutionService
   # that came first wins.
   def handoff_without_captain_quota
     Rails.logger.info("[CAPTAIN][AutoReply] Handing conversation #{conversation.id} to people because Captain quota is used up")
-    conversation.bot_handoff!(actor: nil, source: 'system', fence: { last_message_id: message.id }) do
-      create_staff_handoff_note('Automatic reply is unavailable because the agent quota is exhausted.')
-    end
+    note = 'Automatic reply is unavailable because the agent quota is exhausted.'
+    conversation.bot_handoff!(actor: nil, source: 'system', fence: { last_message_id: message.id },
+                              audit: { handoff: { reason: note } }) { create_staff_handoff_note(note) }
   end
 
   def create_staff_handoff_note(content)

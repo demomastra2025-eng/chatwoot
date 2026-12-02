@@ -1072,7 +1072,10 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       with_response_persistence_lock(stage: 'failed_turn_handoff') do
         audit = outcome_reason_config.pending_transition_options(:handoff, explanation: provider_error_note_content).fetch(:audit)
         audit[:metadata][:outcome_run_facts] = @response['outcome_run_facts'] if @response['outcome_run_facts'].present?
-        @conversation.bot_handoff!(actor: response_assistant, source: 'system', fence: current_response_fence, audit: audit) do
+        @conversation.bot_handoff!(
+          actor: response_assistant, source: 'system', fence: current_response_fence,
+          audit: audit.merge(handoff: { reason: provider_error_note_content })
+        ) do
           create_failed_turn_notifications
         end
       end
@@ -1219,9 +1222,17 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
       next :already_completed if guard && !guard.call
 
       @conversation.bot_handoff!(
-        status_reason: status_reason, actor: response_assistant, source: source, fence: current_response_fence, audit: audit, &
+        status_reason: status_reason, actor: response_assistant, source: source, fence: current_response_fence,
+        audit: audit.merge(handoff: { source: handoff_webhook_source, reason: @response['handoff_reason'] }), &
       )
     end
+  end
+
+  def handoff_webhook_source
+    return 'tool' if v2_handoff_tool_fired?
+    return 'router' if routing_handoff?
+
+    'system'
   end
 
   def current_response_fence

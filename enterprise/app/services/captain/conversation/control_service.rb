@@ -168,7 +168,9 @@ class Captain::Conversation::ControlService
     with_locked_conversation_preserving_changes do
       persist_control_owner!
       with_control_owner_lock do
-        result = apply_handoff_under_lock(status_reason: status_reason, actor: actor, source: source, fence: fence, audit: audit, &callback)
+        result = apply_handoff_under_lock(
+          status_reason: status_reason, actor: actor, source: source, fence: fence, audit: audit, &callback
+        )
       end
     end
 
@@ -211,8 +213,17 @@ class Captain::Conversation::ControlService
     return :stale if handoff_stale?(fence)
     return :already_applied if handoff_already_applied?
 
-    apply_handoff_transition!(status_reason: status_reason, actor: actor, source: source, audit: audit)
+    event = Conversations::BotHandoff.new(conversation)
+    handoff = audit.to_h.with_indifferent_access.fetch(:handoff, {})
+    metadata = event.transition_metadata(
+      inbound_message_id: fence.to_h.with_indifferent_access[:last_message_id],
+      source: handoff.fetch(:source, 'system'), reason: handoff[:reason].presence || status_reason
+    )
+    handoff_audit = audit.to_h.with_indifferent_access.deep_merge(metadata: { bot_handoff: metadata })
+    apply_handoff_transition!(status_reason: status_reason, actor: actor, source: source, audit: handoff_audit)
+    generation = conversation.status_transitions.maximum(:id)
     yield if block_given?
+    event.dispatch_after_commit(generation)
     :applied
   end
 

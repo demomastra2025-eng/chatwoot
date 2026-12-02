@@ -182,8 +182,9 @@ class Captain::InboxPendingConversationsResolutionJob < ApplicationJob
   # System safety net, independent of the handoff tool: the note and open
   # transition happen once, under the same fence.
   def handoff_conversation(conversation, assistant, reason, fence)
-    result = conversation.bot_handoff!(actor: assistant, source: 'system', fence: fence) do
-      create_private_note(conversation, assistant, "Auto-handoff: #{reason.presence || 'completion could not be confirmed'}")
+    note = "Auto-handoff: #{reason.presence || 'completion could not be confirmed'}"
+    result = conversation.bot_handoff!(actor: assistant, source: 'system', fence: fence, audit: { handoff: { reason: note } }) do
+      create_private_note(conversation, assistant, note)
     end
     return unless result == :applied
 

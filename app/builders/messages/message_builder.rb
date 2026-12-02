@@ -7,10 +7,12 @@ class Messages::MessageBuilder
 
   attr_reader :message
 
-  def initialize(user, conversation, params, skip_send_reply: false, skip_delivery_policy: false)
+  # rubocop:disable Metrics/ParameterLists
+  def initialize(user, conversation, params, skip_send_reply: false, skip_delivery_policy: false, track_reply_enqueue: false)
     @params = params
     @skip_send_reply = skip_send_reply
     @skip_delivery_policy = skip_delivery_policy
+    @track_reply_enqueue = track_reply_enqueue
     @private = ActiveModel::Type::Boolean.new.cast(params[:private]) || false
     @conversation = conversation
     @user = user
@@ -23,6 +25,7 @@ class Messages::MessageBuilder
     @in_reply_to = content_attributes&.dig(:in_reply_to)
     @items = content_attributes&.dig(:items)
   end
+  # rubocop:enable Metrics/ParameterLists
 
   def perform
     validate_whatsapp_outbound_content!
@@ -30,6 +33,7 @@ class Messages::MessageBuilder
     @message = @conversation.messages.build(message_params)
     @message.preserve_waiting_since = preserve_waiting_since?
     @message.skip_send_reply = @skip_send_reply
+    @message.track_reply_enqueue = @track_reply_enqueue
     attach_ai_suggestion_identity!
     process_attachments
     process_emails

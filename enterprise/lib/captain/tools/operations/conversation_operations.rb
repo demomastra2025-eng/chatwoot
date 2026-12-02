@@ -191,7 +191,8 @@ class Captain::Tools::Operations::ConversationOperations < Captain::Tools::Opera
     conversation.bot_handoff!(
       status_reason: canonical_status_reason,
       actor: actor || assistant,
-      source: source
+      source: source,
+      audit: { handoff: { source: 'tool', reason: reason } }
     ) do
       yield 'handoff_note' if block_given?
       add_private_note(note: reason.presence || 'Conversation handed to staff for assistance.')

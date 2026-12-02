@@ -51,11 +51,10 @@ module Enterprise::Conversation
   end
 
   def bot_handoff!(status_reason: nil, actor: Current.user || Current.executed_by, source: 'system', fence: nil, audit: {}, &)
-    result = captain_control_service.handoff!(status_reason: status_reason, actor: actor, source: source, fence: fence, audit: audit, &)
-    if result == :applied
-      dispatcher_dispatch(::Conversation::CONVERSATION_BOT_HANDOFF)
-      Captain::ShadowTraining::ForcedCapture.call(self, reason: 'handoff')
-    end
+    result = captain_control_service.handoff!(
+      status_reason: status_reason, actor: actor, source: source, fence: fence, audit: audit, &
+    )
+    Captain::ShadowTraining::ForcedCapture.call(self, reason: 'handoff') if result == :applied
     result
   end
 

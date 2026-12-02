@@ -8,6 +8,23 @@ module SentryPatientSearchPrivacy
   end
 end
 
+module SentryWebhookJobPrivacy
+  def self.redact_arguments!(event)
+    sidekiq = event.contexts[:sidekiq] || event.contexts['sidekiq']
+    if sidekiq && (sidekiq['wrapped'] || sidekiq[:wrapped]) == 'WebhookJob'
+      sidekiq.delete('args')
+      sidekiq.delete(:args)
+      sidekiq.delete('jobstr')
+      sidekiq.delete(:jobstr)
+    end
+    if (event.extra[:active_job] || event.extra['active_job']) == 'WebhookJob'
+      event.extra.delete(:arguments)
+      event.extra.delete('arguments')
+    end
+    event
+  end
+end
+
 if ENV['SENTRY_DSN'].present?
   Sentry.init do |config|
     enable_transactions = ActiveModel::Type::Boolean.new.cast(ENV.fetch('ENABLE_SENTRY_TRANSACTIONS', nil))
@@ -35,9 +52,11 @@ if ENV['SENTRY_DSN'].present?
     end
     config.before_send = lambda do |event, _hint|
       SentryPatientSearchPrivacy.redact_request!(event)
+      SentryWebhookJobPrivacy.redact_arguments!(event)
     end
     config.before_send_transaction = lambda do |event, _hint|
       SentryPatientSearchPrivacy.redact_request!(event)
+      SentryWebhookJobPrivacy.redact_arguments!(event)
       event.spans.reject! do |span|
         values = [span[:description], span['description'], *span.fetch(:data, {}).to_h.values, *span.fetch('data', {}).to_h.values]
         values.any? { |value| value.to_s.include?(patient_lookup_path) }

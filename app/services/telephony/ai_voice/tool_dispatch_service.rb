@@ -627,7 +627,7 @@ class Telephony::AiVoice::ToolDispatchService
         ).handoff(reason: reason)
       else
         conversation.with_captain_activity_context(reason: reason, reason_type: :tool) do
-          conversation.bot_handoff!(source: 'captain')
+          conversation.bot_handoff!(source: 'captain', audit: { handoff: { source: 'tool', reason: reason } })
         end
       end
     end

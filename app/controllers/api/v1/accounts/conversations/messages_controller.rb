@@ -10,14 +10,16 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   end
 
   def index
+    return render_handoff_snapshot if params.key?(:handoff_generation)
+
     @messages = message_finder.perform
     @first_unread_message_id = first_unread_message_id if first_unread_cursor_requested?
   end
 
   def create
     user = Current.user || @resource
-    mb = Messages::MessageBuilder.new(user, @conversation, params)
-    @message = mb.perform
+    key = request.headers['Idempotency-Key']
+    @message = key.nil? ? build_message(user, params) : create_idempotent_reply(user, key)
   rescue StandardError => e
     render_could_not_create_error(e.message)
   end
@@ -97,6 +99,37 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
       Messages::StatusUpdateService.new(message, 'sent').perform
       message.update!(content_attributes: message.content_attributes.to_h.except('external_error'))
     end
+  end
+
+  def create_idempotent_reply(user, key)
+    unless key.match?(/\A[\w:-]{1,128}\z/) && params[:message_type].in?([nil, 'outgoing']) && !ActiveModel::Type::Boolean.new.cast(params[:private])
+      raise ArgumentError, 'Idempotency-Key is only supported for public outgoing messages and must be 1–128 characters'
+    end
+
+    echo_id = "rest-reply:#{Digest::SHA256.hexdigest(key)}"
+    reply = @conversation.with_lock do
+      @conversation.messages.outgoing.where(account_id: @conversation.account_id, sender: user, private: false)
+                   .find_by("messages.additional_attributes ->> 'echo_id' = ?", echo_id) ||
+        build_message(user, params.merge(echo_id: echo_id), track_reply_enqueue: true)
+    end
+    reply.enqueue_pending_reply!
+    reply
+  end
+
+  def build_message(user, message_params, track_reply_enqueue: false)
+    Messages::MessageBuilder.new(
+      user,
+      @conversation,
+      message_params,
+      track_reply_enqueue: track_reply_enqueue
+    ).perform
+  end
+
+  def render_handoff_snapshot
+    generation = params[:handoff_generation].to_s.to_i
+    after_id = params[:after].to_s.to_i
+    message_id = params[:handoff_message_id].to_s.to_i
+    render json: Conversations::BotHandoff.new(@conversation).snapshot(generation, after_id: after_id, message_id: message_id)
   end
 
   def message

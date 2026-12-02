@@ -22,6 +22,15 @@ class WebhookListener < BaseListener
     deliver_webhook_payloads(payload, inbox)
   end
 
+  def conversation_bot_handoff(event)
+    conversation = event.data[:conversation]
+    generation = event.data[:handoff_generation]
+    return if generation.blank?
+
+    payload = Conversations::BotHandoff.new(conversation).webhook_payload(generation)
+    deliver_account_webhooks(payload, conversation.account) if payload
+  end
+
   def message_created(event)
     message = extract_message_and_account(event)[0]
     inbox = message.inbox
@@ -113,7 +122,7 @@ class WebhookListener < BaseListener
       next unless webhook.subscriptions.include?(payload[:event])
 
       WebhookJob.perform_later(webhook.url, payload, :account_webhook,
-                               secret: webhook.secret,
+                               webhook_id: webhook.id,
                                delivery_id: SecureRandom.uuid)
     end
   end
@@ -123,7 +132,7 @@ class WebhookListener < BaseListener
     return if inbox.channel.webhook_url.blank?
 
     WebhookJob.perform_later(inbox.channel.webhook_url, payload, :api_inbox_webhook,
-                             secret: inbox.channel.secret, delivery_id: SecureRandom.uuid)
+                             webhook_id: inbox.channel_id, delivery_id: SecureRandom.uuid)
   end
 
   def deliver_webhook_payloads(payload, inbox)

@@ -33,7 +33,9 @@ class Conversations::EventDataPresenter < SimpleDelegator
 
   # Like #push_data but with message text normalized for external integrations (webhooks).
   def webhook_data
-    push_data.except(:last_reaction).merge(additional_attributes: external_additional_attributes, messages: webhook_push_messages)
+    push_data.except(:last_reaction).merge(
+      account_id: account_id, additional_attributes: external_additional_attributes, messages: webhook_push_messages
+    )
   end
 
   def external_push_data

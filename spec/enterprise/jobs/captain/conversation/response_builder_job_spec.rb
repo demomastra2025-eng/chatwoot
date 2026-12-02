@@ -766,6 +766,10 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
 
         expect(conversation.reload.status).to eq('open')
         expect(conversation.messages.where(private: true).pluck(:content)).to eq([described_class::FAILED_TURN_HANDOFF_NOTE])
+        expect(conversation.status_transitions.last.metadata.fetch('bot_handoff')).to include(
+          'source' => 'system', 'reason' => described_class::FAILED_TURN_HANDOFF_NOTE,
+          'anchor_inbound_message_id' => incoming.id
+        )
       end
 
       it 'still stops after a human took the conversation over' do
@@ -1322,6 +1326,9 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
 
       expect(conversation.reload.status).to eq('open')
       expect(conversation.messages.where(private: true).pluck(:content)).to include('Пациент просит живого сотрудника.')
+      expect(conversation.status_transitions.last.metadata.fetch('bot_handoff')).to include(
+        'source' => 'router', 'reason' => 'Пациент просит живого сотрудника.'
+      )
     end
 
     it 'does not take an unauthorized router handoff for one' do
@@ -1358,6 +1365,9 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
       public_message = change { conversation.messages.outgoing.where(private: false).count }.by(1)
       private_note = change { conversation.messages.outgoing.where(private: true).count }.by(1)
       expect { described_class.perform_now(conversation, assistant) }.to public_message.and(private_note)
+      expect(conversation.status_transitions.last.metadata.fetch('bot_handoff')).to include(
+        'source' => 'tool', 'reason' => 'Customer explicitly requested human assistance.'
+      )
 
       expect(conversation.reload.captain_handoff_applied_at).to be_present
       expect(conversation.messages.outgoing.where(private: true).sole.content).to eq('Customer explicitly requested human assistance.')

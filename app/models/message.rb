@@ -41,9 +41,8 @@
 
 class Message < ApplicationRecord
   CONVERSATION_UNREAD_COUNT_UNSET = Object.new.freeze
-  INTERNAL_RUNTIME_ATTRIBUTE_KEYS = %w[
-    captain_pending_handoff captain_handoff_token
-  ].freeze
+  DELIVERY_ENQUEUE_PENDING_KEY = 'delivery_enqueue_pending'.freeze
+  INTERNAL_RUNTIME_ATTRIBUTE_KEYS = (%w[captain_pending_handoff captain_handoff_token] + [DELIVERY_ENQUEUE_PENDING_KEY]).freeze
   INTERNAL_AI_ATTRIBUTE_KEYS = (%w[
     captain_trace captainTrace captain_ai_reply agent_name agentName
     reasoning native_reasoning structured_reasoning thinking
@@ -330,7 +329,7 @@ class Message < ApplicationRecord
   attr_accessor :echo_id
   # Transient flag used to skip waiting_since clearing for specific bot/system messages.
   attr_accessor :preserve_waiting_since
-  attr_accessor :skip_runtime_events, :skip_send_reply, :preserve_initial_pending_status
+  attr_accessor :skip_runtime_events, :skip_send_reply, :preserve_initial_pending_status, :track_reply_enqueue
   # Transient flag for an activity message about something that is not a change of the conversation (a label of the
   # person): it moves the last activity of the conversation but not its updated_at, see set_conversation_activity.
   attr_accessor :preserve_conversation_updated_at
@@ -407,6 +406,7 @@ class Message < ApplicationRecord
   before_create :activate_captain_human_control_for_human_response
   before_create :stamp_playground_delivery_policy
   before_create :mark_ai_usage_version
+  before_create :mark_reply_enqueue_pending, if: :track_reply_enqueue
   after_destroy :sync_conversation_last_reaction_on_destroy
   after_save :stage_sent_ai_usage
   after_save :sync_conversation_last_reaction
@@ -546,6 +546,7 @@ class Message < ApplicationRecord
   def webhook_data
     data = {
       account: account.webhook_data,
+      account_id: account_id,
       additional_attributes: external_additional_attributes,
       content_attributes: external_content_attributes,
       content_type: content_type,
@@ -782,6 +783,28 @@ class Message < ApplicationRecord
     data.present? && (data['type'] || data[:type]).to_s == 'ai_voice_transcript_turn'
   end
 
+  def verified_handoff_reply?
+    return false unless public_human_text_reply? && !automated_outbound_message?
+    return verified_handoff_user_delivery? if sender.is_a?(User)
+
+    sender_type.nil? && source_id.present? && status.in?(%w[delivered read]) &&
+      message_attributes_hash(content_attributes)['external_echo'].to_s == 'true'
+  end
+
+  def enqueue_pending_reply!
+    return unless delivery_enqueue_pending?
+
+    with_lock do
+      next unless delivery_enqueue_pending?
+
+      # New messages default to sent even before the queue accepts a job.
+      delivery_attempted = source_id.present? || status.in?(%w[delivered read failed])
+      raise ActiveJob::EnqueueError, 'Could not enqueue outbound reply' if !delivery_attempted && !enqueue_reply_job
+
+      update_columns(additional_attributes: additional_attributes.except(DELIVERY_ENQUEUE_PENDING_KEY)) # rubocop:disable Rails/SkipsModelValidations
+    end
+  end
+
   # A public outgoing message the system sends on its own: a touch (reminder, follow-up), an automation rule action or a
   # campaign message.
   def automated_outbound_message?
@@ -851,6 +874,11 @@ class Message < ApplicationRecord
 
     raw_data = parsed['data'] || parsed[:data]
     raw_data if raw_data.is_a?(Hash)
+  end
+
+  def verified_handoff_user_delivery?
+    # Some channels only report provider acceptance, and the web widget reads the committed message locally.
+    delivered? || read? || (sent? && (source_id.present? || inbox.web_widget?))
   end
 
   def prevent_message_flooding
@@ -1206,7 +1234,12 @@ class Message < ApplicationRecord
   def send_reply
     return unless outgoing?
     return if skip_send_reply
+    return enqueue_pending_reply! if track_reply_enqueue || delivery_enqueue_pending?
 
+    enqueue_reply_job
+  end
+
+  def enqueue_reply_job
     Outbound::PlaygroundDeliveryPolicy.ensure!(
       conversation: conversation,
       policy: Outbound::PlaygroundDeliveryPolicy.policy_for(conversation: conversation, message: self),
@@ -1218,6 +1251,16 @@ class Message < ApplicationRecord
     attachments.blank? ? ::SendReplyJob.perform_later(id) : ::SendReplyJob.set(wait: 2.seconds).perform_later(id)
   rescue Outbound::PlaygroundDeliveryPolicy::Blocked => e
     update_columns(status: Message.statuses.fetch('failed'), external_error: e.message) # rubocop:disable Rails/SkipsModelValidations
+  end
+
+  def mark_reply_enqueue_pending
+    return if !outgoing? || private? || skip_send_reply || runtime_events_suppressed?
+
+    self.additional_attributes = additional_attributes.to_h.merge(DELIVERY_ENQUEUE_PENDING_KEY => true)
+  end
+
+  def delivery_enqueue_pending?
+    additional_attributes.is_a?(Hash) && additional_attributes[DELIVERY_ENQUEUE_PENDING_KEY] == true
   end
 
   def stamp_playground_delivery_policy

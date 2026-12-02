@@ -74,6 +74,162 @@ RSpec.describe 'Conversation Messages API', type: :request do
         expect(conversation.messages.first.content).to eq(params[:content])
       end
 
+      it 'returns the first outgoing message and schedules one send when a reply POST is replayed' do
+        path = api_v1_account_conversation_messages_url(account_id: account.id, conversation_id: conversation.display_id)
+        headers = { 'Api-Access-Token' => agent.access_token.token, 'Idempotency-Key' => 'tg_reply:-123:456' }
+        body = { content: 'Synthetic reply', private: false }
+
+        expect do
+          post path, params: body, headers: headers, as: :json
+          expect(response).to have_http_status(:success)
+          first_id = response.parsed_body.fetch('id')
+          post path, params: body, headers: headers, as: :json
+          expect(response).to have_http_status(:success)
+          expect(response.parsed_body.fetch('id')).to eq(first_id)
+        end.to have_enqueued_job(SendReplyJob).exactly(:once)
+
+        expect(conversation.messages.outgoing.sole.content).to eq(body[:content])
+      end
+
+      context 'when delivery enqueue fails after commit' do
+        self.use_transactional_tests = false
+
+        let(:reply_path) { api_v1_account_conversation_messages_path(account_id: account.id, conversation_id: conversation.display_id) }
+        let(:reply_headers) { { 'Api-Access-Token' => agent.access_token.token, 'Idempotency-Key' => 'tg_reply:-123:456' } }
+        let(:reply_params) { { content: 'Synthetic reply', private: false } }
+
+        def post_reply
+          post reply_path, params: reply_params, headers: reply_headers, as: :json
+        end
+
+        def post_with_queue_failure(error_class)
+          adapter = SendReplyJob.queue_adapter
+          allow(adapter).to receive(:enqueue).and_wrap_original do |enqueue, job|
+            raise error_class, 'queue unavailable' if job.is_a?(SendReplyJob)
+
+            enqueue.call(job)
+          end
+
+          expect { post_reply }.not_to have_enqueued_job(SendReplyJob)
+          expect(response).to have_http_status(:unprocessable_content)
+          allow(adapter).to receive(:enqueue).and_call_original
+          conversation.messages.outgoing.sole
+        end
+
+        def start_reply_request(backend_pids)
+          path = reply_path
+          body = reply_params
+          headers = reply_headers
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do |connection|
+              backend_pids << Integer(connection.select_value('SELECT pg_backend_pid()'))
+              session = ActionDispatch::Integration::Session.new(Rails.application)
+              session.post(path, params: body, headers: headers, as: :json)
+              [session.response.status, session.response.parsed_body.fetch('id')]
+            end
+          end
+        end
+
+        def wait_for_reply_locks(backend_pids)
+          pids = Array.new(2) { backend_pids.pop }
+          sql = <<~SQL.squish
+            SELECT COUNT(*) FROM unnest(ARRAY[#{pids.join(',')}]) AS waiter(pid)
+            WHERE cardinality(pg_blocking_pids(pid)) > 0
+          SQL
+          sleep 0.02 until ActiveRecord::Base.connection.select_value(sql).to_i == pids.size
+        end
+
+        it 'recovers the committed message once and replays its ID on further requests', :aggregate_failures do
+          reply = post_with_queue_failure(RedisClient::CannotConnectError)
+          expect(reply.additional_attributes['delivery_enqueue_pending']).to be(true)
+          get reply_path, headers: reply_headers, as: :json
+          expect(response.parsed_body.fetch('payload').sole.fetch('additional_attributes')).not_to have_key('delivery_enqueue_pending')
+
+          expect { post_reply }.to have_enqueued_job(SendReplyJob).with(reply.id).exactly(:once)
+          expect(response).to have_http_status(:ok)
+          expect(response.parsed_body.fetch('id')).to eq(reply.id)
+          expect(reply.reload.additional_attributes).not_to have_key('delivery_enqueue_pending')
+
+          expect { post_reply }.not_to have_enqueued_job(SendReplyJob)
+          expect(response).to have_http_status(:ok)
+          expect(response.parsed_body.fetch('id')).to eq(reply.id)
+          expect(conversation.messages.outgoing.sole.id).to eq(reply.id)
+        end
+
+        it 'keeps one job when two retries contend for the pending message' do
+          # Active Job catches this adapter error and returns false from perform_later.
+          reply = post_with_queue_failure(ActiveJob::EnqueueError)
+          backend_pids = Queue.new
+          workers = []
+
+          expect do
+            reply.with_lock do
+              2.times { workers << start_reply_request(backend_pids) }
+              Timeout.timeout(10) { wait_for_reply_locks(backend_pids) }
+            end
+            expect(Timeout.timeout(10) { workers.map(&:value) }).to eq([[200, reply.id], [200, reply.id]])
+          end.to have_enqueued_job(SendReplyJob).with(reply.id).exactly(:once)
+
+          expect(conversation.messages.outgoing.sole.id).to eq(reply.id)
+        ensure
+          workers&.each { |worker| worker.join(10) }
+        end
+
+        it 'does not enqueue a pending reply that the provider already accepted' do
+          reply = post_with_queue_failure(RedisClient::CannotConnectError)
+          reply.update!(source_id: 'accepted-by-provider')
+
+          expect { post_reply }.not_to have_enqueued_job(SendReplyJob)
+          expect(response).to have_http_status(:ok)
+          expect(response.parsed_body.fetch('id')).to eq(reply.id)
+          expect(reply.reload.additional_attributes).not_to have_key('delivery_enqueue_pending')
+        end
+      end
+
+      it 'reuses the original public multipart message and its attachment when a reply is retried' do
+        path = api_v1_account_conversation_messages_url(account_id: account.id, conversation_id: conversation.display_id)
+        headers = { 'Api-Access-Token' => agent.access_token.token, 'Idempotency-Key' => 'tg_reply:-123:789' }
+
+        ids = Array.new(2) do
+          file = fixture_file_upload(Rails.root.join('spec/assets/avatar.png'), 'image/png')
+          post path, params: { content: 'Synthetic caption', private: 'false', attachments: [file] }, headers: headers
+          expect(response).to have_http_status(:success)
+          response.parsed_body.fetch('id')
+        end
+
+        reply = conversation.messages.outgoing.sole
+        expect(ids).to eq([reply.id, reply.id])
+        expect(reply).not_to be_private
+        expect(reply.attachments.sole.file).to be_attached
+        expect(SendReplyJob).to have_been_enqueued.with(reply.id).exactly(:once)
+      end
+
+      it 'scopes idempotent replies to the authenticated sender and the conversation' do
+        other = create(:user, account: account, role: :administrator)
+        other_conversation = create(:conversation, inbox: inbox, account: account)
+        key = 'tg_reply:-123:987'
+
+        ids = [[conversation, agent], [conversation, other], [other_conversation, agent]].map do |target, sender|
+          post api_v1_account_conversation_messages_url(account_id: account.id, conversation_id: target.display_id),
+               params: { content: 'Synthetic reply' },
+               headers: { 'Api-Access-Token' => sender.access_token.token, 'Idempotency-Key' => key }, as: :json
+          expect(response).to have_http_status(:success)
+          response.parsed_body.fetch('id')
+        end
+
+        expect(ids.uniq.length).to eq(3)
+      end
+
+      it 'rejects invalid idempotent requests before creating a message' do
+        path = api_v1_account_conversation_messages_url(account_id: account.id, conversation_id: conversation.display_id)
+        headers = { 'Api-Access-Token' => agent.access_token.token, 'Idempotency-Key' => 'key with whitespace' }
+
+        post path, params: { content: 'Synthetic reply' }, headers: headers, as: :json
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(conversation.messages).to be_empty
+      end
+
       it 'does not create the message' do
         params = { content: "#{'h' * 150 * 1000}a", private: true }
 

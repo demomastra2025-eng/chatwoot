@@ -9,6 +9,12 @@ RSpec.describe Webhook do
     it { is_expected.to belong_to(:account) }
   end
 
+  it 'supports handoff subscriptions alongside existing events' do
+    webhook = build(:webhook, account: create(:account), subscriptions: %w[message_created conversation_bot_handoff])
+
+    expect(webhook).to be_valid
+  end
+
   describe 'secret token' do
     let!(:account) { create(:account) }
 

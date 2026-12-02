@@ -1,6 +1,9 @@
 class SendReplyJob < ApplicationJob
   queue_as :outbound_messages
 
+  # Idempotent replies acknowledge the queue write while holding the message row lock.
+  self.enqueue_after_transaction_commit = :never
+
   retry_on Reminders::RetryableExecutionError, wait: 5.seconds, attempts: :unlimited
 
   CHANNEL_SERVICES = {
