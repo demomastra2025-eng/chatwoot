@@ -10,7 +10,7 @@ class RoomChannel < ApplicationCable::Channel
   end
 
   def update_presence
-    return if @impersonation_context && !refresh_impersonation_context!
+    return unless active_room_session?
 
     update_subscription
     broadcast_presence
@@ -52,11 +52,13 @@ class RoomChannel < ApplicationCable::Channel
   end
 
   def transmit_user_payload(payload)
+    return unless active_room_session?
+
     transmit(mask_payload_for_recipient(payload))
   end
 
   def transmit_support_payload(payload)
-    return unless refresh_impersonation_context!
+    return unless active_room_session?
 
     event = payload.respond_to?(:with_indifferent_access) ? payload.with_indifferent_access : {}
     data = event[:data]
@@ -102,14 +104,25 @@ class RoomChannel < ApplicationCable::Channel
       account_id: params[:account_id],
       pubsub_token: pubsub_token
     )
-    unless context && context['account_id'].to_s == @current_account&.id.to_s
-      stop_all_streams
-      reject
-      return false
-    end
+    return false unless context && context['account_id'].to_s == @current_account&.id.to_s
 
     @impersonation_context = context
     true
+  end
+
+  def active_room_session?
+    valid_context = @impersonation_context.nil? || refresh_impersonation_context!
+    return true if valid_context && active_multi_device_client?
+
+    stop_all_streams
+    reject
+    false
+  end
+
+  def active_multi_device_client?
+    return true unless @current_user.is_a?(User) && @current_user.multi_device_auth_allowed?
+
+    @current_user.class.find_by(id: @current_user.id)&.active_auth_client?(auth_client_id)
   end
 
   def update_subscription
@@ -146,8 +159,11 @@ class RoomChannel < ApplicationCable::Channel
       raise ActiveRecord::RecordNotFound unless @impersonation_context
     else
       user = User.find_by!(pubsub_token: pubsub_token, id: params[:user_id])
-      raise ActiveRecord::RecordNotFound unless user.active_auth_client?(auth_client_id)
     end
+
+    return user if @impersonation_context && !user.multi_device_auth_allowed?
+
+    raise ActiveRecord::RecordNotFound unless user.active_auth_client?(auth_client_id)
 
     user
   end

@@ -26,6 +26,11 @@ class DeviseOverrides::SessionsController < DeviseTokenAuth::SessionsController
   end
 
   def destroy
+    if @resource&.multi_device_auth_allowed?
+      SuperAdmin::ImpersonationService.revoke!(@token.client)
+      return @resource.with_lock { super }
+    end
+
     current_client_id = request.headers[DeviseTokenAuth.headers_names[:client]]
     SuperAdmin::ImpersonationService.revoke!(current_client_id)
 
@@ -86,26 +91,29 @@ class DeviseOverrides::SessionsController < DeviseTokenAuth::SessionsController
     return false if @impersonation_grant_attempt && (@resource.blank? || @impersonation_grant.blank?)
 
     if @impersonation_grant_attempt
-      return false unless SuperAdmin::ImpersonationService.consume_grant!(
-        user: @resource, token: params[:sso_auth_token], grant: @impersonation_grant
-      )
-
-      @token = @resource.create_token(
-        client: @impersonation_grant['client_id'],
-        lifespan: SuperAdmin::ImpersonationService::SESSION_TTL.to_i
-      )
-      @impersonation_context = SuperAdmin::ImpersonationService.context_for_request(
-        @impersonation_grant['client_id'], target_user_id: @resource.id
-      )
-      return false unless @impersonation_context
+      return false unless authenticate_impersonation_grant
     else
-      @token = @resource.create_token
+      create_and_assign_token
     end
-    @resource.save!
 
     sign_in(:user, @resource, store: false, bypass: false)
     @resource.invalidate_sso_auth_token(params[:sso_auth_token])
     true
+  end
+
+  def authenticate_impersonation_grant
+    return false unless SuperAdmin::ImpersonationService.consume_grant!(
+      user: @resource, token: params[:sso_auth_token], grant: @impersonation_grant
+    )
+
+    client_id = @impersonation_grant['client_id']
+    @impersonation_context = SuperAdmin::ImpersonationService.context_for_request(client_id, target_user_id: @resource.id)
+    return false unless @impersonation_context
+
+    @resource.with_lock do
+      @token = @resource.create_token(client: client_id, lifespan: SuperAdmin::ImpersonationService::SESSION_TTL.to_i)
+      @resource.save!
+    end
   end
 
   def process_sso_auth_token
@@ -153,8 +161,7 @@ class DeviseOverrides::SessionsController < DeviseTokenAuth::SessionsController
 
   def sign_in_mfa_user(user)
     @resource = user
-    @token = @resource.create_token
-    @resource.save!
+    create_and_assign_token
 
     sign_in(:user, @resource, store: false, bypass: false)
     render_create_success

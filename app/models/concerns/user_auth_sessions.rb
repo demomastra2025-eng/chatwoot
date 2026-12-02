@@ -13,6 +13,10 @@ module UserAuthSessions
     AUTH_DEVICE_WEB_MOBILE => :active_web_mobile_auth_client_set_at
   }.freeze
 
+  def multi_device_auth_allowed?
+    false
+  end
+
   def active_auth_client?(client_id)
     client_id.to_s.present? && active_auth_client_ids.include?(client_id.to_s)
   end
