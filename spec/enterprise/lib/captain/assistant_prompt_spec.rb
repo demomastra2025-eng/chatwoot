@@ -397,6 +397,38 @@ RSpec.describe Captain::AssistantPrompt do
     end
   end
 
+  describe 'disabled IIN collection without human handoff' do
+    def render_stable(reply_suggestion_mode:, human_handoff_enabled:, council_part: false)
+      account.update!(custom_attributes: account.custom_attributes.to_h.merge('ai_disable_iin_collection' => true))
+      vars = described_class.new(
+        assistant: assistant, context: context, state: {}, prompt_state: {},
+        suggestion: reply_suggestion_mode, part: council_part
+      ).variables
+      template_variables = vars.merge(
+        reply_suggestion_mode: reply_suggestion_mode, council_part: council_part, prompt_section: 'stable',
+        faq_enabled: false, human_handoff_enabled: human_handoff_enabled
+      )
+      Captain::PromptRenderer.render('assistant', template_variables.with_indifferent_access)
+    end
+
+    it 'tells a live agent without handoff that chat cannot complete the action and to suggest contacting the clinic' do
+      rendered = render_stable(reply_suggestion_mode: false, human_handoff_enabled: false)
+
+      expect(rendered).to include('say that this action is not available through chat and suggest contacting the clinic.')
+      expect(rendered).not_to include('staff will handle it', 'handoff rule below')
+    end
+
+    it 'preserves the handoff and reply-suggestion branches when IIN collection is disabled' do
+      live_with_handoff = render_stable(reply_suggestion_mode: false, human_handoff_enabled: true)
+      suggestion = render_stable(reply_suggestion_mode: true, human_handoff_enabled: false)
+      council = render_stable(reply_suggestion_mode: true, human_handoff_enabled: false, council_part: true)
+
+      expect(live_with_handoff).to include('when a request cannot be completed without one, hand the request to staff by the handoff rule below.')
+      expect(suggestion).to include('when a request cannot be completed without one, hand the request to staff.')
+      expect(council).to include('when a request cannot be completed without one, hand the request to staff.')
+    end
+  end
+
   it 'never changes the run state it reads' do
     state = { runtime_clock: clock, prompt_context: { contact: contact } }
     before = Marshal.load(Marshal.dump(state))

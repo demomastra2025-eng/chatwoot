@@ -53,6 +53,25 @@ RSpec.describe Captain::ReplySuggestion::DraftClaims do
     expect(check(captain_v2_completed_tool_results: [{ tool_name: 'list_my_appointments', success: true }])).to eq(:done)
   end
 
+  it 'does not let a non-appointment approval card or CRM mutation confirm an appointment claim' do
+    completed_answer.probabilities = { 'done' => 0.9 }
+    expect(check(captain_suggestion_pending_actions: [{ tool_name: 'create_task', status: 'pending' }])).to eq(:done)
+    expect(check(captain_suggestion_pending_actions: [{ tool_name: 'create_deal', status: 'pending_operator_approval' }])).to eq(:done)
+    expect(check(captain_suggestion_pending_actions: [{ status: 'pending' }])).to eq(:done)
+    expect(check(captain_v2_completed_tool_results: [{ tool_name: 'create_task', success: true }])).to eq(:done)
+    expect(check(captain_v2_completed_tool_results: [{ tool_name: 'create_deal', success: true }])).to eq(:done)
+    expect(check(captain_v2_completed_tool_results: [{ tool_name: 'update_contact', success: true }])).to eq(:done)
+  end
+
+  it 'accepts a pending or completed appointment mutation including namespaced tool names' do
+    completed_answer.probabilities = { 'done' => 0.9 }
+    expect(check(captain_suggestion_pending_actions: [{ tool_name: 'create_appointment', status: 'pending' }])).to eq(:allowed)
+    expect(check(captain_suggestion_pending_actions: [{ tool_name: 'scheduling__update_appointment', status: 'pending_operator_approval' }]))
+      .to eq(:allowed)
+    expect(check(captain_v2_completed_tool_results: [{ tool_name: 'scheduling__create_appointment', success: true }])).to eq(:allowed)
+    expect(check(captain_suggestion_pending_actions: [{ tool_name: 'create_appointment', status: 'rejected' }])).to eq(:done)
+  end
+
   it 'blocks a false no-appointment claim using this patient future preload' do
     denial_answer.probabilities = { 'no_appointment' => 0.9 }
     appointment = { date: 2.days.from_now.strftime('%d.%m.%Y'), time: '13:30', status: 'scheduled', own: true }

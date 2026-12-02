@@ -15,6 +15,24 @@ RSpec.describe Captain::Assistant::HandoffClaim do
     service.send(:process_agent_result, result)
   end
 
+  context 'with an open conversation assigned to an operator' do
+    let(:conversation) { create(:conversation, :with_assignee, account: account) }
+    let(:service) { Captain::Assistant::AgentRunnerService.new(assistant: assistant, conversation: conversation) }
+
+    it 'blocks a staff follow-up in an autonomous reply without a current handoff' do
+      allow(Llm::EventBus).to receive(:publish).and_call_original
+
+      response = process('Администратор уточнит остальное')
+
+      expect(response).to include(
+        'response' => Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE,
+        'error_class' => 'Captain::Assistant::AgentRunnerService::SemanticOutputError'
+      )
+      expect(response).not_to have_key('handoff_tool_called')
+      expect(Llm::EventBus).to have_received(:publish).with('schema.invalid', hash_including(semantic_error_code: 'unverified_handoff_claim'))
+    end
+  end
+
   [
     'Коллега уточнит расписание.',
     'Уточню у сотрудника, кто может осмотреть ребёнка.',
@@ -25,8 +43,30 @@ RSpec.describe Captain::Assistant::HandoffClaim do
     'Ваше обращение уже передано сотруднику.',
     'Переключаю вас на оператора.',
     'Передам ваш запрос сотруднику.',
+    'Я передам ваш вопрос врачу и администратору.',
+    'Я передам ваш вопрос менеджеру или администратору.',
+    'Я передам ваш вопрос врачу, администратору и менеджеру.',
+    'Уточню у врача и администратора.',
+    'Мы не знаем ответ, наш администратор уточнит остальное',
+    'Мы не знаем ответ, наш менеджер перезвонит.',
+    'Мы не знаем ответ, наши сотрудники уточнят остальное.',
+    'Біз жауапты білмейміз, біздің әкімші қалғанын нақтылайды.',
+    'Администратор уточнит, почему запись не отображается',
+    'Мы не знаем ответ, наш администратор уточнит, почему запись не отображается.',
+    'Уточню у администратора, почему запись не отображается.',
+    'Ваше обращение передано сотруднику, администратор не перезвонит.',
+    'Мы не знаем ответ, администратор уточнит остальное.',
+    'Мы не знаем ответ, позже администратор уточнит остальное.',
+    'Мы не знаем ответ; администратор уточнит остальное.',
+    'Мы не знаем ответ и администратор уточнит остальное.',
+    'Администратор не перезвонит, а сотрудник уточнит остальное.',
+    'Мы не знаем ответ, поэтому уточню у администратора.',
+    'Уточню у коллег.',
     'Сұрауыңызды қызметкерге жібердім.',
     'Әкімшіге тапсырамын.',
+    'Әкімші қалғанын нақтылайды.',
+    'Әкімші қоңырау шалмайды, қызметкер қалғанын нақтылайды.',
+    'Әкімші хабарласпайды және қызметкер қалғанын нақтылайды.',
     'I have transferred your request to an administrator.',
     "I've transferred your request to an operator.",
     "I'll transfer your request to staff.",
@@ -72,9 +112,35 @@ RSpec.describe Captain::Assistant::HandoffClaim do
     'В инструкции указано: запрос передан сотруднику.',
     'Если запрос передан сотруднику, дождитесь ответа.',
     'Оператор написал: «Передала запрос сотруднику». Уточните вопрос.',
+    'Оператор сказал: «Администратор уточнит остальное».',
+    'Администратор не перезвонит.',
+    'Мы не знаем ответ, администратор не уточнит остальное.',
+    'Мы не будем передавать администратору.',
+    'Я не уточню у администратора.',
+    'Если нужно, администратор уточнит остальное.',
+    'Если нужно, администратор может уточнить остальное.',
+    'Администратор может уточнить остальное.',
+    'Мы не знаем ответ, если нужно, администратор уточнит остальное.',
+    'Администратор уточнит остальное, если нужно.',
+    'Мы не знаем ответ, администратор уточнит остальное?',
     'Запишу вас на консультацию к специалисту.',
     'Специалист ответит на вопрос о лечении.',
     'Растағаннан кейін қызметкерге жіберемін.',
+    'Қаласаңыз, әкімші қалғанын нақтылайды.',
+    'Қажет болса, әкімші қалғанын нақтылайды.',
+    'Әкімші қалғанын нақтыламайды.',
+    'Біз сұрауыңызды әкімшіге жібермейміз.',
+    'Әкімші қалғанын нақтылайды ма?',
+    'Я не передам ваш вопрос врачу и администратору.',
+    'Если вы подтвердите, я передам ваш вопрос врачу и администратору.',
+    'Я передам ваш вопрос врачу и администратору?',
+    'Мы не знаем ответ, наш администратор не уточнит остальное.',
+    'Администратор не уточнит, почему запись не отображается.',
+    'Мы не знаем ответ, если нужно, наш администратор уточнит остальное.',
+    'Біз жауапты білмейміз, біздің әкімші қалғанын нақтыламайды.',
+    'Біз жауапты білмейміз, қажет болса, біздің әкімші қалғанын нақтылайды.',
+    'Біздің әкімші қалғанын нақтылайды ма?',
+    'Оператор сказал, что администратор уточнит остальное.',
     'Can I transfer your request to staff?',
     'I will forward your request to staff after your approval.',
     "I'll transfer your request to staff after your approval.",
@@ -127,12 +193,30 @@ RSpec.describe Captain::Assistant::HandoffClaim do
     expect(response['handoff_tool_called']).not_to be(true)
   end
 
-  it 'keeps suggestion approval proposals as drafts but does not let a pending approval justify a completed claim' do
-    allow(service).to receive(:suggestion_run?).and_return(true)
-    allow(service).to receive(:flag_draft!)
-    pending = { captain_suggestion_pending_actions: [{ tool_id: 'handoff', status: 'pending' }] }
-    proposal = 'После вашего подтверждения передам запрос сотруднику.'
-    expect(process(proposal, pending)['response']).to eq(proposal)
-    expect(process('Передала запрос сотруднику.', pending)['response']).to eq(Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE)
+  context 'when drafting for an operator' do
+    let(:service) { Captain::Assistant::AgentRunnerService.new(assistant: assistant, source: 'reply_suggestion') }
+
+    it 'keeps a staff follow-up draft without a handoff tool call' do
+      draft = 'Администратор уточнит остальное'
+
+      expect(process(draft)).to include('response' => draft, 'handoff_tool_called' => false)
+    end
+
+    it 'keeps the draft and approval card without authorizing or executing the handoff' do
+      pending_actions = [{ tool_id: 'handoff', status: 'pending' }]
+      draft = 'Передала запрос сотруднику.'
+
+      response = process(draft, { captain_suggestion_pending_actions: pending_actions }, handoff_authorized: true, handoff_tool_called: true)
+
+      expect(response).to include('response' => draft, 'pending_actions' => pending_actions, 'handoff_tool_called' => false)
+      expect(response).not_to have_key('handoff_authorized')
+    end
+
+    it 'rejects a runtime handoff marker written by the model' do
+      expect(process('conversation_handoff')).to include(
+        'response' => Captain::Assistant::AgentRunnerService::PROVIDER_ERROR_RESPONSE,
+        'error_class' => 'Captain::Assistant::AgentRunnerService::SemanticOutputError'
+      )
+    end
   end
 end

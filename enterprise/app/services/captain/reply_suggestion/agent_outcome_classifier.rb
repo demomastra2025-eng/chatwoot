@@ -164,17 +164,15 @@ class Captain::ReplySuggestion::AgentOutcomeClassifier
     nil
   end
 
-  # 8
+  # 8: the claim check applies to the final draft, including a rewritten council reply.
   def draft
-    if payload[:reply_claim_check].to_s == 'unavailable'
+    case payload[:reply_claim_check].to_s
+    when 'unavailable'
       return human_needed(I18n.t('captain.reply_suggestion.reasons.claim_check_unavailable'), 'safety')
-    end
-
-    if payload[:reply_claim_check].to_s == 'done'
+    when 'done'
       return human_needed(I18n.t('captain.reply_suggestion.reasons.unsupported_claims',
                                  claims: payload[:response].to_s.squish.truncate(120)), 'safety')
-    end
-    if payload[:reply_claim_check].to_s == 'no_appointment'
+    when 'no_appointment'
       return human_needed(I18n.t('captain.reply_suggestion.reasons.appointment_exists'), 'safety')
     end
 

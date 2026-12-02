@@ -88,13 +88,21 @@ module Captain::ReplySuggestion::DraftClaims
     details = context.to_h.with_indifferent_access
     successful = Array(details[:captain_v2_completed_tool_results]).any? do |record|
       item = record.to_h.with_indifferent_access
-      item[:success] == true && mutating?(item[:tool_name])
+      item[:success] == true && appointment_tool?(item[:tool_name])
     end
-    pending = Array(details[:captain_suggestion_pending_actions]).any? do |card|
-      item = card.to_h.with_indifferent_access
-      item[:status].to_s.in?(%w[pending pending_operator_approval])
-    end
+    pending = Array(details[:captain_suggestion_pending_actions]).any? { |card| pending_appointment_card?(card) }
     successful || pending
+  end
+
+  def pending_appointment_card?(card)
+    item = card.to_h.with_indifferent_access
+    return false unless item[:status].to_s.in?(%w[pending pending_operator_approval])
+
+    appointment_tool?(item[:tool_name].presence || item[:action].presence || item[:tool_id].presence)
+  end
+
+  def appointment_tool?(name)
+    Captain::ReplySuggestion::ActionApprovalService.appointment_tool?(name)
   end
 
   def mutating?(name)

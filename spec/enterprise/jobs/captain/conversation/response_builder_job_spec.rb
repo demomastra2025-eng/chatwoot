@@ -399,7 +399,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
 
     it 'passes message history to the agent runner service' do
       expect(agent_runner_service).to receive(:generate_response).with(
-        message_history: [{ content: 'Hello', role: 'user', sent_at: sent_time }]
+        message_history: [{ content: 'Hello', role: 'user', protected: true, sent_at: sent_time }]
       )
 
       described_class.perform_now(conversation, assistant)
@@ -438,7 +438,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
         message_history: [
           { content: 'Question from WhatsApp', role: 'user', sent_at: sent_time },
           { content: 'Earlier Captain answer', role: 'assistant', agent_name: "assistant_#{assistant.id}", sent_at: sent_time },
-          { content: 'Hello', role: 'user', sent_at: sent_time }
+          { content: 'Hello', role: 'user', protected: true, sent_at: sent_time }
         ]
       )
 
@@ -504,7 +504,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
           { content: 'Original question', role: 'user', sent_at: sent_time },
           { content: 'Earlier Captain reply', role: 'assistant', agent_name: "assistant_#{assistant.id}", sent_at: sent_time },
           { content: 'Static follow-up', role: 'assistant', agent_name: "assistant_#{assistant.id}", sent_at: sent_time },
-          { content: 'I still have a question', role: 'user', sent_at: sent_time }
+          { content: 'I still have a question', role: 'user', protected: true, sent_at: sent_time }
         ]
       )
 
@@ -531,7 +531,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
           { content: 'Start', role: 'user', sent_at: sent_time },
           { content: 'Answer after transfer_to_agent_35', role: 'assistant', agent_name: 'assistant_35', sent_at: sent_time },
           { content: 'Answer after handoff_to_assistant_36', role: 'assistant', agent_name: 'assistant_36', sent_at: sent_time },
-          { content: 'Continue please', role: 'user', sent_at: sent_time }
+          { content: 'Continue please', role: 'user', protected: true, sent_at: sent_time }
         ]
       )
 
@@ -580,7 +580,7 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
             agent_name: 'scenario_35_andalusiya_agent',
             sent_at: sent_time
           },
-          { content: 'Continue please', role: 'user', sent_at: sent_time }
+          { content: 'Continue please', role: 'user', protected: true, sent_at: sent_time }
         ]
       )
 
@@ -1483,6 +1483,42 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
       expect(conversation.reload.status).to eq('open')
       expect(conversation.captain_handoff_applied_at).to be_present
       expect(conversation.messages.outgoing.where(private: false)).to be_empty
+    end
+
+    [
+      'Администратор уточнит остальное',
+      'Мы не знаем ответ, администратор уточнит остальное.',
+      'Я передам ваш вопрос врачу и администратору.',
+      'Мы не знаем ответ, наш администратор уточнит остальное',
+      'Администратор уточнит, почему запись не отображается'
+    ].each do |replacement|
+      it "keeps an unverified staff follow-up introduced by a rewrite out of delivery: #{replacement}" do
+        original = 'Приём без очереди.'
+        save_account_handoff_message(enabled: false)
+        allow(Llm::Config).to receive(:initialize!)
+        allow(Llm::SafetyPolicy).to receive(:check!)
+        allow(Llm::EventBus).to receive(:publish).and_call_original
+        allow(Captain::Assistant::AgentRunnerService).to receive(:new).and_wrap_original do |constructor, **options|
+          constructor.call(**options).tap do |runner|
+            allow(runner).to receive(:run_agent) do |_input, context|
+              Captain::Runtime::Result.new(output: { 'response' => original }, context: context)
+            end
+          end
+        end
+        allowed = Captain::Safety::CustomRulesEvaluator::Result.new(status: :allowed, reason: :no_enabled_rules)
+        matched = Captain::Safety::CustomRulesEvaluator::Result.new(status: :matched, action: 'rewrite', rule_id: 'no_queue_guarantee')
+        allow(Captain::Safety::CustomRulesEvaluator).to receive(:evaluate).and_return(allowed)
+        allow(Captain::Safety::CustomRulesEvaluator).to receive(:evaluate)
+          .with(hash_including(direction: 'output', text: original)).and_return(matched)
+        rewriter = instance_double(Captain::Safety::ResponseRewriteEngine, rewrite: replacement)
+        allow(Captain::Safety::ResponseRewriteEngine).to receive(:new).and_return(rewriter)
+
+        described_class.perform_now(conversation)
+
+        expect(Llm::EventBus).to have_received(:publish).with('schema.invalid', hash_including(semantic_error_code: 'unverified_handoff_claim'))
+        expect(conversation.reload.status).to eq('open')
+        expect(conversation.messages.outgoing.where(private: false)).to be_empty
+      end
     end
 
     context 'when a configured custom check stops the reply' do
@@ -2624,7 +2660,10 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, :captain_live_rollout,
 
       it 'continues without audio text after the transcription wait timeout' do
         job = described_class.new(conversation, assistant)
-        expect(job).to receive(:sleep).at_least(:once)
+        monotonic_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        allow(Process).to receive(:clock_gettime).and_call_original
+        allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { monotonic_time }
+        expect(job).to(receive(:sleep).once { monotonic_time += described_class::AUDIO_TRANSCRIPTION_WAIT_TIMEOUT.to_f })
         expect(Messages::AudioTranscriptionService).not_to receive(:new)
         expect(agent_runner_service).to receive(:generate_response) do |message_history:|
           expect(message_history.last[:content]).to eq('Message without content')

@@ -33,6 +33,7 @@ RSpec.describe Captain::SuggestionResponseSchema do
 
       expect(prompt).to include('set response_mode to human', 'set response_mode to suppress', 'operator_note')
       expect(prompt).to include('When only a part of the request needs staff and the sources answer the rest',
+                                'set response_mode to reply, draft the confirmed part and record the missing part only in operator_note.',
                                 'unless the draft leaves a part of the request to staff: then it names that part.')
       expect(prompt).to include('in russian')
       expect(prompt).not_to include('say that you will clarify the information')
@@ -54,7 +55,7 @@ RSpec.describe Captain::SuggestionResponseSchema do
       )
 
       expect([draft, part]).to all(include('Answer from # Clinic, the clinic instructions, the data below', "# Clinic\nКлиника: МО «Тест»."))
-      expect(draft).to include('do not draft a reply: set response_mode to human')
+      expect(draft).to include('set response_mode to human, leave response empty')
       expect(draft).not_to include('end your part as the rules of your part below say')
       expect(part).to include('end your part as the rules of your part below say')
       expect(part).not_to include('response_mode')
@@ -81,7 +82,8 @@ RSpec.describe Captain::SuggestionResponseSchema do
         'This overrides any assistant persona name or introduction in # Clinic or # Clinic instructions',
         'When the nearest available day has multiple free times, offer 2-3 times on that nearest day before spreading across later dates'
       )
-      expect(autonomous).not_to include('Clinic Test, operator Ana', 'Staff signature for this suggestion')
+      expect(suggestion).not_to include('a colleague will clarify it')
+      expect(autonomous).not_to include('Clinic Test, operator Ana', 'Staff signature for this suggestion', 'a colleague will clarify it')
       expect([suggestion, autonomous]).to all(include('put each offered time, price and condition on its own line',
                                                       'Offer no more than three time options', 'do not infer a reason from empty slots alone'))
     end

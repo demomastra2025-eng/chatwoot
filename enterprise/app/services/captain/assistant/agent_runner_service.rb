@@ -83,7 +83,7 @@ class Captain::Assistant::AgentRunnerService
              end
     response = with_iin_token_vault do
       Outbound::PlaygroundDeliveryPolicy.with(policy) do
-        guard_public_response(generate_response_in_runtime_cache(message_history))
+        generate_response_in_runtime_cache(message_history)
       end
     end
     add_playground_latency(with_agent_identity(with_outcome_facts(response)), started_at)
@@ -120,22 +120,45 @@ class Captain::Assistant::AgentRunnerService
     return response if response['response_suppressed'] || response['response_cancelled']
     return response if ['conversation_handoff', PROVIDER_ERROR_RESPONSE, 'response_cancelled'].include?(response['response'])
 
-    response['response'] = Llm::PiiSessionPseudonymizer.unmask_customer_text(response['response'])
-    response['response'] = Scheduling::IinValidator.redact_customer_text(response['response'])
-
+    original_text = redacted_customer_text(response['response'])
+    response['response'] = original_text
+    context = @custom_guardrail_context
     checked = Captain::Safety::CustomRulesRuntime.check_output!(
-      account: account, agent_id: acting_agent_id, context: @custom_guardrail_context.to_h, response: response
+      account: account, agent_id: acting_agent_id, context: context.to_h, response: response
     )
-    if checked.is_a?(Hash) && checked['response'].is_a?(String)
-      checked['response'] = Llm::PiiSessionPseudonymizer.unmask_customer_text(checked['response'])
-      checked['response'] = Scheduling::IinValidator.redact_customer_text(checked['response'])
-    end
-    checked
+    finalize_checked_response(checked, original_text, context)
   rescue Captain::Safety::CustomRulesRuntime::HandoffRequired => e
     @acting_assistant_id = e.assistant_id
     Captain::Safety::CustomRulesRuntime.response_for(e)
   rescue Llm::SafetyPolicy::UnsafeContentError, Llm::SafetyPolicy::UnavailableError => e
     blocked_by_moderation_response('Revised agent output blocked by safety policy', safety_reason: e.reason)
+  end
+
+  def finalize_checked_response(response, original_text, context)
+    return response unless response.is_a?(Hash)
+
+    response['response'] = redacted_customer_text(response['response']) if response['response'].is_a?(String)
+
+    rewritten = response['response'] != original_text
+    if rewritten
+      failure = rewritten_response_failure(response, context)
+      return failure if failure
+    end
+
+    flag_draft!(response, context, rewritten: rewritten) if suggestion_run?
+    response
+  end
+
+  def redacted_customer_text(text)
+    Scheduling::IinValidator.redact_customer_text(Llm::PiiSessionPseudonymizer.unmask_customer_text(text))
+  end
+
+  def rewritten_response_failure(response, context)
+    handoff_tool_called = handoff_tool_called_from_context(context)
+    error = semantic_output_error(response, context, handoff_tool_called: handoff_tool_called)
+    return unless error
+
+    semantic_output_error_response(error, response, context, handoff_tool_called: handoff_tool_called, retry_finalization: false)
   end
 
   def account
@@ -239,7 +262,7 @@ class Captain::Assistant::AgentRunnerService
         return input_moderation_response
       end
 
-      routed_turn(message_to_process, context)
+      guard_public_response(routed_turn(message_to_process, context))
     end
   ensure
     settle_routing
@@ -637,11 +660,7 @@ class Captain::Assistant::AgentRunnerService
       return final_error_response(error, result.context, handoff_tool_called: handoff_tool_called)
     end
 
-    if response['response'].is_a?(String)
-      response['response'] = Llm::PiiSessionPseudonymizer.unmask_customer_text(response['response'])
-      response['response'] = Scheduling::IinValidator.redact_customer_text(response['response'])
-    end
-    flag_draft!(response, result.context) if suggestion_run? && !council_turn?
+    response['response'] = redacted_customer_text(response['response']) if response['response'].is_a?(String)
     publish_tool_omission_event(response, result.context)
     moderate_output!(response, result.context&.dig(:state, :captain_runtime))
     add_playground_usage(response, result)
@@ -652,13 +671,16 @@ class Captain::Assistant::AgentRunnerService
     blocked_by_moderation_response('Agent output blocked because moderation policy is unavailable', safety_reason: e.reason)
   end
 
-  # A suggestion offers only the times its scheduling reads found, each under the specialist whose list holds it
-  # (Captain::ReplySuggestion::DraftTimes) and gives a time under the specialist whose search found it. A claim that a booking,
-  # cancellation or move was completed now is checked by DraftClaims and blocked when this run has no evidence. The draft is not changed.
-  def flag_draft!(response, context)
+  # DraftClaims checks completed appointment actions against this run's tool evidence.
+  # Single-agent suggestions also report time and specialist mismatches.
+  def flag_draft!(response, context, rewritten:)
     draft = response['response']
-    flag_kind!(response, 'unverified_times') { Captain::ReplySuggestion::DraftTimes.unverified(draft: draft, context: context) }
-    flag_kind!(response, 'misattributed_times') { Captain::ReplySuggestion::DraftSpecialists.misattributed(draft: draft, context: context) }
+    if council_turn?
+      return unless rewritten
+    else
+      flag_kind!(response, 'unverified_times') { Captain::ReplySuggestion::DraftTimes.unverified(draft: draft, context: context) }
+      flag_kind!(response, 'misattributed_times') { Captain::ReplySuggestion::DraftSpecialists.misattributed(draft: draft, context: context) }
+    end
     response['reply_claim_check'] = Captain::ReplySuggestion::DraftClaims.check(draft: draft, context: context, account: account).to_s
   end
 
@@ -949,13 +971,13 @@ class Captain::Assistant::AgentRunnerService
     )
   end
 
-  def semantic_output_error_response(error, response, context, handoff_tool_called: false)
+  def semantic_output_error_response(error, response, context, handoff_tool_called: false, retry_finalization: true)
     publish_semantic_invalid_event(error, response, context)
-    # A transfer promise is never repaired by another paid model step or by a
-    # regex-triggered action. The existing failed-turn outcome safely withholds it.
-    return provider_error_response(error, context, handoff_tool_called: handoff_tool_called) if error.code == 'unverified_handoff_claim'
+    if retry_finalization && error.code != 'unverified_handoff_claim'
+      return final_error_response(error, context, handoff_tool_called: handoff_tool_called)
+    end
 
-    final_error_response(error, context, handoff_tool_called: handoff_tool_called)
+    provider_error_response(error, context, handoff_tool_called: handoff_tool_called)
   end
 
   def semantic_output_error(response, context = nil, handoff_tool_called: false)
@@ -978,7 +1000,8 @@ class Captain::Assistant::AgentRunnerService
   end
 
   def unverified_handoff_claim?(response, context, handoff_tool_called)
-    return false unless response_mode(response) == 'reply'
+    return false if suggestion_run? || response_mode(response) != 'reply'
+
     # These facts are server-owned and belong to this run's result context. Never
     # infer a transfer from the model output, a task/note, or conversation history.
     return false if authorized_handoff_pending?(context, handoff_tool_called) || context&.dig(:council_handoff).present?

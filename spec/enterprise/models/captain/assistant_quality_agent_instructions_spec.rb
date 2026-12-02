@@ -62,6 +62,10 @@ RSpec.describe Captain::Assistant, '#agent_instructions' do
         'which visit the patient meant and that the booking was not found.'
     end
 
+    before do
+      allow(assistant).to receive(:selected_agent_tool_ids).and_return(%w[list_my_appointments search_appointments handoff])
+    end
+
     it 'gives the appointments booked from this chat, with the token of another patient\'s, and says what to do when the visit is not found' do
       expect(suggestion_rules).to include(list_rule, never_rule + to_staff, refused_rule)
       expect(suggestion_rules).not_to include('linked to this contact', 'linked patients')
@@ -75,7 +79,7 @@ RSpec.describe Captain::Assistant, '#agent_instructions' do
       give_patients_an_iin
 
       expect(suggestion_rules).to include(
-        "#{list_rule} (without an IIN it lists the same appointments; with an IIN it finds one that is not shown).",
+        "#{list_rule} (without an IIN it lists the same appointments; with an IIN token it finds one that is not shown).",
         "#{never_rule}first ask for the patient's IIN and search with search_appointments; when that finds nothing or the patient has " \
         "not given it, #{to_staff}"
       )
@@ -107,12 +111,14 @@ RSpec.describe Captain::Assistant, '#agent_instructions' do
       )
     end
 
-    it 'says that staff will check when the live agent cannot hand over' do
-      allow(assistant).to receive(:selected_agent_tool_ids).and_return(%w[faq_lookup])
+    it 'reports the lookup or change outcome and offers a next step when the live agent cannot hand over' do
+      allow(assistant).to receive(:selected_agent_tool_ids).and_return(%w[list_my_appointments search_appointments])
 
-      expect(live_rules).to include('say that you could not find the booking and that staff will check it.')
-      expect(live_rules).to include('say that staff will make the change.')
-      expect(live_rules).not_to include('handoff rule below')
+      expect(live_rules).to include(
+        'say that the lookup did not find the booking and offer a next step, such as checking a more specific date',
+        'say which visit was found and that it was not changed. Offer an available next step, such as contacting the clinic.'
+      )
+      expect(live_rules).not_to include('staff will check it', 'staff will make the change', 'handoff rule below')
     end
   end
 
@@ -180,8 +186,9 @@ RSpec.describe Captain::Assistant, '#agent_instructions' do
   # an IIN (a contact attribute "iin"), not for every business.
   describe 'the IIN' do
     let(:iin_rule) do
-      '- An IIN is 12 digits. Never take another number the patient sent (a phone number, a payment or card number) for the IIN, and ' \
-        'never write one to a card; when the IIN is needed and not known, ask for it.'
+      '- An IIN is 12 digits (shown to you as a server privacy token [IIN_TOKEN_...] so raw personal digits never leave the clinic server). ' \
+        'Never take another number the patient sent (a phone number, a payment or card number) for the IIN, and never write one to a card. ' \
+        'When the IIN is needed and not known, ask for it; pass the [IIN_TOKEN_...] token unchanged to tools that accept an IIN'
     end
 
     it 'is 12 digits and never another number the patient sent, in a suggestion, in a live run and in a council part' do
@@ -193,9 +200,9 @@ RSpec.describe Captain::Assistant, '#agent_instructions' do
     end
 
     it 'is not written for an account whose contacts have no IIN attribute' do
-      expect(suggestion_rules).not_to include(iin_rule)
-      expect(live_rules).not_to include(iin_rule)
-      expect(part_rules).not_to include(iin_rule)
+      expect(suggestion_rules).not_to include('[IIN_TOKEN_...]')
+      expect(live_rules).not_to include('[IIN_TOKEN_...]')
+      expect(part_rules).not_to include('[IIN_TOKEN_...]')
     end
   end
 
