@@ -7,10 +7,6 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
   DEFAULT_MAX_ATTEMPTS = 3
   CONTENT_FILTER_FINISH_REASONS = %w[content_filter safety refusal prohibited_content blocklist].freeze
   PUBLIC_TEXT_KEYS = %w[response customer_text reply].freeze
-  TOOL_TRANSPORT_MODEL_PREFIXES = %w[deepseek/deepseek-v4.1-flash].freeze
-  TOOL_TRANSPORT_INSTRUCTIONS = 'When you have finished all required tool calls and are ready to deliver the final ' \
-                                'structured reply, call the `submit_final_response` tool alone with every required field. ' \
-                                'Never call `submit_final_response` to promise a lookup or in the same turn as another tool.'
   StructuredOutputError = Class.new(StandardError)
   InvalidStructuredOutputError = Class.new(StructuredOutputError)
   ProviderRefusalError = Class.new(StructuredOutputError)
@@ -21,31 +17,8 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
 
       validate_schema!(schema)
       chat.instance_variable_set(CHAT_SCHEMA_IVAR, schema)
-      return bind_tool_transport!(chat: chat, schema: schema) if tool_transport_required?(chat)
-
       enforce_openrouter_required_parameters!(chat)
       chat.with_schema(schema)
-    end
-
-    def tool_transport_model?(model_name)
-      normalized = Llm::Models.canonical_model_name(model_name.to_s.strip).downcase
-      return false if normalized.blank?
-
-      TOOL_TRANSPORT_MODEL_PREFIXES.any? { |prefix| normalized == prefix || normalized.start_with?("#{prefix}-", "#{prefix}:") }
-    end
-
-    def validate_tool_payload!(chat:, schema:, payload:)
-      normalized_content = normalize_content(payload, schema: schema)
-      ensure_not_structured_provider_refusal!(normalized_content)
-      validate_content!(schema, normalized_content)
-      validate_semantic_content!(schema, normalized_content)
-      normalized_content
-    rescue ProviderRefusalError => e
-      publish_invalid_event(chat: chat, response: nil, error: e, provider_refusal: true)
-      raise ProviderRefusalError, "#{e.message} for schema #{Llm::StructuredOutputSchema.name_for(schema)}"
-    rescue InvalidStructuredOutputError => e
-      publish_invalid_event(chat: chat, response: nil, error: e)
-      raise InvalidStructuredOutputError, "#{e.message} for schema #{Llm::StructuredOutputSchema.name_for(schema)}"
     end
 
     def execute(chat:, max_attempts: DEFAULT_MAX_ATTEMPTS)
@@ -105,41 +78,6 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
 
     def validate_schema!(schema)
       Llm::StrictStructuredOutputSchemaValidator.validate!(schema)
-    end
-
-    def tool_transport_required?(chat)
-      chat.respond_to?(:with_tool) &&
-        chat_has_tools?(chat) &&
-        tool_transport_model?(resolved_model_name(chat))
-    end
-
-    def chat_has_tools?(chat)
-      return false unless chat.respond_to?(:tools)
-
-      tools = chat.tools
-      tools.present?
-    end
-
-    def bind_tool_transport!(chat:, schema:)
-      chat.with_tool(Llm::StructuredOutputTool.new(schema: schema, chat: chat))
-      chat.with_instructions(TOOL_TRANSPORT_INSTRUCTIONS, append: true) if chat.respond_to?(:with_instructions)
-      apply_required_tool_choice!(chat)
-      Llm::OpenRouterRequestPolicy.require_parameters!(chat, tools: bound_tools_for(chat), schema: false)
-      chat
-    end
-
-    def apply_required_tool_choice!(chat)
-      return unless chat.respond_to?(:with_params)
-
-      existing_params = chat.respond_to?(:params) && chat.params.respond_to?(:to_h) ? chat.params.to_h.deep_dup : {}
-      existing_params.delete('tool_choice')
-      chat.with_params(**existing_params.symbolize_keys, tool_choice: 'required')
-    end
-
-    def bound_tools_for(chat)
-      return true unless chat.respond_to?(:tools)
-
-      chat.tools.respond_to?(:values) ? chat.tools.values : Array(chat.tools)
     end
 
     def enforce_openrouter_required_parameters!(chat)

@@ -147,11 +147,7 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def compiled_models(profile)
-    pinned_captain_models = [
-      Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL,
-      Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
-    ]
-    return profile.models if feature_key == 'captain_agent' && pinned_captain_models.include?(@model)
+    return profile.models if feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL
 
     request_models.presence || profile.models
   end
@@ -225,8 +221,6 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def apply_parallel_tool_call_params!(params, provider_params:, models:)
-    return omit_request_param!(params, :parallel_tool_calls) if deepseek_v41_flash_captain_route?
-
     requested = desired_parallel_tool_calls
     return if requested.nil?
 
@@ -332,7 +326,6 @@ class Llm::OpenRouterRequestCompiler
 
       enforce_captain_provider_exclusions!(provider, profile_preferences)
       enforce_luna_provider_selection!(provider, profile_preferences)
-      enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences)
     end
   end
 
@@ -342,20 +335,6 @@ class Llm::OpenRouterRequestCompiler
     provider[:sort] = { by: 'latency', partition: 'model' }
     provider[:allow_fallbacks] = profile_preferences[:allow_fallbacks]
     provider.except!(:only, :order, :preferred_max_latency, :preferred_min_throughput)
-  end
-
-  def deepseek_v41_flash_captain_route?
-    feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
-  end
-
-  def enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences)
-    return unless deepseek_v41_flash_captain_route?
-
-    provider[:order] = profile_preferences[:order] if profile_preferences[:order].present?
-    provider[:only] = profile_preferences[:only] if profile_preferences[:only].present?
-    provider[:allow_fallbacks] = profile_preferences[:allow_fallbacks]
-    provider[:require_parameters] = true
-    provider.except!(:sort, :preferred_max_latency, :preferred_min_throughput)
   end
 
   def enforce_captain_provider_exclusions!(provider, profile_preferences)

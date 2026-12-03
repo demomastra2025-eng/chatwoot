@@ -71,7 +71,6 @@ module Llm::Models
   # Used by the client lists while the platform has not curated an allowlist of its own.
   DEFAULT_CURATED_MODELS = %w[
     openai/gpt-6-luna
-    deepseek/deepseek-v4.1-flash-1017
     openai/gpt-5.6-luna
     openai/gpt-5.4
     openai/gpt-5.4-mini

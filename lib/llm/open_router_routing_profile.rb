@@ -64,13 +64,6 @@ class Llm::OpenRouterRoutingProfile
   }.freeze
   LUNA_PRIMARY_MODEL = 'openai/gpt-6-luna'
   LUNA_FALLBACK_MODEL = 'openai/gpt-5.6-luna'
-  DEEPSEEK_V41_FLASH_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
-  DEEPSEEK_V41_FLASH_FALLBACK_MODEL = LUNA_PRIMARY_MODEL
-  DEEPSEEK_V41_FLASH_PROVIDERS = %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai].freeze
-  PRIMARY_FALLBACK_MODELS = {
-    LUNA_PRIMARY_MODEL => LUNA_FALLBACK_MODEL,
-    DEEPSEEK_V41_FLASH_MODEL => DEEPSEEK_V41_FLASH_FALLBACK_MODEL
-  }.freeze
   LUNA_CHAT_FEATURES = %w[copilot editor label_suggestion customer_notice].freeze
   # A customer's image goes only to providers the platform trusts with it, and a feature of the images (the two readers and the
   # router) has no fallback model. `data_collection: deny` alone does not keep an image from a provider that is not listed: a
@@ -215,11 +208,10 @@ class Llm::OpenRouterRoutingProfile
   # models OpenRouter accepts (MAX_MODELS): the last cheaper fallback of editor, label suggestion and image recognition is the one
   # that goes.
   def fallback_models_for_feature
-    primary_fallback = PRIMARY_FALLBACK_MODELS[model]
-    return [primary_fallback] if feature_key == 'captain_agent' && primary_fallback
-    return [primary_fallback] + FALLBACK_MODELS.fetch(feature_key, []) if primary_fallback && LUNA_CHAT_FEATURES.include?(feature_key)
+    return [LUNA_FALLBACK_MODEL] if feature_key == 'captain_agent' && model == LUNA_PRIMARY_MODEL
+    return FALLBACK_MODELS.fetch(feature_key, []) unless model == LUNA_PRIMARY_MODEL && LUNA_CHAT_FEATURES.include?(feature_key)
 
-    FALLBACK_MODELS.fetch(feature_key, [])
+    [LUNA_FALLBACK_MODEL] + FALLBACK_MODELS.fetch(feature_key, [])
   end
 
   def build_provider_preferences
@@ -249,7 +241,6 @@ class Llm::OpenRouterRoutingProfile
     apply_routing_strategy(base.merge(feature_preferences).merge(runtime_provider_preferences)).tap do |provider_preferences|
       preserve_model_priority!(provider_preferences)
       enforce_luna_provider_selection!(provider_preferences)
-      enforce_deepseek_v41_flash_provider_selection!(provider_preferences)
       exclude_captain_fast_endpoints!(provider_preferences)
       enforce_trusted_image_providers!(provider_preferences)
       enforce_workspace_privacy!(provider_preferences)
@@ -277,16 +268,6 @@ class Llm::OpenRouterRoutingProfile
     provider_preferences.except!(:preferred_max_latency, :preferred_min_throughput, :order, :only)
   end
 
-  def enforce_deepseek_v41_flash_provider_selection!(provider_preferences)
-    return unless feature_key == 'captain_agent' && models.first == DEEPSEEK_V41_FLASH_MODEL
-
-    provider_preferences[:order] ||= DEEPSEEK_V41_FLASH_PROVIDERS.dup
-    provider_preferences[:only] ||= DEEPSEEK_V41_FLASH_PROVIDERS.dup
-    provider_preferences[:allow_fallbacks] = true
-    provider_preferences[:require_parameters] = true
-    provider_preferences.except!(:sort, :preferred_max_latency, :preferred_min_throughput)
-  end
-
   def exclude_captain_fast_endpoints!(provider_preferences)
     return unless feature_key == 'captain_agent'
 
@@ -302,8 +283,7 @@ class Llm::OpenRouterRoutingProfile
   # price or latency sort of the editor, hints and copilot would rank all the listed models together and could
   # send every request to a cheaper fallback instead of the chosen model.
   def preserve_model_priority!(provider_preferences)
-    prioritized_chat = [LUNA_PRIMARY_MODEL, DEEPSEEK_V41_FLASH_MODEL].include?(model) && LUNA_CHAT_FEATURES.include?(feature_key)
-    return unless feature_key == 'captain_agent' || prioritized_chat
+    return unless feature_key == 'captain_agent' || (model == LUNA_PRIMARY_MODEL && LUNA_CHAT_FEATURES.include?(feature_key))
     return unless models.length > 1
     return unless provider_preferences[:sort].is_a?(Hash)
 
