@@ -11,6 +11,9 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
     Do not call submit_final_response in the same step as other tools.
     Read the other tool results first, then call submit_final_response alone.
   TEXT
+  DUPLICATE_BATCH_ERROR = <<~TEXT.squish.freeze
+    Call submit_final_response only once per step. Submit a single final structured response alone.
+  TEXT
 
   attr_reader :schema
 
@@ -18,6 +21,7 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
     super()
     @schema = schema
     @chat = chat
+    @fallback_budget = { attempts: 0, max_attempts: Llm::StructuredOutputPolicy::DEFAULT_MAX_ATTEMPTS }
   end
 
   def name
@@ -37,27 +41,49 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
   end
 
   def call(args)
-    return { error: PARALLEL_BATCH_ERROR } if called_alongside_other_tools?
+    assistant_msg = latest_assistant_message
+    batch_error = batch_violation_error(assistant_msg)
+    return fail_batch!(batch_error) if batch_error
 
     normalized = Llm::StructuredOutputPolicy.validate_tool_payload!(
-      chat: @chat,
-      schema: @schema,
-      payload: args
+      chat: @chat, schema: @schema, payload: args, message: assistant_msg
     )
-    RubyLLM::Tool::Halt.new(normalized)
+    Llm::StructuredOutputHalt.new(normalized, message: assistant_msg)
   rescue Llm::StructuredOutputPolicy::InvalidStructuredOutputError => e
-    { error: "Invalid submit_final_response arguments: #{e.message}. Fix the fields and call submit_final_response again." }
+    fail_validation!(e)
   end
 
   private
 
-  def called_alongside_other_tools?
-    tool_names = last_assistant_tool_names
-    tool_names.size > 1 && tool_names.any? { |tool_name| tool_name != TOOL_NAME }
+  def fail_batch!(batch_error)
+    Llm::StructuredOutputPolicy.handle_tool_validation_error!(
+      chat: @chat,
+      error: Llm::StructuredOutputPolicy::InvalidStructuredOutputError.new(batch_error),
+      error_text: batch_error,
+      publish_invalid: true,
+      fallback_budget: @fallback_budget
+    )
   end
 
-  def last_assistant_tool_names
-    assistant_msg = latest_assistant_message
+  def fail_validation!(error)
+    Llm::StructuredOutputPolicy.handle_tool_validation_error!(
+      chat: @chat,
+      error: error,
+      error_text: "Invalid submit_final_response arguments: #{error.message}. Fix the fields and call submit_final_response again.",
+      publish_invalid: false,
+      fallback_budget: @fallback_budget
+    )
+  end
+
+  def batch_violation_error(assistant_msg)
+    tool_names = assistant_tool_names(assistant_msg)
+    return if tool_names.size <= 1
+    return PARALLEL_BATCH_ERROR if tool_names.any? { |tool_name| tool_name != TOOL_NAME }
+
+    DUPLICATE_BATCH_ERROR
+  end
+
+  def assistant_tool_names(assistant_msg)
     return [] unless assistant_msg.respond_to?(:tool_calls) && assistant_msg.tool_calls.respond_to?(:values)
 
     assistant_msg.tool_calls.values.map { |tc| tc.name.to_s }

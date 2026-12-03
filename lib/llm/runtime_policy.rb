@@ -65,11 +65,13 @@ class Llm::RuntimePolicy
     end
 
     def conversation_thinking_options(model:, account: nil, **_legacy_preferences)
+      fallback_effort = default_conversation_thinking_effort(model)
       effort = Llm::Config.thinking_effort_for(
         feature: :assistant,
-        fallback: default_conversation_thinking_effort(model)
+        fallback: fallback_effort
       )
-      Llm::ModelParameters.for(model, account: account).thinking(effort)
+      contract = Llm::ModelParameters.for(model, account: account)
+      contract.thinking(effort) || (fallback_effort.present? ? contract.thinking(fallback_effort) : nil)
     end
 
     def thinking_options(feature:, model:, account: nil, effort_override: nil, **_legacy_preferences)

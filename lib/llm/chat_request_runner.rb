@@ -32,9 +32,9 @@ class Llm::ChatRequestRunner
     llm_chat = tag_openrouter_routing_metadata(llm_chat)
     llm_chat = apply_system_instructions(llm_chat)
     Llm::CapabilityPolicy.ensure_chat_features_supported!(model: effective_model_name(llm_chat), schema: schema, tools: tools, account: account)
-    llm_chat = Llm::StructuredOutputPolicy.bind!(chat: llm_chat, schema: schema) if schema
     llm_chat = enforce_openrouter_tool_parameters!(llm_chat)
     llm_chat = attach_tools_and_callbacks(llm_chat)
+    llm_chat = Llm::StructuredOutputPolicy.bind!(chat: llm_chat, schema: schema) if schema
 
     conversation_messages = normalized_conversation_messages
     return nil if conversation_messages.empty?

@@ -66,10 +66,9 @@ class Llm::OpenRouterRoutingProfile
   LUNA_FALLBACK_MODEL = 'openai/gpt-5.6-luna'
   DEEPSEEK_V41_FLASH_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
   DEEPSEEK_V41_FLASH_FALLBACK_MODEL = LUNA_PRIMARY_MODEL
-  DEEPSEEK_V41_FLASH_PROVIDERS = %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai].freeze
+  DEEPSEEK_V41_FLASH_PROVIDERS = %w[pearl-research/fp4 cohere/fp8 sail-research/fp4].freeze
   PRIMARY_FALLBACK_MODELS = {
-    LUNA_PRIMARY_MODEL => LUNA_FALLBACK_MODEL,
-    DEEPSEEK_V41_FLASH_MODEL => DEEPSEEK_V41_FLASH_FALLBACK_MODEL
+    LUNA_PRIMARY_MODEL => LUNA_FALLBACK_MODEL
   }.freeze
   LUNA_CHAT_FEATURES = %w[copilot editor label_suggestion customer_notice].freeze
   # A customer's image goes only to providers the platform trusts with it, and a feature of the images (the two readers and the
@@ -215,6 +214,8 @@ class Llm::OpenRouterRoutingProfile
   # models OpenRouter accepts (MAX_MODELS): the last cheaper fallback of editor, label suggestion and image recognition is the one
   # that goes.
   def fallback_models_for_feature
+    return [] if feature_key == 'captain_agent' && model == DEEPSEEK_V41_FLASH_MODEL
+
     primary_fallback = PRIMARY_FALLBACK_MODELS[model]
     return [primary_fallback] if feature_key == 'captain_agent' && primary_fallback
     return [primary_fallback] + FALLBACK_MODELS.fetch(feature_key, []) if primary_fallback && LUNA_CHAT_FEATURES.include?(feature_key)
@@ -280,11 +281,22 @@ class Llm::OpenRouterRoutingProfile
   def enforce_deepseek_v41_flash_provider_selection!(provider_preferences)
     return unless feature_key == 'captain_agent' && models.first == DEEPSEEK_V41_FLASH_MODEL
 
-    provider_preferences[:order] ||= DEEPSEEK_V41_FLASH_PROVIDERS.dup
-    provider_preferences[:only] ||= DEEPSEEK_V41_FLASH_PROVIDERS.dup
-    provider_preferences[:allow_fallbacks] = true
+    allowed_only = constrained_deepseek_providers(provider_preferences[:only], DEEPSEEK_V41_FLASH_PROVIDERS)
+    allowed_order = constrained_deepseek_providers(provider_preferences[:order], allowed_only)
+
+    provider_preferences[:only] = allowed_only
+    provider_preferences[:order] = allowed_order
+    provider_preferences[:allow_fallbacks] = true if provider_preferences[:allow_fallbacks].nil?
     provider_preferences[:require_parameters] = true
     provider_preferences.except!(:sort, :preferred_max_latency, :preferred_min_throughput)
+  end
+
+  def constrained_deepseek_providers(requested, allowed)
+    requested_list = Array(requested).filter_map { |slug| self.class.standardize_captain_provider(slug).to_s.strip.presence }.uniq
+    return allowed.dup if requested_list.blank?
+
+    intersection = requested_list & allowed
+    intersection.presence || allowed.dup
   end
 
   def exclude_captain_fast_endpoints!(provider_preferences)

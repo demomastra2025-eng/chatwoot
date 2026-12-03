@@ -495,6 +495,56 @@ RSpec.describe Llm::ChatRequestRunner do
     ).call
   end
 
+  it 'attaches tools before StructuredOutputPolicy.bind! so DeepSeek 1017 activates tool-transport via Llm::Runtime.chat' do
+    lookup_tool = Class.new(RubyLLM::Tool) do
+      def name = 'search_slots'
+      def description = 'Search slots'
+      def call(_args) = { slots: ['10:00'] }
+    end.new
+
+    bound_order = []
+    ds_chat = instance_double(
+      RubyLLM::Chat,
+      model: Struct.new(:id, :provider).new('deepseek/deepseek-v4.1-flash-1017', 'openrouter'),
+      params: {},
+      messages: []
+    )
+    chat_tools = {}
+    allow(ds_chat).to receive(:tools) { chat_tools }
+    allow(ds_chat).to receive(:with_tool) do |tool|
+      bound_order << "tool:#{tool.name}"
+      chat_tools[tool.name.to_sym] = tool
+      ds_chat
+    end
+    allow(ds_chat).to receive(:with_instructions) { ds_chat }
+    allow(ds_chat).to receive(:with_params) { ds_chat }
+    allow(ds_chat).to receive(:with_headers) { ds_chat }
+    allow(ds_chat).to receive(:with_schema) do |_s|
+      bound_order << 'native_schema'
+      ds_chat
+    end
+    allow(Llm::CapabilityPolicy).to receive(:ensure_chat_features_supported!)
+    allow(Llm::ChatClient).to receive(:build).and_return(ds_chat)
+    allow(Llm::ChatClient).to receive(:ask).and_return(
+      Llm::StructuredOutputHalt.new(
+        {
+          'response' => 'Готово', 'response_mode' => 'reply',
+          'patient_language' => 'ru', 'reasoning' => 'ok', 'artifact_ids' => []
+        }.with_indifferent_access
+      )
+    )
+
+    described_class.new(
+      chat: ds_chat,
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+      messages: [{ role: 'user', content: 'Свободные окна?' }],
+      tools: [lookup_tool],
+      schema: Captain::ResponseSchema
+    ).call
+
+    expect(bound_order).to eq(%w[tool:search_slots tool:submit_final_response])
+  end
+
   it 'returns nil when there are no non-system conversation messages' do
     result = described_class.new(
       context: context,

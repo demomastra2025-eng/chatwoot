@@ -402,13 +402,13 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
   end
 
   describe 'DeepSeek V4.1 Flash 1017 curated routing' do
-    it 'routes captain_agent through pearl-research/fp4, cohere/fp8, sail-research/fp4 with GPT-6 Luna fallback' do
+    it 'routes captain_agent through pearl-research/fp4, cohere/fp8, sail-research/fp4 without mixing Luna into the same HTTP request' do
       profile = described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017')
 
-      expect(profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna])
+      expect(profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
       expect(profile.provider_preferences).to include(
-        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
-        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
+        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4],
+        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4],
         allow_fallbacks: true,
         require_parameters: true
       )
@@ -416,21 +416,31 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
       expect(profile.provider_preferences).not_to have_key(:preferred_max_latency)
     end
 
-    it 'allows overriding DeepSeek provider order via runtime preferences' do
+    it 'intersects operator provider_only, provider_order, and preserves allow_fallbacks: false' do
       profile = described_class.for(
         feature: :captain_agent,
         model: 'deepseek/deepseek-v4.1-flash-1017',
-        runtime_preferences: { 'openrouter_provider_order' => %w[cohere/fp8 pearl-research/fp4 openai] }
+        runtime_preferences: {
+          'openrouter_provider_only' => %w[cohere/fp8],
+          'openrouter_provider_order' => %w[cohere/fp8 openai],
+          'openrouter_allow_fallbacks' => false
+        }
       )
 
-      expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8 pearl-research/fp4 openai])
-      expect(profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai])
+      expect(profile.provider_preferences[:only]).to eq(%w[cohere/fp8])
+      expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8])
+      expect(profile.provider_preferences[:allow_fallbacks]).to be(false)
     end
 
-    it 'falls back to GPT-6 Luna first on chat features' do
-      profile = described_class.for(feature: :copilot, model: 'deepseek/deepseek-v4.1-flash-1017')
+    it 'allows overriding DeepSeek provider order within canonical endpoints via runtime preferences' do
+      profile = described_class.for(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: { 'openrouter_provider_order' => %w[cohere/fp8 pearl-research/fp4] }
+      )
 
-      expect(profile.models.first(2)).to eq(%w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna])
+      expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8 pearl-research/fp4])
+      expect(profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
     end
   end
 end

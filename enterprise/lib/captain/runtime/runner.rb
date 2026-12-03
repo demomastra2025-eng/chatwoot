@@ -175,6 +175,12 @@ class Captain::Runtime::Runner
 
     switch_to_refusal_fallback!(session, fallback_model, e)
     perform_turn_request(session)
+  rescue *Captain::Runtime::ProviderRefusalFallback::DEEPSEEK_FALLBACK_ERRORS => e
+    fallback_model = Captain::Runtime::ProviderRefusalFallback.next_deepseek_fallback_model(session)
+    raise unless fallback_model
+
+    switch_to_refusal_fallback!(session, fallback_model, e)
+    perform_turn_request(session)
   end
 
   def perform_turn_request(session)

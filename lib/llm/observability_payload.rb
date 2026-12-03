@@ -3,7 +3,7 @@
 class Llm::ObservabilityPayload
   OPENROUTER_METADATA_KEYS = %i[
     requested_model actual_model endpoint_provider routing_profile runtime_profile
-    models fallback_models openrouter_provider_order openrouter_provider_sort
+    models fallback_models openrouter_provider_order openrouter_provider_only openrouter_provider_sort
     openrouter_allow_model_fallbacks openrouter_allow_fallbacks openrouter_require_parameters openrouter_data_collection
     openrouter_zdr openrouter_plugins openrouter_server_tools openrouter_service_tier
     openrouter_native_endpoint openrouter_privacy_profile openrouter_guardrail_profile

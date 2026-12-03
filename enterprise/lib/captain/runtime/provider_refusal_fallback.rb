@@ -7,6 +7,11 @@ class Captain::Runtime::ProviderRefusalFallback
     google/gemini-3.1-flash-lite
     openai/gpt-5.4-mini
   ].freeze
+  DEEPSEEK_FALLBACK_ERRORS = [
+    RubyLLM::Error,
+    Faraday::Error,
+    Llm::StructuredOutputPolicy::InvalidStructuredOutputError
+  ].freeze
   VENDOR_THINKING_KEYS = %i[thinking thinking_signature reasoning reasoning_details native_reasoning].freeze
 
   class << self
@@ -19,16 +24,31 @@ class Captain::Runtime::ProviderRefusalFallback
 
       current_model = effective_model(session).to_s
       current_vendor = vendor_for(current_model)
-      CANDIDATE_MODELS.find do |candidate|
+      candidates_for(current_model).find do |candidate|
         eligible_candidate?(candidate, current_model: current_model, current_vendor: current_vendor, session: session)
       end
+    end
+
+    def next_deepseek_fallback_model(session)
+      return if session[:provider_refusal_retried]
+
+      current_model = Llm::Models.canonical_model_name(effective_model(session).to_s.strip).downcase
+      return unless current_model == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
+
+      candidate = Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_FALLBACK_MODEL
+      return candidate if eligible_candidate?(candidate, current_model: current_model, current_vendor: vendor_for(current_model), session: session)
+
+      nil
     end
 
     def preserve_tool_progress!(session, old_chat, initial_count)
       return false unless tool_messages_added?(old_chat, initial_count)
 
       extracted = Captain::Runtime::MessageExtractor.extract_messages(old_chat, session[:current_agent])
-      session[:context_wrapper].context[:conversation_history] = strip_vendor_thinking(extracted)
+      cleaned = sanitize_tool_history(strip_vendor_thinking(extracted))
+      return false unless cleaned.any? { |msg| msg[:role].to_s == 'tool' }
+
+      session[:context_wrapper].context[:conversation_history] = cleaned
       true
     end
 
@@ -81,25 +101,118 @@ class Captain::Runtime::ProviderRefusalFallback
       false
     end
 
+    def candidates_for(current_model)
+      canonical = Llm::Models.canonical_model_name(current_model.to_s.strip).downcase
+      return CANDIDATE_MODELS unless canonical == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
+
+      ([Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_FALLBACK_MODEL] + CANDIDATE_MODELS).uniq
+    end
+
     def tool_messages_added?(chat, initial_count)
       return false unless chat.respond_to?(:messages) && chat.messages.is_a?(Array)
 
-      Array(chat.messages[initial_count.to_i..]).any? do |message|
-        message.respond_to?(:role) && message.role.to_s == 'tool'
+      final_tool_ids = structured_output_tool_call_ids(chat.messages)
+      Array(chat.messages[initial_count.to_i..]).any? { |msg| business_tool_message?(msg, final_tool_ids) }
+    end
+
+    def business_tool_message?(message, final_tool_ids)
+      return false unless message.respond_to?(:role) && message.role.to_s == 'tool'
+
+      tool_call_id = message.respond_to?(:tool_call_id) ? message.tool_call_id.to_s : nil
+      tool_call_id.blank? || final_tool_ids.exclude?(tool_call_id)
+    end
+
+    def structured_output_tool_call_ids(messages)
+      Array(messages).each_with_object(Set.new) do |msg, ids|
+        next unless msg.respond_to?(:tool_calls) && msg.tool_calls.respond_to?(:each_value)
+
+        msg.tool_calls.each_value do |tc|
+          ids << tc.id.to_s if tc.name.to_s == Llm::StructuredOutputTool::TOOL_NAME && tc.id.present?
+        end
       end
     end
 
-    def strip_vendor_thinking(messages)
-      Array(messages).map do |message|
-        next message unless message.is_a?(Hash)
+    def sanitize_tool_history(messages)
+      final_ids = extracted_structured_output_tool_ids(messages)
+      answered_ids = extracted_answered_tool_ids(messages, final_ids)
 
-        cleaned = message.dup
-        VENDOR_THINKING_KEYS.each do |key|
-          cleaned.delete(key)
-          cleaned.delete(key.to_s)
-        end
-        cleaned
+      Array(messages).filter_map { |message| sanitize_history_message(message, final_ids, answered_ids) }
+    end
+
+    def sanitize_history_message(message, final_ids, answered_ids)
+      return message unless message.is_a?(Hash)
+
+      case hash_field(message, :role)
+      when 'tool'
+        keep_tool_message?(message, final_ids, answered_ids) ? message : nil
+      when 'assistant'
+        sanitize_assistant_tool_calls(message, answered_ids)
+      else
+        message
       end
+    end
+
+    def keep_tool_message?(message, final_ids, answered_ids)
+      tool_call_id = hash_field(message, :tool_call_id)
+      return false if final_ids.include?(tool_call_id)
+
+      tool_call_id.blank? || answered_ids.include?(tool_call_id)
+    end
+
+    def extracted_structured_output_tool_ids(messages)
+      extracted_tool_calls(messages).each_with_object(Set.new) do |tc, ids|
+        id = hash_field(tc, :id)
+        ids << id if hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME && id.present?
+      end
+    end
+
+    def extracted_tool_calls(messages)
+      Array(messages).grep(Hash).flat_map { |msg| Array(msg[:tool_calls] || msg['tool_calls']).grep(Hash) }
+    end
+
+    def extracted_answered_tool_ids(messages, excluded_ids)
+      Array(messages).grep(Hash).each_with_object(Set.new) do |message, ids|
+        next unless hash_field(message, :role) == 'tool'
+
+        id = hash_field(message, :tool_call_id)
+        ids << id if id.present? && excluded_ids.exclude?(id)
+      end
+    end
+
+    def sanitize_assistant_tool_calls(message, answered_ids)
+      tool_calls = message[:tool_calls] || message['tool_calls']
+      return message if tool_calls.blank?
+
+      kept = Array(tool_calls).grep(Hash).select { |tc| answered_business_tool_call?(tc, answered_ids) }
+      return replace_tool_calls(message, kept) if kept.present?
+
+      strip_tool_calls_or_drop(message)
+    end
+
+    def answered_business_tool_call?(tool_call, answered_ids)
+      hash_field(tool_call, :name) != Llm::StructuredOutputTool::TOOL_NAME &&
+        answered_ids.include?(hash_field(tool_call, :id))
+    end
+
+    def replace_tool_calls(message, kept)
+      cleaned = message.dup
+      cleaned.key?(:tool_calls) ? cleaned[:tool_calls] = kept : cleaned['tool_calls'] = kept
+      cleaned
+    end
+
+    def strip_tool_calls_or_drop(message)
+      cleaned = message.except(:tool_calls, 'tool_calls')
+      content = cleaned[:content] || cleaned['content']
+      Llm::MessageFormat.content_empty?(content) ? nil : cleaned
+    end
+
+    def hash_field(hash, key)
+      (hash[key] || hash[key.to_s]).to_s
+    end
+
+    def strip_vendor_thinking(messages)
+      keys = VENDOR_THINKING_KEYS + VENDOR_THINKING_KEYS.map(&:to_s)
+      Array(messages).map { |msg| msg.is_a?(Hash) ? msg.except(*keys) : msg }
     end
   end
 end

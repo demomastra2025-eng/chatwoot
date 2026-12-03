@@ -4,10 +4,11 @@ require 'json_schemer'
 
 class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
   CHAT_SCHEMA_IVAR = :@onelink_structured_output_schema
+  ATTEMPT_BUDGET_IVAR = :@onelink_structured_output_attempt_budget
   DEFAULT_MAX_ATTEMPTS = 3
   CONTENT_FILTER_FINISH_REASONS = %w[content_filter safety refusal prohibited_content blocklist].freeze
   PUBLIC_TEXT_KEYS = %w[response customer_text reply].freeze
-  TOOL_TRANSPORT_MODEL_PREFIXES = %w[deepseek/deepseek-v4.1-flash].freeze
+  TOOL_TRANSPORT_MODELS = [Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL].freeze
   TOOL_TRANSPORT_INSTRUCTIONS = 'When you have finished all required tool calls and are ready to deliver the final ' \
                                 'structured reply, call the `submit_final_response` tool alone with every required field. ' \
                                 'Never call `submit_final_response` to promise a lookup or in the same turn as another tool.'
@@ -31,59 +32,48 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
       normalized = Llm::Models.canonical_model_name(model_name.to_s.strip).downcase
       return false if normalized.blank?
 
-      TOOL_TRANSPORT_MODEL_PREFIXES.any? { |prefix| normalized == prefix || normalized.start_with?("#{prefix}-", "#{prefix}:") }
+      TOOL_TRANSPORT_MODELS.any? { |target| normalized == target || normalized.start_with?("#{target}:") }
     end
 
-    def validate_tool_payload!(chat:, schema:, payload:)
+    def validate_tool_payload!(chat:, schema:, payload:, message: nil)
+      assistant_message = message || latest_assistant_message(chat)
+      ensure_not_raw_provider_refusal!(assistant_message) if assistant_message
       normalized_content = normalize_content(payload, schema: schema)
       ensure_not_structured_provider_refusal!(normalized_content)
       validate_content!(schema, normalized_content)
       validate_semantic_content!(schema, normalized_content)
       normalized_content
     rescue ProviderRefusalError => e
-      publish_invalid_event(chat: chat, response: nil, error: e, provider_refusal: true)
+      publish_invalid_event(chat: chat, response: assistant_message, error: e, provider_refusal: true)
       raise ProviderRefusalError, "#{e.message} for schema #{Llm::StructuredOutputSchema.name_for(schema)}"
     rescue InvalidStructuredOutputError => e
-      publish_invalid_event(chat: chat, response: nil, error: e)
+      publish_invalid_event(chat: chat, response: assistant_message, error: e)
       raise InvalidStructuredOutputError, "#{e.message} for schema #{Llm::StructuredOutputSchema.name_for(schema)}"
     end
 
-    def execute(chat:, max_attempts: DEFAULT_MAX_ATTEMPTS)
-      attempts = 0
-      response = nil
+    def handle_tool_validation_error!(chat:, error:, error_text:, publish_invalid: false, fallback_budget: nil)
+      budget = active_attempt_budget(chat) || fallback_budget || { attempts: 0, max_attempts: DEFAULT_MAX_ATTEMPTS }
+      publish_invalid_event(chat: chat, response: latest_assistant_message(chat), error: error) if publish_invalid
+      budget[:attempts] += 1
+      raise error if budget[:attempts] >= budget[:max_attempts]
 
-      begin
-        attempts += 1
-        response = yield(attempts)
-        normalize_response!(chat: chat, response: response)
-      rescue InvalidStructuredOutputError => e
-        raise if schema_for(chat).blank?
+      publish_repair_requested_event(chat: chat, error: error, attempt: budget[:attempts])
+      { error: "#{error_text} (Attempt #{budget[:attempts]}/#{budget[:max_attempts]})" }
+    end
 
-        if attempts >= max_attempts
-          fallback_response = fallback_invalid_captain_response!(chat: chat, response: response)
-          return fallback_response if fallback_response
-
-          raise
-        end
-
-        prepare_retry!(chat: chat, response: response, error: e, attempt: attempts)
-        retry
+    def execute(chat:, max_attempts: DEFAULT_MAX_ATTEMPTS, &)
+      with_attempt_budget(chat, max_attempts: max_attempts) do |budget|
+        execute_with_budget(chat: chat, budget: budget, &)
       end
-
-      response
     end
 
     def normalize_response!(chat:, response:)
       schema = schema_for(chat)
+      return response if schema.blank?
+      return validate_halt_response!(chat, response) if halt_result?(response)
       return response unless should_normalize_response?(schema, response)
 
-      ensure_not_raw_provider_refusal!(response)
-      normalized_content = normalize_content(response.content, schema: schema)
-      ensure_not_structured_provider_refusal!(normalized_content)
-      validate_content!(schema, normalized_content)
-      validate_semantic_content!(schema, normalized_content)
-      response.content = normalized_content if response.respond_to?(:content=)
-      response
+      normalize_non_halt_response!(response: response, schema: schema)
     rescue ProviderRefusalError => e
       handle_provider_refusal!(chat: chat, response: response, schema: schema, error: e)
     rescue InvalidStructuredOutputError => e
@@ -96,6 +86,96 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     end
 
     private
+
+    def with_attempt_budget(chat, max_attempts:)
+      budget = { attempts: 0, max_attempts: max_attempts }
+      previous = active_attempt_budget(chat)
+      set_attempt_budget(chat, budget)
+      yield(budget)
+    ensure
+      set_attempt_budget(chat, previous)
+    end
+
+    def active_attempt_budget(chat)
+      chat.instance_variable_get(ATTEMPT_BUDGET_IVAR) if chat.respond_to?(:instance_variable_get)
+    end
+
+    def set_attempt_budget(chat, budget)
+      chat.instance_variable_set(ATTEMPT_BUDGET_IVAR, budget) if chat.respond_to?(:instance_variable_set)
+    end
+
+    def validate_halt_response!(chat, response)
+      assistant_message = latest_assistant_message(chat)
+      ensure_not_raw_provider_refusal!(assistant_message) if assistant_message
+      response
+    end
+
+    def normalize_non_halt_response!(response:, schema:)
+      ensure_not_raw_provider_refusal!(response)
+      normalized_content = normalize_content(response.content, schema: schema)
+      ensure_not_structured_provider_refusal!(normalized_content)
+      validate_content!(schema, normalized_content)
+      validate_semantic_content!(schema, normalized_content)
+      response.content = normalized_content if response.respond_to?(:content=)
+      response
+    end
+
+    def execute_with_budget(chat:, budget:)
+      response = nil
+      invocation = 0
+
+      begin
+        invocation += 1
+        response = yield(invocation)
+        normalize_response!(chat: chat, response: response)
+      rescue JSON::ParserError => e
+        handle_json_parser_error!(chat: chat, budget: budget, error: e)
+        retry
+      rescue InvalidStructuredOutputError => e
+        fallback = handle_invalid_output_error!(chat: chat, budget: budget, response: response, error: e)
+        return fallback if fallback
+
+        retry
+      end
+
+      response
+    end
+
+    def handle_json_parser_error!(chat:, budget:, error:)
+      raise error if schema_for(chat).blank?
+
+      wrapped = InvalidStructuredOutputError.new("Malformed JSON in structured output response: #{error.message}")
+      publish_invalid_event(chat: chat, response: nil, error: wrapped)
+      budget[:attempts] += 1
+      raise wrapped if budget[:attempts] >= budget[:max_attempts]
+
+      prepare_retry!(chat: chat, response: nil, error: wrapped, attempt: budget[:attempts])
+    end
+
+    def handle_invalid_output_error!(chat:, budget:, response:, error:)
+      raise error if schema_for(chat).blank?
+
+      budget[:attempts] += 1 if budget[:attempts] < budget[:max_attempts] && !tool_budget_exhausted?(budget, response)
+      if budget[:attempts] >= budget[:max_attempts]
+        fallback_response = fallback_invalid_captain_response!(chat: chat, response: response)
+        return fallback_response if fallback_response
+
+        raise error
+      end
+
+      prepare_retry!(chat: chat, response: response, error: error, attempt: budget[:attempts])
+      nil
+    end
+
+    def tool_budget_exhausted?(budget, response)
+      response.nil? && budget[:attempts] >= budget[:max_attempts]
+    end
+
+    def latest_assistant_message(chat)
+      return unless chat.respond_to?(:messages) && chat.messages.is_a?(Array)
+
+      chat.messages.reverse.find { |msg| msg.respond_to?(:role) && msg.role.to_s == 'assistant' }
+    end
 
     def prepare_retry!(chat:, response:, error:, attempt:)
       rollback_failed_response!(chat, response)
@@ -302,10 +382,12 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     def append_repair_instruction!(chat, error:, attempt:)
       return unless chat.respond_to?(:with_instructions)
 
-      chat.with_instructions(repair_prompt(error: error, attempt: attempt), append: true)
+      chat.with_instructions(repair_prompt(error: error, attempt: attempt, tool_transport: tool_transport_required?(chat)), append: true)
     end
 
-    def repair_prompt(error:, attempt:)
+    def repair_prompt(error:, attempt:, tool_transport: false)
+      return tool_transport_repair_prompt(error: error, attempt: attempt) if tool_transport
+
       <<~PROMPT.squish
         The previous response did not satisfy the required structured output schema.
         Retry the answer and return only valid JSON that exactly matches the schema already provided.
@@ -313,6 +395,16 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
         If the schema includes a reasoning field, it must be non-empty and user-visible, not hidden chain-of-thought.
         Do not call another tool while repairing a schema error unless the answer is impossible without new data.
         Do not include markdown, prose, comments, or code fences.
+        Attempt: #{attempt + 1}. Validation error: #{error.message}
+      PROMPT
+    end
+
+    def tool_transport_repair_prompt(error:, attempt:)
+      <<~PROMPT.squish
+        The previous submit_final_response tool call failed or had malformed/truncated JSON arguments.
+        Retry by calling submit_final_response alone with complete, valid JSON arguments matching every required schema field.
+        Use the completed tool results already present in the conversation when forming the response.
+        Do not call any other tool while repairing this error.
         Attempt: #{attempt + 1}. Validation error: #{error.message}
       PROMPT
     end

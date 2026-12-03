@@ -62,6 +62,25 @@ RSpec.describe Captain::Runtime::AnswerStream do
       expect(calls).to be_empty
     end
 
+    it 'streams argument string fragments of submit_final_response while ignoring regular tool calls' do
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(agent, text, run) { calls << [agent, text, run] }] })
+      consume = described_class.consumer('Диана', wrapper)
+
+      search_tc = RubyLLM::ToolCall.new(id: 'call_1', name: 'search_slots', arguments: '{"date":"2026-12-05"}')
+      consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { 'call_1' => search_tc }))
+
+      final_start = RubyLLM::ToolCall.new(id: 'call_2', name: 'submit_final_response', arguments: '{"response_mode":"reply","response":"Здрав')
+      final_cont = RubyLLM::ToolCall.new(id: nil, name: nil, arguments: 'ствуйте!"}')
+      consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { 'call_2' => final_start }))
+      consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { nil => final_cont }))
+
+      expect(calls).to eq([
+                            ['Диана', '{"response_mode":"reply","response":"Здрав', wrapper],
+                            ['Диана', 'ствуйте!"}', wrapper]
+                          ])
+    end
+
     it 'never raises into the call it listens to' do
       wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(*) { raise 'broken listener' }] })
       allow(Rails.logger).to receive(:warn)

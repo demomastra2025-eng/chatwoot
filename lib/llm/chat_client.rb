@@ -100,23 +100,49 @@ class Llm::ChatClient
     end
 
     def perform_ask(chat, content, model:, account: nil, &)
-      Llm::StructuredOutputPolicy.execute(chat: chat) do
-        messages_before = chat.respond_to?(:messages) && chat.messages.is_a?(Array) ? chat.messages.length : nil
-        begin
-          ask_with_content(chat, content, model: model, account: account, &)
-        rescue Faraday::ResourceNotFound
-          had_content_attachments = content.is_a?(RubyLLM::Content) && content.attachments.present?
-          if messages_before && chat.respond_to?(:messages) && chat.messages.is_a?(Array)
-            chat.messages.pop while chat.messages.length > messages_before
-          end
-          had_history_attachments = strip_missing_attachments_from_chat!(chat)
-          raise unless had_content_attachments || had_history_attachments
-
-          Rails.logger.warn('[Llm::ChatClient] Attachment URL returned 404 during ask; retrying without attachments')
-          fallback_text = content.is_a?(RubyLLM::Content) ? content.text.to_s.presence || 'Message without content' : content
-          chat.ask(fallback_text, &)
-        end
+      initial_count = array_message_count(chat)
+      Llm::StructuredOutputPolicy.execute(chat: chat) do |attempt|
+        messages_before = array_message_count(chat)
+        retry_complete = retry_complete_in_place?(chat, attempt, initial_count, messages_before)
+        execute_ask_attempt(chat, content, retry_complete, model: model, account: account, &)
+      rescue Faraday::ResourceNotFound
+        retry_ask_without_missing_attachments(chat, content, messages_before, &)
       end
+    end
+
+    def execute_ask_attempt(chat, content, retry_complete, **options, &)
+      return chat.complete(&) if retry_complete
+
+      ask_with_content(chat, content, model: options[:model], account: options[:account], &)
+    end
+
+    def retry_ask_without_missing_attachments(chat, content, messages_before, &)
+      had_content_attachments = content.is_a?(RubyLLM::Content) && content.attachments.present?
+      rewind_chat_messages!(chat, messages_before)
+      raise unless had_content_attachments || strip_missing_attachments_from_chat!(chat)
+
+      Rails.logger.warn('[Llm::ChatClient] Attachment URL returned 404 during ask; retrying without attachments')
+      chat.ask(fallback_text_for(content), &)
+    end
+
+    def rewind_chat_messages!(chat, target_count)
+      return unless target_count
+
+      chat.messages.pop while array_message_count(chat).to_i > target_count
+    end
+
+    def fallback_text_for(content)
+      return content unless content.is_a?(RubyLLM::Content)
+
+      content.text.to_s.presence || 'Message without content'
+    end
+
+    def array_message_count(chat)
+      chat.respond_to?(:messages) && chat.messages.is_a?(Array) ? chat.messages.length : nil
+    end
+
+    def retry_complete_in_place?(chat, attempt, initial_count, current_count)
+      attempt > 1 && initial_count && current_count && current_count > initial_count && chat.respond_to?(:complete)
     end
 
     def ask_with_content(chat, content, model:, account: nil, &)

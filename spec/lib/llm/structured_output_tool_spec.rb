@@ -75,4 +75,69 @@ RSpec.describe Llm::StructuredOutputTool do
     expect(result.content[:response_mode]).to eq('human')
     expect(result.content[:operator_note]).to include('возврату')
   end
+
+  it 'rejects duplicate submit_final_response calls in the same assistant step (L9)' do
+    tc1 = RubyLLM::ToolCall.new(id: 'tc_1', name: 'submit_final_response', arguments: valid_payload)
+    tc2 = RubyLLM::ToolCall.new(id: 'tc_2', name: 'submit_final_response', arguments: valid_payload)
+    messages << instance_double(RubyLLM::Message, role: :assistant, tool_calls: { 'tc_1' => tc1, 'tc_2' => tc2 })
+
+    result = tool.call(valid_payload)
+
+    expect(result).to be_a(Hash)
+    expect(result[:error]).to include('Call submit_final_response only once per step')
+  end
+
+  it 'raises ProviderRefusalError before halting when assistant message has content_filter or refusal (H2)' do
+    raw_filtered = Struct.new(:body).new(
+      { 'choices' => [{ 'finish_reason' => 'content_filter', 'message' => { 'refusal' => 'safety refusal' } }] }
+    )
+    tc = RubyLLM::ToolCall.new(id: 'tc_1', name: 'submit_final_response', arguments: valid_payload)
+    messages << instance_double(
+      RubyLLM::Message,
+      role: :assistant,
+      content: nil,
+      tool_calls: { 'tc_1' => tc },
+      raw: raw_filtered
+    )
+
+    expect { tool.call(valid_payload) }.to raise_error(Llm::StructuredOutputPolicy::ProviderRefusalError, /content_filter/)
+  end
+
+  it 'enforces a finite 3-attempt budget across repeated invalid tool arguments (H3)' do
+    invalid = valid_payload.merge('response_mode' => 'unknown_mode')
+
+    first = tool.call(invalid)
+    second = tool.call(invalid)
+
+    expect(first).to be_a(Hash)
+    expect(second).to be_a(Hash)
+    expect { tool.call(invalid) }.to raise_error(Llm::StructuredOutputPolicy::InvalidStructuredOutputError)
+  end
+
+  it 'carries provider usage metadata on the returned Halt so RunContext::Usage counts tokens (M8)' do
+    tc = RubyLLM::ToolCall.new(id: 'tc_1', name: 'submit_final_response', arguments: valid_payload)
+    assistant_msg = instance_double(
+      RubyLLM::Message,
+      role: :assistant,
+      content: nil,
+      tool_calls: { 'tc_1' => tc },
+      raw: nil,
+      input_tokens: 1200,
+      output_tokens: 85,
+      thinking_tokens: 0,
+      cached_tokens: 900,
+      cache_creation_tokens: 0,
+      model_id: 'deepseek/deepseek-v4.1-flash-1017'
+    )
+    messages << assistant_msg
+
+    result = tool.call(valid_payload)
+    usage = Captain::Runtime::RunContext::Usage.new
+    usage.add(result)
+
+    expect(result).to be_a(RubyLLM::Tool::Halt)
+    expect(usage.input_tokens).to eq(1200)
+    expect(usage.output_tokens).to eq(85)
+    expect(usage.total_tokens).to eq(1285)
+  end
 end

@@ -122,11 +122,16 @@ module Llm::Config
     def thinking_effort_for(feature:, fallback: nil)
       key = feature.to_s
       slot = THINKING_EFFORT_CONFIGS[key]
-      effort = installation_config_value(slot).to_s if slot
+      effort = configured_thinking_effort(slot) if slot
       return effort if Llm::RuntimePolicy::THINKING_EFFORTS.include?(effort)
 
       fallback || THINKING_EFFORT_DEFAULTS.fetch(key, 'none')
     end
+
+    def configured_thinking_effort(slot)
+      installation_config_value(slot).to_s.strip.presence || ENV[slot].to_s.strip.presence
+    end
+    private :configured_thinking_effort
 
     def runtime_thinking_efforts
       THINKING_EFFORT_CONFIGS.keys.each_with_object({}) do |feature, values|

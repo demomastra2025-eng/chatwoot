@@ -34,7 +34,7 @@ models:
     reasoning:
       mandatory: false
       default_enabled: false
-      supported_efforts: [max, high, medium, low, none]
+      supported_efforts: [max, high, low, none]
       default_effort: none
   deepseek/deepseek-v4.1-flash:
     provider: openrouter

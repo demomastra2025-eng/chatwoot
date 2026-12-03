@@ -156,14 +156,23 @@ RSpec.describe Llm::RuntimePolicy do
         expect(described_class.conversation_thinking_options(model: 'vendor/plain', account: account)).to be_nil
       end
 
-      it 'defaults to none for DeepSeek V4.1 Flash 1017 unless the platform slot overrides it' do
+      it 'defaults to none for DeepSeek V4.1 Flash 1017, honors ENV/InstallationConfig, and falls back to none on unsupported medium' do
         ds_model = 'deepseek/deepseek-v4.1-flash-1017'
-        use_model_config(ds_model, optional_reasoning.merge('reasoning' => { 'mandatory' => false, 'supported_efforts' => %w[none low medium high] }))
+        use_model_config(ds_model, optional_reasoning.merge('reasoning' => { 'mandatory' => false, 'supported_efforts' => %w[max high low none] }))
 
+        expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'none')
+
+        previous_env = ENV.fetch('CAPTAIN_AI_AGENT_THINKING_EFFORT', nil)
+        ENV['CAPTAIN_AI_AGENT_THINKING_EFFORT'] = 'high'
+        expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'high')
+
+        ENV['CAPTAIN_AI_AGENT_THINKING_EFFORT'] = 'medium'
         expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'none')
 
         InstallationConfig.create!(name: 'CAPTAIN_AI_AGENT_THINKING_EFFORT', value: 'low')
         expect(described_class.conversation_thinking_options(model: ds_model, account: account)).to eq(effort: 'low')
+      ensure
+        previous_env.nil? ? ENV.delete('CAPTAIN_AI_AGENT_THINKING_EFFORT') : ENV['CAPTAIN_AI_AGENT_THINKING_EFFORT'] = previous_env
       end
     end
   end

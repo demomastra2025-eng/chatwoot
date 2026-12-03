@@ -310,30 +310,47 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def merged_provider_params(profile)
-    existing = safe_caller_provider_params(
-      normalize_provider_keys(extract_hash(@base_params[:provider] || @base_params['provider']))
-    )
+    existing = normalized_caller_provider_params
     profile_preferences = normalize_provider_keys(profile.provider_preferences.deep_dup)
-
-    existing.delete(:sort) if tool_flow? && price_sort?(existing[:sort])
-    profile_preferences.delete(:sort) if tool_flow? && price_sort?(profile_preferences[:sort])
-
-    require_parameters = requires_parameters?(profile_preferences)
-    profile_preferences.delete(:require_parameters) unless require_parameters
-    profile_preferences[:require_parameters] = true if require_parameters
+    strip_price_sort_for_tool_flow!(existing, profile_preferences)
+    require_parameters = prepare_require_parameters!(profile_preferences)
 
     merged_provider_preferences(existing, profile_preferences).tap do |provider|
-      if require_parameters
-        provider[:require_parameters] = true
-      else
-        provider.delete(:require_parameters) if provider[:require_parameters] == false
-        provider.delete('require_parameters') if provider['require_parameters'] == false
-      end
-
-      enforce_captain_provider_exclusions!(provider, profile_preferences)
-      enforce_luna_provider_selection!(provider, profile_preferences)
-      enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences)
+      apply_require_parameters_flag!(provider, require_parameters)
+      enforce_captain_provider_policies!(provider, profile_preferences, existing)
     end
+  end
+
+  def normalized_caller_provider_params
+    safe_caller_provider_params(
+      normalize_provider_keys(extract_hash(@base_params[:provider] || @base_params['provider']))
+    )
+  end
+
+  def strip_price_sort_for_tool_flow!(existing, profile_preferences)
+    return unless tool_flow?
+
+    existing.delete(:sort) if price_sort?(existing[:sort])
+    profile_preferences.delete(:sort) if price_sort?(profile_preferences[:sort])
+  end
+
+  def prepare_require_parameters!(profile_preferences)
+    require_parameters = requires_parameters?(profile_preferences)
+    require_parameters ? profile_preferences[:require_parameters] = true : profile_preferences.delete(:require_parameters)
+    require_parameters
+  end
+
+  def enforce_captain_provider_policies!(provider, profile_preferences, existing)
+    enforce_captain_provider_exclusions!(provider, profile_preferences)
+    enforce_luna_provider_selection!(provider, profile_preferences)
+    enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences, existing)
+  end
+
+  def apply_require_parameters_flag!(provider, require_parameters)
+    return provider[:require_parameters] = true if require_parameters
+
+    provider.delete(:require_parameters) if provider[:require_parameters] == false
+    provider.delete('require_parameters') if provider['require_parameters'] == false
   end
 
   def enforce_luna_provider_selection!(provider, profile_preferences)
@@ -348,14 +365,39 @@ class Llm::OpenRouterRequestCompiler
     feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
   end
 
-  def enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences)
+  def enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences, existing = {})
     return unless deepseek_v41_flash_captain_route?
 
-    provider[:order] = profile_preferences[:order] if profile_preferences[:order].present?
-    provider[:only] = profile_preferences[:only] if profile_preferences[:only].present?
-    provider[:allow_fallbacks] = profile_preferences[:allow_fallbacks]
+    effective_only = deepseek_effective_only(existing, profile_preferences)
+    provider[:only] = effective_only
+    provider[:order] = deepseek_effective_order(existing, profile_preferences, effective_only)
+    provider[:allow_fallbacks] = deepseek_allow_fallbacks(existing, profile_preferences)
     provider[:require_parameters] = true
     provider.except!(:sort, :preferred_max_latency, :preferred_min_throughput)
+  end
+
+  def deepseek_effective_only(existing, profile_preferences)
+    canonical_only = Array(profile_preferences[:only]).presence || Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_PROVIDERS
+    existing_only = standardized_captain_providers(existing[:only])
+    return canonical_only if existing_only.blank?
+
+    (existing_only & canonical_only).presence || canonical_only
+  end
+
+  def deepseek_effective_order(existing, profile_preferences, effective_only)
+    existing_order = standardized_captain_providers(existing[:order])
+    profile_order = Array(profile_preferences[:order]).presence || effective_only
+    (existing_order & effective_only).presence || (profile_order & effective_only).presence || effective_only
+  end
+
+  def deepseek_allow_fallbacks(existing, profile_preferences)
+    return false if existing[:allow_fallbacks] == false || profile_preferences[:allow_fallbacks] == false
+
+    profile_preferences.fetch(:allow_fallbacks, true)
+  end
+
+  def standardized_captain_providers(values)
+    Array(values).filter_map { |slug| Llm::OpenRouterRoutingProfile.standardize_captain_provider(slug).to_s.strip.presence }.uniq
   end
 
   def enforce_captain_provider_exclusions!(provider, profile_preferences)
@@ -448,6 +490,7 @@ class Llm::OpenRouterRequestCompiler
       fallback_models: fallback_models(models),
       routing_profile: routing_profile_name(profile, provider_params),
       openrouter_provider_order: Array(provider_params[:order]).presence,
+      openrouter_provider_only: Array(provider_params[:only]).presence,
       openrouter_provider_sort: provider_sort(provider_params),
       openrouter_preferred_max_latency: provider_params[:preferred_max_latency],
       openrouter_preferred_min_throughput: provider_params[:preferred_min_throughput],
