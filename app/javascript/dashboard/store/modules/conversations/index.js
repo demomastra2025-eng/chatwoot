@@ -4,8 +4,10 @@ import actions from './actions';
 import {
   findMatchingMessageIndices,
   getMessageEchoId,
+  hasPersistedServerMessageId,
   isStaleConversationSnapshot,
   isStalePendingMessageMatch,
+  isTemporaryClientMessage,
   recordInFlightReconcileEvent,
 } from './helpers';
 import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
@@ -235,6 +237,19 @@ const preserveProviderConfirmation = (
   { fromRealtimeOrSend = false } = {}
 ) => {
   if (!currentMessage || !incomingMessage) return incomingMessage;
+
+  if (
+    hasPersistedServerMessageId(currentMessage) &&
+    isTemporaryClientMessage(incomingMessage)
+  ) {
+    return currentMessage;
+  }
+  if (
+    isTemporaryClientMessage(currentMessage) &&
+    hasPersistedServerMessageId(incomingMessage)
+  ) {
+    return incomingMessage;
+  }
 
   const currentDeleted = Boolean(currentMessage?.content_attributes?.deleted);
   const incomingDeleted = Boolean(incomingMessage?.content_attributes?.deleted);
@@ -553,12 +568,6 @@ const sameMessageIdentity = (leftMessage, rightMessage) => {
 const hasOwnKey = (object, key) =>
   Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
 
-const hasFiniteNumericId = message =>
-  message?.id !== undefined &&
-  message?.id !== null &&
-  message?.id !== '' &&
-  Number.isFinite(Number(message.id));
-
 const isStrictlyNewerMessage = (candidate, reference) => {
   const candidateTs = timestampInSeconds(
     candidate?.created_at ?? candidate?.createdAt
@@ -570,7 +579,10 @@ const isStrictlyNewerMessage = (candidate, reference) => {
   if (referenceTs === null) return true;
   if (candidateTs !== referenceTs) return candidateTs > referenceTs;
 
-  if (hasFiniteNumericId(candidate) && hasFiniteNumericId(reference)) {
+  if (
+    hasPersistedServerMessageId(candidate) &&
+    hasPersistedServerMessageId(reference)
+  ) {
     return Number(candidate.id) > Number(reference.id);
   }
   return false;
@@ -588,8 +600,8 @@ const isNewerOrEqualMessage = (candidate, reference) => {
   if (candidateTs !== referenceTs) return candidateTs > referenceTs;
 
   if (
-    hasFiniteNumericId(candidate) &&
-    hasFiniteNumericId(reference) &&
+    hasPersistedServerMessageId(candidate) &&
+    hasPersistedServerMessageId(reference) &&
     Number(candidate.id) !== Number(reference.id)
   ) {
     return Number(candidate.id) > Number(reference.id);
@@ -639,7 +651,8 @@ const assignLastNonActivityMessage = (chat, message) => {
 };
 
 const isOptimisticPendingMessage = message =>
-  message?.status === MESSAGE_STATUS.PROGRESS;
+  message?.status === MESSAGE_STATUS.PROGRESS &&
+  isTemporaryClientMessage(message);
 
 const updateLastNonActivityMessage = (
   chat,
@@ -808,12 +821,21 @@ const reconcileUpdatedLastNonActivityMessage = (
     if (matchingIndex !== -1) {
       const existingMsg = nextConversation.messages[matchingIndex];
       const updatedMessages = [...nextConversation.messages];
-      updatedMessages[matchingIndex] = {
-        ...existingMsg,
-        ...preserveProviderConfirmation(existingMsg, resolvedIncoming, {
+      const resolvedMsg = preserveProviderConfirmation(
+        existingMsg,
+        resolvedIncoming,
+        {
           fromRealtimeOrSend: true,
-        }),
-      };
+        }
+      );
+      updatedMessages[matchingIndex] =
+        isTemporaryClientMessage(existingMsg) &&
+        hasPersistedServerMessageId(resolvedMsg)
+          ? resolvedMsg
+          : {
+              ...existingMsg,
+              ...resolvedMsg,
+            };
       nextConversation.messages = updatedMessages;
     }
   }
@@ -965,10 +987,18 @@ const reconcilePreservedConversation = (
       if (matchingIndex !== -1) {
         const existingMsg = nextConversation.messages[matchingIndex];
         const updatedMessages = [...nextConversation.messages];
-        updatedMessages[matchingIndex] = {
-          ...existingMsg,
-          ...preserveProviderConfirmation(existingMsg, resolvedLast),
-        };
+        const resolvedMsg = preserveProviderConfirmation(
+          existingMsg,
+          resolvedLast
+        );
+        updatedMessages[matchingIndex] =
+          isTemporaryClientMessage(existingMsg) &&
+          hasPersistedServerMessageId(resolvedMsg)
+            ? resolvedMsg
+            : {
+                ...existingMsg,
+                ...resolvedMsg,
+              };
         nextConversation.messages = updatedMessages;
       }
     }
@@ -1037,43 +1067,12 @@ const registerMessageIdentity = (indexByIdentity, message, index) => {
   });
 };
 
-const isOptimisticClientMessage = message =>
-  !hasFiniteNumericId(message) &&
-  [MESSAGE_STATUS.PROGRESS, MESSAGE_STATUS.FAILED].includes(message?.status);
-
-const selectAuthoritativeMatchedMessage = (
-  messages,
-  matchingIndices,
-  incoming
-) => {
-  const exactPersistedIndex = matchingIndices.find(idx => {
-    const candidate = messages[idx];
-    return (
-      hasFiniteNumericId(candidate) &&
-      hasFiniteNumericId(incoming) &&
-      String(candidate.id) === String(incoming.id)
-    );
-  });
-  if (exactPersistedIndex !== undefined) {
-    return messages[exactPersistedIndex];
-  }
-
-  const anyPersistedIndex = matchingIndices.find(idx =>
-    hasFiniteNumericId(messages[idx])
-  );
-  if (anyPersistedIndex !== undefined) {
-    return messages[anyPersistedIndex];
-  }
-
-  return messages[matchingIndices[0]];
-};
-
 const preservePersistedEchoId = (matchedExisting, resolvedMessage) => {
   const existingEchoId = getMessageEchoId(matchedExisting);
   if (
     !existingEchoId ||
     getMessageEchoId(resolvedMessage) ||
-    !hasFiniteNumericId(matchedExisting) ||
+    !hasPersistedServerMessageId(matchedExisting) ||
     String(matchedExisting.id) !== String(resolvedMessage?.id)
   ) {
     return resolvedMessage;
@@ -1086,6 +1085,55 @@ const preservePersistedEchoId = (matchedExisting, resolvedMessage) => {
       echo_id: existingEchoId,
     },
   };
+};
+
+const mergeDuplicatePersistedMessages = (current, candidate) => {
+  if (!current) return candidate;
+  if (!candidate) return current;
+
+  let merged = preserveProviderConfirmation(current, candidate);
+  if (shouldPreserveConfirmedStatus(candidate, merged)) {
+    merged = { ...merged, status: candidate.status };
+  }
+  const candidateSourceId = messageSourceId(candidate);
+  if (candidateSourceId && !messageSourceId(merged)) {
+    merged = { ...merged, source_id: candidateSourceId };
+  }
+  return preservePersistedEchoId(
+    current,
+    preservePersistedEchoId(candidate, merged)
+  );
+};
+
+const selectAuthoritativeMatchedMessage = (
+  messages,
+  matchingIndices,
+  incoming
+) => {
+  const matchedMessages = matchingIndices.map(idx => messages[idx]);
+  const exactPersisted = hasPersistedServerMessageId(incoming)
+    ? matchedMessages.filter(
+        candidate =>
+          hasPersistedServerMessageId(candidate) &&
+          String(candidate.id) === String(incoming.id)
+      )
+    : [];
+  const persistedCandidates = exactPersisted.length
+    ? exactPersisted
+    : matchedMessages.filter(candidate =>
+        hasPersistedServerMessageId(candidate)
+      );
+
+  if (persistedCandidates.length === 1) {
+    return persistedCandidates[0];
+  }
+  if (persistedCandidates.length > 1) {
+    return persistedCandidates.reduce((best, candidate) =>
+      mergeDuplicatePersistedMessages(best, candidate)
+    );
+  }
+
+  return matchedMessages[0];
 };
 
 const upsertChatMessage = (
@@ -1111,8 +1159,8 @@ const upsertChatMessage = (
 
   let finalMessage;
   if (
-    hasFiniteNumericId(matchedExisting) &&
-    isOptimisticClientMessage(message)
+    hasPersistedServerMessageId(matchedExisting) &&
+    isTemporaryClientMessage(message)
   ) {
     finalMessage = matchedExisting;
   } else {
@@ -1121,7 +1169,8 @@ const upsertChatMessage = (
     });
     const isPersistedSameId =
       mergeSamePersistedId &&
-      hasFiniteNumericId(matchedExisting) &&
+      hasPersistedServerMessageId(matchedExisting) &&
+      hasPersistedServerMessageId(message) &&
       String(matchedExisting.id) === String(message.id);
     const mergedMessage = isPersistedSameId
       ? { ...matchedExisting, ...preserved }
@@ -1165,7 +1214,7 @@ const mergeMessagesWithReplacements = (
             index => index !== undefined && mergedMessages[index] !== null
           )
       ),
-    ];
+    ].sort((left, right) => left - right);
     const pendingIndex = !matchedIdentityIndices.length
       ? mergedMessages.findIndex(
           existingMessage =>
@@ -1196,8 +1245,8 @@ const mergeMessagesWithReplacements = (
 
     let nextMessage;
     if (
-      hasFiniteNumericId(existingMessage) &&
-      isOptimisticClientMessage(message)
+      hasPersistedServerMessageId(existingMessage) &&
+      isTemporaryClientMessage(message)
     ) {
       nextMessage = existingMessage;
     } else {
@@ -1205,13 +1254,16 @@ const mergeMessagesWithReplacements = (
         existingMessage,
         message
       );
-      const mergedMessage =
-        pendingIndex === existingIndex && !matchedIdentityIndices.length
-          ? resolvedMessage
-          : {
-              ...existingMessage,
-              ...resolvedMessage,
-            };
+      const shouldReplacePlaceholder =
+        (pendingIndex === existingIndex && !matchedIdentityIndices.length) ||
+        (isTemporaryClientMessage(existingMessage) &&
+          hasPersistedServerMessageId(message));
+      const mergedMessage = shouldReplacePlaceholder
+        ? resolvedMessage
+        : {
+            ...existingMessage,
+            ...resolvedMessage,
+          };
       nextMessage = preservePersistedEchoId(existingMessage, mergedMessage);
     }
 

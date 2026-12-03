@@ -4,7 +4,10 @@ import {
   findMatchingMessageIndices,
   findPendingMessageIndex,
   getMessageEchoId,
+  hasPersistedServerMessageId,
   isStalePendingMessageMatch,
+  isTemporaryClientMessage,
+  resolveInFlightMessageReplay,
 } from '../helpers';
 
 describe('Conversation Helpers', () => {
@@ -101,6 +104,127 @@ describe('Conversation Helpers', () => {
       expect(
         findPendingMessageIndex({ messages: [pendingMessage] }, serverMessage)
       ).toBe(-1);
+    });
+
+    it('collapses a stale pending row sharing the matched server row echo_id on partial server-ID-only updates', () => {
+      const chat = {
+        messages: [
+          {
+            id: 'echo-partial-1',
+            echo_id: 'echo-partial-1',
+            status: 'progress',
+          },
+          {
+            id: 7501,
+            additional_attributes: { echo_id: 'echo-partial-1' },
+            status: 'sent',
+          },
+        ],
+      };
+
+      expect(
+        findMatchingMessageIndices(chat, {
+          id: 7501,
+          status: 'delivered',
+        })
+      ).toEqual([0, 1]);
+
+      const reversedChat = {
+        messages: [...chat.messages].reverse(),
+      };
+      expect(
+        findMatchingMessageIndices(reversedChat, {
+          id: 7501,
+          status: 'delivered',
+        })
+      ).toEqual([0, 1]);
+    });
+  });
+
+  describe('#isTemporaryClientMessage / #hasPersistedServerMessageId', () => {
+    it('classifies all-numeric echo_id temporary rows as temporary and real server rows as persisted', () => {
+      const numericPending = {
+        id: '222222224222',
+        echo_id: '222222224222',
+        status: 'progress',
+      };
+      const numericLocalFailed = {
+        id: '222222224222',
+        additional_attributes: { echo_id: '222222224222' },
+        status: 'failed',
+      };
+      const numericCoercedPending = {
+        id: 222222224222,
+        echo_id: '222222224222',
+        status: 'progress',
+      };
+      const leadingZeroPending = {
+        id: '000012344567',
+        status: 'progress',
+      };
+      const alphaPending = {
+        id: 'a1b2c3d44e5f',
+        echo_id: 'a1b2c3d44e5f',
+        status: 'progress',
+      };
+      const persistedWithNumericEcho = {
+        id: 1001,
+        additional_attributes: { echo_id: '222222224222' },
+        status: 'sent',
+      };
+      const persistedRetryInProgress = {
+        id: 1001,
+        status: 'progress',
+        content_attributes: { external_error: 'Provider timeout' },
+      };
+
+      expect(isTemporaryClientMessage(numericPending)).toBe(true);
+      expect(hasPersistedServerMessageId(numericPending)).toBe(false);
+      expect(isTemporaryClientMessage(numericLocalFailed)).toBe(true);
+      expect(hasPersistedServerMessageId(numericLocalFailed)).toBe(false);
+      expect(isTemporaryClientMessage(numericCoercedPending)).toBe(true);
+      expect(hasPersistedServerMessageId(numericCoercedPending)).toBe(false);
+      expect(isTemporaryClientMessage(leadingZeroPending)).toBe(true);
+      expect(hasPersistedServerMessageId(leadingZeroPending)).toBe(false);
+      expect(isTemporaryClientMessage(alphaPending)).toBe(true);
+      expect(hasPersistedServerMessageId(alphaPending)).toBe(false);
+
+      expect(isTemporaryClientMessage(persistedWithNumericEcho)).toBe(false);
+      expect(hasPersistedServerMessageId(persistedWithNumericEcho)).toBe(true);
+      expect(isTemporaryClientMessage(persistedRetryInProgress)).toBe(false);
+      expect(hasPersistedServerMessageId(persistedRetryInProgress)).toBe(true);
+    });
+
+    it('skips in-flight replay of a temporary all-numeric echo row once server ID 1001 is present', () => {
+      const temporaryNumeric = {
+        id: '222222224222',
+        echo_id: '222222224222',
+        status: 'progress',
+        created_at: 1796315000,
+      };
+      const serverMessage = {
+        id: 1001,
+        additional_attributes: { echo_id: '222222224222' },
+        status: 'sent',
+        created_at: 1796315001,
+      };
+
+      expect(
+        resolveInFlightMessageReplay(
+          {
+            messages: [serverMessage],
+            last_non_activity_message: serverMessage,
+          },
+          temporaryNumeric
+        )
+      ).toEqual({ apply: false, preserveUnread: false });
+
+      expect(
+        resolveInFlightMessageReplay(
+          { messages: [], last_non_activity_message: serverMessage },
+          temporaryNumeric
+        )
+      ).toEqual({ apply: false, preserveUnread: false });
     });
   });
 

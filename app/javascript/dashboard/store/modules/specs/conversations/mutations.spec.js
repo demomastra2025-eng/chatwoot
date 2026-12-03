@@ -2920,5 +2920,342 @@ describe('#mutations', () => {
         source_id: 'wamid.7015',
       });
     });
+
+    it('supersedes a temporary local HTTP-failure row with persisted sent status from realtime without source_id and from history fetch while preserving persisted server delivery failures', () => {
+      const tempFailed = {
+        id: 'echo-local-timeout',
+        echo_id: 'echo-local-timeout',
+        communicationThreadId: 14581,
+        inbox_id: 199,
+        content: 'Retry after timeout',
+        message_type: 1,
+        status: 'failed',
+        meta: { error: 'Network Error' },
+        created_at: 1796315000,
+      };
+      const persistedFailed = {
+        id: 7020,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'Blocked by provider',
+        message_type: 1,
+        status: 'failed',
+        content_attributes: { external_error: 'Recipient blocked' },
+        additional_attributes: { echo_id: 'echo-persisted-fail' },
+        created_at: 1796315005,
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29280, 29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            last_non_activity_message: tempFailed,
+            messages: [tempFailed, persistedFailed],
+          },
+        ],
+      };
+
+      // Realtime event WITHOUT source_id supersedes local HTTP-failure temporary row
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7019,
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'Retry after timeout',
+          message_type: 1,
+          status: 'sent',
+          source_id: null,
+          additional_attributes: { echo_id: 'echo-local-timeout' },
+          created_at: 1796315001,
+        },
+      });
+
+      const confirmedMsg = state.allConversations[0].messages.find(
+        m => m.id === 7019
+      );
+      expect(confirmedMsg).toMatchObject({
+        id: 7019,
+        status: 'sent',
+      });
+      expect(confirmedMsg.meta).toBeUndefined();
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 7019,
+          status: 'sent',
+        }
+      );
+
+      // History fetch supersedes another temporary local HTTP-failure row AND preserves persisted server delivery failure
+      state.allConversations[0].messages.push({
+        id: 'echo-history-timeout',
+        echo_id: 'echo-history-timeout',
+        communicationThreadId: 14581,
+        inbox_id: 199,
+        content: 'Confirmed in history',
+        message_type: 1,
+        status: 'failed',
+        meta: { error: 'Timeout' },
+        created_at: 1796315010,
+      });
+
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 14581,
+        conversationType: 'communication_thread',
+        data: [
+          {
+            id: 7020,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Blocked by provider',
+            message_type: 1,
+            status: 'sent',
+            additional_attributes: { echo_id: 'echo-persisted-fail' },
+            created_at: 1796315005,
+          },
+          {
+            id: 7021,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Confirmed in history',
+            message_type: 1,
+            status: 'sent',
+            source_id: 'wamid.7021',
+            additional_attributes: { echo_id: 'echo-history-timeout' },
+            created_at: 1796315011,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(3);
+      const historyConfirmed = state.allConversations[0].messages.find(
+        m => m.id === 7021
+      );
+      expect(historyConfirmed).toMatchObject({
+        id: 7021,
+        status: 'sent',
+        source_id: 'wamid.7021',
+      });
+      expect(historyConfirmed.meta).toBeUndefined();
+      const keptProviderFailure = state.allConversations[0].messages.find(
+        m => m.id === 7020
+      );
+      expect(keptProviderFailure).toMatchObject({
+        id: 7020,
+        status: 'failed',
+        content_attributes: { external_error: 'Recipient blocked' },
+      });
+    });
+
+    it('never overwrites persisted server ID 1001 when a temporary all-numeric echo_id 222222224222 is re-emitted', () => {
+      const serverMessage = {
+        id: 1001,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'Numeric echo message',
+        message_type: 1,
+        status: 'sent',
+        additional_attributes: { echo_id: '222222224222' },
+        created_at: 1796315001,
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            last_non_activity_message: serverMessage,
+            messages: [serverMessage],
+          },
+        ],
+      };
+
+      const replayedTemp = {
+        id: '222222224222',
+        echo_id: '222222224222',
+        conversation_id: 29999,
+        communicationThreadId: 14581,
+        inbox_id: 199,
+        content: 'Numeric echo message',
+        message_type: 1,
+        status: 'progress',
+        created_at: 1796315000,
+      };
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: replayedTemp,
+      });
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 14581,
+        conversationType: 'communication_thread',
+        data: [replayedTemp],
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 1001,
+        status: 'sent',
+      });
+      expect(state.allConversations[0].last_non_activity_message).toMatchObject(
+        {
+          id: 1001,
+          status: 'sent',
+        }
+      );
+    });
+
+    it('collapses a stale pending progress row when a partial update matches only by server ID', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [
+              {
+                id: 'echo-partial-collapse',
+                echo_id: 'echo-partial-collapse',
+                communicationThreadId: 14581,
+                inbox_id: 199,
+                content: 'Partial update test',
+                message_type: 1,
+                status: 'progress',
+                created_at: 1796315000,
+              },
+              {
+                id: 7501,
+                conversation_id: 29999,
+                inbox_id: 199,
+                content: 'Partial update test',
+                message_type: 1,
+                status: 'sent',
+                additional_attributes: { echo_id: 'echo-partial-collapse' },
+                created_at: 1796315001,
+              },
+            ],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7501,
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          status: 'delivered',
+          source_id: 'wamid.7501',
+          created_at: 1796315001,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7501,
+        status: 'delivered',
+        source_id: 'wamid.7501',
+        additional_attributes: { echo_id: 'echo-partial-collapse' },
+      });
+    });
+
+    it('keeps fresher read status and edited content when collapsing duplicate server rows on an older sent event', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [
+              {
+                id: 7601,
+                conversation_id: 29999,
+                inbox_id: 199,
+                content: 'Original text',
+                message_type: 1,
+                status: 'sent',
+                updated_at: 1796315000,
+                created_at: 1796315000,
+              },
+              {
+                id: 7601,
+                conversation_id: 29999,
+                inbox_id: 199,
+                content: 'Edited text',
+                message_type: 1,
+                status: 'read',
+                source_id: 'wamid.7601',
+                content_attributes: {
+                  edited: true,
+                  edited_at: 1796315020,
+                },
+                updated_at: 1796315020,
+                created_at: 1796315000,
+              },
+            ],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7601,
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'Original text',
+          message_type: 1,
+          status: 'sent',
+          updated_at: 1796315000,
+          created_at: 1796315000,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7601,
+        status: 'read',
+        content: 'Edited text',
+        source_id: 'wamid.7601',
+        content_attributes: {
+          edited: true,
+          edited_at: 1796315020,
+        },
+      });
+    });
   });
 });
