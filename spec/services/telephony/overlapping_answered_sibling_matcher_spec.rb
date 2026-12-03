@@ -43,6 +43,38 @@ RSpec.describe Telephony::OverlappingAnsweredSiblingMatcher do
     )
   end
 
+  context 'when the callers have no dialable number' do
+    let(:caller_number) { 'unknown' }
+    let(:candidate_attrs) do
+      { status: 'no_answer', end_reason: 'remote_hangup', from_number: nil,
+        started_at: t0 + 0.6.seconds, ended_at: answered_at - 4.seconds }
+    end
+
+    before do
+      answered_leg.update!(external_call_ref: 'beeline:janus:109:00000001-0000000101-0000000001@sbc.example.test')
+    end
+
+    it 'finds an earlier unanswered leg only with the same direct Beeline PBX identity', :aggregate_failures do
+      sibling = build_session('beeline:janus:111:00000002-0000000101-0000000002@sbc.example.test', **candidate_attrs)
+      other = build_session('beeline:janus:112:00000003-0000000102-0000000003@sbc.example.test', **candidate_attrs)
+      opaque = build_session('beeline:janus:113:opaque', **candidate_attrs)
+
+      expect(described_class.find_for(sibling)).to eq(answered_leg)
+      expect(described_class.find_for(other)).to be_nil
+      expect(described_class.find_for(opaque)).to be_nil
+      expect(described_class.find_unanswered_for(answered_leg)).to contain_exactly(sibling)
+    end
+
+    it 'does not infer an identity from another leg or match without a confirmed line' do
+      candidate = build_session('beeline:janus:111:opaque', **candidate_attrs)
+      token = described_class.physical_call_id(answered_leg)
+      expect(described_class.match?(candidate, answered_leg, candidate_group_ids: Set[token], answered_group_ids: Set[token])).to be false
+
+      candidate.update!(external_call_ref: 'beeline:janus:111:00000002-0000000101-0000000002@sbc.example.test', number_binding: nil)
+      expect(described_class.match?(candidate, answered_leg)).to be false
+    end
+  end
+
   it 'matches the exact Case #977 late ring-group leg (created 807ms after answer, ended 116ms later)' do
     late_leg = build_session(
       'beeline:janus:111:session-51102',

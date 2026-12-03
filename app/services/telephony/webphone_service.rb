@@ -1000,7 +1000,8 @@ class Telephony::WebphoneService
   def close_superseded_wazo_ringing!(context)
     new_ref = browser_sip_janus_params_metadata(context[:params])[:janus_call_ref]
     superseded_wazo_ringing_sessions(context).find_each do |session|
-      Telephony::CallIntakeLock.with_lock(account_id: account.id, phone_number: session.from_number) do
+      intake_key = Telephony::CallIntakeLock.inbound_key(session.from_number, session.inbox_id)
+      Telephony::CallIntakeLock.with_lock(account_id: account.id, phone_number: intake_key) do
         session.with_lock do
           next unless superseded_wazo_ringing?(session, new_ref)
 
@@ -1046,7 +1047,7 @@ class Telephony::WebphoneService
   def with_browser_sip_incoming_group_lock(context, &)
     Telephony::CallIntakeLock.with_lock(
       account_id: account.id,
-      phone_number: browser_sip_incoming_from(context.fetch(:params)),
+      phone_number: Telephony::CallIntakeLock.inbound_key(browser_sip_incoming_from(context.fetch(:params)), context.fetch(:inbox).id),
       &
     )
   end
@@ -1065,10 +1066,18 @@ class Telephony::WebphoneService
   # answered that call before this browser reported its leg, the leg is over
   # before it rings.
   def admit_browser_sip_incoming_leg!(call_session, context, decision)
+    # A retry after the correlation window must retain the saved anonymous group.
+    return call_session if terminal_numberless_browser_leg?(call_session, context)
+
     call_session = persist_browser_sip_incoming_metadata!(call_session, context, decision)
     return call_session unless Telephony::SiblingLegGrouping.late_leg_decision?(decision)
 
     Telephony::SiblingLegCloser.close_late_leg(call_session)
+  end
+
+  def terminal_numberless_browser_leg?(call_session, context)
+    call_session.terminal? && Telephony::SiblingLegGrouping.applies?(provider: call_session.provider, direction: call_session.direction) &&
+      Telephony::NumberBinding.normalize_phone_number(browser_sip_incoming_from(context.fetch(:params))).blank?
   end
 
   def browser_sip_incoming_profile!(user, inbox, params)
@@ -1177,21 +1186,26 @@ class Telephony::WebphoneService
       target_extension: profile.internal_extension,
       target_sip_profile_id: profile.id,
       target_user_id: profile.user_id,
-      metadata: browser_sip_incoming_metadata(profile, params, to_number_source: resolved_to[:source])
+      metadata: browser_sip_incoming_metadata(context, to_number_source: resolved_to[:source])
     }.compact
   end
 
-  def browser_sip_incoming_metadata(profile, params, to_number_source: nil)
+  def browser_sip_incoming_metadata(context, to_number_source:)
+    params = context.fetch(:params)
+    provider = context.fetch(:provider)
+    physical_id = Telephony::PhysicalCallIdentity.resolve(
+      provider: provider, call_ref: context.fetch(:call_ref), explicit_ids: [incoming_physical_call_id(params)]
+    )
     {
       source: BROWSER_SIP_INCOMING_SOURCE, to_number_source: to_number_source,
-      wazo_conversation_id: incoming_physical_call_id(params),
+      wazo_conversation_id: (physical_id if provider == 'wazo'), physical_call_id: physical_id,
       **browser_sip_janus_params_metadata(params),
-      **browser_sip_profile_metadata(profile)
+      **browser_sip_profile_metadata(context.fetch(:profile))
     }.compact
   end
 
   def incoming_physical_call_id(params)
-    params_value(params, 'wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId').to_s.strip.presence
+    params_value(params, 'wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId')
   end
 
   def browser_sip_janus_params_metadata(params)
@@ -1310,11 +1324,7 @@ class Telephony::WebphoneService
 
   def browser_sip_incoming_route_metadata_payload(context, decision)
     resolved_to = resolved_browser_sip_incoming_to(context.fetch(:params), context.fetch(:inbox), context.fetch(:binding))
-    browser_sip_incoming_metadata(
-      context.fetch(:profile),
-      context.fetch(:params),
-      to_number_source: resolved_to[:source]
-    ).deep_stringify_keys.merge(
+    browser_sip_incoming_metadata(context, to_number_source: resolved_to[:source]).deep_stringify_keys.merge(
       'route_action' => decision[:action] || decision['action'],
       'route_reason' => decision[:reason] || decision['reason'],
       'logical_call_key' => decision[:logical_call_key] || decision['logical_call_key'],

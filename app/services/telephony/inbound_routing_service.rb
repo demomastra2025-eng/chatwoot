@@ -542,7 +542,8 @@ class Telephony::InboundRoutingService
       operator_distribution_mode: operator_distribution_mode,
       logical_call_key: logical_call_key,
       call_group_key: logical_call_key,
-      logical_call_group_ref: logical_call_group_ref
+      logical_call_group_ref: logical_call_group_ref,
+      physical_call_id: browser_physical_call_id
     }
     metadata.merge!(sipuni_leg_metadata)
     metadata.merge!(browser_sip_route_metadata)
@@ -663,6 +664,8 @@ class Telephony::InboundRoutingService
   end
 
   def explicit_logical_call_key
+    return if anonymous_browser_caller?
+
     value = payload_value('logical_call_key', 'logicalCallKey', 'call_group_key', 'callGroupKey') ||
             metadata_value('logical_call_key', 'logicalCallKey', 'call_group_key', 'callGroupKey')
     value.to_s.strip.presence
@@ -676,35 +679,28 @@ class Telephony::InboundRoutingService
       number_binding.id,
       number_binding.number_ref,
       normalize_logical_call_value(logical_call_group_ref),
-      normalize_logical_call_value(caller_number),
+      anonymous_browser_caller? ? '' : normalize_logical_call_value(caller_number),
       normalize_logical_call_value(inbound_number || number_binding.phone_number)
     ]
   end
 
   def logical_call_group_ref
-    @logical_call_group_ref ||= begin
-      explicit_ref = payload_value(
-        'bridge_call_ref', 'bridgeCallRef',
-        'parent_call_ref', 'parentCallRef',
-        'root_call_ref', 'rootCallRef',
-        'original_call_ref', 'originalCallRef',
-        'linked_id', 'linkedId', 'linkedid'
-      ) || metadata_value(
-        'bridge_call_ref', 'bridgeCallRef',
-        'parent_call_ref', 'parentCallRef',
-        'root_call_ref', 'rootCallRef',
-        'original_call_ref', 'originalCallRef',
-        'linked_id', 'linkedId', 'linkedid'
-      )
-      explicit_ref = explicit_ref.to_s.strip.presence
-      if useful_explicit_logical_group_ref?(explicit_ref)
-        explicit_ref
-      elsif sibling_root_leg.present?
-        Telephony::SiblingLegGrouping.group_ref(sibling_root_leg)
-      else
-        logical_bridge_call_ref_for_context.presence || call_ref
-      end
-    end
+    @logical_call_group_ref ||= explicit_logical_group_ref || inferred_logical_group_ref || call_ref
+  end
+
+  def explicit_logical_group_ref
+    return if anonymous_browser_caller?
+
+    keys = %w[bridge_call_ref bridgeCallRef parent_call_ref parentCallRef root_call_ref rootCallRef
+              original_call_ref originalCallRef linked_id linkedId linkedid]
+    ref = (payload_value(*keys) || metadata_value(*keys)).to_s.strip.presence
+    ref if useful_explicit_logical_group_ref?(ref)
+  end
+
+  def inferred_logical_group_ref
+    return Telephony::SiblingLegGrouping.group_ref(sibling_root_leg) if sibling_root_leg.present?
+
+    logical_bridge_call_ref_for_context.presence unless anonymous_browser_caller?
   end
 
   # Another operator's browser already reported this same physical call (see
@@ -725,6 +721,18 @@ class Telephony::InboundRoutingService
       Telephony::SiblingLegGrouping.applies?(provider: number_binding.provider)
   end
 
+  def anonymous_browser_caller?
+    sibling_leg_grouping? && normalized_caller_number.blank?
+  end
+
+  def browser_physical_call_id
+    return unless sibling_leg_grouping?
+
+    explicit_id = payload_value('wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId') ||
+                  metadata_value('wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId')
+    Telephony::PhysicalCallIdentity.resolve(provider: number_binding.provider, call_ref: call_ref, explicit_ids: [explicit_id])
+  end
+
   def find_sibling_root_leg
     return unless sibling_leg_grouping?
 
@@ -734,8 +742,7 @@ class Telephony::InboundRoutingService
       destination_number: confirmed_destination,
       operator_profile_id: payload_value('target_sip_profile_id', 'targetSipProfileId') ||
                            metadata_value('target_sip_profile_id', 'targetSipProfileId'),
-      physical_call_id: payload_value('wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId') ||
-                        metadata_value('wazo_conversation_id', 'wazoConversationId', 'physical_call_id', 'physicalCallId')
+      physical_call_id: browser_physical_call_id
     )
   end
 
@@ -1463,7 +1470,13 @@ class Telephony::InboundRoutingService
   end
 
   def existing_voice_conversation
-    @existing_voice_conversation ||= conversation_from_call_ref || conversation_from_caller_number
+    @existing_voice_conversation ||= conversation_from_call_ref ||
+                                     (anonymous_browser_caller? ? sibling_voice_conversation : conversation_from_caller_number)
+  end
+
+  def sibling_voice_conversation
+    conversation_id = sibling_root_leg&.conversation_id
+    conversation_scope.find_by(id: conversation_id) if conversation_id.present?
   end
 
   def bridge_call_ref_for_context

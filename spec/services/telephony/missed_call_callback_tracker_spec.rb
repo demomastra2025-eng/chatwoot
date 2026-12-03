@@ -31,6 +31,49 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
   end
 
   describe '.sync_for_call_session! and .clear_on_outgoing_message!' do
+    context 'without a phone number on the contact' do
+      let(:contact) { create(:contact, account: account, phone_number: nil) }
+      let(:missed_leg) do
+        create(
+          :telephony_call_session,
+          account: account, inbox: voice_inbox, number_binding: voice_inbox.telephony_number_binding,
+          conversation: conversation, contact: contact, direction: 'inbound', status: 'no_answer', from_number: 'anonymous'
+        )
+      end
+
+      it 'keeps anonymous, unknown, and empty inbound caller IDs out of the callback queue', :aggregate_failures do
+        ['anonymous', 'unknown', '', '0', 'sip:anonymous@pbx42.example.test'].each do |caller|
+          missed_leg.update!(from_number: caller)
+          expect(described_class.unanswered_inbound_terminal?(missed_leg)).to be true
+          expect(described_class.pending_callback_for?(missed_leg)).to be false
+          expect(described_class.mark_waiting_for_callback!(missed_leg)).to be false
+        end
+        expect(described_class.waiting_for_callback?(conversation.reload)).to be false
+      end
+
+      it 'clears a stale callback for this missed call during normal event processing', :aggregate_failures do
+        conversation.update!(custom_attributes: { 'waiting_for_callback' => true },
+                             additional_attributes: { 'waiting_for_callback' => true, 'last_missed_call_ref' => missed_leg.external_call_ref })
+        voice_card = create(:message, conversation: conversation, account: account, inbox: voice_inbox, content_type: :voice_call,
+                                      content_attributes: { 'data' => { 'waiting_for_callback' => true } })
+
+        described_class.sync_for_call_session!(missed_leg)
+
+        expect(described_class.waiting_for_callback?(conversation.reload)).to be false
+        expect(conversation.additional_attributes).not_to have_key('last_missed_call_ref')
+        expect(voice_card.reload.content_attributes.dig('data', 'waiting_for_callback')).to be false
+      end
+
+      it 'preserves a callback when either the contact or the call has a dialable number' do
+        missed_leg.update!(from_number: '+77015556677')
+        expect(described_class.pending_callback_for?(missed_leg)).to be true
+
+        missed_leg.update!(from_number: 'anonymous')
+        contact.update!(phone_number: '+77015556677')
+        expect(described_class.pending_callback_for?(missed_leg.reload)).to be true
+      end
+    end
+
     it 'marks conversation as waiting_for_callback on unanswered inbound terminal call and clears it when an outbound call is answered' do
       missed_session = Telephony::CallSession.create!(
         account: account,

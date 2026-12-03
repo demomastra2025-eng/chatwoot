@@ -6,7 +6,6 @@
 class Telephony::PostEndRedialDetacher
   END_REASON = Telephony::SiblingLegCloser::END_REASON
   LONG_RING_WINDOW = Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW
-  PHYSICAL_KEYS = Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS
   STALE_ROUTE_KEYS = %w[answered_call_ref logical_call_root_ref bridge_call_ref browser_terminal_report
                         original_end_reason reconciled_from_terminal reconciled_group_membership].freeze
   TERMINAL_EVENT_TYPES = {
@@ -204,7 +203,7 @@ class Telephony::PostEndRedialDetacher
 
     def leg_route(leg) = (route = leg.metadata.to_h['metadata']).is_a?(Hash) ? route.deep_stringify_keys : {}
     def leg_profile_id(leg) = (leg_route(leg)['target_sip_profile_id'].presence || leg_route(leg)['telephony_sip_profile_id'].presence)&.to_s
-    def leg_physical_id(leg) = leg_route(leg).values_at(*PHYSICAL_KEYS).filter_map { |v| v.to_s.strip.presence }.first
+    def leg_physical_id(leg) = Telephony::PhysicalCallIdentity.for_session(leg)
     def session_start(leg) = leg.started_at || leg.created_at
 
     def leg_ring_interval(leg)

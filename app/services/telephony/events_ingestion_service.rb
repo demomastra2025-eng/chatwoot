@@ -317,13 +317,15 @@ class Telephony::EventsIngestionService
     return unless native_sip_call_session?(call_session)
     return unless call_session.direction == 'inbound' || resolved_direction == 'inbound'
 
-    Telephony::CallIntakeLock.acquire!(account_id: account.id, phone_number: call_session.from_number.presence || caller_number)
+    intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number.presence || caller_number, call_session.inbox_id)
+    Telephony::CallIntakeLock.acquire!(account_id: account.id, phone_number: intake_key)
   end
 
   def with_call_intake_lock(call_session, account, &)
     return yield unless native_sip_call_session?(call_session) && call_session.direction == 'inbound'
 
-    Telephony::CallIntakeLock.with_lock(account_id: account.id, phone_number: call_session.from_number, &)
+    intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number, call_session.inbox_id)
+    Telephony::CallIntakeLock.with_lock(account_id: account.id, phone_number: intake_key, &)
   end
 
   def immutable_ai_finalized_late_event?(call_session)
@@ -1772,11 +1774,19 @@ class Telephony::EventsIngestionService
       inbox: inbox,
       from_number: normalized_caller_number || call_session.from_number.presence || caller_number,
       call_sid: call_session.external_call_ref.presence || call_ref,
+      call_group_ref: confirmed_inbound_contact_group_ref(call_session),
       reuse_existing_conversation: reuse_existing_conversation,
       excluded_conversation_id: excluded_conversation_id,
       conversation_identifier: conversation_identifier,
       build_voice_message: build_voice_message && !native_sip_call_session?(call_session)
     )
+  end
+
+  def confirmed_inbound_contact_group_ref(call_session)
+    return unless Telephony::SiblingLegGrouping.applies?(provider: call_session.provider, direction: call_session.direction)
+    return if Telephony::PhysicalCallIdentity.for_session(call_session).blank?
+
+    call_session.logical_call_group_ref
   end
 
   def ensure_outbound_conversation!(account:, inbox:, call_session:, reuse_existing_conversation: true, excluded_conversation_id: nil,
@@ -2152,8 +2162,8 @@ class Telephony::EventsIngestionService
     end
     data['data']['summary'] = call_session.summary if call_session.summary.present?
     data['data']['duration'] = call_session.duration_seconds if call_session.duration_seconds.present?
-    if Telephony::MissedCallCallbackTracker.pending_callback_for?(call_session)
-      data['data']['waiting_for_callback'] = true
+    if call_session.direction == 'inbound' && call_session.unanswered_terminal?
+      data['data']['waiting_for_callback'] = Telephony::MissedCallCallbackTracker.pending_callback_for?(call_session)
     elsif data['data'].key?('waiting_for_callback') && Telephony::MissedCallCallbackTracker.answered_call?(call_session)
       data['data']['waiting_for_callback'] = false
     end
@@ -2217,7 +2227,8 @@ class Telephony::EventsIngestionService
     lock_id = Digest::SHA256.digest(identity).unpack1('q>')
 
     Telephony::CallSession.transaction do
-      Telephony::CallIntakeLock.acquire!(account_id: call_session.account_id, phone_number: call_session.from_number)
+      intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number, call_session.inbox_id)
+      Telephony::CallIntakeLock.acquire!(account_id: call_session.account_id, phone_number: intake_key)
       ActiveRecord::Base.connection.execute("SELECT pg_advisory_xact_lock(#{lock_id})")
       yield
     end

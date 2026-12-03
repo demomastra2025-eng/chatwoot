@@ -4,10 +4,10 @@ class Voice::InboundCallBuilder
   PROVIDER_OWNED_SIP_PROVIDERS = Channel::Voice::PROVIDER_OWNED_SIP_PROVIDERS
 
   attr_reader :account, :inbox, :from_number, :call_sid, :reuse_existing_conversation, :excluded_conversation_id,
-              :conversation_identifier, :build_voice_message
+              :conversation_identifier, :build_voice_message, :call_group_ref
 
   def self.perform!(account:, inbox:, from_number:, call_sid:, reuse_existing_conversation: true, excluded_conversation_id: nil,
-                    conversation_identifier: nil, build_voice_message: true)
+                    conversation_identifier: nil, build_voice_message: true, call_group_ref: nil)
     new(
       account: account,
       inbox: inbox,
@@ -16,12 +16,13 @@ class Voice::InboundCallBuilder
       reuse_existing_conversation: reuse_existing_conversation,
       excluded_conversation_id: excluded_conversation_id,
       conversation_identifier: conversation_identifier,
-      build_voice_message: build_voice_message
+      build_voice_message: build_voice_message,
+      call_group_ref: call_group_ref
     ).perform!
   end
 
   def initialize(account:, inbox:, from_number:, call_sid:, reuse_existing_conversation: true, excluded_conversation_id: nil,
-                 conversation_identifier: nil, build_voice_message: true)
+                 conversation_identifier: nil, build_voice_message: true, call_group_ref: nil)
     @account = account
     @inbox = inbox
     @from_number = from_number
@@ -30,6 +31,7 @@ class Voice::InboundCallBuilder
     @excluded_conversation_id = excluded_conversation_id
     @conversation_identifier = conversation_identifier
     @build_voice_message = build_voice_message
+    @call_group_ref = call_group_ref
   end
 
   def perform!
@@ -56,7 +58,8 @@ class Voice::InboundCallBuilder
   private
 
   def contact_identity
-    @contact_identity ||= Telephony::CallContactIdentity.new(number: from_number, inbox_id: inbox.id, call_ref: call_sid)
+    @contact_identity ||= Telephony::CallContactIdentity.new(number: from_number, inbox_id: inbox.id, call_ref: call_sid,
+                                                             call_group_ref: call_group_ref)
   end
 
   def ensure_contact!
@@ -159,8 +162,7 @@ class Voice::InboundCallBuilder
   end
 
   def normalized_from_number
-    @normalized_from_number ||= Contacts::PhoneNumberNormalizer.normalize(from_number) ||
-                                Contacts::PhoneNumberNormalizer.normalize(from_number, default_country: 'KZ')
+    contact_identity.phone_number
   end
 
   def current_timestamp

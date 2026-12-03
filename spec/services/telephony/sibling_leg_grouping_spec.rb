@@ -35,6 +35,62 @@ RSpec.describe Telephony::SiblingLegGrouping do
   end
 
   describe '.root_leg' do
+    context 'when the caller number is hidden' do
+      let(:caller_number) { 'anonymous' }
+      let(:ref) { 'beeline:janus:2:00000002-0000000101-0000000002@sbc.example.test' }
+
+      it 'reads a legacy Beeline Call-ID without physical ID metadata' do
+        first = create_leg('beeline:janus:1:00000001-0000000101-0000000001@sbc.example.test',
+                           created_at: now - 1.second, number_binding: number_binding)
+
+        expect(root_leg(call_ref: ref)).to eq(first)
+      end
+
+      it 'does not match the same token on a different account, inbox or confirmed destination' do
+        foreign_account = create(:account)
+        foreign_inbox = create(:inbox, account: foreign_account)
+        foreign_binding = create(:telephony_number_binding, account: foreign_account, inbox: foreign_inbox, provider: 'beeline')
+        other_inbox = create(:inbox, account: account)
+        other_binding = create(:telephony_number_binding, account: account, inbox: other_inbox, provider: 'beeline')
+        create_leg('beeline:janus:1:00000001-0000000101-0000000001@sbc.example.test',
+                   created_at: now - 1.second, account: foreign_account, inbox: foreign_inbox, number_binding: foreign_binding)
+        create_leg('beeline:janus:3:00000003-0000000101-0000000003@sbc.example.test',
+                   created_at: now - 1.second, inbox: other_inbox, number_binding: other_binding)
+        create_leg('beeline:janus:4:00000004-0000000101-0000000004@sbc.example.test',
+                   created_at: now - 1.second, number_binding: number_binding)
+
+        expect(root_leg(call_ref: ref, destination_number: '+70000000098')).to be_nil
+      end
+
+      it 'requires a real physical ID for an opaque SIP reference' do
+        first = create_leg('beeline:janus:1:opaque-ref', created_at: now - 1.second, number_binding: number_binding,
+                                                         metadata: { 'metadata' => { 'physical_call_id' => 'pbx-explicit-42' } })
+
+        expect(root_leg).to be_nil
+        expect(root_leg(physical_call_id: 'pbx-explicit-42')).to eq(first)
+        expect(root_leg(physical_call_id: 'pbx-explicit-43')).to be_nil
+      end
+
+      it 'rejects malformed Call-IDs and placeholders instead of using them as group evidence' do
+        metadata = { 'metadata' => { 'physical_call_id' => 'unknown' } }
+        create_leg('beeline:janus:1:1-0000000101-1@sbc.example.test',
+                   created_at: now - 1.second, number_binding: number_binding, metadata: metadata)
+
+        expect(root_leg(call_ref: 'beeline:janus:2:2-0000000101-2@sbc.example.test')).to be_nil
+        expect(root_leg(physical_call_id: 'unknown')).to be_nil
+        expect(root_leg(physical_call_id: true)).to be_nil
+      end
+
+      it 'does not extend the grouping window when only a newer sibling is in range' do
+        first_ref = 'beeline:janus:1:00000001-0000000101-0000000001@sbc.example.test'
+        create_leg(first_ref, created_at: now - 121.seconds, number_binding: number_binding)
+        create_leg('beeline:janus:3:00000003-0000000101-0000000003@sbc.example.test',
+                   created_at: now - 1.second, number_binding: number_binding, metadata: route(3, group_ref: first_ref))
+
+        expect(root_leg(call_ref: ref)).to be_nil
+      end
+    end
+
     it 'is nil for the first leg of a call' do
       expect(root_leg).to be_nil
     end

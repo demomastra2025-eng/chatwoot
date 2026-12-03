@@ -38,6 +38,17 @@ RSpec.describe Telephony::AnonymousCallContactRepairService do
     expect(conversation.reload.contact).to eq(anonymous)
   end
 
+  it 'retains valid links for every leg of the shared conversation when the caller number is recovered', :aggregate_failures do
+    sibling = create(:telephony_call_session, account: account, inbox: inbox, contact: anonymous, conversation: conversation,
+                                              direction: 'inbound', from_number: 'anonymous', number_binding: inbox.telephony_number_binding)
+    contact
+
+    expect(service.perform).to be(true)
+    expect(sibling.reload.contact).to eq(contact)
+    expect(sibling).to be_tenant_links_match(account)
+    expect(sibling.from_number).to eq('anonymous')
+  end
+
   it 'rolls back all rebindings if thread resolution fails' do
     contact
     session
