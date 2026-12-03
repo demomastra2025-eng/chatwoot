@@ -400,4 +400,37 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
       expect(auto_exacto_profile.provider_preferences).to include(sort: { by: 'latency', partition: 'none' })
     end
   end
+
+  describe 'DeepSeek V4.1 Flash 1017 curated routing' do
+    it 'routes captain_agent through sail-research/fp4 then deepinfra/fp8 with GPT-6 Luna fallback' do
+      profile = described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017')
+
+      expect(profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna])
+      expect(profile.provider_preferences).to include(
+        order: %w[sail-research/fp4 deepinfra/fp8 openai],
+        only: %w[sail-research/fp4 deepinfra/fp8 openai],
+        allow_fallbacks: true,
+        require_parameters: true
+      )
+      expect(profile.provider_preferences).not_to have_key(:sort)
+      expect(profile.provider_preferences).not_to have_key(:preferred_max_latency)
+    end
+
+    it 'allows overriding DeepSeek provider order via runtime preferences' do
+      profile = described_class.for(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: { 'openrouter_provider_order' => %w[deepinfra/fp8 sail-research/fp4 openai] }
+      )
+
+      expect(profile.provider_preferences[:order]).to eq(%w[deepinfra/fp8 sail-research/fp4 openai])
+      expect(profile.provider_preferences[:only]).to eq(%w[sail-research/fp4 deepinfra/fp8 openai])
+    end
+
+    it 'falls back to GPT-6 Luna first on chat features' do
+      profile = described_class.for(feature: :copilot, model: 'deepseek/deepseek-v4.1-flash-1017')
+
+      expect(profile.models.first(2)).to eq(%w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna])
+    end
+  end
 end
