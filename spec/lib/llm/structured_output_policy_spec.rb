@@ -383,8 +383,8 @@ RSpec.describe Llm::StructuredOutputPolicy do
       described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
 
       expect(ds_chat.params[:provider]).to include(
-        order: %w[sail-research/fp4 deepinfra/fp8 openai],
-        only: %w[sail-research/fp4 deepinfra/fp8 openai],
+        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
+        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
         allow_fallbacks: true,
         require_parameters: true
       )
@@ -392,6 +392,23 @@ RSpec.describe Llm::StructuredOutputPolicy do
       expect(ds_chat.params[:parallel_tool_calls]).to be_nil
       expect(ds_chat.params[:plugins]).to be_nil
       expect(ds_chat.instructions.last[:value]).to include('submit_final_response')
+    end
+
+    it 'preserves a custom openrouter_provider_order across tool-transport recompilation' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+      Llm::OpenRouterRequestPolicy.tag!(
+        ds_chat,
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        routing_metadata: {
+          requested_model: 'deepseek/deepseek-v4.1-flash-1017',
+          openrouter_provider_order: %w[cohere/fp8 pearl-research/fp4 openai]
+        }
+      )
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.params[:provider][:order]).to eq(%w[cohere/fp8 pearl-research/fp4 openai])
     end
 
     it 'keeps native response_format for DeepSeek when no tools are bound (e.g. finalization_only)' do

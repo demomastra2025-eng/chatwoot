@@ -33,9 +33,9 @@ models:
     supported_parameters: [frequency_penalty, include_reasoning, max_tokens, presence_penalty, reasoning, reasoning_effort, response_format, seed, stop, strict_tool_schemas, structured_outputs, temperature, tool_choice, tools, top_k, top_p]
     reasoning:
       mandatory: false
-      default_enabled: true
+      default_enabled: false
       supported_efforts: [max, high, medium, low, none]
-      default_effort: low
+      default_effort: none
   deepseek/deepseek-v4.1-flash:
     provider: openrouter
     display_name: 'DeepSeek: DeepSeek V4.1 Flash'
