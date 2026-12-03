@@ -79,6 +79,77 @@ const BUILTIN_FIELD_TRANSLATION_KEYS = {
   winProbability: 'CRM.DEALS.FORM.WIN_PROBABILITY',
 };
 
+const BUILTIN_REQUIRED_FIELD_METADATA = {
+  amount_minor: {
+    serverLabel: 'Сумма',
+    translationKey: 'CRM.DEALS.FORM.AMOUNT',
+  },
+  amountMinor: {
+    serverLabel: 'Сумма',
+    translationKey: 'CRM.DEALS.FORM.AMOUNT',
+  },
+  company_id: {
+    serverLabel: 'Компания',
+    translationKey: 'CRM.DEALS.FORM.COMPANY',
+  },
+  companyId: {
+    serverLabel: 'Компания',
+    translationKey: 'CRM.DEALS.FORM.COMPANY',
+  },
+  currency: {
+    serverLabel: 'Валюта',
+    translationKey: 'CRM.DEALS.FORM.CURRENCY',
+  },
+  description: {
+    serverLabel: 'Описание',
+    translationKey: 'CRM.DEALS.FORM.DESCRIPTION',
+  },
+  expected_close_on: {
+    serverLabel: 'Ожидаемая дата закрытия',
+    translationKey: 'CRM.DEALS.FORM.EXPECTED_CLOSE_ON',
+  },
+  expectedCloseOn: {
+    serverLabel: 'Ожидаемая дата закрытия',
+    translationKey: 'CRM.DEALS.FORM.EXPECTED_CLOSE_ON',
+  },
+  owner_id: {
+    serverLabel: 'Ответственный',
+    translationKey: 'CRM.DEALS.FORM.OWNER',
+  },
+  ownerId: {
+    serverLabel: 'Ответственный',
+    translationKey: 'CRM.DEALS.FORM.OWNER',
+  },
+  primary_contact_id: {
+    serverLabel: 'Основной контакт',
+    translationKey: 'CRM.DEALS.FORM.PRIMARY_CONTACT',
+  },
+  primaryContactId: {
+    serverLabel: 'Основной контакт',
+    translationKey: 'CRM.DEALS.FORM.PRIMARY_CONTACT',
+  },
+  team_id: {
+    serverLabel: 'Команда',
+    translationKey: 'CRM.DEALS.FORM.TEAM',
+  },
+  teamId: {
+    serverLabel: 'Команда',
+    translationKey: 'CRM.DEALS.FORM.TEAM',
+  },
+  title: {
+    serverLabel: 'Название',
+    translationKey: 'CRM.DEALS.FORM.TITLE',
+  },
+  win_probability: {
+    serverLabel: 'Вероятность выигрыша',
+    translationKey: 'CRM.DEALS.FORM.WIN_PROBABILITY',
+  },
+  winProbability: {
+    serverLabel: 'Вероятность выигрыша',
+    translationKey: 'CRM.DEALS.FORM.WIN_PROBABILITY',
+  },
+};
+
 const BUILTIN_SERVER_LABEL_TRANSLATION_KEYS = {
   Название: 'CRM.DEALS.FORM.TITLE',
   Описание: 'CRM.DEALS.FORM.DESCRIPTION',
@@ -175,6 +246,8 @@ const translateOrFallback = (t, key, fallback, params = {}) => {
   return translated === key ? fallback : translated;
 };
 
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 const humanizeFieldKey = rawKey =>
   String(rawKey || '')
     .replace(/^custom_attributes\./, '')
@@ -183,45 +256,120 @@ const humanizeFieldKey = rawKey =>
     .replace(/[_-]+/g, ' ')
     .trim();
 
-const resolveMissingFieldLabel = (field, t, fieldLabels = {}) => {
+const BUILTIN_TEXT_FIELD_PREFIXES = (() => {
+  const byPhrase = new Map();
+  Object.keys(BUILTIN_FIELD_TRANSLATION_KEYS).forEach(key => {
+    const humanized = humanizeFieldKey(key);
+    const candidates = [key, humanized, humanized.replace(/ id$/i, '')];
+    candidates.forEach(candidate => {
+      const normalized = candidate.trim().toLowerCase();
+      if (!normalized || byPhrase.has(normalized)) return;
+      byPhrase.set(normalized, {
+        key,
+        pattern: new RegExp(
+          `^${escapeRegExp(normalized).replace(/\s+/g, '\\s+')}(?:\\s*:\\s*|\\s+)(.+)$`,
+          'i'
+        ),
+        phrase: normalized,
+      });
+    });
+  });
+
+  return [...byPhrase.values()].sort(
+    (a, b) => b.phrase.length - a.phrase.length
+  );
+})();
+
+const isStandardBuiltinLabel = (key, label, builtinMeta) => {
+  if (!label) return true;
+  if (label === builtinMeta.serverLabel) return true;
+  const normalizedLabel = label.toLowerCase();
+  return (
+    normalizedLabel === key.toLowerCase() ||
+    normalizedLabel === humanizeFieldKey(key).toLowerCase()
+  );
+};
+
+export const resolveCrmMissingFieldLabel = (field, t, fieldLabels = {}) => {
   if (typeof field === 'string') {
     const trimmed = field.trim();
     if (!trimmed) return '';
+    if (fieldLabels[trimmed]) return fieldLabels[trimmed];
     const builtinKey =
-      BUILTIN_FIELD_TRANSLATION_KEYS[trimmed] ||
+      BUILTIN_REQUIRED_FIELD_METADATA[trimmed]?.translationKey ||
       BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[trimmed];
     if (builtinKey && typeof t === 'function') {
       return translateOrFallback(t, builtinKey, trimmed);
     }
-    return fieldLabels[trimmed] || trimmed;
+    return trimmed;
   }
 
   if (!field || typeof field !== 'object') return '';
 
   const key = String(field.key || '').trim();
   const label = String(field.label || '').trim();
-  const isCustomField = field.custom === true;
 
-  if (isCustomField) {
+  if (field.custom === true) {
     return fieldLabels[key] || label || humanizeFieldKey(key);
   }
 
-  const builtinKey =
-    BUILTIN_FIELD_TRANSLATION_KEYS[key] ||
-    (!key ? BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[label] : null);
-  if (builtinKey && typeof t === 'function') {
-    return translateOrFallback(t, builtinKey, label || humanizeFieldKey(key));
+  const builtinMeta = BUILTIN_REQUIRED_FIELD_METADATA[key];
+
+  if (field.custom === false) {
+    if (builtinMeta && typeof t === 'function') {
+      return translateOrFallback(
+        t,
+        builtinMeta.translationKey,
+        label || humanizeFieldKey(key)
+      );
+    }
+    return label || humanizeFieldKey(key);
   }
 
-  return fieldLabels[key] || label || humanizeFieldKey(key);
+  if (key && fieldLabels[key]) {
+    return fieldLabels[key];
+  }
+
+  if (builtinMeta) {
+    if (
+      typeof t === 'function' &&
+      isStandardBuiltinLabel(key, label, builtinMeta)
+    ) {
+      return translateOrFallback(
+        t,
+        builtinMeta.translationKey,
+        label || humanizeFieldKey(key)
+      );
+    }
+    return label || humanizeFieldKey(key);
+  }
+
+  if (!key && label && BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[label]) {
+    if (typeof t === 'function') {
+      return translateOrFallback(
+        t,
+        BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[label],
+        label
+      );
+    }
+  }
+
+  return label || humanizeFieldKey(key);
 };
 
-const resolveMissingFieldLabels = (payload, t, fieldLabels = {}) => {
-  return (payload.details?.missingFields || [])
-    .map(field => resolveMissingFieldLabel(field, t, fieldLabels))
+export const formatCrmMissingFieldLabels = (fields, t, fieldLabels = {}) => {
+  return (Array.isArray(fields) ? fields : [])
+    .map(field => resolveCrmMissingFieldLabel(field, t, fieldLabels))
     .filter(Boolean)
     .join(', ');
 };
+
+const resolveMissingFieldLabels = (payload, t, fieldLabels = {}) =>
+  formatCrmMissingFieldLabels(
+    payload.details?.missingFields || [],
+    t,
+    fieldLabels
+  );
 
 const resolveValidationFieldLabel = (rawKey, t, fieldLabels = {}) => {
   if (!rawKey || rawKey === 'base') return '';
@@ -250,12 +398,14 @@ const stripLeadingRawFieldPrefix = (rawKey, detailMessage) => {
     rawKey,
     humanizeFieldKey(rawKey),
     humanizeFieldKey(rawKey).replace(/ id$/i, ''),
-  ].filter(Boolean);
+  ]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
 
   const matched = candidates.reduce((result, candidate) => {
     if (result) return result;
-    const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`^${escaped}\\s+(.+)$`, 'i');
+    const escaped = escapeRegExp(candidate).replace(/\s+/g, '\\s+');
+    const regex = new RegExp(`^${escaped}(?:\\s*:\\s*|\\s+)(.+)$`, 'i');
     const match = detailMessage.match(regex);
     return match?.[1] ? match[1].trim() : '';
   }, '');
@@ -290,13 +440,20 @@ const formatSingleFieldValidationMessage = (
 
   const fieldLabel = resolveValidationFieldLabel(rawKey, t, fieldLabels);
   const strippedDetail = stripLeadingRawFieldPrefix(rawKey, detailMessage);
-  const defaultFormatted =
+  const hasLeadingFieldLabel =
     fieldLabel &&
-    !detailMessage.toLowerCase().startsWith(fieldLabel.toLowerCase())
+    new RegExp(`^${escapeRegExp(fieldLabel)}(?:\\s*:\\s*|\\s+)`, 'i').test(
+      detailMessage
+    );
+  const defaultFormatted =
+    fieldLabel && (strippedDetail !== detailMessage || !hasLeadingFieldLabel)
       ? `${fieldLabel}: ${strippedDetail}`
       : detailMessage;
 
-  if (fieldLabel && /^(?:is required|can't be blank)$/i.test(strippedDetail)) {
+  if (
+    fieldLabel &&
+    /^(?:is required|can't be blank|can\s*not be blank)$/i.test(strippedDetail)
+  ) {
     return translateOrFallback(
       t,
       'CRM.ERRORS.VALIDATION.FIELD_REQUIRED',
@@ -315,7 +472,7 @@ const formatSingleFieldValidationMessage = (
   }
 
   const minMatch = strippedDetail.match(
-    /must be greater than or equal to ([+-]?\d+(?:[.,]\d+)?)/i
+    /must be greater than or equal to ([+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)/i
   );
   if (fieldLabel && minMatch?.[1]) {
     return translateOrFallback(
@@ -327,7 +484,7 @@ const formatSingleFieldValidationMessage = (
   }
 
   const maxMatch = strippedDetail.match(
-    /must be less than or equal to ([+-]?\d+(?:[.,]\d+)?)/i
+    /must be less than or equal to ([+-]?\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?)/i
   );
   if (fieldLabel && maxMatch?.[1]) {
     return translateOrFallback(
@@ -354,27 +511,27 @@ const formatValidationTextMessage = (rawText, t, fieldLabels = {}) => {
   const text = String(rawText || '').trim();
   if (!text || TRANSPORT_ERROR_PATTERN.test(text)) return '';
 
-  const prefixedFieldMatch = text.match(/^([a-z][a-z0-9_.]*)\s+(.+)$/i);
-  if (prefixedFieldMatch) {
-    const matchedKey = prefixedFieldMatch[1];
-    const lowerKey = matchedKey.toLowerCase();
-    const isKnownKey =
-      Boolean(BUILTIN_FIELD_TRANSLATION_KEYS[matchedKey]) ||
-      Boolean(BUILTIN_FIELD_TRANSLATION_KEYS[lowerKey]) ||
-      matchedKey.startsWith('custom_attributes.') ||
-      matchedKey.startsWith('customAttributes.');
+  const customAttrMatch = text.match(
+    /^((?:custom_attributes|customAttributes)\.[a-z0-9_.-]+)(?:\s*:\s*|\s+)(.+)$/i
+  );
+  if (customAttrMatch) {
+    return formatSingleFieldValidationMessage(
+      customAttrMatch[1],
+      customAttrMatch[2],
+      t,
+      fieldLabels
+    );
+  }
 
-    if (isKnownKey) {
-      let resolvedKey = matchedKey;
-      if (
-        !BUILTIN_FIELD_TRANSLATION_KEYS[matchedKey] &&
-        BUILTIN_FIELD_TRANSLATION_KEYS[lowerKey]
-      ) {
-        resolvedKey = lowerKey;
-      }
+  const matchedPrefix = BUILTIN_TEXT_FIELD_PREFIXES.find(({ pattern }) =>
+    pattern.test(text)
+  );
+  if (matchedPrefix) {
+    const match = text.match(matchedPrefix.pattern);
+    if (match?.[1]) {
       return formatSingleFieldValidationMessage(
-        resolvedKey,
-        text,
+        matchedPrefix.key,
+        match[1],
         t,
         fieldLabels
       );

@@ -26,6 +26,7 @@ const createLocaleT =
 import {
   extractCrmValidationErrors,
   formatCrmErrorMessage,
+  formatCrmMissingFieldLabels,
   normalizeMeta,
 } from './shared';
 
@@ -406,6 +407,203 @@ describe('real EN/KK/RU 422 validation formats, field labels, and fractional bou
             code: 'VALIDATION_ERROR',
             details: {
               'custom_attributes.score': ['must be less than or equal to 2.75'],
+            },
+          },
+        },
+      };
+
+      expect(
+        formatCrmErrorMessage(minError, t, { fieldLabels: { score: 'Score' } })
+      ).toBe(expectedMin);
+      expect(
+        formatCrmErrorMessage(maxError, t, { fieldLabels: { score: 'Score' } })
+      ).toBe(expectedMax);
+    }
+  );
+
+  it.each([
+    ['en', 'Amount'],
+    ['kk', 'Сома'],
+    ['ru', 'Сумма'],
+  ])(
+    'never overwrites custom required field labels like { key: "amount", label: "Бюджет отдела" } in %s',
+    (lang, expectedBuiltinAmount) => {
+      const t = createLocaleT(lang);
+      const customOnlyError = {
+        response: {
+          status: 422,
+          data: {
+            code: 'DEAL_STAGE_REQUIRES_FIELDS',
+            error: 'Заполните обязательные поля этапа: Бюджет отдела.',
+            details: {
+              missing_fields: [{ key: 'amount', label: 'Бюджет отдела' }],
+            },
+          },
+        },
+      };
+
+      const formattedWithoutCatalog = formatCrmErrorMessage(customOnlyError, t);
+      expect(formattedWithoutCatalog).toContain('Бюджет отдела');
+      expect(formattedWithoutCatalog).not.toContain('Amount');
+      expect(formattedWithoutCatalog).not.toContain('Сома');
+      expect(formattedWithoutCatalog).not.toContain('Сумма');
+
+      const formattedWithCatalog = formatCrmErrorMessage(customOnlyError, t, {
+        fieldLabels: { amount: 'Бюджет отдела' },
+      });
+      expect(formattedWithCatalog).toContain('Бюджет отдела');
+      expect(formattedWithCatalog).not.toContain('Amount');
+      expect(formattedWithCatalog).not.toContain('Сома');
+      expect(formattedWithCatalog).not.toContain('Сумма');
+
+      const mixedLabels = formatCrmMissingFieldLabels(
+        [
+          { key: 'amount_minor', label: 'Сумма', custom: false },
+          { key: 'amount', label: 'Бюджет отдела' },
+          { key: 'currency', label: 'Валюта договора' },
+        ],
+        t
+      );
+      expect(mixedLabels).toBe(
+        `${expectedBuiltinAmount}, Бюджет отдела, Валюта договора`
+      );
+    }
+  );
+
+  it.each([
+    [
+      'en',
+      'Amount: is required.',
+      'Amount: is not a number',
+      'Amount: must be at least 0.',
+    ],
+    [
+      'kk',
+      'Сома: міндетті өріс.',
+      'Сома: is not a number',
+      'Сома: кемінде 0 болуы керек.',
+    ],
+    [
+      'ru',
+      'Сумма: обязательное поле.',
+      'Сумма: is not a number',
+      'Сумма: должно быть не меньше 0.',
+    ],
+  ])(
+    'recognizes multi-word built-in field names like "Amount minor" in plain 422 messages in %s',
+    (lang, expectedRequired, expectedNonNumeric, expectedMin) => {
+      const t = createLocaleT(lang);
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: { message: "Amount minor can't be blank" },
+            },
+          },
+          t
+        )
+      ).toBe(expectedRequired);
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: { message: 'Amount minor can not be blank' },
+            },
+          },
+          t
+        )
+      ).toBe(expectedRequired);
+
+      const nonNumericFormatted = formatCrmErrorMessage(
+        {
+          response: {
+            status: 422,
+            data: { message: 'Amount minor is not a number' },
+          },
+        },
+        t
+      );
+      expect(nonNumericFormatted).toBe(expectedNonNumeric);
+      expect(nonNumericFormatted).not.toContain('Amount minor');
+      expect(nonNumericFormatted).not.toContain('minor');
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: {
+                code: 'VALIDATION_ERROR',
+                details: { amount_minor: ['Amount minor is not a number'] },
+              },
+            },
+          },
+          t
+        )
+      ).toBe(expectedNonNumeric);
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: {
+                message: 'Amount minor must be greater than or equal to 0',
+              },
+            },
+          },
+          t
+        )
+      ).toBe(expectedMin);
+    }
+  );
+
+  it.each([
+    [
+      'en',
+      'Score: must be at least 1.5e-07.',
+      'Score: must be at most 2.75e-07.',
+    ],
+    [
+      'kk',
+      'Score: кемінде 1.5e-07 болуы керек.',
+      'Score: 2.75e-07 мәнінен аспауы керек.',
+    ],
+    [
+      'ru',
+      'Score: должно быть не меньше 1.5e-07.',
+      'Score: должно быть не больше 2.75e-07.',
+    ],
+  ])(
+    'preserves scientific-notation numeric bounds (1.5e-07 and 2.75e-07) in %s',
+    (lang, expectedMin, expectedMax) => {
+      const t = createLocaleT(lang);
+      const minError = {
+        response: {
+          status: 422,
+          data: {
+            code: 'VALIDATION_ERROR',
+            details: {
+              'custom_attributes.score': [
+                'must be greater than or equal to 1.5e-07',
+              ],
+            },
+          },
+        },
+      };
+      const maxError = {
+        response: {
+          status: 422,
+          data: {
+            code: 'VALIDATION_ERROR',
+            details: {
+              'custom_attributes.score': [
+                'must be less than or equal to 2.75e-07',
+              ],
             },
           },
         },

@@ -12,6 +12,7 @@ const { runtime, referencesStore } = vi.hoisted(() => ({
     routerBack: vi.fn(),
     routerPush: vi.fn(),
     routerReplace: vi.fn(),
+    translate: null,
   },
   referencesStore: {
     dealFieldDefinitions: [],
@@ -40,7 +41,8 @@ const { runtime, referencesStore } = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     locale: { __v_isRef: true, value: 'en' },
-    t: key => key,
+    t: (key, params) =>
+      runtime.translate ? runtime.translate(key, params) : key,
   }),
 }));
 // A partial mock: a module that is imported lazily after a test has finished
@@ -148,7 +150,10 @@ const mountPage = async (stubs = {}, components = {}) => {
   const wrapper = shallowMount(CrmDealsPage, {
     global: {
       components,
-      mocks: { $t: key => key },
+      mocks: {
+        $t: (key, params) =>
+          runtime.translate ? runtime.translate(key, params) : key,
+      },
       stubs: { transition: false, ...stubs },
     },
   });
@@ -180,6 +185,7 @@ const boardMeta = (overrides = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   runtime.accountTimezone = 'Asia/Almaty';
+  runtime.translate = null;
   localStorage.clear();
   sessionStorage.clear();
   runtime.accountId.value = 1;
@@ -2233,4 +2239,97 @@ it('distinguishes empty amount (null) from explicit 0 in CrmDealsPage PATCH diff
     amount_minor: null,
     lock_version: 2,
   });
+});
+
+it('localizes built-in stage entry missing field labels while preserving custom field labels', async () => {
+  runtime.translate = (key, params = {}) => {
+    const dict = {
+      'CRM.DEALS.FORM.AMOUNT': 'Amount',
+      'CRM.DEALS.STAGE_ENTRY.MISSING_FIELDS': 'Required fields: {fields}',
+    };
+    const template = dict[key];
+    if (!template) return key;
+    return Object.entries(params).reduce(
+      (result, [paramKey, paramValue]) =>
+        result.replace(new RegExp(`{${paramKey}}`, 'g'), String(paramValue)),
+      template
+    );
+  };
+
+  const { state, wrapper } = await mountPage();
+  const original = deal(114777, 'Stage Hint Deal');
+  state.pendingStageEntry = {
+    canOverride: false,
+    missingFields: [
+      { key: 'amount_minor', label: 'Сумма', custom: false },
+      { key: 'amount', label: 'Бюджет отдела' },
+    ],
+    ruleViolations: [],
+    stageId: 200,
+  };
+  await state.openEditDrawer(original);
+  await nextTick();
+
+  expect(state.pendingStageEntryMissingFieldsLabel).toBe(
+    'Amount, Бюджет отдела'
+  );
+  expect(wrapper.text()).toContain('Required fields: Amount, Бюджет отдела');
+  expect(wrapper.text()).not.toContain('Сумма');
+});
+
+it('does not leak a 422 save error from Deal A into Deal B when switching cards during board refresh', async () => {
+  const { state, wrapper } = await mountPage();
+  const dealA = {
+    ...deal(114780, 'Deal A'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  const dealB = {
+    ...deal(114781, 'Deal B'),
+    amountMinor: 500000,
+    currency: 'KZT',
+    lockVersion: 1,
+  };
+
+  await state.openEditDrawer(dealA);
+  state.form.amount = 15000;
+
+  const boardRefresh = deferred();
+  CrmDealsAPI.update.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      status: 422,
+      data: {
+        code: 'VALIDATION_ERROR',
+        details: {
+          currency: ['Currency must be present when amount_minor is set'],
+        },
+        error: 'Currency must be present when amount_minor is set',
+      },
+    },
+  });
+  CrmDealsAPI.get.mockReturnValueOnce(boardRefresh.promise);
+
+  const failingSave = state.saveDeal();
+  await flushPromises();
+
+  // While board refresh after 422 is still pending, user closes Deal A and opens Deal B.
+  state.closeDrawer();
+  await state.openEditDrawer(dealB);
+  await nextTick();
+
+  boardRefresh.resolve(
+    response([dealA, dealB], boardMeta({ count: 2, total_count: 2 }))
+  );
+  await failingSave;
+  await flushPromises();
+  await nextTick();
+
+  expect(state.selectedDeal?.id).toBe(114781);
+  expect(state.dealFormErrors).toEqual([]);
+  expect(wrapper.find('[data-test="crm-deal-validation-error"]').exists()).toBe(
+    false
+  );
+  expect(useAlert).not.toHaveBeenCalled();
 });

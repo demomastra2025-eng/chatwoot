@@ -94,6 +94,7 @@ import {
   extractCrmError,
   extractCrmValidationErrors,
   formatCrmErrorMessage,
+  formatCrmMissingFieldLabels,
   normalizeMeta,
   normalizePayload,
 } from 'dashboard/stores/crm/shared';
@@ -167,6 +168,7 @@ const {
   state: dealConflict,
 } = createCrmConflictStateMachine();
 let dealEditorGeneration = 0;
+let dealSaveToken = 0;
 let dealTimelineGeneration = 0;
 const dealFormErrors = ref([]);
 const pendingStageEntry = ref(null);
@@ -1559,6 +1561,14 @@ const dealFieldLabelByKey = computed(() =>
   }, {})
 );
 
+const pendingStageEntryMissingFieldsLabel = computed(() =>
+  formatCrmMissingFieldLabels(
+    pendingStageEntry.value?.missingFields || [],
+    t,
+    dealFieldLabelByKey.value
+  )
+);
+
 const formatErrorMessage = error =>
   formatCrmErrorMessage(error, t, { fieldLabels: dealFieldLabelByKey.value });
 
@@ -2612,6 +2622,7 @@ const saveDealContactLink = async contactId => {
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value?.id) || null;
   const isCurrentEditor = () =>
+    drawerOpen.value &&
     editorGeneration === dealEditorGeneration &&
     Number(selectedDeal.value?.id) === editorDealId;
 
@@ -2709,9 +2720,14 @@ const saveDeal = async () => {
 
   clearDealFormErrors();
   ui.isSaving = true;
+  dealSaveToken += 1;
+  const wasDrawerOpen = drawerOpen.value;
+  const saveToken = dealSaveToken;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value?.id) || null;
   const isCurrentEditor = () =>
+    (!wasDrawerOpen || drawerOpen.value) &&
+    saveToken === dealSaveToken &&
     editorGeneration === dealEditorGeneration &&
     (editorDealId
       ? Number(selectedDeal.value?.id) === editorDealId
@@ -2842,7 +2858,9 @@ const saveDeal = async () => {
     if (selectedDeal.value && isStaleCrmError(error)) {
       markDealConflictStale();
       const conflictIsCurrent = await reloadDealConflict();
-      if (conflictIsCurrent) useAlert(formatErrorMessage(error));
+      if (conflictIsCurrent && isCurrentEditor()) {
+        useAlert(formatErrorMessage(error));
+      }
       return;
     }
 
@@ -2850,11 +2868,12 @@ const saveDeal = async () => {
       try {
         // Declared with the board loader below; this handler runs after setup.
         // eslint-disable-next-line no-use-before-define
-        await loadDeals();
+        await loadDeals({ syncSelected: isCurrentEditor });
       } catch {
         // Keep the original mutation error as the surfaced failure.
       }
     }
+    if (!isCurrentEditor()) return;
     applyDealFormErrors(error);
     useAlert(formatErrorMessage(error));
   } finally {
@@ -3704,9 +3723,11 @@ const overridePendingStageEntry = async () => {
     return;
   }
 
+  const wasDrawerOpen = drawerOpen.value;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value.id);
   const isCurrentEditor = () =>
+    (!wasDrawerOpen || drawerOpen.value) &&
     editorGeneration === dealEditorGeneration &&
     Number(selectedDeal.value?.id) === editorDealId;
   ui.isSaving = true;
@@ -3796,9 +3817,11 @@ const performDealLifecycleAction = async action => {
   }
 
   const deal = selectedDeal.value;
+  const wasDrawerOpen = drawerOpen.value;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(deal.id);
   const isCurrentEditor = () =>
+    (!wasDrawerOpen || drawerOpen.value) &&
     editorGeneration === dealEditorGeneration &&
     Number(selectedDeal.value?.id) === editorDealId;
   let closingReasons = [];
@@ -5058,9 +5081,7 @@ watch(
                   >
                     {{
                       $t('CRM.DEALS.STAGE_ENTRY.MISSING_FIELDS', {
-                        fields: pendingStageEntry.missingFields
-                          .map(field => field.label)
-                          .join(', '),
+                        fields: pendingStageEntryMissingFieldsLabel,
                       })
                     }}
                   </p>
