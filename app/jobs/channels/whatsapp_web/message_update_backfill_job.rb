@@ -34,9 +34,12 @@ class Channels::WhatsappWeb::MessageUpdateBackfillJob < ApplicationJob
   end
 
   def normalized_update_payload(payload)
-    normalized_payload = WhatsappWeb::ProviderPayloadNormalizer.normalize_message_update(payload)&.deep_stringify_keys
+    normalizer = WhatsappWeb::ProviderPayloadNormalizer
+    normalized_payload = normalizer.normalize_message_update(payload)
     return if normalized_payload.blank?
+    return if normalizer.edit_control?(normalized_payload) || normalizer.delete_message_update?(normalized_payload)
 
+    normalized_payload = normalized_payload.deep_stringify_keys
     source_id(normalized_payload).present? ? normalized_payload : nil
   end
 
@@ -48,6 +51,7 @@ class Channels::WhatsappWeb::MessageUpdateBackfillJob < ApplicationJob
     return if provider_message == :stopped
 
     if provider_message.present?
+      return if WhatsappWeb::ProviderPayloadNormalizer.edit_control?(provider_message)
       return unless fresh_provider_message?(channel, provider_message)
 
       import_provider_message!(channel, provider_message)

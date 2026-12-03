@@ -291,6 +291,143 @@ RSpec.describe WhatsappWeb::IncomingEventService do
       expect(message.reload.content).to eq("Здравствуйте! https://app.one-link.kz/ \\\n**Через логин + пароль**")
     end
 
+    context 'when edits arrive from WhatsApp' do
+      let(:source_id) { 'edit-original' }
+      let(:edit_timestamp) { Time.current.to_i * 1000 }
+      let(:key) { { id: source_id, remoteJid: '15551234567@s.whatsapp.net', fromMe: false } }
+      let(:original) { create(:message, inbox: channel.inbox, source_id: source_id, content: 'Original') }
+
+      def deliver_edit(data, event: 'messages.edited')
+        described_class.new(channel: channel, payload: { event: event, data: data }).perform
+      end
+
+      it 'edits the incoming original and preserves its quote and creation time' do
+        quoted = create(:message, conversation: original.conversation, source_id: 'quoted-id')
+        original.update!(content_attributes: { in_reply_to: quoted.id, in_reply_to_external_id: quoted.source_id })
+        created_at = original.reload.created_at
+        edit = { key: key, type: 'MESSAGE_EDIT', editedMessage: { extendedTextMessage: { text: 'Corrected' } } }
+
+        expect { deliver_edit(edit) }.not_to(change { channel.inbox.messages.count })
+
+        expect(original.reload).to have_attributes(content: 'Corrected', created_at: created_at, source_id: source_id)
+        expect(original.content_attributes).to include(
+          'edited' => true, 'in_reply_to' => quoted.id, 'in_reply_to_external_id' => quoted.source_id
+        )
+      end
+
+      it 'updates an outgoing phone caption and keeps the original attachment' do
+        message = create(:message, :with_attachment, inbox: channel.inbox, source_id: source_id,
+                                                     message_type: :outgoing, content: 'Old caption', content_attributes: { external_echo: true })
+        attachment_ids = message.attachments.ids
+        edit = {
+          key: key.merge(fromMe: true), type: 14, timestampMs: edit_timestamp,
+          editedMessage: { documentWithCaptionMessage: { message: { documentMessage: { caption: 'New caption' } } } }
+        }
+
+        deliver_edit(edit)
+        expect(message.reload).to have_attributes(content: 'New caption', source_id: source_id)
+        expect(message.content_attributes).to include('edited' => true, 'external_echo' => true)
+        expect(message.attachments.ids).to eq(attachment_ids)
+
+        deliver_edit(edit.merge(timestampMs: edit_timestamp + 1, editedMessage: { documentMessage: { caption: '' } }))
+        expect(message.reload.content.to_s).to be_empty
+        expect(message.attachments.ids).to eq(attachment_ids)
+      end
+
+      it 'applies successive edits and ignores older or repeated events' do
+        original
+        first = { key: key, type: 14, editId: 'edit-first', timestampMs: edit_timestamp, editedMessage: { conversation: 'First edit' } }
+        second = first.merge(editId: 'edit-second', editedMessage: { conversation: 'Second edit' })
+        earlier = first.merge(editId: 'edit-earlier', timestampMs: edit_timestamp - 1, editedMessage: { conversation: 'Earlier edit' })
+
+        deliver_edit(first)
+        expect(original.reload.content).to eq('First edit')
+        deliver_edit(second)
+
+        expect do
+          deliver_edit(earlier)
+          deliver_edit(first)
+          deliver_edit(second)
+        end.not_to(change { original.reload.updated_at })
+
+        expect(original.reload.content).to eq('Second edit')
+      end
+
+      it 'routes flat and nested legacy edit updates without creating delivery backfills' do
+        original.update!(message_type: :outgoing)
+        flat = {
+          keyId: source_id, fromMe: true, remoteJid: key[:remoteJid], status: 'SERVER_ACK', messageTimestamp: edit_timestamp,
+          message: { editedMessage: { message: { conversation: 'Updated via flat update' } } }
+        }
+        nested = {
+          key: key.merge(fromMe: true),
+          update: { message: { editedMessage: { message: { conversation: 'Updated via nested update' } } }, messageTimestamp: edit_timestamp + 1 }
+        }
+
+        expect { deliver_edit(flat, event: 'messages.update') }.not_to have_enqueued_job(Channels::WhatsappWeb::MessageUpdateBackfillJob)
+        expect(original.reload.content).to eq('Updated via flat update')
+        deliver_edit(nested, event: 'messages.update')
+        expect(original.reload.content).to eq('Updated via nested update')
+
+        acknowledgement = flat.except(:message).merge(status: 'DELIVERY_ACK')
+        deliver_edit(acknowledgement, event: 'messages.update')
+        expect(original.reload).to have_attributes(content: 'Updated via nested update', status: 'delivered')
+      end
+
+      it 'uses the outer direction for a plaintext upsert and ignores non-edit protocol events' do
+        original
+        event_key = key.merge(id: 'edit-event')
+        control = { key: { id: source_id, remoteJid: '997766@lid', fromMe: true }, editedMessage: { conversation: 'Phone edit' } }
+        data = { key: event_key, message: { protocolMessage: control.merge(type: 14) } }
+        deliver_edit(data, event: 'messages.upsert')
+        deliver_edit(data.deep_merge(message: { protocolMessage: { type: 3, editedMessage: { conversation: 'Not an edit' } } }))
+
+        expect(original.reload.content).to eq('Phone edit')
+        expect(channel.inbox.messages.exists?(source_id: 'edit-event')).to be(false)
+      end
+
+      it 'does not revive a deleted or durably tombstoned original' do
+        original
+        deliver_edit({ key: key, type: 0 })
+        late_edit = { key: key, type: 14, timestampMs: edit_timestamp, editedMessage: { conversation: 'Late edit' } }
+
+        deliver_edit(late_edit)
+
+        expect(original.reload.content_attributes).to include('deleted' => true)
+        expect(original.content).to eq(I18n.t('conversations.messages.deleted'))
+        expect(original.content_attributes['edited']).to be_nil
+
+        # A concurrent revoke can write its tombstone before it acquires the message row.
+        tombstoned = create(:message, inbox: channel.inbox, source_id: 'early-tombstone')
+        WhatsappWeb::PendingMessageRevokeCache.new(inbox_id: channel.inbox.id, source_id: tombstoned.source_id).write
+        expect { deliver_edit(late_edit.deep_merge(key: { id: tombstoned.source_id })) }.not_to(change { tombstoned.reload.content })
+      end
+
+      it 'drops an encrypted stub even when its null body resembles a legacy revoke' do
+        original
+        raw_stub = { keyId: source_id, remoteJid: key[:remoteJid], message: nil, messageType: 'secretEncryptedMessage' }
+
+        deliver_edit(raw_stub, event: 'messages.update')
+
+        expect(original.reload.content).to eq('Original')
+        expect(original.content_attributes['deleted']).to be_nil
+      end
+
+      it 'drops raw encrypted edits before live upsert, stale echo, or status backfill' do
+        encrypted = { secretEncryptedMessage: { secretEncType: 2, targetMessageKey: { id: source_id }, encPayload: 'encrypted' } }
+        incoming = { key: key.merge(id: 'encrypted-event'), message: encrypted }
+        outgoing = incoming.deep_merge(key: { fromMe: true }, messageTimestamp: 12.minutes.ago.to_i)
+        update = { keyId: 'encrypted-event', fromMe: true, message: encrypted, status: 'DELIVERY_ACK' }
+
+        expect do
+          deliver_edit(incoming, event: 'messages.upsert')
+          deliver_edit(outgoing, event: 'messages.upsert')
+          deliver_edit(update, event: 'messages.update')
+        end.not_to(change { channel.inbox.messages.count })
+        expect(enqueued_jobs.pluck(:job)).not_to include(Channels::WhatsappWeb::OutgoingEchoJob, Channels::WhatsappWeb::MessageUpdateBackfillJob)
+      end
+    end
+
     it 'maps provider delivery updates onto existing messages' do
       message = create(
         :message,

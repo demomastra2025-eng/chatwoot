@@ -58,6 +58,42 @@ RSpec.describe Channels::WhatsappWeb::ProcessWebhookEventJob do
     expect(service).to have_received(:perform)
   end
 
+  it 'retries an edit without a local target and applies it to the original once it arrives' do
+    channel = create(:channel_whatsapp_web)
+    key = { 'id' => 'original-after-edit', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => true }
+    payload = {
+      'event' => 'messages.edited',
+      'data' => { 'key' => key, 'type' => 14, 'editId' => 'phone-edit', 'editedMessage' => { 'conversation' => 'Edited' } }
+    }
+    expect do
+      described_class.perform_now(channel.id, payload)
+    end.to have_enqueued_job(described_class).with(channel.id, payload, 2).on_queue('whatsappweb_inbound')
+    expect(channel.inbox.messages).to be_empty
+
+    original = create(:message, inbox: channel.inbox, source_id: key['id'], content: 'Original', message_type: :outgoing)
+    perform_enqueued_jobs(only: described_class)
+
+    expect(original.reload.content).to eq('Edited')
+    expect(original.content_attributes['edited']).to be(true)
+    expect(channel.inbox.messages.count).to be(1)
+  end
+
+  it 'stops retries when the original never arrives' do
+    channel = create(:channel_whatsapp_web)
+    payload = {
+      'event' => 'messages.update',
+      'data' => {
+        'keyId' => 'missing-edit-target', 'fromMe' => true, 'remoteJid' => '15551234567@s.whatsapp.net',
+        'message' => { 'editedMessage' => { 'message' => { 'conversation' => 'Edited' } } }
+      }
+    }
+
+    expect do
+      described_class.perform_now(channel.id, payload, described_class::EDIT_MAX_ATTEMPTS)
+    end.not_to have_enqueued_job(described_class)
+    expect(channel.inbox.messages).to be_empty
+  end
+
   it 'ignores webhook jobs for inboxes pending deletion' do
     channel = create(:channel_whatsapp_web)
     channel.inbox.mark_pending_deletion!

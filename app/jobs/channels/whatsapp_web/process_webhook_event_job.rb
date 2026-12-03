@@ -10,6 +10,8 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
     send.message
     send.message.update
   ].freeze
+  EDIT_MAX_ATTEMPTS = 4
+  EDIT_RETRY_DELAY = 3.seconds
   LOCK_TIMEOUT = 30.seconds
   IN_FLIGHT_DEDUP_TTL = 2.minutes.to_i
 
@@ -19,7 +21,7 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
   retry_on ActiveRecord::ConnectionTimeoutError, wait: 3.seconds, attempts: 10
   retry_on ActiveRecord::Deadlocked, wait: 2.seconds, attempts: 8
 
-  def perform(channel_id, payload)
+  def perform(channel_id, payload, edit_attempt = 1)
     channel = processable_channel(channel_id)
     return if channel.blank?
 
@@ -28,7 +30,8 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
     dedup_claimed = claim_event_in_flight!(dedup_key)
     return if duplicate_in_flight_event?(dedup_key, dedup_claimed)
 
-    process_with_lock(channel, normalized_payload)
+    missing_edits = process_with_lock(channel, normalized_payload)
+    retry_missing_edits(channel_id, missing_edits, edit_attempt) if missing_edits.is_a?(Array)
   rescue LockAcquisitionError => e
     Rails.logger.info("[WHATSAPP WEB] Webhook processing deferred for channel #{channel_id}: #{e.message}")
     raise
@@ -40,6 +43,17 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
   end
 
   private
+
+  def retry_missing_edits(channel_id, missing_edits, attempt)
+    return if missing_edits.empty?
+
+    return Rails.logger.warn("[WHATSAPP WEB] Edit retry exhausted for channel #{channel_id}") if attempt >= EDIT_MAX_ATTEMPTS
+
+    missing_edits.each do |edit|
+      payload = { 'event' => 'messages.edited', 'data' => edit.deep_stringify_keys }
+      self.class.set(wait: EDIT_RETRY_DELAY).perform_later(channel_id, payload, attempt + 1)
+    end
+  end
 
   def processable_channel(channel_id)
     channel = Channel::WhatsappWeb.find_by(id: channel_id)
@@ -103,33 +117,17 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
   end
 
   def message_lock_key(channel_id, payload)
-    source_id = lock_source_id(payload)
-    return format(::Redis::Alfred::WHATSAPP_WEB_MESSAGE_EVENT_MUTEX, channel_id: channel_id, source_id: source_id) if source_id.present?
+    return unless MESSAGE_EVENT_NAMES.include?(payload[:event].to_s)
 
-    remote_jid = lock_remote_jid(payload)
-    return if remote_jid.blank?
+    source_id, other_source_id = extract_source_ids(payload).uniq
+    if source_id.present? && other_source_id.blank?
+      return format(::Redis::Alfred::WHATSAPP_WEB_MESSAGE_EVENT_MUTEX, channel_id: channel_id, source_id: source_id)
+    end
+
+    remote_jid, other_remote_jid = extract_remote_jids(payload).uniq
+    return if remote_jid.blank? || other_remote_jid.present?
 
     format(::Redis::Alfred::WHATSAPP_WEB_EVENT_MUTEX, channel_id: channel_id, remote_jid: remote_jid)
-  end
-
-  def lock_source_id(payload)
-    return if payload.blank?
-    return unless MESSAGE_EVENT_NAMES.include?(payload[:event].to_s)
-
-    source_ids = extract_source_ids(payload).uniq
-    return if source_ids.blank? || source_ids.many?
-
-    source_ids.first
-  end
-
-  def lock_remote_jid(payload)
-    return if payload.blank?
-    return unless MESSAGE_EVENT_NAMES.include?(payload[:event].to_s)
-
-    remote_jids = extract_remote_jids(payload).uniq
-    return if remote_jids.blank? || remote_jids.many?
-
-    remote_jids.first
   end
 
   def extract_remote_jids(payload)
@@ -168,7 +166,7 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
   def update_source_ids(data)
     Array.wrap(data).filter_map do |entry|
       normalized_entry = WhatsappWeb::ProviderPayloadNormalizer.normalize_message_update(entry)
-      normalized_entry&.dig(:key, :id).presence
+      edit_target_id(normalized_entry) || normalized_entry&.dig(:key, :id).presence
     end
   end
 
@@ -205,7 +203,11 @@ class Channels::WhatsappWeb::ProcessWebhookEventJob < MutexApplicationJob
 
     key = data.to_h[:key].to_h.deep_symbolize_keys
 
-    [key[:id].presence].compact
+    [edit_target_id(data) || key[:id].presence].compact
+  end
+
+  def edit_target_id(data)
+    WhatsappWeb::ProviderPayloadNormalizer.normalize_message_edit(data)&.dig(:key, :id).presence
   end
 
   def handle_failed_lock_acquisition(lock_key)

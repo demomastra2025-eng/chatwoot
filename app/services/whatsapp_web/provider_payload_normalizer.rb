@@ -12,6 +12,8 @@ module WhatsappWeb::ProviderPayloadNormalizer
            :revoke_protocol_type?, :revoke_stub_type?,
            to: WhatsappWeb::MessageDeleteNormalizer
 
+  delegate :encrypted_message_edit?, :normalize_message_edit, :edit_control?, to: WhatsappWeb::MessageEditNormalizer
+
   def normalize_message_update(record)
     payload = record.to_h.deep_symbolize_keys
     return nil if payload.blank?
@@ -78,16 +80,14 @@ module WhatsappWeb::ProviderPayloadNormalizer
     return nil if key_id.blank?
 
     update = { status: payload[:status], messageStubType: payload[:messageStubType] }.compact
-    update[:message] = nil if payload.key?(:message) && payload[:message].nil?
-    {
-      key: {
-        id: key_id,
-        remoteJid: canonical_remote_jid(payload[:remoteJid], payload[:remoteJidAlt], payload[:remoteLid]),
-        fromMe: ActiveModel::Type::Boolean.new.cast(payload[:fromMe]),
-        participant: payload[:participant]
-      }.compact,
-      update: update, messageId: payload[:messageId], instanceId: payload[:instanceId],
-      messageTimestamp: payload[:messageTimestamp]
+    update[:message] = payload[:message] if payload.key?(:message)
+    metadata = payload.slice(:messageId, :instanceId, :messageTimestamp, :timestampMs, :editId, :messageType, :secretEncryptedMessage).compact
+    key = {
+      id: key_id,
+      remoteJid: canonical_remote_jid(payload[:remoteJid], payload[:remoteJidAlt], payload[:remoteLid]),
+      fromMe: ActiveModel::Type::Boolean.new.cast(payload[:fromMe]),
+      participant: payload[:participant]
     }.compact
+    metadata.merge(key: key, update: update)
   end
 end

@@ -13,7 +13,10 @@ class Messages::UpdateContentService
     sanitized_content = content.to_s.strip
     raise Error, 'Message content cannot be blank' if sanitized_content.blank?
 
-    channel.update_message(message: message, content: sanitized_content)
+    requested_at = Time.current
+    response = channel.update_message(message: message, content: sanitized_content)
+    return persist_whatsapp_web_edit(response, sanitized_content, requested_at) if channel.is_a?(Channel::WhatsappWeb)
+
     message.update!(
       content: sanitized_content,
       content_attributes: (message.content_attributes || {}).merge(edited: true)
@@ -31,6 +34,17 @@ class Messages::UpdateContentService
   delegate :conversation, :attachments, to: :message
   delegate :inbox, to: :conversation
   delegate :channel, to: :inbox
+
+  def persist_whatsapp_web_edit(response, sanitized_content, requested_at)
+    provider_edit = WhatsappWeb::ProviderPayloadNormalizer.normalize_message_edit(response) if response.is_a?(Hash)
+    edit = {
+      key: { id: message.source_id, fromMe: true },
+      timestampMs: provider_edit&.fetch(:timestampMs, nil) || (requested_at.to_f * 1000).to_i,
+      editId: provider_edit&.fetch(:editId, nil)
+    }
+    WhatsappWeb::MessageEditService.new(inbox: inbox, edit: edit, local_content: sanitized_content).perform
+    message.reload
+  end
 
   def validate_message!
     raise Error, 'Message editing is only available for WhatsApp Web, Telegram, and Telegram Personal' unless editable_channel?

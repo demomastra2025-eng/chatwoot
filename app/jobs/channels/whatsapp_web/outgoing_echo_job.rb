@@ -9,7 +9,24 @@ class Channels::WhatsappWeb::OutgoingEchoJob < ApplicationJob
     return if channel.blank? || channel.inbox.blank?
     return unless channel.account.active?
 
-    symbolized = params.deep_symbolize_keys
+    process_echo(channel, params.deep_symbolize_keys)
+  rescue StandardError => e
+    Rails.logger.error("[WHATSAPP WEB] Outgoing echo failed for channel #{channel_id}: #{e.message}")
+    raise
+  end
+
+  private
+
+  def process_echo(channel, symbolized)
+    normalizer = WhatsappWeb::ProviderPayloadNormalizer
+    return if normalizer.encrypted_message_edit?(symbolized)
+
+    edit = normalizer.normalize_message_edit(symbolized)
+    if edit
+      payload = { 'event' => 'messages.edited', 'data' => edit.deep_stringify_keys }
+      return Channels::WhatsappWeb::ProcessWebhookEventJob.perform_later(channel.id, payload)
+    end
+
     return route_stale_echo(channel, symbolized) if stale_unpersisted_echo?(channel, symbolized)
 
     WhatsappWeb::IncomingMessageService.new(
@@ -17,12 +34,7 @@ class Channels::WhatsappWeb::OutgoingEchoJob < ApplicationJob
       params: symbolized,
       outgoing_echo: true
     ).perform
-  rescue StandardError => e
-    Rails.logger.error("[WHATSAPP WEB] Outgoing echo failed for channel #{channel_id}: #{e.message}")
-    raise
   end
-
-  private
 
   def stale_unpersisted_echo?(channel, params)
     return false if echo_message_persisted?(channel, params)

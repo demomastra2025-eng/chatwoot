@@ -42,6 +42,8 @@ class WhatsappWeb::HistoryImportService
   end
 
   def import_record(record)
+    return if WhatsappWeb::ProviderPayloadNormalizer.edit_control?(record)
+
     revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(record)
     return soft_delete_revoked_record!(revoke_source_id) if revoke_source_id.present?
 
