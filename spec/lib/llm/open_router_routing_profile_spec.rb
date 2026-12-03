@@ -402,13 +402,13 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
   end
 
   describe 'DeepSeek V4.1 Flash 1017 curated routing' do
-    it 'routes captain_agent through sail-research/fp4 then deepinfra/fp8 with GPT-6 Luna fallback' do
+    it 'routes captain_agent through pearl-research/fp4, cohere/fp8, sail-research/fp4 with GPT-6 Luna fallback' do
       profile = described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017')
 
       expect(profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna])
       expect(profile.provider_preferences).to include(
-        order: %w[sail-research/fp4 deepinfra/fp8 openai],
-        only: %w[sail-research/fp4 deepinfra/fp8 openai],
+        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
+        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
         allow_fallbacks: true,
         require_parameters: true
       )
@@ -420,11 +420,11 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
       profile = described_class.for(
         feature: :captain_agent,
         model: 'deepseek/deepseek-v4.1-flash-1017',
-        runtime_preferences: { 'openrouter_provider_order' => %w[deepinfra/fp8 sail-research/fp4 openai] }
+        runtime_preferences: { 'openrouter_provider_order' => %w[cohere/fp8 pearl-research/fp4 openai] }
       )
 
-      expect(profile.provider_preferences[:order]).to eq(%w[deepinfra/fp8 sail-research/fp4 openai])
-      expect(profile.provider_preferences[:only]).to eq(%w[sail-research/fp4 deepinfra/fp8 openai])
+      expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8 pearl-research/fp4 openai])
+      expect(profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai])
     end
 
     it 'falls back to GPT-6 Luna first on chat features' do

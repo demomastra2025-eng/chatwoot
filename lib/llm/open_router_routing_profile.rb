@@ -66,7 +66,7 @@ class Llm::OpenRouterRoutingProfile
   LUNA_FALLBACK_MODEL = 'openai/gpt-5.6-luna'
   DEEPSEEK_V41_FLASH_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
   DEEPSEEK_V41_FLASH_FALLBACK_MODEL = LUNA_PRIMARY_MODEL
-  DEEPSEEK_V41_FLASH_PROVIDERS = %w[sail-research/fp4 deepinfra/fp8 openai].freeze
+  DEEPSEEK_V41_FLASH_PROVIDERS = %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai].freeze
   PRIMARY_FALLBACK_MODELS = {
     LUNA_PRIMARY_MODEL => LUNA_FALLBACK_MODEL,
     DEEPSEEK_V41_FLASH_MODEL => DEEPSEEK_V41_FLASH_FALLBACK_MODEL
