@@ -4,6 +4,17 @@ RSpec.describe Telephony::CallIntakeLock do
   # The waiting test needs two real connections; the spec writes no rows.
   self.use_transactional_tests = false
 
+  describe '.inbound_key' do
+    it 'serializes all hidden caller forms on the same inbox while keeping distinct inbox locks' do
+      key = described_class.inbound_key('anonymous', 8)
+
+      expect(described_class.inbound_key(nil, 8)).to eq(key)
+      expect(described_class.inbound_key('unknown', 8)).to eq(key)
+      expect(described_class.inbound_key('anonymous', 9)).not_to eq(key)
+      expect(described_class.inbound_key('+77015556677', 8)).to eq('+77015556677')
+    end
+  end
+
   describe '.lock_id' do
     it 'is a bigint, as pg_advisory_xact_lock wants it' do
       expect(described_class.lock_id(1, '+70000000001')).to be_between(-(2**63), (2**63) - 1)

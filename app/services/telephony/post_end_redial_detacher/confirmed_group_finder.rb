@@ -5,7 +5,7 @@
 # physical_call_id, and orchestrates detaching or confirmed reattachment.
 class Telephony::PostEndRedialDetacher::ConfirmedGroupFinder
   LONG_RING_WINDOW = Telephony::SiblingLegGrouping::LONG_RING_OWNER_WINDOW
-  PHYSICAL_KEYS = Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS
+  PHYSICAL_KEYS = Telephony::PhysicalCallIdentity::METADATA_KEYS
   END_REASON = Telephony::SiblingLegCloser::END_REASON
 
   class << self

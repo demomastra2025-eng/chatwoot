@@ -13,7 +13,8 @@ class Telephony::MissedCallCallbackTracker
     end
 
     def pending_callback_for?(call_session)
-      unanswered_inbound_terminal?(call_session) && !resolved_by_newer_answered_call?(call_session)
+      Telephony::CallContactIdentity.dialable_caller?(call_session) &&
+        unanswered_inbound_terminal?(call_session) && !resolved_by_newer_answered_call?(call_session)
     end
 
     def resolved_by_newer_answered_call?(call_session)
@@ -70,7 +71,7 @@ class Telephony::MissedCallCallbackTracker
 
     def mark_waiting_for_callback!(call_session)
       conversation = call_session.conversation
-      return false if conversation.blank?
+      return false if conversation.blank? || !Telephony::CallContactIdentity.dialable_caller?(call_session)
 
       custom = (conversation.custom_attributes || {}).deep_dup
       additional = (conversation.additional_attributes || {}).deep_dup
@@ -184,6 +185,8 @@ class Telephony::MissedCallCallbackTracker
                            primary_conversation: call_session.conversation, answered_before: call_session.ended_at)
         :callback_cleared
       else
+        clear_for_suppressed_missed_call!(call_session) if unanswered_inbound_terminal_leg?(call_session) &&
+                                                           !Telephony::CallContactIdentity.dialable_caller?(call_session)
         :noop
       end
     end

@@ -36,12 +36,20 @@ class Telephony::AnonymousCallContactRepairService
     raise ActiveRecord::RecordInvalid, contact_inbox unless contact_inbox.contact_id == contact.id
 
     call_session.update!(field => number, :contact => contact)
+    rebind_call_session_contacts!(conversation, old_contact, contact)
     conversation.update!(contact: contact, contact_inbox: contact_inbox,
                          additional_attributes: conversation.additional_attributes.to_h.merge(field.to_s => number))
     repair_messages!(conversation, old_contact, contact, field, number)
     Conversations::CommunicationThreadResolver.new(conversation: conversation, enforce_single_open_dialog: false).perform
     remove_empty_inbox!(old_inbox)
     remove_empty_contact!(old_contact, contact)
+  end
+
+  def rebind_call_session_contacts!(conversation, old_contact, contact)
+    return if old_contact.id == contact.id
+
+    conversation.account.telephony_call_sessions.where(conversation: conversation, inbox_id: conversation.inbox_id, contact: old_contact)
+                .find_each { |session| session.update!(contact: contact) }
   end
 
   def remove_empty_inbox!(inbox)

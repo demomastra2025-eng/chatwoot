@@ -45,7 +45,7 @@ class Telephony::SiblingLegCloser
   def perform
     return [] unless answered_leg?
 
-    Telephony::CallIntakeLock.with_lock(account_id: call_session.account_id, phone_number: call_session.from_number) do
+    with_intake_lock do
       closed = open_sibling_legs.filter_map { |sibling| close_leg!(sibling) }
       reconciled = reconcile_overlapping_closed_siblings!
       (closed + reconciled).uniq(&:id)
@@ -59,7 +59,7 @@ class Telephony::SiblingLegCloser
   def close_only!(leg)
     return unless answered_leg? && closable_leg?(leg) && !winner_leg?(leg)
 
-    Telephony::CallIntakeLock.with_lock(account_id: call_session.account_id, phone_number: call_session.from_number) do
+    with_intake_lock do
       close_leg!(leg)
     end
   end
@@ -67,6 +67,11 @@ class Telephony::SiblingLegCloser
   private
 
   attr_reader :call_session
+
+  def with_intake_lock(&)
+    intake_key = Telephony::CallIntakeLock.inbound_key(call_session.from_number, call_session.inbox_id)
+    Telephony::CallIntakeLock.with_lock(account_id: call_session.account_id, phone_number: intake_key, &)
+  end
 
   def answered_leg?
     Telephony::SiblingLegGrouping.applies?(provider: call_session.provider, direction: call_session.direction) &&

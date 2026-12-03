@@ -77,12 +77,7 @@ class Telephony::OverlappingAnsweredSiblingMatcher
       matching_physical_id_sets?(left_ids, right_ids)
     end
 
-    def physical_call_id(session)
-      route = session.metadata.to_h['metadata']
-      return unless route.is_a?(Hash)
-
-      Telephony::SiblingLegGrouping::PHYSICAL_CALL_ID_KEYS.lazy.filter_map { |key| route[key].to_s.strip.presence }.first
-    end
+    def physical_call_id(session) = Telephony::PhysicalCallIdentity.for_session(session)
 
     def confirmed_group_physical_call_ids(sessions, owner:, except: nil)
       Array(sessions).each_with_object(Set.new) do |member, ids|
@@ -135,8 +130,12 @@ class Telephony::OverlappingAnsweredSiblingMatcher
     end
 
     def same_caller?(candidate, answered)
-      (digits = Telephony::SiblingLegGrouping.phone_digits(candidate.from_number)).present? &&
-        digits == Telephony::SiblingLegGrouping.phone_digits(answered.from_number)
+      left = Telephony::SiblingLegGrouping.caller_digits(candidate.from_number)
+      right = Telephony::SiblingLegGrouping.caller_digits(answered.from_number)
+      return left.present? && left == right if left.present? || right.present?
+
+      candidate.number_binding_id.present? && candidate.number_binding_id == answered.number_binding_id &&
+        (id = physical_call_id(candidate)).present? && id == physical_call_id(answered)
     end
 
     def same_number_binding?(left, right) = [left.number_binding_id, right.number_binding_id].compact.uniq.size <= 1

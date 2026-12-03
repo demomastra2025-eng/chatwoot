@@ -339,11 +339,19 @@ class Telephony::LogicalCallHistoryQuery
     sessions.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |session, buckets|
       next unless Telephony::SiblingLegGrouping.applies?(provider: session.provider, direction: session.direction)
 
-      digits = Telephony::SiblingLegGrouping.phone_digits(session.from_number)
-      next if digits.blank?
+      identity = overlap_caller_identity(session)
+      next if identity.blank?
 
-      buckets[[session.provider, session.inbox_id, digits]] << session
+      buckets[[session.provider, session.inbox_id, identity]] << session
     end
+  end
+
+  def overlap_caller_identity(session)
+    digits = Telephony::SiblingLegGrouping.caller_digits(session.from_number)
+    return digits if digits.present?
+
+    physical_id = Telephony::PhysicalCallIdentity.for_session(session)
+    [:physical, session.number_binding_id, physical_id] if physical_id.present? && session.number_binding_id.present?
   end
 
   def union_bucket_overlapping_legs!(disjoint_set, bucket, answered_legs, answered_roots, id_context)

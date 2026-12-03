@@ -12,6 +12,14 @@ require 'digest'
 # when the surrounding transaction ends.
 class Telephony::CallIntakeLock
   class << self
+    # Numberless legs use one intake lock per inbox even when browsers report
+    # the caller differently. Group membership still requires a physical ID.
+    def inbound_key(phone_number, inbox_id)
+      return phone_number if inbox_id.blank?
+
+      Telephony::NumberBinding.normalize_phone_number(phone_number) || "voice-anonymous-intake:#{inbox_id}"
+    end
+
     def lock_id(account_id, phone_number)
       identity = ['voice-contact', account_id, normalize(phone_number)].join(':')
       Digest::SHA256.digest(identity).unpack1('q>')
@@ -34,9 +42,7 @@ class Telephony::CallIntakeLock
     end
 
     def normalize(phone_number)
-      Contacts::PhoneNumberNormalizer.normalize(phone_number) ||
-        Contacts::PhoneNumberNormalizer.normalize(phone_number, default_country: 'KZ') ||
-        phone_number.to_s
+      Telephony::NumberBinding.normalize_phone_number(phone_number) || phone_number.to_s
     end
   end
 end

@@ -206,7 +206,8 @@ class Telephony::Wazo::CallLogSyncService # rubocop:disable Metrics/ClassLength
     voicemail = ActiveModel::Type::Boolean.new.cast(row['reached_voicemail']) || row['call_status'].to_s.casecmp?('voicemail')
     answered_at = nil if voicemail
     # Keep lookup and admission atomic with native SIP ingestion for this account/caller.
-    session = Telephony::CallIntakeLock.with_lock(account_id: connection.account_id, phone_number: caller) do # rubocop:disable Metrics/BlockLength
+    intake_key = direction == 'inbound' ? Telephony::CallIntakeLock.inbound_key(caller, binding.inbox_id) : caller
+    session = Telephony::CallIntakeLock.with_lock(account_id: connection.account_id, phone_number: intake_key) do # rubocop:disable Metrics/BlockLength
       existing = resolve_existing_session_for_cdr(
         { cdr_ref: cdr_ref, cdr_id: cdr_id, binding: binding, direction: direction, caller: caller,
           matched_did: matched_did, started_at: started_at, ended_at: ended_at,

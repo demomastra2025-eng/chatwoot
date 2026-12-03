@@ -16,10 +16,18 @@ class Telephony::PostEndRedialDetacher::GroupPartitioner
     def accepts?(group, leg)
       return false if group.any? { |member| conflicting_physical_id?(member, leg) }
       return true if group.any? { |member| matching_physical_id?(member, leg) }
+
+      overlapping_phone_legs?(group, leg)
+    end
+
+    def overlapping_phone_legs?(group, leg)
+      return false if numberless_leg?(leg) || group.any? { |member| numberless_leg?(member) }
       return false if group_has_profile?(group, leg)
 
       group.any? { |member| overlapping_intervals?(member, leg) }
     end
+
+    def numberless_leg?(leg) = Telephony::SiblingLegGrouping.caller_digits(leg.from_number).blank?
 
     def group_has_profile?(group, leg)
       profile_id = detacher_helper(:leg_profile_id, leg)
