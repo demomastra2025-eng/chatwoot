@@ -62,15 +62,28 @@ RSpec.describe Captain::Runtime::Runner do
     }
   end
 
-  def tool_call_body(id:, name:, arguments:, finish_reason: 'tool_calls', refusal: nil)
+  def tool_call_body(id:, name:, arguments:, **)
     args_json = arguments.is_a?(String) ? arguments : arguments.to_json
     tool_call = { id: id, type: 'function', function: { name: name, arguments: args_json } }
-    message = { role: 'assistant', content: nil, refusal: refusal, tool_calls: [tool_call] }.compact
+    multi_tool_call_body([tool_call], id: id, **)
+  end
+
+  def multi_tool_call_body(tool_calls, id: 'batch_1', finish_reason: 'tool_calls', refusal: nil, content: nil)
+    message = { role: 'assistant', content: content, refusal: refusal, tool_calls: tool_calls }.compact
     {
       id: "gen-#{id}",
       model: deepseek_model,
       choices: [{ index: 0, finish_reason: finish_reason, message: message }],
       usage: { prompt_tokens: 1500, completion_tokens: 60, total_tokens: 1560 }
+    }
+  end
+
+  def plain_text_body(text, model: deepseek_model, finish_reason: 'stop')
+    {
+      id: 'gen-plain-1',
+      model: model,
+      choices: [{ index: 0, finish_reason: finish_reason, message: { role: 'assistant', content: text } }],
+      usage: { prompt_tokens: 1200, completion_tokens: 20, total_tokens: 1220 }
     }
   end
 
@@ -104,12 +117,13 @@ RSpec.describe Captain::Runtime::Runner do
     expect(tool_names).not_to include('submit_final_response')
   end
 
-  def expect_paired_tool_history(luna_req, expected_ids)
+  def expect_paired_tool_history(luna_req, expected_ids, forbidden: nil)
     assistant_ids = luna_req['messages'].filter_map { |msg| msg['tool_calls'] if msg['role'] == 'assistant' }
                                         .flatten.map { |call| call['id'] }
     tool_ids = luna_req['messages'].select { |msg| msg['role'] == 'tool' }.map { |msg| msg['tool_call_id'] }
     expect(assistant_ids).to eq(expected_ids)
     expect(tool_ids).to eq(expected_ids)
+    expect(luna_req['messages'].to_json).not_to include(forbidden) if forbidden
   end
 
   before do
@@ -131,7 +145,8 @@ RSpec.describe Captain::Runtime::Runner do
             name: 'submit_final_response',
             arguments: valid_reply_hash.merge('response' => "I'm sorry, I cannot assist with that request."),
             finish_reason: 'content_filter',
-            refusal: 'Policy filter triggered'
+            refusal: 'Policy filter triggered',
+            content: 'Filtered refusal prose that must not reach Luna'
           )
         ),
         openrouter_response(text_json_body(valid_reply_hash))
@@ -154,7 +169,7 @@ RSpec.describe Captain::Runtime::Runner do
       expect(sent_bodies[0]).not_to have_key('response_format')
       expect(sent_bodies[0].dig('reasoning', 'effort')).to eq('none')
       expect_recompiled_luna_params(sent_bodies[2])
-      expect_paired_tool_history(sent_bodies[2], ['call_search_1'])
+      expect_paired_tool_history(sent_bodies[2], ['call_search_1'], forbidden: 'Filtered refusal prose')
     end
 
     it 'enforces the 3-attempt cap on repeated invalid submit_final_response objects at max_turns: 1 and falls back to Luna' do
@@ -242,6 +257,220 @@ RSpec.describe Captain::Runtime::Runner do
       expect(pieces.join).to eq(suggestion_payload.to_json)
       expect(result.usage.input_tokens).to eq(1200)
       expect(result.usage.output_tokens).to eq(45)
+    end
+  end
+
+  describe 'DeepSeek V4.1 Flash 1017 R2 remediation e2e' do
+    it 'routes :nitro variant as single model with curated DeepSeek providers and falls back to Luna (H1)' do
+      allow(Llm::Models).to receive(:supports?).and_return(true)
+      sent_bodies = []
+      nitro_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent',
+        instructions: 'You are a clinic receptionist.',
+        model: "#{deepseek_model}:nitro",
+        temperature: 0.2,
+        tools: [lookup_tool],
+        response_schema: Captain::ResponseSchema
+      )
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        body = JSON.parse(req.body)
+        sent_bodies << body
+        if body['model'].start_with?('deepseek/')
+          openrouter_response({ error: { message: 'Provider unavailable' } }, status: 503)
+        else
+          openrouter_response(text_json_body(valid_reply_hash))
+        end
+      end
+
+      result = described_class.new.run(nitro_agent, 'Время завтра?', llm_context: llm_context, account: account, max_turns: 1)
+
+      expect(result.error).to be_nil
+      expect(sent_bodies.first['models']).to eq(["#{deepseek_model}:nitro"])
+      expect(sent_bodies.first.dig('provider', 'only')).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+      expect_recompiled_luna_params(sent_bodies.last)
+    end
+
+    it 'blocks business tool execution on content_filter mixed batches and falls back to Luna (H2)' do
+      sent_bodies = []
+      mixed_calls = [
+        { id: 'call_biz_1', type: 'function', function: { name: 'search_slots', arguments: '{}' } },
+        { id: 'call_fin_2', type: 'function', function: { name: 'submit_final_response', arguments: valid_reply_hash.to_json } }
+      ]
+      responses = [
+        openrouter_response(multi_tool_call_body(mixed_calls, finish_reason: 'content_filter', content: 'Filtered text')),
+        openrouter_response(text_json_body(valid_reply_hash))
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        sent_bodies << JSON.parse(req.body)
+        responses.shift
+      end
+
+      result = described_class.new.run(agent, 'Запишите завтра', llm_context: llm_context, account: account, max_turns: 1)
+
+      expect(result.error).to be_nil
+      expect(lookup_tool.executions).to be_empty
+      expect(sent_bodies.size).to eq(2)
+      expect_recompiled_luna_params(sent_bodies[1])
+    end
+
+    it 'sanitizes pre-existing unpaired tool calls and old submit_final_response pairs on fallback before any new tool (H3)' do
+      sent_bodies = []
+      dirty_history = [
+        { role: 'user', content: 'Старый вопрос' },
+        { role: 'assistant', content: nil, tool_calls: [{ id: 'old_unpaired', name: 'search_slots', arguments: {} }] },
+        { role: 'assistant', content: nil, tool_calls: [{ id: 'old_final', name: 'submit_final_response', arguments: valid_reply_hash }] },
+        { role: 'tool', tool_call_id: 'old_final', content: 'ok' }
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        body = JSON.parse(req.body)
+        sent_bodies << body
+        if body['model'].start_with?('deepseek/')
+          openrouter_response({ error: { message: 'Temporary 503' } }, status: 503)
+        else
+          openrouter_response(text_json_body(valid_reply_hash))
+        end
+      end
+
+      result = described_class.new.run(
+        agent, 'Новый вопрос', context: { conversation_history: dirty_history }, llm_context: llm_context, account: account, max_turns: 1
+      )
+
+      luna_req = sent_bodies.last
+      expect(result.error).to be_nil
+      expect_recompiled_luna_params(luna_req)
+      expect_paired_tool_history(luna_req, [])
+      expect(luna_req['messages'].to_json).not_to include('old_unpaired')
+      expect(luna_req['messages'].to_json).not_to include('old_final')
+    end
+
+    it 'falls back to Luna instead of returning attempt-1 plain text when attempts 2-3 fail tool validation (H4)' do
+      sent_bodies = []
+      invalid_args = valid_reply_hash.except('response')
+      responses = [
+        openrouter_response(plain_text_body('Отклонённый сырой текст попытки 1')),
+        openrouter_response(tool_call_body(id: 'call_bad_2', name: 'submit_final_response', arguments: invalid_args)),
+        openrouter_response(tool_call_body(id: 'call_bad_3', name: 'submit_final_response', arguments: invalid_args)),
+        openrouter_response(text_json_body(valid_reply_hash))
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        sent_bodies << JSON.parse(req.body)
+        responses.shift
+      end
+
+      result = described_class.new.run(agent, 'Подскажите цену', llm_context: llm_context, account: account, max_turns: 1)
+
+      expect(result.error).to be_nil
+      expect(result.output['response']).to eq('Свободное время завтра: 10:00 и 15:00.')
+      expect(sent_bodies.size).to eq(4)
+      expect_recompiled_luna_params(sent_bodies[3])
+    end
+
+    it 'blocks Luna fallback after HTTP 503 when openrouter_allow_model_fallbacks is false (H5)' do
+      sent_bodies = []
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        sent_bodies << JSON.parse(req.body)
+        openrouter_response({ error: { message: 'Upstream 503' } }, status: 503)
+      end
+
+      result = described_class.new.run(
+        agent,
+        'Подскажите цену',
+        context: { state: { captain_runtime: { openrouter_allow_model_fallbacks: false } } },
+        llm_context: llm_context,
+        account: account,
+        max_turns: 1
+      )
+
+      expect(result.error).to be_present
+      expect(sent_bodies.map { |body| body['model'] }.uniq).to eq([deepseek_model])
+    end
+
+    it 'prevents JSON error fragment leaks and restores volatile user prompt after repair shifts indices (H6, H7)' do
+      sent_bodies = []
+      events = []
+      sub = ActiveSupport::Notifications.subscribe(/^llm\.schema\./) { |*args| events << ActiveSupport::Notifications::Event.new(*args) }
+      secret = 'SECRET_DIAGNOSIS_TOKEN_42'
+      volatile_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent',
+        instructions: 'You are a clinic receptionist.',
+        model: deepseek_model,
+        temperature: 0.2,
+        tools: [lookup_tool],
+        response_schema: Captain::ResponseSchema
+      )
+      responses = [
+        openrouter_response(tool_call_body(id: 'call_trunc', name: 'submit_final_response', arguments: %({"response":"#{secret}))),
+        openrouter_response(tool_call_body(id: 'call_ok', name: 'submit_final_response', arguments: valid_reply_hash))
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        sent_bodies << JSON.parse(req.body)
+        responses.shift
+      end
+
+      result = described_class.new.run(
+        volatile_agent,
+        'Подскажите слоты',
+        context: { patient_context_memory: '# Patient\nVOLATILE_MARKER_99' },
+        llm_context: llm_context,
+        account: account,
+        max_turns: 1
+      )
+
+      expect(result.error).to be_nil
+      expect(sent_bodies[1].to_json).not_to include(secret)
+      expect(events.map(&:payload).to_json).not_to include(secret)
+      expect(result.messages.to_json).not_to include('VOLATILE_MARKER_99')
+    ensure
+      ActiveSupport::Notifications.unsubscribe(sub) if sub
+    end
+
+    it 'strips explicit tool_choice=required and resets thinking effort to low on Luna fallback even when global effort is high (M9)' do
+      InstallationConfig.create!(name: 'CAPTAIN_AI_AGENT_THINKING_EFFORT', value: 'high', locked: false)
+      GlobalConfig.clear_cache
+      sent_bodies = []
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+        body = JSON.parse(req.body)
+        sent_bodies << body
+        if body['model'].start_with?('deepseek/')
+          openrouter_response({ error: { message: 'Temporary 503' } }, status: 503)
+        else
+          openrouter_response(text_json_body(valid_reply_hash))
+        end
+      end
+
+      result = described_class.new.run(
+        agent,
+        'Подскажите слоты',
+        params: { tool_choice: 'required' },
+        llm_context: llm_context,
+        account: account,
+        max_turns: 1
+      )
+
+      expect(result.error).to be_nil
+      expect_recompiled_luna_params(sent_bodies.last)
+    end
+
+    it 'populates finish_reason on Halt and ObservabilityPayload and rejects duplicate-id submit_final_response calls (M11, L12)' do
+      chat_events = []
+      sub = ActiveSupport::Notifications.subscribe(/^llm\.chat\./) { |*args| chat_events << ActiveSupport::Notifications::Event.new(*args) }
+      dup_calls = [
+        { id: 'same_id', type: 'function', function: { name: 'submit_final_response', arguments: valid_reply_hash.to_json } },
+        { id: 'same_id', type: 'function', function: { name: 'submit_final_response', arguments: valid_reply_hash.to_json } }
+      ]
+      responses = [
+        openrouter_response(multi_tool_call_body(dup_calls, id: 'dup_step', finish_reason: 'tool_calls')),
+        openrouter_response(tool_call_body(id: 'call_ok_2', name: 'submit_final_response', arguments: valid_reply_hash))
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+      result = described_class.new.run(agent, 'Свободные окна?', llm_context: llm_context, account: account, max_turns: 1)
+
+      expect(result.error).to be_nil
+      expect(result.output['response']).to eq('Свободное время завтра: 10:00 и 15:00.')
+      expect(chat_events.filter_map { |ev| ev.payload['finish_reason'] }).to include('tool_calls')
+    ensure
+      ActiveSupport::Notifications.unsubscribe(sub) if sub
     end
   end
 end

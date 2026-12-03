@@ -208,6 +208,7 @@ class Captain::Runtime::Runner
     preserved = Captain::Runtime::ProviderRefusalFallback.preserve_tool_progress!(
       session, session[:chat], session[:initial_message_count]
     )
+    session[:runtime_params] = strip_required_tool_choice(session[:runtime_params])
     session[:model_override] = fallback_model
     session[:provider_refusal_retried] = true
     Captain::Runtime::ProviderRefusalFallback.publish_fallback_event(
@@ -217,6 +218,12 @@ class Captain::Runtime::Runner
     session[:initial_message_count] = chat_message_count(session[:chat])
     session[:input_already_in_history] = preserved || session[:continue_from_history] ||
                                          Captain::Runtime::InputComparer.last_message_matches?(session[:chat], session[:input])
+  end
+
+  def strip_required_tool_choice(params)
+    return params unless params.is_a?(Hash)
+
+    params.reject { |key, value| key.to_s == 'tool_choice' && value.to_s.strip.downcase == 'required' }
   end
 
   def chat_message_count(chat)
@@ -319,7 +326,9 @@ class Captain::Runtime::Runner
   end
 
   def rebuild_chat!(session)
-    override_kwargs = session[:model_override].present? ? { model_override: session[:model_override] } : {}
+    override_kwargs = {}
+    override_kwargs[:model_override] = session[:model_override] if session[:model_override].present?
+    override_kwargs[:fallback_transition] = true if session[:provider_refusal_retried]
     session[:chat] = Captain::Runtime::ChatFactory.build(
       agent: session[:current_agent],
       context_wrapper: session[:context_wrapper],

@@ -87,5 +87,31 @@ RSpec.describe Captain::Runtime::AnswerStream do
 
       expect { described_class.consumer('Диана', wrapper).call(RubyLLM::Chunk.new(role: :assistant, content: 'текст')) }.not_to raise_error
     end
+
+    it 'preserves whitespace-only chunks and separates interleaved tool calls by index (M10)' do
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_agent, text, _run) { calls << text }] })
+      consume = described_class.consumer('Диана', wrapper)
+
+      # Whitespace preservation in plain content
+      ['10', ' ', '000'].each { |piece| consume.call(RubyLLM::Chunk.new(role: :assistant, content: piece)) }
+      expect(calls.join).to eq('10 000')
+
+      calls.clear
+      chunk_with_deltas = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      consume.call(chunk_with_deltas.call([{ index: 0, id: 'call_biz', name: 'search_slots', arguments: '{"secret_biz":' }]))
+      consume.call(chunk_with_deltas.call([{ index: 1, id: 'call_fin', name: 'submit_final_response', arguments: '{"response":"10' }]))
+      consume.call(chunk_with_deltas.call([{ index: 0, id: nil, name: nil, arguments: '"LEAK_ME"}' }]))
+      consume.call(chunk_with_deltas.call([{ index: 1, id: nil, name: nil, arguments: ' ' }]))
+      consume.call(chunk_with_deltas.call([{ index: 1, id: nil, name: nil, arguments: '000"}' }]))
+
+      expect(calls.join).to eq('{"response":"10 000"}')
+      expect(calls.join).not_to include('LEAK_ME')
+    end
   end
 end

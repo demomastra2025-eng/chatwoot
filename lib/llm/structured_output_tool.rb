@@ -84,9 +84,39 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
   end
 
   def assistant_tool_names(assistant_msg)
+    parsed = parsed_tool_names(assistant_msg)
+    raw = raw_tool_names(assistant_msg)
+    raw.size >= parsed.size && raw.any? ? raw : parsed
+  end
+
+  def parsed_tool_names(assistant_msg)
     return [] unless assistant_msg.respond_to?(:tool_calls) && assistant_msg.tool_calls.respond_to?(:values)
 
     assistant_msg.tool_calls.values.map { |tc| tc.name.to_s }
+  end
+
+  def raw_tool_names(assistant_msg)
+    return [] unless assistant_msg
+
+    from_patch = Array(Llm::OpenRouterServerToolsPatch.provider_stop_info(assistant_msg)[:tool_call_names])
+    return from_patch if from_patch.any?
+
+    raw_body_tool_names(assistant_msg)
+  end
+
+  def raw_body_tool_names(assistant_msg)
+    body = parsed_raw_body(assistant_msg)
+    return [] unless body
+
+    Array(body.dig('choices', 0, 'message', 'tool_calls')).grep(Hash).filter_map { |tc| tc.dig('function', 'name').to_s.strip.presence }
+  end
+
+  def parsed_raw_body(assistant_msg)
+    body = assistant_msg.respond_to?(:raw) ? assistant_msg.raw&.body : nil
+    body = JSON.parse(body) if body.is_a?(String) && body.present?
+    body if body.is_a?(Hash)
+  rescue JSON::ParserError
+    nil
   end
 
   def latest_assistant_message

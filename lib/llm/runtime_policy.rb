@@ -253,7 +253,7 @@ class Llm::RuntimePolicy
 
     def default_conversation_thinking_effort(model)
       canonical = Llm::Models.canonical_model_name(model.to_s.strip).downcase
-      return NO_THINKING_EFFORT if canonical == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
+      return NO_THINKING_EFFORT if Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(canonical)
 
       nil
     end

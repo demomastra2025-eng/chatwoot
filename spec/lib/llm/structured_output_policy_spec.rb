@@ -774,5 +774,69 @@ RSpec.describe Llm::StructuredOutputPolicy do
         described_class.execute(chat: council_chat) { council_chat.ask('Собрать ответ консилиума') }
       end.to raise_error(described_class::ProviderRefusalError, /structured safety refusal/)
     end
+
+    it 'raises instead of returning an earlier plain-text response after tool-transport exhaustion (H4)' do
+      tool_chat_class = Class.new(StructuredOutputPolicySpecChat) do
+        attr_reader :tools
+
+        def initialize(responses)
+          super(responses)
+          @tools = { search_slots: Object.new }
+          @model = Struct.new(:id).new('deepseek/deepseek-v4.1-flash-1017')
+        end
+
+        def with_tool(tool)
+          @tools[tool.name.to_sym] = tool
+          self
+        end
+
+        def with_params(**_params)
+          self
+        end
+      end
+
+      plain_text = StructuredOutputPolicySpecResponse.new('Неструктурированный текст первой попытки')
+      chat = tool_chat_class.new([plain_text])
+      described_class.bind!(chat: chat, schema: Captain::ResponseSchema)
+
+      attempts = 0
+      expect do
+        described_class.execute(chat: chat) do
+          attempts += 1
+          next plain_text if attempts == 1
+
+          raise described_class::InvalidStructuredOutputError, 'Invalid tool payload'
+        end
+      end.to raise_error(described_class::InvalidStructuredOutputError)
+      expect(attempts).to eq(3)
+    end
+
+    it 'uses a fixed PII-free error message for JSON::ParserError in exceptions, repair prompts, and events (H6)' do
+      events = []
+      sub = ActiveSupport::Notifications.subscribe(/^llm\.schema\./) do |*args|
+        events << ActiveSupport::Notifications::Event.new(*args)
+      end
+
+      chat = StructuredOutputPolicySpecChat.new([])
+      described_class.bind!(chat: chat, schema: Captain::ResponseSchema)
+      secret_fragment = 'SECRET_PATIENT_NOTE_9988'
+      valid_json = {
+        patient_language: 'ru', response: 'Готово.', response_mode: 'reply', reasoning: 'Ок.', artifact_ids: []
+      }.to_json
+      calls = 0
+
+      result = described_class.execute(chat: chat) do
+        calls += 1
+        raise JSON::ParserError, %(unexpected token at '{"response":"#{secret_fragment}') if calls == 1
+
+        StructuredOutputPolicySpecResponse.new(valid_json)
+      end
+
+      expect(result.content['response']).to eq('Готово.')
+      expect(chat.instructions.join(' ')).not_to include(secret_fragment)
+      expect(events.map(&:payload).to_json).not_to include(secret_fragment)
+    ensure
+      ActiveSupport::Notifications.unsubscribe(sub) if sub
+    end
   end
 end

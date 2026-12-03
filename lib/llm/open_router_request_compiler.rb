@@ -147,11 +147,8 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def compiled_models(profile)
-    pinned_captain_models = [
-      Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL,
-      Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
-    ]
-    return profile.models if feature_key == 'captain_agent' && pinned_captain_models.include?(@model)
+    return profile.models if Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(@model)
+    return profile.models if feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL
 
     request_models.presence || profile.models
   end
@@ -225,7 +222,7 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def apply_parallel_tool_call_params!(params, provider_params:, models:)
-    return omit_request_param!(params, :parallel_tool_calls) if deepseek_v41_flash_captain_route?
+    return omit_request_param!(params, :parallel_tool_calls) if deepseek_v41_flash_route?
 
     requested = desired_parallel_tool_calls
     return if requested.nil?
@@ -361,12 +358,12 @@ class Llm::OpenRouterRequestCompiler
     provider.except!(:only, :order, :preferred_max_latency, :preferred_min_throughput)
   end
 
-  def deepseek_v41_flash_captain_route?
-    feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
+  def deepseek_v41_flash_route?
+    Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(@model)
   end
 
   def enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences, existing = {})
-    return unless deepseek_v41_flash_captain_route?
+    return unless deepseek_v41_flash_route?
 
     effective_only = deepseek_effective_only(existing, profile_preferences)
     provider[:only] = effective_only
@@ -381,7 +378,11 @@ class Llm::OpenRouterRequestCompiler
     existing_only = standardized_captain_providers(existing[:only])
     return canonical_only if existing_only.blank?
 
-    (existing_only & canonical_only).presence || canonical_only
+    intersection = existing_only & canonical_only
+    return intersection if intersection.present?
+
+    raise Llm::OpenRouterRoutingProfile::IncompatibleProviderConstraintError,
+          "Requested OpenRouter provider constraint has no compatible endpoints for #{Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL}"
   end
 
   def deepseek_effective_order(existing, profile_preferences, effective_only)

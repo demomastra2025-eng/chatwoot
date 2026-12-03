@@ -5,7 +5,9 @@ require 'json_schemer'
 class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
   CHAT_SCHEMA_IVAR = :@onelink_structured_output_schema
   ATTEMPT_BUDGET_IVAR = :@onelink_structured_output_attempt_budget
+  TOOL_REFUSAL_GUARD_IVAR = :@onelink_structured_output_tool_refusal_guard
   DEFAULT_MAX_ATTEMPTS = 3
+  MALFORMED_JSON_ERROR_MESSAGE = 'Malformed JSON in structured output response (json_parse_error)'
   CONTENT_FILTER_FINISH_REASONS = %w[content_filter safety refusal prohibited_content blocklist].freeze
   PUBLIC_TEXT_KEYS = %w[response customer_text reply].freeze
   TOOL_TRANSPORT_MODELS = [Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL].freeze
@@ -22,6 +24,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
 
       validate_schema!(schema)
       chat.instance_variable_set(CHAT_SCHEMA_IVAR, schema)
+      install_tool_refusal_guard!(chat)
       return bind_tool_transport!(chat: chat, schema: schema) if tool_transport_required?(chat)
 
       enforce_openrouter_required_parameters!(chat)
@@ -29,10 +32,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     end
 
     def tool_transport_model?(model_name)
-      normalized = Llm::Models.canonical_model_name(model_name.to_s.strip).downcase
-      return false if normalized.blank?
-
-      TOOL_TRANSPORT_MODELS.any? { |target| normalized == target || normalized.start_with?("#{target}:") }
+      Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(model_name)
     end
 
     def validate_tool_payload!(chat:, schema:, payload:, message: nil)
@@ -44,8 +44,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
       validate_semantic_content!(schema, normalized_content)
       normalized_content
     rescue ProviderRefusalError => e
-      publish_invalid_event(chat: chat, response: assistant_message, error: e, provider_refusal: true)
-      raise ProviderRefusalError, "#{e.message} for schema #{Llm::StructuredOutputSchema.name_for(schema)}"
+      handle_provider_refusal!(chat: chat, response: assistant_message, schema: schema, error: e)
     rescue InvalidStructuredOutputError => e
       publish_invalid_event(chat: chat, response: assistant_message, error: e)
       raise InvalidStructuredOutputError, "#{e.message} for schema #{Llm::StructuredOutputSchema.name_for(schema)}"
@@ -125,6 +124,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
       invocation = 0
 
       begin
+        response = nil
         invocation += 1
         response = yield(invocation)
         normalize_response!(chat: chat, response: response)
@@ -144,7 +144,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     def handle_json_parser_error!(chat:, budget:, error:)
       raise error if schema_for(chat).blank?
 
-      wrapped = InvalidStructuredOutputError.new("Malformed JSON in structured output response: #{error.message}")
+      wrapped = InvalidStructuredOutputError.new(MALFORMED_JSON_ERROR_MESSAGE)
       publish_invalid_event(chat: chat, response: nil, error: wrapped)
       budget[:attempts] += 1
       raise wrapped if budget[:attempts] >= budget[:max_attempts]
@@ -157,14 +157,31 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
 
       budget[:attempts] += 1 if budget[:attempts] < budget[:max_attempts] && !tool_budget_exhausted?(budget, response)
       if budget[:attempts] >= budget[:max_attempts]
-        fallback_response = fallback_invalid_captain_response!(chat: chat, response: response)
-        return fallback_response if fallback_response
+        unless tool_transport_required?(chat)
+          fallback_response = fallback_invalid_captain_response!(chat: chat, response: response)
+          return fallback_response if fallback_response
+        end
 
         raise error
       end
 
       prepare_retry!(chat: chat, response: response, error: error, attempt: budget[:attempts])
       nil
+    end
+
+    def install_tool_refusal_guard!(chat)
+      return unless chat.respond_to?(:before_tool_call)
+      return if chat.instance_variable_defined?(TOOL_REFUSAL_GUARD_IVAR)
+
+      chat.instance_variable_set(TOOL_REFUSAL_GUARD_IVAR, true)
+      chat.before_tool_call do |_tool_call|
+        assistant_msg = latest_assistant_message(chat)
+        next unless assistant_msg
+
+        ensure_not_raw_provider_refusal!(assistant_msg)
+      rescue ProviderRefusalError => e
+        handle_provider_refusal!(chat: chat, response: assistant_msg, schema: schema_for(chat), error: e)
+      end
     end
 
     def tool_budget_exhausted?(budget, response)

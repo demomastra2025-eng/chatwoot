@@ -140,4 +140,20 @@ RSpec.describe Llm::StructuredOutputTool do
     expect(usage.output_tokens).to eq(85)
     expect(usage.total_tokens).to eq(1285)
   end
+
+  it 'rejects two submit_final_response calls sharing the same tool_call id before RubyLLM deduplicates them (L12)' do
+    tc = RubyLLM::ToolCall.new(id: 'dup_id', name: 'submit_final_response', arguments: valid_payload)
+    assistant_msg = RubyLLM::Message.new(role: :assistant, content: nil, tool_calls: { 'dup_id' => tc })
+    Llm::OpenRouterServerToolsPatch.attach_stop_info!(
+      assistant_msg,
+      finish_reasons: ['tool_calls'],
+      tool_call_names: %w[submit_final_response submit_final_response]
+    )
+    messages << assistant_msg
+
+    result = tool.call(valid_payload)
+
+    expect(result).to be_a(Hash)
+    expect(result[:error]).to include('Call submit_final_response only once per step')
+  end
 end

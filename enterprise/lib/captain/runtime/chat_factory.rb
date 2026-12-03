@@ -23,7 +23,7 @@ class Captain::Runtime::ChatFactory
 
   class << self
     def build(agent:, context_wrapper:, llm_context:, runtime_headers:, runtime_params:, account: nil, finalization_only: false,
-              model_override: nil)
+              model_override: nil, fallback_transition: false)
       resolved_model = model_override.presence || agent.model
       agent.context_preparer&.call(context_wrapper)
       chat = Llm::Runtime.build_chat(**chat_build_kwargs(
@@ -33,7 +33,8 @@ class Captain::Runtime::ChatFactory
         runtime_headers: runtime_headers,
         runtime_params: runtime_params,
         account: account,
-        model: resolved_model
+        model: resolved_model,
+        fallback_transition: fallback_transition
       ))
 
       configure(chat, agent, context_wrapper, account: account, finalization_only: finalization_only, model: resolved_model)
@@ -63,12 +64,13 @@ class Captain::Runtime::ChatFactory
 
     private
 
-    def chat_build_kwargs(agent:, context_wrapper:, llm_context:, runtime_headers:, runtime_params:, account: nil, model: agent.model)
-      request_params = merged_params(agent, runtime_params)
+    def chat_build_kwargs(agent:, context_wrapper:, llm_context:, runtime_headers:, runtime_params:, account: nil, model: agent.model,
+                          fallback_transition: false)
+      request_params = merged_params(agent, runtime_params, fallback_transition: fallback_transition)
       parameters = Llm::ModelParameters.for(model, account: account).compile(
         temperature: agent.temperature,
         params: request_params,
-        thinking: thinking_options(agent, context_wrapper, account: account, model: model)
+        thinking: thinking_options(agent, context_wrapper, account: account, model: model, fallback_transition: fallback_transition)
       )
       {
         feature: :captain_agent,
@@ -311,14 +313,20 @@ class Captain::Runtime::ChatFactory
       Captain::Runtime::HashNormalizer.merge(agent.headers, runtime_headers)
     end
 
-    def merged_params(agent, runtime_params)
-      Captain::Runtime::HashNormalizer.merge(agent.params, runtime_params)
+    def merged_params(agent, runtime_params, fallback_transition: false)
+      merged = Captain::Runtime::HashNormalizer.merge(agent.params, runtime_params)
+      return merged unless fallback_transition
+
+      merged.reject { |key, value| key.to_s == 'tool_choice' && value.to_s.strip.downcase == 'required' }
     end
 
-    def thinking_options(agent, context_wrapper, account: nil, model: agent.model)
+    def thinking_options(agent, context_wrapper, account: nil, model: agent.model, fallback_transition: false)
       override = playground_thinking_effort(context_wrapper)
       contract = Llm::ModelParameters.for(model, account: account)
       return resolve_override_thinking(contract, override, strict: model == agent.model) if override.present?
+      if deepseek_fallback_transition?(agent.model, model, fallback_transition)
+        return contract.thinking(Llm::RuntimePolicy::CONVERSATION_THINKING_EFFORT)
+      end
 
       # Main runs and council parts share the same platform function slot.
       Llm::RuntimePolicy.conversation_thinking_options(
@@ -326,6 +334,12 @@ class Captain::Runtime::ChatFactory
         account: account,
         preferences: context_wrapper.context.dig(:state, :captain_runtime)
       )
+    end
+
+    def deepseek_fallback_transition?(primary_model, resolved_model, fallback_transition)
+      fallback_transition &&
+        Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(primary_model) &&
+        !Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(resolved_model)
     end
 
     def resolve_override_thinking(contract, override, strict:)

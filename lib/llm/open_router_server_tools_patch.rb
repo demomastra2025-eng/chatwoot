@@ -7,6 +7,7 @@ module Llm::OpenRouterServerToolsPatch
   OMIT_TEMPERATURE_PARAM = :openrouter_omit_temperature
   STREAM_STACK_KEY = :onelink_openrouter_stream_meta_stack
   MESSAGE_STOP_INFO_IVAR = :@onelink_provider_stop_info
+  STREAM_TOOL_DELTAS_IVAR = :@onelink_stream_tool_deltas
 
   def self.provider_stop_info(message)
     return {} unless message.instance_variable_defined?(MESSAGE_STOP_INFO_IVAR)
@@ -14,14 +15,21 @@ module Llm::OpenRouterServerToolsPatch
     message.instance_variable_get(MESSAGE_STOP_INFO_IVAR) || {}
   end
 
-  def self.attach_stop_info!(message, finish_reasons: [], refusal: nil)
+  def self.stream_tool_deltas(chunk)
+    return nil unless chunk.instance_variable_defined?(STREAM_TOOL_DELTAS_IVAR)
+
+    chunk.instance_variable_get(STREAM_TOOL_DELTAS_IVAR)
+  end
+
+  def self.attach_stop_info!(message, finish_reasons: [], refusal: nil, tool_call_names: [])
     return message unless message
 
-    reasons = Array(finish_reasons).filter_map { |item| item.to_s.strip.downcase.presence }.uniq
-    refusal_text = refusal.is_a?(String) ? refusal.strip.presence : nil
-    return message if reasons.empty? && refusal_text.nil?
-
-    message.instance_variable_set(MESSAGE_STOP_INFO_IVAR, { finish_reasons: reasons, refusal: refusal_text }.compact)
+    payload = {
+      finish_reasons: Array(finish_reasons).filter_map { |item| item.to_s.strip.downcase.presence }.uniq.presence,
+      refusal: refusal.is_a?(String) ? refusal.strip.presence : nil,
+      tool_call_names: Array(tool_call_names).filter_map { |item| item.to_s.strip.presence }.presence
+    }.compact
+    message.instance_variable_set(MESSAGE_STOP_INFO_IVAR, payload) if payload.any?
     message
   end
 
@@ -72,10 +80,15 @@ module Llm::OpenRouterServerToolsPatch
 
   def stream_response(connection, payload, additional_headers = {}, &)
     stack = (Thread.current[STREAM_STACK_KEY] ||= [])
-    meta = { finish_reasons: [], refusal: +'' }
+    meta = { finish_reasons: [], refusal: +'', tool_call_names: [] }
     stack.push(meta)
     message = super
-    Llm::OpenRouterServerToolsPatch.attach_stop_info!(message, finish_reasons: meta[:finish_reasons], refusal: meta[:refusal])
+    Llm::OpenRouterServerToolsPatch.attach_stop_info!(
+      message,
+      finish_reasons: meta[:finish_reasons],
+      refusal: meta[:refusal],
+      tool_call_names: meta[:tool_call_names]
+    )
   ensure
     stack&.pop
     Thread.current[STREAM_STACK_KEY] = nil if stack&.empty?
@@ -83,7 +96,9 @@ module Llm::OpenRouterServerToolsPatch
 
   def build_chunk(data)
     capture_stream_stop_info!(data)
-    super
+    chunk = super
+    attach_stream_tool_deltas!(chunk, data)
+    chunk
   end
 
   def parse_completion_response(response)
@@ -101,6 +116,24 @@ module Llm::OpenRouterServerToolsPatch
     meta[:finish_reasons].concat([choice['finish_reason'], choice['native_finish_reason']].compact)
     refusal_piece = choice.dig('delta', 'refusal')
     meta[:refusal] << refusal_piece if refusal_piece.is_a?(String)
+    meta[:tool_call_names].concat(extract_raw_tool_call_names(choice.dig('delta', 'tool_calls')))
+  end
+
+  def attach_stream_tool_deltas!(chunk, data)
+    return unless chunk && data.is_a?(Hash)
+
+    raw_calls = Array(data.dig('choices', 0, 'delta', 'tool_calls')).grep(Hash)
+    return if raw_calls.empty?
+
+    deltas = raw_calls.map do |entry|
+      {
+        index: entry['index'],
+        id: entry['id'],
+        name: entry.dig('function', 'name'),
+        arguments: entry.dig('function', 'arguments')
+      }
+    end
+    chunk.instance_variable_set(STREAM_TOOL_DELTAS_IVAR, deltas)
   end
 
   def attach_sync_stop_info!(message, response)
@@ -110,10 +143,17 @@ module Llm::OpenRouterServerToolsPatch
     return message unless message && choice.is_a?(Hash)
 
     Llm::OpenRouterServerToolsPatch.attach_stop_info!(
-      message, finish_reasons: [choice['finish_reason'], choice['native_finish_reason']], refusal: choice.dig('message', 'refusal')
+      message,
+      finish_reasons: [choice['finish_reason'], choice['native_finish_reason']],
+      refusal: choice.dig('message', 'refusal'),
+      tool_call_names: extract_raw_tool_call_names(choice.dig('message', 'tool_calls'))
     )
   rescue JSON::ParserError
     message
+  end
+
+  def extract_raw_tool_call_names(raw_calls)
+    Array(raw_calls).grep(Hash).filter_map { |tc| tc.dig('function', 'name').to_s.strip.presence }
   end
 
   def disable_reasoning_with_flag?(model, thinking)

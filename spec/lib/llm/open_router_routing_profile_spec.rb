@@ -442,5 +442,39 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
       expect(profile.provider_preferences[:order]).to eq(%w[cohere/fp8 pearl-research/fp4])
       expect(profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
     end
+
+    it 'applies single-model curated routing across copilot and :nitro variants (H1)' do
+      copilot_profile = described_class.for(feature: :copilot, model: 'deepseek/deepseek-v4.1-flash-1017')
+      nitro_profile = described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017:nitro')
+
+      expect(copilot_profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+      expect(copilot_profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+      expect(nitro_profile.models).to eq(%w[deepseek/deepseek-v4.1-flash-1017:nitro])
+      expect(nitro_profile.provider_preferences[:only]).to eq(%w[pearl-research/fp4 cohere/fp8 sail-research/fp4])
+    end
+
+    it 'raises IncompatibleProviderConstraintError when operator provider_only has empty intersection with DeepSeek endpoints (H5)' do
+      expect do
+        described_class.for(
+          feature: :captain_agent,
+          model: 'deepseek/deepseek-v4.1-flash-1017',
+          runtime_preferences: { 'openrouter_provider_only' => %w[openai] }
+        )
+      end.to raise_error(described_class::IncompatibleProviderConstraintError)
+    end
+
+    it 'preserves explicit allow_fallbacks: false under auto_exacto strategy (H5)' do
+      profile = described_class.for(
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        runtime_preferences: {
+          'openrouter_routing_strategy' => 'auto_exacto',
+          'openrouter_provider_order' => %w[cohere/fp8],
+          'openrouter_allow_fallbacks' => false
+        }
+      )
+
+      expect(profile.provider_preferences[:allow_fallbacks]).to be(false)
+    end
   end
 end

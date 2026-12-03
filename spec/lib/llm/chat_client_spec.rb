@@ -562,5 +562,26 @@ RSpec.describe Llm::ChatClient do
       expect(stale_content.attachments).to be_empty
       expect(stale_content.text).to eq('Message without content')
     end
+
+    it 'strips both expired history attachments and current attachments on 404 retry (H8)' do
+      stale_pdf = RubyLLM::Content.new('Old PDF', ['https://example.com/expired.pdf'])
+      history_msg = Struct.new(:content).new(stale_pdf)
+      messages = [history_msg]
+      allow(chat).to receive(:messages).and_return(messages)
+      fresh_image = RubyLLM::Content.new('New image', ['https://example.com/fresh.png'])
+      calls = 0
+      allow(chat).to receive(:ask) do |arg|
+        calls += 1
+        raise Faraday::ResourceNotFound, 'the server responded with status 404' if calls == 1
+
+        "Recovered: #{arg.is_a?(RubyLLM::Content) ? arg.text : arg}"
+      end
+
+      result = described_class.ask(chat, fresh_image)
+
+      expect(result).to eq('Recovered: New image')
+      expect(calls).to eq(2)
+      expect(stale_pdf.attachments).to be_empty
+    end
   end
 end

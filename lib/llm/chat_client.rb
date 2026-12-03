@@ -119,7 +119,8 @@ class Llm::ChatClient
     def retry_ask_without_missing_attachments(chat, content, messages_before, &)
       had_content_attachments = content.is_a?(RubyLLM::Content) && content.attachments.present?
       rewind_chat_messages!(chat, messages_before)
-      raise unless had_content_attachments || strip_missing_attachments_from_chat!(chat)
+      had_history_attachments = strip_missing_attachments_from_chat!(chat)
+      raise unless had_content_attachments || had_history_attachments
 
       Rails.logger.warn('[Llm::ChatClient] Attachment URL returned 404 during ask; retrying without attachments')
       chat.ask(fallback_text_for(content), &)
