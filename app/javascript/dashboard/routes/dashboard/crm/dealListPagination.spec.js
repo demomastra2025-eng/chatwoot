@@ -2009,12 +2009,22 @@ it('surfaces specific 422 validation error details inline and in alert instead o
     );
   expect(errorBanner?.exists()).toBe(true);
   expect(errorBanner.props('color')).toBe('ruby');
+  const topSectionWithBanner = wrapper.find(
+    '.crm-deal-drawer-form .crm-deal-drawer-section'
+  );
+  expect(topSectionWithBanner.exists()).toBe(true);
+  expect(topSectionWithBanner.classes()).toContain(
+    'crm-deal-drawer-section--top'
+  );
 
   await errorBanner.find('button').trigger('click');
   await nextTick();
   expect(wrapper.find('[data-test="crm-deal-validation-error"]').exists()).toBe(
     false
   );
+  expect(
+    wrapper.find('.crm-deal-drawer-form .crm-deal-drawer-section').classes()
+  ).toContain('crm-deal-drawer-section--top');
 });
 
 it('rebases lockVersion when PATCH succeeds before a 422 stage transition failure', async () => {

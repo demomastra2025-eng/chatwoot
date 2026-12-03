@@ -646,12 +646,22 @@ it('surfaces specific 422 validation errors inline and in alert instead of raw A
     );
   expect(errorBanner?.exists()).toBe(true);
   expect(errorBanner.props('color')).toBe('ruby');
+  const topSectionWithBanner = wrapper.find(
+    '.crm-deal-drawer-form .crm-deal-drawer-section'
+  );
+  expect(topSectionWithBanner.exists()).toBe(true);
+  expect(topSectionWithBanner.classes()).toContain(
+    'crm-deal-drawer-section--top'
+  );
 
   await errorBanner.find('button').trigger('click');
   await flushPromises();
   expect(
     wrapper.find('[data-test="crm-sidebar-deal-validation-error"]').exists()
   ).toBe(false);
+  expect(
+    wrapper.find('.crm-deal-drawer-form .crm-deal-drawer-section').classes()
+  ).toContain('crm-deal-drawer-section--top');
 });
 
 it('includes fallback default currency when building sidebar deal payload with empty currency', async () => {

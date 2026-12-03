@@ -5732,7 +5732,7 @@ watch(
   @apply grid gap-2 border-t border-n-weak pt-3;
 }
 
-.crm-deal-drawer-section:first-of-type {
+.crm-deal-drawer-section--top {
   @apply border-t-0 pt-0;
 }
 
