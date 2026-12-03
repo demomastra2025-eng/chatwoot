@@ -1656,6 +1656,44 @@ RSpec.describe 'Communication Threads API', type: :request do
       expect(message.additional_attributes.dig('delivery_policy', 'delivery_mode')).to eq('channel_template')
     end
 
+    it 'sends a WhatsApp template from a voice-only thread with a stale voice conversation ID', :aggregate_failures do
+      contact = create(:contact, account: account, phone_number: '+15550001234')
+      voice_inbox = create(:channel_voice, :sipuni, account: account).inbox
+      voice_conversation = create(:conversation, account: account, contact: contact, inbox: voice_inbox)
+      thread = voice_conversation.reload.communication_thread
+      whatsapp = create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false)
+      whatsapp_inbox = whatsapp.inbox
+      create(:inbox_member, user: agent, inbox: voice_inbox)
+      create(:inbox_member, user: agent, inbox: whatsapp_inbox)
+      provider_request = stub_request(:post, %r{https://graph\.facebook\.com/[^/]+/#{whatsapp.provider_config.fetch('phone_number_id')}/messages})
+                         .with do |request|
+        body = JSON.parse(request.body)
+        body['type'] == 'template' && body['to'] == '15550001234' && body.dig('template', 'name') == 'sample_shipping_confirmation'
+      end.to_return(status: 200, body: { messages: [{ id: 'wamid.case996' }] }.to_json, headers: { 'Content-Type' => 'application/json' })
+
+      expect do
+        perform_enqueued_jobs(only: SendReplyJob) do
+          post "/api/v1/accounts/#{account.id}/communication_threads/#{thread.display_id}/messages",
+               params: {
+                 content: 'Shipping update: 2',
+                 channel_key: "inbox:#{whatsapp_inbox.id}",
+                 target_inbox_id: whatsapp_inbox.id,
+                 conversation_id: voice_conversation.display_id,
+                 template_params: { name: 'sample_shipping_confirmation', language: 'en_US', processed_params: { body: { '1' => '2' } } }
+               },
+               headers: headers, as: :json
+        end
+      end.to change(ContactInbox, :count).by(1).and change(Conversation, :count).by(1)
+
+      expect(response).to have_http_status(:ok)
+      message = Message.find_by(id: response.parsed_body['id'])
+      expect(message).to have_attributes(inbox_id: whatsapp_inbox.id, private: false, source_id: 'wamid.case996', status: 'sent')
+      expect(message&.conversation).to have_attributes(communication_thread: thread, contact: contact)
+      expect(message&.conversation&.contact_inbox).to have_attributes(contact: contact, inbox: whatsapp_inbox, source_id: '15550001234')
+      expect(voice_conversation.messages.outgoing).to be_empty
+      expect(provider_request).to have_been_requested.once
+    end
+
     it 'creates an official WhatsApp carousel template message from a communication thread' do
       whatsapp_channel = create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false)
       carousel_cards = [
@@ -1732,10 +1770,12 @@ RSpec.describe 'Communication Threads API', type: :request do
       contact_inbox = create(:contact_inbox, contact: contact, inbox: voice_inbox)
       conversation = create(:conversation, account: account, contact: contact, inbox: voice_inbox, contact_inbox: contact_inbox)
       create(:inbox_member, user: agent, inbox: voice_inbox)
+      target_inbox = create(:channel_api, account: account).inbox
+      create(:inbox_member, user: agent, inbox: target_inbox)
       thread = conversation.reload.communication_thread
 
       post "/api/v1/accounts/#{account.id}/communication_threads/#{thread.display_id}/messages",
-           params: { content: 'Call note', conversation_id: conversation.display_id, private: true },
+           params: { content: 'Call note', conversation_id: conversation.display_id, target_inbox_id: target_inbox.id, private: true },
            headers: headers,
            as: :json
 
@@ -1776,16 +1816,20 @@ RSpec.describe 'Communication Threads API', type: :request do
       expect(hidden_conversation.messages.outgoing).to be_empty
     end
 
-    it 'keeps JSON multipart metadata for attachments and templates', :aggregate_failures do
+    it 'keeps JSON multipart metadata and sends attachments to the selected linked inbox', :aggregate_failures do
       conversation = create(:conversation, account: account)
+      previous_conversation = create(:conversation, account: account, contact: conversation.contact)
       create(:inbox_member, user: agent, inbox: conversation.inbox)
+      create(:inbox_member, user: agent, inbox: previous_conversation.inbox)
       thread = conversation.reload.communication_thread
       file = fixture_file_upload(Rails.root.join('spec/assets/avatar.png'), 'image/png')
 
       post "/api/v1/accounts/#{account.id}/communication_threads/#{thread.display_id}/messages",
            params: {
              content: 'Reply with attachment metadata',
-             conversation_id: conversation.display_id,
+             channel_key: "inbox:#{conversation.inbox_id}",
+             target_inbox_id: conversation.inbox_id,
+             conversation_id: previous_conversation.display_id,
              attachments: [file],
              content_attributes: { voice_note: true }.to_json,
              template_params: { name: 'follow_up', language: 'ru', processed_params: { body: { '1': 'Ahan' } } }.to_json,
@@ -1794,12 +1838,14 @@ RSpec.describe 'Communication Threads API', type: :request do
            headers: headers
 
       expect(response).to have_http_status(:success)
-      message = conversation.messages.outgoing.last
+      message = Message.find(response.parsed_body.fetch('id'))
+      expect(message.conversation).to eq(conversation)
       expect(message.content_attributes).to include('voice_note' => true)
       expect(message.additional_attributes['template_params']).to include('name' => 'follow_up', 'language' => 'ru')
       expect(message.additional_attributes.dig('template_params', 'processed_params', 'body')).to include('1' => 'Ahan')
       expect(message.additional_attributes['delivery_policy']).to include('delivery_mode' => 'free_text')
       expect(message.attachments).to be_present
+      expect(previous_conversation.messages.outgoing).to be_empty
     end
 
     it 'creates and links a child conversation for an unlinked selected contact inbox', :aggregate_failures do
@@ -1816,6 +1862,7 @@ RSpec.describe 'Communication Threads API', type: :request do
              params: {
                content: 'Reply from new channel',
                channel_key: "inbox:#{target_inbox.id}",
+               conversation_id: existing_conversation.display_id,
                target_contact_inbox_id: target_contact_inbox.id
              },
              headers: headers,
@@ -1853,6 +1900,7 @@ RSpec.describe 'Communication Threads API', type: :request do
            params: {
              content: 'Nope',
              channel_key: "inbox:#{target_inbox.id}",
+             conversation_id: conversation.display_id,
              target_contact_inbox_id: other_contact_inbox.id
            },
            headers: headers,

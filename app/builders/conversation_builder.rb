@@ -10,9 +10,9 @@
 class ConversationBuilder
   pattr_initialize [:params!, :contact_inbox!, { started_by: nil }]
 
-  def perform
+  def perform(existing_conversations: nil)
     @contact_inbox.with_lock do
-      look_up_exising_conversation || create_new_conversation
+      look_up_existing_conversation(existing_conversations) || create_new_conversation
     end
   end
 
@@ -23,10 +23,13 @@ class ConversationBuilder
 
   private
 
-  def look_up_exising_conversation
+  def look_up_existing_conversation(existing_conversations)
     return unless @contact_inbox.inbox.lock_to_single_conversation?
 
-    @contact_inbox.conversations.last ||
+    conversations = @contact_inbox.conversations
+    return conversations.where(id: existing_conversations.select(:id)).last if existing_conversations
+
+    conversations.last ||
       (@contact_inbox.contact_id.present? ? @contact_inbox.inbox.conversations.where(contact_id: @contact_inbox.contact_id).last : nil)
   end
 

@@ -79,15 +79,16 @@ class CommunicationThreads::MessageCreateService
            .reorder(:id).first
   end
 
-  # The conversation the message goes into: the one the channel names, else (the channel was chosen as "none here yet") the one the
-  # dialog already has in that inbox, which another send made a moment ago, else none and the message starts one.
   def selected_conversation
-    if selected_conversation_display_id.present?
-      return Conversation.where(account_id: contact.account_id, id: accessible_links.select(:conversation_id))
-                         .find_by!(display_id: selected_conversation_display_id)
-    end
+    conversation_by_display_id || linked_conversation_in_selected_inbox
+  end
 
-    linked_conversation_in_selected_inbox
+  def matches_selected_destination?(candidate)
+    inbox_id = selected_inbox_id
+    return false if inbox_id.present? && inbox_id.to_s != candidate.inbox_id.to_s
+
+    contact_inbox = selected_contact_inbox
+    contact_inbox.nil? || contact_inbox.id == candidate.contact_inbox_id
   end
 
   # The dialog's own conversation in the inbox (and, when the screen named the number, for that number): the one in front when the
@@ -110,11 +111,12 @@ class CommunicationThreads::MessageCreateService
     raise Error.new('Contact is blocked', code: 'contact_blocked') if contact.blocked?
 
     contact_inbox = find_or_create_contact_inbox!(selected_inbox)
+    # A conversation created before its thread link may still be reused if the address and permissions match.
     conversation = ConversationBuilder.new(
       params: ActionController::Parameters.new(conversation_seed_params(contact_inbox)),
       contact_inbox: contact_inbox,
       started_by: current_user
-    ).perform
+    ).perform(existing_conversations: accessible_conversations)
     join_dialog!(conversation)
   end
 
@@ -131,12 +133,23 @@ class CommunicationThreads::MessageCreateService
     accessible_inboxes.find(inbox_id)
   end
 
-  def selected_conversation_display_id
-    conversation_id_from_channel_key || params[:conversation_id]
+  def conversation_by_display_id
+    # An inbox key selects the inbox directly. The old conversation ID may refer to a different channel.
+    return if inbox_id_from_channel_key
+
+    explicit_display_id = conversation_id_from_channel_key
+    display_id = explicit_display_id || params[:conversation_id]
+    return if display_id.blank?
+
+    candidate = Conversation.where(account_id: contact.account_id, id: accessible_links.select(:conversation_id)).find_by!(display_id: display_id)
+    return candidate if private_message? || matches_selected_destination?(candidate)
+    return if explicit_display_id.blank?
+
+    raise Error.new('Reply channel conversation does not match the selected inbox or contact inbox', code: 'channel_unavailable')
   end
 
   def selected_inbox_id
-    inbox_id_from_channel_key || params[:target_inbox_id] || params[:inbox_id]
+    inbox_id_from_channel_key || params[:target_inbox_id].presence || params[:inbox_id]
   end
 
   def conversation_id_from_channel_key
@@ -194,7 +207,7 @@ class CommunicationThreads::MessageCreateService
   def selected_contact_inbox
     return @selected_contact_inbox if defined?(@selected_contact_inbox)
 
-    contact_inbox_id = params[:target_contact_inbox_id] || params[:contact_inbox_id]
+    contact_inbox_id = params[:target_contact_inbox_id].presence || params[:contact_inbox_id]
     @selected_contact_inbox = contact_inbox_id.blank? ? nil : contact.contact_inboxes.find(contact_inbox_id)
   end
 
