@@ -8,6 +8,15 @@ import InboxMembersAPI from 'dashboard/api/inboxMembers';
 import SettingsLayout from '../SettingsLayout.vue';
 import BaseSettingsHeader from '../components/BaseSettingsHeader.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
+import AutodialerSection from './autodialer/AutodialerSection.vue';
+
+const props = defineProps({
+  initialTab: {
+    type: String,
+    default: 'routing',
+    validator: value => ['routing', 'lines', 'autodialer'].includes(value),
+  },
+});
 
 const VIRTUAL_PBX_PROVIDERS = [
   'asterisk_analog',
@@ -72,9 +81,13 @@ const { t } = useI18n();
 const store = useStore();
 const inboxes = useMapGetter('inboxes/getInboxes');
 const agents = useMapGetter('agents/getAgents');
+const accountId = useMapGetter('getCurrentAccountId');
+const isFeatureEnabledonAccount = useMapGetter(
+  'accounts/isFeatureEnabledonAccount'
+);
 
 const isBootstrapping = ref(false);
-const activeMainTab = ref('routing');
+const activeMainTab = ref(props.initialTab);
 const callRoutingSubTab = ref('inbound');
 const isSavingUnifiedRouting = ref(false);
 const hasHydratedUnifiedRouting = ref(false);
@@ -97,6 +110,27 @@ const isWhatsappCallingChannel = inbox =>
 
 const voiceInboxes = computed(() =>
   (inboxes.value || []).filter(isVoiceChannel)
+);
+
+const isVoiceFeatureEnabled = computed(() => {
+  if (typeof isFeatureEnabledonAccount.value === 'function') {
+    return Boolean(
+      isFeatureEnabledonAccount.value(accountId.value, 'channel_voice')
+    );
+  }
+  return voiceInboxes.value.length > 0;
+});
+
+watch(
+  [() => props.initialTab, isVoiceFeatureEnabled],
+  ([nextTab, voiceEnabled]) => {
+    if (nextTab === 'autodialer' && !voiceEnabled) {
+      activeMainTab.value = 'routing';
+    } else if (nextTab) {
+      activeMainTab.value = nextTab;
+    }
+  },
+  { immediate: true }
 );
 
 const telephonyInboxes = computed(() =>
@@ -761,7 +795,7 @@ onMounted(async () => {
 
     <template #body>
       <div
-        v-if="!telephonyInboxes.length"
+        v-if="!telephonyInboxes.length && !isVoiceFeatureEnabled"
         data-testid="telephony-empty-state"
         class="rounded-2xl border border-n-weak bg-n-solid-1 p-6 text-sm text-n-slate-11"
       >
@@ -775,13 +809,15 @@ onMounted(async () => {
 
       <div v-else class="flex flex-col gap-6">
         <div
-          class="inline-flex self-start rounded-xl border border-n-weak bg-n-alpha-1 p-1"
+          class="inline-flex max-w-full flex-wrap gap-1 self-start rounded-xl border border-n-weak bg-n-alpha-1 p-1"
           role="tablist"
         >
           <button
             type="button"
+            role="tab"
+            :aria-selected="activeMainTab === 'routing'"
             data-testid="telephony-tab-routing"
-            class="rounded-lg px-4 py-2 text-sm font-medium transition"
+            class="rounded-lg px-3.5 py-2 text-sm font-medium transition"
             :class="
               activeMainTab === 'routing'
                 ? 'bg-n-solid-2 text-n-slate-12 shadow-sm'
@@ -793,8 +829,10 @@ onMounted(async () => {
           </button>
           <button
             type="button"
+            role="tab"
+            :aria-selected="activeMainTab === 'lines'"
             data-testid="telephony-tab-lines"
-            class="rounded-lg px-4 py-2 text-sm font-medium transition"
+            class="rounded-lg px-3.5 py-2 text-sm font-medium transition"
             :class="
               activeMainTab === 'lines'
                 ? 'bg-n-solid-2 text-n-slate-12 shadow-sm'
@@ -804,10 +842,43 @@ onMounted(async () => {
           >
             {{ $t('TELEPHONY_SETTINGS.TAB_LINES') }}
           </button>
+          <button
+            v-if="isVoiceFeatureEnabled"
+            type="button"
+            role="tab"
+            :aria-selected="activeMainTab === 'autodialer'"
+            data-testid="telephony-tab-autodialer"
+            class="rounded-lg px-3.5 py-2 text-sm font-medium transition"
+            :class="
+              activeMainTab === 'autodialer'
+                ? 'bg-n-solid-2 text-n-slate-12 shadow-sm'
+                : 'text-n-slate-11'
+            "
+            @click="activeMainTab = 'autodialer'"
+          >
+            {{ $t('TELEPHONY_SETTINGS.TAB_AUTODIALER') }}
+          </button>
+        </div>
+
+        <AutodialerSection
+          v-if="activeMainTab === 'autodialer' && isVoiceFeatureEnabled"
+        />
+
+        <div
+          v-if="!telephonyInboxes.length && activeMainTab !== 'autodialer'"
+          data-testid="telephony-empty-state"
+          class="rounded-2xl border border-n-weak bg-n-solid-1 p-6 text-sm text-n-slate-11"
+        >
+          <p class="mb-1 font-medium text-n-slate-12">
+            {{ $t('TELEPHONY_SETTINGS.EMPTY_TITLE') }}
+          </p>
+          <p class="mb-0">
+            {{ $t('TELEPHONY_SETTINGS.EMPTY_DESCRIPTION') }}
+          </p>
         </div>
 
         <section
-          v-show="activeMainTab === 'routing'"
+          v-show="activeMainTab === 'routing' && telephonyInboxes.length > 0"
           data-testid="telephony-unified-routing"
           class="rounded-2xl border border-n-weak bg-n-solid-1 p-5 flex flex-col gap-5"
         >
@@ -1524,7 +1595,7 @@ onMounted(async () => {
         </section>
 
         <div
-          v-show="activeMainTab === 'lines'"
+          v-show="activeMainTab === 'lines' && telephonyInboxes.length > 0"
           data-testid="telephony-lines-section"
           class="flex flex-col gap-6"
         >

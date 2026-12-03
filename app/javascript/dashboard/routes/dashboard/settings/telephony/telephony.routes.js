@@ -19,6 +19,16 @@ export default {
             permissions: ['administrator'],
           },
         },
+        {
+          path: 'autodialer',
+          name: 'settings_telephony_autodialer',
+          component: TelephonySettings,
+          props: { initialTab: 'autodialer' },
+          meta: {
+            featureFlag: FEATURE_FLAGS.INBOX_MANAGEMENT,
+            permissions: ['administrator'],
+          },
+        },
       ],
     },
   ],

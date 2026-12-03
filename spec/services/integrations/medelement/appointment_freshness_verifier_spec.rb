@@ -44,6 +44,21 @@ RSpec.describe Integrations::Medelement::AppointmentFreshnessVerifier do
     expect(result).to be_allowed
   end
 
+  it 'blocks a visit completed in the provider despite a matching interval when a scheduled visit is required' do
+    allow(client).to receive(:get_reception).and_return(
+      'RECEPTION_CODE' => 'reception-1',
+      'SPECIALIST_CODE' => 'specialist-1',
+      'STARTTIME' => '07.09.2026 09:00:00',
+      'ENDTIME' => '07.09.2026 09:30:00',
+      'VISIT_STATUS_NAME' => 'completed',
+      'REMOVED' => 0
+    )
+
+    result = described_class.new(appointment: appointment, client: client, required_status: 'scheduled').perform
+
+    expect(result).to have_attributes(status: 'blocked', reason: 'provider_reception_status_changed')
+  end
+
   it 'blocks a provider response for a different reception' do
     allow(client).to receive(:get_reception).and_return(
       'RECEPTION_CODE' => 'reception-2',

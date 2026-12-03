@@ -23,6 +23,7 @@
   - action_mailbox_routing
   - action_cable_realtime
   - low
+  - autodialer
   - deferred
   # Temporary consumer for compatibility tombstones enqueued before LinkedIn Personal retirement.
   - linkedin_personal_history

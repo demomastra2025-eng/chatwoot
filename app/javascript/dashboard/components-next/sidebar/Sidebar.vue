@@ -909,7 +909,7 @@ const buildSettingsMenuItems = () =>
       visibilityKey: 'Settings:Telephony',
       label: t('SIDEBAR.TELEPHONY'),
       icon: 'i-lucide-phone',
-      activeOn: ['settings_telephony_index'],
+      activeOn: ['settings_telephony_index', 'settings_telephony_autodialer'],
       to: accountScopedRoute('settings_telephony_index'),
     }),
     {

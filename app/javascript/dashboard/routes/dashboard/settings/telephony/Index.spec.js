@@ -16,6 +16,17 @@ const agentsRef = ref([
   { id: 7, name: 'Ada Agent' },
   { id: 8, name: 'Grace Agent' },
 ]);
+const accountIdRef = ref(1);
+const voiceFeatureEnabledRef = ref(null);
+const isFeatureEnabledonAccountRef = ref((_accountId, feature) => {
+  if (feature !== 'channel_voice') return false;
+  if (voiceFeatureEnabledRef.value !== null) {
+    return voiceFeatureEnabledRef.value;
+  }
+  return inboxesRef.value.some(
+    inbox => inbox.channel_type === 'Channel::Voice'
+  );
+});
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -34,6 +45,10 @@ vi.mock('dashboard/composables/store', () => ({
   useMapGetter: key => {
     if (key === 'inboxes/getInboxes') return inboxesRef;
     if (key === 'agents/getAgents') return agentsRef;
+    if (key === 'getCurrentAccountId') return accountIdRef;
+    if (key === 'accounts/isFeatureEnabledonAccount') {
+      return isFeatureEnabledonAccountRef;
+    }
     return ref([]);
   },
 }));
@@ -52,8 +67,9 @@ vi.mock('dashboard/api/inboxMembers', () => ({
   },
 }));
 
-const mountPage = () =>
+const mountPage = (props = {}) =>
   mount(TelephonySettings, {
+    props,
     global: {
       mocks: {
         $t: key => key,
@@ -72,6 +88,9 @@ const mountPage = () =>
           template:
             '<button :type="type || `button`" :disabled="disabled">{{ label }}</button>',
         },
+        AutodialerSection: {
+          template: '<div data-testid="telephony-autodialer-section" />',
+        },
       },
     },
   });
@@ -82,6 +101,7 @@ describe('TelephonySettings', () => {
     storeDispatchMock.mockResolvedValue({});
     getInboxMembersMock.mockResolvedValue({ data: { payload: [] } });
     inboxesRef.value = [];
+    voiceFeatureEnabledRef.value = null;
   });
 
   it('shows empty state when no voice channels are connected', async () => {
@@ -353,5 +373,92 @@ describe('TelephonySettings', () => {
       remoteCommit: true,
       includeDiagnostics: false,
     });
+  });
+
+  it('shows the autodialer tab when voice telephony is available and mounts AutodialerSection on click', async () => {
+    inboxesRef.value = [
+      {
+        id: 43,
+        name: 'Altel Wazo',
+        channel_type: 'Channel::Voice',
+        provider: 'wazo',
+        phone_number: '+77085012233',
+      },
+    ];
+    getVirtualPbxStatusMock.mockResolvedValue({
+      payload: {
+        ui_config: {
+          inbox_id: 43,
+          configuration_version: 2,
+          channel: {
+            provider_kind: 'wazo',
+            display_phone_number: '+77085012233',
+          },
+          employees: [],
+          permissions: { editable: true, remote_commit_allowed: true },
+        },
+      },
+    });
+
+    const wrapper = mountPage();
+    await flushPromises();
+
+    const autodialerTab = wrapper.find(
+      '[data-testid="telephony-tab-autodialer"]'
+    );
+    expect(autodialerTab.exists()).toBe(true);
+    expect(
+      wrapper.find('[data-testid="telephony-autodialer-section"]').exists()
+    ).toBe(false);
+
+    expect(autodialerTab.attributes('role')).toBe('tab');
+    expect(autodialerTab.attributes('aria-selected')).toBe('false');
+    expect(
+      wrapper.find('[data-testid="telephony-tab-routing"]').attributes('role')
+    ).toBe('tab');
+    expect(
+      wrapper
+        .find('[data-testid="telephony-tab-routing"]')
+        .attributes('aria-selected')
+    ).toBe('true');
+
+    await autodialerTab.trigger('click');
+    expect(autodialerTab.attributes('aria-selected')).toBe('true');
+    expect(
+      wrapper.find('[data-testid="telephony-autodialer-section"]').exists()
+    ).toBe(true);
+  });
+
+  it('falls back to routing tab when initialTab is autodialer but channel_voice is disabled', async () => {
+    voiceFeatureEnabledRef.value = false;
+    inboxesRef.value = [
+      {
+        id: 55,
+        name: 'WhatsApp Cloud Calling',
+        channel_type: 'Channel::Whatsapp',
+        provider: 'whatsapp_cloud',
+        phone_number: '+77019998877',
+        provider_config: {
+          calling_enabled: true,
+        },
+      },
+    ];
+
+    const wrapper = mountPage({ initialTab: 'autodialer' });
+    await flushPromises();
+
+    expect(
+      wrapper.find('[data-testid="telephony-tab-autodialer"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.find('[data-testid="telephony-autodialer-section"]').exists()
+    ).toBe(false);
+
+    const routingTab = wrapper.find('[data-testid="telephony-tab-routing"]');
+    expect(routingTab.attributes('role')).toBe('tab');
+    expect(routingTab.attributes('aria-selected')).toBe('true');
+    expect(
+      wrapper.find('[data-testid="telephony-unified-routing"]').isVisible()
+    ).toBe(true);
   });
 });

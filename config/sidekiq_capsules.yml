@@ -1,5 +1,5 @@
 # Sidekiq 7 Multi-Capsule Configuration ("Plan A + Turbo" for 200+ Clinics)
-# Covers 100% of all 36 queues across OneLink while isolating workloads by SLA.
+# Covers all queues across OneLink while isolating workloads by SLA.
 ---
 :verbose: false
 :concurrency: <%= ENV.fetch("SIDEKIQ_CONCURRENCY", 5) %>
@@ -44,6 +44,7 @@
     :queues:
       - [telephony_realtime, 4]
       - [whatsapp_calls, 1]
+      - [autodialer, 1]
 
   # 5. MedElement CRM Sync (Fast commands weighted 5x above background full sync)
   medelement:

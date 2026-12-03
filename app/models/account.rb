@@ -105,6 +105,7 @@ class Account < ApplicationRecord
   has_many :campaign_deliveries, dependent: :delete_all
   has_many :confirmation_requests, dependent: :destroy_async
   has_many :reminders, dependent: :destroy_async
+  has_many :autodialer_clips, class_name: 'Telephony::Autodialer::Clip', dependent: :destroy, inverse_of: :account
   has_many :reminder_groups, dependent: :destroy_async
   has_many :touch_plan_enrollments, dependent: :destroy_async
   has_many :touch_occurrence_claims, dependent: :destroy_async

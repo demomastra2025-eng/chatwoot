@@ -6,3 +6,4 @@
 :queues:
   - [telephony_realtime, 4]
   - [whatsapp_calls, 1]
+  - [autodialer, 1]
