@@ -3,17 +3,25 @@
 require 'rails_helper'
 
 class StructuredOutputPolicySpecChat
-  attr_reader :messages, :instructions, :model, :params
+  attr_reader :messages, :instructions, :model, :params, :tools, :bound_schema
 
-  def initialize(responses, model: 'gpt-4.1-mini')
+  def initialize(responses, model: 'gpt-4.1-mini', tools: {})
     @responses = responses
     @messages = []
     @instructions = []
     @model = model
     @params = {}
+    @tools = tools.dup
+    @bound_schema = nil
   end
 
-  def with_schema(_schema)
+  def with_tool(tool)
+    @tools[tool.name.to_sym] = tool
+    self
+  end
+
+  def with_schema(schema)
+    @bound_schema = schema
     self
   end
 
@@ -348,6 +356,80 @@ RSpec.describe Llm::StructuredOutputPolicy do
       expect do
         described_class.normalize_response!(chat: chat, response: response)
       end.to raise_error(described_class::InvalidStructuredOutputError, /did not match schema/)
+    end
+  end
+
+  describe '.bind! with DeepSeek V4.1 Flash tool-transport structured output' do
+    let(:lookup_tool) { instance_double(RubyLLM::Tool, name: 'search_doctors') }
+    let(:deepseek_model) do
+      instance_double(RubyLLM::Model::Info, id: 'deepseek/deepseek-v4.1-flash-1017', provider: 'openrouter')
+    end
+
+    it 'binds submit_final_response with tool_choice=required instead of response_format when tools are present' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.bound_schema).to be_nil
+      expect(ds_chat.tools.keys).to include(:search_doctors, :submit_final_response)
+      expect(ds_chat.tools[:submit_final_response]).to be_a(Llm::StructuredOutputTool)
+      expect(ds_chat.params[:tool_choice]).to eq('required')
+      expect(described_class.schema_for(ds_chat)).to eq(Captain::ResponseSchema)
+    end
+
+    it 'compiles curated OpenRouter routing and drops response-healing for DeepSeek tool transport' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.params[:provider]).to include(
+        order: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
+        only: %w[pearl-research/fp4 cohere/fp8 sail-research/fp4 openai],
+        allow_fallbacks: true,
+        require_parameters: true
+      )
+      expect(ds_chat.params[:models]).to eq(%w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna])
+      expect(ds_chat.params[:parallel_tool_calls]).to be_nil
+      expect(ds_chat.params[:plugins]).to be_nil
+      expect(ds_chat.instructions.last[:value]).to include('submit_final_response')
+    end
+
+    it 'preserves a custom openrouter_provider_order across tool-transport recompilation' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: { search_doctors: lookup_tool })
+      Llm::OpenRouterRequestPolicy.tag!(
+        ds_chat,
+        feature: :captain_agent,
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+        routing_metadata: {
+          requested_model: 'deepseek/deepseek-v4.1-flash-1017',
+          openrouter_provider_order: %w[cohere/fp8 pearl-research/fp4 openai]
+        }
+      )
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.params[:provider][:order]).to eq(%w[cohere/fp8 pearl-research/fp4 openai])
+    end
+
+    it 'keeps native response_format for DeepSeek when no tools are bound (e.g. finalization_only)' do
+      ds_chat = StructuredOutputPolicySpecChat.new([], model: deepseek_model, tools: {})
+
+      described_class.bind!(chat: ds_chat, schema: Captain::ResponseSchema)
+
+      expect(ds_chat.bound_schema).to eq(Captain::ResponseSchema)
+      expect(ds_chat.tools).to be_empty
+      expect(ds_chat.params[:tool_choice]).to be_nil
+    end
+
+    it 'keeps native response_format for GPT-6 Luna even when tools are bound' do
+      luna_model = instance_double(RubyLLM::Model::Info, id: 'openai/gpt-6-luna', provider: 'openrouter')
+      luna_chat = StructuredOutputPolicySpecChat.new([], model: luna_model, tools: { search_doctors: lookup_tool })
+
+      described_class.bind!(chat: luna_chat, schema: Captain::ResponseSchema)
+
+      expect(luna_chat.bound_schema).to eq(Captain::ResponseSchema)
+      expect(luna_chat.tools.keys).to eq([:search_doctors])
+      expect(luna_chat.params[:tool_choice]).to be_nil
     end
   end
 

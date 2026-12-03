@@ -65,7 +65,11 @@ class Llm::RuntimePolicy
     end
 
     def conversation_thinking_options(model:, account: nil, **_legacy_preferences)
-      Llm::ModelParameters.for(model, account: account).thinking(Llm::Config.thinking_effort_for(feature: :assistant))
+      effort = Llm::Config.thinking_effort_for(
+        feature: :assistant,
+        fallback: default_conversation_thinking_effort(model)
+      )
+      Llm::ModelParameters.for(model, account: account).thinking(effort)
     end
 
     def thinking_options(feature:, model:, account: nil, effort_override: nil, **_legacy_preferences)
@@ -243,6 +247,13 @@ class Llm::RuntimePolicy
       return if supported || override.blank?
 
       raise ArgumentError, 'The model does not support the requested reasoning effort.'
+    end
+
+    def default_conversation_thinking_effort(model)
+      canonical = Llm::Models.canonical_model_name(model.to_s.strip).downcase
+      return NO_THINKING_EFFORT if canonical == Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_MODEL
+
+      nil
     end
 
     def disabled_thinking_options(model, account)
