@@ -256,7 +256,17 @@
       "DEAL_STAGE_INVALID_CLOSING_REASONS": "Жабу себебін бапталған тізімнен таңдаңыз.",
       "DEAL_STAGE_INVALID_TRANSITION_REASON": "Ауыстыру себебін бапталған тізімнен таңдаңыз.",
       "DEAL_STAGE_REQUIRES_CLOSING_REASONS": "Мәмілені осы кезеңге ауыстырмас бұрын жабу себебін таңдаңыз.",
-      "DEAL_STAGE_REQUIRES_TRANSITION_REASON": "Мәмілені осы кезеңге ауыстырмас бұрын ауыстыру себебін таңдаңыз."
+      "DEAL_STAGE_REQUIRES_TRANSITION_REASON": "Мәмілені осы кезеңге ауыстырмас бұрын ауыстыру себебін таңдаңыз.",
+      "VALIDATION": {
+        "CURRENCY_REQUIRED_WITH_AMOUNT": "Мәміле сомасы көрсетілген кезде валютаны таңдаңыз.",
+        "FIELD_INTEGER": "{field}: бүтін сан болуы керек.",
+        "FIELD_INVALID_FORMAT": "{field}: пішімі жарамсыз.",
+        "FIELD_MAX": "{field}: {max} мәнінен аспауы керек.",
+        "FIELD_MIN": "{field}: кемінде {min} болуы керек.",
+        "FIELD_PERCENT": "{field}: 0 мен 100 аралығында болуы керек.",
+        "FIELD_REQUIRED": "{field}: міндетті өріс.",
+        "STAGE_PIPELINE_MISMATCH": "Таңдалған кезең бұл құбырға жатпайды."
+      }
     },
     "CONFLICT": {
       "TITLE": "Жазба басқа терезеде өзгертілді",
@@ -508,7 +518,8 @@
         "XLSX": "Excel жүктеу (.xlsx)",
         "CSV": "CSV жүктеу (.csv)",
         "ERROR": "Мәмілелерді жүктеу мүмкін болмады"
-      }
+      },
+      "VALIDATION_ERROR_TITLE": "Мәмілені сақтау мүмкін болмады"
     },
     "TASKS": {
       "PANEL_TITLE": "Задачи",

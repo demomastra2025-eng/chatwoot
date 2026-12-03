@@ -132,6 +132,47 @@ export const changedDraftPayload = (
   return changed;
 };
 
+const hasNonEmptyDealAmount = value => value !== null && value !== undefined;
+
+export const buildDealUpdatePayload = ({
+  baselinePayload = {},
+  deal = null,
+  excludedKeys = [],
+  fallbackCurrency = '',
+  requestedPayload = {},
+} = {}) => {
+  const updatePayload = changedDraftPayload(
+    baselinePayload,
+    requestedPayload,
+    excludedKeys
+  );
+  const hasExplicitAmount = Object.prototype.hasOwnProperty.call(
+    updatePayload,
+    'amount_minor'
+  );
+  const effectiveAmountMinor = hasExplicitAmount
+    ? updatePayload.amount_minor
+    : (deal?.amountMinor ?? deal?.amount_minor);
+  const persistedCurrency = String(deal?.currency || '').trim();
+  const resolvedCurrency = String(
+    requestedPayload?.currency || fallbackCurrency || ''
+  ).trim();
+
+  const shouldIncludeCurrency =
+    !excludedKeys.includes('currency') &&
+    hasNonEmptyDealAmount(effectiveAmountMinor) &&
+    !updatePayload.currency &&
+    resolvedCurrency &&
+    (!persistedCurrency ||
+      (hasExplicitAmount && persistedCurrency !== resolvedCurrency));
+
+  if (shouldIncludeCurrency) {
+    updatePayload.currency = resolvedCurrency;
+  }
+
+  return updatePayload;
+};
+
 export const rebaseSnapshotLockVersion = (snapshot, recordKey, current) => {
   if (!snapshot?.[recordKey] || !current) return snapshot;
 

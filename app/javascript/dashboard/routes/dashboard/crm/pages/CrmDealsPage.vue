@@ -26,6 +26,7 @@ import {
   CRM_DEAL_VIEW_PERMISSIONS,
   CRM_TASK_MANAGE_PERMISSIONS,
 } from 'dashboard/constants/permissions';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
 import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
@@ -62,6 +63,7 @@ import {
 } from 'dashboard/components-next/CRM/dealStageSelection';
 import {
   formatDealAmount,
+  isEmptyDealAmount,
   majorAmountToMinor,
   resolveDealAmountMajor,
 } from 'dashboard/components-next/CRM/dealAmount';
@@ -91,7 +93,9 @@ import {
 import {
   compactPayload,
   extractCrmError,
+  extractCrmValidationErrors,
   formatCrmErrorMessage,
+  formatCrmMissingFieldLabels,
   normalizeMeta,
   normalizePayload,
 } from 'dashboard/stores/crm/shared';
@@ -120,7 +124,7 @@ import { emitter } from 'shared/helpers/mitt';
 import { createLatestRequestGuard } from 'dashboard/routes/dashboard/crm/helpers/latestRequestGuard';
 import {
   assertCrmEditCurrent,
-  changedDraftPayload,
+  buildDealUpdatePayload,
   createCrmConflictStateMachine,
   isStaleCrmError,
   rebaseSnapshotLockVersion,
@@ -165,7 +169,9 @@ const {
   state: dealConflict,
 } = createCrmConflictStateMachine();
 let dealEditorGeneration = 0;
+let dealSaveToken = 0;
 let dealTimelineGeneration = 0;
+const dealFormErrors = ref([]);
 const pendingStageEntry = ref(null);
 const stageRuleOverrideReason = ref('');
 const closingReasonDialogRef = ref(null);
@@ -255,7 +261,7 @@ const listQuickFilters = reactive({
 });
 
 const form = reactive({
-  amount: 0,
+  amount: '',
   companyId: '',
   contactIds: [],
   closingReasons: [],
@@ -1381,7 +1387,7 @@ const resetForm = () => {
   const defaultStage = defaultStageForPipeline(resolvedDefaultPipeline);
 
   Object.assign(form, {
-    amount: 0,
+    amount: '',
     companyId: '',
     contactIds: [],
     closingReasons: [],
@@ -1406,7 +1412,7 @@ const resetForm = () => {
 
 const populateFormFromDeal = deal => {
   Object.assign(form, {
-    amount: resolveDealAmountMajor(deal) ?? 0,
+    amount: resolveDealAmountMajor(deal) ?? '',
     companyId: deal.companyId ?? '',
     contactIds: (deal.dealContacts || []).map(contact => contact.contactId),
     closingReasons: normalizedTextValues(deal.closingReasons),
@@ -1547,7 +1553,54 @@ const shouldShowPrimaryContactSelect = computed(
   () => form.contactIds.length > 1
 );
 
-const formatErrorMessage = error => formatCrmErrorMessage(error, t);
+const dealFieldLabelByKey = computed(() =>
+  dealFieldDefinitions.value.reduce((result, definition) => {
+    if (definition?.key && definition?.label) {
+      result[definition.key] = definition.label;
+    }
+    return result;
+  }, {})
+);
+
+const pendingStageEntryMissingFieldsLabel = computed(() =>
+  formatCrmMissingFieldLabels(
+    pendingStageEntry.value?.missingFields || [],
+    t,
+    dealFieldLabelByKey.value
+  )
+);
+
+const formatErrorMessage = error =>
+  formatCrmErrorMessage(error, t, { fieldLabels: dealFieldLabelByKey.value });
+
+const clearDealFormErrors = () => {
+  dealFormErrors.value = [];
+};
+
+const applyDealFormErrors = error => {
+  const crmError = extractCrmError(error);
+  const isValidationError =
+    crmError.status === 422 ||
+    [
+      'VALIDATION_ERROR',
+      'DEAL_STAGE_REQUIRES_FIELDS',
+      'DEAL_STAGE_ENTRY_RESTRICTED',
+      'DEAL_STAGE_REQUIRES_CLOSING_REASONS',
+      'DEAL_STAGE_INVALID_CLOSING_REASONS',
+    ].includes(crmError.code);
+
+  if (!isValidationError) {
+    clearDealFormErrors();
+    return;
+  }
+
+  const messages = extractCrmValidationErrors(error, t, {
+    fieldLabels: dealFieldLabelByKey.value,
+  });
+  dealFormErrors.value = messages.length
+    ? messages
+    : [formatErrorMessage(error)];
+};
 
 const formatDealAmountLabel = deal =>
   formatDealAmount({
@@ -2054,6 +2107,7 @@ const openCreateDrawer = async prefill => {
   ui.isTimelineLoading = false;
   ui.timelineError = null;
   closeDealTitleEditor();
+  clearDealFormErrors();
   selectedDeal.value = null;
   dealEditSnapshot.value = null;
   resetDealConflict();
@@ -2087,6 +2141,7 @@ const openEditDrawer = async deal => {
   ui.isTimelineLoading = false;
   ui.timelineError = null;
   closeDealTitleEditor();
+  clearDealFormErrors();
   resetDealConflict();
   pendingCreateCustomFieldDefaultsHydration.value = false;
   selectedDeal.value = deal;
@@ -2094,10 +2149,12 @@ const openEditDrawer = async deal => {
   dealActivityTab.value = 'history';
   hasVisitedDealTasksTab.value = false;
   populateFormFromDeal(deal);
-  if (pendingStageEntry.value) form.stageId = pendingStageEntry.value.stageId;
+  // Capture baseline from the persisted deal before applying pendingStageEntry
+  // so saving missing required fields still runs transitionStage.
   // Declared with the save boundary below; this handler only runs after setup.
   // eslint-disable-next-line no-use-before-define
   dealEditSnapshot.value = buildDealEditSnapshot(deal);
+  if (pendingStageEntry.value) form.stageId = pendingStageEntry.value.stageId;
   drawerOpen.value = true;
   showLinkedConversationPanel.value = true;
   resetDealConversationDraft();
@@ -2196,6 +2253,7 @@ const closeDrawer = () => {
   ui.isTimelineLoading = false;
   ui.timelineError = null;
   closeDealTitleEditor();
+  clearDealFormErrors();
   resetDealConflict();
   pendingStageEntry.value = null;
   stageRuleOverrideReason.value = '';
@@ -2337,20 +2395,20 @@ const syncSelectedDeal = records => {
   }
 };
 
-const isEmptyDealAmount = value =>
-  value === '' || value === null || value === undefined;
-
 const buildPayload = () => {
+  const amountMinor = isEmptyDealAmount(form.amount)
+    ? undefined
+    : majorAmountToMinor(form.amount);
   const payload = compactPayload({
     // An empty amount stays empty: sending 0 would count as a filled value for
     // the required-field checks of stages that need an amount.
-    amount_minor: isEmptyDealAmount(form.amount)
-      ? undefined
-      : majorAmountToMinor(form.amount),
+    amount_minor: amountMinor,
     company_id: form.companyId ? Number(form.companyId) : undefined,
     contact_ids: form.contactIds.map(Number),
     closing_reasons: normalizedTextValues(form.closingReasons),
-    currency: form.currency || undefined,
+    currency:
+      form.currency ||
+      (amountMinor !== undefined ? defaultDealCurrency : undefined),
     custom_attributes: form.customAttributes,
     description: form.description || undefined,
     expected_close_on: form.expectedCloseOn || undefined,
@@ -2412,7 +2470,104 @@ const buildDealEditSnapshot = deal => ({
   payload: JSON.parse(JSON.stringify(buildPayload())),
 });
 
-const rebaseDealEditSnapshot = (deal, payloadKeys = []) => {
+const buildAcceptedDealSnapshotValue = (deal, key, acceptedPayload = {}) => {
+  if (!deal) return acceptedPayload[key];
+
+  switch (key) {
+    case 'amount_minor': {
+      if (deal.amountMinor !== undefined) return deal.amountMinor;
+      if (
+        Object.prototype.hasOwnProperty.call(acceptedPayload, 'amount_minor')
+      ) {
+        return acceptedPayload.amount_minor;
+      }
+      const major = resolveDealAmountMajor(deal);
+      return isEmptyDealAmount(major) ? null : majorAmountToMinor(major);
+    }
+    case 'company_id':
+      return deal.companyId ? Number(deal.companyId) : null;
+    case 'contact_ids':
+      return Array.isArray(deal.dealContacts)
+        ? deal.dealContacts.map(contact => Number(contact.contactId))
+        : acceptedPayload.contact_ids || [];
+    case 'closing_reasons':
+      return normalizedTextValues(deal.closingReasons);
+    case 'currency':
+      return deal.currency || acceptedPayload.currency || defaultDealCurrency;
+    case 'custom_attributes': {
+      const serverAttrs = deal.customAttributes || {};
+      const sentAttrs = acceptedPayload.custom_attributes || {};
+      const nextAttrs = {
+        ...(dealEditSnapshot.value?.payload?.custom_attributes || {}),
+      };
+      Object.keys(sentAttrs).forEach(attrKey => {
+        if (Object.prototype.hasOwnProperty.call(serverAttrs, attrKey)) {
+          nextAttrs[attrKey] = JSON.parse(JSON.stringify(serverAttrs[attrKey]));
+        } else if (
+          sentAttrs[attrKey] === null ||
+          sentAttrs[attrKey] === undefined
+        ) {
+          delete nextAttrs[attrKey];
+        } else {
+          nextAttrs[attrKey] = JSON.parse(JSON.stringify(sentAttrs[attrKey]));
+        }
+      });
+      return nextAttrs;
+    }
+    case 'description':
+      return deal.description || null;
+    case 'expected_close_on':
+      return deal.expectedCloseOn ? deal.expectedCloseOn.slice(0, 10) : null;
+    case 'external_ref':
+      return deal.externalRef || null;
+    case 'originating_communication_thread_id':
+      return (deal.originatingCommunicationThreadDisplayId ??
+        deal.originatingCommunicationThreadId)
+        ? Number(
+            deal.originatingCommunicationThreadDisplayId ??
+              deal.originatingCommunicationThreadId
+          )
+        : null;
+    case 'originating_conversation_id':
+      return deal.originatingConversationId
+        ? Number(deal.originatingConversationId)
+        : null;
+    case 'owner_id':
+      return deal.ownerId ? Number(deal.ownerId) : null;
+    case 'pipeline_id':
+      return deal.pipelineId
+        ? Number(deal.pipelineId)
+        : acceptedPayload.pipeline_id;
+    case 'primary_contact_id':
+      return deal.primaryContactId
+        ? Number(deal.primaryContactId)
+        : (acceptedPayload.primary_contact_id ?? null);
+    case 'stage_id':
+      return deal.stageId ? Number(deal.stageId) : acceptedPayload.stage_id;
+    case 'team_id':
+      return deal.teamId ? Number(deal.teamId) : null;
+    case 'title':
+      return typeof deal.title === 'string'
+        ? deal.title.trim()
+        : acceptedPayload.title;
+    case 'win_probability':
+      return deal.winProbability === '' ||
+        deal.winProbability === null ||
+        deal.winProbability === undefined
+        ? null
+        : Number(deal.winProbability);
+    default:
+      return Object.prototype.hasOwnProperty.call(acceptedPayload, key)
+        ? acceptedPayload[key]
+        : dealEditSnapshot.value?.payload?.[key];
+  }
+};
+
+const rebaseDealEditSnapshot = (
+  deal,
+  payloadKeys = [],
+  acceptedPayload = {}
+) => {
   if (
     !dealEditSnapshot.value ||
     Number(selectedDeal.value?.id) !== Number(deal?.id)
@@ -2426,11 +2581,16 @@ const rebaseDealEditSnapshot = (deal, payloadKeys = []) => {
   );
   if (!payloadKeys.length) return;
 
-  const currentPayload = buildPayload();
   payloadKeys.forEach(key => {
-    dealEditSnapshot.value.payload[key] = JSON.parse(
-      JSON.stringify(currentPayload[key])
+    const acceptedValue = buildAcceptedDealSnapshotValue(
+      deal,
+      key,
+      acceptedPayload
     );
+    dealEditSnapshot.value.payload[key] =
+      acceptedValue === undefined
+        ? undefined
+        : JSON.parse(JSON.stringify(acceptedValue));
   });
 };
 
@@ -2463,6 +2623,7 @@ const saveDealContactLink = async contactId => {
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value?.id) || null;
   const isCurrentEditor = () =>
+    drawerOpen.value &&
     editorGeneration === dealEditorGeneration &&
     Number(selectedDeal.value?.id) === editorDealId;
 
@@ -2499,7 +2660,10 @@ const saveDealContactLink = async contactId => {
   if (!form.contactIds.map(Number).includes(normalizedContactId)) {
     form.contactIds = contactIds;
   }
-  rebaseDealEditSnapshot(updatedDeal, ['contact_ids', 'primary_contact_id']);
+  rebaseDealEditSnapshot(updatedDeal, ['contact_ids', 'primary_contact_id'], {
+    contact_ids: contactIds,
+    primary_contact_id: primaryContactId ? Number(primaryContactId) : null,
+  });
   await Promise.allSettled([
     ensureSelectedLookups(updatedDeal),
     loadTimeline(updatedDeal.id),
@@ -2555,10 +2719,16 @@ const saveDeal = async () => {
     form.closingReasons = closingReasons;
   }
 
+  clearDealFormErrors();
   ui.isSaving = true;
+  dealSaveToken += 1;
+  const wasDrawerOpen = drawerOpen.value;
+  const saveToken = dealSaveToken;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value?.id) || null;
   const isCurrentEditor = () =>
+    (!wasDrawerOpen || drawerOpen.value) &&
+    saveToken === dealSaveToken &&
     editorGeneration === dealEditorGeneration &&
     (editorDealId
       ? Number(selectedDeal.value?.id) === editorDealId
@@ -2575,13 +2745,16 @@ const saveDeal = async () => {
       const stageChangedByDraft =
         Number(payload.stage_id) !==
         Number(dealEditSnapshot.value?.payload?.stage_id);
-      const updatePayload = changedDraftPayload(
-        dealEditSnapshot.value?.payload,
-        payload,
-        ['closing_reasons', 'lock_version', 'stage_id']
-      );
+      const updatePayload = buildDealUpdatePayload({
+        baselinePayload: dealEditSnapshot.value?.payload,
+        deal: selectedDeal.value,
+        excludedKeys: ['closing_reasons', 'lock_version', 'stage_id'],
+        fallbackCurrency: defaultDealCurrency,
+        requestedPayload: payload,
+      });
       updatePayload.lock_version = selectedDeal.value.lockVersion;
 
+      let updatedDealAfterPatch = null;
       if (Object.keys(updatePayload).length > 1) {
         const response = await CrmDealsAPI.update(
           selectedDeal.value.id,
@@ -2589,6 +2762,7 @@ const saveDeal = async () => {
         );
         if (!isCurrentEditor()) return;
         deal = normalizePayload(response.data);
+        updatedDealAfterPatch = deal;
       } else {
         deal = selectedDeal.value;
       }
@@ -2598,13 +2772,29 @@ const saveDeal = async () => {
         Number(form.stageId) !== Number(currentStageId) &&
         form.stageId
       ) {
-        const transitionResponse = await CrmDealsAPI.transitionStage(deal.id, {
-          closing_reasons: form.closingReasons,
-          lock_version: deal.lockVersion,
-          stage_id: Number(form.stageId),
-        });
-        if (!isCurrentEditor()) return;
-        deal = normalizePayload(transitionResponse.data);
+        try {
+          const transitionResponse = await CrmDealsAPI.transitionStage(
+            deal.id,
+            {
+              closing_reasons: form.closingReasons,
+              lock_version: deal.lockVersion,
+              stage_id: Number(form.stageId),
+            }
+          );
+          if (!isCurrentEditor()) return;
+          deal = normalizePayload(transitionResponse.data);
+        } catch (transitionError) {
+          if (updatedDealAfterPatch && isCurrentEditor()) {
+            selectedDeal.value = updatedDealAfterPatch;
+            upsertDeal(updatedDealAfterPatch);
+            rebaseDealEditSnapshot(
+              updatedDealAfterPatch,
+              Object.keys(updatePayload).filter(key => key !== 'lock_version'),
+              updatePayload
+            );
+          }
+          throw transitionError;
+        }
       }
     } else {
       const response = await CrmDealsAPI.create(payload);
@@ -2669,7 +2859,9 @@ const saveDeal = async () => {
     if (selectedDeal.value && isStaleCrmError(error)) {
       markDealConflictStale();
       const conflictIsCurrent = await reloadDealConflict();
-      if (conflictIsCurrent) useAlert(formatErrorMessage(error));
+      if (conflictIsCurrent && isCurrentEditor()) {
+        useAlert(formatErrorMessage(error));
+      }
       return;
     }
 
@@ -2677,11 +2869,13 @@ const saveDeal = async () => {
       try {
         // Declared with the board loader below; this handler runs after setup.
         // eslint-disable-next-line no-use-before-define
-        await loadDeals();
+        await loadDeals({ syncSelected: isCurrentEditor });
       } catch {
         // Keep the original mutation error as the surfaced failure.
       }
     }
+    if (!isCurrentEditor()) return;
+    applyDealFormErrors(error);
     useAlert(formatErrorMessage(error));
   } finally {
     if (isCurrentEditor()) ui.isSaving = false;
@@ -3530,9 +3724,11 @@ const overridePendingStageEntry = async () => {
     return;
   }
 
+  const wasDrawerOpen = drawerOpen.value;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value.id);
   const isCurrentEditor = () =>
+    (!wasDrawerOpen || drawerOpen.value) &&
     editorGeneration === dealEditorGeneration &&
     Number(selectedDeal.value?.id) === editorDealId;
   ui.isSaving = true;
@@ -3622,9 +3818,11 @@ const performDealLifecycleAction = async action => {
   }
 
   const deal = selectedDeal.value;
+  const wasDrawerOpen = drawerOpen.value;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(deal.id);
   const isCurrentEditor = () =>
+    (!wasDrawerOpen || drawerOpen.value) &&
     editorGeneration === dealEditorGeneration &&
     Number(selectedDeal.value?.id) === editorDealId;
   let closingReasons = [];
@@ -3646,6 +3844,7 @@ const performDealLifecycleAction = async action => {
     payload.stage_id = transitionTargetStage.id;
   if (action === 'undo') payload.event_id = latestUndoableTransition.value?.id;
 
+  clearDealFormErrors();
   ui.isSaving = true;
   try {
     const response = await callDealLifecycleApi(action, deal.id, payload);
@@ -3664,7 +3863,10 @@ const performDealLifecycleAction = async action => {
     if (!isCurrentEditor()) return;
     useAlert(lifecycleSuccessMessage(action));
   } catch (error) {
-    if (isCurrentEditor()) useAlert(formatErrorMessage(error));
+    if (isCurrentEditor()) {
+      applyDealFormErrors(error);
+      useAlert(formatErrorMessage(error));
+    }
   } finally {
     if (isCurrentEditor()) ui.isSaving = false;
   }
@@ -3721,7 +3923,7 @@ const consumeDealPrefillQuery = async isCurrent => {
   const companyId = numericQueryValue('companyId');
 
   await openCreateDrawer({
-    amount: decimalQueryValue('amount') || 0,
+    amount: queryValue('amount') === '' ? '' : decimalQueryValue('amount'),
     companyId,
     contactIds: contactId ? [contactId] : [],
     currency: queryValue('currency') || defaultDealCurrency,
@@ -4829,6 +5031,38 @@ watch(
                   @retry="saveDeal"
                 />
 
+                <Banner
+                  v-if="dealFormErrors.length"
+                  color="ruby"
+                  role="alert"
+                  data-test="crm-deal-validation-error"
+                  :action-label="$t('CRM.GENERAL.CLOSE')"
+                  @action="clearDealFormErrors"
+                >
+                  <div class="flex items-start gap-2">
+                    <Icon
+                      icon="i-lucide-circle-alert"
+                      class="mt-0.5 size-4 shrink-0"
+                    />
+                    <div class="grid gap-1">
+                      <strong class="text-n-ruby-12">{{
+                        $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
+                      }}</strong>
+                      <ul
+                        v-if="dealFormErrors.length > 1"
+                        class="mb-0 grid list-disc gap-1 pl-4"
+                      >
+                        <li v-for="message in dealFormErrors" :key="message">
+                          {{ message }}
+                        </li>
+                      </ul>
+                      <p v-else class="mb-0">
+                        {{ dealFormErrors[0] }}
+                      </p>
+                    </div>
+                  </div>
+                </Banner>
+
                 <div
                   v-if="pendingStageEntry"
                   class="grid gap-2 rounded-xl border border-n-amber-6 bg-n-amber-2 p-3 text-sm text-n-slate-12"
@@ -4840,9 +5074,7 @@ watch(
                   >
                     {{
                       $t('CRM.DEALS.STAGE_ENTRY.MISSING_FIELDS', {
-                        fields: pendingStageEntry.missingFields
-                          .map(field => field.label)
-                          .join(', '),
+                        fields: pendingStageEntryMissingFieldsLabel,
                       })
                     }}
                   </p>
@@ -5500,7 +5732,7 @@ watch(
   @apply grid gap-2 border-t border-n-weak pt-3;
 }
 
-.crm-deal-drawer-section:first-of-type {
+.crm-deal-drawer-section--top {
   @apply border-t-0 pt-0;
 }
 

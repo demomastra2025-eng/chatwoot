@@ -12,6 +12,7 @@ const { runtime, referencesStore } = vi.hoisted(() => ({
     routerBack: vi.fn(),
     routerPush: vi.fn(),
     routerReplace: vi.fn(),
+    translate: null,
   },
   referencesStore: {
     dealFieldDefinitions: [],
@@ -40,7 +41,8 @@ const { runtime, referencesStore } = vi.hoisted(() => ({
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     locale: { __v_isRef: true, value: 'en' },
-    t: key => key,
+    t: (key, params) =>
+      runtime.translate ? runtime.translate(key, params) : key,
   }),
 }));
 // A partial mock: a module that is imported lazily after a test has finished
@@ -122,6 +124,7 @@ import CompanyAPI from 'dashboard/api/companies';
 import { useAlert } from 'dashboard/composables';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import CrmDealsPage from './pages/CrmDealsPage.vue';
 
 const response = (payload, meta = {}) => ({ data: { payload, meta } });
@@ -148,8 +151,11 @@ const mountPage = async (stubs = {}, components = {}) => {
   const wrapper = shallowMount(CrmDealsPage, {
     global: {
       components,
-      mocks: { $t: key => key },
-      stubs: { transition: false, ...stubs },
+      mocks: {
+        $t: (key, params) =>
+          runtime.translate ? runtime.translate(key, params) : key,
+      },
+      stubs: { Banner: false, transition: false, ...stubs },
     },
   });
   wrappers.push(wrapper);
@@ -180,6 +186,7 @@ const boardMeta = (overrides = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   runtime.accountTimezone = 'Asia/Almaty';
+  runtime.translate = null;
   localStorage.clear();
   sessionStorage.clear();
   runtime.accountId.value = 1;
@@ -1880,4 +1887,474 @@ it('uses show metadata when opening a deep-linked deal without a list', async ()
   expect(state.workspaceTimezone).toBe('America/New_York');
   const timeline = wrapper.findComponent({ name: 'CrmTimelineFeed' });
   expect(timeline.props('timeZone')).toBe('America/New_York');
+});
+
+it('includes selected default currency in PATCH when saving amount on a deal with null currency', async () => {
+  const { state } = await mountPage();
+  const dealWithoutCurrency = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+  };
+  state.selectedDeal = dealWithoutCurrency;
+  state.populateFormFromDeal(dealWithoutCurrency);
+  state.dealEditSnapshot = state.buildDealEditSnapshot(dealWithoutCurrency);
+
+  expect(state.form.currency).toBe('KZT');
+  state.form.amount = 35000;
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...dealWithoutCurrency,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 2,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledExactlyOnceWith(114775, {
+    amount_minor: 3500000,
+    currency: 'KZT',
+    lock_version: 1,
+  });
+});
+
+it('sends currency and transitions stage when saving required amount from pendingStageEntry', async () => {
+  const { state } = await mountPage();
+  const dealWithoutCurrency = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+  };
+  state.pendingStageEntry = {
+    canOverride: false,
+    missingFields: [{ key: 'amount_minor', label: 'Сумма' }],
+    ruleViolations: [],
+    stageId: 200,
+  };
+
+  await state.openEditDrawer(dealWithoutCurrency);
+  state.form.amount = 35000;
+
+  const updatedDeal = {
+    ...dealWithoutCurrency,
+    amountMinor: 3500000,
+    currency: 'KZT',
+    lockVersion: 2,
+  };
+  CrmDealsAPI.update.mockResolvedValueOnce(response(updatedDeal));
+  CrmDealsAPI.transitionStage.mockResolvedValueOnce(
+    response({ ...updatedDeal, lockVersion: 3, stageId: 200 })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledExactlyOnceWith(114775, {
+    amount_minor: 3500000,
+    currency: 'KZT',
+    lock_version: 1,
+  });
+  expect(CrmDealsAPI.transitionStage).toHaveBeenCalledExactlyOnceWith(114775, {
+    closing_reasons: [],
+    lock_version: 2,
+    stage_id: 200,
+  });
+});
+
+it('surfaces specific 422 validation error details inline and in alert instead of a generic banner', async () => {
+  const { state, wrapper } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+  };
+  await state.openEditDrawer(original);
+  state.form.amount = 35000;
+
+  CrmDealsAPI.update.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      data: {
+        code: 'VALIDATION_ERROR',
+        details: {
+          currency: ['Currency must be present when amount_minor is set'],
+        },
+        error: 'Currency must be present when amount_minor is set',
+      },
+      status: 422,
+    },
+  });
+
+  await state.saveDeal();
+  await nextTick();
+
+  expect(state.dealFormErrors).toEqual([
+    'Currency must be present when amount_minor is set',
+  ]);
+  expect(useAlert).toHaveBeenCalledWith(
+    'Currency must be present when amount_minor is set'
+  );
+  const errorNotice = wrapper.find('[data-test="crm-deal-validation-error"]');
+  expect(errorNotice.exists()).toBe(true);
+  expect(errorNotice.attributes('role')).toBe('alert');
+  expect(errorNotice.text()).toContain(
+    'Currency must be present when amount_minor is set'
+  );
+  const errorBanner = wrapper
+    .findAllComponents(Banner)
+    .find(
+      banner => banner.attributes('data-test') === 'crm-deal-validation-error'
+    );
+  expect(errorBanner?.exists()).toBe(true);
+  expect(errorBanner.props('color')).toBe('ruby');
+  const topSectionWithBanner = wrapper.find(
+    '.crm-deal-drawer-form .crm-deal-drawer-section'
+  );
+  expect(topSectionWithBanner.exists()).toBe(true);
+  expect(topSectionWithBanner.classes()).toContain(
+    'crm-deal-drawer-section--top'
+  );
+
+  await errorBanner.find('button').trigger('click');
+  await nextTick();
+  expect(wrapper.find('[data-test="crm-deal-validation-error"]').exists()).toBe(
+    false
+  );
+  expect(
+    wrapper.find('.crm-deal-drawer-form .crm-deal-drawer-section').classes()
+  ).toContain('crm-deal-drawer-section--top');
+});
+
+it('rebases lockVersion when PATCH succeeds before a 422 stage transition failure', async () => {
+  const { state } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  await state.openEditDrawer(original);
+  state.form.amount = 35000;
+  state.form.stageId = 200;
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 2,
+    })
+  );
+  CrmDealsAPI.transitionStage.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      data: {
+        code: 'DEAL_STAGE_REQUIRES_FIELDS',
+        details: {
+          missing_fields: [
+            { key: 'publication_link', label: 'Ссылка на выход' },
+          ],
+        },
+        error: 'Заполните обязательные поля этапа: Ссылка на выход.',
+      },
+      status: 422,
+    },
+  });
+
+  await state.saveDeal();
+
+  expect(state.selectedDeal.lockVersion).toBe(2);
+  expect(state.dealEditSnapshot.deal.lockVersion).toBe(2);
+  expect(state.dealFormErrors).toEqual([
+    'Заполните обязательные поля этапа: Ссылка на выход.',
+  ]);
+});
+
+it('sends confirmed draft currency on 409 retry when server changed currency from null to USD', async () => {
+  const { state } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  await state.openEditDrawer(original);
+  expect(state.form.amount).toBe('');
+  expect(state.form.currency).toBe('KZT');
+
+  state.form.amount = 35000;
+
+  CrmDealsAPI.update.mockRejectedValueOnce({
+    message: 'Request failed with status code 409',
+    response: {
+      status: 409,
+      data: { code: 'STALE_RECORD', error: 'Stale object' },
+    },
+  });
+  CrmDealsAPI.show.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 100000,
+      currency: 'USD',
+      lockVersion: 2,
+    })
+  );
+
+  await state.saveDeal();
+  expect(state.dealConflict.active).toBe(true);
+  expect(state.selectedDeal.currency).toBe('USD');
+  expect(state.selectedDeal.lockVersion).toBe(2);
+  expect(state.form.currency).toBe('KZT');
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 3,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenNthCalledWith(2, 114775, {
+    amount_minor: 3500000,
+    currency: 'KZT',
+    lock_version: 2,
+  });
+});
+
+it('preserves concurrent amount edits made during a failing 422 stage transition so retry sends the new amount', async () => {
+  const { state } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+    stageId: 100,
+  };
+  await state.openEditDrawer(original);
+  state.form.amount = 35000;
+  state.form.stageId = 200;
+
+  let rejectTransition;
+  const transitionPromise = new Promise((_, reject) => {
+    rejectTransition = reject;
+  });
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 2,
+      stageId: 100,
+    })
+  );
+  CrmDealsAPI.transitionStage.mockReturnValueOnce(transitionPromise);
+
+  const firstSave = state.saveDeal();
+  await flushPromises();
+
+  // User edits amount while stage transition is still in flight
+  state.form.amount = 42000;
+
+  rejectTransition({
+    message: 'Request failed with status code 422',
+    response: {
+      status: 422,
+      data: {
+        code: 'DEAL_STAGE_REQUIRES_FIELDS',
+        details: {
+          missing_fields: [
+            { key: 'publication_link', label: 'Ссылка на выход', custom: true },
+          ],
+        },
+        error: 'Заполните обязательные поля этапа: Ссылка на выход.',
+      },
+    },
+  });
+
+  await firstSave;
+
+  expect(state.selectedDeal.lockVersion).toBe(2);
+  expect(state.dealEditSnapshot.payload.amount_minor).toBe(3500000);
+  expect(state.form.amount).toBe(42000);
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 4200000,
+      currency: 'KZT',
+      lockVersion: 3,
+      stageId: 100,
+    })
+  );
+  CrmDealsAPI.transitionStage.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 4200000,
+      currency: 'KZT',
+      lockVersion: 4,
+      stageId: 200,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenNthCalledWith(2, 114775, {
+    amount_minor: 4200000,
+    lock_version: 2,
+  });
+  expect(CrmDealsAPI.transitionStage).toHaveBeenNthCalledWith(2, 114775, {
+    closing_reasons: [],
+    lock_version: 3,
+    stage_id: 200,
+  });
+  expect(state.form.amount).toBe(42000);
+});
+
+it('distinguishes empty amount (null) from explicit 0 in CrmDealsPage PATCH diff', async () => {
+  const { state } = await mountPage();
+
+  // 1) null -> "0" sends amount_minor: 0 + currency
+  const nullAmountDeal = {
+    ...deal(114776, 'Zero Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  await state.openEditDrawer(nullAmountDeal);
+  expect(state.form.amount).toBe('');
+
+  state.form.amount = '0';
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...nullAmountDeal,
+      amountMinor: 0,
+      currency: 'KZT',
+      lockVersion: 2,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledWith(114776, {
+    amount_minor: 0,
+    currency: 'KZT',
+    lock_version: 1,
+  });
+
+  // 2) filled amount -> "" sends explicit amount_minor: null
+  state.form.amount = '';
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...nullAmountDeal,
+      amountMinor: null,
+      currency: 'KZT',
+      lockVersion: 3,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenLastCalledWith(114776, {
+    amount_minor: null,
+    lock_version: 2,
+  });
+});
+
+it('localizes built-in stage entry missing field labels while preserving custom field labels', async () => {
+  runtime.translate = (key, params = {}) => {
+    const dict = {
+      'CRM.DEALS.FORM.AMOUNT': 'Amount',
+      'CRM.DEALS.STAGE_ENTRY.MISSING_FIELDS': 'Required fields: {fields}',
+    };
+    const template = dict[key];
+    if (!template) return key;
+    return Object.entries(params).reduce(
+      (result, [paramKey, paramValue]) =>
+        result.replace(new RegExp(`{${paramKey}}`, 'g'), String(paramValue)),
+      template
+    );
+  };
+
+  const { state, wrapper } = await mountPage();
+  const original = deal(114777, 'Stage Hint Deal');
+  state.pendingStageEntry = {
+    canOverride: false,
+    missingFields: [
+      { key: 'amount_minor', label: 'Сумма', custom: false },
+      { key: 'amount', label: 'Бюджет отдела' },
+    ],
+    ruleViolations: [],
+    stageId: 200,
+  };
+  await state.openEditDrawer(original);
+  await nextTick();
+
+  expect(state.pendingStageEntryMissingFieldsLabel).toBe(
+    'Amount, Бюджет отдела'
+  );
+  expect(wrapper.text()).toContain('Required fields: Amount, Бюджет отдела');
+  expect(wrapper.text()).not.toContain('Сумма');
+});
+
+it('does not leak a 422 save error from Deal A into Deal B when switching cards during board refresh', async () => {
+  const { state, wrapper } = await mountPage();
+  const dealA = {
+    ...deal(114780, 'Deal A'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  const dealB = {
+    ...deal(114781, 'Deal B'),
+    amountMinor: 500000,
+    currency: 'KZT',
+    lockVersion: 1,
+  };
+
+  await state.openEditDrawer(dealA);
+  state.form.amount = 15000;
+
+  const boardRefresh = deferred();
+  CrmDealsAPI.update.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      status: 422,
+      data: {
+        code: 'VALIDATION_ERROR',
+        details: {
+          currency: ['Currency must be present when amount_minor is set'],
+        },
+        error: 'Currency must be present when amount_minor is set',
+      },
+    },
+  });
+  CrmDealsAPI.get.mockReturnValueOnce(boardRefresh.promise);
+
+  const failingSave = state.saveDeal();
+  await flushPromises();
+
+  // While board refresh after 422 is still pending, user closes Deal A and opens Deal B.
+  state.closeDrawer();
+  await state.openEditDrawer(dealB);
+  await nextTick();
+
+  boardRefresh.resolve(
+    response([dealA, dealB], boardMeta({ count: 2, total_count: 2 }))
+  );
+  await failingSave;
+  await flushPromises();
+  await nextTick();
+
+  expect(state.selectedDeal?.id).toBe(114781);
+  expect(state.dealFormErrors).toEqual([]);
+  expect(wrapper.find('[data-test="crm-deal-validation-error"]').exists()).toBe(
+    false
+  );
+  expect(useAlert).not.toHaveBeenCalled();
 });

@@ -5,7 +5,9 @@ import { useI18n } from 'vue-i18n';
 import CompanyAPI from 'dashboard/api/companies';
 import CrmDealsAPI from 'dashboard/api/crm/deals';
 import SidebarActionsHeader from 'dashboard/components-next/SidebarActionsHeader.vue';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
+import Icon from 'dashboard/components-next/icon/Icon.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 import Input from 'dashboard/components-next/input/Input.vue';
 import TextArea from 'dashboard/components-next/textarea/TextArea.vue';
@@ -24,6 +26,7 @@ import {
 import { DEFAULT_STAGE_COLOR } from 'dashboard/stores/crm/stageColors';
 import {
   formatDealAmount,
+  isEmptyDealAmount,
   majorAmountToMinor,
   resolveDealAmountMajor,
 } from 'dashboard/components-next/CRM/dealAmount';
@@ -62,6 +65,8 @@ import {
 } from 'dashboard/routes/dashboard/crm/conflictDraft';
 import {
   compactPayload,
+  extractCrmError,
+  extractCrmValidationErrors,
   formatCrmErrorMessage,
   normalizePayload,
 } from 'dashboard/stores/crm/shared';
@@ -103,6 +108,7 @@ const openDealKeys = ref([]);
 const scrollContainer = ref(null);
 const isCreating = ref(false);
 const savingDealKey = ref('');
+const dealFormErrorsByKey = reactive({});
 const ui = reactive({
   error: null,
   isInitializing: false,
@@ -382,7 +388,7 @@ const buildNewDealForm = () => {
   const contactId = currentDealSourceContext.value.contactId || '';
 
   return {
-    amount: 0,
+    amount: '',
     companyId: '',
     contactIds: contactId ? [Number(contactId)] : [],
     closingReasons: [],
@@ -418,7 +424,7 @@ const formFromDeal = deal => {
     .filter(contactId => Number.isFinite(contactId) && contactId > 0);
 
   return {
-    amount: resolveDealAmountMajor(deal) ?? 0,
+    amount: resolveDealAmountMajor(deal) ?? '',
     companyId: deal.companyId ?? '',
     contactIds: [...new Set(contactIds)],
     closingReasons: normalizedTextValues(deal.closingReasons),
@@ -514,6 +520,9 @@ const invalidateDealMutations = () => {
   savingDealKey.value = '';
   dealConflictKey.value = '';
   dealConflictAppliedUpdatePayload.value = null;
+  Object.keys(dealFormErrorsByKey).forEach(key => {
+    delete dealFormErrorsByKey[key];
+  });
   resetDealConflict();
 };
 
@@ -689,13 +698,51 @@ const syncStageAfterPipelineChange = form => {
   }
 };
 
-const buildPayload = form =>
-  compactPayload({
-    amount_minor: majorAmountToMinor(form.amount),
+const dealFieldLabelByKey = computed(() =>
+  dealFieldDefinitions.value.reduce((result, definition) => {
+    if (definition?.key && definition?.label) {
+      result[definition.key] = definition.label;
+    }
+    return result;
+  }, {})
+);
+
+const clearSidebarDealFormErrors = key => {
+  delete dealFormErrorsByKey[key];
+};
+
+const formatSidebarErrorMessage = error => {
+  const responseData = error?.response?.data;
+  const hasValidationPayload =
+    error?.response?.status === 422 ||
+    Boolean(responseData?.error) ||
+    Boolean(responseData?.message) ||
+    Boolean(responseData?.details) ||
+    Boolean(responseData?.field_errors) ||
+    Boolean(responseData?.fieldErrors) ||
+    Boolean(responseData?.errors);
+  if (hasValidationPayload) {
+    return formatCrmErrorMessage(error, t, {
+      fieldLabels: dealFieldLabelByKey.value,
+    });
+  }
+  return (
+    error?.message ||
+    formatCrmErrorMessage(error, t, { fieldLabels: dealFieldLabelByKey.value })
+  );
+};
+
+const buildPayload = (form, { isExisting = false } = {}) => {
+  const amountMinor = isEmptyDealAmount(form.amount)
+    ? null
+    : majorAmountToMinor(form.amount);
+  const payload = compactPayload({
+    amount_minor: amountMinor === null ? undefined : amountMinor,
     company_id: form.companyId ? Number(form.companyId) : undefined,
     contact_ids: form.contactIds.map(Number),
     closing_reasons: normalizedTextValues(form.closingReasons),
-    currency: form.currency || undefined,
+    currency:
+      form.currency || (amountMinor !== null ? defaultDealCurrency : undefined),
     custom_attributes: form.customAttributes,
     description: form.description || undefined,
     expected_close_on: form.expectedCloseOn || undefined,
@@ -719,6 +766,13 @@ const buildPayload = form =>
         ? undefined
         : Number(form.winProbability),
   });
+
+  if (isExisting) {
+    payload.amount_minor = amountMinor;
+  }
+
+  return payload;
+};
 
 const upsertDeal = deal => {
   const index = deals.value.findIndex(
@@ -799,13 +853,14 @@ const saveDeal = async item => {
     mutationOwner.contextKey === currentSidebarContextKey.value;
   savingDealKey.value = item.key;
 
+  const existingDeal = item.deal?.id ? dealForKey(item.key) || item.deal : null;
   const targetStage = stageForForm(form);
   const stageChanging =
-    !item.deal?.id || Number(form.stageId) !== Number(item.deal.stageId);
+    !existingDeal?.id || Number(form.stageId) !== Number(existingDeal.stageId);
 
   if (stageChanging) {
     const closingReasons = await collectClosingReasonsForStage({
-      deal: item.deal,
+      deal: existingDeal,
       form,
       targetStage,
     });
@@ -818,14 +873,17 @@ const saveDeal = async item => {
     form.closingReasons = closingReasons;
   }
 
+  clearSidebarDealFormErrors(item.key);
   let appliedUpdatePayload = null;
 
   try {
-    const payload = buildPayload(form);
+    const payload = buildPayload(form, {
+      isExisting: Boolean(existingDeal?.id),
+    });
     let savedDeal;
 
-    if (item.deal?.id) {
-      const currentStageId = item.deal.stageId;
+    if (existingDeal?.id) {
+      const currentStageId = existingDeal.stageId;
       const {
         closing_reasons: _closingReasons,
         stage_id: _stageId,
@@ -839,15 +897,16 @@ const saveDeal = async item => {
           JSON.stringify(draftUpdatePayload);
 
       if (canReuseAppliedUpdate) {
-        savedDeal = item.deal;
+        savedDeal = existingDeal;
         appliedUpdatePayload = draftUpdatePayload;
       } else {
-        const response = await CrmDealsAPI.update(item.deal.id, {
+        const response = await CrmDealsAPI.update(existingDeal.id, {
           ...draftUpdatePayload,
-          lock_version: item.deal.lockVersion,
+          lock_version: existingDeal.lockVersion,
         });
         if (!isCurrentMutation()) return;
         savedDeal = normalizePayload(response.data);
+        upsertDeal(savedDeal);
         appliedUpdatePayload = draftUpdatePayload;
       }
 
@@ -900,7 +959,22 @@ const saveDeal = async item => {
       return;
     }
 
-    useAlert(error.message || formatCrmErrorMessage(error, t));
+    const crmError = extractCrmError(error);
+    if (
+      crmError.status === 422 ||
+      crmError.code === 'VALIDATION_ERROR' ||
+      crmError.code === 'DEAL_STAGE_REQUIRES_FIELDS' ||
+      Boolean(crmError.rawDetails) ||
+      Boolean(crmError.rawErrors?.length)
+    ) {
+      const messages = extractCrmValidationErrors(error, t, {
+        fieldLabels: dealFieldLabelByKey.value,
+      });
+      dealFormErrorsByKey[item.key] = messages.length
+        ? messages
+        : [formatSidebarErrorMessage(error)];
+    }
+    useAlert(formatSidebarErrorMessage(error));
   } finally {
     if (isCurrentMutation()) savingDealKey.value = '';
   }
@@ -1148,6 +1222,40 @@ onBeforeUnmount(() => {
                   @reload="reloadDealConflict(item.key)"
                   @retry="saveDeal(item)"
                 />
+                <Banner
+                  v-if="dealFormErrorsByKey[item.key]?.length"
+                  color="ruby"
+                  role="alert"
+                  data-test="crm-sidebar-deal-validation-error"
+                  :action-label="$t('CRM.GENERAL.CLOSE')"
+                  @action="clearSidebarDealFormErrors(item.key)"
+                >
+                  <div class="flex items-start gap-2">
+                    <Icon
+                      icon="i-lucide-circle-alert"
+                      class="mt-0.5 size-4 shrink-0"
+                    />
+                    <div class="grid gap-1">
+                      <strong class="text-n-ruby-12">{{
+                        $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
+                      }}</strong>
+                      <ul
+                        v-if="dealFormErrorsByKey[item.key].length > 1"
+                        class="mb-0 grid list-disc gap-1 pl-4"
+                      >
+                        <li
+                          v-for="message in dealFormErrorsByKey[item.key]"
+                          :key="message"
+                        >
+                          {{ message }}
+                        </li>
+                      </ul>
+                      <p v-else class="mb-0">
+                        {{ dealFormErrorsByKey[item.key][0] }}
+                      </p>
+                    </div>
+                  </div>
+                </Banner>
                 <div
                   class="crm-deal-drawer-section crm-deal-drawer-section--top"
                 >
@@ -1407,7 +1515,7 @@ onBeforeUnmount(() => {
   @apply grid gap-2 border-t border-n-weak pt-3;
 }
 
-.crm-deal-drawer-section:first-of-type {
+.crm-deal-drawer-section--top {
   @apply border-t-0 pt-0;
 }
 
