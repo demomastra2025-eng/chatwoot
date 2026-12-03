@@ -2674,5 +2674,85 @@ describe('#mutations', () => {
         content_attributes: { deleted: true },
       });
     });
+
+    it('admits an optimistic pending message without conversation_id and promotes the unlinked inbox channel on sent response', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29280],
+            channels: [
+              {
+                conversation_id: 29280,
+                inbox_id: 194,
+                channel: 'Channel::Voice',
+                channel_key: 'conversation:29280',
+              },
+              {
+                conversation_id: null,
+                inbox_id: 199,
+                channel: 'Channel::Whatsapp',
+                channel_key: 'inbox:199',
+              },
+            ],
+            messages: [],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 'echo-wa-996',
+          echo_id: 'echo-wa-996',
+          conversation_id: undefined,
+          communicationThreadId: 14581,
+          inbox_id: 199,
+          content: 'Missed call template',
+          message_type: 1,
+          status: 'progress',
+          created_at: 1796315000,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 'echo-wa-996',
+        status: 'progress',
+      });
+      expect(state.allConversations[0].channels[1].channel_key).toBe(
+        'inbox:199'
+      );
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7001,
+          echo_id: 'echo-wa-996',
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          contact_inbox_id: 888,
+          content: 'Missed call template',
+          message_type: 1,
+          status: 'sent',
+          created_at: 1796315001,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7001,
+        conversation_id: 29999,
+        status: 'sent',
+      });
+      expect(state.allConversations[0].channels[1]).toMatchObject({
+        conversation_id: 29999,
+        contact_inbox_id: 888,
+        channel_key: 'conversation:29999',
+      });
+      expect(state.allConversations[0].conversation_ids).toContain(29999);
+    });
   });
 });

@@ -1594,9 +1594,13 @@ export const mutations = {
       messageTimestamp(resolvedMessage)
     );
 
-    let channel = (chat.channels || []).find(
-      item => String(item.conversation_id) === String(message.conversation_id)
-    );
+    let channel =
+      message.conversation_id !== undefined && message.conversation_id !== null
+        ? (chat.channels || []).find(
+            item =>
+              String(item.conversation_id) === String(message.conversation_id)
+          )
+        : null;
     if (!channel && chat.is_communication_thread && message.inbox_id) {
       channel = (chat.channels || []).find(
         item => String(item.inbox_id) === String(message.inbox_id)

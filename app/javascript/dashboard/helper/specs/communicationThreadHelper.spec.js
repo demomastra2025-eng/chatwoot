@@ -727,6 +727,154 @@ describe('communicationThreadHelper', () => {
         channel: 'Channel::Whatsapp',
       });
     });
+
+    it('omits foreign voice conversationId when sending a WhatsApp template to an unlinked inbox', () => {
+      const voiceChannel = {
+        conversation_id: 29280,
+        inbox_id: 194,
+        inbox_name: 'Voice',
+        contact_inbox_id: 901,
+        channel: 'Channel::Voice',
+        channel_key: 'conversation:29280',
+        can_call: true,
+        can_reply: false,
+        can_send_text: false,
+        last_activity_at: 200,
+      };
+      const unlinkedWhatsappChannel = {
+        conversation_id: null,
+        inbox_id: 199,
+        inbox_name: 'WhatsApp Cloud',
+        contact_inbox_id: null,
+        channel: 'Channel::Whatsapp',
+        channel_key: 'inbox:199',
+        requires_template: true,
+        can_reply: false,
+        can_send_text: false,
+      };
+      const chat = {
+        id: 14581,
+        is_communication_thread: true,
+        active_reply_channel_conversation_id: 29280,
+        conversation_ids: [29280],
+        channels: [voiceChannel, unlinkedWhatsappChannel],
+      };
+
+      const decorated = decoratePayloadWithCommunicationThread(
+        {
+          conversationId: 29280,
+          conversation_id: 29280,
+          targetContactInboxId: 901,
+          contact_inbox_id: 901,
+          message: 'Missed call template',
+          templateParams: { name: 'missed_call', language: 'ru' },
+        },
+        chat,
+        'inbox:199'
+      );
+
+      expect(decorated).toEqual({
+        message: 'Missed call template',
+        templateParams: { name: 'missed_call', language: 'ru' },
+        communicationThreadId: 14581,
+        channelKey: 'inbox:199',
+        targetInboxId: 199,
+        inbox_id: 199,
+        inbox_name: 'WhatsApp Cloud',
+        channel: 'Channel::Whatsapp',
+      });
+      expect(decorated).not.toHaveProperty('conversationId');
+      expect(decorated).not.toHaveProperty('conversation_id');
+      expect(decorated).not.toHaveProperty('targetContactInboxId');
+      expect(decorated).not.toHaveProperty('contact_inbox_id');
+    });
+
+    it('omits foreign conversationId when switching from Instagram to an unlinked inbox', () => {
+      const chat = {
+        id: 8,
+        is_communication_thread: true,
+        conversation_ids: [77],
+        channels: [instagramDialogChannel, emailUnlinkedChannel],
+      };
+
+      const decorated = decoratePayloadWithCommunicationThread(
+        { conversationId: 77, message: 'Hello via email', private: false },
+        chat,
+        'inbox:303'
+      );
+
+      expect(decorated).toEqual({
+        message: 'Hello via email',
+        private: false,
+        communicationThreadId: 8,
+        channelKey: 'inbox:303',
+        targetInboxId: 303,
+        targetContactInboxId: 3003,
+        inbox_id: 303,
+        inbox_name: 'Email',
+        contact_inbox_id: 3003,
+        channel: 'Channel::Email',
+        medium: 'email',
+      });
+      expect(decorated).not.toHaveProperty('conversationId');
+    });
+
+    it('routes private notes on a voice-only thread to the existing linked conversation even when an unlinked inbox is selected', () => {
+      const voiceChannel = {
+        conversation_id: 29280,
+        inbox_id: 194,
+        inbox_name: 'Voice',
+        contact_inbox_id: 901,
+        channel: 'Channel::Voice',
+        channel_key: 'conversation:29280',
+        can_call: true,
+        can_reply: false,
+        can_send_text: false,
+      };
+      const unlinkedWhatsappChannel = {
+        conversation_id: null,
+        inbox_id: 199,
+        inbox_name: 'WhatsApp Cloud',
+        contact_inbox_id: null,
+        channel: 'Channel::Whatsapp',
+        channel_key: 'inbox:199',
+        requires_template: true,
+        can_reply: false,
+        can_send_text: false,
+      };
+      const chat = {
+        id: 14581,
+        is_communication_thread: true,
+        conversation_ids: [29280],
+        channels: [voiceChannel, unlinkedWhatsappChannel],
+      };
+
+      const noteWithVoiceSelected = decoratePayloadWithCommunicationThread(
+        { conversationId: 29280, message: 'Internal note', private: true },
+        chat,
+        'conversation:29280'
+      );
+      expect(noteWithVoiceSelected).toMatchObject({
+        conversationId: 29280,
+        communicationThreadId: 14581,
+        channelKey: 'conversation:29280',
+        targetInboxId: 194,
+        private: true,
+      });
+
+      const noteWithUnlinkedSelected = decoratePayloadWithCommunicationThread(
+        { message: 'Internal note', private: true },
+        chat,
+        'inbox:199'
+      );
+      expect(noteWithUnlinkedSelected).toMatchObject({
+        conversationId: 29280,
+        communicationThreadId: 14581,
+        channelKey: 'conversation:29280',
+        targetInboxId: 194,
+        private: true,
+      });
+    });
   });
 
   describe('#isMessageInCommunicationThread', () => {
@@ -753,6 +901,26 @@ describe('communicationThreadHelper', () => {
       ).toBe(true);
       expect(
         isMessageInCommunicationThread(chat, { conversation_id: 99 })
+      ).toBe(false);
+    });
+
+    it('matches optimistic pending thread messages by camelCase communicationThreadId without conversation_id', () => {
+      const chat = {
+        id: 14581,
+        is_communication_thread: true,
+        conversation_ids: [29280],
+      };
+
+      expect(
+        isMessageInCommunicationThread(chat, {
+          communicationThreadId: 14581,
+          conversation_id: undefined,
+        })
+      ).toBe(true);
+      expect(
+        isMessageInCommunicationThread(chat, {
+          conversation_id: undefined,
+        })
       ).toBe(false);
     });
   });

@@ -1649,6 +1649,60 @@ describe('#deleteMessage', () => {
         messageCreateSpy.mockRestore();
       }
     });
+
+    it('sends an unlinked inbox template without conversation_id and tags the sent response with communication_thread_id', async () => {
+      const localCommit = vi.fn();
+      const pendingMessage = {
+        id: 'echo-wa-996',
+        echo_id: 'echo-wa-996',
+        conversation_id: undefined,
+        communicationThreadId: 14581,
+        channelKey: 'inbox:199',
+        targetInboxId: 199,
+        inbox_id: 199,
+        message: 'Missed call template',
+        templateParams: { name: 'missed_call', language: 'ru' },
+      };
+      const response = {
+        data: {
+          id: 7001,
+          echo_id: 'echo-wa-996',
+          conversation_id: 29999,
+          inbox_id: 199,
+          content: 'Missed call template',
+        },
+      };
+      const threadCreateSpy = vi
+        .spyOn(CommunicationThreadApi, 'createMessage')
+        .mockResolvedValue(response);
+
+      try {
+        await actions.sendMessageWithData(
+          { commit: localCommit },
+          pendingMessage
+        );
+
+        expect(threadCreateSpy).toHaveBeenCalledWith(
+          14581,
+          expect.objectContaining({
+            channelKey: 'inbox:199',
+            targetInboxId: 199,
+            conversation_id: undefined,
+          })
+        );
+        expect(localCommit).toHaveBeenCalledWith(types.ADD_MESSAGE_TO_CHAT, {
+          chatId: 14581,
+          message: expect.objectContaining({
+            id: 7001,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            status: 'sent',
+          }),
+        });
+      } finally {
+        threadCreateSpy.mockRestore();
+      }
+    });
   });
 });
 

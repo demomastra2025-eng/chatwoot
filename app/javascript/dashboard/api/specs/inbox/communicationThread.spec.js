@@ -10,10 +10,13 @@ describe('#CommunicationThreadAPI', () => {
 
   describe('API calls', () => {
     const originalAxios = window.axios;
-    const axiosMock = {
-      post: vi.fn(() => Promise.resolve()),
-      get: vi.fn(() => Promise.resolve()),
-    };
+    const axiosMock = Object.assign(
+      vi.fn(() => Promise.resolve()),
+      {
+        post: vi.fn(() => Promise.resolve()),
+        get: vi.fn(() => Promise.resolve()),
+      }
+    );
 
     beforeEach(() => {
       window.axios = axiosMock;
@@ -226,6 +229,72 @@ describe('#CommunicationThreadAPI', () => {
       expect(axiosMock.post.mock.calls.at(-1)[2].params).toMatchObject({
         page: 1,
         calls_only: true,
+      });
+    });
+
+    it('#createMessage omits foreign conversation_id when channelKey targets an unlinked inbox', () => {
+      communicationThreadAPI.createMessage(14581, {
+        conversation_id: 29280,
+        message: 'Missed call follow-up',
+        private: false,
+        echo_id: 'echo-wa-1',
+        channelKey: 'inbox:199',
+        targetInboxId: 199,
+        templateParams: { name: 'missed_call', language: 'ru' },
+      });
+
+      const request = axiosMock.mock.calls.at(-1)[0];
+      expect(request.method).toBe('post');
+      expect(request.url).toBe('/api/v1/communication_threads/14581/messages');
+      expect(request.data).toMatchObject({
+        content: 'Missed call follow-up',
+        private: false,
+        echo_id: 'echo-wa-1',
+        channel_key: 'inbox:199',
+        target_inbox_id: 199,
+        template_params: { name: 'missed_call', language: 'ru' },
+      });
+      expect(request.data).not.toHaveProperty('conversation_id');
+    });
+
+    it('#createMessage omits foreign conversation_id in FormData uploads for an unlinked inbox', () => {
+      const file = new File(['hello'], 'doc.pdf', { type: 'application/pdf' });
+
+      communicationThreadAPI.createMessage(14581, {
+        conversation_id: 29280,
+        message: 'Attached brochure',
+        private: false,
+        echo_id: 'echo-file-1',
+        files: [file],
+        channelKey: 'inbox:199',
+        targetInboxId: 199,
+      });
+
+      const request = axiosMock.mock.calls.at(-1)[0];
+      expect(request.data).toBeInstanceOf(FormData);
+      expect(request.data.get('channel_key')).toBe('inbox:199');
+      expect(request.data.get('target_inbox_id')).toBe('199');
+      expect(request.data.get('conversation_id')).toBeNull();
+    });
+
+    it('#createMessage preserves conversation_id for linked conversation channels and private notes', () => {
+      communicationThreadAPI.createMessage(14581, {
+        conversation_id: 29280,
+        message: 'Internal voice note',
+        private: true,
+        echo_id: 'echo-note-1',
+        channelKey: 'conversation:29280',
+        targetInboxId: 194,
+      });
+
+      const request = axiosMock.mock.calls.at(-1)[0];
+      expect(request.data).toMatchObject({
+        content: 'Internal voice note',
+        private: true,
+        echo_id: 'echo-note-1',
+        conversation_id: 29280,
+        channel_key: 'conversation:29280',
+        target_inbox_id: 194,
       });
     });
   });

@@ -22,6 +22,7 @@ const singleFlightListRequest = (key, fetch) => {
 // has no thread yet (api/personDialog.js).
 export const buildDialogMessageData = ({
   conversation_id: conversationId,
+  conversationId: camelConversationId,
   message,
   private: isPrivate,
   contentAttributes,
@@ -33,13 +34,27 @@ export const buildDialogMessageData = ({
   mailSubject = '',
   templateParams,
   channelKey,
+  channel_key: channelKeySnake,
   targetInboxId,
+  target_inbox_id: targetInboxIdSnake,
   inboxId,
   targetContactInboxId,
+  target_contact_inbox_id: targetContactInboxIdSnake,
   contactInboxId,
   contentKind,
-}) =>
-  buildCreatePayload({
+}) => {
+  const resolvedChannelKey = channelKey || channelKeySnake;
+  const resolvedTargetInboxId = targetInboxId ?? targetInboxIdSnake;
+  const resolvedTargetContactInboxId =
+    targetContactInboxId ?? targetContactInboxIdSnake;
+  const isUnlinkedInboxChannel = String(resolvedChannelKey || '').startsWith(
+    'inbox:'
+  );
+  const resolvedConversationId = isUnlinkedInboxChannel
+    ? undefined
+    : (conversationId ?? camelConversationId);
+
+  return buildCreatePayload({
     message,
     isPrivate,
     contentAttributes,
@@ -51,15 +66,16 @@ export const buildDialogMessageData = ({
     mailSubject,
     templateParams,
     extraParams: {
-      conversation_id: conversationId,
-      channel_key: channelKey,
-      target_inbox_id: targetInboxId,
+      conversation_id: resolvedConversationId,
+      channel_key: resolvedChannelKey,
+      target_inbox_id: resolvedTargetInboxId,
       inbox_id: inboxId,
-      target_contact_inbox_id: targetContactInboxId,
+      target_contact_inbox_id: resolvedTargetContactInboxId,
       contact_inbox_id: contactInboxId,
       content_kind: contentKind,
     },
   });
+};
 
 class CommunicationThreadApi extends ApiClient {
   constructor() {

@@ -2003,6 +2003,9 @@ const actions = {
       }
       addMessage({
         ...response.data,
+        ...(communicationThreadId && !response.data?.communication_thread_id
+          ? { communication_thread_id: communicationThreadId }
+          : {}),
         status: MESSAGE_STATUS.SENT,
       });
       commit(types.ADD_CONVERSATION_ATTACHMENTS, {
