@@ -226,6 +226,87 @@ describe('CRM conflict draft helpers', () => {
     });
   });
 
+  it('includes draft currency on 409 retry when server changed currency from null to USD', () => {
+    const baseline = {
+      amount_minor: null,
+      currency: 'KZT',
+      title: 'Deal 114775',
+    };
+    const requested = {
+      amount_minor: 3500000,
+      currency: 'KZT',
+      title: 'Deal 114775',
+    };
+
+    expect(
+      buildDealUpdatePayload({
+        baselinePayload: baseline,
+        deal: {
+          id: 114775,
+          amountMinor: 100000,
+          currency: 'USD',
+          lockVersion: 2,
+        },
+        excludedKeys: ['closing_reasons', 'lock_version', 'stage_id'],
+        fallbackCurrency: 'KZT',
+        requestedPayload: requested,
+      })
+    ).toEqual({
+      amount_minor: 3500000,
+      currency: 'KZT',
+    });
+  });
+
+  it('keeps explicit currency and 0 amount when entering 0 on a null-amount deal', () => {
+    const baseline = {
+      amount_minor: null,
+      currency: 'KZT',
+      title: 'Deal 114775',
+    };
+    const requested = {
+      amount_minor: 0,
+      currency: 'KZT',
+      title: 'Deal 114775',
+    };
+
+    expect(
+      buildDealUpdatePayload({
+        baselinePayload: baseline,
+        deal: { id: 114775, amountMinor: null, currency: null },
+        excludedKeys: ['closing_reasons', 'lock_version', 'stage_id'],
+        fallbackCurrency: 'KZT',
+        requestedPayload: requested,
+      })
+    ).toEqual({
+      amount_minor: 0,
+      currency: 'KZT',
+    });
+  });
+
+  it('does not overwrite server currency when retrying an unrelated title edit after 409', () => {
+    const baseline = {
+      amount_minor: 50000,
+      currency: 'KZT',
+      title: 'Old title',
+    };
+    const requested = {
+      amount_minor: 50000,
+      currency: 'KZT',
+      title: 'New title',
+    };
+
+    expect(
+      buildDealUpdatePayload({
+        baselinePayload: baseline,
+        deal: { id: 5, amountMinor: 50000, currency: 'USD', lockVersion: 2 },
+        fallbackCurrency: 'KZT',
+        requestedPayload: requested,
+      })
+    ).toEqual({
+      title: 'New title',
+    });
+  });
+
   it('keeps a conflict retryable after an authoritative reload failure', async () => {
     const machine = createCrmConflictStateMachine();
 

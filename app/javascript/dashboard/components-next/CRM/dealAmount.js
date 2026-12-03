@@ -1,5 +1,11 @@
 const INTEGER_MAJOR_AMOUNT_PATTERN = /^[+-]?\d+(?:[,.]0+)?$/;
 
+export const isEmptyDealAmount = value =>
+  value === '' ||
+  value === null ||
+  value === undefined ||
+  (typeof value === 'string' && value.trim() === '');
+
 export const resolveDealAmountMajor = deal => {
   const amount = deal?.amount;
 

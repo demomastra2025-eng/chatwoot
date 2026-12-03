@@ -62,6 +62,7 @@ import {
 } from 'dashboard/components-next/CRM/dealStageSelection';
 import {
   formatDealAmount,
+  isEmptyDealAmount,
   majorAmountToMinor,
   resolveDealAmountMajor,
 } from 'dashboard/components-next/CRM/dealAmount';
@@ -257,7 +258,7 @@ const listQuickFilters = reactive({
 });
 
 const form = reactive({
-  amount: 0,
+  amount: '',
   companyId: '',
   contactIds: [],
   closingReasons: [],
@@ -1383,7 +1384,7 @@ const resetForm = () => {
   const defaultStage = defaultStageForPipeline(resolvedDefaultPipeline);
 
   Object.assign(form, {
-    amount: 0,
+    amount: '',
     companyId: '',
     contactIds: [],
     closingReasons: [],
@@ -1408,7 +1409,7 @@ const resetForm = () => {
 
 const populateFormFromDeal = deal => {
   Object.assign(form, {
-    amount: resolveDealAmountMajor(deal) ?? 0,
+    amount: resolveDealAmountMajor(deal) ?? '',
     companyId: deal.companyId ?? '',
     contactIds: (deal.dealContacts || []).map(contact => contact.contactId),
     closingReasons: normalizedTextValues(deal.closingReasons),
@@ -2383,9 +2384,6 @@ const syncSelectedDeal = records => {
   }
 };
 
-const isEmptyDealAmount = value =>
-  value === '' || value === null || value === undefined;
-
 const buildPayload = () => {
   const amountMinor = isEmptyDealAmount(form.amount)
     ? undefined
@@ -2461,7 +2459,104 @@ const buildDealEditSnapshot = deal => ({
   payload: JSON.parse(JSON.stringify(buildPayload())),
 });
 
-const rebaseDealEditSnapshot = (deal, payloadKeys = []) => {
+const buildAcceptedDealSnapshotValue = (deal, key, acceptedPayload = {}) => {
+  if (!deal) return acceptedPayload[key];
+
+  switch (key) {
+    case 'amount_minor': {
+      if (deal.amountMinor !== undefined) return deal.amountMinor;
+      if (
+        Object.prototype.hasOwnProperty.call(acceptedPayload, 'amount_minor')
+      ) {
+        return acceptedPayload.amount_minor;
+      }
+      const major = resolveDealAmountMajor(deal);
+      return isEmptyDealAmount(major) ? null : majorAmountToMinor(major);
+    }
+    case 'company_id':
+      return deal.companyId ? Number(deal.companyId) : null;
+    case 'contact_ids':
+      return Array.isArray(deal.dealContacts)
+        ? deal.dealContacts.map(contact => Number(contact.contactId))
+        : acceptedPayload.contact_ids || [];
+    case 'closing_reasons':
+      return normalizedTextValues(deal.closingReasons);
+    case 'currency':
+      return deal.currency || acceptedPayload.currency || defaultDealCurrency;
+    case 'custom_attributes': {
+      const serverAttrs = deal.customAttributes || {};
+      const sentAttrs = acceptedPayload.custom_attributes || {};
+      const nextAttrs = {
+        ...(dealEditSnapshot.value?.payload?.custom_attributes || {}),
+      };
+      Object.keys(sentAttrs).forEach(attrKey => {
+        if (Object.prototype.hasOwnProperty.call(serverAttrs, attrKey)) {
+          nextAttrs[attrKey] = JSON.parse(JSON.stringify(serverAttrs[attrKey]));
+        } else if (
+          sentAttrs[attrKey] === null ||
+          sentAttrs[attrKey] === undefined
+        ) {
+          delete nextAttrs[attrKey];
+        } else {
+          nextAttrs[attrKey] = JSON.parse(JSON.stringify(sentAttrs[attrKey]));
+        }
+      });
+      return nextAttrs;
+    }
+    case 'description':
+      return deal.description || null;
+    case 'expected_close_on':
+      return deal.expectedCloseOn ? deal.expectedCloseOn.slice(0, 10) : null;
+    case 'external_ref':
+      return deal.externalRef || null;
+    case 'originating_communication_thread_id':
+      return (deal.originatingCommunicationThreadDisplayId ??
+        deal.originatingCommunicationThreadId)
+        ? Number(
+            deal.originatingCommunicationThreadDisplayId ??
+              deal.originatingCommunicationThreadId
+          )
+        : null;
+    case 'originating_conversation_id':
+      return deal.originatingConversationId
+        ? Number(deal.originatingConversationId)
+        : null;
+    case 'owner_id':
+      return deal.ownerId ? Number(deal.ownerId) : null;
+    case 'pipeline_id':
+      return deal.pipelineId
+        ? Number(deal.pipelineId)
+        : acceptedPayload.pipeline_id;
+    case 'primary_contact_id':
+      return deal.primaryContactId
+        ? Number(deal.primaryContactId)
+        : (acceptedPayload.primary_contact_id ?? null);
+    case 'stage_id':
+      return deal.stageId ? Number(deal.stageId) : acceptedPayload.stage_id;
+    case 'team_id':
+      return deal.teamId ? Number(deal.teamId) : null;
+    case 'title':
+      return typeof deal.title === 'string'
+        ? deal.title.trim()
+        : acceptedPayload.title;
+    case 'win_probability':
+      return deal.winProbability === '' ||
+        deal.winProbability === null ||
+        deal.winProbability === undefined
+        ? null
+        : Number(deal.winProbability);
+    default:
+      return Object.prototype.hasOwnProperty.call(acceptedPayload, key)
+        ? acceptedPayload[key]
+        : dealEditSnapshot.value?.payload?.[key];
+  }
+};
+
+const rebaseDealEditSnapshot = (
+  deal,
+  payloadKeys = [],
+  acceptedPayload = {}
+) => {
   if (
     !dealEditSnapshot.value ||
     Number(selectedDeal.value?.id) !== Number(deal?.id)
@@ -2475,11 +2570,16 @@ const rebaseDealEditSnapshot = (deal, payloadKeys = []) => {
   );
   if (!payloadKeys.length) return;
 
-  const currentPayload = buildPayload();
   payloadKeys.forEach(key => {
-    dealEditSnapshot.value.payload[key] = JSON.parse(
-      JSON.stringify(currentPayload[key])
+    const acceptedValue = buildAcceptedDealSnapshotValue(
+      deal,
+      key,
+      acceptedPayload
     );
+    dealEditSnapshot.value.payload[key] =
+      acceptedValue === undefined
+        ? undefined
+        : JSON.parse(JSON.stringify(acceptedValue));
   });
 };
 
@@ -2548,7 +2648,10 @@ const saveDealContactLink = async contactId => {
   if (!form.contactIds.map(Number).includes(normalizedContactId)) {
     form.contactIds = contactIds;
   }
-  rebaseDealEditSnapshot(updatedDeal, ['contact_ids', 'primary_contact_id']);
+  rebaseDealEditSnapshot(updatedDeal, ['contact_ids', 'primary_contact_id'], {
+    contact_ids: contactIds,
+    primary_contact_id: primaryContactId ? Number(primaryContactId) : null,
+  });
   await Promise.allSettled([
     ensureSelectedLookups(updatedDeal),
     loadTimeline(updatedDeal.id),
@@ -2669,7 +2772,8 @@ const saveDeal = async () => {
             upsertDeal(updatedDealAfterPatch);
             rebaseDealEditSnapshot(
               updatedDealAfterPatch,
-              Object.keys(updatePayload).filter(key => key !== 'lock_version')
+              Object.keys(updatePayload).filter(key => key !== 'lock_version'),
+              updatePayload
             );
           }
           throw transitionError;
@@ -3795,7 +3899,7 @@ const consumeDealPrefillQuery = async isCurrent => {
   const companyId = numericQueryValue('companyId');
 
   await openCreateDrawer({
-    amount: decimalQueryValue('amount') || 0,
+    amount: queryValue('amount') === '' ? '' : decimalQueryValue('amount'),
     companyId,
     contactIds: contactId ? [contactId] : [],
     currency: queryValue('currency') || defaultDealCurrency,

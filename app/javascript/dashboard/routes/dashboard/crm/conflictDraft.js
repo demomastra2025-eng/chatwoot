@@ -158,12 +158,15 @@ export const buildDealUpdatePayload = ({
     requestedPayload?.currency || fallbackCurrency || ''
   ).trim();
 
-  if (
+  const shouldIncludeCurrency =
+    !excludedKeys.includes('currency') &&
     hasNonEmptyDealAmount(effectiveAmountMinor) &&
-    !persistedCurrency &&
     !updatePayload.currency &&
-    resolvedCurrency
-  ) {
+    resolvedCurrency &&
+    (!persistedCurrency ||
+      (hasExplicitAmount && persistedCurrency !== resolvedCurrency));
+
+  if (shouldIncludeCurrency) {
     updatePayload.currency = resolvedCurrency;
   }
 

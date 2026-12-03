@@ -2040,3 +2040,197 @@ it('rebases lockVersion when PATCH succeeds before a 422 stage transition failur
     'Заполните обязательные поля этапа: Ссылка на выход.',
   ]);
 });
+
+it('sends confirmed draft currency on 409 retry when server changed currency from null to USD', async () => {
+  const { state } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  await state.openEditDrawer(original);
+  expect(state.form.amount).toBe('');
+  expect(state.form.currency).toBe('KZT');
+
+  state.form.amount = 35000;
+
+  CrmDealsAPI.update.mockRejectedValueOnce({
+    message: 'Request failed with status code 409',
+    response: {
+      status: 409,
+      data: { code: 'STALE_RECORD', error: 'Stale object' },
+    },
+  });
+  CrmDealsAPI.show.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 100000,
+      currency: 'USD',
+      lockVersion: 2,
+    })
+  );
+
+  await state.saveDeal();
+  expect(state.dealConflict.active).toBe(true);
+  expect(state.selectedDeal.currency).toBe('USD');
+  expect(state.selectedDeal.lockVersion).toBe(2);
+  expect(state.form.currency).toBe('KZT');
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 3,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenNthCalledWith(2, 114775, {
+    amount_minor: 3500000,
+    currency: 'KZT',
+    lock_version: 2,
+  });
+});
+
+it('preserves concurrent amount edits made during a failing 422 stage transition so retry sends the new amount', async () => {
+  const { state } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+    stageId: 100,
+  };
+  await state.openEditDrawer(original);
+  state.form.amount = 35000;
+  state.form.stageId = 200;
+
+  let rejectTransition;
+  const transitionPromise = new Promise((_, reject) => {
+    rejectTransition = reject;
+  });
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 2,
+      stageId: 100,
+    })
+  );
+  CrmDealsAPI.transitionStage.mockReturnValueOnce(transitionPromise);
+
+  const firstSave = state.saveDeal();
+  await flushPromises();
+
+  // User edits amount while stage transition is still in flight
+  state.form.amount = 42000;
+
+  rejectTransition({
+    message: 'Request failed with status code 422',
+    response: {
+      status: 422,
+      data: {
+        code: 'DEAL_STAGE_REQUIRES_FIELDS',
+        details: {
+          missing_fields: [
+            { key: 'publication_link', label: 'Ссылка на выход', custom: true },
+          ],
+        },
+        error: 'Заполните обязательные поля этапа: Ссылка на выход.',
+      },
+    },
+  });
+
+  await firstSave;
+
+  expect(state.selectedDeal.lockVersion).toBe(2);
+  expect(state.dealEditSnapshot.payload.amount_minor).toBe(3500000);
+  expect(state.form.amount).toBe(42000);
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 4200000,
+      currency: 'KZT',
+      lockVersion: 3,
+      stageId: 100,
+    })
+  );
+  CrmDealsAPI.transitionStage.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 4200000,
+      currency: 'KZT',
+      lockVersion: 4,
+      stageId: 200,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenNthCalledWith(2, 114775, {
+    amount_minor: 4200000,
+    lock_version: 2,
+  });
+  expect(CrmDealsAPI.transitionStage).toHaveBeenNthCalledWith(2, 114775, {
+    closing_reasons: [],
+    lock_version: 3,
+    stage_id: 200,
+  });
+  expect(state.form.amount).toBe(42000);
+});
+
+it('distinguishes empty amount (null) from explicit 0 in CrmDealsPage PATCH diff', async () => {
+  const { state } = await mountPage();
+
+  // 1) null -> "0" sends amount_minor: 0 + currency
+  const nullAmountDeal = {
+    ...deal(114776, 'Zero Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  await state.openEditDrawer(nullAmountDeal);
+  expect(state.form.amount).toBe('');
+
+  state.form.amount = '0';
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...nullAmountDeal,
+      amountMinor: 0,
+      currency: 'KZT',
+      lockVersion: 2,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledWith(114776, {
+    amount_minor: 0,
+    currency: 'KZT',
+    lock_version: 1,
+  });
+
+  // 2) filled amount -> "" sends explicit amount_minor: null
+  state.form.amount = '';
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...nullAmountDeal,
+      amountMinor: null,
+      currency: 'KZT',
+      lockVersion: 3,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenLastCalledWith(114776, {
+    amount_minor: null,
+    lock_version: 2,
+  });
+});

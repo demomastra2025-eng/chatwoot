@@ -1,5 +1,6 @@
 import {
   formatDealAmount,
+  isEmptyDealAmount,
   majorAmountToMinor,
   resolveDealAmountMajor,
 } from './dealAmount';
@@ -53,5 +54,17 @@ describe('majorAmountToMinor', () => {
     expect(() => majorAmountToMinor('25000.50')).toThrow(
       'amount must be an integer'
     );
+  });
+});
+
+describe('isEmptyDealAmount', () => {
+  it('treats empty string, whitespace, null, and undefined as empty but keeps 0 as filled', () => {
+    expect(isEmptyDealAmount('')).toBe(true);
+    expect(isEmptyDealAmount('   ')).toBe(true);
+    expect(isEmptyDealAmount(null)).toBe(true);
+    expect(isEmptyDealAmount(undefined)).toBe(true);
+    expect(isEmptyDealAmount(0)).toBe(false);
+    expect(isEmptyDealAmount('0')).toBe(false);
+    expect(isEmptyDealAmount(35000)).toBe(false);
   });
 });

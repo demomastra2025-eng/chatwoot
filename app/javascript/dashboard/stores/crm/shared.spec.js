@@ -1,4 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
+import enCrmLocale from 'dashboard/i18n/locale/en/crm.json';
+import kkCrmLocale from 'dashboard/i18n/locale/kk/crm.json';
+import ruCrmLocale from 'dashboard/i18n/locale/ru/crm.json';
+
+const LOCALE_DICTS = {
+  en: enCrmLocale,
+  kk: kkCrmLocale,
+  ru: ruCrmLocale,
+};
+
+const createLocaleT =
+  lang =>
+  (key, params = {}) => {
+    const value = key
+      .split('.')
+      .reduce((acc, part) => (acc ? acc[part] : undefined), LOCALE_DICTS[lang]);
+    if (typeof value !== 'string') return key;
+    return Object.entries(params).reduce(
+      (result, [paramKey, paramValue]) =>
+        result.replace(new RegExp(`{${paramKey}}`, 'g'), String(paramValue)),
+      value
+    );
+  };
 
 import {
   extractCrmValidationErrors,
@@ -170,4 +193,230 @@ describe('formatCrmErrorMessage', () => {
       'translated:CRM.ERRORS.VALIDATION_ERROR'
     );
   });
+});
+
+describe('real EN/KK/RU 422 validation formats, field labels, and fractional bounds', () => {
+  it.each([
+    ['en', 'Amount: is required.', 'Select a currency when an amount is set.'],
+    [
+      'kk',
+      'Сома: міндетті өріс.',
+      'Мәміле сомасы көрсетілген кезде валютаны таңдаңыз.',
+    ],
+    [
+      'ru',
+      'Сумма: обязательное поле.',
+      'Укажите валюту, если заполнена сумма сделки.',
+    ],
+  ])(
+    'formats field_errors and errors dictionaries in %s without code',
+    (lang, expectedAmount, expectedCurrency) => {
+      const t = createLocaleT(lang);
+
+      const fieldErrorsResponse = {
+        message: 'Request failed with status code 422',
+        response: {
+          status: 422,
+          data: {
+            field_errors: {
+              amount_minor: ['is required'],
+              currency: ['Currency must be present when amount_minor is set'],
+            },
+          },
+        },
+      };
+      expect(extractCrmValidationErrors(fieldErrorsResponse, t)).toEqual([
+        expectedAmount,
+        expectedCurrency,
+      ]);
+      expect(formatCrmErrorMessage(fieldErrorsResponse, t)).toBe(
+        `${expectedAmount} ${expectedCurrency}`
+      );
+
+      const errorsDictResponse = {
+        message: 'Request failed with status code 422',
+        response: {
+          status: 422,
+          data: {
+            errors: {
+              amount_minor: ['is required'],
+              currency: ['Currency must be present when amount_minor is set'],
+            },
+          },
+        },
+      };
+      expect(extractCrmValidationErrors(errorsDictResponse, t)).toEqual([
+        expectedAmount,
+        expectedCurrency,
+      ]);
+      expect(formatCrmErrorMessage(errorsDictResponse, t)).toBe(
+        `${expectedAmount} ${expectedCurrency}`
+      );
+
+      const errorsArrayResponse = {
+        message: 'Request failed with status code 422',
+        response: {
+          status: 422,
+          data: {
+            errors: ['Currency must be present when amount_minor is set'],
+          },
+        },
+      };
+      expect(formatCrmErrorMessage(errorsArrayResponse, t)).toBe(
+        expectedCurrency
+      );
+    }
+  );
+
+  it.each([
+    ['en', 'Select a currency when an amount is set.', 'Amount: is required.'],
+    [
+      'kk',
+      'Мәміле сомасы көрсетілген кезде валютаны таңдаңыз.',
+      'Сома: міндетті өріс.',
+    ],
+    [
+      'ru',
+      'Укажите валюту, если заполнена сумма сделки.',
+      'Сумма: обязательное поле.',
+    ],
+  ])(
+    'localizes plain message responses without code in %s and preserves unknown server messages',
+    (lang, expectedCurrency, expectedAmount) => {
+      const t = createLocaleT(lang);
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: {
+                message: 'Currency must be present when amount_minor is set',
+              },
+            },
+          },
+          t
+        )
+      ).toBe(expectedCurrency);
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: {
+                message: 'amount_minor is required',
+              },
+            },
+          },
+          t
+        )
+      ).toBe(expectedAmount);
+
+      expect(
+        formatCrmErrorMessage(
+          {
+            response: {
+              status: 422,
+              data: {
+                message: 'Custom backend rule rejected transition',
+              },
+            },
+          },
+          t
+        )
+      ).toBe('Custom backend rule rejected transition');
+    }
+  );
+
+  it.each([
+    ['en', 'Amount', 'Currency', 'Owner'],
+    ['kk', 'Сома', 'Валюта', 'Иесі'],
+    ['ru', 'Сумма', 'Валюта', 'Владелец'],
+  ])(
+    'localizes built-in stage required field labels in %s while preserving custom field labels',
+    (lang, expectedAmount, expectedCurrency, expectedOwner) => {
+      const t = createLocaleT(lang);
+      const error = {
+        response: {
+          status: 422,
+          data: {
+            code: 'DEAL_STAGE_REQUIRES_FIELDS',
+            error:
+              'Заполните обязательные поля этапа: Сумма, Валюта, Ответственный, Ссылка на выход.',
+            details: {
+              missing_fields: [
+                { key: 'amount_minor', label: 'Сумма', custom: false },
+                { key: 'currency', label: 'Валюта', custom: false },
+                { key: 'owner_id', label: 'Ответственный', custom: false },
+                {
+                  key: 'publication_link',
+                  label: 'Ссылка на выход',
+                  custom: true,
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      const formatted = formatCrmErrorMessage(error, t);
+      const expectedList = `${expectedAmount}, ${expectedCurrency}, ${expectedOwner}, Ссылка на выход`;
+      expect(formatted).toContain(expectedList);
+      if (lang !== 'ru') {
+        expect(formatted).not.toContain('Сумма');
+      }
+      expect(extractCrmValidationErrors(error, t)).toEqual([formatted]);
+    }
+  );
+
+  it.each([
+    ['en', 'Score: must be at least 1.5.', 'Score: must be at most 2.75.'],
+    [
+      'kk',
+      'Score: кемінде 1.5 болуы керек.',
+      'Score: 2.75 мәнінен аспауы керек.',
+    ],
+    [
+      'ru',
+      'Score: должно быть не меньше 1.5.',
+      'Score: должно быть не больше 2.75.',
+    ],
+  ])(
+    'preserves fractional numeric bounds (1.5 and 2.75) in %s',
+    (lang, expectedMin, expectedMax) => {
+      const t = createLocaleT(lang);
+      const minError = {
+        response: {
+          status: 422,
+          data: {
+            code: 'VALIDATION_ERROR',
+            details: {
+              'custom_attributes.score': [
+                'must be greater than or equal to 1.5',
+              ],
+            },
+          },
+        },
+      };
+      const maxError = {
+        response: {
+          status: 422,
+          data: {
+            code: 'VALIDATION_ERROR',
+            details: {
+              'custom_attributes.score': ['must be less than or equal to 2.75'],
+            },
+          },
+        },
+      };
+
+      expect(
+        formatCrmErrorMessage(minError, t, { fieldLabels: { score: 'Score' } })
+      ).toBe(expectedMin);
+      expect(
+        formatCrmErrorMessage(maxError, t, { fieldLabels: { score: 'Score' } })
+      ).toBe(expectedMax);
+    }
+  );
 });

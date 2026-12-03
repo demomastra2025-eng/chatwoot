@@ -25,6 +25,7 @@ import {
 import { DEFAULT_STAGE_COLOR } from 'dashboard/stores/crm/stageColors';
 import {
   formatDealAmount,
+  isEmptyDealAmount,
   majorAmountToMinor,
   resolveDealAmountMajor,
 } from 'dashboard/components-next/CRM/dealAmount';
@@ -386,7 +387,7 @@ const buildNewDealForm = () => {
   const contactId = currentDealSourceContext.value.contactId || '';
 
   return {
-    amount: 0,
+    amount: '',
     companyId: '',
     contactIds: contactId ? [Number(contactId)] : [],
     closingReasons: [],
@@ -422,7 +423,7 @@ const formFromDeal = deal => {
     .filter(contactId => Number.isFinite(contactId) && contactId > 0);
 
   return {
-    amount: resolveDealAmountMajor(deal) ?? 0,
+    amount: resolveDealAmountMajor(deal) ?? '',
     companyId: deal.companyId ?? '',
     contactIds: [...new Set(contactIds)],
     closingReasons: normalizedTextValues(deal.closingReasons),
@@ -710,10 +711,15 @@ const clearSidebarDealFormErrors = key => {
 };
 
 const formatSidebarErrorMessage = error => {
+  const responseData = error?.response?.data;
   const hasValidationPayload =
     error?.response?.status === 422 ||
-    Boolean(error?.response?.data?.error) ||
-    Boolean(error?.response?.data?.details);
+    Boolean(responseData?.error) ||
+    Boolean(responseData?.message) ||
+    Boolean(responseData?.details) ||
+    Boolean(responseData?.field_errors) ||
+    Boolean(responseData?.fieldErrors) ||
+    Boolean(responseData?.errors);
   if (hasValidationPayload) {
     return formatCrmErrorMessage(error, t, {
       fieldLabels: dealFieldLabelByKey.value,
@@ -725,18 +731,17 @@ const formatSidebarErrorMessage = error => {
   );
 };
 
-const buildPayload = form => {
-  const amountMinor = majorAmountToMinor(form.amount);
-  return compactPayload({
-    amount_minor: amountMinor,
+const buildPayload = (form, { isExisting = false } = {}) => {
+  const amountMinor = isEmptyDealAmount(form.amount)
+    ? null
+    : majorAmountToMinor(form.amount);
+  const payload = compactPayload({
+    amount_minor: amountMinor === null ? undefined : amountMinor,
     company_id: form.companyId ? Number(form.companyId) : undefined,
     contact_ids: form.contactIds.map(Number),
     closing_reasons: normalizedTextValues(form.closingReasons),
     currency:
-      form.currency ||
-      (amountMinor !== undefined && amountMinor !== null
-        ? defaultDealCurrency
-        : undefined),
+      form.currency || (amountMinor !== null ? defaultDealCurrency : undefined),
     custom_attributes: form.customAttributes,
     description: form.description || undefined,
     expected_close_on: form.expectedCloseOn || undefined,
@@ -760,6 +765,12 @@ const buildPayload = form => {
         ? undefined
         : Number(form.winProbability),
   });
+
+  if (isExisting) {
+    payload.amount_minor = amountMinor;
+  }
+
+  return payload;
 };
 
 const upsertDeal = deal => {
@@ -841,13 +852,14 @@ const saveDeal = async item => {
     mutationOwner.contextKey === currentSidebarContextKey.value;
   savingDealKey.value = item.key;
 
+  const existingDeal = item.deal?.id ? dealForKey(item.key) || item.deal : null;
   const targetStage = stageForForm(form);
   const stageChanging =
-    !item.deal?.id || Number(form.stageId) !== Number(item.deal.stageId);
+    !existingDeal?.id || Number(form.stageId) !== Number(existingDeal.stageId);
 
   if (stageChanging) {
     const closingReasons = await collectClosingReasonsForStage({
-      deal: item.deal,
+      deal: existingDeal,
       form,
       targetStage,
     });
@@ -864,11 +876,13 @@ const saveDeal = async item => {
   let appliedUpdatePayload = null;
 
   try {
-    const payload = buildPayload(form);
+    const payload = buildPayload(form, {
+      isExisting: Boolean(existingDeal?.id),
+    });
     let savedDeal;
 
-    if (item.deal?.id) {
-      const currentStageId = item.deal.stageId;
+    if (existingDeal?.id) {
+      const currentStageId = existingDeal.stageId;
       const {
         closing_reasons: _closingReasons,
         stage_id: _stageId,
@@ -882,15 +896,16 @@ const saveDeal = async item => {
           JSON.stringify(draftUpdatePayload);
 
       if (canReuseAppliedUpdate) {
-        savedDeal = item.deal;
+        savedDeal = existingDeal;
         appliedUpdatePayload = draftUpdatePayload;
       } else {
-        const response = await CrmDealsAPI.update(item.deal.id, {
+        const response = await CrmDealsAPI.update(existingDeal.id, {
           ...draftUpdatePayload,
-          lock_version: item.deal.lockVersion,
+          lock_version: existingDeal.lockVersion,
         });
         if (!isCurrentMutation()) return;
         savedDeal = normalizePayload(response.data);
+        upsertDeal(savedDeal);
         appliedUpdatePayload = draftUpdatePayload;
       }
 
@@ -947,7 +962,9 @@ const saveDeal = async item => {
     if (
       crmError.status === 422 ||
       crmError.code === 'VALIDATION_ERROR' ||
-      crmError.code === 'DEAL_STAGE_REQUIRES_FIELDS'
+      crmError.code === 'DEAL_STAGE_REQUIRES_FIELDS' ||
+      Boolean(crmError.rawDetails) ||
+      Boolean(crmError.rawErrors?.length)
     ) {
       const messages = extractCrmValidationErrors(error, t, {
         fieldLabels: dealFieldLabelByKey.value,

@@ -48,6 +48,7 @@ const NON_FIELD_DETAIL_KEYS = new Set([
 ]);
 
 const BUILTIN_FIELD_TRANSLATION_KEYS = {
+  amount: 'CRM.DEALS.FORM.AMOUNT',
   amount_minor: 'CRM.DEALS.FORM.AMOUNT',
   amountMinor: 'CRM.DEALS.FORM.AMOUNT',
   company: 'CRM.DEALS.FORM.COMPANY',
@@ -78,9 +79,70 @@ const BUILTIN_FIELD_TRANSLATION_KEYS = {
   winProbability: 'CRM.DEALS.FORM.WIN_PROBABILITY',
 };
 
+const BUILTIN_SERVER_LABEL_TRANSLATION_KEYS = {
+  Название: 'CRM.DEALS.FORM.TITLE',
+  Описание: 'CRM.DEALS.FORM.DESCRIPTION',
+  Ответственный: 'CRM.DEALS.FORM.OWNER',
+  Команда: 'CRM.DEALS.FORM.TEAM',
+  Компания: 'CRM.DEALS.FORM.COMPANY',
+  'Основной контакт': 'CRM.DEALS.FORM.PRIMARY_CONTACT',
+  Сумма: 'CRM.DEALS.FORM.AMOUNT',
+  Валюта: 'CRM.DEALS.FORM.CURRENCY',
+  'Ожидаемая дата закрытия': 'CRM.DEALS.FORM.EXPECTED_CLOSE_ON',
+  'Вероятность выигрыша': 'CRM.DEALS.FORM.WIN_PROBABILITY',
+};
+
+const extractRawFieldErrors = rawData => {
+  if (!isPlainObject(rawData)) return null;
+
+  const sources = [
+    rawData.details,
+    rawData.field_errors,
+    rawData.fieldErrors,
+    isPlainObject(rawData.errors) ? rawData.errors : null,
+  ].filter(isPlainObject);
+
+  if (!sources.length) return null;
+
+  const merged = {};
+  sources.forEach(source => {
+    Object.entries(source).forEach(([key, value]) => {
+      if (NON_FIELD_DETAIL_KEYS.has(key)) return;
+
+      let nextValues = [];
+      if (Array.isArray(value)) {
+        nextValues = value.filter(
+          item => typeof item === 'string' && item.trim()
+        );
+      } else if (typeof value === 'string' && value.trim()) {
+        nextValues = [value];
+      }
+
+      if (!nextValues.length) return;
+      merged[key] = [...(merged[key] || []), ...nextValues];
+    });
+  });
+
+  return Object.keys(merged).length ? merged : null;
+};
+
+const extractRawErrorList = rawData => {
+  if (!isPlainObject(rawData) || !Array.isArray(rawData.errors)) return null;
+
+  const messages = rawData.errors
+    .filter(item => typeof item === 'string' && item.trim())
+    .map(item => item.trim());
+
+  return messages.length ? messages : null;
+};
+
 export const extractCrmError = error => {
-  const rawDetails = error?.response?.data?.details;
-  const payload = camelcaseKeys(error?.response?.data || {}, { deep: true });
+  const rawData = isPlainObject(error?.response?.data)
+    ? error.response.data
+    : {};
+  const rawDetails = extractRawFieldErrors(rawData);
+  const rawErrors = extractRawErrorList(rawData);
+  const payload = camelcaseKeys(rawData, { deep: true });
   const fallbackMessage = normalizeErrorMessage(
     parseAPIErrorResponse(error),
     normalizeErrorMessage(error)
@@ -89,8 +151,12 @@ export const extractCrmError = error => {
   return {
     code: payload.code || 'UNKNOWN_ERROR',
     details: payload.details || null,
-    message: normalizeErrorMessage(payload.error, fallbackMessage),
-    rawDetails: isPlainObject(rawDetails) ? rawDetails : null,
+    message: normalizeErrorMessage(
+      payload.error,
+      normalizeErrorMessage(payload.message, fallbackMessage)
+    ),
+    rawDetails,
+    rawErrors,
     status: error?.response?.status || 500,
   };
 };
@@ -101,13 +167,6 @@ const resolveCrmErrorPayload = error => {
   }
 
   return extractCrmError(error);
-};
-
-const resolveMissingFieldLabels = payload => {
-  return (payload.details?.missingFields || [])
-    .map(field => field?.label)
-    .filter(Boolean)
-    .join(', ');
 };
 
 const translateOrFallback = (t, key, fallback, params = {}) => {
@@ -124,6 +183,46 @@ const humanizeFieldKey = rawKey =>
     .replace(/[_-]+/g, ' ')
     .trim();
 
+const resolveMissingFieldLabel = (field, t, fieldLabels = {}) => {
+  if (typeof field === 'string') {
+    const trimmed = field.trim();
+    if (!trimmed) return '';
+    const builtinKey =
+      BUILTIN_FIELD_TRANSLATION_KEYS[trimmed] ||
+      BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[trimmed];
+    if (builtinKey && typeof t === 'function') {
+      return translateOrFallback(t, builtinKey, trimmed);
+    }
+    return fieldLabels[trimmed] || trimmed;
+  }
+
+  if (!field || typeof field !== 'object') return '';
+
+  const key = String(field.key || '').trim();
+  const label = String(field.label || '').trim();
+  const isCustomField = field.custom === true;
+
+  if (isCustomField) {
+    return fieldLabels[key] || label || humanizeFieldKey(key);
+  }
+
+  const builtinKey =
+    BUILTIN_FIELD_TRANSLATION_KEYS[key] ||
+    (!key ? BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[label] : null);
+  if (builtinKey && typeof t === 'function') {
+    return translateOrFallback(t, builtinKey, label || humanizeFieldKey(key));
+  }
+
+  return fieldLabels[key] || label || humanizeFieldKey(key);
+};
+
+const resolveMissingFieldLabels = (payload, t, fieldLabels = {}) => {
+  return (payload.details?.missingFields || [])
+    .map(field => resolveMissingFieldLabel(field, t, fieldLabels))
+    .filter(Boolean)
+    .join(', ');
+};
+
 const resolveValidationFieldLabel = (rawKey, t, fieldLabels = {}) => {
   if (!rawKey || rawKey === 'base') return '';
 
@@ -136,7 +235,9 @@ const resolveValidationFieldLabel = (rawKey, t, fieldLabels = {}) => {
     return fieldLabels[customAttributeKey];
   }
 
-  const translationKey = BUILTIN_FIELD_TRANSLATION_KEYS[rawKey];
+  const translationKey =
+    BUILTIN_FIELD_TRANSLATION_KEYS[rawKey] ||
+    BUILTIN_FIELD_TRANSLATION_KEYS[rawKey.toLowerCase()];
   if (translationKey) {
     return translateOrFallback(t, translationKey, humanizeFieldKey(rawKey));
   }
@@ -154,9 +255,8 @@ const stripLeadingRawFieldPrefix = (rawKey, detailMessage) => {
   const matched = candidates.reduce((result, candidate) => {
     if (result) return result;
     const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = detailMessage.match(
-      new RegExp(`^${escaped}\\s+(.+)$`, 'i')
-    );
+    const regex = new RegExp(`^${escaped}\\s+(.+)$`, 'i');
+    const match = detailMessage.match(regex);
     return match?.[1] ? match[1].trim() : '';
   }, '');
 
@@ -215,7 +315,7 @@ const formatSingleFieldValidationMessage = (
   }
 
   const minMatch = strippedDetail.match(
-    /must be greater than or equal to ([^\s.,;]+)/i
+    /must be greater than or equal to ([+-]?\d+(?:[.,]\d+)?)/i
   );
   if (fieldLabel && minMatch?.[1]) {
     return translateOrFallback(
@@ -227,7 +327,7 @@ const formatSingleFieldValidationMessage = (
   }
 
   const maxMatch = strippedDetail.match(
-    /must be less than or equal to ([^\s.,;]+)/i
+    /must be less than or equal to ([+-]?\d+(?:[.,]\d+)?)/i
   );
   if (fieldLabel && maxMatch?.[1]) {
     return translateOrFallback(
@@ -248,6 +348,40 @@ const formatSingleFieldValidationMessage = (
   }
 
   return defaultFormatted;
+};
+
+const formatValidationTextMessage = (rawText, t, fieldLabels = {}) => {
+  const text = String(rawText || '').trim();
+  if (!text || TRANSPORT_ERROR_PATTERN.test(text)) return '';
+
+  const prefixedFieldMatch = text.match(/^([a-z][a-z0-9_.]*)\s+(.+)$/i);
+  if (prefixedFieldMatch) {
+    const matchedKey = prefixedFieldMatch[1];
+    const lowerKey = matchedKey.toLowerCase();
+    const isKnownKey =
+      Boolean(BUILTIN_FIELD_TRANSLATION_KEYS[matchedKey]) ||
+      Boolean(BUILTIN_FIELD_TRANSLATION_KEYS[lowerKey]) ||
+      matchedKey.startsWith('custom_attributes.') ||
+      matchedKey.startsWith('customAttributes.');
+
+    if (isKnownKey) {
+      let resolvedKey = matchedKey;
+      if (
+        !BUILTIN_FIELD_TRANSLATION_KEYS[matchedKey] &&
+        BUILTIN_FIELD_TRANSLATION_KEYS[lowerKey]
+      ) {
+        resolvedKey = lowerKey;
+      }
+      return formatSingleFieldValidationMessage(
+        resolvedKey,
+        text,
+        t,
+        fieldLabels
+      );
+    }
+  }
+
+  return formatSingleFieldValidationMessage('base', text, t, fieldLabels);
 };
 
 const extractDetailFieldMessages = detailsSource => {
@@ -275,7 +409,7 @@ const extractDetailFieldMessages = detailsSource => {
 export const extractCrmValidationErrors = (error, t, options = {}) => {
   const payload = resolveCrmErrorPayload(error);
   const fieldLabels = options.fieldLabels || {};
-  const missingFields = resolveMissingFieldLabels(payload);
+  const missingFields = resolveMissingFieldLabels(payload, t, fieldLabels);
 
   if (payload.code === 'DEAL_STAGE_REQUIRES_FIELDS' && missingFields) {
     return [
@@ -302,7 +436,7 @@ export const extractCrmValidationErrors = (error, t, options = {}) => {
   const detailEntries = extractDetailFieldMessages(
     payload.rawDetails || payload.details
   );
-  const formatted = detailEntries
+  const formattedFromDetails = detailEntries
     .map(([fieldKey, detailMessage]) =>
       formatSingleFieldValidationMessage(
         fieldKey,
@@ -313,39 +447,30 @@ export const extractCrmValidationErrors = (error, t, options = {}) => {
     )
     .filter(Boolean);
 
+  const formattedFromList = (payload.rawErrors || [])
+    .map(rawError => formatValidationTextMessage(rawError, t, fieldLabels))
+    .filter(Boolean);
+
+  const formatted = [...formattedFromDetails, ...formattedFromList];
   if (formatted.length) {
     return [...new Set(formatted)];
   }
 
-  const rawMessage = String(payload.message || '').trim();
-  if (rawMessage && !TRANSPORT_ERROR_PATTERN.test(rawMessage)) {
-    const prefixedFieldMatch = rawMessage.match(/^([a-z][a-z0-9_.]*)\s+(.+)$/i);
-    if (
-      prefixedFieldMatch &&
-      (BUILTIN_FIELD_TRANSLATION_KEYS[prefixedFieldMatch[1]] ||
-        prefixedFieldMatch[1].startsWith('custom_attributes.'))
-    ) {
-      return [
-        formatSingleFieldValidationMessage(
-          prefixedFieldMatch[1],
-          rawMessage,
-          t,
-          fieldLabels
-        ),
-      ];
-    }
-
-    return [
-      formatSingleFieldValidationMessage('base', rawMessage, t, fieldLabels),
-    ];
-  }
-
-  return [];
+  const formattedMessage = formatValidationTextMessage(
+    payload.message,
+    t,
+    fieldLabels
+  );
+  return formattedMessage ? [formattedMessage] : [];
 };
 
 export const formatCrmErrorMessage = (error, t, options = {}) => {
   const payload = resolveCrmErrorPayload(error);
-  const missingFields = resolveMissingFieldLabels(payload);
+  const missingFields = resolveMissingFieldLabels(
+    payload,
+    t,
+    options.fieldLabels
+  );
 
   switch (payload.code) {
     case 'DUPLICATE_EXTERNAL_REF':
@@ -429,6 +554,29 @@ export const formatCrmErrorMessage = (error, t, options = {}) => {
     }
     default:
       break;
+  }
+
+  if (
+    payload.status === 422 ||
+    payload.rawDetails ||
+    payload.rawErrors?.length
+  ) {
+    const validationMessages = extractCrmValidationErrors(error, t, options);
+    if (validationMessages.length) {
+      return validationMessages.join(' ');
+    }
+    if (payload.status === 422) {
+      return t('CRM.ERRORS.VALIDATION_ERROR');
+    }
+  }
+
+  const formattedMessage = formatValidationTextMessage(
+    payload.message,
+    t,
+    options.fieldLabels
+  );
+  if (formattedMessage) {
+    return formattedMessage;
   }
 
   return payload.message || t('CRM.ERRORS.GENERIC');

@@ -651,3 +651,161 @@ it('includes fallback default currency when building sidebar deal payload with e
     currency: 'KZT',
   });
 });
+
+it('distinguishes clearing amount to null from explicit 0 in sidebar PATCH payloads', async () => {
+  const filledDeal = dealFixture({
+    id: 10,
+    amountMinor: 50000,
+    currency: 'KZT',
+    lockVersion: 1,
+  });
+  const wrapper = await mountWithDeals([filledDeal]);
+  const state = wrapper.vm.$.setupState;
+
+  expect(state.forms['deal-10'].amount).toBe(500);
+
+  // Clear amount -> explicit amount_minor: null (not 0)
+  state.forms['deal-10'].amount = '';
+  CrmDealsAPI.update.mockResolvedValueOnce({
+    data: {
+      payload: {
+        ...filledDeal,
+        amount_minor: null,
+        lock_version: 2,
+      },
+    },
+  });
+
+  await state.saveDeal(state.accordionItems[0]);
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledWith(
+    10,
+    expect.objectContaining({
+      amount_minor: null,
+      lock_version: 1,
+    })
+  );
+
+  // Null amount -> entering "0" sends explicit amount_minor: 0 and currency
+  expect(state.forms['deal-10'].amount).toBe('');
+  state.forms['deal-10'].amount = '0';
+  state.forms['deal-10'].currency = '';
+  CrmDealsAPI.update.mockResolvedValueOnce({
+    data: {
+      payload: {
+        ...filledDeal,
+        amount_minor: 0,
+        currency: 'KZT',
+        lock_version: 3,
+      },
+    },
+  });
+
+  await state.saveDeal(state.accordionItems[0]);
+
+  expect(CrmDealsAPI.update).toHaveBeenLastCalledWith(
+    10,
+    expect.objectContaining({
+      amount_minor: 0,
+      currency: 'KZT',
+      lock_version: 2,
+    })
+  );
+});
+
+it('uses the fresh lock_version on retry after PATCH succeeds and stage transition returns 422', async () => {
+  const original = dealFixture({
+    id: 11,
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+    stageId: 100,
+  });
+  const wrapper = await mountWithDeals([original]);
+  const state = wrapper.vm.$.setupState;
+  const item = state.accordionItems[0];
+
+  state.forms['deal-11'].amount = 35000;
+  state.forms['deal-11'].stageId = 200;
+
+  CrmDealsAPI.update.mockResolvedValueOnce({
+    data: {
+      payload: {
+        ...original,
+        amount_minor: 3500000,
+        currency: 'KZT',
+        lock_version: 2,
+        stage_id: 100,
+      },
+    },
+  });
+  CrmDealsAPI.transitionStage.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      status: 422,
+      data: {
+        code: 'DEAL_STAGE_REQUIRES_FIELDS',
+        details: {
+          missing_fields: [
+            { key: 'publication_link', label: 'Ссылка на выход', custom: true },
+          ],
+        },
+        error: 'Заполните обязательные поля этапа: Ссылка на выход.',
+      },
+    },
+  });
+
+  await state.saveDeal(item);
+  await flushPromises();
+
+  // Accepted version is updated immediately while draft edits stay intact
+  expect(state.deals[0].lockVersion).toBe(2);
+  expect(state.forms['deal-11'].stageId).toBe(200);
+  expect(state.forms['deal-11'].amount).toBe(35000);
+
+  // User fills the missing field and retries
+  state.forms['deal-11'].customAttributes.publication_link =
+    'https://example.com';
+  CrmDealsAPI.update.mockResolvedValueOnce({
+    data: {
+      payload: {
+        ...original,
+        amount_minor: 3500000,
+        currency: 'KZT',
+        custom_attributes: { publication_link: 'https://example.com' },
+        lock_version: 3,
+        stage_id: 100,
+      },
+    },
+  });
+  CrmDealsAPI.transitionStage.mockResolvedValueOnce({
+    data: {
+      payload: {
+        ...original,
+        amount_minor: 3500000,
+        currency: 'KZT',
+        custom_attributes: { publication_link: 'https://example.com' },
+        lock_version: 4,
+        stage_id: 200,
+      },
+    },
+  });
+
+  await state.saveDeal(item);
+
+  expect(CrmDealsAPI.update).toHaveBeenNthCalledWith(
+    2,
+    11,
+    expect.objectContaining({
+      lock_version: 2,
+      custom_attributes: expect.objectContaining({
+        publication_link: 'https://example.com',
+      }),
+    })
+  );
+  expect(CrmDealsAPI.transitionStage).toHaveBeenNthCalledWith(2, 11, {
+    closing_reasons: [],
+    lock_version: 3,
+    stage_id: 200,
+  });
+});

@@ -30,6 +30,7 @@ import CreateCompanyDialog from 'dashboard/components-next/Companies/CompanyForm
 import CreateNewContactDialog from 'dashboard/components-next/Contacts/ContactsForm/CreateNewContactDialog.vue';
 import CrmCustomFieldsSection from 'dashboard/components-next/CRM/CrmCustomFieldsSection.vue';
 import {
+  isEmptyDealAmount,
   majorAmountToMinor,
   resolveDealAmountMajor,
 } from 'dashboard/components-next/CRM/dealAmount';
@@ -86,7 +87,7 @@ const pendingCreateCustomFieldDefaultsHydration = ref(false);
 const selectedDeal = ref(null);
 
 const form = reactive({
-  amount: 0,
+  amount: '',
   companyId: '',
   contactIds: [],
   currency: '',
@@ -327,7 +328,7 @@ const resetForm = () => {
   const defaultStage = defaultStageForPipeline(resolvedDefaultPipeline);
 
   Object.assign(form, {
-    amount: 0,
+    amount: '',
     companyId: '',
     contactIds: [],
     currency: defaultDealCurrency,
@@ -478,7 +479,7 @@ const populateFormFromDeal = deal => {
   pendingCreateCustomFieldDefaultsHydration.value = false;
 
   Object.assign(form, {
-    amount: resolveDealAmountMajor(deal) ?? 0,
+    amount: resolveDealAmountMajor(deal) ?? '',
     companyId: deal.companyId ?? '',
     contactIds: (deal.dealContacts || []).map(contact => contact.contactId),
     currency: deal.currency || defaultDealCurrency,
@@ -594,16 +595,15 @@ const createCompany = async company => {
 };
 
 const buildPayload = () => {
-  const amountMinor = majorAmountToMinor(form.amount);
-  return compactPayload({
-    amount_minor: amountMinor,
+  const amountMinor = isEmptyDealAmount(form.amount)
+    ? null
+    : majorAmountToMinor(form.amount);
+  const payload = compactPayload({
+    amount_minor: amountMinor === null ? undefined : amountMinor,
     company_id: form.companyId ? Number(form.companyId) : undefined,
     contact_ids: form.contactIds.map(Number),
     currency:
-      form.currency ||
-      (amountMinor !== undefined && amountMinor !== null
-        ? defaultDealCurrency
-        : undefined),
+      form.currency || (amountMinor !== null ? defaultDealCurrency : undefined),
     custom_attributes: form.customAttributes,
     description: form.description || undefined,
     expected_close_on: form.expectedCloseOn || undefined,
@@ -628,12 +628,19 @@ const buildPayload = () => {
         ? undefined
         : Number(form.winProbability),
   });
+
+  if (selectedDeal.value) {
+    payload.amount_minor = amountMinor;
+  }
+
+  return payload;
 };
 
 const saveDeal = async () => {
   ui.isSaving = true;
 
   try {
+    const wasEditingDeal = Boolean(selectedDeal.value);
     const payload = buildPayload();
     let deal;
 
@@ -645,6 +652,7 @@ const saveDeal = async () => {
         updatePayload
       );
       deal = normalizePayload(response.data);
+      selectedDeal.value = deal;
 
       if (Number(form.stageId) !== Number(currentStageId) && form.stageId) {
         const transitionResponse = await CrmDealsAPI.transitionStage(deal.id, {
@@ -652,6 +660,7 @@ const saveDeal = async () => {
           stage_id: Number(form.stageId),
         });
         deal = normalizePayload(transitionResponse.data);
+        selectedDeal.value = deal;
       }
     } else {
       const response = await CrmDealsAPI.create(payload);
@@ -659,7 +668,7 @@ const saveDeal = async () => {
     }
 
     useAlert(
-      selectedDeal.value
+      wasEditingDeal
         ? t('CRM.DEALS.SUCCESS_UPDATED')
         : t('CRM.DEALS.SUCCESS_CREATED')
     );
