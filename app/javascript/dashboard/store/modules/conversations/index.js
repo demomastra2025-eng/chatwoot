@@ -213,6 +213,18 @@ const shouldPreserveConfirmedStatus = (currentMessage, incomingMessage) => {
   return currentRank > incomingRank;
 };
 
+const isDeletedMessage = message =>
+  Boolean(message?.content_attributes?.deleted || message?.deleted);
+
+const messageContentVersion = message => {
+  const rawVersion = message?.content_attributes?.content_version;
+  if (rawVersion === undefined || rawVersion === null || rawVersion === '') {
+    return null;
+  }
+  const parsed = Number(rawVersion);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
 const isEditedMessage = message => {
   const attrs = message?.content_attributes;
   if (!attrs) return false;
@@ -220,7 +232,8 @@ const isEditedMessage = message => {
     attrs.edited ||
       attrs.is_edited ||
       attrs.edited_at ||
-      attrs.whatsapp_edited_at
+      attrs.whatsapp_edited_at ||
+      messageContentVersion(message) !== null
   );
 };
 
@@ -269,7 +282,8 @@ const isContentEditEvent = message => {
         Boolean(newAttrs.edited || newAttrs.is_edited) ||
       (oldAttrs.edited_at ?? null) !== (newAttrs.edited_at ?? null) ||
       (oldAttrs.whatsapp_edited_at ?? null) !==
-        (newAttrs.whatsapp_edited_at ?? null)
+        (newAttrs.whatsapp_edited_at ?? null) ||
+      (oldAttrs.content_version ?? null) !== (newAttrs.content_version ?? null)
     ) {
       return true;
     }
@@ -311,20 +325,11 @@ const mergeSupersededContents = (...lists) => {
   return merged;
 };
 
-const isStatusAdvancing = (currentMessage, incomingMessage) => {
-  const currentRank = MESSAGE_STATUS_RANK[currentMessage?.status];
-  const incomingRank = MESSAGE_STATUS_RANK[incomingMessage?.status];
-  return (
-    currentRank !== undefined &&
-    incomingRank !== undefined &&
-    incomingRank > currentRank
-  );
-};
-
 const getContentEditMeta = message => {
   if (!message) {
     return {
       edited: false,
+      contentVersion: null,
       editedAt: null,
       explicitEditedAt: null,
       fromStatusOnly: false,
@@ -337,6 +342,7 @@ const getContentEditMeta = message => {
   if (stored) return stored;
 
   const edited = isEditedMessage(message);
+  const contentVersion = messageContentVersion(message);
   const explicitEditedAt = messageEditedTimestamp(message);
   const statusOnly = isStatusOnlyEvent(message);
   const contentEditEvent = isContentEditEvent(message);
@@ -353,9 +359,14 @@ const getContentEditMeta = message => {
 
   return {
     edited,
+    contentVersion,
     editedAt,
     explicitEditedAt,
-    fromStatusOnly: edited && statusOnly && explicitEditedAt === null,
+    fromStatusOnly:
+      edited &&
+      statusOnly &&
+      contentVersion === null &&
+      explicitEditedAt === null,
     fromContentEditEvent: edited && contentEditEvent,
     previousContent,
     supersededContents: previousContent !== undefined ? [previousContent] : [],
@@ -385,9 +396,10 @@ const preserveProviderConfirmation = (
     return incomingMessage;
   }
 
-  const currentDeleted = Boolean(currentMessage?.content_attributes?.deleted);
-  const incomingDeleted = Boolean(incomingMessage?.content_attributes?.deleted);
+  const currentDeleted = isDeletedMessage(currentMessage);
+  const incomingDeleted = isDeletedMessage(incomingMessage);
   const keepDeleted = currentDeleted && !incomingDeleted;
+  const isDeletedResult = currentDeleted || incomingDeleted;
 
   const currentUpdatedAt = timestampInSeconds(
     currentMessage?.updated_at ?? currentMessage?.updatedAt
@@ -404,6 +416,8 @@ const preserveProviderConfirmation = (
   const incomingMeta = getContentEditMeta(incomingMessage);
   const currentEdited = currentMeta.edited;
   const incomingEdited = incomingMeta.edited;
+  const currentContentVersion = currentMeta.contentVersion;
+  const incomingContentVersion = incomingMeta.contentVersion;
   const currentExplicitEditedAt = currentMeta.explicitEditedAt;
   const incomingExplicitEditedAt = incomingMeta.explicitEditedAt;
 
@@ -411,6 +425,42 @@ const preserveProviderConfirmation = (
   if (!incomingDeleted && currentEdited) {
     if (!incomingEdited) {
       keepEdited = true;
+    } else if (
+      currentContentVersion !== null &&
+      incomingContentVersion !== null &&
+      incomingContentVersion !== currentContentVersion
+    ) {
+      keepEdited = incomingContentVersion < currentContentVersion;
+    } else if (
+      currentContentVersion !== null &&
+      incomingContentVersion === null
+    ) {
+      if (incomingMeta.fromStatusOnly) {
+        keepEdited = true;
+      } else if (
+        currentExplicitEditedAt !== null &&
+        incomingExplicitEditedAt !== null &&
+        incomingExplicitEditedAt !== currentExplicitEditedAt
+      ) {
+        keepEdited = incomingExplicitEditedAt < currentExplicitEditedAt;
+      } else {
+        keepEdited = !incomingMeta.fromContentEditEvent;
+      }
+    } else if (
+      currentContentVersion === null &&
+      incomingContentVersion !== null
+    ) {
+      if (currentMeta.fromStatusOnly) {
+        keepEdited = false;
+      } else if (
+        currentExplicitEditedAt !== null &&
+        incomingExplicitEditedAt !== null &&
+        incomingExplicitEditedAt !== currentExplicitEditedAt
+      ) {
+        keepEdited = incomingExplicitEditedAt < currentExplicitEditedAt;
+      } else {
+        keepEdited = false;
+      }
     } else if (
       currentExplicitEditedAt !== null &&
       incomingExplicitEditedAt !== null
@@ -463,8 +513,7 @@ const preserveProviderConfirmation = (
     } else if (
       !incomingMeta.fromContentEditEvent &&
       currentMeta.supersededContents.includes(incomingMessage.content) &&
-      incomingMessage.content !== currentMessage.content &&
-      isStatusAdvancing(currentMessage, incomingMessage)
+      incomingMessage.content !== currentMessage.content
     ) {
       keepEdited = true;
     } else if (
@@ -541,14 +590,22 @@ const preserveProviderConfirmation = (
       incomingMessage.status
     );
 
+  const supersededByIncomingEdit =
+    takeIncomingEdit &&
+    currentMessage.content !== undefined &&
+    currentMessage.content !== incomingMessage.content
+      ? [currentMessage.content]
+      : [];
   const combinedSupersededContents = mergeSupersededContents(
     currentMeta.supersededContents,
-    incomingMeta.supersededContents
+    incomingMeta.supersededContents,
+    supersededByIncomingEdit
   );
   let resolvedEditMeta;
   if (incomingDeleted && !keepDeleted) {
     resolvedEditMeta = {
       edited: false,
+      contentVersion: null,
       editedAt: null,
       explicitEditedAt: null,
       fromStatusOnly: false,
@@ -568,6 +625,11 @@ const preserveProviderConfirmation = (
     };
   }
 
+  const shouldClearDeletedAttachments =
+    isDeletedResult &&
+    (Object.prototype.hasOwnProperty.call(currentMessage, 'attachments') ||
+      Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments'));
+
   if (
     !keepDeleted &&
     !keepEdited &&
@@ -575,11 +637,7 @@ const preserveProviderConfirmation = (
     !keepStatus &&
     !keepSourceId
   ) {
-    if (
-      incomingDeleted &&
-      !Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments') &&
-      Object.prototype.hasOwnProperty.call(currentMessage, 'attachments')
-    ) {
+    if (shouldClearDeletedAttachments) {
       return withContentEditMeta(
         { ...incomingMessage, attachments: [] },
         resolvedEditMeta
@@ -631,17 +689,6 @@ const preserveProviderConfirmation = (
     }
   }
 
-  let deletedAttachmentsPatch = {};
-  if (keepDeleted) {
-    if (Object.prototype.hasOwnProperty.call(currentMessage, 'attachments')) {
-      deletedAttachmentsPatch = { attachments: currentMessage.attachments };
-    } else if (
-      Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments')
-    ) {
-      deletedAttachmentsPatch = { attachments: [] };
-    }
-  }
-
   const keepCurrentUpdatedAt =
     incomingOlderByTimestamp ||
     ((keepEdited || keepDeleted) && incomingMessage.updated_at === undefined);
@@ -671,9 +718,9 @@ const preserveProviderConfirmation = (
             ...(currentMessage.content_type !== undefined
               ? { content_type: currentMessage.content_type }
               : {}),
-            ...deletedAttachmentsPatch,
           }
         : {}),
+      ...(shouldClearDeletedAttachments ? { attachments: [] } : {}),
       ...(keepCurrentUpdatedAt && currentMessage.updated_at !== undefined
         ? { updated_at: currentMessage.updated_at }
         : {}),
@@ -732,10 +779,12 @@ const isUnlinkedCommunicationChannel = channel =>
 
 const mergeIncomingCommunicationChannels = (
   existingChannels = [],
-  incomingChannels = []
+  incomingChannels = [],
+  { incomingComplete = false } = {}
 ) => {
   const existing = Array.isArray(existingChannels) ? existingChannels : [];
   const incoming = Array.isArray(incomingChannels) ? incomingChannels : [];
+  if (incomingComplete) return incoming;
   if (!existing.length) return incoming;
 
   const existingUnlinked = existing.filter(isUnlinkedCommunicationChannel);
@@ -782,7 +831,8 @@ const communicationThreadUpdatesWithRealtimeChannel = (
   if (incomingChannels) {
     const mergedChannels = mergeIncomingCommunicationChannels(
       selectedConversation.channels,
-      incomingChannels
+      incomingChannels,
+      { incomingComplete: updates.channels_complete === true }
     );
     return {
       ...mergedUpdates,
@@ -831,6 +881,8 @@ const addAttachmentsForChat = (
   conversationType = 'conversation'
 ) => {
   if (
+    !_state?.attachments ||
+    isDeletedMessage(message) ||
     !PROVIDER_CONFIRMED_STATUSES.includes(message?.status) ||
     !message?.attachments?.length
   ) {
@@ -857,6 +909,14 @@ const deleteAttachmentsForChat = (
   message,
   conversationType = 'conversation'
 ) => {
+  if (
+    !_state?.attachments ||
+    message?.id === undefined ||
+    message?.id === null
+  ) {
+    return;
+  }
+
   const storeKey = attachmentStoreKey(id, conversationType);
   if (!storeKey) return;
 
@@ -864,13 +924,52 @@ const deleteAttachmentsForChat = (
   if (!existingAttachments.length) return;
 
   _state.attachments[storeKey] = existingAttachments.filter(attachment => {
-    return attachment.message_id !== message.id;
+    return String(attachment.message_id) !== String(message.id);
   });
   adjustAttachmentTotal(
     _state,
     storeKey,
     _state.attachments[storeKey].length - existingAttachments.length
   );
+};
+
+const deleteAttachmentsForMessageAcrossChats = (
+  _state,
+  message,
+  explicitThreadId = null
+) => {
+  if (!_state?.attachments || !message) return;
+
+  if (
+    message.conversation_id !== undefined &&
+    message.conversation_id !== null
+  ) {
+    deleteAttachmentsForChat(
+      _state,
+      message.conversation_id,
+      message,
+      'conversation'
+    );
+  }
+
+  const matchingThreadIds = new Set();
+  if (explicitThreadId !== undefined && explicitThreadId !== null) {
+    matchingThreadIds.add(explicitThreadId);
+  }
+  (_state.allConversations || []).forEach(chat => {
+    if (
+      isCommunicationThread(chat) &&
+      isMessageInCommunicationThread(chat, message)
+    ) {
+      matchingThreadIds.add(chat.id);
+    }
+  });
+  if (message?.communication_thread_id) {
+    matchingThreadIds.add(message.communication_thread_id);
+  }
+  matchingThreadIds.forEach(threadId => {
+    deleteAttachmentsForChat(_state, threadId, message, 'communication_thread');
+  });
 };
 
 const identityKey = (type, value) => `${type}:${String(value)}`;
@@ -1338,7 +1437,8 @@ const reconcilePreservedConversation = (
     Array.isArray(existingConversation?.channels)
       ? mergeIncomingCommunicationChannels(
           existingConversation.channels,
-          incomingConversation.channels
+          incomingConversation.channels,
+          { incomingComplete: incomingConversation.channels_complete === true }
         )
       : incomingConversation.channels;
   const nextConversation = {
@@ -1350,7 +1450,11 @@ const reconcilePreservedConversation = (
     messages: prunedMessages,
     dataFetched: existingConversation?.dataFetched,
   };
-  if (mergedChannels !== incomingConversation.channels) {
+  if (
+    mergedChannels !== incomingConversation.channels ||
+    (isCommunicationThread(nextConversation) &&
+      incomingConversation.channels_complete === true)
+  ) {
     refreshCommunicationThreadReplyState(nextConversation);
   }
 
@@ -2099,43 +2203,58 @@ export const mutations = {
   },
 
   [types.ADD_CONVERSATION_ATTACHMENTS](_state, message) {
+    const ordinaryChat = Array.isArray(_state?.allConversations)
+      ? getConversationById(_state)(message?.conversation_id, 'conversation')
+      : null;
+    const storedOrdinaryMessage = ordinaryChat?.messages?.find(item =>
+      sameMessageIdentity(item, message)
+    );
+    let storedDeletedMessage = isDeletedMessage(storedOrdinaryMessage)
+      ? storedOrdinaryMessage
+      : null;
+    if (!storedDeletedMessage) {
+      (_state.allConversations || []).forEach(chat => {
+        if (
+          storedDeletedMessage ||
+          !isCommunicationThread(chat) ||
+          !isMessageInCommunicationThread(chat, message)
+        ) {
+          return;
+        }
+        const match = (chat.messages || []).find(item =>
+          sameMessageIdentity(item, message)
+        );
+        if (isDeletedMessage(match)) {
+          storedDeletedMessage = match;
+        }
+      });
+    }
+    if (isDeletedMessage(message) || storedDeletedMessage) {
+      deleteAttachmentsForMessageAcrossChats(
+        _state,
+        storedDeletedMessage || message
+      );
+      return;
+    }
+
+    const effectiveMessage = storedOrdinaryMessage || message;
     addAttachmentsForChat(
       _state,
       message.conversation_id,
-      message,
+      effectiveMessage,
       'conversation'
     );
   },
 
   [types.DELETE_CONVERSATION_ATTACHMENTS](_state, message) {
-    if (!PROVIDER_CONFIRMED_STATUSES.includes(message?.status)) return;
-
-    deleteAttachmentsForChat(
-      _state,
-      message.conversation_id,
-      message,
-      'conversation'
-    );
-    const matchingThreadIds = new Set();
-    (_state.allConversations || []).forEach(chat => {
-      if (
-        isCommunicationThread(chat) &&
-        isMessageInCommunicationThread(chat, message)
-      ) {
-        matchingThreadIds.add(chat.id);
-      }
-    });
-    if (message?.communication_thread_id) {
-      matchingThreadIds.add(message.communication_thread_id);
+    if (
+      !isDeletedMessage(message) &&
+      !PROVIDER_CONFIRMED_STATUSES.includes(message?.status)
+    ) {
+      return;
     }
-    matchingThreadIds.forEach(threadId => {
-      deleteAttachmentsForChat(
-        _state,
-        threadId,
-        message,
-        'communication_thread'
-      );
-    });
+
+    deleteAttachmentsForMessageAcrossChats(_state, message);
   },
 
   [types.ADD_MESSAGE](_state, message) {
@@ -2151,6 +2270,9 @@ export const mutations = {
       matchedExisting: matchedPendingMessage,
       resolvedMessage,
     } = upsertChatMessage(chat, message);
+    if (isDeletedMessage(resolvedMessage)) {
+      deleteAttachmentsForMessageAcrossChats(_state, resolvedMessage);
+    }
     updateDirectionalMessageTimestamp(chat, resolvedMessage);
     if (inserted) {
       const { conversation: { unread_count: unreadCount = 0 } = {} } = message;
@@ -2260,12 +2382,16 @@ export const mutations = {
         channel.disabled_reason = null;
       }
     }
-    addAttachmentsForChat(
-      _state,
-      chatId,
-      resolvedMessage,
-      'communication_thread'
-    );
+    if (isDeletedMessage(resolvedMessage)) {
+      deleteAttachmentsForMessageAcrossChats(_state, resolvedMessage, chatId);
+    } else {
+      addAttachmentsForChat(
+        _state,
+        chatId,
+        resolvedMessage,
+        'communication_thread'
+      );
+    }
     refreshCommunicationThreadReplyState(chat);
 
     if (

@@ -110,6 +110,7 @@ module CommunicationThreads::ControllerContext # rubocop:disable Metrics/ModuleL
   end
 
   def preload_channel_capabilities(include_unlinked)
+    @channels_complete = ActiveModel::Type::Boolean.new.cast(include_unlinked)
     available_inboxes = include_unlinked ? accessible_inboxes.to_a : []
     @channel_capabilities_by_thread_id = @accessible_links_by_thread_id.transform_values do |links|
       CommunicationThreads::ChannelCapabilitiesBuilder.new(

@@ -5812,6 +5812,294 @@ describe('#addMentions', () => {
           threadAttachmentsSpy.mockRestore();
         }
       });
+
+      it('removes the last unlinked channel on HTTP show and full realtime event while preserving it on partial payloads', async () => {
+        const linkedInstagram = {
+          conversation_id: 29999,
+          inbox_id: 101,
+          channel_key: 'conversation:29999',
+          channel: 'Channel::Instagram',
+          status: 'resolved',
+          can_reply: false,
+          can_send_text: false,
+          requires_template: false,
+        };
+        const unlinkedWhatsapp = {
+          conversation_id: null,
+          inbox_id: 199,
+          channel_key: 'inbox:199',
+          channel: 'Channel::Whatsapp',
+          status: null,
+          can_reply: true,
+          requires_template: true,
+        };
+
+        const createState = () => ({
+          selectedChatId: 14581,
+          selectedChatType: 'communication_thread',
+          allConversations: [
+            {
+              id: 14581,
+              communication_thread_id: 14581,
+              is_communication_thread: true,
+              conversation_ids: [29999],
+              channels: [linkedInstagram, unlinkedWhatsapp],
+              can_reply: true,
+              updated_at: 1796310000,
+              messages: [],
+              meta: { sender: { id: 77 } },
+            },
+          ],
+          attachments: {},
+          attachmentTotals: {},
+          fullyLoadedAttachments: {},
+          deletionRevision: 0,
+          deletionScope: null,
+        });
+
+        // 1. HTTP show removes last unlinked channel even with 0 unlinked channels in response
+        const httpState = createState();
+        const httpCommit = (type, payload) => {
+          if (mutations[type]) mutations[type](httpState, payload);
+        };
+        const showSpy = vi
+          .spyOn(CommunicationThreadApi, 'show')
+          .mockResolvedValue({
+            data: {
+              id: 14581,
+              conversation_ids: [29999],
+              channels: [linkedInstagram],
+              updated_at: 1796310010,
+              meta: { sender: { id: 77 } },
+            },
+          });
+
+        try {
+          await actions.getCommunicationThread(
+            {
+              commit: httpCommit,
+              dispatch: vi.fn(),
+              rootState: {},
+              state: httpState,
+              rootGetters: { getCurrentUser: { id: 1 } },
+            },
+            14581
+          );
+          expect(httpState.allConversations[0].channels).toEqual([
+            expect.objectContaining({ conversation_id: 29999, inbox_id: 101 }),
+          ]);
+          expect(httpState.allConversations[0].can_reply).toBe(false);
+        } finally {
+          showSpy.mockRestore();
+        }
+
+        // 2. Full realtime event (channels_complete: true) removes last unlinked channel
+        const rtState = createState();
+        const rtCommit = (type, payload) => {
+          if (mutations[type]) mutations[type](rtState, payload);
+        };
+        await actions.updateCommunicationThreadRealtime(
+          { commit: rtCommit, dispatch: vi.fn(), state: rtState },
+          {
+            id: 14581,
+            communication_thread_id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels_complete: true,
+            channels: [linkedInstagram],
+            updated_at: 1796310020,
+          }
+        );
+        expect(rtState.allConversations[0].channels).toEqual([
+          expect.objectContaining({ conversation_id: 29999, inbox_id: 101 }),
+        ]);
+        expect(rtState.allConversations[0].can_reply).toBe(false);
+
+        // 3. Partial realtime payload (without channels_complete: true) still preserves unlinked channel
+        const partialState = createState();
+        const partialCommit = (type, payload) => {
+          if (mutations[type]) mutations[type](partialState, payload);
+        };
+        await actions.updateCommunicationThreadRealtime(
+          { commit: partialCommit, dispatch: vi.fn(), state: partialState },
+          {
+            id: 14581,
+            communication_thread_id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [linkedInstagram],
+            updated_at: 1796310020,
+          }
+        );
+        expect(partialState.allConversations[0].channels).toHaveLength(2);
+        expect(partialState.allConversations[0].can_reply).toBe(true);
+      });
+
+      it('clears deleted files from both thread and conversation caches on remote delete and blocks delayed read re-addition', async () => {
+        const attachment = {
+          id: 951,
+          message_id: 8501,
+          file_type: 'file',
+          data_url: 'https://example.com/contract.pdf',
+        };
+        const initialMessage = {
+          id: 8501,
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'Contract',
+          message_type: 1,
+          status: 'sent',
+          created_at: 1796321000,
+          updated_at: 1796321000,
+          content_attributes: {},
+          attachments: [attachment],
+        };
+
+        const buildState = () => ({
+          selectedChatId: 14581,
+          selectedChatType: 'communication_thread',
+          allConversations: [
+            {
+              id: 14581,
+              communication_thread_id: 14581,
+              is_communication_thread: true,
+              conversation_ids: [29999],
+              channels: [{ conversation_id: 29999, inbox_id: 199 }],
+              messages: [{ ...initialMessage }],
+            },
+            {
+              id: 29999,
+              is_communication_thread: false,
+              inbox_id: 199,
+              messages: [{ ...initialMessage }],
+            },
+          ],
+          attachments: {
+            'communication_thread:14581': [attachment],
+            'conversation:29999': [attachment],
+          },
+          attachmentTotals: {
+            'communication_thread:14581': 1,
+            'conversation:29999': 1,
+          },
+          fullyLoadedAttachments: {
+            'communication_thread:14581': true,
+            'conversation:29999': true,
+          },
+        });
+
+        // (a) Another operator deletes the file -> realtime updateMessage clears BOTH caches
+        const remoteState = buildState();
+        const remoteCommit = (type, payload) => {
+          if (mutations[type]) mutations[type](remoteState, payload);
+        };
+        await actions.updateMessage(
+          { commit: remoteCommit, state: remoteState, rootGetters: {} },
+          {
+            ...initialMessage,
+            content: 'This message was deleted',
+            status: 'read',
+            updated_at: 1796321005,
+            content_attributes: { deleted: true },
+            attachments: undefined,
+          }
+        );
+        expect(remoteState.attachments['communication_thread:14581']).toEqual(
+          []
+        );
+        expect(remoteState.attachmentTotals['communication_thread:14581']).toBe(
+          0
+        );
+        expect(remoteState.attachments['conversation:29999']).toEqual([]);
+        expect(remoteState.attachmentTotals['conversation:29999']).toBe(0);
+
+        // (a2) Another operator deletes via communication_thread.updated only -> clears BOTH caches
+        const threadOnlyState = buildState();
+        const threadOnlyCommit = (type, payload) => {
+          if (mutations[type]) mutations[type](threadOnlyState, payload);
+        };
+        await actions.updateCommunicationThreadRealtime(
+          {
+            commit: threadOnlyCommit,
+            dispatch: vi.fn(),
+            state: threadOnlyState,
+          },
+          {
+            id: 14581,
+            communication_thread_id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            updated_at: 1796321006,
+            message: {
+              ...initialMessage,
+              content: 'This message was deleted',
+              status: 'sent',
+              updated_at: 1796321006,
+              content_attributes: { deleted: true },
+              attachments: undefined,
+            },
+          }
+        );
+        expect(
+          threadOnlyState.attachments['communication_thread:14581']
+        ).toEqual([]);
+        expect(threadOnlyState.attachments['conversation:29999']).toEqual([]);
+
+        // (b) Local delete followed by delayed read event carrying stale attachment must NOT re-add to either cache
+        const localState = buildState();
+        const localCommit = (type, payload) => {
+          if (mutations[type]) mutations[type](localState, payload);
+        };
+        const deleteSpy = vi.spyOn(MessageApi, 'delete').mockResolvedValue({
+          data: {
+            ...initialMessage,
+            content: 'This message was deleted',
+            status: 'sent',
+            updated_at: 1796321010,
+            content_attributes: { deleted: true },
+            attachments: [],
+          },
+        });
+        try {
+          await actions.deleteMessage(
+            { commit: localCommit, state: localState },
+            { conversationId: 29999, messageId: 8501 }
+          );
+          expect(localState.attachments['communication_thread:14581']).toEqual(
+            []
+          );
+          expect(localState.attachments['conversation:29999']).toEqual([]);
+
+          // Delayed read receipt arrives with pre-delete attachments
+          await actions.updateMessage(
+            { commit: localCommit, state: localState, rootGetters: {} },
+            {
+              ...initialMessage,
+              status: 'read',
+              updated_at: 1796321015,
+              content_attributes: {},
+              attachments: [attachment],
+            }
+          );
+          expect(localState.attachments['communication_thread:14581']).toEqual(
+            []
+          );
+          expect(
+            localState.attachmentTotals['communication_thread:14581']
+          ).toBe(0);
+          expect(localState.attachments['conversation:29999']).toEqual([]);
+          expect(localState.attachmentTotals['conversation:29999']).toBe(0);
+          expect(
+            localState.allConversations[0].messages[0].attachments
+          ).toEqual([]);
+          expect(
+            localState.allConversations[1].messages[0].attachments
+          ).toEqual([]);
+        } finally {
+          deleteSpy.mockRestore();
+        }
+      });
     });
   });
 });

@@ -82,6 +82,7 @@ json.channels do
     json.partial! 'api/v1/accounts/communication_threads/partials/channel', formats: [:json], channel: channel
   end
 end
+json.channels_complete local_assigns.fetch(:channels_complete, @channels_complete == true)
 json.labels(local_assigns[:labels] || Labels::UnifiedAssignmentService.union_for(
   contact: communication_thread.contact,
   conversations: linked_conversations

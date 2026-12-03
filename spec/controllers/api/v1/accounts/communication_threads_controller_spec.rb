@@ -2454,4 +2454,26 @@ RSpec.describe 'Communication Threads API', type: :request do
       expect(response.parsed_body['payload'].first.dig('meta', 'meta_ad_referral', 'id')).to eq(latest_accessible_referral.id)
     end
   end
+
+  describe 'channels_complete contract' do
+    it 'marks show and messages as channels_complete true and index as channels_complete false', :aggregate_failures do
+      inbox = create(:inbox, account: account)
+      create(:inbox_member, user: agent, inbox: inbox)
+      conversation = create(:conversation, account: account, inbox: inbox)
+      thread = conversation.reload.communication_thread
+
+      get "/api/v1/accounts/#{account.id}/communication_threads",
+          params: { status: 'open', assignee_type: 'all' }, headers: headers
+      expect(response).to have_http_status(:success)
+      expect(response.parsed_body.dig('data', 'payload').first['channels_complete']).to be(false)
+
+      get "/api/v1/accounts/#{account.id}/communication_threads/#{thread.display_id}", headers: headers
+      expect(response).to have_http_status(:success)
+      expect(response.parsed_body['channels_complete']).to be(true)
+
+      get "/api/v1/accounts/#{account.id}/communication_threads/#{thread.display_id}/messages", headers: headers
+      expect(response).to have_http_status(:success)
+      expect(response.parsed_body.dig('meta', 'channels_complete')).to be(true)
+    end
+  end
 end

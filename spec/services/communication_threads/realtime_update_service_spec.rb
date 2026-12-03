@@ -406,6 +406,10 @@ RSpec.describe CommunicationThreads::RealtimeUpdateService do
         admin_payload = payload_for_user(admin)
         restricted_payload = payload_for_user(restricted_agent)
 
+        [authorized_payload, admin_payload, restricted_payload].each do |payload|
+          expect(payload[:channels_complete]).to be(true)
+        end
+
         [authorized_payload, admin_payload].each do |payload|
           expect(payload.fetch(:channels)).to include(
             a_hash_including(
@@ -422,6 +426,90 @@ RSpec.describe CommunicationThreads::RealtimeUpdateService do
         end
 
         expect(restricted_payload.fetch(:channels).pluck(:inbox_id)).to eq([linked_inbox.id])
+      end
+    end
+
+    context 'when scaling unlinked channels and recipient permission groups' do
+      def count_realtime_queries(thread:, source_conversation:)
+        queries = []
+        broadcasts = []
+        allow(ActionCableBroadcastJob).to receive(:perform_later) { |*args| broadcasts << args }
+        callback = lambda do |_name, _start, _finish, _id, payload|
+          sql = payload[:sql].to_s
+          queries << sql unless payload[:name] == 'SCHEMA' || sql.match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+        end
+        ActiveRecord::Base.uncached do
+          ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+            described_class.new(communication_thread_id: thread.id, source_conversation_id: source_conversation.id,
+                                source_event: 'conversation.read').perform
+          end
+        end
+        { total: queries.size, contact_inboxes: queries.count { |sql| sql.include?('contact_inboxes') }, broadcasts: broadcasts }
+      end
+
+      def create_scoped_agent(account:, linked_inbox:, unlinked_inboxes:, inbox_indices:)
+        agent = create(:user, account: account, role: :agent)
+        InboxMember.where(user: agent).delete_all
+        create(:inbox_member, user: agent, inbox: linked_inbox)
+        inbox_indices.each { |idx| create(:inbox_member, user: agent, inbox: unlinked_inboxes.fetch(idx)) }
+        agent
+      end
+
+      def build_scaling_account(extra_inboxes:, extra_agent_grants:)
+        account = create(:account).tap { |record| record.enable_features!('communication_threads') }
+        contact = create(:contact, account: account, phone_number: '+77019998877', email: 'scale@example.com')
+        admin = create(:user, account: account, role: :administrator)
+        linked_inbox = create(:channel_api, account: account).inbox
+        unlinked_inboxes = Array.new(extra_inboxes) { create(:channel_api, account: account).inbox }
+        conversation = create(:conversation, account: account, contact: contact, inbox: linked_inbox,
+                                             contact_inbox: create(:contact_inbox, contact: contact, inbox: linked_inbox))
+        agents = extra_agent_grants.map do |indices|
+          create_scoped_agent(account: account, linked_inbox: linked_inbox, unlinked_inboxes: unlinked_inboxes, inbox_indices: indices)
+        end
+        { thread: conversation.reload.communication_thread, conversation: conversation,
+          admin: admin, agents: agents, linked_inbox: linked_inbox, unlinked_inboxes: unlinked_inboxes }
+      end
+
+      def inbox_ids_for(broadcasts, user)
+        entry = broadcasts.find { |members, event, _payload| event == 'communication_thread.updated' && members.include?(user.pubsub_token) }
+        entry&.last&.fetch(:channels)&.pluck(:inbox_id)
+      end
+
+      it 'keeps SQL queries bounded across 1 vs 7 channels and constant across 1 vs 4 permission groups with strict ACL', :aggregate_failures do
+        one_channel = build_scaling_account(extra_inboxes: 0, extra_agent_grants: [])
+        seven_channels_one_group = build_scaling_account(extra_inboxes: 6, extra_agent_grants: [])
+        seven_channels_two_groups = build_scaling_account(extra_inboxes: 6, extra_agent_grants: [[]])
+        seven_channels_four_groups = build_scaling_account(
+          extra_inboxes: 6,
+          extra_agent_grants: [[], [0, 1], [2, 3, 4]]
+        )
+
+        one_ch_stats = count_realtime_queries(thread: one_channel[:thread], source_conversation: one_channel[:conversation])
+        seven_ch_one_grp_stats = count_realtime_queries(
+          thread: seven_channels_one_group[:thread], source_conversation: seven_channels_one_group[:conversation]
+        )
+        seven_ch_two_grp_stats = count_realtime_queries(
+          thread: seven_channels_two_groups[:thread], source_conversation: seven_channels_two_groups[:conversation]
+        )
+        seven_ch_four_grp_stats = count_realtime_queries(
+          thread: seven_channels_four_groups[:thread], source_conversation: seven_channels_four_groups[:conversation]
+        )
+
+        expect(seven_ch_one_grp_stats[:contact_inboxes] - one_ch_stats[:contact_inboxes]).to be <= 1
+        expect(seven_ch_one_grp_stats[:total] - one_ch_stats[:total]).to be <= 2
+        expect(seven_ch_four_grp_stats[:contact_inboxes]).to eq(seven_ch_one_grp_stats[:contact_inboxes])
+        expect(seven_ch_four_grp_stats[:total] - seven_ch_one_grp_stats[:total]).to be <= 1
+        expect(seven_ch_four_grp_stats[:total]).to eq(seven_ch_two_grp_stats[:total])
+
+        linked_id = seven_channels_four_groups[:linked_inbox].id
+        unlinked_ids = seven_channels_four_groups[:unlinked_inboxes].map(&:id)
+        broadcasts = seven_ch_four_grp_stats[:broadcasts]
+        agents = seven_channels_four_groups[:agents]
+
+        expect(inbox_ids_for(broadcasts, seven_channels_four_groups[:admin])).to contain_exactly(linked_id, *unlinked_ids)
+        expect(inbox_ids_for(broadcasts, agents[0])).to eq([linked_id])
+        expect(inbox_ids_for(broadcasts, agents[1])).to contain_exactly(linked_id, unlinked_ids[0], unlinked_ids[1])
+        expect(inbox_ids_for(broadcasts, agents[2])).to contain_exactly(linked_id, unlinked_ids[2], unlinked_ids[3], unlinked_ids[4])
       end
     end
   end

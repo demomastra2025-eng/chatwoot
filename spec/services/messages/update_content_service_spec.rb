@@ -69,5 +69,37 @@ RSpec.describe Messages::UpdateContentService do
         described_class.new(message: message, content: 'new text').perform
       end.to raise_error(Messages::UpdateContentService::Error, 'WhatsApp Web message edit window has expired')
     end
+
+    it 'increments content_version and stamps edited_at on repeated manual edits for snapshot ordering', :aggregate_failures do
+      channel = create(:channel_telegram_personal)
+      conversation = create(:conversation, account: channel.account, inbox: channel.inbox)
+      message = create(
+        :message,
+        account: channel.account,
+        inbox: channel.inbox,
+        conversation: conversation,
+        message_type: :outgoing,
+        source_id: '303',
+        content: 'original text'
+      )
+      allow(channel).to receive(:update_message)
+
+      described_class.new(message: message, content: 'first edit').perform
+      first_attrs = message.reload.content_attributes
+      expect(first_attrs['edited']).to be(true)
+      expect(first_attrs['content_version']).to eq(1)
+      expect(first_attrs['edited_at']).to be_present
+
+      allow(message.conversation.inbox.channel).to receive(:update_message)
+      described_class.new(message: message, content: 'second edit').perform
+      second_attrs = message.reload.content_attributes
+      expect(second_attrs['content_version']).to eq(2)
+      expect(second_attrs['edited_at']).to be_present
+      expect(message.push_event_data[:content_attributes]).to include(
+        'edited' => true,
+        'content_version' => 2,
+        'edited_at' => second_attrs['edited_at']
+      )
+    end
   end
 end

@@ -3859,6 +3859,341 @@ describe('#mutations', () => {
           channel_key: 'inbox:205',
         }),
       ]);
+
+      // 5. Full payload with channels_complete: true removes the last unlinked channel cleanly
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 14581,
+        communication_thread_id: 14581,
+        is_communication_thread: true,
+        updated_at: 1796310040,
+        channels_complete: true,
+        channels: [
+          {
+            ...linkedInstagram,
+            status: 'resolved',
+            can_reply: false,
+            can_send_text: false,
+            requires_template: false,
+          },
+        ],
+      });
+      expect(state.allConversations[0].channels).toEqual([
+        expect.objectContaining({ conversation_id: 29999, inbox_id: 101 }),
+      ]);
+      expect(state.allConversations[0].can_reply).toBe(false);
+    });
+
+    it('never reverts edit2 back to edit1 on repeated read-receipt snapshot without previous_changes (with or without content_version)', () => {
+      [true, false].forEach(withVersion => {
+        const state = {
+          selectedChatId: 14581,
+          selectedChatType: 'communication_thread',
+          allConversations: [
+            {
+              id: 14581,
+              communication_thread_id: 14581,
+              is_communication_thread: true,
+              conversation_ids: [29999],
+              channels: [{ conversation_id: 29999, inbox_id: 199 }],
+              messages: [
+                {
+                  id: 7001,
+                  conversation_id: 29999,
+                  communication_thread_id: 14581,
+                  inbox_id: 199,
+                  content: 'original',
+                  status: 'sent',
+                  created_at: 1796315000,
+                  updated_at: 1796315000,
+                  content_attributes: {},
+                },
+              ],
+            },
+          ],
+        };
+
+        const edit1Attrs = withVersion
+          ? {
+              edited: true,
+              content_version: 1,
+              edited_at: '2026-12-04T10:00:01.000Z',
+            }
+          : { edited: true };
+        const edit2Attrs = withVersion
+          ? {
+              edited: true,
+              content_version: 2,
+              edited_at: '2026-12-04T10:00:02.000Z',
+            }
+          : { edited: true };
+
+        // edit1 -> edit2 via ordinary message.updated with previous_changes
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7001,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 1',
+            status: 'sent',
+            created_at: 1796315000,
+            updated_at: 1796315001,
+            content_attributes: edit1Attrs,
+            previous_changes: { content: ['original', 'edit 1'] },
+          },
+        });
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7001,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 2',
+            status: 'sent',
+            created_at: 1796315000,
+            updated_at: 1796315002,
+            content_attributes: edit2Attrs,
+            previous_changes: { content: ['edit 1', 'edit 2'] },
+          },
+        });
+
+        // Ordinary read receipt carrying stale edit 1 advances status -> read
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7001,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 1',
+            status: 'read',
+            created_at: 1796315000,
+            updated_at: 1796315003,
+            content_attributes: edit1Attrs,
+            previous_changes: { status: ['sent', 'read'] },
+          },
+        });
+
+        // Repeated stale thread snapshot WITHOUT previous_changes (status already read)
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7001,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 1',
+            status: 'read',
+            created_at: 1796315000,
+            updated_at: 1796315004,
+            content_attributes: edit1Attrs,
+          },
+        });
+
+        expect(state.allConversations[0].messages[0].content).toBe('edit 2');
+        expect(state.allConversations[0].messages[0].status).toBe('read');
+      });
+    });
+
+    it('never reverts edit2 when edit1 and edit2 arrive as snapshots followed by stale read snapshot with newer updated_at', () => {
+      [true, false].forEach(withVersion => {
+        const state = {
+          selectedChatId: 14581,
+          selectedChatType: 'communication_thread',
+          allConversations: [
+            {
+              id: 14581,
+              communication_thread_id: 14581,
+              is_communication_thread: true,
+              conversation_ids: [29999],
+              channels: [{ conversation_id: 29999, inbox_id: 199 }],
+              messages: [
+                {
+                  id: 7002,
+                  conversation_id: 29999,
+                  communication_thread_id: 14581,
+                  inbox_id: 199,
+                  content: 'original',
+                  status: 'sent',
+                  created_at: 1796316000,
+                  updated_at: 1796316000,
+                  content_attributes: {},
+                },
+              ],
+            },
+          ],
+        };
+
+        const edit1Attrs = withVersion
+          ? {
+              edited: true,
+              content_version: 1,
+              edited_at: '2026-12-04T10:10:01.000Z',
+            }
+          : { edited: true };
+        const edit2Attrs = withVersion
+          ? {
+              edited: true,
+              content_version: 2,
+              edited_at: '2026-12-04T10:10:02.000Z',
+            }
+          : { edited: true };
+
+        // Snapshot edit 1 (no previous_changes)
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7002,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 1',
+            status: 'sent',
+            created_at: 1796316000,
+            updated_at: 1796316001,
+            content_attributes: edit1Attrs,
+          },
+        });
+        // Snapshot edit 2 (no previous_changes)
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7002,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 2',
+            status: 'sent',
+            created_at: 1796316000,
+            updated_at: 1796316002,
+            content_attributes: edit2Attrs,
+          },
+        });
+        // Stale read snapshot with edit 1 and newer updated_at (no previous_changes)
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7002,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content: 'edit 1',
+            status: 'read',
+            created_at: 1796316000,
+            updated_at: 1796316010,
+            content_attributes: edit1Attrs,
+          },
+        });
+
+        expect(state.allConversations[0].messages[0].content).toBe('edit 2');
+        expect(state.allConversations[0].messages[0].status).toBe('read');
+
+        if (withVersion) {
+          // Intentional third edit back to "edit 1" with content_version: 3 succeeds
+          mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+            chatId: 14581,
+            message: {
+              id: 7002,
+              conversation_id: 29999,
+              communication_thread_id: 14581,
+              inbox_id: 199,
+              content: 'edit 1',
+              status: 'read',
+              created_at: 1796316000,
+              updated_at: 1796316015,
+              content_attributes: {
+                edited: true,
+                content_version: 3,
+                edited_at: '2026-12-04T10:10:15.000Z',
+              },
+            },
+          });
+          expect(state.allConversations[0].messages[0].content).toBe('edit 1');
+        }
+      });
+    });
+
+    it('clears attachments on a deleted message even when the deletion snapshot arrives with status sent after read', () => {
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        attachments: {
+          'communication_thread:14581': [
+            {
+              id: 901,
+              message_id: 8001,
+              data_url: 'https://example.com/a.pdf',
+            },
+          ],
+          'conversation:29999': [
+            {
+              id: 901,
+              message_id: 8001,
+              data_url: 'https://example.com/a.pdf',
+            },
+          ],
+        },
+        attachmentTotals: {
+          'communication_thread:14581': 1,
+          'conversation:29999': 1,
+        },
+        allConversations: [
+          {
+            id: 14581,
+            communication_thread_id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [{ conversation_id: 29999, inbox_id: 199 }],
+            messages: [
+              {
+                id: 8001,
+                conversation_id: 29999,
+                communication_thread_id: 14581,
+                inbox_id: 199,
+                content: 'Attached report',
+                status: 'read',
+                created_at: 1796317000,
+                updated_at: 1796317005,
+                content_attributes: {},
+                attachments: [
+                  {
+                    id: 901,
+                    message_id: 8001,
+                    data_url: 'https://example.com/a.pdf',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      // Deletion snapshot arrives with status: 'sent' (regressed relative to 'read') and omits attachments
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 8001,
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'This message was deleted',
+          status: 'sent',
+          created_at: 1796317000,
+          updated_at: 1796317010,
+          content_attributes: { deleted: true },
+        },
+      });
+
+      const merged = state.allConversations[0].messages[0];
+      expect(merged.content_attributes.deleted).toBe(true);
+      expect(merged.status).toBe('read');
+      expect(merged.attachments).toEqual([]);
+      expect(state.attachments['communication_thread:14581']).toEqual([]);
+      expect(state.attachmentTotals['communication_thread:14581']).toBe(0);
+      expect(state.attachments['conversation:29999']).toEqual([]);
+      expect(state.attachmentTotals['conversation:29999']).toBe(0);
     });
   });
 });

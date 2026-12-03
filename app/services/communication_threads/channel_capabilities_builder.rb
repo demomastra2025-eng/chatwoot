@@ -19,7 +19,7 @@ class CommunicationThreads::ChannelCapabilitiesBuilder
   ONLY_AFTER_THE_PERSON_WROTE = %w[Channel::WhatsappWeb Channel::Telegram].freeze
   INITIALIZE_OPTION_KEYS = %i[
     contact available_inboxes include_unlinked deduplicate_linked preferred_status
-    unread_counts last_incoming_message_timestamps last_seen_timestamps
+    unread_counts last_incoming_message_timestamps last_seen_timestamps contact_inboxes
   ].freeze
 
   def initialize(links:, **options)
@@ -33,6 +33,7 @@ class CommunicationThreads::ChannelCapabilitiesBuilder
     @unread_counts = options[:unread_counts]
     @last_incoming_message_timestamps = options[:last_incoming_message_timestamps]
     @last_seen_timestamps = options[:last_seen_timestamps]
+    @contact_inboxes = options[:contact_inboxes]
   end
 
   def perform
@@ -82,10 +83,19 @@ class CommunicationThreads::ChannelCapabilitiesBuilder
   # WhatsApp Web is a personal number and a Telegram bot cannot write to someone who never opened it: both are offered only to
   # someone who has already written there (a contact_inbox exists).
   def unlinked_channels
-    linked_inbox_ids = links.map(&:inbox_id)
-    inboxes = available_inboxes.reject { |inbox| linked_inbox_ids.include?(inbox.id) }
-                               .select { |inbox| contactable_inbox_ids.include?(inbox.id) || CONTACT_TARGET_REQUIREMENTS.key?(inbox.channel_type) }
-    inboxes.sort_by { |inbox| [unlinked_channel_rank(inbox), inbox.id] }.map { |inbox| build_unlinked_channel(inbox) }
+    inboxes = unlinked_candidate_inboxes
+    return [] if inboxes.empty?
+
+    inboxes.select { |inbox| contactable_inbox_ids.include?(inbox.id) || CONTACT_TARGET_REQUIREMENTS.key?(inbox.channel_type) }
+           .sort_by { |inbox| [unlinked_channel_rank(inbox), inbox.id] }
+           .map { |inbox| build_unlinked_channel(inbox) }
+  end
+
+  def unlinked_candidate_inboxes
+    @unlinked_candidate_inboxes ||= begin
+      linked_inbox_ids = links.map(&:inbox_id)
+      available_inboxes.reject { |inbox| linked_inbox_ids.include?(inbox.id) }
+    end
   end
 
   def unlinked_channel_rank(inbox)
@@ -103,7 +113,11 @@ class CommunicationThreads::ChannelCapabilitiesBuilder
   end
 
   def contactable_entries
-    Contacts::ContactableInboxesService.new(contact: contact).get
+    Contacts::ContactableInboxesService.new(
+      contact: contact,
+      inboxes: unlinked_candidate_inboxes,
+      contact_inboxes: loaded_contact_inboxes
+    ).get
   end
 
   def offered_first?(inbox)
@@ -222,14 +236,19 @@ class CommunicationThreads::ChannelCapabilitiesBuilder
     last_seen_timestamps.fetch(conversation.id, conversation.agent_last_seen_at)
   end
 
+  def loaded_contact_inboxes
+    @loaded_contact_inboxes ||= if contact.blank? || (@contact_inboxes.nil? && unlinked_candidate_inboxes.empty?)
+                                  []
+                                elsif !@contact_inboxes.nil?
+                                  @contact_inboxes.to_a
+                                else
+                                  ContactInbox.includes(:channel_profile)
+                                              .where(contact_id: contact.id, inbox_id: unlinked_candidate_inboxes.map(&:id))
+                                              .order(:id).to_a
+                                end
+  end
+
   def contact_inbox_by_inbox_id
-    @contact_inbox_by_inbox_id ||= if contact.blank?
-                                     {}
-                                   else
-                                     ContactInbox.includes(:channel_profile).where(
-                                       contact_id: contact.id,
-                                       inbox_id: available_inboxes.map(&:id)
-                                     ).index_by(&:inbox_id)
-                                   end
+    @contact_inbox_by_inbox_id ||= loaded_contact_inboxes.index_by(&:inbox_id)
   end
 end

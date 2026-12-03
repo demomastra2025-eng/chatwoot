@@ -18,14 +18,20 @@ class Contacts::ContactableInboxesService
     'Channel::WebWidget' => :website_contactable_inbox
   }.freeze
 
-  pattr_initialize [:contact!]
+  def initialize(contact:, inboxes: nil, contact_inboxes: nil)
+    @contact = contact
+    @inboxes = inboxes
+    @contact_inboxes = contact_inboxes
+  end
 
   def get
-    account = contact.account
-    account.inboxes.includes(:channel).filter_map { |inbox| get_contactable_inbox(inbox) }
+    source_inboxes = @inboxes || contact.account.inboxes.includes(:channel)
+    source_inboxes.filter_map { |inbox| get_contactable_inbox(inbox) }
   end
 
   private
+
+  attr_reader :contact
 
   def get_contactable_inbox(inbox)
     contactable_method = CONTACTABLE_INBOX_METHODS[inbox.channel_type]
@@ -35,16 +41,16 @@ class Contacts::ContactableInboxesService
   end
 
   def website_contactable_inbox(inbox)
-    latest_contact_inbox = inbox.contact_inboxes.where(contact: @contact).last
+    latest_contact_inbox = latest_contact_inboxes_by_inbox[inbox.id]
     return unless latest_contact_inbox
     # FIXME : change this when multiple conversations comes in
-    return if latest_contact_inbox.conversations.present?
+    return if web_widget_conversation_contact_inbox_ids.include?(latest_contact_inbox.id)
 
     { source_id: latest_contact_inbox.source_id, inbox: inbox }
   end
 
   def api_contactable_inbox(inbox)
-    latest_contact_inbox = inbox.contact_inboxes.where(contact: @contact).last
+    latest_contact_inbox = latest_contact_inboxes_by_inbox[inbox.id]
     source_id = latest_contact_inbox&.source_id || SecureRandom.uuid
 
     { source_id: source_id, inbox: inbox }
@@ -85,7 +91,7 @@ class Contacts::ContactableInboxesService
     phone_number = contact_phone_number
     return if phone_number.blank?
 
-    latest_contact_inbox = inbox.contact_inboxes.where(contact: @contact).last
+    latest_contact_inbox = latest_contact_inboxes_by_inbox[inbox.id]
     source_id = latest_contact_inbox&.source_id.presence || phone_number.delete('+')
 
     { source_id: source_id, inbox: inbox }
@@ -99,28 +105,28 @@ class Contacts::ContactableInboxesService
   end
 
   def telegram_personal_contactable_inbox(inbox)
-    source_id = @contact.additional_attributes['social_telegram_user_id'] || inbox.contact_inboxes.where(contact: @contact).last&.source_id
+    source_id = @contact.additional_attributes['social_telegram_user_id'] || latest_contact_inboxes_by_inbox[inbox.id]&.source_id
     return if source_id.blank?
 
     { source_id: source_id.to_s, inbox: inbox }
   end
 
   def telegram_contactable_inbox(inbox)
-    source_id = @contact.additional_attributes['social_telegram_user_id'] || inbox.contact_inboxes.where(contact: @contact).last&.source_id
+    source_id = @contact.additional_attributes['social_telegram_user_id'] || latest_contact_inboxes_by_inbox[inbox.id]&.source_id
     return if source_id.blank?
 
     { source_id: source_id.to_s, inbox: inbox }
   end
 
   def existing_source_contactable_inbox(inbox)
-    source_id = inbox.contact_inboxes.where(contact: @contact).last&.source_id
+    source_id = latest_contact_inboxes_by_inbox[inbox.id]&.source_id
     return if source_id.blank?
 
     { source_id: source_id.to_s, inbox: inbox }
   end
 
   def twitter_contactable_inbox(inbox)
-    source_id = inbox.contact_inboxes.where(contact: @contact).last&.source_id
+    source_id = latest_contact_inboxes_by_inbox[inbox.id]&.source_id
     return if source_id.blank?
     return unless inbox.conversations.where(contact: @contact).exists?(
       ["additional_attributes ->> 'type' = ?", 'direct_message']
@@ -170,17 +176,23 @@ class Contacts::ContactableInboxesService
     Contacts::PhoneNumberNormalizer.normalize(value) || Contacts::PhoneNumberNormalizer.normalize(value, default_country: 'KZ')
   end
 
+  def loaded_contact_inboxes
+    @loaded_contact_inboxes ||= (@contact_inboxes || @contact.contact_inboxes).to_a
+  end
+
   def contact_inboxes_by_identity
-    @contact_inboxes_by_identity ||= @contact.contact_inboxes.index_by do |contact_inbox|
-      [contact_inbox.inbox_id, contact_inbox.source_id]
-    end
+    @contact_inboxes_by_identity ||= loaded_contact_inboxes.index_by { |ci| [ci.inbox_id, ci.source_id] }
   end
 
   def latest_contact_inboxes_by_inbox
-    @latest_contact_inboxes_by_inbox ||= contact_inboxes_by_identity.values.each_with_object({}) do |contact_inbox, result|
-      current = result[contact_inbox.inbox_id]
-      result[contact_inbox.inbox_id] = contact_inbox if current.nil? || contact_inbox.id > current.id
+    @latest_contact_inboxes_by_inbox ||= loaded_contact_inboxes.each_with_object({}) do |ci, result|
+      result[ci.inbox_id] = ci if result[ci.inbox_id].nil? || ci.id > result[ci.inbox_id].id
     end
+  end
+
+  def web_widget_conversation_contact_inbox_ids
+    @web_widget_conversation_contact_inbox_ids ||=
+      Conversation.where(contact_inbox_id: latest_contact_inboxes_by_inbox.values.map(&:id)).distinct.pluck(:contact_inbox_id).to_set
   end
 
   # The last incoming message of the customer the contact_inbox belongs to: the reply window is the customer's, see

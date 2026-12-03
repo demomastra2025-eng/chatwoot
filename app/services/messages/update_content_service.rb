@@ -14,10 +14,7 @@ class Messages::UpdateContentService
     raise Error, 'Message content cannot be blank' if sanitized_content.blank?
 
     channel.update_message(message: message, content: sanitized_content)
-    message.update!(
-      content: sanitized_content,
-      content_attributes: (message.content_attributes || {}).merge(edited: true)
-    )
+    message.update!(content: sanitized_content, content_attributes: edited_content_attributes)
 
     message
   rescue StandardError => e
@@ -29,6 +26,15 @@ class Messages::UpdateContentService
   private
 
   delegate :conversation, :attachments, to: :message
+
+  def edited_content_attributes
+    current_attrs = (message.content_attributes || {}).with_indifferent_access
+    current_attrs.to_h.merge(
+      'edited' => true,
+      'edited_at' => Time.current.iso8601(3),
+      'content_version' => current_attrs[:content_version].to_i + 1
+    )
+  end
   delegate :inbox, to: :conversation
   delegate :channel, to: :inbox
 

@@ -274,7 +274,10 @@ export default {
           if (typeof mode === 'boolean' && mode !== Boolean(operation.threadId))
             return;
           const conversation = operation.threadId
-            ? buildCommunicationThreadConversation(response.data)
+            ? buildCommunicationThreadConversation({
+                ...response.data,
+                channels_complete: response.data?.channels_complete !== false,
+              })
             : response.data;
           context.commit(
             types.SET_CONVERSATION_DELETION_AUTHORITY,

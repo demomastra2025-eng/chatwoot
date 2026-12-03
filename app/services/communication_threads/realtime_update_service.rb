@@ -71,7 +71,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     groups = recipient_groups(account, links, source_conversation)
     return if groups.empty?
 
-    read_states = preload_broadcast_context(communication_thread, links)
+    read_states = preload_broadcast_context(communication_thread, links, groups)
     groups.each_value do |group|
       payload = recipient_payload(communication_thread, group, source_conversation, message, read_states)
       group[:users].each { |user| members_by_payload[payload] << user.pubsub_token }
@@ -93,13 +93,15 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     CommunicationThreads::RealtimeRecipientGroups.new(account: account, links: links, source_conversation: source_conversation).perform
   end
 
-  def preload_broadcast_context(communication_thread, links)
+  def preload_broadcast_context(communication_thread, links, groups)
     account = communication_thread.account
     preload_conversation_directional_timestamps(account, links)
     preload_last_non_activity_messages(communication_thread, links)
     preload_meta_ad_referrals(account, links)
     preload_call_conversation_ids(account, links)
-    batch_read_states(account, links)
+    read_states = batch_read_states(account, links)
+    preload_channel_capabilities(communication_thread, links, groups, read_states)
+    read_states
   end
 
   def batch_read_states(account, links)
@@ -117,7 +119,7 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
 
   def realtime_payload(communication_thread, group, shared_payload, read_states)
     links = group[:links]
-    channels = channel_payloads(communication_thread, links, read_states, available_inboxes: group[:available_inboxes])
+    channels = channel_payloads_for_group(group)
     latest_message = latest_non_activity_message(links)
     conversations = links.filter_map(&:conversation)
     shared_payload.merge(
@@ -159,7 +161,8 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
 
   def user_thread_state_payload(channels)
     {
-      channels: channels, can_reply: channels.any? { |channel| channel_replyable?(channel) },
+      channels: channels, channels_complete: true,
+      can_reply: channels.any? { |channel| channel_replyable?(channel) },
       unread_count: channels.sum { |channel| channel[:unread_count].to_i }
     }
   end
@@ -222,13 +225,50 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     @meta_ad_referrals.find { |referral| allowed_conversation_ids.include?(referral.conversation_id) }
   end
 
-  def channel_payloads(communication_thread, links, read_states, available_inboxes: [])
+  def preload_channel_capabilities(communication_thread, links, groups, read_states)
+    linked = build_channel_capabilities(
+      communication_thread, read_states, links: links, include_unlinked: false
+    )
+    @linked_channels_by_link_id = links.zip(linked).to_h { |link, payload| [link.id, payload] }
+    unlinked_inboxes = unlinked_candidate_inboxes_for(groups)
+    @precomputed_unlinked_channels = if unlinked_inboxes.empty?
+                                       []
+                                     else
+                                       build_channel_capabilities(
+                                         communication_thread, read_states,
+                                         links: [], available_inboxes: unlinked_inboxes, include_unlinked: true
+                                       )
+                                     end
+  end
+
+  def build_channel_capabilities(communication_thread, read_states, links:, include_unlinked:, available_inboxes: [])
     CommunicationThreads::ChannelCapabilitiesBuilder.new(
       links: links, contact: communication_thread.contact, available_inboxes: available_inboxes,
-      include_unlinked: true, deduplicate_linked: false,
+      include_unlinked: include_unlinked, deduplicate_linked: false,
       unread_counts: read_states.unread_counts, last_incoming_message_timestamps: @last_incoming_message_timestamps,
       last_seen_timestamps: read_states.last_seen_timestamps
     ).perform
+  end
+
+  def unlinked_candidate_inboxes_for(groups)
+    groups.each_value.with_object({}) do |group, map|
+      linked_inbox_ids = group[:links].to_set(&:inbox_id)
+      group[:available_inboxes].each do |inbox|
+        next if linked_inbox_ids.include?(inbox.id)
+
+        map[inbox.id] ||= inbox
+      end
+    end.values
+  end
+
+  def channel_payloads_for_group(group)
+    linked = group[:links].map { |link| @linked_channels_by_link_id.fetch(link.id) }
+    linked_inbox_ids = group[:links].to_set(&:inbox_id)
+    allowed_inbox_ids = group[:available_inboxes].to_set(&:id)
+    unlinked = @precomputed_unlinked_channels.select do |channel|
+      allowed_inbox_ids.include?(channel[:inbox_id]) && linked_inbox_ids.exclude?(channel[:inbox_id])
+    end
+    linked + unlinked
   end
 
   def preload_last_non_activity_messages(communication_thread, links)

@@ -503,7 +503,10 @@ const admitMessageDeletionAuthority = async (context, message) => {
     chat => isCommunicationThread(chat) && String(chat.id) === String(target.id)
   );
   if (!current) return false;
-  const canonical = buildCommunicationThreadConversation(data);
+  const canonical = buildCommunicationThreadConversation({
+    ...data,
+    channels_complete: data?.channels_complete !== false,
+  });
   const channelIds = new Set(
     (canonical.channels || []).map(channel => String(channel.conversation_id))
   );
@@ -528,6 +531,9 @@ const needsMessageWindow = (data, after) =>
     after &&
       !data.messages?.some(message => String(message.id) === String(after))
   );
+const isDeletedMessage = message =>
+  Boolean(message?.content_attributes?.deleted || message?.deleted);
+
 const conversationStoreType = conversation =>
   isCommunicationThread(conversation) ? 'communication_thread' : 'conversation';
 
@@ -1003,7 +1009,10 @@ const actions = {
         return null;
 
       const communicationThread = preserveConversationState(
-        buildCommunicationThreadConversation(response.data),
+        buildCommunicationThreadConversation({
+          ...response.data,
+          channels_complete: response.data?.channels_complete !== false,
+        }),
         previousState
       );
       commit(types.SET_ALL_CONVERSATION, [communicationThread]);
@@ -1336,7 +1345,13 @@ const actions = {
         commit(types.UPDATE_CONVERSATION, {
           id: currentChat.id,
           ...(threaded
-            ? { is_communication_thread: true, channels: meta.channels }
+            ? {
+                is_communication_thread: true,
+                channels: meta.channels,
+                ...(meta.channels_complete === true
+                  ? { channels_complete: true }
+                  : {}),
+              }
             : {}),
           meta: {
             ...withFirstUnreadCursor(currentChat.meta, data, meta),
@@ -1637,6 +1652,9 @@ const actions = {
             id: currentChat.id,
             is_communication_thread: true,
             channels: meta.channels,
+            ...(meta.channels_complete === true
+              ? { channels_complete: true }
+              : {}),
           });
         }
 
@@ -2185,7 +2203,9 @@ const actions = {
         canReply: true,
       });
     }
-    if (
+    if (isDeletedMessage(message)) {
+      commit(types.DELETE_CONVERSATION_ATTACHMENTS, message);
+    } else if (
       message.message_type === MESSAGE_TYPE.INCOMING ||
       message.attachments?.length
     ) {
@@ -2206,7 +2226,9 @@ const actions = {
     recordInFlightReconcileEvent({ type: 'message', payload: message }, state);
     commit(types.ADD_MESSAGE, message);
     addMessageToCommunicationThreads(commit, state, message);
-    if (message.attachments?.length) {
+    if (isDeletedMessage(message)) {
+      commit(types.DELETE_CONVERSATION_ATTACHMENTS, message);
+    } else if (message.attachments?.length) {
       commit(types.ADD_CONVERSATION_ATTACHMENTS, message);
     }
     handleVoiceCallUpdated(commit, message, rootGetters?.getCurrentUserID);
