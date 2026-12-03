@@ -17,11 +17,17 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
   ].freeze
 
   def perform
-    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(params)
+    normalizer = WhatsappWeb::ProviderPayloadNormalizer
+    return if normalizer.encrypted_message_edit?(params)
+
+    revoke_source_id = normalizer.extract_protocol_revoke_source_id(params)
     if revoke_source_id.present?
       WhatsappWeb::MessageSoftDeleteService.call(inbox: inbox, source_id: revoke_source_id)
       return
     end
+
+    edit = normalizer.normalize_message_edit(params)
+    return WhatsappWeb::MessageEditService.new(inbox: inbox, edit: edit).perform if edit
 
     @persisted_messages = []
     super

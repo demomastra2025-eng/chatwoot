@@ -32,6 +32,7 @@ class WhatsappWeb::IncomingEventService
     end
 
     touch_last_synced_at!
+    @missing_edits
   end
 
   private
@@ -302,8 +303,14 @@ class WhatsappWeb::IncomingEventService
   def process_message_upsert
     return if (group_message? && !channel.sync_groups?) || ignored_remote_jid?
 
-    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(event_data)
+    normalizer = WhatsappWeb::ProviderPayloadNormalizer
+    return if normalizer.encrypted_message_edit?(event_data)
+
+    revoke_source_id = normalizer.extract_protocol_revoke_source_id(event_data)
     return soft_delete_message_by_source_id!(revoke_source_id) if revoke_source_id.present?
+
+    edit = normalizer.normalize_message_edit(event_data)
+    return apply_message_edit(edit) if edit
 
     dispatch_message_upsert
   end
@@ -365,87 +372,45 @@ class WhatsappWeb::IncomingEventService
   end
 
   def process_message_edit
-    revoke_source_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(event_data)
+    normalizer = WhatsappWeb::ProviderPayloadNormalizer
+    return if normalizer.encrypted_message_edit?(event_data)
+
+    revoke_source_id = normalizer.extract_protocol_revoke_source_id(event_data)
     return soft_delete_message_by_source_id!(revoke_source_id) if revoke_source_id.present?
 
-    key = event_data[:key].to_h
-    source_id = key[:id].to_s
-    message = find_editable_message(source_id)
-    return if message.blank?
-
-    apply_message_edit!(key, message, source_id)
+    edit = normalizer.normalize_message_edit(event_data, explicit: true)
+    apply_message_edit(edit) if edit
   end
 
-  def find_editable_message(source_id)
-    return if source_id.blank?
-
-    message = Message.find_by(source_id: source_id, inbox_id: channel.inbox.id)
-    message if message&.content_attributes.to_h['deleted'].blank?
-  end
-
-  def apply_message_edit!(key, message, source_id)
-    updated_content = extract_edited_text_from_event
-    return if updated_content.blank?
-    return mark_message_edited!(message) if self_authored_edit_echo?(key, message, source_id, updated_content)
-
-    message.update!(content: updated_content, content_attributes: edited_content_attributes(message))
+  def apply_message_edit(edit)
+    result = WhatsappWeb::MessageEditService.new(inbox: channel.inbox, edit: edit).perform
+    (@missing_edits ||= []) << edit if result == :missing_original
   end
 
   def soft_delete_message_by_source_id!(source_id)
     WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: source_id)
   end
 
-  def edited_content_attributes(message)
-    message.content_attributes.to_h.merge(edited: true)
-  end
-
-  def mark_message_edited!(message)
-    return if message.content_attributes.to_h['edited'] == true
-
-    message.update!(content_attributes: edited_content_attributes(message))
-  end
-
-  def extract_edited_text_from_event
-    extract_text_from_payload(event_data[:editedMessage]) ||
-      extract_text_from_payload(event_data.dig(:editedMessage, :message)) ||
-      extract_text_from_payload(event_data[:message])
-  end
-
-  def self_authored_edit_echo?(key, message, source_id, updated_content)
-    from_me = key.key?(:fromMe) ? ActiveModel::Type::Boolean.new.cast(key[:fromMe]) : message.outgoing?
-    return false unless from_me && message.outgoing?
-
-    recent_wire_text = ::Redis::Alfred.get(
-      format(::Redis::Alfred::WHATSAPP_WEB_RECENT_OUTBOUND_EDIT, inbox_id: channel.inbox.id, source_id: source_id)
-    )
-    expected_candidates = [
-      recent_wire_text,
-      message.content.to_s,
-      channel.provider_service.formatted_outgoing_text(message)
-    ].compact_blank
-
-    expected_candidates.include?(updated_content)
-  end
-
   def process_message_update
-    message_update_records.each do |update|
-      next if ignored_message_update?(update)
+    message_update_records.each { |update| process_message_update_record(update) unless ignored_message_update?(update) }
+  end
 
-      if WhatsappWeb::ProviderPayloadNormalizer.delete_message_update?(update)
-        target_id = WhatsappWeb::ProviderPayloadNormalizer.extract_protocol_revoke_source_id(update) || update.dig(:key, :id)
-        soft_delete_message_by_source_id!(target_id)
-        next
-      end
+  def process_message_update_record(update)
+    normalizer = WhatsappWeb::ProviderPayloadNormalizer
+    return if normalizer.encrypted_message_edit?(update)
 
-      mapped_status = WhatsappWeb::ProviderPayloadNormalizer.map_message_status(update.dig(:update, :status))
-      next if mapped_status.blank?
-
-      if update.dig(:key, :fromMe)
-        process_outgoing_message_update(update)
-      else
-        process_incoming_message_update(update, mapped_status)
-      end
+    if normalizer.delete_message_update?(update)
+      target_id = normalizer.extract_protocol_revoke_source_id(update) || update.dig(:key, :id)
+      return soft_delete_message_by_source_id!(target_id)
     end
+
+    edit = normalizer.normalize_message_edit(update)
+    return apply_message_edit(edit) if edit
+
+    mapped_status = normalizer.map_message_status(update.dig(:update, :status))
+    return if mapped_status.blank?
+
+    update.dig(:key, :fromMe) ? process_outgoing_message_update(update) : process_incoming_message_update(update, mapped_status)
   end
 
   def process_contact_update
@@ -699,15 +664,6 @@ class WhatsappWeb::IncomingEventService
       last_synced_at: Time.current,
       sync_state: channel.sync_state_payload.merge('qr_generated_at' => nil)
     )
-  end
-
-  def extract_text_from_payload(payload)
-    body = payload.to_h.deep_symbolize_keys
-    body[:conversation] ||
-      body.dig(:extendedTextMessage, :text) ||
-      body.dig(:imageMessage, :caption) ||
-      body.dig(:videoMessage, :caption) ||
-      body.dig(:documentMessage, :caption)
   end
 
   def process_outgoing_message_update(update)

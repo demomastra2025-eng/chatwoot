@@ -15,6 +15,16 @@ RSpec.describe Channels::WhatsappWeb::OutgoingEchoJob do
     expect(described_class.queue_name).to eq('whatsappweb_echo')
   end
 
+  it 'drops encrypted edit stubs from a legacy outgoing echo queue' do
+    channel = create(:channel_whatsapp_web)
+    stub = {
+      'key' => { 'id' => 'raw-edit-stub', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => true },
+      'messageTimestamp' => Time.current.to_i, 'messageType' => 'secretEncryptedMessage', 'message' => {}
+    }
+
+    expect { described_class.perform_now(channel.id, stub) }.not_to(change { channel.inbox.messages.count })
+  end
+
   it 're-checks freshness on execution and routes an echo that crossed 10m in queue to HistoryImportService as resolved' do
     channel = create(:channel_whatsapp_web)
     channel.update!(created_at: 2.days.ago)

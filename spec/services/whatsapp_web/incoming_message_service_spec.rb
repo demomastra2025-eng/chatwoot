@@ -43,6 +43,19 @@ RSpec.describe WhatsappWeb::IncomingMessageService do
       create(:message, account: inbox.account, inbox: inbox, conversation: conversation, source_id: 'ORIGINAL_MESSAGE_ID')
     end
 
+    it 'rejects an encrypted edit passed directly from an old queue entry' do
+      record = base_payload.deep_merge(key: { fromMe: true })
+      record[:message] = {
+        deviceSentMessage: { message: { secretEncryptedMessage: { secretEncType: 'MESSAGE_EDIT', encPayload: 'raw-edit' } } }
+      }
+
+      expect do
+        described_class.new(inbox: inbox, params: record, outgoing_echo: true).perform
+      end.not_to(change { inbox.messages.count })
+
+      expect(inbox.messages.exists?(source_id: 'REPLY_MESSAGE_ID')).to be(false)
+    end
+
     it 'maps top-level contextInfo replies to in_reply_to' do
       described_class.new(inbox: inbox, params: base_payload.deep_merge(contextInfo: { stanzaId: 'ORIGINAL_MESSAGE_ID' })).perform
 

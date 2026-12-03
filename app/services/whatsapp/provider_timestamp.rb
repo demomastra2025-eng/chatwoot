@@ -4,14 +4,16 @@ class Whatsapp::ProviderTimestamp
 
   class << self
     def normalize(value, now: Time.current)
+      milliseconds(value, now: now)&.div(1000)
+    end
+
+    def milliseconds(value, now: Time.current)
       raw_value = extract_raw_value(value)
       return unless raw_value&.match?(/\A\d+\z/)
 
       timestamp = raw_value.to_i
-      timestamp /= 1000 if timestamp >= MILLISECOND_THRESHOLD
-      return unless timestamp.between?(MINIMUM_TIMESTAMP, now.to_i + 1.day.to_i)
-
-      timestamp
+      timestamp *= 1000 if timestamp < MILLISECOND_THRESHOLD
+      timestamp if timestamp.div(1000).between?(MINIMUM_TIMESTAMP, now.to_i + 1.day.to_i)
     end
 
     def normalize_any(*values, now: Time.current)

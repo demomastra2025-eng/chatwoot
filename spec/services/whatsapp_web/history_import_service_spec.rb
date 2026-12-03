@@ -52,6 +52,25 @@ RSpec.describe WhatsappWeb::HistoryImportService do
     expect(message.content_attributes['imported_history']).to eq(true)
   end
 
+  it 'imports the original history record and skips both plaintext and raw encrypted edit records' do
+    key = { id: 'history-original', remoteJid: '15551234567@s.whatsapp.net', fromMe: true }
+    time = 1.hour.ago.to_i
+    original = { key: key, messageTimestamp: time, message: { conversation: 'Stored original' } }
+    plaintext = {
+      key: key.merge(id: 'plain-history-edit'), messageTimestamp: time + 1,
+      message: { protocolMessage: { type: 14, key: key, editedMessage: { conversation: 'Legacy edit control' } } }
+    }
+    encrypted = {
+      key: key.merge(id: 'encrypted-history-edit'), messageTimestamp: time + 2, messageType: 'secretEncryptedMessage',
+      message: { secretEncryptedMessage: { secretEncType: 2, targetMessageKey: key, encPayload: 'synthetic' } }
+    }
+
+    result = described_class.new(channel: channel, records: [encrypted, plaintext, original]).perform
+
+    expect(result).to eq(messages_imported: 1, contacts_touched: 1)
+    expect(channel.inbox.messages.pluck(:source_id, :content)).to eq([['history-original', 'Stored original']])
+  end
+
   it 'keeps imports idempotent when the same provider message appears multiple times' do
     result = described_class.new(
       channel: channel,

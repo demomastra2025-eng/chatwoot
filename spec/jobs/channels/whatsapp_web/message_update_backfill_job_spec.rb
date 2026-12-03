@@ -65,6 +65,32 @@ RSpec.describe Channels::WhatsappWeb::MessageUpdateBackfillJob do
     expect(message.status).to eq('read')
   end
 
+  it 'discards a fetched encrypted edit without creating an outgoing stub or retrying' do
+    encrypted_record = {
+      key: { id: 'legacy-edit-event', remoteJid: '15551234567@s.whatsapp.net', fromMe: true },
+      messageTimestamp: Time.current.to_i,
+      message: { secretEncryptedMessage: { secretEncType: 2, targetMessageKey: { id: 'original' }, encPayload: 'synthetic' } }
+    }
+    expect(provider_service).to receive(:fetch_message_by_source_id).and_return(encrypted_record)
+
+    expect do
+      described_class.perform_now(channel.id, { 'keyId' => 'legacy-edit-event', 'fromMe' => true, 'status' => 'DELIVERY_ACK' })
+    end.not_to have_enqueued_job(described_class)
+    expect(channel.inbox.messages).to be_empty
+  end
+
+  it 'ignores an edit record already carried by an old queued update' do
+    expect(provider_service).not_to receive(:fetch_message_by_source_id)
+    update = {
+      'keyId' => 'original', 'fromMe' => true, 'status' => 'SERVER_ACK',
+      'message' => { 'editedMessage' => { 'message' => { 'conversation' => 'New text' } } }
+    }
+
+    described_class.perform_now(channel.id, update)
+
+    expect(channel.inbox.messages).to be_empty
+  end
+
   it 'retries a bounded number of times when the provider record is still unavailable' do
     allow(provider_service).to receive(:fetch_message_by_source_id).and_return(nil)
 
