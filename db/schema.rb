@@ -446,7 +446,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.index ["account_id"], name: "index_billing_account_workspaces_on_account_id"
     t.index ["billing_account_id"], name: "index_billing_account_workspaces_on_billing_account_id"
     t.check_constraint "foundation_state::text = 'legacy_pending'::text OR starts_at IS NOT NULL AND (detached_at IS NULL OR detached_at > starts_at)", name: "chk_billing_workspaces_known_interval"
-    t.check_constraint "foundation_state::text = ANY (ARRAY['ready'::character varying::text, 'legacy_pending'::character varying::text])", name: "chk_billing_account_workspaces_foundation_state"
+    t.check_constraint "foundation_state::text = ANY (ARRAY['ready'::character varying, 'legacy_pending'::character varying]::text[])", name: "chk_billing_account_workspaces_foundation_state"
     t.check_constraint "status::text = 'active'::text AND detached_at IS NULL OR status::text = 'detached'::text AND detached_at IS NOT NULL", name: "chk_billing_workspaces_detached_at"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'detached'::character varying::text])", name: "chk_billing_workspaces_status"
     t.exclusion_constraint "account_id WITH =, tsrange(starts_at, detached_at, '[)'::text) WITH &&", where: "(foundation_state)::text = 'ready'::text", using: :gist, name: "excl_billing_workspace_intervals"
@@ -470,7 +470,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.index ["status"], name: "index_billing_accounts_on_status"
     t.check_constraint "default_currency::text ~ '^[A-Z]{3}$'::text", name: "chk_billing_accounts_currency"
     t.check_constraint "foundation_state::text = 'legacy_pending'::text OR (organization_id IS NULL) <> (standalone_account_id IS NULL) AND default_currency::text = 'KZT'::text", name: "chk_billing_accounts_explicit_owner"
-    t.check_constraint "foundation_state::text = ANY (ARRAY['ready'::character varying::text, 'legacy_pending'::character varying::text])", name: "chk_billing_accounts_foundation_state"
+    t.check_constraint "foundation_state::text = ANY (ARRAY['ready'::character varying, 'legacy_pending'::character varying]::text[])", name: "chk_billing_accounts_foundation_state"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'past_due'::character varying::text, 'suspended'::character varying::text, 'closed'::character varying::text])", name: "chk_billing_accounts_status"
   end
 
@@ -636,7 +636,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.index ["provider", "external_id"], name: "idx_billing_subscriptions_provider_external", unique: true, where: "(external_id IS NOT NULL)"
     t.check_constraint "current_period_starts_at IS NULL OR current_period_ends_at IS NULL OR current_period_ends_at > current_period_starts_at", name: "chk_billing_subscriptions_period"
     t.check_constraint "foundation_state::text = 'legacy_pending'::text OR billing_plan_id IS NULL AND billing_plan_price_id IS NULL AND jsonb_typeof(plan_snapshot) = 'object'::text AND jsonb_typeof(price_snapshot) = 'object'::text AND plan_snapshot @> '{\"source\": \"account_plans\", \"schema_version\": 1}'::jsonb AND price_snapshot @> '{\"source\": \"account_plans\", \"currency\": \"KZT\", \"schema_version\": 1}'::jsonb AND plan_snapshot ?& ARRAY['catalog_version'::text, 'tariff'::text, 'modules'::text, 'features'::text, 'limits'::text, 'limit_sources'::text] AND price_snapshot ?& ARRAY['catalog_version'::text, 'tariff'::text, 'pricing'::text] AND (plan_snapshot -> 'catalog_version'::text) = (price_snapshot -> 'catalog_version'::text) AND (plan_snapshot -> 'tariff'::text) = (price_snapshot -> 'tariff'::text) AND jsonb_typeof(plan_snapshot -> 'limits'::text) = 'object'::text AND jsonb_typeof(plan_snapshot -> 'limit_sources'::text) = 'object'::text AND jsonb_typeof(price_snapshot -> 'pricing'::text) = 'object'::text", name: "chk_billing_subscriptions_snapshot_contract"
-    t.check_constraint "foundation_state::text = ANY (ARRAY['ready'::character varying::text, 'legacy_pending'::character varying::text])", name: "chk_billing_subscriptions_foundation_state"
+    t.check_constraint "foundation_state::text = ANY (ARRAY['ready'::character varying, 'legacy_pending'::character varying]::text[])", name: "chk_billing_subscriptions_foundation_state"
     t.check_constraint "status::text = ANY (ARRAY['incomplete'::character varying::text, 'trialing'::character varying::text, 'active'::character varying::text, 'past_due'::character varying::text, 'grace_period'::character varying::text, 'suspended'::character varying::text, 'canceled'::character varying::text])", name: "chk_billing_subscriptions_status"
   end
 
@@ -677,7 +677,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.datetime "updated_at", null: false
     t.index ["account_id", "kind", "subject_id"], name: "idx_billing_usage_projection_subject", unique: true
     t.index ["account_id"], name: "index_billing_usage_projections_on_account_id"
-    t.check_constraint "(kind::text = ANY (ARRAY['contact'::character varying::text, 'call'::character varying::text])) AND subject_id > 0 AND version > 0", name: "chk_billing_usage_projection_identity"
+    t.check_constraint "(kind::text = ANY (ARRAY['contact'::character varying, 'call'::character varying]::text[])) AND subject_id > 0 AND version > 0", name: "chk_billing_usage_projection_identity"
     t.check_constraint "(retired_at IS NULL) = (retired_into_id IS NULL)", name: "chk_billing_usage_projection_retirement"
     t.check_constraint "jsonb_typeof(sources) = 'object'::text AND jsonb_typeof(allocations) = 'object'::text AND jsonb_typeof(window_sources) = 'array'::text", name: "chk_billing_usage_projection_payload"
   end
@@ -5005,10 +5005,10 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   add_foreign_key "telephony_agent_bindings", "users"
   add_foreign_key "telephony_ai_voice_fish_voices", "accounts", on_delete: :cascade
   add_foreign_key "telephony_ai_voice_fish_voices", "users", column: "created_by_id", on_delete: :nullify
-  add_foreign_key "telephony_autodialer_attempts", "accounts", on_delete: :cascade
-  add_foreign_key "telephony_autodialer_callback_receipts", "telephony_autodialer_attempts", column: "attempt_id", on_delete: :cascade
-  add_foreign_key "telephony_autodialer_clips", "accounts", on_delete: :cascade
-  add_foreign_key "telephony_autodialer_settings", "accounts", on_delete: :cascade
+  add_foreign_key "telephony_autodialer_attempts", "accounts", on_delete: :cascade, validate: false
+  add_foreign_key "telephony_autodialer_callback_receipts", "telephony_autodialer_attempts", column: "attempt_id", on_delete: :cascade, validate: false
+  add_foreign_key "telephony_autodialer_clips", "accounts", on_delete: :cascade, validate: false
+  add_foreign_key "telephony_autodialer_settings", "accounts", on_delete: :cascade, validate: false
   add_foreign_key "telephony_call_sessions", "accounts"
   add_foreign_key "telephony_call_sessions", "contacts"
   add_foreign_key "telephony_call_sessions", "conversations", on_delete: :nullify

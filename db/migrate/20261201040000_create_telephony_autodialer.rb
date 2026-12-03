@@ -4,13 +4,14 @@ class CreateTelephonyAutodialer < ActiveRecord::Migration[7.2]
     create_attempts
     create_callback_receipts
     create_clips
+    add_autodialer_foreign_keys
   end
 
   private
 
   def create_settings
     create_table :telephony_autodialer_settings do |t|
-      t.references :account, null: false, foreign_key: { on_delete: :cascade }, index: { unique: true }
+      t.references :account, null: false, index: { unique: true }
       t.boolean :enabled, null: false, default: false
       t.integer :lead_minutes, null: false, default: 120
       t.integer :retry_delay_minutes, null: false, default: 15
@@ -32,7 +33,7 @@ class CreateTelephonyAutodialer < ActiveRecord::Migration[7.2]
   def create_attempts
     create_table :telephony_autodialer_attempts do |t|
       # Keep the original visit and recipient IDs even if the source records are deleted.
-      t.references :account, null: false, foreign_key: { on_delete: :cascade }, index: false
+      t.references :account, null: false, index: false
       t.bigint :appointment_id, null: false
       t.bigint :contact_id
       t.bigint :conversation_id
@@ -68,7 +69,7 @@ class CreateTelephonyAutodialer < ActiveRecord::Migration[7.2]
 
   def create_callback_receipts
     create_table :telephony_autodialer_callback_receipts do |t|
-      t.references :attempt, null: false, index: true, foreign_key: { to_table: :telephony_autodialer_attempts, on_delete: :cascade }
+      t.references :attempt, null: false, index: true
       t.string :event_id, limit: 128, null: false
       t.string :body_sha256, limit: 64, null: false
       t.string :result, null: false
@@ -79,7 +80,7 @@ class CreateTelephonyAutodialer < ActiveRecord::Migration[7.2]
 
   def create_clips
     create_table :telephony_autodialer_clips do |t|
-      t.references :account, null: false, foreign_key: { on_delete: :cascade }, index: false
+      t.references :account, null: false, index: false
       t.string :language, limit: 2, null: false
       t.string :input_sha256, limit: 64, null: false
       t.string :sha256, limit: 64
@@ -87,5 +88,13 @@ class CreateTelephonyAutodialer < ActiveRecord::Migration[7.2]
       t.timestamps
       t.index [:account_id, :input_sha256], unique: true
     end
+  end
+
+  def add_autodialer_foreign_keys
+    add_foreign_key :telephony_autodialer_settings, :accounts, on_delete: :cascade, validate: false
+    add_foreign_key :telephony_autodialer_attempts, :accounts, on_delete: :cascade, validate: false
+    add_foreign_key :telephony_autodialer_callback_receipts, :telephony_autodialer_attempts,
+                    column: :attempt_id, on_delete: :cascade, validate: false
+    add_foreign_key :telephony_autodialer_clips, :accounts, on_delete: :cascade, validate: false
   end
 end

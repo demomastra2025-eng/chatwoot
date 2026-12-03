@@ -2,14 +2,15 @@ class Telephony::Autodialer::Eligibility
   WA_CHANNELS = %w[Channel::Whatsapp Channel::WhatsappWeb].freeze
   WA_IN_FLIGHT = %w[materialized provider_unknown retry_scheduled].freeze
   WA_DECISIONS = %w[confirmed declined reschedule_requested].freeze
-  NORMALIZED_CONTENT_ATTRIBUTES_SQL = <<~SQL.squish.freeze
-    (CASE
-      WHEN messages.content_attributes IS NULL THEN '{}'::jsonb
-      WHEN json_typeof(messages.content_attributes) = 'object' THEN messages.content_attributes::jsonb
-      WHEN json_typeof(messages.content_attributes) = 'string'
-        AND (messages.content_attributes #>> '{}') IS JSON OBJECT
-        THEN (messages.content_attributes #>> '{}')::jsonb
-      ELSE '{}'::jsonb
+  IN_REPLY_TO_SQL = <<~SQL.squish.freeze
+    (CASE json_typeof(messages.content_attributes)
+      WHEN 'object' THEN messages.content_attributes ->> 'in_reply_to'
+      WHEN 'string' THEN CASE
+        WHEN (messages.content_attributes #>> '{}') IS JSON OBJECT
+          THEN (messages.content_attributes #>> '{}')::json ->> 'in_reply_to'
+        ELSE NULL
+      END
+      ELSE NULL
     END)
   SQL
 
@@ -138,9 +139,8 @@ class Telephony::Autodialer::Eligibility
                                       .pluck(:id, :conversation_id).transpose
     return false if sent_ids.blank?
 
-    attributes = NORMALIZED_CONTENT_ATTRIBUTES_SQL
     messages.incoming.where(sender_type: 'Contact', conversation_id: conversations)
-            .exists?(["#{attributes} ->> 'in_reply_to' IN (?)", sent_ids.map(&:to_s)])
+            .exists?(["#{IN_REPLY_TO_SQL} IN (?)", sent_ids.map(&:to_s)])
   end
 
   def related_requests
