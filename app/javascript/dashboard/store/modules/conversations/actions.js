@@ -10,6 +10,7 @@ import {
   hasNewerIncomingMessageSinceBaseline,
   hasPersistedServerMessageId,
   isStaleConversationSnapshot,
+  isTemporaryClientMessage,
   recordInFlightReconcileEvent,
   releaseReconcileInFlightBuffer,
   resolveInFlightMessageReplay,
@@ -323,15 +324,9 @@ const UNSETTLED_OUTGOING_STATUSES = new Set([
   MESSAGE_STATUS.DELIVERED,
 ]);
 
-const hasPersistedNumericMessageId = message =>
-  message?.id !== undefined &&
-  message?.id !== null &&
-  message?.id !== '' &&
-  Number.isFinite(Number(message.id));
-
 const lastPersistedMessageId = (messages = []) => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (hasPersistedNumericMessageId(messages[index])) {
+    if (hasPersistedServerMessageId(messages[index])) {
       return messages[index].id;
     }
   }
@@ -339,7 +334,7 @@ const lastPersistedMessageId = (messages = []) => {
 };
 
 const isUnsettledOutgoingMessage = message =>
-  hasPersistedNumericMessageId(message) &&
+  hasPersistedServerMessageId(message) &&
   [MESSAGE_TYPE.OUTGOING, MESSAGE_TYPE.TEMPLATE].includes(
     Number(message?.message_type)
   ) &&
@@ -1518,16 +1513,25 @@ const actions = {
     const initialMessages = [...(selectedChat.messages || [])];
     const initialLoadedIdSet = new Set(
       initialMessages
-        .filter(hasPersistedNumericMessageId)
+        .filter(hasPersistedServerMessageId)
         .map(msg => String(msg.id))
     );
     const initialUnsettledOutgoing = initialMessages.filter(
       isUnsettledOutgoingMessage
     );
-    const storedCursor =
+    const rawStoredCursor =
       syncConversationsMessages[syncKey] ??
       syncConversationsMessages[conversationId] ??
       null;
+    const storedCursor =
+      rawStoredCursor !== null &&
+      !initialMessages.some(
+        msg =>
+          isTemporaryClientMessage(msg) &&
+          String(msg.id).trim() === String(rawStoredCursor).trim()
+      )
+        ? rawStoredCursor
+        : null;
     let afterCursor =
       storedCursor ?? lastPersistedMessageId(initialMessages) ?? undefined;
     const reconciledIds = new Set();
@@ -1654,7 +1658,7 @@ const actions = {
         const nextAnchorIds = allKnownMessages
           .filter(
             msg =>
-              hasPersistedNumericMessageId(msg) &&
+              hasPersistedServerMessageId(msg) &&
               Number(msg.id) > lastUnsettledNumericId
           )
           .map(msg => Number(msg.id))

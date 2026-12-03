@@ -106,6 +106,54 @@ describe('Conversation Helpers', () => {
       ).toBe(-1);
     });
 
+    it('restricts text-fallback matching strictly to temporary rows so a retrying persisted message 1001 is never overwritten by 1002 without echo_id', () => {
+      const persistedRetrying = {
+        id: 1001,
+        conversation_id: 100,
+        message_type: 1,
+        content: 'Same text',
+        status: 'progress',
+        created_at: 1796315000,
+      };
+      const numericTemporary = {
+        id: '222222224222',
+        echo_id: '222222224222',
+        conversation_id: 100,
+        message_type: 1,
+        content: 'Same text',
+        status: 'progress',
+        created_at: 1796315000,
+      };
+      const incomingWithoutEcho = {
+        id: 1002,
+        conversation_id: 100,
+        message_type: 1,
+        content: 'Same text',
+        status: 'sent',
+        created_at: 1796315002,
+      };
+
+      expect(
+        isStalePendingMessageMatch(persistedRetrying, incomingWithoutEcho)
+      ).toBe(false);
+      expect(
+        findPendingMessageIndex(
+          { messages: [persistedRetrying] },
+          incomingWithoutEcho
+        )
+      ).toBe(-1);
+
+      expect(
+        isStalePendingMessageMatch(numericTemporary, incomingWithoutEcho)
+      ).toBe(true);
+      expect(
+        findPendingMessageIndex(
+          { messages: [numericTemporary] },
+          incomingWithoutEcho
+        )
+      ).toBe(0);
+    });
+
     it('collapses a stale pending row sharing the matched server row echo_id on partial server-ID-only updates', () => {
       const chat = {
         messages: [

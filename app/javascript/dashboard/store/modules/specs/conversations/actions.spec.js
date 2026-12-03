@@ -2735,6 +2735,446 @@ describe('#deleteMessage', () => {
         threadCreateSpy.mockRestore();
       }
     });
+
+    it('uses server ID 1000 (never temporary numeric echo_id 222222224222) as reconnect cursor and reconciles 1001/sent cleanly', async () => {
+      const serverMsg1000 = {
+        id: 1000,
+        conversation_id: 29999,
+        inbox_id: 199,
+        content: 'Previous persisted message',
+        message_type: 1,
+        status: 'read',
+        created_at: 1796316000,
+      };
+      const localFailedNumericEcho = {
+        id: '222222224222',
+        echo_id: '222222224222',
+        conversation_id: 29999,
+        communicationThreadId: 14581,
+        inbox_id: 199,
+        content: 'Lost HTTP response message',
+        message_type: 1,
+        status: 'failed',
+        created_at: 1796316010,
+      };
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [serverMsg1000, localFailedNumericEcho],
+            last_non_activity_message: localFailedNumericEcho,
+          },
+        ],
+        syncConversationsMessages: {},
+        attachments: {},
+      };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+      const localDispatch = vi.fn().mockResolvedValue();
+
+      const messagesSpy = vi
+        .spyOn(CommunicationThreadApi, 'messages')
+        .mockResolvedValueOnce({
+          data: {
+            meta: {
+              channels: state.allConversations[0].channels,
+            },
+            payload: [
+              {
+                id: 1001,
+                conversation_id: 29999,
+                inbox_id: 199,
+                content: 'Lost HTTP response message',
+                message_type: 1,
+                status: 'sent',
+                additional_attributes: { echo_id: '222222224222' },
+                created_at: 1796316011,
+              },
+            ],
+          },
+        });
+
+      try {
+        await actions.setConversationLastMessageId(
+          { commit: localCommit, state },
+          { conversationId: 14581, conversationType: 'communication_thread' }
+        );
+        expect(
+          state.syncConversationsMessages['communication_thread:14581']
+        ).toBe(1000);
+
+        await actions.syncActiveConversationMessages(
+          {
+            commit: localCommit,
+            dispatch: localDispatch,
+            state,
+            rootState: {},
+          },
+          { conversationId: 14581, conversationType: 'communication_thread' }
+        );
+
+        expect(messagesSpy).toHaveBeenCalledTimes(1);
+        expect(messagesSpy).toHaveBeenCalledWith(14581, {
+          after: 1000,
+          include_history: true,
+        });
+        expect(state.allConversations[0].messages).toHaveLength(2);
+        expect(state.allConversations[0].messages.map(m => m.id)).toEqual([
+          1000, 1001,
+        ]);
+        expect(state.allConversations[0].messages[1]).toMatchObject({
+          id: 1001,
+          status: 'sent',
+          additional_attributes: { echo_id: '222222224222' },
+        });
+      } finally {
+        messagesSpy.mockRestore();
+      }
+    });
+
+    it('ignores a stale numeric temporary echo_id stored cursor and still fetches after=1000 on reconnect', async () => {
+      const serverMsg1000 = {
+        id: 1000,
+        conversation_id: 29999,
+        inbox_id: 199,
+        content: 'Persisted',
+        message_type: 1,
+        status: 'read',
+        created_at: 1796316000,
+      };
+      const pendingNumericEcho = {
+        id: '222222224222',
+        echo_id: '222222224222',
+        conversation_id: 29999,
+        inbox_id: 199,
+        content: 'Still in progress locally',
+        message_type: 1,
+        status: 'progress',
+        created_at: 1796316010,
+      };
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [serverMsg1000, pendingNumericEcho],
+          },
+        ],
+        syncConversationsMessages: {
+          'communication_thread:14581': '222222224222',
+        },
+        attachments: {},
+      };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+      const localDispatch = vi.fn().mockResolvedValue();
+
+      const messagesSpy = vi
+        .spyOn(CommunicationThreadApi, 'messages')
+        .mockResolvedValueOnce({
+          data: {
+            meta: { channels: state.allConversations[0].channels },
+            payload: [
+              {
+                id: 1001,
+                conversation_id: 29999,
+                inbox_id: 199,
+                content: 'Still in progress locally',
+                message_type: 1,
+                status: 'sent',
+                additional_attributes: { echo_id: '222222224222' },
+                created_at: 1796316011,
+              },
+            ],
+          },
+        });
+
+      try {
+        await actions.syncActiveConversationMessages(
+          {
+            commit: localCommit,
+            dispatch: localDispatch,
+            state,
+            rootState: {},
+          },
+          { conversationId: 14581, conversationType: 'communication_thread' }
+        );
+
+        expect(messagesSpy).toHaveBeenCalledTimes(1);
+        expect(messagesSpy).toHaveBeenCalledWith(14581, {
+          after: 1000,
+          include_history: true,
+        });
+        expect(state.allConversations[0].messages.map(m => m.id)).toEqual([
+          1000, 1001,
+        ]);
+      } finally {
+        messagesSpy.mockRestore();
+      }
+    });
+
+    it('adds attachment to open SharedFiles on idempotent HTTP 200 with delivered/read status while excluding failed', async () => {
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [],
+          },
+          {
+            id: 29999,
+            is_communication_thread: false,
+            messages: [],
+          },
+        ],
+        attachments: { 14581: [], 29999: [] },
+        attachmentTotals: { 14581: 0, 29999: 0 },
+      };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+
+      const threadCreateSpy = vi
+        .spyOn(CommunicationThreadApi, 'createMessage')
+        .mockResolvedValueOnce({
+          data: {
+            id: 1020,
+            conversation_id: 29999,
+            inbox_id: 199,
+            message_type: 1,
+            status: 'delivered',
+            additional_attributes: { echo_id: 'echo-att-delivered' },
+            created_at: 1796316100,
+            attachments: [
+              {
+                id: 901,
+                message_id: 1020,
+                file_type: 'image',
+                data_url: 'https://example.com/901.png',
+              },
+            ],
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 1021,
+            conversation_id: 29999,
+            inbox_id: 199,
+            message_type: 1,
+            status: 'read',
+            additional_attributes: { echo_id: 'echo-att-read' },
+            created_at: 1796316105,
+            attachments: [
+              {
+                id: 902,
+                message_id: 1021,
+                file_type: 'file',
+                data_url: 'https://example.com/902.pdf',
+              },
+            ],
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 1022,
+            conversation_id: 29999,
+            inbox_id: 199,
+            message_type: 1,
+            status: 'failed',
+            content_attributes: { external_error: 'Provider rejected' },
+            additional_attributes: { echo_id: 'echo-att-failed' },
+            created_at: 1796316110,
+            attachments: [
+              {
+                id: 903,
+                message_id: 1022,
+                file_type: 'file',
+                data_url: 'https://example.com/903.pdf',
+              },
+            ],
+          },
+        });
+
+      try {
+        await actions.sendMessageWithData(
+          { commit: localCommit, state },
+          {
+            id: 'echo-att-delivered',
+            echo_id: 'echo-att-delivered',
+            conversation_id: 29999,
+            communicationThreadId: 14581,
+            inbox_id: 199,
+            message_type: 1,
+            created_at: 1796316100,
+          }
+        );
+        await actions.sendMessageWithData(
+          { commit: localCommit, state },
+          {
+            id: 'echo-att-read',
+            echo_id: 'echo-att-read',
+            conversation_id: 29999,
+            communicationThreadId: 14581,
+            inbox_id: 199,
+            message_type: 1,
+            created_at: 1796316105,
+          }
+        );
+        await actions.sendMessageWithData(
+          { commit: localCommit, state },
+          {
+            id: 'echo-att-failed',
+            echo_id: 'echo-att-failed',
+            conversation_id: 29999,
+            communicationThreadId: 14581,
+            inbox_id: 199,
+            message_type: 1,
+            created_at: 1796316110,
+          }
+        );
+
+        expect(state.attachments[14581].map(item => item.id)).toEqual([
+          901, 902,
+        ]);
+        expect(state.attachmentTotals[14581]).toBe(2);
+        expect(state.attachments[29999].map(item => item.id)).toEqual([
+          901, 902,
+        ]);
+        expect(state.attachmentTotals[29999]).toBe(2);
+      } finally {
+        threadCreateSpy.mockRestore();
+      }
+    });
+
+    it('keeps persisted message 1001 intact during delivery retry when another message 1002 with the same text and no echo_id arrives', async () => {
+      const persistedFailed1001 = {
+        id: 1001,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'Same text',
+        message_type: 1,
+        status: 'failed',
+        content_attributes: { external_error: 'Temporary failure' },
+        created_at: 1796316200,
+      };
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [persistedFailed1001],
+            last_non_activity_message: persistedFailed1001,
+          },
+          {
+            id: 29999,
+            is_communication_thread: false,
+            messages: [persistedFailed1001],
+            last_non_activity_message: persistedFailed1001,
+          },
+        ],
+        attachments: {},
+      };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+
+      let resolveRetry;
+      const retrySpy = vi.spyOn(MessageApi, 'retry').mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveRetry = resolve;
+          })
+      );
+
+      try {
+        const retryPromise = actions.sendMessageWithData(
+          { commit: localCommit, state },
+          persistedFailed1001
+        );
+
+        await actions.addMessage(
+          { commit: localCommit, state, rootGetters: {} },
+          {
+            id: 1002,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Same text',
+            message_type: 1,
+            status: 'sent',
+            created_at: 1796316202,
+          }
+        );
+
+        expect(state.allConversations[0].messages.map(m => m.id)).toEqual([
+          1001, 1002,
+        ]);
+        expect(state.allConversations[0].messages[0].status).toBe('progress');
+        expect(state.allConversations[0].messages[1].status).toBe('sent');
+        expect(state.allConversations[1].messages.map(m => m.id)).toEqual([
+          1001, 1002,
+        ]);
+
+        resolveRetry({
+          data: {
+            ...persistedFailed1001,
+            status: 'sent',
+            content_attributes: {},
+          },
+        });
+        await retryPromise;
+
+        expect(state.allConversations[0].messages.map(m => m.id)).toEqual([
+          1001, 1002,
+        ]);
+        expect(state.allConversations[0].messages[0].status).toBe('sent');
+      } finally {
+        retrySpy.mockRestore();
+      }
+    });
   });
 });
 

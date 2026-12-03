@@ -3257,5 +3257,264 @@ describe('#mutations', () => {
         },
       });
     });
+
+    it('adds confirmed attachments for sent, delivered, and read statuses while excluding failed and progress', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [],
+          },
+        ],
+        attachments: { 14581: [], 29999: [] },
+        attachmentTotals: { 14581: 0, 29999: 0 },
+      };
+
+      const makeAttachmentMessage = (id, status, attachmentId) => ({
+        id,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        message_type: 1,
+        status,
+        created_at: 1796316000 + id,
+        attachments: [
+          {
+            id: attachmentId,
+            message_id: id,
+            file_type: 'file',
+            data_url: `https://example.com/file-${attachmentId}.pdf`,
+          },
+        ],
+      });
+
+      const failedMsg = makeAttachmentMessage(1010, 'failed', 501);
+      const progressMsg = makeAttachmentMessage(1011, 'progress', 502);
+      const deliveredMsg = makeAttachmentMessage(1012, 'delivered', 503);
+      const readMsg = makeAttachmentMessage(1013, 'read', 504);
+
+      [failedMsg, progressMsg, deliveredMsg, readMsg].forEach(msg => {
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: msg,
+        });
+        mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, msg);
+      });
+
+      expect(state.attachments[14581].map(item => item.id)).toEqual([503, 504]);
+      expect(state.attachmentTotals[14581]).toBe(2);
+      expect(state.attachments[29999].map(item => item.id)).toEqual([503, 504]);
+      expect(state.attachmentTotals[29999]).toBe(2);
+
+      mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, failedMsg);
+      expect(state.attachments[29999].map(item => item.id)).toEqual([503, 504]);
+
+      mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, deliveredMsg);
+      expect(state.attachments[29999].map(item => item.id)).toEqual([504]);
+      expect(state.attachmentTotals[29999]).toBe(1);
+    });
+
+    it('never lets incoming message 1002 with same text and no echo_id overwrite persisted message 1001 retrying in progress', () => {
+      const persistedRetrying = {
+        id: 1001,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'Duplicate text',
+        message_type: 1,
+        status: 'progress',
+        created_at: 1796315000,
+      };
+      const incomingSameText = {
+        id: 1002,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'Duplicate text',
+        message_type: 1,
+        status: 'sent',
+        created_at: 1796315002,
+      };
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [persistedRetrying],
+            last_non_activity_message: persistedRetrying,
+          },
+          {
+            id: 29999,
+            is_communication_thread: false,
+            messages: [persistedRetrying],
+            last_non_activity_message: persistedRetrying,
+          },
+        ],
+        attachments: {},
+      };
+
+      mutations[types.ADD_MESSAGE](state, incomingSameText);
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: incomingSameText,
+      });
+
+      expect(state.allConversations[0].messages.map(m => m.id)).toEqual([
+        1001, 1002,
+      ]);
+      expect(state.allConversations[1].messages.map(m => m.id)).toEqual([
+        1001, 1002,
+      ]);
+
+      mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+        id: 14581,
+        conversationType: 'communication_thread',
+        data: [incomingSameText],
+      });
+      expect(state.allConversations[0].messages.map(m => m.id)).toEqual([
+        1001, 1002,
+      ]);
+    });
+
+    it('merges read status and edited content order-independently across live mutations, history merge, and duplicate collapse', () => {
+      const readOldText = {
+        id: 1001,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        message_type: 1,
+        content: 'Old text',
+        status: 'read',
+        source_id: 'tg.1001',
+        content_attributes: {},
+        created_at: 1796310000,
+        updated_at: 1796310003,
+      };
+      const sentEditedText = {
+        id: 1001,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        message_type: 1,
+        content: 'Edited text',
+        status: 'sent',
+        source_id: 'tg.1001',
+        content_attributes: { edited: true },
+        created_at: 1796310000,
+        updated_at: 1796310002,
+      };
+
+      const makeThreadState = (initialMessages = []) => ({
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: initialMessages,
+            last_non_activity_message: initialMessages[0] || null,
+          },
+        ],
+        attachments: {},
+      });
+
+      const expectedMerged = {
+        id: 1001,
+        status: 'read',
+        content: 'Edited text',
+        source_id: 'tg.1001',
+        content_attributes: { edited: true },
+        updated_at: 1796310003,
+      };
+
+      // 1. Live mutations: [read, edit] and [edit, read]
+      [
+        [readOldText, sentEditedText],
+        [sentEditedText, readOldText],
+      ].forEach(([first, second]) => {
+        const state = makeThreadState();
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: first,
+        });
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: second,
+        });
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject(
+          expectedMerged
+        );
+        expect(
+          state.allConversations[0].last_non_activity_message
+        ).toMatchObject(expectedMerged);
+      });
+
+      // 2. History merge via SET_PREVIOUS_CONVERSATIONS: [read, edit] and [edit, read]
+      [
+        [readOldText, sentEditedText],
+        [sentEditedText, readOldText],
+      ].forEach(([existing, incoming]) => {
+        const state = makeThreadState([existing]);
+        mutations[types.SET_PREVIOUS_CONVERSATIONS](state, {
+          id: 14581,
+          conversationType: 'communication_thread',
+          data: [incoming],
+        });
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject(
+          expectedMerged
+        );
+        expect(
+          state.allConversations[0].last_non_activity_message
+        ).toMatchObject(expectedMerged);
+      });
+
+      // 3. Duplicate server rows already in chat.messages in both orders
+      [
+        [readOldText, sentEditedText],
+        [sentEditedText, readOldText],
+      ].forEach(duplicates => {
+        const state = makeThreadState(duplicates);
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            ...readOldText,
+            status: 'delivered',
+            updated_at: 1796310001,
+          },
+        });
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject(
+          expectedMerged
+        );
+      });
+    });
   });
 });

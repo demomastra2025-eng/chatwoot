@@ -103,6 +103,8 @@ export const isSameMessageByIdOrEchoId = (left, right) => {
 };
 
 export const isStalePendingMessageMatch = (pendingMessage, serverMessage) => {
+  if (!isTemporaryClientMessage(pendingMessage)) return false;
+  if (!hasPersistedServerMessageId(serverMessage)) return false;
   if (pendingMessage?.status !== MESSAGE_STATUS.PROGRESS) return false;
   if (!ACCEPTED_OUTGOING_STATUSES.has(serverMessage?.status)) return false;
   if (!isOutgoingTextMessage(pendingMessage)) return false;
@@ -449,12 +451,8 @@ export const getLastNonActivityMessage = (
       const candidateId = Number(candidate.id);
       const latestId = Number(latestMessage.id);
       const canCompareNumericIds =
-        candidate.id !== undefined &&
-        candidate.id !== null &&
-        latestMessage.id !== undefined &&
-        latestMessage.id !== null &&
-        Number.isFinite(candidateId) &&
-        Number.isFinite(latestId) &&
+        hasPersistedServerMessageId(candidate) &&
+        hasPersistedServerMessageId(latestMessage) &&
         candidateId !== latestId;
 
       if (canCompareNumericIds ? candidateId > latestId : true) {

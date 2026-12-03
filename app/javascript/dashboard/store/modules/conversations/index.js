@@ -265,29 +265,45 @@ const preserveProviderConfirmation = (
     currentUpdatedAt !== null &&
     incomingUpdatedAt !== null &&
     incomingUpdatedAt < currentUpdatedAt;
-  if (incomingOlderByTimestamp && !incomingDeleted) {
-    return {
-      ...incomingMessage,
-      ...currentMessage,
-    };
-  }
 
   const currentEdited = isEditedMessage(currentMessage);
   const incomingEdited = isEditedMessage(incomingMessage);
   const currentEditedAt = messageEditedTimestamp(currentMessage);
   const incomingEditedAt = messageEditedTimestamp(incomingMessage);
-  const keepEdited =
-    !incomingDeleted &&
-    currentEdited &&
-    (!incomingEdited ||
-      (currentEditedAt !== null &&
-        incomingEditedAt !== null &&
-        incomingEditedAt < currentEditedAt) ||
-      (!fromRealtimeOrSend &&
-        currentUpdatedAt !== null &&
-        incomingUpdatedAt === null &&
-        (incomingEditedAt === null ||
-          (currentEditedAt !== null && incomingEditedAt <= currentEditedAt))));
+
+  let keepEdited = false;
+  if (!incomingDeleted && currentEdited) {
+    if (!incomingEdited) {
+      keepEdited = true;
+    } else if (currentEditedAt !== null && incomingEditedAt !== null) {
+      if (incomingEditedAt !== currentEditedAt) {
+        keepEdited = incomingEditedAt < currentEditedAt;
+      } else {
+        keepEdited =
+          incomingOlderByTimestamp ||
+          (!fromRealtimeOrSend &&
+            currentUpdatedAt !== null &&
+            incomingUpdatedAt === null);
+      }
+    } else if (currentEditedAt !== null && incomingEditedAt === null) {
+      keepEdited =
+        currentUpdatedAt !== null && incomingUpdatedAt !== null
+          ? incomingUpdatedAt <= currentUpdatedAt
+          : true;
+    } else if (currentEditedAt === null && incomingEditedAt !== null) {
+      keepEdited = incomingOlderByTimestamp;
+    } else {
+      keepEdited =
+        incomingOlderByTimestamp ||
+        (!fromRealtimeOrSend &&
+          currentUpdatedAt !== null &&
+          incomingUpdatedAt === null);
+    }
+  }
+
+  const takeIncomingEdit = !incomingDeleted && incomingEdited && !keepEdited;
+  const keepOlderSnapshot =
+    incomingOlderByTimestamp && !incomingDeleted && !takeIncomingEdit;
 
   const currentSourceId = messageSourceId(currentMessage);
   const incomingSourceId = messageSourceId(incomingMessage);
@@ -311,8 +327,14 @@ const preserveProviderConfirmation = (
     keepFailed = !canLeaveFailed;
   }
 
+  const incomingFailedIsStale =
+    incomingMessage.status === MESSAGE_STATUS.FAILED &&
+    currentMessage.status !== MESSAGE_STATUS.FAILED &&
+    incomingOlderByTimestamp;
+
   const keepStatus =
     keepFailed ||
+    incomingFailedIsStale ||
     shouldPreserveConfirmedStatus(currentMessage, incomingMessage);
   const keepLateSendAttrs =
     keepSourceId &&
@@ -321,7 +343,13 @@ const preserveProviderConfirmation = (
       incomingMessage.status
     );
 
-  if (!keepDeleted && !keepEdited && !keepStatus && !keepSourceId) {
+  if (
+    !keepDeleted &&
+    !keepEdited &&
+    !keepOlderSnapshot &&
+    !keepStatus &&
+    !keepSourceId
+  ) {
     if (
       incomingDeleted &&
       !Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments') &&
@@ -332,20 +360,41 @@ const preserveProviderConfirmation = (
     return incomingMessage;
   }
 
-  const preserveContent = keepDeleted || keepEdited;
-  const preserveAttrs =
-    keepDeleted || keepEdited || keepStatus || keepLateSendAttrs;
-  const mergedContentAttributes =
-    preserveAttrs &&
-    (currentMessage.content_attributes ||
+  const preserveContent = keepDeleted || keepEdited || keepOlderSnapshot;
+  const preferCurrentAttrs =
+    keepDeleted ||
+    keepEdited ||
+    keepOlderSnapshot ||
+    keepFailed ||
+    keepLateSendAttrs;
+  const hasAnyContentAttributes = Boolean(
+    currentMessage.content_attributes ||
       incomingMessage.content_attributes ||
-      keepDeleted)
-      ? {
-          ...(incomingMessage.content_attributes || {}),
-          ...(currentMessage.content_attributes || {}),
-          ...(keepDeleted ? { deleted: true } : {}),
-        }
-      : undefined;
+      keepDeleted
+  );
+  let mergedContentAttributes;
+  if (hasAnyContentAttributes) {
+    if (takeIncomingEdit) {
+      mergedContentAttributes = {
+        ...(currentMessage.content_attributes || {}),
+        ...(incomingMessage.content_attributes || {}),
+        ...(keepFailed && currentMessage.content_attributes?.external_error
+          ? { external_error: currentMessage.content_attributes.external_error }
+          : {}),
+      };
+    } else if (preferCurrentAttrs) {
+      mergedContentAttributes = {
+        ...(incomingMessage.content_attributes || {}),
+        ...(currentMessage.content_attributes || {}),
+        ...(keepDeleted ? { deleted: true } : {}),
+      };
+    } else if (keepStatus) {
+      mergedContentAttributes = {
+        ...(currentMessage.content_attributes || {}),
+        ...(incomingMessage.content_attributes || {}),
+      };
+    }
+  }
 
   let deletedAttachmentsPatch = {};
   if (keepDeleted) {
@@ -358,9 +407,29 @@ const preserveProviderConfirmation = (
     }
   }
 
+  const keepCurrentUpdatedAt =
+    incomingOlderByTimestamp ||
+    ((keepEdited || keepDeleted) && incomingMessage.updated_at === undefined);
+  const keepCurrentUpdatedAtCamel =
+    incomingOlderByTimestamp ||
+    ((keepEdited || keepDeleted) && incomingMessage.updatedAt === undefined);
+
+  const baseMessage = keepOlderSnapshot
+    ? {
+        ...incomingMessage,
+        ...currentMessage,
+        ...(incomingSourceId && !currentSourceId
+          ? { source_id: incomingSourceId }
+          : {}),
+        ...(!keepStatus && incomingMessage.status
+          ? { status: incomingMessage.status }
+          : {}),
+      }
+    : incomingMessage;
+
   return {
-    ...incomingMessage,
-    ...(preserveContent
+    ...baseMessage,
+    ...(preserveContent && !keepOlderSnapshot
       ? {
           content: currentMessage.content,
           ...(currentMessage.content_type !== undefined
@@ -369,14 +438,10 @@ const preserveProviderConfirmation = (
           ...deletedAttachmentsPatch,
         }
       : {}),
-    ...(keepEdited &&
-    currentMessage.updated_at !== undefined &&
-    incomingMessage.updated_at === undefined
+    ...(keepCurrentUpdatedAt && currentMessage.updated_at !== undefined
       ? { updated_at: currentMessage.updated_at }
       : {}),
-    ...(keepEdited &&
-    currentMessage.updatedAt !== undefined &&
-    incomingMessage.updatedAt === undefined
+    ...(keepCurrentUpdatedAtCamel && currentMessage.updatedAt !== undefined
       ? { updatedAt: currentMessage.updatedAt }
       : {}),
     ...(keepStatus ? { status: currentMessage.status } : {}),
@@ -484,7 +549,10 @@ const adjustAttachmentTotal = (_state, id, delta) => {
 };
 
 const addAttachmentsForChat = (_state, id, message) => {
-  if (message.status !== MESSAGE_STATUS.SENT || !message.attachments?.length) {
+  if (
+    !PROVIDER_CONFIRMED_STATUSES.includes(message?.status) ||
+    !message?.attachments?.length
+  ) {
     return;
   }
 
@@ -1689,7 +1757,7 @@ export const mutations = {
   },
 
   [types.DELETE_CONVERSATION_ATTACHMENTS](_state, message) {
-    if (message.status !== MESSAGE_STATUS.SENT) return;
+    if (!PROVIDER_CONFIRMED_STATUSES.includes(message?.status)) return;
 
     const { conversation_id: id } = message;
     const existingAttachments = _state.attachments[id] || [];
@@ -1827,7 +1895,7 @@ export const mutations = {
         channel.disabled_reason = null;
       }
     }
-    addAttachmentsForChat(_state, chatId, message);
+    addAttachmentsForChat(_state, chatId, resolvedMessage);
     refreshCommunicationThreadReplyState(chat);
 
     if (
