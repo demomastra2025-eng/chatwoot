@@ -782,3 +782,8 @@
   value: 'https://us.cloud.langfuse.com'
   locked: false
 ## ---- End of LLM Observability ---- ##
+
+- name: MAILER_SENDER_ADDRESS
+  value: 'accounts@one-link.kz'
+  display_title: 'Mailer Sender Address'
+  description: 'Verified sender address used when MAILER_SENDER_EMAIL is unset'

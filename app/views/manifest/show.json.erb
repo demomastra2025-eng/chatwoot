@@ -1,6 +1,6 @@
 {
-  "name": "OneLink",
-  "short_name": "OneLink",
+  "name": <%= raw((GlobalConfig.get('INSTALLATION_NAME')['INSTALLATION_NAME'].presence || 'Customer Support').to_json) %>,
+  "short_name": <%= raw((GlobalConfig.get('INSTALLATION_NAME')['INSTALLATION_NAME'].presence || 'Customer Support').to_json) %>,
   "icons": [{
     "src": "\/android-icon-36x36.png",
     "sizes": "36x36",

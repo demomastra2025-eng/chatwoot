@@ -17,6 +17,8 @@ RSpec.describe Crm::Leadsquared::SetupService do
   end
 
   before do
+    allow(GlobalConfig).to receive(:get).and_call_original
+    allow(GlobalConfig).to receive(:get).with('BRAND_NAME').and_return('BRAND_NAME' => 'Example Service')
     account.enable_features('crm_integration')
     allow(Crm::Leadsquared::Api::BaseClient).to receive(:new).and_return(base_client)
     allow(Crm::Leadsquared::Api::ActivityClient).to receive(:new).and_return(activity_client)
@@ -26,11 +28,11 @@ RSpec.describe Crm::Leadsquared::SetupService do
   describe '#setup' do
     context 'when fetching activity types succeeds' do
       let(:started_type) do
-        { 'ActivityEventName' => 'Chatwoot Conversation Started', 'ActivityEvent' => 1001 }
+        { 'ActivityEventName' => 'Example Service Conversation Started', 'ActivityEvent' => 1001 }
       end
 
       let(:transcript_type) do
-        { 'ActivityEventName' => 'Chatwoot Conversation Transcript', 'ActivityEvent' => 1002 }
+        { 'ActivityEventName' => 'Example Service Conversation Transcript', 'ActivityEvent' => 1002 }
       end
 
       context 'when all required types exist' do
@@ -59,7 +61,7 @@ RSpec.describe Crm::Leadsquared::SetupService do
 
           allow(activity_client).to receive(:create_activity_type)
             .with(
-              name: 'Chatwoot Conversation Transcript',
+              name: 'Example Service Conversation Transcript',
               score: 0,
               direction: 0
             )
@@ -104,7 +106,7 @@ RSpec.describe Crm::Leadsquared::SetupService do
       required_types = service.send(:activity_types)
       conversation_type = required_types.find { |t| t[:setting_key] == 'conversation_activity_code' }
       expect(conversation_type).to include(
-        name: 'Chatwoot Conversation Started',
+        name: 'Example Service Conversation Started',
         score: 0,
         direction: 0,
         setting_key: 'conversation_activity_code'
@@ -115,7 +117,7 @@ RSpec.describe Crm::Leadsquared::SetupService do
       required_types = service.send(:activity_types)
       transcript_type = required_types.find { |t| t[:setting_key] == 'transcript_activity_code' }
       expect(transcript_type).to include(
-        name: 'Chatwoot Conversation Transcript',
+        name: 'Example Service Conversation Transcript',
         score: 0,
         direction: 0,
         setting_key: 'transcript_activity_code'

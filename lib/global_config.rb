@@ -20,6 +20,16 @@ class GlobalConfig
       load_from_cache(arg)
     end
 
+    def mailer_sender
+      return ENV['MAILER_SENDER_EMAIL'] if ENV.key?('MAILER_SENDER_EMAIL')
+
+      config = get('BRAND_NAME', 'MAILER_SENDER_ADDRESS')
+      address = config['MAILER_SENDER_ADDRESS'].presence
+      address ||= YAML.safe_load(Rails.root.join('config/installation_config.yml').read)
+                      .find { |entry| entry['name'] == 'MAILER_SENDER_ADDRESS' }.fetch('value')
+      Mail::Address.new(address).tap { |sender| sender.display_name = config['BRAND_NAME'].presence || 'Customer Support' }.format
+    end
+
     def clear_cache
       cached_keys = $alfred.with { |conn| conn.keys("#{VERSION}:#{KEY_PREFIX}:*") }
       (cached_keys || []).each do |cached_key|

@@ -1,13 +1,14 @@
+<% installation_title = GlobalConfig.get('INSTALLATION_NAME')['INSTALLATION_NAME'].presence || 'Customer Support' %>
 <!DOCTYPE html>
 <html lang="<%= I18n.locale %>">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title><%= content_for?(:title) ? "#{content_for(:title)} | OneLink" : 'OneLink' %></title>
-    <link rel="icon" href="/favicon.ico?v=onelink-brand">
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=onelink-brand">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=onelink-brand">
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=onelink-brand">
+    <title><%= content_for?(:title) ? "#{content_for(:title)} | #{installation_title}" : installation_title %></title>
+    <link rel="icon" href="/favicon.ico?v=brand">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=brand">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=brand">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=brand">
     <style>
       @font-face {
         font-family: "Geist";

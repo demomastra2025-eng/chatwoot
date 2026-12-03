@@ -1,10 +1,10 @@
 <p>Hello there,</p>
 
-<p>We've noticed that your Onelink account <strong>{{ meta.account_name }}</strong> has been inactive for some time. Because of this, it's scheduled for deletion on <strong>{{ meta.deletion_date }}</strong>.</p>
+<p>We've noticed that your {{ global_config.BRAND_NAME | default: 'Customer Support' | escape }} account <strong>{{ meta.account_name }}</strong> has been inactive for some time. Because of this, it's scheduled for deletion on <strong>{{ meta.deletion_date }}</strong>.</p>
 
 <p><strong>How do I keep my account?</strong></p>
 
-<p>Log in to your Onelink account before <strong>{{ meta.deletion_date }}</strong>. From your account settings, you can <a href="{{ action_url }}">cancel the deletion</a> and continue using your account.</p>
+<p>Log in to your {{ global_config.BRAND_NAME | default: 'Customer Support' | escape }} account before <strong>{{ meta.deletion_date }}</strong>. From your account settings, you can <a href="{{ action_url }}">cancel the deletion</a> and continue using your account.</p>
 
 <p><strong>What happens if I don't cancel?</strong></p>
 
@@ -14,7 +14,9 @@
 
 <p>To keep things secure and efficient, we regularly remove inactive accounts so our systems remain optimized for active teams.</p>
 
-<p>If you have any questions, feel free to reach us at <a href="mailto:hello@one-link.kz">hello@one-link.kz</a>.</p>
+{% if global_config.MAILER_SUPPORT_EMAIL != blank %}
+<p>If you have any questions, feel free to reach us at <a href="mailto:{{ global_config.MAILER_SUPPORT_EMAIL | escape }}">{{ global_config.MAILER_SUPPORT_EMAIL | escape }}</a>.</p>
+{% endif %}
 
-<p>— The Onelink Team</p>
+<p>— The {{ global_config.BRAND_NAME | default: 'Customer Support' | escape }} Team</p>
 

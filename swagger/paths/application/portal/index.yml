@@ -18,7 +18,7 @@ responses:
           payload:
             - id: 4
               color: "#1A1A1A"
-              custom_domain: "chatwoot.help"
+              custom_domain: "help.example.com"
               header_text: "Handbook"
               homepage_link: "https://one-link.kz"
               name: "Handbook"

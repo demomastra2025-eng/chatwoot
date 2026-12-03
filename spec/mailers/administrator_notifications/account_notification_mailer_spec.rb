@@ -3,9 +3,13 @@ require 'rails_helper'
 RSpec.describe AdministratorNotifications::AccountNotificationMailer do
   let(:account) { create(:account, name: 'Test Account') }
   let(:mailer) { described_class.with(account: account) }
+  let(:support_email) { 'help&care@example.test' }
   let(:class_instance) { described_class.new }
 
   before do
+    allow(GlobalConfig).to receive(:get).and_wrap_original do |original, *keys|
+      original.call(*keys).merge('BRAND_NAME' => 'Example Service', 'MAILER_SUPPORT_EMAIL' => support_email)
+    end
     allow(described_class).to receive(:new).and_return(class_instance)
     allow(class_instance).to receive(:smtp_config_set_or_development?).and_return(true)
     account.custom_attributes['marked_for_deletion_at'] = 7.days.from_now.iso8601
@@ -15,14 +19,28 @@ RSpec.describe AdministratorNotifications::AccountNotificationMailer do
   describe '#account_deletion_user_initiated' do
     it 'sets the correct subject for user-initiated deletion' do
       mail = mailer.account_deletion_user_initiated(account, 'manual_deletion')
-      expect(mail.subject).to eq('Your Onelink account deletion has been scheduled')
+      expect(mail.subject).to eq('Your Example Service account deletion has been scheduled')
     end
   end
 
   describe '#account_deletion_for_inactivity' do
+    it 'renders the explicitly configured support contact escaped' do
+      body = mailer.account_deletion_for_inactivity(account, 'Account Inactive').body.decoded
+      expect(body).to include('mailto:help&amp;care@example.test', '>help&amp;care@example.test</a>.')
+    end
+
+    context 'without a support contact' do
+      let(:support_email) { nil }
+
+      it 'omits the entire contact sentence' do
+        body = mailer.account_deletion_for_inactivity(account, 'Account Inactive').body.decoded
+        expect(body).not_to include('If you have any questions', 'reach us at', 'mailto:hello@', '<p>.</p>')
+      end
+    end
+
     it 'sets the correct subject for system-initiated deletion' do
       mail = mailer.account_deletion_for_inactivity(account, 'Account Inactive')
-      expect(mail.subject).to eq('Your Onelink account is scheduled for deletion due to inactivity')
+      expect(mail.subject).to eq('Your Example Service account is scheduled for deletion due to inactivity')
     end
   end
 

@@ -31,7 +31,7 @@ responses:
                 - code: "en"
                   articles_count: 32
                   categories_count: 9
-            custom_domain: "chatwoot.help"
+            custom_domain: "help.example.com"
             header_text: "Handbook"
             homepage_link: "https://one-link.kz"
             name: "Handbook"

@@ -2,10 +2,10 @@
 <!DOCTYPE html>
 <html class="w-full <%= auth_page_scrollable ? 'auth-page-scrollable' : 'h-full overflow-hidden' %>">
   <head>
-    <title>OneLink</title>
+    <title><%= GlobalConfig.get('INSTALLATION_NAME')['INSTALLATION_NAME'].presence || 'Customer Support' %></title>
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, user-scalable=0"/>
     <% if @global_config['DISPLAY_MANIFEST'] %>
-      <% installation_title = @global_config['INSTALLATION_NAME'].presence || 'OneLink' %>
+      <% installation_title = @global_config['INSTALLATION_NAME'].presence || 'Customer Support' %>
       <% meta_description = "#{installation_title} это решение для поддержки клиентов, которое помогает компаниям взаимодействовать с клиентами через Messenger, Twitter, Telegram и WhatsApp. Просто подключите свои каналы и общайтесь с клиентами из одного места. Легко добавляйте новых операторов в систему и поручайте им вести и решать вопросы клиентов. #{installation_title} кроме того, система предоставляет отчеты в режиме реального времени для оценки эффективности работы вашей команды, готовые шаблоны ответов для быстрого реагирования на часто задаваемые вопросы, а также личные заметки, позволяющие операторам обмениваться информацией между собой." %>
       <% raw_frontend_url = ENV.fetch('FRONTEND_URL', '').to_s.strip.chomp('/') %>
       <% og_base_url = raw_frontend_url.match?(%r{\Ahttps?://[^\s/]+\z}i) ? raw_frontend_url : nil %>
@@ -26,16 +26,16 @@
       <% if ENV['IOS_APP_IDENTIFIER'].present? %>
         <meta name="apple-itunes-app" content='app-id=<%= ENV['IOS_APP_IDENTIFIER'] %>'>
       <% end %>
-      <link rel="icon" href="/favicon.ico?v=onelink-brand">
-      <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=onelink-brand">
-      <link rel="shortcut icon" href="/favicon-32x32.png?v=onelink-brand">
-      <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=onelink-brand">
-      <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=onelink-brand">
+      <link rel="icon" href="/favicon.ico?v=brand">
+      <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=brand">
+      <link rel="shortcut icon" href="/favicon-32x32.png?v=brand">
+      <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=brand">
+      <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=brand">
       <link rel="manifest" href="/manifest.json">
     <% end %>
-    <link rel="icon" href="/favicon.ico?v=onelink-brand">
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=onelink-brand">
-    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=onelink-brand">
+    <link rel="icon" href="/favicon.ico?v=brand">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=brand">
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=brand">
     <%= csrf_meta_tags %>
     <script>
       window.onelinkConfig = {

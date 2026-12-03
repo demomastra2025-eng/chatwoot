@@ -20,7 +20,21 @@ export function useBranding() {
     return text.replace(/(?:OneLink|Chatwoot)/g, installationName);
   };
 
+  const interpolateBrand = (text, brandName) => {
+    if (!text) return text;
+    const config = globalConfig.value || {};
+    const brand =
+      brandName ||
+      config.brandName ||
+      config.installationName ||
+      'Customer Support';
+    return text.includes('{brand}')
+      ? text.replaceAll('{brand}', () => brand)
+      : replaceInstallationName(text);
+  };
+
   return {
+    interpolateBrand,
     replaceInstallationName,
   };
 }

@@ -3,7 +3,7 @@ require 'rails_helper'
 RSpec.describe Crm::Leadsquared::Mappers::ContactMapper do
   let(:account) { create(:account) }
   let(:contact) { create(:contact, account: account, name: '', last_name: '', country_code: '') }
-  let(:brand_name) { 'Test Brand' }
+  let(:brand_name) { 'Example Service' }
 
   before do
     allow(GlobalConfig).to receive(:get).with('BRAND_NAME').and_return({ 'BRAND_NAME' => brand_name })
@@ -27,7 +27,7 @@ RSpec.describe Crm::Leadsquared::Mappers::ContactMapper do
           'LastName' => 'Doe',
           'EmailAddress' => 'john@example.com',
           'Mobile' => '+1234567890',
-          'Source' => 'Test Brand'
+          'Source' => 'Example Service'
         )
       end
 

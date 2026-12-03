@@ -1,6 +1,5 @@
 <script>
 import { useBranding } from 'shared/composables/useBranding';
-
 const {
   LOGO_THUMBNAIL: logoThumbnail,
   BRAND_NAME: brandName,
@@ -15,10 +14,8 @@ export default {
     },
   },
   setup() {
-    const { replaceInstallationName } = useBranding();
-    return {
-      replaceInstallationName,
-    };
+    const { interpolateBrand } = useBranding();
+    return { interpolateBrand };
   },
   data() {
     return {
@@ -68,7 +65,12 @@ export default {
         :src="globalConfig.logoThumbnail"
       />
       <span>
-        {{ replaceInstallationName($t('POWERED_BY')) }}
+        {{
+          interpolateBrand(
+            $t('POWERED_BY', { brand: '{brand}' }),
+            globalConfig.brandName
+          )
+        }}
       </span>
     </a>
   </div>

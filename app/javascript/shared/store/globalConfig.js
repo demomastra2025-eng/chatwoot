@@ -56,6 +56,8 @@ const state = {
 export const getters = {
   get: $state => $state,
   isOnChatwootCloud: $state => $state.deploymentEnv === 'cloud',
+  // Legacy policy: controls promotion visibility and the default email setup hint.
+  // Changing this requires a separate capability setting and migration.
   isACustomBrandedInstance: $state => $state.installationName !== 'OneLink',
   isAChatwootInstance: $state => $state.installationName === 'OneLink',
 };

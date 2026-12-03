@@ -15,5 +15,5 @@
       "ERROR_MESSAGE": "Could not connect to Onelink Server, Please try again later"
     }
   },
-  "POWERED_BY": "Powered by OneLink"
+  "POWERED_BY": "Powered by {brand}"
 }

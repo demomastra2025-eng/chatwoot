@@ -2,7 +2,7 @@ require 'rails_helper'
 
 RSpec.describe Crm::Leadsquared::Mappers::ConversationMapper, locale: :en do
   let(:account) { create(:account) }
-  let(:inbox) { create(:inbox, account: account, name: 'Test Inbox', channel_type: 'Channel') }
+  let(:inbox) { create(:inbox, account: account, name: 'Test Inbox') }
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
   let(:user) { create(:user, name: 'John Doe') }
   let(:contact) { create(:contact, name: 'Jane Smith') }
@@ -33,7 +33,7 @@ RSpec.describe Crm::Leadsquared::Mappers::ConversationMapper, locale: :en do
   before do
     account.enable_features('crm_integration')
     allow(GlobalConfig).to receive(:get).and_call_original
-    allow(GlobalConfig).to receive(:get).with('BRAND_NAME').and_return({ 'BRAND_NAME' => 'TestBrand' })
+    allow(GlobalConfig).to receive(:get).with('BRAND_NAME').and_return({ 'BRAND_NAME' => 'Example Service' })
   end
 
   describe '.map_conversation_activity' do
@@ -41,11 +41,11 @@ RSpec.describe Crm::Leadsquared::Mappers::ConversationMapper, locale: :en do
       travel_to(Time.zone.parse('2024-01-01 10:00:00 UTC')) do
         result = described_class.map_conversation_activity(hook, conversation)
 
-        expect(result).to include('New conversation started on TestBrand')
+        expect(result).to include('New conversation started on Example Service')
         expect(result).to include('Channel: Test Inbox')
         expect(result).to include('Created: 2024-01-01 10:00:00')
         expect(result).to include("Conversation ID: #{conversation.display_id}")
-        expect(result).to include('View in TestBrand: http://')
+        expect(result).to include('View in Example Service: http://')
       end
     end
 
@@ -128,7 +128,7 @@ RSpec.describe Crm::Leadsquared::Mappers::ConversationMapper, locale: :en do
       it 'generates transcript with messages in reverse chronological order' do
         result = described_class.map_transcript_activity(hook, conversation)
 
-        expect(result).to include('Conversation Transcript from TestBrand')
+        expect(result).to include('Conversation Transcript from Example Service')
         expect(result).to include('Channel: Test Inbox')
 
         # Check that messages appear in reverse order (newest first)
@@ -264,7 +264,7 @@ RSpec.describe Crm::Leadsquared::Mappers::ConversationMapper, locale: :en do
 
         # Extract just the formatted messages part
         id = conversation.display_id
-        prefix = "Conversation Transcript from TestBrand\nChannel: Test Inbox\nConversation ID: #{id}\nView in TestBrand: "
+        prefix = "Conversation Transcript from Example Service\nChannel: Test Inbox\nConversation ID: #{id}\nView in Example Service: "
         formatted_messages = result.sub(prefix, '').sub(%r{http://.*}, '')
 
         # Check that it's under the limit (with some tolerance for the message format)
