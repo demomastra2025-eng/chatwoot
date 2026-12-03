@@ -9,7 +9,6 @@ class Conversations::PermissionFilterService
 
   def perform
     return conversations_for_captain_assistant if captain_assistant_actor?
-    return conversations if user_role == 'administrator'
 
     accessible_conversations
   end
@@ -28,6 +27,8 @@ class Conversations::PermissionFilterService
   end
 
   def accessible_conversations
+    return conversations if user_role == 'administrator'
+
     conversations.where(inbox: user.inboxes.where(account_id: account.id))
   end
 

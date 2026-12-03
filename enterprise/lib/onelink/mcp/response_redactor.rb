@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'csv'
+
 module Onelink::Mcp::ResponseRedactor
   FILTERED = '[FILTERED]'
   MAX_DEPTH = 12
@@ -22,6 +24,15 @@ module Onelink::Mcp::ResponseRedactor
   }ix
 
   module_function
+
+  def csv(value)
+    text = value.encoding == Encoding::BINARY ? value.dup.force_encoding(Encoding::UTF_8) : value.encode(Encoding::UTF_8)
+    raise Encoding::InvalidByteSequenceError, 'CSV response contains invalid UTF-8' unless text.valid_encoding?
+
+    CSV.generate(encoding: Encoding::UTF_8) do |output|
+      CSV.new(text).each { |row| output << row.map { |cell| call(cell) } }
+    end
+  end
 
   def call(value, depth: 0)
     return FILTERED if depth > MAX_DEPTH

@@ -17410,6 +17410,138 @@
         }
       }
     },
+    "/api/v1/accounts/{account_id}/telephony/calls/export": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/account_id"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "operationId": "export-call-transcripts",
+        "summary": "Export call transcripts and quality scores",
+        "description": "Export call sessions linked to conversations the caller can view in accessible inboxes in a voice-enabled workspace. Results include outcomes, topics, summaries, transcripts and stored quality checklists, ordered by start time and call ID.",
+        "security": [
+          {
+            "userApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Inclusive start time. Use YYYY-MM-DD or an ISO 8601 timestamp."
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Inclusive end time. Use YYYY-MM-DD to include the whole end day or use an ISO 8601 timestamp."
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "description": "Limit results to calls handled by this workspace user, as identified by the telephony records. Unknown or foreign user IDs return an empty list."
+          },
+          {
+            "in": "query",
+            "name": "inbox_id",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Limit results to this accessible inbox."
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "inbound",
+                "outbound"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact stored call session status, such as completed or missed."
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ],
+              "default": "json"
+            },
+            "description": "Use JSON for structured results or CSV for a download."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Call sessions that match the filters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "payload"
+                  ],
+                  "properties": {
+                    "payload": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/call_transcripts_export_row"
+                      }
+                    }
+                  }
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "description": "The final column, call_quality, contains a JSON object or is empty for an unevaluated call."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication failed or the caller lacks access to the workspace."
+          },
+          "403": {
+            "description": "Voice is disabled for this workspace."
+          },
+          "404": {
+            "description": "Workspace not found."
+          },
+          "422": {
+            "description": "The time range is missing or invalid, or the user ID is invalid."
+          }
+        }
+      }
+    },
     "/api/v1/accounts/{account_id}/reporting_events": {
       "parameters": [
         {
@@ -30959,6 +31091,176 @@
             "description": "Array of labels",
             "items": {
               "type": "string"
+            }
+          }
+        }
+      },
+      "call_transcripts_export_row": {
+        "type": "object",
+        "required": [
+          "call_id",
+          "external_call_ref",
+          "conversation_display_id",
+          "inbox_id",
+          "direction",
+          "status",
+          "started_at",
+          "duration_seconds",
+          "caller_number",
+          "callee_number",
+          "assignee_name",
+          "channels",
+          "outcome",
+          "topics",
+          "summary",
+          "transcript",
+          "call_quality"
+        ],
+        "properties": {
+          "call_id": {
+            "type": "integer"
+          },
+          "external_call_ref": {
+            "type": "string"
+          },
+          "conversation_display_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "inbox_id": {
+            "type": "integer"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "inbound",
+              "outbound"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "duration_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "caller_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callee_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "assignee_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transcript": {
+            "type": "string"
+          },
+          "call_quality": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Stored call evaluation and checklist. Returns null when no evaluation object exists.",
+            "properties": {
+              "score_pct": {
+                "type": "number"
+              },
+              "raw_score_pct": {
+                "type": "number"
+              },
+              "grade": {
+                "type": "string"
+              },
+              "red_flag": {
+                "type": "boolean"
+              },
+              "earned_points": {
+                "type": "number"
+              },
+              "applicable_points": {
+                "type": "number"
+              },
+              "passed_count": {
+                "type": "integer"
+              },
+              "applicable_count": {
+                "type": "integer"
+              },
+              "evaluated_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "missed_keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "choice": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "confidence": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
             }
           }
         }

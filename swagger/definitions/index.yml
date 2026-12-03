@@ -279,6 +279,8 @@ conversation_labels:
   $ref: ./resource/extension/conversation/labels.yml
 
 ## Report
+call_transcripts_export_row:
+  $ref: ./resource/reports/call_transcripts_export_row.yml
 ai_agents_classification_counts:
   $ref: ./resource/reports/ai_agents.yml#/ai_agents_classification_counts
 ai_agents_counts:

@@ -24,12 +24,11 @@ class Api::V1::Accounts::Telephony::CallsController < Api::V1::Accounts::Telepho
   end
 
   def export
-    relation = Current.account.telephony_call_sessions.where(inbox_id: Current.user.assigned_inboxes.select(:id))
     service = Telephony::CallTranscriptsExportService.new(
-      relation: relation, since: params.require(:since), until_at: params.require(:until),
-      filters: { inbox_id: params[:inbox_id], direction: params[:direction], status: params[:status] }
+      relation: export_call_relation, since: params.require(:since), until_at: params.require(:until),
+      filters: { inbox_id: params[:inbox_id], direction: params[:direction], status: params[:status], user_id: export_user_id }
     )
-    if params[:format] == 'csv'
+    if params[:format] == 'csv' || request.query_parameters['format'] == 'csv'
       send_data service.csv, type: 'text/csv; charset=utf-8', disposition: 'attachment', filename: 'call-transcripts.csv'
     else
       render json: { payload: service.rows }
@@ -124,6 +123,23 @@ class Api::V1::Accounts::Telephony::CallsController < Api::V1::Accounts::Telepho
   end
 
   private
+
+  def export_call_relation
+    account = Current.account
+    user = Current.user
+    conversations = Conversations::PermissionFilterService.new(account.conversations, user, account).perform
+    account.telephony_call_sessions.where(inbox_id: user.assigned_inboxes.select(:id), conversation_id: conversations.select(:id))
+  end
+
+  def export_user_id
+    return unless params.key?(:user_id)
+
+    raw_user_id = params[:user_id].to_s
+    user_id = raw_user_id.to_i if raw_user_id.match?(/\A[0-9]{1,10}\z/)
+    raise ArgumentError, 'user_id must be a positive 32-bit integer' unless user_id&.between?(1, 2_147_483_647)
+
+    user_id
+  end
 
   # The conversation (or every conversation of the communication thread) the
   # current user is allowed to see.

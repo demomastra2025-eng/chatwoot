@@ -2559,6 +2559,12 @@ x-scheduling-time-off-schema: &scheduling_time_off_schema
 
 ### Reports
 
+/api/v1/accounts/{account_id}/telephony/calls/export:
+  parameters:
+    - $ref: '#/components/parameters/account_id'
+  get:
+    $ref: ./application/reports/call_transcripts_export.yml
+
 # Account Reporting Events
 /api/v1/accounts/{account_id}/reporting_events:
   parameters:

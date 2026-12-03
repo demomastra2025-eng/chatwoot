@@ -1,0 +1,65 @@
+tags: [Reports]
+operationId: export-call-transcripts
+summary: Export call transcripts and quality scores
+description: >-
+  Export call sessions linked to conversations the caller can view in accessible inboxes in a voice-enabled workspace.
+  Results include outcomes, topics, summaries, transcripts and stored quality checklists, ordered by start time and call ID.
+security:
+  - userApiKey: []
+parameters:
+  - in: query
+    name: since
+    required: true
+    schema: { type: string }
+    description: Inclusive start time. Use YYYY-MM-DD or an ISO 8601 timestamp.
+  - in: query
+    name: until
+    required: true
+    schema: { type: string }
+    description: Inclusive end time. Use YYYY-MM-DD to include the whole end day or use an ISO 8601 timestamp.
+  - in: query
+    name: user_id
+    schema: { type: integer, format: int32, minimum: 1, maximum: 2147483647 }
+    description: >-
+      Limit results to calls handled by this workspace user, as identified by the telephony records.
+      Unknown or foreign user IDs return an empty list.
+  - in: query
+    name: inbox_id
+    schema: { type: integer }
+    description: Limit results to this accessible inbox.
+  - in: query
+    name: direction
+    schema: { type: string, enum: [inbound, outbound] }
+  - in: query
+    name: status
+    schema: { type: string }
+    description: Exact stored call session status, such as completed or missed.
+  - in: query
+    name: format
+    schema: { type: string, enum: [json, csv], default: json }
+    description: Use JSON for structured results or CSV for a download.
+responses:
+  '200':
+    description: Call sessions that match the filters.
+    content:
+      application/json:
+        schema:
+          type: object
+          required: [payload]
+          properties:
+            payload:
+              type: array
+              items:
+                $ref: '#/components/schemas/call_transcripts_export_row'
+      text/csv:
+        schema:
+          type: string
+          description: The final column, call_quality, contains a JSON object or is empty for an unevaluated call.
+  '401':
+    description: Authentication failed or the caller lacks access to the workspace.
+  '403':
+    description: Voice is disabled for this workspace.
+  '404':
+    description: Workspace not found.
+  '422':
+    description: The time range is missing or invalid, or the user ID is invalid.

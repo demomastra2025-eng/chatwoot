@@ -308,7 +308,7 @@ module Onelink
         normalized_arguments.delete(CONFIRM_ARGUMENT)
         relative_path = build_relative_path(operation, normalized_arguments)
         body_payload = request_body_payload(operation, normalized_arguments)
-        status, _headers, body = preserve_mini_profiler_current do
+        status, headers, body = preserve_mini_profiler_current do
           Rails.application.call(
             rack_env_for(
               relative_path,
@@ -318,10 +318,7 @@ module Onelink
             )
           )
         end
-        raw_body = collect_body(body)
-        parsed = parse_json(raw_body)
-        redacted_parsed = redact_value(parsed)
-        openapi_response(status: status, raw_body: raw_body, parsed: redacted_parsed)
+        openapi_response(status: status, raw_body: collect_body(body), content_type: Rack::Headers[headers]['content-type'])
       ensure
         body&.close if body.respond_to?(:close)
       end
@@ -433,19 +430,22 @@ module Onelink
         }
       end
 
-      def openapi_response(status:, raw_body:, parsed:)
+      def openapi_response(status:, raw_body:, content_type:)
+        csv = Rack::MediaType.type(content_type) == 'text/csv'
+        parsed = redact_value(parse_json(raw_body)) unless csv
         success = status.to_i.between?(200, 299)
         structured_content = structured_content_for(status: status, success: success, parsed: parsed)
         payload = {
-          content: [{ type: 'text', text: response_text(raw_body: raw_body, parsed: structured_content || parsed) }],
+          content: [{ type: 'text', text: response_text(raw_body: raw_body, parsed: structured_content || parsed, csv: csv) }],
           isError: !success
         }
         payload[:structuredContent] = structured_content unless structured_content.nil?
         payload
       end
 
-      def response_text(raw_body:, parsed:)
+      def response_text(raw_body:, parsed:, csv:)
         return JSON.pretty_generate(parsed) if parsed.present?
+        return Onelink::Mcp::ResponseRedactor.csv(raw_body) if csv
 
         redact_value(raw_body.to_s).to_s
       rescue JSON::GeneratorError

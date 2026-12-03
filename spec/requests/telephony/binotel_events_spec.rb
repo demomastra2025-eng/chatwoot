@@ -89,6 +89,30 @@ RSpec.describe 'Binotel events webhook', type: :request do
     )
   end
 
+  it 'exports the operator of an answered Binotel call in both unfiltered and user-filtered results' do
+    profile = create(:telephony_sip_profile, account: account, inbox: voice_inbox, provider_connection: provider_connection)
+    details = binotel_call_details.merge(
+      startTime: Time.zone.parse('2026-10-20 12:00').to_i, internalNumber: profile.internal_extension, disposition: 'ANSWER', billsec: 45
+    )
+
+    post_binotel_event(details)
+
+    expect(response).to have_http_status(:ok)
+    call = account.telephony_call_sessions.find_by!(provider_call_sid: details[:generalCallID])
+    expect(call.answered_at).to be_present
+    expect(call.metadata.dig('metadata', 'binotel_internal_number')).to eq(profile.internal_extension)
+
+    export_path = "/api/v1/accounts/#{account.id}/telephony/calls/export"
+    headers = { api_access_token: operator.access_token.token }
+    period = { since: '2026-10-20', until: '2026-10-20' }
+    [period, period.merge(user_id: profile.user_id)].each do |params|
+      get export_path, params: params, headers: headers
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload')).to contain_exactly(include('call_id' => call.id, 'assignee_name' => profile.user.name))
+    end
+  end
+
   it 'attaches the Binotel result to a matching native Janus call' do
     started_at = Time.zone.at(Time.current.to_i - 30)
     janus_call = create(
