@@ -25,6 +25,18 @@ RSpec.describe Channels::WhatsappWeb::OutgoingEchoJob do
     expect { described_class.perform_now(channel.id, stub) }.not_to(change { channel.inbox.messages.count })
   end
 
+  it 'enqueues a normalized edit with string keys' do
+    channel = create(:channel_whatsapp_web)
+    edit = {
+      'key' => { 'id' => 'original-id', 'remoteJid' => '15551234567@s.whatsapp.net', 'fromMe' => true },
+      'type' => 14, 'editedMessage' => { 'conversation' => 'Edited text' }, 'editId' => 'edit-id'
+    }
+
+    expect do
+      described_class.perform_now(channel.id, edit)
+    end.to have_enqueued_job(Channels::WhatsappWeb::ProcessWebhookEventJob).with(channel.id, { 'event' => 'messages.edited', 'data' => edit })
+  end
+
   it 're-checks freshness on execution and routes an echo that crossed 10m in queue to HistoryImportService as resolved' do
     channel = create(:channel_whatsapp_web)
     channel.update!(created_at: 2.days.ago)

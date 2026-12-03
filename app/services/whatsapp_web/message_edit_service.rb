@@ -52,8 +52,8 @@ class WhatsappWeb::MessageEditService
   end
 
   def updated_watermark(attributes)
-    timestamp = edit[:timestampMs].to_i
     previous_timestamp = attributes['whatsapp_web_edit_timestamp_ms'].to_i
+    timestamp = effective_edit_timestamp(previous_timestamp)
     return if timestamp < previous_timestamp
 
     event_ids = timestamp == previous_timestamp ? Array(attributes['whatsapp_web_edit_ids']) : []
@@ -69,6 +69,12 @@ class WhatsappWeb::MessageEditService
       'whatsapp_web_edit_timestamp_ms' => timestamp,
       'whatsapp_web_edit_ids' => [*event_ids, event_id].last(32)
     }
+  end
+
+  def effective_edit_timestamp(previous_timestamp)
+    timestamp = edit[:timestampMs].to_i
+    # WhatsApp already accepted a cabinet edit, even if its timestamp is behind the phone clock.
+    local_content ? [timestamp, previous_timestamp].max : timestamp
   end
 
   def edited_content

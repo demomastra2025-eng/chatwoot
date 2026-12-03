@@ -73,6 +73,24 @@ RSpec.describe Messages::UpdateContentService do
         expect(message.content_attributes).to include('edited' => true, 'whatsapp_web_edit_timestamp_ms' => timestamp)
       end
 
+      it 'persists a confirmed cabinet edit when the prior phone edit timestamp is ahead' do
+        previous_timestamp = timestamp + 2000
+        message.update!(content_attributes: {
+                          'edited' => true,
+                          'whatsapp_web_edit_timestamp_ms' => previous_timestamp,
+                          'whatsapp_web_edit_ids' => ['phone-edit']
+                        })
+        expect(channel).to receive(:update_message).with(message: message, content: 'Local edit').and_return(provider_response)
+
+        updated = described_class.new(message: message, content: 'Local edit').perform
+
+        expect(updated.content).to eq('Local edit')
+        expect(updated.content_attributes).to include(
+          'edited' => true, 'whatsapp_web_edit_timestamp_ms' => previous_timestamp,
+          'whatsapp_web_edit_ids' => %w[phone-edit cabinet-edit]
+        )
+      end
+
       it 'keeps a concurrent revoke when the provider response arrives after deletion' do
         expect(channel).to receive(:update_message) do
           WhatsappWeb::MessageSoftDeleteService.call(inbox: channel.inbox, source_id: message.source_id)

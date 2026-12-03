@@ -22,7 +22,10 @@ class Channels::WhatsappWeb::OutgoingEchoJob < ApplicationJob
     return if normalizer.encrypted_message_edit?(symbolized)
 
     edit = normalizer.normalize_message_edit(symbolized)
-    return Channels::WhatsappWeb::ProcessWebhookEventJob.perform_later(channel.id, { 'event' => 'messages.edited', 'data' => edit }) if edit
+    if edit
+      payload = { 'event' => 'messages.edited', 'data' => edit.deep_stringify_keys }
+      return Channels::WhatsappWeb::ProcessWebhookEventJob.perform_later(channel.id, payload)
+    end
 
     return route_stale_echo(channel, symbolized) if stale_unpersisted_echo?(channel, symbolized)
 
