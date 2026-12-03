@@ -68,6 +68,7 @@ vi.mock('dashboard/stores/crm/references', () => ({
 import CompanyAPI from 'dashboard/api/companies';
 import CrmDealsAPI from 'dashboard/api/crm/deals';
 import { useAlert } from 'dashboard/composables';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import CrmConversationDealsSidebar from './CrmConversationDealsSidebar.vue';
 
 const currentChat = {
@@ -109,7 +110,7 @@ const mountWithDeals = async deals => {
   CrmDealsAPI.get.mockResolvedValue({ data: { payload: deals } });
   const wrapper = shallowMount(CrmConversationDealsSidebar, {
     props: { currentChat },
-    global: { mocks: { $t: key => key } },
+    global: { mocks: { $t: key => key }, stubs: { Banner: false } },
   });
   await flushPromises();
   return wrapper;
@@ -633,9 +634,24 @@ it('surfaces specific 422 validation errors inline and in alert instead of raw A
     '[data-test="crm-sidebar-deal-validation-error"]'
   );
   expect(errorNotice.exists()).toBe(true);
+  expect(errorNotice.attributes('role')).toBe('alert');
   expect(errorNotice.text()).toContain(
     'Currency must be present when amount_minor is set'
   );
+  const errorBanner = wrapper
+    .findAllComponents(Banner)
+    .find(
+      banner =>
+        banner.attributes('data-test') === 'crm-sidebar-deal-validation-error'
+    );
+  expect(errorBanner?.exists()).toBe(true);
+  expect(errorBanner.props('color')).toBe('ruby');
+
+  await errorBanner.find('button').trigger('click');
+  await flushPromises();
+  expect(
+    wrapper.find('[data-test="crm-sidebar-deal-validation-error"]').exists()
+  ).toBe(false);
 });
 
 it('includes fallback default currency when building sidebar deal payload with empty currency', async () => {

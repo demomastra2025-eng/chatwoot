@@ -242,7 +242,16 @@ module.exports = {
   },
   settings: {
     'vue-i18n': {
-      localeDir: './app/javascript/*/i18n/**.json',
+      localeDir: [
+        {
+          pattern: './app/javascript/dashboard/i18n/locale/{en,ru,kk}/*.json',
+          localeKey: 'path',
+          localePattern: '^.*/locale/(?<locale>[A-Za-z0-9-_]+)/[^/]+\\.json$',
+        },
+        './app/javascript/widget/i18n/locale/{en,ru,kk}.json',
+        './app/javascript/survey/i18n/locale/{en,ru,kk}.json',
+        './app/javascript/superadmin_pages/i18n/*.json',
+      ],
     },
   },
   env: {

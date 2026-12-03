@@ -260,6 +260,7 @@
       "VALIDATION": {
         "CURRENCY_REQUIRED_WITH_AMOUNT": "Мәміле сомасы көрсетілген кезде валютаны таңдаңыз.",
         "FIELD_INTEGER": "{field}: бүтін сан болуы керек.",
+        "FIELD_INVALID_FORMAT": "{field}: пішімі жарамсыз.",
         "FIELD_MAX": "{field}: {max} мәнінен аспауы керек.",
         "FIELD_MIN": "{field}: кемінде {min} болуы керек.",
         "FIELD_PERCENT": "{field}: 0 мен 100 аралығында болуы керек.",

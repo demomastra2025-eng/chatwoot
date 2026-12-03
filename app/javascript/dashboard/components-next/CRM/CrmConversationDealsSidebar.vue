@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n';
 import CompanyAPI from 'dashboard/api/companies';
 import CrmDealsAPI from 'dashboard/api/crm/deals';
 import SidebarActionsHeader from 'dashboard/components-next/SidebarActionsHeader.vue';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
@@ -1221,48 +1222,40 @@ onBeforeUnmount(() => {
                   @reload="reloadDealConflict(item.key)"
                   @retry="saveDeal(item)"
                 />
-                <section
+                <Banner
                   v-if="dealFormErrorsByKey[item.key]?.length"
+                  color="ruby"
                   role="alert"
                   data-test="crm-sidebar-deal-validation-error"
-                  class="grid gap-1.5 rounded-xl border border-n-ruby-6 bg-n-ruby-2 p-3 text-sm text-n-slate-12"
+                  :action-label="$t('CRM.GENERAL.CLOSE')"
+                  @action="clearSidebarDealFormErrors(item.key)"
                 >
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="flex items-start gap-2">
-                      <Icon
-                        icon="i-lucide-circle-alert"
-                        class="mt-0.5 size-4 shrink-0 text-n-ruby-11"
-                      />
-                      <div class="grid gap-1">
-                        <strong>{{
-                          $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
-                        }}</strong>
-                        <ul
-                          v-if="dealFormErrorsByKey[item.key].length > 1"
-                          class="mb-0 grid list-disc gap-1 pl-4 text-n-slate-11"
-                        >
-                          <li
-                            v-for="message in dealFormErrorsByKey[item.key]"
-                            :key="message"
-                          >
-                            {{ message }}
-                          </li>
-                        </ul>
-                        <p v-else class="mb-0 text-n-slate-11">
-                          {{ dealFormErrorsByKey[item.key][0] }}
-                        </p>
-                      </div>
-                    </div>
-                    <Button
-                      size="xs"
-                      color="slate"
-                      variant="ghost"
-                      icon="i-lucide-x"
-                      :aria-label="$t('CRM.GENERAL.CLOSE')"
-                      @click="clearSidebarDealFormErrors(item.key)"
+                  <div class="flex items-start gap-2">
+                    <Icon
+                      icon="i-lucide-circle-alert"
+                      class="mt-0.5 size-4 shrink-0"
                     />
+                    <div class="grid gap-1">
+                      <strong class="text-n-ruby-12">{{
+                        $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
+                      }}</strong>
+                      <ul
+                        v-if="dealFormErrorsByKey[item.key].length > 1"
+                        class="mb-0 grid list-disc gap-1 pl-4"
+                      >
+                        <li
+                          v-for="message in dealFormErrorsByKey[item.key]"
+                          :key="message"
+                        >
+                          {{ message }}
+                        </li>
+                      </ul>
+                      <p v-else class="mb-0">
+                        {{ dealFormErrorsByKey[item.key][0] }}
+                      </p>
+                    </div>
                   </div>
-                </section>
+                </Banner>
                 <div
                   class="crm-deal-drawer-section crm-deal-drawer-section--top"
                 >

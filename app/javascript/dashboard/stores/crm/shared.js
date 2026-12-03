@@ -33,6 +33,26 @@ const normalizeErrorMessage = (value, fallback = '') => {
 const isPlainObject = value =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
+const createLookupMap = entries => Object.assign(Object.create(null), entries);
+
+const getOwnStringValue = (record, key) => {
+  if (!isPlainObject(record) || !key || !Object.hasOwn(record, key)) {
+    return '';
+  }
+
+  const value = record[key];
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+const getOwnRecordValue = (record, key) => {
+  if (!isPlainObject(record) || !key || !Object.hasOwn(record, key)) {
+    return null;
+  }
+
+  const value = record[key];
+  return isPlainObject(value) ? value : null;
+};
+
 const TRANSPORT_ERROR_PATTERN =
   /^(?:Request failed with status code \d+|Network Error)$/i;
 
@@ -47,7 +67,7 @@ const NON_FIELD_DETAIL_KEYS = new Set([
   'ruleViolations',
 ]);
 
-const BUILTIN_FIELD_TRANSLATION_KEYS = {
+const BUILTIN_FIELD_TRANSLATION_KEYS = createLookupMap({
   amount: 'CRM.DEALS.FORM.AMOUNT',
   amount_minor: 'CRM.DEALS.FORM.AMOUNT',
   amountMinor: 'CRM.DEALS.FORM.AMOUNT',
@@ -77,9 +97,9 @@ const BUILTIN_FIELD_TRANSLATION_KEYS = {
   title: 'CRM.DEALS.FORM.TITLE',
   win_probability: 'CRM.DEALS.FORM.WIN_PROBABILITY',
   winProbability: 'CRM.DEALS.FORM.WIN_PROBABILITY',
-};
+});
 
-const BUILTIN_REQUIRED_FIELD_METADATA = {
+const BUILTIN_REQUIRED_FIELD_METADATA = createLookupMap({
   amount_minor: {
     serverLabel: 'Сумма',
     translationKey: 'CRM.DEALS.FORM.AMOUNT',
@@ -148,9 +168,9 @@ const BUILTIN_REQUIRED_FIELD_METADATA = {
     serverLabel: 'Вероятность выигрыша',
     translationKey: 'CRM.DEALS.FORM.WIN_PROBABILITY',
   },
-};
+});
 
-const BUILTIN_SERVER_LABEL_TRANSLATION_KEYS = {
+const BUILTIN_SERVER_LABEL_TRANSLATION_KEYS = createLookupMap({
   Название: 'CRM.DEALS.FORM.TITLE',
   Описание: 'CRM.DEALS.FORM.DESCRIPTION',
   Ответственный: 'CRM.DEALS.FORM.OWNER',
@@ -161,7 +181,7 @@ const BUILTIN_SERVER_LABEL_TRANSLATION_KEYS = {
   Валюта: 'CRM.DEALS.FORM.CURRENCY',
   'Ожидаемая дата закрытия': 'CRM.DEALS.FORM.EXPECTED_CLOSE_ON',
   'Вероятность выигрыша': 'CRM.DEALS.FORM.WIN_PROBABILITY',
-};
+});
 
 const extractRawFieldErrors = rawData => {
   if (!isPlainObject(rawData)) return null;
@@ -175,7 +195,7 @@ const extractRawFieldErrors = rawData => {
 
   if (!sources.length) return null;
 
-  const merged = {};
+  const merged = Object.create(null);
   sources.forEach(source => {
     Object.entries(source).forEach(([key, value]) => {
       if (NON_FIELD_DETAIL_KEYS.has(key)) return;
@@ -190,7 +210,8 @@ const extractRawFieldErrors = rawData => {
       }
 
       if (!nextValues.length) return;
-      merged[key] = [...(merged[key] || []), ...nextValues];
+      const existingValues = Object.hasOwn(merged, key) ? merged[key] : [];
+      merged[key] = [...existingValues, ...nextValues];
     });
   });
 
@@ -294,10 +315,12 @@ export const resolveCrmMissingFieldLabel = (field, t, fieldLabels = {}) => {
   if (typeof field === 'string') {
     const trimmed = field.trim();
     if (!trimmed) return '';
-    if (fieldLabels[trimmed]) return fieldLabels[trimmed];
+    const customLabel = getOwnStringValue(fieldLabels, trimmed);
+    if (customLabel) return customLabel;
     const builtinKey =
-      BUILTIN_REQUIRED_FIELD_METADATA[trimmed]?.translationKey ||
-      BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[trimmed];
+      getOwnRecordValue(BUILTIN_REQUIRED_FIELD_METADATA, trimmed)
+        ?.translationKey ||
+      getOwnStringValue(BUILTIN_SERVER_LABEL_TRANSLATION_KEYS, trimmed);
     if (builtinKey && typeof t === 'function') {
       return translateOrFallback(t, builtinKey, trimmed);
     }
@@ -308,12 +331,13 @@ export const resolveCrmMissingFieldLabel = (field, t, fieldLabels = {}) => {
 
   const key = String(field.key || '').trim();
   const label = String(field.label || '').trim();
+  const customLabel = getOwnStringValue(fieldLabels, key);
 
   if (field.custom === true) {
-    return fieldLabels[key] || label || humanizeFieldKey(key);
+    return customLabel || label || humanizeFieldKey(key);
   }
 
-  const builtinMeta = BUILTIN_REQUIRED_FIELD_METADATA[key];
+  const builtinMeta = getOwnRecordValue(BUILTIN_REQUIRED_FIELD_METADATA, key);
 
   if (field.custom === false) {
     if (builtinMeta && typeof t === 'function') {
@@ -326,8 +350,8 @@ export const resolveCrmMissingFieldLabel = (field, t, fieldLabels = {}) => {
     return label || humanizeFieldKey(key);
   }
 
-  if (key && fieldLabels[key]) {
-    return fieldLabels[key];
+  if (customLabel) {
+    return customLabel;
   }
 
   if (builtinMeta) {
@@ -344,13 +368,13 @@ export const resolveCrmMissingFieldLabel = (field, t, fieldLabels = {}) => {
     return label || humanizeFieldKey(key);
   }
 
-  if (!key && label && BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[label]) {
+  const serverLabelTranslationKey = getOwnStringValue(
+    BUILTIN_SERVER_LABEL_TRANSLATION_KEYS,
+    label
+  );
+  if (!key && serverLabelTranslationKey) {
     if (typeof t === 'function') {
-      return translateOrFallback(
-        t,
-        BUILTIN_SERVER_LABEL_TRANSLATION_KEYS[label],
-        label
-      );
+      return translateOrFallback(t, serverLabelTranslationKey, label);
     }
   }
 
@@ -378,14 +402,16 @@ const resolveValidationFieldLabel = (rawKey, t, fieldLabels = {}) => {
     .replace(/^custom_attributes\./, '')
     .replace(/^customAttributes\./, '');
 
-  if (fieldLabels[rawKey]) return fieldLabels[rawKey];
-  if (customAttributeKey !== rawKey && fieldLabels[customAttributeKey]) {
-    return fieldLabels[customAttributeKey];
+  const exactLabel = getOwnStringValue(fieldLabels, rawKey);
+  if (exactLabel) return exactLabel;
+  if (customAttributeKey !== rawKey) {
+    const customLabel = getOwnStringValue(fieldLabels, customAttributeKey);
+    if (customLabel) return customLabel;
   }
 
   const translationKey =
-    BUILTIN_FIELD_TRANSLATION_KEYS[rawKey] ||
-    BUILTIN_FIELD_TRANSLATION_KEYS[rawKey.toLowerCase()];
+    getOwnStringValue(BUILTIN_FIELD_TRANSLATION_KEYS, rawKey) ||
+    getOwnStringValue(BUILTIN_FIELD_TRANSLATION_KEYS, rawKey.toLowerCase());
   if (translationKey) {
     return translateOrFallback(t, translationKey, humanizeFieldKey(rawKey));
   }
@@ -499,6 +525,15 @@ const formatSingleFieldValidationMessage = (
     return translateOrFallback(
       t,
       'CRM.ERRORS.VALIDATION.FIELD_PERCENT',
+      defaultFormatted,
+      { field: fieldLabel }
+    );
+  }
+
+  if (fieldLabel && /^has (?:an )?invalid format$/i.test(strippedDetail)) {
+    return translateOrFallback(
+      t,
+      'CRM.ERRORS.VALIDATION.FIELD_INVALID_FORMAT',
       defaultFormatted,
       { field: fieldLabel }
     );

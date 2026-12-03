@@ -124,6 +124,7 @@ import CompanyAPI from 'dashboard/api/companies';
 import { useAlert } from 'dashboard/composables';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import CrmDealsPage from './pages/CrmDealsPage.vue';
 
 const response = (payload, meta = {}) => ({ data: { payload, meta } });
@@ -154,7 +155,7 @@ const mountPage = async (stubs = {}, components = {}) => {
         $t: (key, params) =>
           runtime.translate ? runtime.translate(key, params) : key,
       },
-      stubs: { transition: false, ...stubs },
+      stubs: { Banner: false, transition: false, ...stubs },
     },
   });
   wrappers.push(wrapper);
@@ -1997,8 +1998,22 @@ it('surfaces specific 422 validation error details inline and in alert instead o
   );
   const errorNotice = wrapper.find('[data-test="crm-deal-validation-error"]');
   expect(errorNotice.exists()).toBe(true);
+  expect(errorNotice.attributes('role')).toBe('alert');
   expect(errorNotice.text()).toContain(
     'Currency must be present when amount_minor is set'
+  );
+  const errorBanner = wrapper
+    .findAllComponents(Banner)
+    .find(
+      banner => banner.attributes('data-test') === 'crm-deal-validation-error'
+    );
+  expect(errorBanner?.exists()).toBe(true);
+  expect(errorBanner.props('color')).toBe('ruby');
+
+  await errorBanner.find('button').trigger('click');
+  await nextTick();
+  expect(wrapper.find('[data-test="crm-deal-validation-error"]').exists()).toBe(
+    false
   );
 });
 

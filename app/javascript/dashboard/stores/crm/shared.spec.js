@@ -27,6 +27,7 @@ import {
   extractCrmValidationErrors,
   formatCrmErrorMessage,
   formatCrmMissingFieldLabels,
+  resolveCrmMissingFieldLabel,
   normalizeMeta,
 } from './shared';
 
@@ -615,6 +616,158 @@ describe('real EN/KK/RU 422 validation formats, field labels, and fractional bou
       expect(
         formatCrmErrorMessage(maxError, t, { fieldLabels: { score: 'Score' } })
       ).toBe(expectedMax);
+    }
+  );
+
+  it('ignores Object.prototype properties for required fields with key constructor or toString', () => {
+    const t = createLocaleT('ru');
+    const taskRequiredError = {
+      response: {
+        status: 422,
+        data: {
+          code: 'TASK_STATUS_REQUIRES_FIELDS',
+          details: {
+            missing_fields: [
+              { key: 'constructor', label: 'Constructor profile' },
+              { key: 'toString', label: 'String template' },
+            ],
+          },
+        },
+      },
+    };
+
+    const withoutCatalog = formatCrmErrorMessage(taskRequiredError, t);
+    expect(withoutCatalog).toContain('Constructor profile');
+    expect(withoutCatalog).toContain('String template');
+    expect(withoutCatalog).not.toContain('function Object');
+    expect(withoutCatalog).not.toContain('function toString');
+
+    const withCatalog = formatCrmErrorMessage(taskRequiredError, t, {
+      fieldLabels: {
+        constructor: 'Профиль конструктора',
+        toString: 'Строковый шаблон',
+      },
+    });
+    expect(withCatalog).toContain('Профиль конструктора');
+    expect(withCatalog).toContain('Строковый шаблон');
+
+    expect(resolveCrmMissingFieldLabel('constructor', t)).toBe('constructor');
+    expect(resolveCrmMissingFieldLabel('toString', t)).toBe('toString');
+    expect(
+      resolveCrmMissingFieldLabel('constructor', t, {
+        constructor: 'Профиль конструктора',
+      })
+    ).toBe('Профиль конструктора');
+    expect(
+      resolveCrmMissingFieldLabel(
+        { key: 'constructor', label: 'Constructor profile' },
+        t,
+        { constructor: 123 }
+      )
+    ).toBe('Constructor profile');
+  });
+
+  it('handles structured field_errors and details for constructor and toString without throwing', () => {
+    const t = createLocaleT('en');
+    const directFieldErrors = {
+      response: {
+        status: 422,
+        data: {
+          field_errors: {
+            constructor: ['is required'],
+            toString: ['has invalid format'],
+          },
+        },
+      },
+    };
+
+    expect(extractCrmValidationErrors(directFieldErrors, t)).toEqual([
+      'constructor: is required.',
+      'to String: has an invalid format.',
+    ]);
+    expect(
+      extractCrmValidationErrors(directFieldErrors, t, {
+        fieldLabels: {
+          constructor: 'Constructor profile',
+          toString: 'Format rule',
+        },
+      })
+    ).toEqual([
+      'Constructor profile: is required.',
+      'Format rule: has an invalid format.',
+    ]);
+
+    const customAttrErrors = {
+      response: {
+        status: 422,
+        data: {
+          code: 'VALIDATION_ERROR',
+          details: {
+            'custom_attributes.constructor': ['is required'],
+            'custom_attributes.toString': ['has invalid format'],
+          },
+        },
+      },
+    };
+
+    expect(extractCrmValidationErrors(customAttrErrors, t)).toEqual([
+      'constructor: is required.',
+      'to String: has an invalid format.',
+    ]);
+    expect(
+      extractCrmValidationErrors(customAttrErrors, t, {
+        fieldLabels: {
+          constructor: 'Constructor profile',
+          toString: 'Format rule',
+        },
+      })
+    ).toEqual([
+      'Constructor profile: is required.',
+      'Format rule: has an invalid format.',
+    ]);
+  });
+
+  it.each([
+    ['en', 'Код договора: has an invalid format.'],
+    ['kk', 'Код договора: пішімі жарамсыз.'],
+    ['ru', 'Код договора: неверный формат.'],
+  ])(
+    'localizes regex validation error "has invalid format" in %s',
+    (lang, expected) => {
+      const t = createLocaleT(lang);
+      const detailsError = {
+        response: {
+          status: 422,
+          data: {
+            code: 'VALIDATION_ERROR',
+            details: {
+              'custom_attributes.contract_code': ['has invalid format'],
+            },
+          },
+        },
+      };
+      const messageError = {
+        response: {
+          status: 422,
+          data: {
+            message: 'custom_attributes.contract_code has invalid format',
+          },
+        },
+      };
+
+      const formattedDetails = formatCrmErrorMessage(detailsError, t, {
+        fieldLabels: { contract_code: 'Код договора' },
+      });
+      const formattedMessage = formatCrmErrorMessage(messageError, t, {
+        fieldLabels: { contract_code: 'Код договора' },
+      });
+
+      expect(formattedDetails).toBe(expected);
+      expect(formattedMessage).toBe(expected);
+      if (lang !== 'en') {
+        expect(formattedDetails).not.toContain('has invalid format');
+        expect(formattedMessage).not.toContain('has invalid format');
+      }
     }
   );
 });

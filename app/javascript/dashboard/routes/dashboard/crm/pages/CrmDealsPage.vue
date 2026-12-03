@@ -26,6 +26,7 @@ import {
   CRM_DEAL_VIEW_PERMISSIONS,
   CRM_TASK_MANAGE_PERMISSIONS,
 } from 'dashboard/constants/permissions';
+import Banner from 'dashboard/components-next/banner/Banner.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
 import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
@@ -5030,45 +5031,37 @@ watch(
                   @retry="saveDeal"
                 />
 
-                <section
+                <Banner
                   v-if="dealFormErrors.length"
+                  color="ruby"
                   role="alert"
                   data-test="crm-deal-validation-error"
-                  class="grid gap-2 rounded-xl border border-n-ruby-6 bg-n-ruby-2 p-3 text-sm text-n-slate-12"
+                  :action-label="$t('CRM.GENERAL.CLOSE')"
+                  @action="clearDealFormErrors"
                 >
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="flex items-start gap-2">
-                      <Icon
-                        icon="i-lucide-circle-alert"
-                        class="mt-0.5 size-4 shrink-0 text-n-ruby-11"
-                      />
-                      <div class="grid gap-1">
-                        <strong>{{
-                          $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
-                        }}</strong>
-                        <ul
-                          v-if="dealFormErrors.length > 1"
-                          class="mb-0 grid list-disc gap-1 pl-4 text-n-slate-11"
-                        >
-                          <li v-for="message in dealFormErrors" :key="message">
-                            {{ message }}
-                          </li>
-                        </ul>
-                        <p v-else class="mb-0 text-n-slate-11">
-                          {{ dealFormErrors[0] }}
-                        </p>
-                      </div>
-                    </div>
-                    <Button
-                      size="xs"
-                      color="slate"
-                      variant="ghost"
-                      icon="i-lucide-x"
-                      :aria-label="$t('CRM.GENERAL.CLOSE')"
-                      @click="clearDealFormErrors"
+                  <div class="flex items-start gap-2">
+                    <Icon
+                      icon="i-lucide-circle-alert"
+                      class="mt-0.5 size-4 shrink-0"
                     />
+                    <div class="grid gap-1">
+                      <strong class="text-n-ruby-12">{{
+                        $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
+                      }}</strong>
+                      <ul
+                        v-if="dealFormErrors.length > 1"
+                        class="mb-0 grid list-disc gap-1 pl-4"
+                      >
+                        <li v-for="message in dealFormErrors" :key="message">
+                          {{ message }}
+                        </li>
+                      </ul>
+                      <p v-else class="mb-0">
+                        {{ dealFormErrors[0] }}
+                      </p>
+                    </div>
                   </div>
-                </section>
+                </Banner>
 
                 <div
                   v-if="pendingStageEntry"
