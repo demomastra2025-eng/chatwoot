@@ -490,7 +490,7 @@ describe('#mutations', () => {
             channels: [{ conversation_id: 3508, inbox_id: 4674 }],
           },
         ],
-        attachments: { 3: [{ id: 1 }] },
+        attachments: { 'communication_thread:3': [{ id: 1 }] },
       };
       const message = {
         id: 30,
@@ -504,7 +504,10 @@ describe('#mutations', () => {
 
       mutations[types.ADD_MESSAGE_TO_CHAT](state, { chatId: 3, message });
 
-      expect(state.attachments[3]).toEqual([{ id: 1 }, { id: 2 }]);
+      expect(state.attachments['communication_thread:3']).toEqual([
+        { id: 1 },
+        { id: 2 },
+      ]);
     });
   });
 
@@ -745,7 +748,7 @@ describe('#mutations', () => {
       };
       const data = [{ id: 1, name: 'test' }];
       mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data });
-      expect(state.attachments[1]).toEqual(data);
+      expect(state.attachments['conversation:1']).toEqual(data);
     });
     it('set attachments key even if the attachments are empty', () => {
       const state = {
@@ -754,7 +757,7 @@ describe('#mutations', () => {
       };
       const data = [];
       mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data });
-      expect(state.attachments[1]).toEqual([]);
+      expect(state.attachments['conversation:1']).toEqual([]);
     });
     it('marks the full list as loaded, unlike an attachment of a new message', () => {
       const state = {
@@ -770,8 +773,10 @@ describe('#mutations', () => {
       });
       mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data: [] });
 
-      expect(state.fullyLoadedAttachments).toEqual({ 1: true });
-      expect(state.attachments[2]).toEqual([{ id: 9, message_id: 5 }]);
+      expect(state.fullyLoadedAttachments).toEqual({ 'conversation:1': true });
+      expect(state.attachments['conversation:2']).toEqual([
+        { id: 9, message_id: 5 },
+      ]);
     });
   });
 
@@ -785,21 +790,24 @@ describe('#mutations', () => {
         total: 120,
       });
 
-      expect(state.attachmentTotals).toEqual({ 1: 120 });
+      expect(state.attachmentTotals).toEqual({ 'conversation:1': 120 });
     });
 
     it('forgets a stale total when the list is loaded without one', () => {
-      const state = { attachments: {}, attachmentTotals: { 1: 120, 2: 5 } };
+      const state = {
+        attachments: {},
+        attachmentTotals: { 'conversation:1': 120, 'conversation:2': 5 },
+      };
 
       mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data: [] });
 
-      expect(state.attachmentTotals).toEqual({ 2: 5 });
+      expect(state.attachmentTotals).toEqual({ 'conversation:2': 5 });
     });
 
     it('moves the total with attachments that arrive or are deleted later', () => {
       const state = {
-        attachments: { 1: [{ id: 1, message_id: 10 }] },
-        attachmentTotals: { 1: 1 },
+        attachments: { 'conversation:1': [{ id: 1, message_id: 10 }] },
+        attachmentTotals: { 'conversation:1': 1 },
       };
 
       mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, {
@@ -810,14 +818,14 @@ describe('#mutations', () => {
           { id: 2, message_id: 11 },
         ],
       });
-      expect(state.attachmentTotals[1]).toBe(2);
+      expect(state.attachmentTotals['conversation:1']).toBe(2);
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, {
         conversation_id: 1,
         status: 'sent',
         id: 11,
       });
-      expect(state.attachmentTotals[1]).toBe(1);
+      expect(state.attachmentTotals['conversation:1']).toBe(1);
     });
 
     it('does not invent a total for a list whose total is unknown', () => {
@@ -846,13 +854,13 @@ describe('#mutations', () => {
       };
 
       mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, message);
-      expect(state.attachments[1]).toEqual(message.attachments);
+      expect(state.attachments['conversation:1']).toEqual(message.attachments);
     });
 
     it('should not add duplicate attachments', () => {
       const state = {
         allConversations: [{ id: 1 }],
-        attachments: { 1: [{ id: 1, name: 'existing' }] },
+        attachments: { 'conversation:1': [{ id: 1, name: 'existing' }] },
       };
       const message = {
         conversation_id: 1,
@@ -864,12 +872,12 @@ describe('#mutations', () => {
       };
 
       mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, message);
-      expect(state.attachments[1]).toHaveLength(2);
-      expect(state.attachments[1]).toContainEqual({
+      expect(state.attachments['conversation:1']).toHaveLength(2);
+      expect(state.attachments['conversation:1']).toContainEqual({
         id: 1,
         name: 'existing',
       });
-      expect(state.attachments[1]).toContainEqual({
+      expect(state.attachments['conversation:1']).toContainEqual({
         id: 2,
         name: 'new',
       });
@@ -879,7 +887,7 @@ describe('#mutations', () => {
       const state = {
         allConversations: [{ id: 1, attachments: [] }],
         attachments: {
-          1: [],
+          'conversation:1': [],
         },
       };
       const message = {
@@ -889,7 +897,7 @@ describe('#mutations', () => {
       };
 
       mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, message);
-      expect(state.attachments[1]).toHaveLength(0);
+      expect(state.attachments['conversation:1']).toHaveLength(0);
     });
   });
 
@@ -898,7 +906,7 @@ describe('#mutations', () => {
       const state = {
         allConversations: [{ id: 1 }],
         attachments: {
-          1: [{ id: 1, message_id: 1 }],
+          'conversation:1': [{ id: 1, message_id: 1 }],
         },
       };
       const message = {
@@ -908,14 +916,14 @@ describe('#mutations', () => {
       };
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, message);
-      expect(state.attachments[1]).toHaveLength(0);
+      expect(state.attachments['conversation:1']).toHaveLength(0);
     });
 
     it('should not delete attachments for non-matching message id', () => {
       const state = {
         allConversations: [{ id: 1 }],
         attachments: {
-          1: [{ id: 1, message_id: 1 }],
+          'conversation:1': [{ id: 1, message_id: 1 }],
         },
       };
       const message = {
@@ -925,13 +933,13 @@ describe('#mutations', () => {
       };
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, message);
-      expect(state.attachments[1]).toHaveLength(1);
+      expect(state.attachments['conversation:1']).toHaveLength(1);
     });
 
     it('should not delete attachments if chat not found', () => {
       const state = {
         allConversations: [{ id: 1 }],
-        attachments: { 1: [{ id: 1, message_id: 1 }] },
+        attachments: { 'conversation:1': [{ id: 1, message_id: 1 }] },
       };
       const message = {
         conversation_id: 2,
@@ -940,7 +948,7 @@ describe('#mutations', () => {
       };
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, message);
-      expect(state.attachments[1]).toHaveLength(1);
+      expect(state.attachments['conversation:1']).toHaveLength(1);
     });
   });
 
@@ -3275,8 +3283,14 @@ describe('#mutations', () => {
             messages: [],
           },
         ],
-        attachments: { 14581: [], 29999: [] },
-        attachmentTotals: { 14581: 0, 29999: 0 },
+        attachments: {
+          'communication_thread:14581': [],
+          'conversation:29999': [],
+        },
+        attachmentTotals: {
+          'communication_thread:14581': 0,
+          'conversation:29999': 0,
+        },
       };
 
       const makeAttachmentMessage = (id, status, attachmentId) => ({
@@ -3310,17 +3324,29 @@ describe('#mutations', () => {
         mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, msg);
       });
 
-      expect(state.attachments[14581].map(item => item.id)).toEqual([503, 504]);
-      expect(state.attachmentTotals[14581]).toBe(2);
-      expect(state.attachments[29999].map(item => item.id)).toEqual([503, 504]);
-      expect(state.attachmentTotals[29999]).toBe(2);
+      expect(
+        state.attachments['communication_thread:14581'].map(item => item.id)
+      ).toEqual([503, 504]);
+      expect(state.attachmentTotals['communication_thread:14581']).toBe(2);
+      expect(
+        state.attachments['conversation:29999'].map(item => item.id)
+      ).toEqual([503, 504]);
+      expect(state.attachmentTotals['conversation:29999']).toBe(2);
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, failedMsg);
-      expect(state.attachments[29999].map(item => item.id)).toEqual([503, 504]);
+      expect(
+        state.attachments['conversation:29999'].map(item => item.id)
+      ).toEqual([503, 504]);
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, deliveredMsg);
-      expect(state.attachments[29999].map(item => item.id)).toEqual([504]);
-      expect(state.attachmentTotals[29999]).toBe(1);
+      expect(
+        state.attachments['conversation:29999'].map(item => item.id)
+      ).toEqual([504]);
+      expect(state.attachmentTotals['conversation:29999']).toBe(1);
+      expect(
+        state.attachments['communication_thread:14581'].map(item => item.id)
+      ).toEqual([504]);
+      expect(state.attachmentTotals['communication_thread:14581']).toBe(1);
     });
 
     it('never lets incoming message 1002 with same text and no echo_id overwrite persisted message 1001 retrying in progress', () => {
@@ -3515,6 +3541,324 @@ describe('#mutations', () => {
           expectedMerged
         );
       });
+    });
+
+    it('keeps latest consecutive edit2 across out-of-order read status events in live, history, and duplicate paths', () => {
+      const makeThreadState = (messages = []) => ({
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [{ conversation_id: 29999, inbox_id: 199 }],
+            messages: [...messages],
+            last_non_activity_message: messages[messages.length - 1] || null,
+          },
+        ],
+        attachments: {},
+        attachmentTotals: {},
+      });
+
+      const edit1 = {
+        id: 8801,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'edit1',
+        message_type: 1,
+        status: 'sent',
+        source_id: 'wamid.8801',
+        content_attributes: { edited: true },
+        created_at: 1796310000,
+        updated_at: 1796310002,
+      };
+      const edit2 = {
+        id: 8801,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'edit2',
+        message_type: 1,
+        status: 'sent',
+        source_id: 'wamid.8801',
+        content_attributes: { edited: true },
+        created_at: 1796310000,
+        updated_at: 1796310003,
+      };
+      const readOriginalText = {
+        id: 8801,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'orig',
+        message_type: 1,
+        status: 'read',
+        source_id: 'wamid.8801',
+        content_attributes: {},
+        created_at: 1796310000,
+        updated_at: 1796310004,
+      };
+      const readStaleEdit1StatusEvent = {
+        id: 8801,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'edit1',
+        message_type: 1,
+        status: 'read',
+        source_id: 'wamid.8801',
+        content_attributes: { edited: true },
+        previous_changes: { status: ['sent', 'read'] },
+        created_at: 1796310000,
+        updated_at: 1796310004,
+      };
+      const edit2WithPreviousChanges = {
+        ...edit2,
+        previous_changes: { content: ['edit1', 'edit2'] },
+      };
+      const readStaleEdit1WithoutChanges = {
+        id: 8801,
+        conversation_id: 29999,
+        communication_thread_id: 14581,
+        inbox_id: 199,
+        content: 'edit1',
+        message_type: 1,
+        status: 'read',
+        source_id: 'wamid.8801',
+        content_attributes: { edited: true },
+        created_at: 1796310000,
+        updated_at: 1796310004,
+      };
+      const expected = {
+        id: 8801,
+        content: 'edit2',
+        status: 'read',
+        content_attributes: { edited: true },
+      };
+
+      const sequences = [
+        [readOriginalText, edit1, edit2],
+        [readOriginalText, edit2, edit1],
+        [edit1, readOriginalText, edit2],
+        [edit2, readStaleEdit1StatusEvent],
+        [readStaleEdit1StatusEvent, edit2],
+        [readStaleEdit1StatusEvent, edit1, edit2],
+        [edit1, readStaleEdit1StatusEvent, edit2],
+        [edit2WithPreviousChanges, readStaleEdit1WithoutChanges],
+        [readStaleEdit1WithoutChanges, edit2WithPreviousChanges],
+      ];
+
+      sequences.forEach(sequence => {
+        // 1. Live updates path
+        const liveState = makeThreadState();
+        sequence.forEach(snapshot => {
+          mutations[types.ADD_MESSAGE_TO_CHAT](liveState, {
+            chatId: 14581,
+            message: { ...snapshot },
+          });
+        });
+        expect(liveState.allConversations[0].messages).toHaveLength(1);
+        expect(liveState.allConversations[0].messages[0]).toMatchObject(
+          expected
+        );
+        expect(
+          liveState.allConversations[0].last_non_activity_message
+        ).toMatchObject(expected);
+
+        // 2. History merge path
+        const historyState = makeThreadState([{ ...sequence[0] }]);
+        sequence.slice(1).forEach(snapshot => {
+          mutations[types.SET_PREVIOUS_CONVERSATIONS](historyState, {
+            id: 14581,
+            conversationType: 'communication_thread',
+            data: [{ ...snapshot }],
+          });
+        });
+        expect(historyState.allConversations[0].messages).toHaveLength(1);
+        expect(historyState.allConversations[0].messages[0]).toMatchObject(
+          expected
+        );
+
+        // 3. Duplicate persisted consolidation path
+        const dupState = makeThreadState(sequence.map(item => ({ ...item })));
+        mutations[types.ADD_MESSAGE_TO_CHAT](dupState, {
+          chatId: 14581,
+          message: {
+            ...edit1,
+            status: 'delivered',
+            updated_at: 1796310001,
+          },
+        });
+        expect(dupState.allConversations[0].messages).toHaveLength(1);
+        expect(dupState.allConversations[0].messages[0]).toMatchObject(
+          expected
+        );
+      });
+    });
+
+    it('preserves existing unlinked channels in UPDATE_CONVERSATION and list reconciliation while updating linked channel metadata', () => {
+      const linkedInstagram = {
+        conversation_id: 29999,
+        inbox_id: 101,
+        channel_key: 'conversation:29999',
+        channel: 'Channel::Instagram',
+        status: 'open',
+        unread_count: 3,
+        last_activity_at: 1796310000,
+        can_reply: false,
+      };
+      const unlinkedWhatsapp = {
+        conversation_id: null,
+        inbox_id: 199,
+        channel_key: 'inbox:199',
+        channel: 'Channel::Whatsapp',
+        status: null,
+        can_reply: true,
+        requires_template: true,
+      };
+
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 14581,
+            communication_thread_id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [linkedInstagram, unlinkedWhatsapp],
+            unread_count: 3,
+            status: 'open',
+            can_reply: true,
+            updated_at: 1796310000,
+            messages: [],
+          },
+        ],
+      };
+
+      // 1. Linked-only realtime update (e.g. update_last_seen / labels / status) must preserve unlinked inbox 199
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 14581,
+        communication_thread_id: 14581,
+        is_communication_thread: true,
+        unread_count: 0,
+        status: 'resolved',
+        updated_at: 1796310010,
+        channels: [
+          {
+            ...linkedInstagram,
+            unread_count: 0,
+            status: 'resolved',
+            last_activity_at: 1796310010,
+          },
+        ],
+      });
+
+      expect(state.allConversations[0].channels).toEqual([
+        expect.objectContaining({
+          conversation_id: 29999,
+          inbox_id: 101,
+          unread_count: 0,
+          status: 'resolved',
+          last_activity_at: 1796310010,
+        }),
+        expect.objectContaining({
+          conversation_id: null,
+          inbox_id: 199,
+          channel_key: 'inbox:199',
+        }),
+      ]);
+      expect(state.allConversations[0].can_reply).toBe(true);
+      expect(state.allConversations[0].conversation_ids).toEqual([29999]);
+
+      // 2. List reconciliation (SET_ALL_CONVERSATION) carrying linked-only index payload preserves unlinked inbox 199 on selected thread
+      mutations[types.SET_ALL_CONVERSATION](state, [
+        {
+          id: 14581,
+          communication_thread_id: 14581,
+          is_communication_thread: true,
+          conversation_ids: [29999],
+          unread_count: 0,
+          status: 'resolved',
+          can_reply: false,
+          updated_at: 1796310015,
+          channels: [
+            {
+              ...linkedInstagram,
+              unread_count: 0,
+              status: 'resolved',
+              last_activity_at: 1796310015,
+            },
+          ],
+        },
+      ]);
+      expect(state.allConversations[0].channels).toHaveLength(2);
+      expect(
+        state.allConversations[0].channels.find(ch => ch.inbox_id === 199)
+      ).toMatchObject({ conversation_id: null, channel_key: 'inbox:199' });
+      expect(state.allConversations[0].can_reply).toBe(true);
+
+      // 3. When inbox 199 becomes linked, the old unlinked entry is replaced without duplication
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 14581,
+        communication_thread_id: 14581,
+        is_communication_thread: true,
+        updated_at: 1796310020,
+        channels: [
+          { ...linkedInstagram, status: 'open', unread_count: 0 },
+          {
+            conversation_id: 30001,
+            inbox_id: 199,
+            channel_key: 'conversation:30001',
+            channel: 'Channel::Whatsapp',
+            status: 'open',
+            unread_count: 0,
+            last_activity_at: 1796310020,
+            can_reply: true,
+          },
+        ],
+      });
+      expect(state.allConversations[0].channels).toHaveLength(2);
+      expect(
+        state.allConversations[0].channels.filter(ch => ch.inbox_id === 199)
+      ).toEqual([
+        expect.objectContaining({
+          conversation_id: 30001,
+          inbox_id: 199,
+          channel_key: 'conversation:30001',
+        }),
+      ]);
+      expect(state.allConversations[0].conversation_ids).toEqual([
+        29999, 30001,
+      ]);
+
+      // 4. Authoritative payload that includes unlinked channels replaces unlinked list cleanly
+      const updatedUnlinkedSms = {
+        conversation_id: null,
+        inbox_id: 205,
+        channel_key: 'inbox:205',
+        channel: 'Channel::Sms',
+        status: null,
+        can_reply: true,
+      };
+      mutations[types.UPDATE_CONVERSATION](state, {
+        id: 14581,
+        communication_thread_id: 14581,
+        is_communication_thread: true,
+        updated_at: 1796310030,
+        channels: [
+          { ...linkedInstagram, status: 'open', unread_count: 0 },
+          updatedUnlinkedSms,
+        ],
+      });
+      expect(state.allConversations[0].channels).toEqual([
+        expect.objectContaining({ conversation_id: 29999, inbox_id: 101 }),
+        expect.objectContaining({
+          conversation_id: null,
+          inbox_id: 205,
+          channel_key: 'inbox:205',
+        }),
+      ]);
     });
   });
 });

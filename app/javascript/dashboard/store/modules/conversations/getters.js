@@ -1,5 +1,10 @@
 import { MESSAGE_TYPE } from 'shared/constants/messages';
-import { applyPageFilters, applyRoleFilter, sortComparator } from './helpers';
+import {
+  applyPageFilters,
+  applyRoleFilter,
+  readScopedAttachmentEntry,
+  sortComparator,
+} from './helpers';
 import filterQueryGenerator from 'dashboard/helper/filterQueryGenerator';
 import { matchesFilters } from './helpers/filterHelpers';
 import {
@@ -16,6 +21,20 @@ import { getUnreadIncomingMessages } from 'dashboard/helper/conversationHelper';
 
 const conversationStoreType = conversation =>
   isCommunicationThread(conversation) ? 'communication_thread' : 'conversation';
+
+const selectedChatAttachmentScope = ({
+  selectedChatId,
+  selectedChatType,
+  allConversations = [],
+}) => {
+  if (selectedChatType) return selectedChatType;
+  if (selectedChatId === undefined || selectedChatId === null) return null;
+
+  const matched = allConversations.find(
+    conversation => String(conversation?.id) === String(selectedChatId)
+  );
+  return matched ? conversationStoreType(matched) : null;
+};
 
 const selectedChatMatches = (
   conversation,
@@ -112,22 +131,30 @@ const getters = {
     );
     return selectedChat || {};
   },
-  getSelectedChatAttachments: ({ selectedChatId, attachments }) => {
-    return attachments[selectedChatId] || [];
+  getSelectedChatAttachments: _state => {
+    const { selectedChatId, attachments } = _state;
+    const scope = selectedChatAttachmentScope(_state);
+    return readScopedAttachmentEntry(attachments, selectedChatId, scope) || [];
   },
   // True once the full-list load attempt settles (SET_ALL_ATTACHMENTS). A
   // failed refresh retains the current partial data so the panel can render it.
   // A list started by a message during the open chat is partial until fetched.
-  getSelectedChatAttachmentsLoaded: ({
-    selectedChatId,
-    fullyLoadedAttachments = {},
-  }) =>
-    selectedChatId !== null && Boolean(fullyLoadedAttachments[selectedChatId]),
+  getSelectedChatAttachmentsLoaded: _state => {
+    const { selectedChatId, fullyLoadedAttachments = {} } = _state;
+    if (selectedChatId === null || selectedChatId === undefined) return false;
+    const scope = selectedChatAttachmentScope(_state);
+    return Boolean(
+      readScopedAttachmentEntry(fullyLoadedAttachments, selectedChatId, scope)
+    );
+  },
   // Real number of attachments of the open chat, 0 while it is not known.
-  getSelectedChatAttachmentsTotal: ({
-    selectedChatId,
-    attachmentTotals = {},
-  }) => attachmentTotals[selectedChatId] || 0,
+  getSelectedChatAttachmentsTotal: _state => {
+    const { selectedChatId, attachmentTotals = {} } = _state;
+    const scope = selectedChatAttachmentScope(_state);
+    return (
+      readScopedAttachmentEntry(attachmentTotals, selectedChatId, scope) || 0
+    );
+  },
   getChatListFilters: ({ conversationFilters }) => conversationFilters,
   getLastEmailInSelectedChat: (stage, _getters) => {
     const selectedChat = _getters.getSelectedChat;

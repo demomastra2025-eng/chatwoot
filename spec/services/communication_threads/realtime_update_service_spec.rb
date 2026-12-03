@@ -367,5 +367,62 @@ RSpec.describe CommunicationThreads::RealtimeUpdateService do
         expect(admin_payload.dig(:meta, :meta_ad_referral)).to include(id: hidden_ref.id, communication_thread_id: thread.display_id)
       end
     end
+
+    context 'when broadcasting unlinked contactable channels' do
+      let(:account) { create(:account).tap { |record| record.enable_features!('communication_threads') } }
+      let(:contact) { create(:contact, account: account, phone_number: '+77011234567') }
+      let(:linked_inbox) { create(:inbox, account: account) }
+      let(:unlinked_whatsapp_inbox) do
+        create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false).inbox
+      end
+      let(:authorized_agent) { create(:user, account: account, role: :agent) }
+      let(:restricted_agent) { create(:user, account: account, role: :agent) }
+      let!(:admin) { create(:user, account: account, role: :administrator) }
+      let!(:conversation) { create(:conversation, account: account, contact: contact, inbox: linked_inbox) }
+      let(:broadcasts) { [] }
+
+      before do
+        create(:inbox_member, inbox: linked_inbox, user: authorized_agent)
+        create(:inbox_member, inbox: unlinked_whatsapp_inbox, user: authorized_agent)
+        create(:inbox_member, inbox: linked_inbox, user: restricted_agent)
+        InboxMember.where(user: restricted_agent, inbox: unlinked_whatsapp_inbox).delete_all
+        allow(ActionCableBroadcastJob).to receive(:perform_later) { |members, event, payload| broadcasts << [members, event, payload] }
+      end
+
+      def payload_for_user(user)
+        broadcasts.find do |members, event, _payload|
+          event == 'communication_thread.updated' && members.include?(user.pubsub_token)
+        end&.last
+      end
+
+      it 'includes accessible unlinked WhatsApp channels in realtime payloads without leaking inaccessible inboxes', :aggregate_failures do
+        described_class.new(
+          communication_thread_id: conversation.reload.communication_thread.id,
+          source_conversation_id: conversation.id,
+          source_event: 'conversation.read'
+        ).perform
+
+        authorized_payload = payload_for_user(authorized_agent)
+        admin_payload = payload_for_user(admin)
+        restricted_payload = payload_for_user(restricted_agent)
+
+        [authorized_payload, admin_payload].each do |payload|
+          expect(payload.fetch(:channels)).to include(
+            a_hash_including(
+              conversation_id: conversation.display_id,
+              inbox_id: linked_inbox.id
+            ),
+            a_hash_including(
+              conversation_id: nil,
+              inbox_id: unlinked_whatsapp_inbox.id,
+              channel_key: "inbox:#{unlinked_whatsapp_inbox.id}",
+              channel: 'Channel::Whatsapp'
+            )
+          )
+        end
+
+        expect(restricted_payload.fetch(:channels).pluck(:inbox_id)).to eq([linked_inbox.id])
+      end
+    end
   end
 end

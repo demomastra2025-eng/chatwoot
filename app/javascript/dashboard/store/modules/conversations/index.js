@@ -2,12 +2,14 @@ import types from '../../mutation-types';
 import getters, { getSelectedChatConversation } from './getters';
 import actions from './actions';
 import {
+  attachmentStoreKey,
   findMatchingMessageIndices,
   getMessageEchoId,
   hasPersistedServerMessageId,
   isStaleConversationSnapshot,
   isStalePendingMessageMatch,
   isTemporaryClientMessage,
+  normalizeAttachmentConversationType,
   recordInFlightReconcileEvent,
 } from './helpers';
 import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
@@ -228,6 +230,138 @@ const messageEditedTimestamp = message => {
   return timestampInSeconds(attrs.edited_at ?? attrs.whatsapp_edited_at);
 };
 
+const CONTENT_EDIT_META = Symbol('contentEditMeta');
+
+const withContentEditMeta = (message, meta) => {
+  if (!message || !meta) return message;
+  Object.defineProperty(message, CONTENT_EDIT_META, {
+    value: meta,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return message;
+};
+
+const copyContentEditMeta = (source, target) => {
+  if (!source || !target || source === target) return target;
+  const meta = source[CONTENT_EDIT_META];
+  return meta ? withContentEditMeta(target, meta) : target;
+};
+
+const hasPreviousChanges = message =>
+  Boolean(
+    message?.previous_changes &&
+      typeof message.previous_changes === 'object' &&
+      Object.keys(message.previous_changes).length > 0
+  );
+
+const isContentEditEvent = message => {
+  if (!hasPreviousChanges(message)) return false;
+  const changes = message.previous_changes;
+  if (Object.prototype.hasOwnProperty.call(changes, 'content')) return true;
+  if (Object.prototype.hasOwnProperty.call(changes, 'content_attributes')) {
+    const pair = changes.content_attributes;
+    const oldAttrs = Array.isArray(pair) ? pair[0] || {} : {};
+    const newAttrs = Array.isArray(pair) ? pair[1] || {} : {};
+    if (
+      Boolean(oldAttrs.edited || oldAttrs.is_edited) !==
+        Boolean(newAttrs.edited || newAttrs.is_edited) ||
+      (oldAttrs.edited_at ?? null) !== (newAttrs.edited_at ?? null) ||
+      (oldAttrs.whatsapp_edited_at ?? null) !==
+        (newAttrs.whatsapp_edited_at ?? null)
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const isStatusOnlyEvent = message => {
+  if (!hasPreviousChanges(message)) return false;
+  if (isContentEditEvent(message)) return false;
+  const changes = message.previous_changes;
+  if (Object.prototype.hasOwnProperty.call(changes, 'content_attributes')) {
+    const pair = changes.content_attributes;
+    const newAttrs = Array.isArray(pair) ? pair[1] || {} : {};
+    if (newAttrs.deleted) return false;
+  }
+  return (
+    Object.prototype.hasOwnProperty.call(changes, 'status') ||
+    Object.prototype.hasOwnProperty.call(changes, 'source_id') ||
+    Object.prototype.hasOwnProperty.call(changes, 'external_source_ids')
+  );
+};
+
+const previousContentFromChanges = message => {
+  if (!isContentEditEvent(message)) return undefined;
+  const pair = message?.previous_changes?.content;
+  return Array.isArray(pair) && pair.length >= 2 ? pair[0] : undefined;
+};
+
+const mergeSupersededContents = (...lists) => {
+  const merged = [];
+  lists.forEach(list => {
+    (list || []).forEach(value => {
+      if (value !== undefined && !merged.includes(value)) {
+        merged.push(value);
+      }
+    });
+  });
+  return merged;
+};
+
+const isStatusAdvancing = (currentMessage, incomingMessage) => {
+  const currentRank = MESSAGE_STATUS_RANK[currentMessage?.status];
+  const incomingRank = MESSAGE_STATUS_RANK[incomingMessage?.status];
+  return (
+    currentRank !== undefined &&
+    incomingRank !== undefined &&
+    incomingRank > currentRank
+  );
+};
+
+const getContentEditMeta = message => {
+  if (!message) {
+    return {
+      edited: false,
+      editedAt: null,
+      explicitEditedAt: null,
+      fromStatusOnly: false,
+      fromContentEditEvent: false,
+      previousContent: undefined,
+      supersededContents: [],
+    };
+  }
+  const stored = message[CONTENT_EDIT_META];
+  if (stored) return stored;
+
+  const edited = isEditedMessage(message);
+  const explicitEditedAt = messageEditedTimestamp(message);
+  const statusOnly = isStatusOnlyEvent(message);
+  const contentEditEvent = isContentEditEvent(message);
+  const previousContent = previousContentFromChanges(message);
+  const updatedAt = timestampInSeconds(
+    message?.updated_at ?? message?.updatedAt
+  );
+  let editedAt = null;
+  if (explicitEditedAt !== null) {
+    editedAt = explicitEditedAt;
+  } else if (edited && !statusOnly) {
+    editedAt = updatedAt;
+  }
+
+  return {
+    edited,
+    editedAt,
+    explicitEditedAt,
+    fromStatusOnly: edited && statusOnly && explicitEditedAt === null,
+    fromContentEditEvent: edited && contentEditEvent,
+    previousContent,
+    supersededContents: previousContent !== undefined ? [previousContent] : [],
+  };
+};
+
 // Prevent stale HTTP pages or out-of-order broadcasts from resurrecting deleted
 // messages, reverting edited text/flags, clearing confirmed failures, regressing
 // delivery/read status, or dropping provider source_id.
@@ -266,18 +400,23 @@ const preserveProviderConfirmation = (
     incomingUpdatedAt !== null &&
     incomingUpdatedAt < currentUpdatedAt;
 
-  const currentEdited = isEditedMessage(currentMessage);
-  const incomingEdited = isEditedMessage(incomingMessage);
-  const currentEditedAt = messageEditedTimestamp(currentMessage);
-  const incomingEditedAt = messageEditedTimestamp(incomingMessage);
+  const currentMeta = getContentEditMeta(currentMessage);
+  const incomingMeta = getContentEditMeta(incomingMessage);
+  const currentEdited = currentMeta.edited;
+  const incomingEdited = incomingMeta.edited;
+  const currentExplicitEditedAt = currentMeta.explicitEditedAt;
+  const incomingExplicitEditedAt = incomingMeta.explicitEditedAt;
 
   let keepEdited = false;
   if (!incomingDeleted && currentEdited) {
     if (!incomingEdited) {
       keepEdited = true;
-    } else if (currentEditedAt !== null && incomingEditedAt !== null) {
-      if (incomingEditedAt !== currentEditedAt) {
-        keepEdited = incomingEditedAt < currentEditedAt;
+    } else if (
+      currentExplicitEditedAt !== null &&
+      incomingExplicitEditedAt !== null
+    ) {
+      if (incomingExplicitEditedAt !== currentExplicitEditedAt) {
+        keepEdited = incomingExplicitEditedAt < currentExplicitEditedAt;
       } else {
         keepEdited =
           incomingOlderByTimestamp ||
@@ -285,13 +424,72 @@ const preserveProviderConfirmation = (
             currentUpdatedAt !== null &&
             incomingUpdatedAt === null);
       }
-    } else if (currentEditedAt !== null && incomingEditedAt === null) {
-      keepEdited =
-        currentUpdatedAt !== null && incomingUpdatedAt !== null
-          ? incomingUpdatedAt <= currentUpdatedAt
-          : true;
-    } else if (currentEditedAt === null && incomingEditedAt !== null) {
-      keepEdited = incomingOlderByTimestamp;
+    } else if (
+      currentExplicitEditedAt !== null &&
+      incomingExplicitEditedAt === null
+    ) {
+      if (incomingMeta.fromStatusOnly) {
+        keepEdited = true;
+      } else {
+        keepEdited =
+          incomingMeta.editedAt !== null
+            ? incomingMeta.editedAt <= currentExplicitEditedAt
+            : true;
+      }
+    } else if (
+      currentExplicitEditedAt === null &&
+      incomingExplicitEditedAt !== null
+    ) {
+      if (currentMeta.fromStatusOnly) {
+        keepEdited = false;
+      } else {
+        keepEdited =
+          currentMeta.editedAt !== null
+            ? incomingExplicitEditedAt < currentMeta.editedAt
+            : false;
+      }
+    } else if (incomingMeta.fromStatusOnly && !currentMeta.fromStatusOnly) {
+      keepEdited = true;
+    } else if (currentMeta.fromStatusOnly && !incomingMeta.fromStatusOnly) {
+      keepEdited = false;
+    } else if (
+      incomingMeta.fromContentEditEvent &&
+      !currentMeta.fromContentEditEvent &&
+      incomingMeta.previousContent !== undefined &&
+      incomingMeta.previousContent === currentMessage.content &&
+      incomingMessage.content !== currentMessage.content
+    ) {
+      keepEdited = false;
+    } else if (
+      !incomingMeta.fromContentEditEvent &&
+      currentMeta.supersededContents.includes(incomingMessage.content) &&
+      incomingMessage.content !== currentMessage.content &&
+      isStatusAdvancing(currentMessage, incomingMessage)
+    ) {
+      keepEdited = true;
+    } else if (
+      currentMeta.editedAt !== null &&
+      incomingMeta.editedAt !== null
+    ) {
+      if (incomingMeta.editedAt !== currentMeta.editedAt) {
+        keepEdited = incomingMeta.editedAt < currentMeta.editedAt;
+      } else {
+        keepEdited =
+          incomingOlderByTimestamp ||
+          (!fromRealtimeOrSend &&
+            currentUpdatedAt !== null &&
+            incomingUpdatedAt === null);
+      }
+    } else if (
+      currentMeta.editedAt !== null &&
+      incomingMeta.editedAt === null
+    ) {
+      keepEdited = true;
+    } else if (
+      currentMeta.editedAt === null &&
+      incomingMeta.editedAt !== null
+    ) {
+      keepEdited = false;
     } else {
       keepEdited =
         incomingOlderByTimestamp ||
@@ -343,6 +541,33 @@ const preserveProviderConfirmation = (
       incomingMessage.status
     );
 
+  const combinedSupersededContents = mergeSupersededContents(
+    currentMeta.supersededContents,
+    incomingMeta.supersededContents
+  );
+  let resolvedEditMeta;
+  if (incomingDeleted && !keepDeleted) {
+    resolvedEditMeta = {
+      edited: false,
+      editedAt: null,
+      explicitEditedAt: null,
+      fromStatusOnly: false,
+      fromContentEditEvent: false,
+      previousContent: undefined,
+      supersededContents: [],
+    };
+  } else if (keepDeleted || keepEdited || keepOlderSnapshot) {
+    resolvedEditMeta = {
+      ...currentMeta,
+      supersededContents: combinedSupersededContents,
+    };
+  } else {
+    resolvedEditMeta = {
+      ...incomingMeta,
+      supersededContents: combinedSupersededContents,
+    };
+  }
+
   if (
     !keepDeleted &&
     !keepEdited &&
@@ -355,7 +580,17 @@ const preserveProviderConfirmation = (
       !Object.prototype.hasOwnProperty.call(incomingMessage, 'attachments') &&
       Object.prototype.hasOwnProperty.call(currentMessage, 'attachments')
     ) {
-      return { ...incomingMessage, attachments: [] };
+      return withContentEditMeta(
+        { ...incomingMessage, attachments: [] },
+        resolvedEditMeta
+      );
+    }
+    if (
+      combinedSupersededContents.length >
+        incomingMeta.supersededContents.length ||
+      incomingMessage[CONTENT_EDIT_META]
+    ) {
+      return withContentEditMeta({ ...incomingMessage }, resolvedEditMeta);
     }
     return incomingMessage;
   }
@@ -427,37 +662,40 @@ const preserveProviderConfirmation = (
       }
     : incomingMessage;
 
-  return {
-    ...baseMessage,
-    ...(preserveContent && !keepOlderSnapshot
-      ? {
-          content: currentMessage.content,
-          ...(currentMessage.content_type !== undefined
-            ? { content_type: currentMessage.content_type }
-            : {}),
-          ...deletedAttachmentsPatch,
-        }
-      : {}),
-    ...(keepCurrentUpdatedAt && currentMessage.updated_at !== undefined
-      ? { updated_at: currentMessage.updated_at }
-      : {}),
-    ...(keepCurrentUpdatedAtCamel && currentMessage.updatedAt !== undefined
-      ? { updatedAt: currentMessage.updatedAt }
-      : {}),
-    ...(keepStatus ? { status: currentMessage.status } : {}),
-    ...(keepFailed && currentMessage.meta
-      ? {
-          meta: {
-            ...(incomingMessage.meta || {}),
-            ...currentMessage.meta,
-          },
-        }
-      : {}),
-    ...(keepSourceId ? { source_id: currentSourceId } : {}),
-    ...(mergedContentAttributes !== undefined
-      ? { content_attributes: mergedContentAttributes }
-      : {}),
-  };
+  return withContentEditMeta(
+    {
+      ...baseMessage,
+      ...(preserveContent && !keepOlderSnapshot
+        ? {
+            content: currentMessage.content,
+            ...(currentMessage.content_type !== undefined
+              ? { content_type: currentMessage.content_type }
+              : {}),
+            ...deletedAttachmentsPatch,
+          }
+        : {}),
+      ...(keepCurrentUpdatedAt && currentMessage.updated_at !== undefined
+        ? { updated_at: currentMessage.updated_at }
+        : {}),
+      ...(keepCurrentUpdatedAtCamel && currentMessage.updatedAt !== undefined
+        ? { updatedAt: currentMessage.updatedAt }
+        : {}),
+      ...(keepStatus ? { status: currentMessage.status } : {}),
+      ...(keepFailed && currentMessage.meta
+        ? {
+            meta: {
+              ...(incomingMessage.meta || {}),
+              ...currentMessage.meta,
+            },
+          }
+        : {}),
+      ...(keepSourceId ? { source_id: currentSourceId } : {}),
+      ...(mergedContentAttributes !== undefined
+        ? { content_attributes: mergedContentAttributes }
+        : {}),
+    },
+    resolvedEditMeta
+  );
 };
 
 const updateDirectionalMessageTimestamp = (chat, message) => {
@@ -486,6 +724,41 @@ const updateDirectionalMessageTimestamp = (chat, message) => {
   }
 };
 
+const isUnlinkedCommunicationChannel = channel =>
+  Boolean(channel) &&
+  (channel.conversation_id === undefined || channel.conversation_id === null) &&
+  channel.inbox_id !== undefined &&
+  channel.inbox_id !== null;
+
+const mergeIncomingCommunicationChannels = (
+  existingChannels = [],
+  incomingChannels = []
+) => {
+  const existing = Array.isArray(existingChannels) ? existingChannels : [];
+  const incoming = Array.isArray(incomingChannels) ? incomingChannels : [];
+  if (!existing.length) return incoming;
+
+  const existingUnlinked = existing.filter(isUnlinkedCommunicationChannel);
+  if (!existingUnlinked.length) return incoming;
+
+  const incomingHasUnlinked = incoming.some(isUnlinkedCommunicationChannel);
+  if (incomingHasUnlinked) return incoming;
+
+  const incomingInboxIds = new Set(
+    incoming
+      .filter(
+        channel => channel?.inbox_id !== undefined && channel?.inbox_id !== null
+      )
+      .map(channel => String(channel.inbox_id))
+  );
+  const preservedUnlinked = existingUnlinked.filter(
+    channel => !incomingInboxIds.has(String(channel.inbox_id))
+  );
+  if (!preservedUnlinked.length) return incoming;
+
+  return [...incoming, ...preservedUnlinked];
+};
+
 const communicationThreadUpdatesWithRealtimeChannel = (
   selectedConversation,
   updates
@@ -507,15 +780,17 @@ const communicationThreadUpdatesWithRealtimeChannel = (
     ? updates.channels
     : null;
   if (incomingChannels) {
+    const mergedChannels = mergeIncomingCommunicationChannels(
+      selectedConversation.channels,
+      incomingChannels
+    );
     return {
       ...mergedUpdates,
-      channels: incomingChannels,
+      channels: mergedChannels,
       conversation_ids:
         updates.conversation_ids ||
         mergeUniqueIds(
-          incomingChannels.map(
-            incomingChannel => incomingChannel.conversation_id
-          )
+          mergedChannels.map(incomingChannel => incomingChannel.conversation_id)
         ),
     };
   }
@@ -538,17 +813,23 @@ const communicationThreadUpdatesWithRealtimeChannel = (
 };
 
 // Moves the known total of a chat together with attachments that arrive or disappear after the list was loaded.
-const adjustAttachmentTotal = (_state, id, delta) => {
-  const total = _state.attachmentTotals?.[id];
+const adjustAttachmentTotal = (_state, storeKey, delta) => {
+  if (!storeKey) return;
+  const total = _state.attachmentTotals?.[storeKey];
   if (total === undefined || !delta) return;
 
   _state.attachmentTotals = {
     ..._state.attachmentTotals,
-    [id]: Math.max(total + delta, 0),
+    [storeKey]: Math.max(total + delta, 0),
   };
 };
 
-const addAttachmentsForChat = (_state, id, message) => {
+const addAttachmentsForChat = (
+  _state,
+  id,
+  message,
+  conversationType = 'conversation'
+) => {
   if (
     !PROVIDER_CONFIRMED_STATUSES.includes(message?.status) ||
     !message?.attachments?.length
@@ -556,15 +837,40 @@ const addAttachmentsForChat = (_state, id, message) => {
     return;
   }
 
-  const existingAttachments = _state.attachments[id] || [];
+  const storeKey = attachmentStoreKey(id, conversationType);
+  if (!storeKey) return;
+
+  const existingAttachments = _state.attachments[storeKey] || [];
   const attachmentsToAdd = message.attachments.filter(attachment => {
     return !existingAttachments.some(
       existingAttachment => existingAttachment.id === attachment.id
     );
   });
 
-  _state.attachments[id] = [...existingAttachments, ...attachmentsToAdd];
-  adjustAttachmentTotal(_state, id, attachmentsToAdd.length);
+  _state.attachments[storeKey] = [...existingAttachments, ...attachmentsToAdd];
+  adjustAttachmentTotal(_state, storeKey, attachmentsToAdd.length);
+};
+
+const deleteAttachmentsForChat = (
+  _state,
+  id,
+  message,
+  conversationType = 'conversation'
+) => {
+  const storeKey = attachmentStoreKey(id, conversationType);
+  if (!storeKey) return;
+
+  const existingAttachments = _state.attachments[storeKey] || [];
+  if (!existingAttachments.length) return;
+
+  _state.attachments[storeKey] = existingAttachments.filter(attachment => {
+    return attachment.message_id !== message.id;
+  });
+  adjustAttachmentTotal(
+    _state,
+    storeKey,
+    _state.attachments[storeKey].length - existingAttachments.length
+  );
 };
 
 const identityKey = (type, value) => `${type}:${String(value)}`;
@@ -900,10 +1206,10 @@ const reconcileUpdatedLastNonActivityMessage = (
         isTemporaryClientMessage(existingMsg) &&
         hasPersistedServerMessageId(resolvedMsg)
           ? resolvedMsg
-          : {
+          : copyContentEditMeta(resolvedMsg, {
               ...existingMsg,
               ...resolvedMsg,
-            };
+            });
       nextConversation.messages = updatedMessages;
     }
   }
@@ -977,10 +1283,14 @@ const reconcileUnselectedConversationPreview = (
     if (matchingIndex !== -1) {
       const existingInIncoming = conversation.messages[matchingIndex];
       nextMessages = [...conversation.messages];
-      nextMessages[matchingIndex] = {
+      const resolvedExisting = preserveProviderConfirmation(
+        resolvedLast,
+        existingInIncoming
+      );
+      nextMessages[matchingIndex] = copyContentEditMeta(resolvedExisting, {
         ...existingInIncoming,
-        ...preserveProviderConfirmation(resolvedLast, existingInIncoming),
-      };
+        ...resolvedExisting,
+      });
     }
   }
 
@@ -996,6 +1306,24 @@ const reconcileUnselectedConversationPreview = (
   };
 };
 
+const refreshCommunicationThreadReplyState = chat => {
+  if (!isCommunicationThread(chat)) return;
+
+  const channels = Array.isArray(chat.channels) ? chat.channels : [];
+  const replyChannel =
+    getDefaultReplyChannel(channels, chat.messages || []) ||
+    getPrimaryCommunicationChannel(channels);
+
+  chat.active_reply_channel = replyChannel || null;
+  chat.active_reply_channel_conversation_id =
+    replyChannel?.conversation_id || null;
+  chat.active_reply_channel_key = replyChannel?.channel_key || null;
+  chat.active_reply_channel_inbox_id = replyChannel?.inbox_id || null;
+  // The list item shows where the dialog happens, not the reply channel.
+  chat.inbox_id = getCommunicationThreadDisplayInboxId(chat) || null;
+  chat.can_reply = channels.some(isCommunicationChannelReplyable);
+};
+
 const reconcilePreservedConversation = (
   incomingConversation,
   existingConversation
@@ -1004,12 +1332,27 @@ const reconcilePreservedConversation = (
     existingConversation?.messages,
     incomingConversation
   );
+  const mergedChannels =
+    isCommunicationThread(incomingConversation) &&
+    Array.isArray(incomingConversation.channels) &&
+    Array.isArray(existingConversation?.channels)
+      ? mergeIncomingCommunicationChannels(
+          existingConversation.channels,
+          incomingConversation.channels
+        )
+      : incomingConversation.channels;
   const nextConversation = {
     ...incomingConversation,
+    ...(mergedChannels !== incomingConversation.channels
+      ? { channels: mergedChannels }
+      : {}),
     allMessagesLoaded: existingConversation?.allMessagesLoaded,
     messages: prunedMessages,
     dataFetched: existingConversation?.dataFetched,
   };
+  if (mergedChannels !== incomingConversation.channels) {
+    refreshCommunicationThreadReplyState(nextConversation);
+  }
 
   const storedLast =
     existingConversation?.last_non_activity_message ??
@@ -1063,10 +1406,10 @@ const reconcilePreservedConversation = (
           isTemporaryClientMessage(existingMsg) &&
           hasPersistedServerMessageId(resolvedMsg)
             ? resolvedMsg
-            : {
+            : copyContentEditMeta(resolvedMsg, {
                 ...existingMsg,
                 ...resolvedMsg,
-              };
+              });
         nextConversation.messages = updatedMessages;
       }
     }
@@ -1146,13 +1489,13 @@ const preservePersistedEchoId = (matchedExisting, resolvedMessage) => {
     return resolvedMessage;
   }
 
-  return {
+  return copyContentEditMeta(resolvedMessage, {
     ...resolvedMessage,
     additional_attributes: {
       ...(resolvedMessage.additional_attributes || {}),
       echo_id: existingEchoId,
     },
-  };
+  });
 };
 
 const mergeDuplicatePersistedMessages = (current, candidate) => {
@@ -1161,11 +1504,17 @@ const mergeDuplicatePersistedMessages = (current, candidate) => {
 
   let merged = preserveProviderConfirmation(current, candidate);
   if (shouldPreserveConfirmedStatus(candidate, merged)) {
-    merged = { ...merged, status: candidate.status };
+    merged = copyContentEditMeta(merged, {
+      ...merged,
+      status: candidate.status,
+    });
   }
   const candidateSourceId = messageSourceId(candidate);
   if (candidateSourceId && !messageSourceId(merged)) {
-    merged = { ...merged, source_id: candidateSourceId };
+    merged = copyContentEditMeta(merged, {
+      ...merged,
+      source_id: candidateSourceId,
+    });
   }
   return preservePersistedEchoId(
     current,
@@ -1241,7 +1590,7 @@ const upsertChatMessage = (
       hasPersistedServerMessageId(message) &&
       String(matchedExisting.id) === String(message.id);
     const mergedMessage = isPersistedSameId
-      ? { ...matchedExisting, ...preserved }
+      ? copyContentEditMeta(preserved, { ...matchedExisting, ...preserved })
       : preserved;
     finalMessage = preservePersistedEchoId(matchedExisting, mergedMessage);
   }
@@ -1328,10 +1677,10 @@ const mergeMessagesWithReplacements = (
           hasPersistedServerMessageId(message));
       const mergedMessage = shouldReplacePlaceholder
         ? resolvedMessage
-        : {
+        : copyContentEditMeta(resolvedMessage, {
             ...existingMessage,
             ...resolvedMessage,
-          };
+          });
       nextMessage = preservePersistedEchoId(existingMessage, mergedMessage);
     }
 
@@ -1378,24 +1727,6 @@ const findConversationIndexByIdAndType = (_state, conversation) => {
       conversationIdMatches(existingConversation, conversation.id) &&
       sameConversationType(existingConversation, conversation)
   );
-};
-
-const refreshCommunicationThreadReplyState = chat => {
-  if (!isCommunicationThread(chat)) return;
-
-  const channels = Array.isArray(chat.channels) ? chat.channels : [];
-  const replyChannel =
-    getDefaultReplyChannel(channels, chat.messages || []) ||
-    getPrimaryCommunicationChannel(channels);
-
-  chat.active_reply_channel = replyChannel || null;
-  chat.active_reply_channel_conversation_id =
-    replyChannel?.conversation_id || null;
-  chat.active_reply_channel_key = replyChannel?.channel_key || null;
-  chat.active_reply_channel_inbox_id = replyChannel?.inbox_id || null;
-  // The list item shows where the dialog happens, not the reply channel.
-  chat.inbox_id = getCommunicationThreadDisplayInboxId(chat) || null;
-  chat.can_reply = channels.some(isCommunicationChannelReplyable);
 };
 
 // mutations
@@ -1622,20 +1953,35 @@ export const mutations = {
       refreshCommunicationThreadReplyState(chat);
     }
   },
-  [types.SET_ALL_ATTACHMENTS](_state, { id, data, total }) {
-    _state.attachments[id] = [...data];
+  [types.SET_ALL_ATTACHMENTS](
+    _state,
+    {
+      id,
+      data,
+      total,
+      conversationType = 'conversation',
+      isCommunicationThread: isThread = false,
+    }
+  ) {
+    const storeKey = attachmentStoreKey(
+      id,
+      normalizeAttachmentConversationType(conversationType, isThread)
+    );
+    if (!storeKey) return;
+
+    _state.attachments[storeKey] = [...data];
     _state.fullyLoadedAttachments = {
       ...(_state.fullyLoadedAttachments || {}),
-      [id]: true,
+      [storeKey]: true,
     };
     if (total !== undefined) {
       _state.attachmentTotals = {
         ...(_state.attachmentTotals || {}),
-        [id]: total,
+        [storeKey]: total,
       };
-    } else if (_state.attachmentTotals?.[id] !== undefined) {
+    } else if (_state.attachmentTotals?.[storeKey] !== undefined) {
       const totals = { ..._state.attachmentTotals };
-      delete totals[id];
+      delete totals[storeKey];
       _state.attachmentTotals = totals;
     }
   },
@@ -1753,24 +2099,43 @@ export const mutations = {
   },
 
   [types.ADD_CONVERSATION_ATTACHMENTS](_state, message) {
-    addAttachmentsForChat(_state, message.conversation_id, message);
+    addAttachmentsForChat(
+      _state,
+      message.conversation_id,
+      message,
+      'conversation'
+    );
   },
 
   [types.DELETE_CONVERSATION_ATTACHMENTS](_state, message) {
     if (!PROVIDER_CONFIRMED_STATUSES.includes(message?.status)) return;
 
-    const { conversation_id: id } = message;
-    const existingAttachments = _state.attachments[id] || [];
-    if (!existingAttachments.length) return;
-
-    _state.attachments[id] = existingAttachments.filter(attachment => {
-      return attachment.message_id !== message.id;
-    });
-    adjustAttachmentTotal(
+    deleteAttachmentsForChat(
       _state,
-      id,
-      _state.attachments[id].length - existingAttachments.length
+      message.conversation_id,
+      message,
+      'conversation'
     );
+    const matchingThreadIds = new Set();
+    (_state.allConversations || []).forEach(chat => {
+      if (
+        isCommunicationThread(chat) &&
+        isMessageInCommunicationThread(chat, message)
+      ) {
+        matchingThreadIds.add(chat.id);
+      }
+    });
+    if (message?.communication_thread_id) {
+      matchingThreadIds.add(message.communication_thread_id);
+    }
+    matchingThreadIds.forEach(threadId => {
+      deleteAttachmentsForChat(
+        _state,
+        threadId,
+        message,
+        'communication_thread'
+      );
+    });
   },
 
   [types.ADD_MESSAGE](_state, message) {
@@ -1895,7 +2260,12 @@ export const mutations = {
         channel.disabled_reason = null;
       }
     }
-    addAttachmentsForChat(_state, chatId, resolvedMessage);
+    addAttachmentsForChat(
+      _state,
+      chatId,
+      resolvedMessage,
+      'communication_thread'
+    );
     refreshCommunicationThreadReplyState(chat);
 
     if (

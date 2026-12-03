@@ -998,3 +998,31 @@ export const recordInFlightReconcileEvent = (event, state = null) => {
     }
   });
 };
+
+export const normalizeAttachmentConversationType = (
+  conversationType = null,
+  isThread = false
+) => {
+  if (conversationType === 'communication_thread' || isThread) {
+    return 'communication_thread';
+  }
+  return conversationType || 'conversation';
+};
+
+export const attachmentStoreKey = (id, conversationType = 'conversation') => {
+  if (id === undefined || id === null || id === '') return null;
+  const scope = normalizeAttachmentConversationType(conversationType);
+  return `${scope}:${String(id)}`;
+};
+
+export const readScopedAttachmentEntry = (map, id, conversationType = null) => {
+  if (!map || id === undefined || id === null || id === '') return undefined;
+  const scopedKey = attachmentStoreKey(id, conversationType || 'conversation');
+  if (Object.prototype.hasOwnProperty.call(map, scopedKey)) {
+    return map[scopedKey];
+  }
+  if (!conversationType && Object.prototype.hasOwnProperty.call(map, id)) {
+    return map[id];
+  }
+  return undefined;
+};

@@ -11,6 +11,7 @@ import {
   hasPersistedServerMessageId,
   isStaleConversationSnapshot,
   isTemporaryClientMessage,
+  readScopedAttachmentEntry,
   recordInFlightReconcileEvent,
   releaseReconcileInFlightBuffer,
   resolveInFlightMessageReplay,
@@ -629,6 +630,27 @@ const resolveAttachmentTarget = (state, payload) => {
     return {
       conversationId,
       isCommunicationThread: Boolean(payload.isCommunicationThread),
+    };
+  }
+
+  const explicitType =
+    hasPayloadObject &&
+    (payload.conversationType || payload.expectedSelectedChatType);
+  if (explicitType) {
+    return {
+      conversationId,
+      isCommunicationThread: explicitType === 'communication_thread',
+    };
+  }
+
+  if (
+    conversationState.selectedChatType &&
+    String(conversationState.selectedChatId) === String(conversationId)
+  ) {
+    return {
+      conversationId,
+      isCommunicationThread:
+        conversationState.selectedChatType === 'communication_thread',
     };
   }
 
@@ -1354,6 +1376,9 @@ const actions = {
     let requestSucceeded = false;
     const { conversationId, isCommunicationThread: isThreadAttachmentTarget } =
       resolveAttachmentTarget(state, payload);
+    const attachmentConversationType = isThreadAttachmentTarget
+      ? 'communication_thread'
+      : 'conversation';
     const expectedContext =
       payload && typeof payload === 'object' ? payload : {};
     const hasExpectedContext = Boolean(
@@ -1409,19 +1434,24 @@ const actions = {
     // The realtime feed adds new attachments to the store while the pages load. They are the newest ones, so they come
     // before every page that is fetched later and are never on one: they are kept. What the store held before is
     // replaced only when every page is loaded.
-    const idsAtStart = new Set(
-      (state.attachments?.[conversationId] || []).map(({ id }) => id)
-    );
+    const getCurrentAttachments = () =>
+      readScopedAttachmentEntry(
+        state.attachments,
+        conversationId,
+        attachmentConversationType
+      ) || [];
+    const idsAtStart = new Set(getCurrentAttachments().map(({ id }) => id));
     const commitLoaded = () => {
       if (!isExpectedContextCurrent()) return;
 
       const fetchedIds = new Set(attachments.map(({ id }) => id));
-      const kept = (state.attachments?.[conversationId] || []).filter(
+      const kept = getCurrentAttachments().filter(
         ({ id }) => !fetchedIds.has(id) && !(isComplete && idsAtStart.has(id))
       );
       const data = [...attachments, ...kept];
       commit(types.SET_ALL_ATTACHMENTS, {
         id: conversationId,
+        conversationType: attachmentConversationType,
         data,
         ...optionalTotal(
           totalCount === undefined
@@ -1475,8 +1505,15 @@ const actions = {
       } else if (isExpectedContextCurrent()) {
         commit(types.SET_ALL_ATTACHMENTS, {
           id: conversationId,
-          data: state.attachments?.[conversationId] || [],
-          ...optionalTotal(state.attachmentTotals?.[conversationId]),
+          conversationType: attachmentConversationType,
+          data: getCurrentAttachments(),
+          ...optionalTotal(
+            readScopedAttachmentEntry(
+              state.attachmentTotals,
+              conversationId,
+              attachmentConversationType
+            )
+          ),
         });
       }
     }

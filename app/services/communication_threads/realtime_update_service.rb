@@ -73,19 +73,20 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
 
     read_states = preload_broadcast_context(communication_thread, links)
     groups.each_value do |group|
-      payload = recipient_payload(communication_thread, group[:links], source_conversation, message, read_states)
+      payload = recipient_payload(communication_thread, group, source_conversation, message, read_states)
       group[:users].each { |user| members_by_payload[payload] << user.pubsub_token }
     end
 
     members_by_payload.each { |payload, members| broadcast(account, members, payload) }
   end
 
-  def recipient_payload(communication_thread, links, source_conversation, message, read_states)
+  def recipient_payload(communication_thread, group, source_conversation, message, read_states)
+    links = group[:links]
     # A status refresh belongs to the dialog. Use a visible channel for each group,
     # never the identity of another inbox the recipient cannot see.
     visible_source = source_conversation || links.first.conversation
     shared_payload = shared_realtime_payload(communication_thread, links, visible_source, message)
-    realtime_payload(communication_thread, links, shared_payload, read_states)
+    realtime_payload(communication_thread, group, shared_payload, read_states)
   end
 
   def recipient_groups(account, links, source_conversation)
@@ -114,8 +115,9 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     payload
   end
 
-  def realtime_payload(communication_thread, links, shared_payload, read_states)
-    channels = channel_payloads(communication_thread, links, read_states)
+  def realtime_payload(communication_thread, group, shared_payload, read_states)
+    links = group[:links]
+    channels = channel_payloads(communication_thread, links, read_states, available_inboxes: group[:available_inboxes])
     latest_message = latest_non_activity_message(links)
     conversations = links.filter_map(&:conversation)
     shared_payload.merge(
@@ -220,9 +222,10 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     @meta_ad_referrals.find { |referral| allowed_conversation_ids.include?(referral.conversation_id) }
   end
 
-  def channel_payloads(communication_thread, links, read_states)
+  def channel_payloads(communication_thread, links, read_states, available_inboxes: [])
     CommunicationThreads::ChannelCapabilitiesBuilder.new(
-      links: links, contact: communication_thread.contact, deduplicate_linked: false,
+      links: links, contact: communication_thread.contact, available_inboxes: available_inboxes,
+      include_unlinked: true, deduplicate_linked: false,
       unread_counts: read_states.unread_counts, last_incoming_message_timestamps: @last_incoming_message_timestamps,
       last_seen_timestamps: read_states.last_seen_timestamps
     ).perform

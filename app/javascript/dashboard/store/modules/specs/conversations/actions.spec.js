@@ -7,6 +7,7 @@ import actions, {
 } from '../../conversations/actions';
 import types from '../../../mutation-types';
 import { mutations } from '../../conversations';
+import getters from '../../conversations/getters';
 const dataToSend = {
   payload: [
     {
@@ -2960,8 +2961,14 @@ describe('#deleteMessage', () => {
             messages: [],
           },
         ],
-        attachments: { 14581: [], 29999: [] },
-        attachmentTotals: { 14581: 0, 29999: 0 },
+        attachments: {
+          'communication_thread:14581': [],
+          'conversation:29999': [],
+        },
+        attachmentTotals: {
+          'communication_thread:14581': 0,
+          'conversation:29999': 0,
+        },
       };
       const localCommit = vi.fn((type, payload) => {
         if (mutations[type]) mutations[type](state, payload);
@@ -3066,14 +3073,14 @@ describe('#deleteMessage', () => {
           }
         );
 
-        expect(state.attachments[14581].map(item => item.id)).toEqual([
-          901, 902,
-        ]);
-        expect(state.attachmentTotals[14581]).toBe(2);
-        expect(state.attachments[29999].map(item => item.id)).toEqual([
-          901, 902,
-        ]);
-        expect(state.attachmentTotals[29999]).toBe(2);
+        expect(
+          state.attachments['communication_thread:14581'].map(item => item.id)
+        ).toEqual([901, 902]);
+        expect(state.attachmentTotals['communication_thread:14581']).toBe(2);
+        expect(
+          state.attachments['conversation:29999'].map(item => item.id)
+        ).toEqual([901, 902]);
+        expect(state.attachmentTotals['conversation:29999']).toBe(2);
       } finally {
         threadCreateSpy.mockRestore();
       }
@@ -3434,6 +3441,7 @@ describe('#addMentions', () => {
           types.SET_ALL_ATTACHMENTS,
           {
             id: 1,
+            conversationType: 'conversation',
             data: [
               {
                 id: 1,
@@ -5721,6 +5729,88 @@ describe('#addMentions', () => {
         const card79 = harness.state.allConversations.find(c => c.id === 79);
         expect(card79.unread_count).toBe(1);
         expect(card79.last_non_activity_message.id).toBe(603);
+      });
+
+      it('does not leak foreign conversation attachments into an open communication thread sharing the same numeric id', async () => {
+        const state = {
+          allConversations: [
+            {
+              id: 501,
+              is_communication_thread: true,
+              conversation_ids: [900],
+              channels: [{ conversation_id: 900, inbox_id: 199 }],
+              messages: [],
+            },
+            {
+              id: 501,
+              is_communication_thread: false,
+              inbox_id: 42,
+              messages: [],
+            },
+          ],
+          attachments: {},
+          attachmentTotals: {},
+          fullyLoadedAttachments: {},
+          selectedChatId: 501,
+          selectedChatType: 'communication_thread',
+        };
+        const localCommit = (type, payload) => mutations[type](state, payload);
+        const threadAttachmentsSpy = vi
+          .spyOn(CommunicationThreadApi, 'attachments')
+          .mockResolvedValue({
+            data: { payload: [], meta: { total_count: 0 } },
+          });
+
+        try {
+          await actions.fetchAllAttachments(
+            { commit: localCommit, state },
+            { conversationId: 501, isCommunicationThread: true }
+          );
+
+          expect(getters.getSelectedChatAttachments(state)).toEqual([]);
+          expect(getters.getSelectedChatAttachmentsTotal(state)).toBe(0);
+          expect(getters.getSelectedChatAttachmentsLoaded(state)).toBe(true);
+
+          await ['sent', 'delivered', 'read'].reduce(
+            (chain, status, idx) =>
+              chain.then(() =>
+                actions.updateMessage(
+                  { commit: localCommit, state, rootGetters: {} },
+                  {
+                    id: 700 + idx,
+                    conversation_id: 501,
+                    inbox_id: 42,
+                    message_type: 1,
+                    status,
+                    created_at: 1796320000 + idx,
+                    attachments: [
+                      {
+                        id: 800 + idx,
+                        message_id: 700 + idx,
+                        file_type: 'file',
+                        data_url: `https://example.com/foreign-${idx}.pdf`,
+                      },
+                    ],
+                  }
+                )
+              ),
+            Promise.resolve()
+          );
+
+          // Open thread 501 remains completely unaffected (0 files, 0 total)
+          expect(state.allConversations[0].messages).toHaveLength(0);
+          expect(getters.getSelectedChatAttachments(state)).toEqual([]);
+          expect(getters.getSelectedChatAttachmentsTotal(state)).toBe(0);
+          expect(getters.getSelectedChatAttachmentsLoaded(state)).toBe(true);
+
+          // Ordinary conversation 501 keeps its own isolated attachments
+          state.selectedChatType = 'conversation';
+          expect(
+            getters.getSelectedChatAttachments(state).map(item => item.id)
+          ).toEqual([800, 801, 802]);
+        } finally {
+          threadAttachmentsSpy.mockRestore();
+        }
       });
     });
   });
