@@ -52,32 +52,67 @@ const sameNonEmptyContent = (leftMessage, rightMessage) => {
 const isOutgoingTextMessage = message =>
   message?.message_type === MESSAGE_TYPE.OUTGOING && !hasAttachments(message);
 
+const normalizeMessageIdentifier = value => {
+  if (value === undefined || value === null) return null;
+  const normalized = String(value).trim();
+  return normalized || null;
+};
+
+export const getMessageEchoId = message =>
+  normalizeMessageIdentifier(message?.echo_id) ||
+  normalizeMessageIdentifier(message?.additional_attributes?.echo_id);
+
+export const isSameMessageByIdOrEchoId = (left, right) => {
+  if (!left || !right) return false;
+
+  const leftId = normalizeMessageIdentifier(left.id);
+  const rightId = normalizeMessageIdentifier(right.id);
+  const leftEchoId = getMessageEchoId(left);
+  const rightEchoId = getMessageEchoId(right);
+
+  return Boolean(
+    (leftId && rightId && leftId === rightId) ||
+      (leftId && rightEchoId && leftId === rightEchoId) ||
+      (leftEchoId && rightId && leftEchoId === rightId) ||
+      (leftEchoId && rightEchoId && leftEchoId === rightEchoId)
+  );
+};
+
 export const isStalePendingMessageMatch = (pendingMessage, serverMessage) => {
   if (pendingMessage?.status !== MESSAGE_STATUS.PROGRESS) return false;
   if (!ACCEPTED_OUTGOING_STATUSES.has(serverMessage?.status)) return false;
   if (!isOutgoingTextMessage(pendingMessage)) return false;
   if (!isOutgoingTextMessage(serverMessage)) return false;
+  const pendingEchoId = getMessageEchoId(pendingMessage);
+  const serverEchoId = getMessageEchoId(serverMessage);
+  if (pendingEchoId && serverEchoId && pendingEchoId !== serverEchoId) {
+    return false;
+  }
   if (!sameConversation(pendingMessage, serverMessage)) return false;
   if (!sameNonEmptyContent(pendingMessage, serverMessage)) return false;
 
   return timestampsAreClose(pendingMessage, serverMessage);
 };
 
-export const findPendingMessageIndex = (chat, message) => {
+export const findMatchingMessageIndices = (chat, message) => {
   const messages = Array.isArray(chat?.messages) ? chat.messages : [];
-  const { echo_id: tempMessageId } = message;
-  const sameMessageId = (leftId, rightId) =>
-    leftId !== undefined &&
-    leftId !== null &&
-    rightId !== undefined &&
-    rightId !== null &&
-    String(leftId) === String(rightId);
-  const identityIndex = messages.findIndex(
-    m => sameMessageId(m.id, message.id) || sameMessageId(m.id, tempMessageId)
-  );
-  if (identityIndex !== -1) return identityIndex;
+  const identityIndices = [];
+  messages.forEach((existingMessage, index) => {
+    if (isSameMessageByIdOrEchoId(existingMessage, message)) {
+      identityIndices.push(index);
+    }
+  });
+  if (identityIndices.length) return identityIndices;
 
-  return messages.findIndex(m => isStalePendingMessageMatch(m, message));
+  const stalePendingIndex = messages.findIndex(m =>
+    isStalePendingMessageMatch(m, message)
+  );
+  return stalePendingIndex !== -1 ? [stalePendingIndex] : [];
+};
+
+export const findPendingMessageIndex = (chat, message) => {
+  const matchingIndices = findMatchingMessageIndices(chat, message);
+  return matchingIndices.length ? matchingIndices[0] : -1;
 };
 
 export const filterByStatus = (chatStatus, filterStatus) =>
@@ -460,7 +495,8 @@ const isOptimisticPendingSnapshotMessage = message =>
   Boolean(
     message &&
       message.status === MESSAGE_STATUS.PROGRESS &&
-      (message.echo_id !== undefined || !Number.isFinite(Number(message.id)))
+      (getMessageEchoId(message) !== null ||
+        !Number.isFinite(Number(message.id)))
   );
 
 const isPublicPreviewMessage = message => {
@@ -469,34 +505,8 @@ const isPublicPreviewMessage = message => {
   return type !== MESSAGE_TYPE.ACTIVITY && type !== 'activity';
 };
 
-const samePreviewMessageIdentity = (left, right) => {
-  if (!left || !right) return false;
-  if (
-    left.id !== undefined &&
-    left.id !== null &&
-    right.id !== undefined &&
-    right.id !== null &&
-    String(left.id) === String(right.id)
-  ) {
-    return true;
-  }
-  if (
-    left.echo_id !== undefined &&
-    left.echo_id !== null &&
-    (String(left.echo_id) === String(right.echo_id) ||
-      String(left.echo_id) === String(right.id))
-  ) {
-    return true;
-  }
-  if (
-    right.echo_id !== undefined &&
-    right.echo_id !== null &&
-    String(right.echo_id) === String(left.id)
-  ) {
-    return true;
-  }
-  return false;
-};
+const samePreviewMessageIdentity = (left, right) =>
+  isSameMessageByIdOrEchoId(left, right);
 
 const isPreviewStrictlyNewer = (candidate, reference) => {
   const candidateTs = timestampInSeconds(

@@ -1703,6 +1703,555 @@ describe('#deleteMessage', () => {
         threadCreateSpy.mockRestore();
       }
     });
+
+    it('reconciles realtime thread event with additional_attributes.echo_id followed by HTTP 200 into strictly 1 sent message', async () => {
+      const thread = {
+        id: 14581,
+        is_communication_thread: true,
+        conversation_ids: [29280],
+        channels: [
+          {
+            conversation_id: 29280,
+            inbox_id: 194,
+            channel: 'Channel::Voice',
+            channel_key: 'conversation:29280',
+          },
+          {
+            conversation_id: null,
+            inbox_id: 199,
+            channel: 'Channel::Whatsapp',
+            channel_key: 'inbox:199',
+          },
+        ],
+        messages: [],
+      };
+      const state = { allConversations: [thread], attachments: {} };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+      const localDispatch = vi.fn();
+
+      let resolveHttp;
+      const threadCreateSpy = vi
+        .spyOn(CommunicationThreadApi, 'createMessage')
+        .mockImplementation(
+          () =>
+            new Promise(resolve => {
+              resolveHttp = resolve;
+            })
+        );
+
+      const pendingMessage = {
+        id: 'echo-rt-first',
+        echo_id: 'echo-rt-first',
+        conversation_id: undefined,
+        communicationThreadId: 14581,
+        channelKey: 'inbox:199',
+        targetInboxId: 199,
+        inbox_id: 199,
+        content: 'First WhatsApp reply',
+        message: 'First WhatsApp reply',
+        message_type: 1,
+        created_at: 1796315000,
+      };
+
+      try {
+        const sendPromise = actions.sendMessageWithData(
+          { commit: localCommit, dispatch: localDispatch, state },
+          pendingMessage
+        );
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject({
+          id: 'echo-rt-first',
+          status: 'progress',
+        });
+
+        await actions.updateCommunicationThreadRealtime(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            communication_thread_id: 14581,
+            conversation_ids: [29280, 29999],
+            channels: [
+              thread.channels[0],
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel: 'Channel::Whatsapp',
+                channel_key: 'conversation:29999',
+              },
+            ],
+            message: {
+              id: 7101,
+              conversation_id: 29999,
+              inbox_id: 199,
+              content: 'First WhatsApp reply',
+              message_type: 1,
+              status: 'sent',
+              additional_attributes: { echo_id: 'echo-rt-first' },
+              created_at: 1796315001,
+            },
+          }
+        );
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject({
+          id: 7101,
+          status: 'sent',
+        });
+
+        resolveHttp({
+          data: {
+            id: 7101,
+            echo_id: 'echo-rt-first',
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'First WhatsApp reply',
+            message_type: 1,
+            status: 'sent',
+            additional_attributes: { echo_id: 'echo-rt-first' },
+            created_at: 1796315001,
+          },
+        });
+        await sendPromise;
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject({
+          id: 7101,
+          status: 'sent',
+        });
+      } finally {
+        threadCreateSpy.mockRestore();
+      }
+    });
+
+    it('reconciles an idempotent retry returning persisted DB message with additional_attributes.echo_id into strictly 1 sent message', async () => {
+      const thread = {
+        id: 14581,
+        is_communication_thread: true,
+        conversation_ids: [29280],
+        channels: [
+          {
+            conversation_id: 29280,
+            inbox_id: 194,
+            channel_key: 'conversation:29280',
+          },
+          {
+            conversation_id: null,
+            inbox_id: 199,
+            channel_key: 'inbox:199',
+          },
+        ],
+        messages: [],
+      };
+      const state = { allConversations: [thread], attachments: {} };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+
+      const pendingMessage = {
+        id: 'echo-retry-db',
+        echo_id: 'echo-retry-db',
+        conversation_id: undefined,
+        communicationThreadId: 14581,
+        channelKey: 'inbox:199',
+        targetInboxId: 199,
+        inbox_id: 199,
+        content: 'Retry me',
+        message: 'Retry me',
+        message_type: 1,
+        created_at: 1796315100,
+      };
+
+      const threadCreateSpy = vi
+        .spyOn(CommunicationThreadApi, 'createMessage')
+        .mockRejectedValueOnce(new Error('Network Error'))
+        .mockResolvedValueOnce({
+          data: {
+            id: 7102,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Retry me',
+            message_type: 1,
+            status: 'sent',
+            additional_attributes: { echo_id: 'echo-retry-db' },
+            created_at: 1796315101,
+          },
+        });
+
+      try {
+        await expect(
+          actions.sendMessageWithData(
+            { commit: localCommit, state },
+            pendingMessage
+          )
+        ).rejects.toThrow('Network Error');
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject({
+          id: 'echo-retry-db',
+          status: 'failed',
+        });
+
+        await actions.sendMessageWithData(
+          { commit: localCommit, state },
+          state.allConversations[0].messages[0]
+        );
+
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject({
+          id: 7102,
+          status: 'sent',
+        });
+      } finally {
+        threadCreateSpy.mockRestore();
+      }
+    });
+
+    it('does not append a false failed row when late HTTP network error rejects after realtime confirmation, while preserving genuine failures and delivery errors', async () => {
+      const thread = {
+        id: 14581,
+        is_communication_thread: true,
+        conversation_ids: [29280],
+        channels: [
+          {
+            conversation_id: 29280,
+            inbox_id: 194,
+            channel_key: 'conversation:29280',
+          },
+          {
+            conversation_id: null,
+            inbox_id: 199,
+            channel_key: 'inbox:199',
+          },
+        ],
+        messages: [],
+      };
+      const state = { allConversations: [thread], attachments: {} };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+      const localDispatch = vi.fn();
+
+      let rejectFirstHttp;
+      let rejectSecondHttp;
+      let rejectDeliveryErrorHttp;
+      const threadCreateSpy = vi
+        .spyOn(CommunicationThreadApi, 'createMessage')
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectFirstHttp = reject;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectSecondHttp = reject;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectDeliveryErrorHttp = reject;
+            })
+        );
+
+      try {
+        // 1) Realtime confirms with top-level echo_id, then HTTP rejects with network error
+        const firstSend = actions.sendMessageWithData(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            id: 'echo-late-net-1',
+            echo_id: 'echo-late-net-1',
+            conversation_id: 29280,
+            communicationThreadId: 14581,
+            inbox_id: 194,
+            content: 'Confirmed via realtime',
+            message_type: 1,
+            created_at: 1796315200,
+          }
+        );
+
+        await actions.addMessage(
+          { commit: localCommit, state, rootGetters: {} },
+          {
+            id: 7103,
+            echo_id: 'echo-late-net-1',
+            conversation_id: 29280,
+            inbox_id: 194,
+            content: 'Confirmed via realtime',
+            message_type: 1,
+            status: 'sent',
+            created_at: 1796315201,
+          }
+        );
+
+        rejectFirstHttp(new Error('Network Error'));
+        const resolved = await firstSend;
+
+        expect(resolved).toMatchObject({ id: 7103, status: 'sent' });
+        expect(state.allConversations[0].messages).toHaveLength(1);
+        expect(state.allConversations[0].messages[0]).toMatchObject({
+          id: 7103,
+          status: 'sent',
+        });
+
+        // 2) Realtime thread event confirms via additional_attributes.echo_id on unlinked inbox, then HTTP rejects
+        const secondSend = actions.sendMessageWithData(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            id: 'echo-late-net-2',
+            echo_id: 'echo-late-net-2',
+            conversation_id: undefined,
+            communicationThreadId: 14581,
+            channelKey: 'inbox:199',
+            targetInboxId: 199,
+            inbox_id: 199,
+            content: 'Confirmed via thread realtime',
+            message_type: 1,
+            created_at: 1796315210,
+          }
+        );
+
+        await actions.updateCommunicationThreadRealtime(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            communication_thread_id: 14581,
+            conversation_ids: [29280, 29999],
+            channels: [
+              thread.channels[0],
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            message: {
+              id: 7104,
+              conversation_id: 29999,
+              inbox_id: 199,
+              content: 'Confirmed via thread realtime',
+              message_type: 1,
+              status: 'sent',
+              additional_attributes: { echo_id: 'echo-late-net-2' },
+              created_at: 1796315211,
+            },
+          }
+        );
+
+        rejectSecondHttp(new Error('timeout of 10000ms exceeded'));
+        await secondSend;
+
+        expect(state.allConversations[0].messages).toHaveLength(2);
+        expect(
+          state.allConversations[0].messages.map(m => ({
+            id: m.id,
+            status: m.status,
+          }))
+        ).toEqual([
+          { id: 7103, status: 'sent' },
+          { id: 7104, status: 'sent' },
+        ]);
+
+        // 3) Provider delivery error after confirmation is preserved, and late HTTP error does not overwrite it
+        const thirdSend = actions.sendMessageWithData(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            id: 'echo-delivery-err',
+            echo_id: 'echo-delivery-err',
+            conversation_id: 29999,
+            communicationThreadId: 14581,
+            inbox_id: 199,
+            content: 'Provider rejected',
+            message_type: 1,
+            created_at: 1796315220,
+          }
+        );
+
+        await actions.addMessage(
+          { commit: localCommit, state, rootGetters: {} },
+          {
+            id: 7105,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Provider rejected',
+            message_type: 1,
+            status: 'failed',
+            additional_attributes: { echo_id: 'echo-delivery-err' },
+            content_attributes: { external_error: 'WhatsApp 131047' },
+            created_at: 1796315221,
+          }
+        );
+
+        rejectDeliveryErrorHttp(new Error('Network Error'));
+        await expect(thirdSend).rejects.toThrow('Network Error');
+
+        expect(state.allConversations[0].messages).toHaveLength(3);
+        expect(state.allConversations[0].messages[2]).toMatchObject({
+          id: 7105,
+          status: 'failed',
+          content_attributes: { external_error: 'WhatsApp 131047' },
+        });
+      } finally {
+        threadCreateSpy.mockRestore();
+      }
+    });
+
+    it('reconciles two identical texts with distinct echo_ids confirmed in reverse order without leaking to sibling thread or regular chat', async () => {
+      const targetThread = {
+        id: 14581,
+        is_communication_thread: true,
+        conversation_ids: [29280],
+        channels: [
+          {
+            conversation_id: 29280,
+            inbox_id: 194,
+            channel_key: 'conversation:29280',
+          },
+          {
+            conversation_id: null,
+            inbox_id: 199,
+            channel_key: 'inbox:199',
+          },
+        ],
+        messages: [],
+      };
+      const siblingThread = {
+        id: 14582,
+        is_communication_thread: true,
+        conversation_ids: [29281],
+        channels: [
+          {
+            conversation_id: 29281,
+            inbox_id: 194,
+            channel_key: 'conversation:29281',
+          },
+        ],
+        messages: [],
+      };
+      const regularVoiceChat = {
+        id: 29280,
+        is_communication_thread: false,
+        inbox_id: 194,
+        messages: [],
+      };
+      const state = {
+        allConversations: [targetThread, siblingThread, regularVoiceChat],
+        attachments: {},
+      };
+      const localCommit = vi.fn((type, payload) => {
+        if (mutations[type]) mutations[type](state, payload);
+      });
+      const localDispatch = vi.fn();
+
+      let resolveFirst;
+      let resolveSecond;
+      const threadCreateSpy = vi
+        .spyOn(CommunicationThreadApi, 'createMessage')
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveFirst = resolve;
+            })
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveSecond = resolve;
+            })
+        );
+
+      try {
+        const firstSend = actions.sendMessageWithData(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            id: 'echo-same-1',
+            echo_id: 'echo-same-1',
+            conversation_id: undefined,
+            communicationThreadId: 14581,
+            channelKey: 'inbox:199',
+            targetInboxId: 199,
+            inbox_id: 199,
+            content: 'Identical text',
+            message_type: 1,
+            created_at: 1796315300,
+          }
+        );
+        const secondSend = actions.sendMessageWithData(
+          { commit: localCommit, dispatch: localDispatch, state },
+          {
+            id: 'echo-same-2',
+            echo_id: 'echo-same-2',
+            conversation_id: undefined,
+            communicationThreadId: 14581,
+            channelKey: 'inbox:199',
+            targetInboxId: 199,
+            inbox_id: 199,
+            content: 'Identical text',
+            message_type: 1,
+            created_at: 1796315301,
+          }
+        );
+
+        expect(state.allConversations[0].messages).toHaveLength(2);
+
+        // Confirm second message FIRST via persisted additional_attributes.echo_id
+        resolveSecond({
+          data: {
+            id: 7202,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Identical text',
+            message_type: 1,
+            status: 'sent',
+            additional_attributes: { echo_id: 'echo-same-2' },
+            created_at: 1796315302,
+          },
+        });
+        await secondSend;
+
+        expect(
+          state.allConversations[0].messages.map(m => ({
+            id: m.id,
+            status: m.status,
+          }))
+        ).toEqual([
+          { id: 'echo-same-1', status: 'progress' },
+          { id: 7202, status: 'sent' },
+        ]);
+
+        // Confirm first message SECOND via persisted additional_attributes.echo_id
+        resolveFirst({
+          data: {
+            id: 7201,
+            conversation_id: 29999,
+            inbox_id: 199,
+            content: 'Identical text',
+            message_type: 1,
+            status: 'sent',
+            additional_attributes: { echo_id: 'echo-same-1' },
+            created_at: 1796315301,
+          },
+        });
+        await firstSend;
+
+        expect(state.allConversations[0].messages).toHaveLength(2);
+        expect(
+          state.allConversations[0].messages.map(m => ({
+            id: m.id,
+            status: m.status,
+          }))
+        ).toEqual([
+          { id: 7201, status: 'sent' },
+          { id: 7202, status: 'sent' },
+        ]);
+        expect(state.allConversations[1].messages).toHaveLength(0);
+        expect(state.allConversations[2].messages).toHaveLength(0);
+      } finally {
+        threadCreateSpy.mockRestore();
+      }
+    });
   });
 });
 

@@ -6,6 +6,7 @@ import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
 import {
   applyUnreadSnapshotPatch,
   createReconcileInFlightBuffer,
+  getMessageEchoId,
   hasNewerIncomingMessageSinceBaseline,
   isStaleConversationSnapshot,
   recordInFlightReconcileEvent,
@@ -418,6 +419,76 @@ const communicationThreadIdsForMessage = (state, message) => {
   return (state?.allConversations || [])
     .filter(chat => isMessageInCommunicationThread(chat, message))
     .map(chat => chat.id);
+};
+
+const CONFIRMED_OUTGOING_STATUSES = new Set([
+  MESSAGE_STATUS.SENT,
+  MESSAGE_STATUS.DELIVERED,
+  MESSAGE_STATUS.READ,
+]);
+
+const hasFiniteNumericMessageId = message =>
+  message?.id !== undefined &&
+  message?.id !== null &&
+  String(message.id).trim() !== '' &&
+  Number.isFinite(Number(message.id));
+
+const findPersistedMessageForPending = (
+  state,
+  pendingMessage,
+  { communicationThreadId, conversationId }
+) => {
+  const conversations = state?.allConversations;
+  if (!Array.isArray(conversations) || !conversations.length) return null;
+
+  const pendingEchoId = getMessageEchoId(pendingMessage);
+  const pendingHasNumericId = hasFiniteNumericMessageId(pendingMessage);
+  if (!pendingEchoId && !pendingHasNumericId) return null;
+
+  const targetChats = conversations.filter(chat => {
+    if (
+      communicationThreadId !== undefined &&
+      communicationThreadId !== null &&
+      isCommunicationThread(chat) &&
+      String(chat.id) === String(communicationThreadId)
+    ) {
+      return true;
+    }
+    if (
+      conversationId !== undefined &&
+      conversationId !== null &&
+      !isCommunicationThread(chat) &&
+      String(chat.id) === String(conversationId)
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  let matchedMessage = null;
+  targetChats.some(chat => {
+    const messages = Array.isArray(chat?.messages) ? chat.messages : [];
+    const persistedMatch = messages.find(item => {
+      if (!hasFiniteNumericMessageId(item)) return false;
+      if (pendingEchoId && getMessageEchoId(item) === pendingEchoId) {
+        return true;
+      }
+      if (
+        pendingHasNumericId &&
+        String(item.id) === String(pendingMessage.id)
+      ) {
+        return true;
+      }
+      return false;
+    });
+    if (persistedMatch) {
+      matchedMessage = persistedMatch;
+      return true;
+    }
+    return false;
+  });
+
+  return matchedMessage;
 };
 
 const addMessageToCommunicationThreads = (commit, state, message) => {
@@ -2001,9 +2072,21 @@ const actions = {
           response.data.communication_thread
         );
       }
+      const targetThread = communicationThreadId
+        ? (context.state?.allConversations || []).find(
+            chat =>
+              isCommunicationThread(chat) &&
+              String(chat.id) === String(communicationThreadId)
+          )
+        : null;
+      const needsThreadTag =
+        Boolean(communicationThreadId) &&
+        !response.data?.communication_thread_id &&
+        (!targetThread ||
+          !isMessageInCommunicationThread(targetThread, response.data));
       addMessage({
         ...response.data,
-        ...(communicationThreadId && !response.data?.communication_thread_id
+        ...(needsThreadTag
           ? { communication_thread_id: communicationThreadId }
           : {}),
         status: MESSAGE_STATUS.SENT,
@@ -2014,6 +2097,28 @@ const actions = {
       });
       return response.data;
     } catch (error) {
+      const persistedMessage = findPersistedMessageForPending(
+        context.state,
+        pendingMessage,
+        { communicationThreadId, conversationId }
+      );
+      if (
+        persistedMessage &&
+        CONFIRMED_OUTGOING_STATUSES.has(persistedMessage.status)
+      ) {
+        if (persistedMessage.attachments?.length) {
+          commit(types.ADD_CONVERSATION_ATTACHMENTS, persistedMessage);
+        }
+        return persistedMessage;
+      }
+      if (
+        persistedMessage &&
+        persistedMessage.status === MESSAGE_STATUS.FAILED &&
+        (!hasFiniteNumericMessageId(pendingMessage) ||
+          Boolean(persistedMessage.content_attributes?.external_error))
+      ) {
+        throw error;
+      }
       const errorMessage = error.response
         ? error.response.data.error
         : undefined;

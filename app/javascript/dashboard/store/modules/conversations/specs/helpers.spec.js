@@ -1,12 +1,106 @@
 import { describe, it, expect } from 'vitest';
-import { applyRoleFilter, findPendingMessageIndex } from '../helpers';
+import {
+  applyRoleFilter,
+  findMatchingMessageIndices,
+  findPendingMessageIndex,
+  getMessageEchoId,
+  isStalePendingMessageMatch,
+} from '../helpers';
 
 describe('Conversation Helpers', () => {
+  describe('#getMessageEchoId', () => {
+    it('reads top-level echo_id and falls back to additional_attributes.echo_id', () => {
+      expect(getMessageEchoId({ echo_id: 'echo-top' })).toBe('echo-top');
+      expect(
+        getMessageEchoId({ additional_attributes: { echo_id: 'echo-attr' } })
+      ).toBe('echo-attr');
+      expect(
+        getMessageEchoId({
+          echo_id: '   ',
+          additional_attributes: { echo_id: 'echo-fallback' },
+        })
+      ).toBe('echo-fallback');
+      expect(
+        getMessageEchoId({
+          echo_id: '',
+          additional_attributes: { echo_id: '   ' },
+        })
+      ).toBeNull();
+    });
+  });
+
   describe('#findPendingMessageIndex', () => {
     it('matches the same server message when its id changes JSON type', () => {
       const chat = { messages: [{ id: 42 }] };
 
       expect(findPendingMessageIndex(chat, { id: '42' })).toBe(0);
+    });
+
+    it('matches an optimistic pending message against a persisted message carrying additional_attributes.echo_id', () => {
+      const chat = {
+        messages: [
+          {
+            id: 'echo-wa-1',
+            echo_id: 'echo-wa-1',
+            status: 'progress',
+            conversation_id: undefined,
+          },
+        ],
+      };
+
+      expect(
+        findPendingMessageIndex(chat, {
+          id: 7001,
+          conversation_id: 29999,
+          status: 'sent',
+          additional_attributes: { echo_id: 'echo-wa-1' },
+        })
+      ).toBe(0);
+    });
+
+    it('returns all matching indices when pending and persisted duplicates share id or echo_id', () => {
+      const chat = {
+        messages: [
+          { id: 'echo-wa-1', echo_id: 'echo-wa-1', status: 'progress' },
+          { id: 7001, status: 'sent' },
+        ],
+      };
+
+      expect(
+        findMatchingMessageIndices(chat, {
+          id: 7001,
+          additional_attributes: { echo_id: 'echo-wa-1' },
+          status: 'sent',
+        })
+      ).toEqual([0, 1]);
+    });
+
+    it('does not stale-match identical texts that have different echo_ids', () => {
+      const pendingMessage = {
+        id: 'echo-1',
+        echo_id: 'echo-1',
+        conversation_id: 100,
+        message_type: 1,
+        content: 'Same text',
+        status: 'progress',
+        created_at: 1796315000,
+      };
+      const serverMessage = {
+        id: 7002,
+        conversation_id: 100,
+        message_type: 1,
+        content: 'Same text',
+        status: 'sent',
+        created_at: 1796315001,
+        additional_attributes: { echo_id: 'echo-2' },
+      };
+
+      expect(isStalePendingMessageMatch(pendingMessage, serverMessage)).toBe(
+        false
+      );
+      expect(
+        findPendingMessageIndex({ messages: [pendingMessage] }, serverMessage)
+      ).toBe(-1);
     });
   });
 

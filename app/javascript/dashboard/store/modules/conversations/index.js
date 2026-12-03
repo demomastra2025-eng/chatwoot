@@ -2,7 +2,8 @@ import types from '../../mutation-types';
 import getters, { getSelectedChatConversation } from './getters';
 import actions from './actions';
 import {
-  findPendingMessageIndex,
+  findMatchingMessageIndices,
+  getMessageEchoId,
   isStaleConversationSnapshot,
   isStalePendingMessageMatch,
   recordInFlightReconcileEvent,
@@ -487,19 +488,32 @@ const identityKey = (type, value) => `${type}:${String(value)}`;
 
 const messageIdentityKeys = message => {
   const keys = [];
-  if (message?.id !== undefined && message?.id !== null) {
-    keys.push(identityKey('id', message.id));
+  if (
+    message?.id !== undefined &&
+    message?.id !== null &&
+    String(message.id).trim() !== ''
+  ) {
+    keys.push(identityKey('id', String(message.id).trim()));
   }
-  if (message?.echo_id !== undefined && message?.echo_id !== null) {
-    keys.push(identityKey('echo', message.echo_id));
+  const echoId = getMessageEchoId(message);
+  if (echoId) {
+    keys.push(identityKey('echo', echoId));
   }
   return keys;
 };
 
 const messageLookupKeys = message => {
   const keys = messageIdentityKeys(message);
-  if (message?.echo_id !== undefined && message?.echo_id !== null) {
-    keys.push(identityKey('id', message.echo_id));
+  const echoId = getMessageEchoId(message);
+  if (echoId) {
+    keys.push(identityKey('id', echoId));
+  }
+  if (
+    message?.id !== undefined &&
+    message?.id !== null &&
+    String(message.id).trim() !== ''
+  ) {
+    keys.push(identityKey('echo', String(message.id).trim()));
   }
   return keys;
 };
@@ -1023,6 +1037,111 @@ const registerMessageIdentity = (indexByIdentity, message, index) => {
   });
 };
 
+const isOptimisticClientMessage = message =>
+  !hasFiniteNumericId(message) &&
+  [MESSAGE_STATUS.PROGRESS, MESSAGE_STATUS.FAILED].includes(message?.status);
+
+const selectAuthoritativeMatchedMessage = (
+  messages,
+  matchingIndices,
+  incoming
+) => {
+  const exactPersistedIndex = matchingIndices.find(idx => {
+    const candidate = messages[idx];
+    return (
+      hasFiniteNumericId(candidate) &&
+      hasFiniteNumericId(incoming) &&
+      String(candidate.id) === String(incoming.id)
+    );
+  });
+  if (exactPersistedIndex !== undefined) {
+    return messages[exactPersistedIndex];
+  }
+
+  const anyPersistedIndex = matchingIndices.find(idx =>
+    hasFiniteNumericId(messages[idx])
+  );
+  if (anyPersistedIndex !== undefined) {
+    return messages[anyPersistedIndex];
+  }
+
+  return messages[matchingIndices[0]];
+};
+
+const preservePersistedEchoId = (matchedExisting, resolvedMessage) => {
+  const existingEchoId = getMessageEchoId(matchedExisting);
+  if (
+    !existingEchoId ||
+    getMessageEchoId(resolvedMessage) ||
+    !hasFiniteNumericId(matchedExisting) ||
+    String(matchedExisting.id) !== String(resolvedMessage?.id)
+  ) {
+    return resolvedMessage;
+  }
+
+  return {
+    ...resolvedMessage,
+    additional_attributes: {
+      ...(resolvedMessage.additional_attributes || {}),
+      echo_id: existingEchoId,
+    },
+  };
+};
+
+const upsertChatMessage = (
+  chat,
+  message,
+  { mergeSamePersistedId = false } = {}
+) => {
+  const matchingIndices = findMatchingMessageIndices(chat, message);
+  if (!matchingIndices.length) {
+    chat.messages.push(message);
+    return {
+      inserted: true,
+      matchedExisting: null,
+      resolvedMessage: message,
+    };
+  }
+
+  const matchedExisting = selectAuthoritativeMatchedMessage(
+    chat.messages,
+    matchingIndices,
+    message
+  );
+
+  let finalMessage;
+  if (
+    hasFiniteNumericId(matchedExisting) &&
+    isOptimisticClientMessage(message)
+  ) {
+    finalMessage = matchedExisting;
+  } else {
+    const preserved = preserveProviderConfirmation(matchedExisting, message, {
+      fromRealtimeOrSend: true,
+    });
+    const isPersistedSameId =
+      mergeSamePersistedId &&
+      hasFiniteNumericId(matchedExisting) &&
+      String(matchedExisting.id) === String(message.id);
+    const mergedMessage = isPersistedSameId
+      ? { ...matchedExisting, ...preserved }
+      : preserved;
+    finalMessage = preservePersistedEchoId(matchedExisting, mergedMessage);
+  }
+
+  const primaryIndex = matchingIndices[0];
+  chat.messages[primaryIndex] = finalMessage;
+  for (let i = matchingIndices.length - 1; i >= 1; i -= 1) {
+    chat.messages.splice(matchingIndices[i], 1);
+  }
+
+  return {
+    inserted: false,
+    matchedExisting,
+    resolvedMessage: finalMessage,
+  };
+};
+
 const mergeMessagesWithReplacements = (
   existingMessages = [],
   incomingMessages = []
@@ -1038,53 +1157,82 @@ const mergeMessagesWithReplacements = (
       return;
     }
 
-    const identityIndex = messageLookupKeys(message)
-      .map(key => indexByIdentity.get(key))
-      .find(index => index !== undefined);
-    const pendingIndex =
-      identityIndex === undefined
-        ? mergedMessages.findIndex(existingMessage =>
-            isStalePendingMessageMatch(existingMessage, message)
+    const matchedIdentityIndices = [
+      ...new Set(
+        messageLookupKeys(message)
+          .map(key => indexByIdentity.get(key))
+          .filter(
+            index => index !== undefined && mergedMessages[index] !== null
           )
-        : -1;
-    const existingIndex =
-      identityIndex !== undefined || pendingIndex === -1
-        ? identityIndex
-        : pendingIndex;
+      ),
+    ];
+    const pendingIndex = !matchedIdentityIndices.length
+      ? mergedMessages.findIndex(
+          existingMessage =>
+            existingMessage !== null &&
+            isStalePendingMessageMatch(existingMessage, message)
+        )
+      : -1;
+    let matchingIndices = matchedIdentityIndices;
+    if (!matchingIndices.length && pendingIndex !== -1) {
+      matchingIndices = [pendingIndex];
+    }
 
-    if (existingIndex === undefined) {
+    if (!matchingIndices.length) {
       registerMessageIdentity(indexByIdentity, message, mergedMessages.length);
       mergedMessages.push(message);
       return;
     }
 
-    const existingMessage = mergedMessages[existingIndex];
+    const existingIndex = matchingIndices[0];
+    const existingMessage = selectAuthoritativeMatchedMessage(
+      mergedMessages,
+      matchingIndices,
+      message
+    );
     if (isIncoming) {
       replacedByIncoming.set(message, existingMessage);
     }
-    const resolvedMessage = preserveProviderConfirmation(
-      existingMessage,
-      message
-    );
-    mergedMessages[existingIndex] =
-      pendingIndex === existingIndex && identityIndex === undefined
-        ? resolvedMessage
-        : {
-            ...existingMessage,
-            ...resolvedMessage,
-          };
-    registerMessageIdentity(
-      indexByIdentity,
-      mergedMessages[existingIndex],
-      existingIndex
-    );
+
+    let nextMessage;
+    if (
+      hasFiniteNumericId(existingMessage) &&
+      isOptimisticClientMessage(message)
+    ) {
+      nextMessage = existingMessage;
+    } else {
+      const resolvedMessage = preserveProviderConfirmation(
+        existingMessage,
+        message
+      );
+      const mergedMessage =
+        pendingIndex === existingIndex && !matchedIdentityIndices.length
+          ? resolvedMessage
+          : {
+              ...existingMessage,
+              ...resolvedMessage,
+            };
+      nextMessage = preservePersistedEchoId(existingMessage, mergedMessage);
+    }
+
+    mergedMessages[existingIndex] = nextMessage;
+    for (let i = 1; i < matchingIndices.length; i += 1) {
+      mergedMessages[matchingIndices[i]] = null;
+    }
+    registerMessageIdentity(indexByIdentity, nextMessage, existingIndex);
+    matchingIndices.forEach(idx => {
+      if (idx === existingIndex) return;
+      indexByIdentity.forEach((mappedIdx, key) => {
+        if (mappedIdx === idx) indexByIdentity.set(key, existingIndex);
+      });
+    });
   };
 
   existingMessages.forEach(message => applyEntry(message, false));
   incomingMessages.forEach(message => applyEntry(message, true));
 
   return {
-    messages: mergedMessages.sort(sortMessagesByTimeline),
+    messages: mergedMessages.filter(Boolean).sort(sortMessagesByTimeline),
     replacedByIncoming,
   };
 };
@@ -1309,10 +1457,11 @@ export const mutations = {
     if (!_state.personDialog) return;
 
     const messages = [...(_state.personDialog.messages || [])];
+    const incomingEchoId = getMessageEchoId(message);
     const index = messages.findIndex(
       item =>
         String(item.id) === String(message.id) ||
-        (message.echo_id && String(item.echo_id) === String(message.echo_id))
+        (incomingEchoId && getMessageEchoId(item) === incomingEchoId)
     );
     if (index === -1) {
       messages.push(message);
@@ -1512,20 +1661,13 @@ export const mutations = {
     if (!chat) return;
 
     chat.messages ||= [];
-    const pendingMessageIndex = findPendingMessageIndex(chat, message);
-    const matchedPendingMessage =
-      pendingMessageIndex !== -1 ? chat.messages[pendingMessageIndex] : null;
-    updateDirectionalMessageTimestamp(chat, message);
-    let resolvedMessage = message;
-    if (pendingMessageIndex !== -1) {
-      resolvedMessage = preserveProviderConfirmation(
-        matchedPendingMessage,
-        message,
-        { fromRealtimeOrSend: true }
-      );
-      chat.messages[pendingMessageIndex] = resolvedMessage;
-    } else {
-      chat.messages.push(message);
+    const {
+      inserted,
+      matchedExisting: matchedPendingMessage,
+      resolvedMessage,
+    } = upsertChatMessage(chat, message);
+    updateDirectionalMessageTimestamp(chat, resolvedMessage);
+    if (inserted) {
       const { conversation: { unread_count: unreadCount = 0 } = {} } = message;
       chat.unread_count = unreadCount;
       if (
@@ -1562,26 +1704,9 @@ export const mutations = {
     if (!isMessageInCommunicationThread(chat, message)) return;
 
     chat.messages ||= [];
-    const pendingMessageIndex = findPendingMessageIndex(chat, message);
-    const matchedPendingMessage =
-      pendingMessageIndex !== -1 ? chat.messages[pendingMessageIndex] : null;
-    updateDirectionalMessageTimestamp(chat, message);
-    let resolvedMessage = message;
-    if (pendingMessageIndex !== -1) {
-      resolvedMessage = preserveProviderConfirmation(
-        matchedPendingMessage,
-        message,
-        { fromRealtimeOrSend: true }
-      );
-      const isPersistedSameId =
-        hasFiniteNumericId(matchedPendingMessage) &&
-        String(matchedPendingMessage.id) === String(message.id);
-      chat.messages[pendingMessageIndex] = isPersistedSameId
-        ? { ...matchedPendingMessage, ...resolvedMessage }
-        : resolvedMessage;
-    } else if (!chat.messages.some(item => item.id === message.id)) {
-      chat.messages.push(message);
-    }
+    const { matchedExisting: matchedPendingMessage, resolvedMessage } =
+      upsertChatMessage(chat, message, { mergeSamePersistedId: true });
+    updateDirectionalMessageTimestamp(chat, resolvedMessage);
 
     syncCommunicationThreadLastReaction(chat, resolvedMessage);
     updateLastNonActivityMessage(chat, resolvedMessage, matchedPendingMessage, {

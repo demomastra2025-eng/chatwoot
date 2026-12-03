@@ -2754,5 +2754,171 @@ describe('#mutations', () => {
       });
       expect(state.allConversations[0].conversation_ids).toContain(29999);
     });
+
+    it('reconciles realtime persisted additional_attributes.echo_id and subsequent HTTP 200 into a single sent row', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29280],
+            channels: [
+              {
+                conversation_id: 29280,
+                inbox_id: 194,
+                channel_key: 'conversation:29280',
+              },
+              {
+                conversation_id: null,
+                inbox_id: 199,
+                channel_key: 'inbox:199',
+              },
+            ],
+            messages: [
+              {
+                id: 'echo-wa-996-rt',
+                echo_id: 'echo-wa-996-rt',
+                conversation_id: undefined,
+                communicationThreadId: 14581,
+                inbox_id: 199,
+                content: 'Missed call template',
+                message_type: 1,
+                status: 'progress',
+                created_at: 1796315000,
+              },
+            ],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7010,
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'Missed call template',
+          message_type: 1,
+          status: 'sent',
+          source_id: 'wamid.7010',
+          additional_attributes: { echo_id: 'echo-wa-996-rt' },
+          created_at: 1796315001,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7010,
+        status: 'sent',
+        source_id: 'wamid.7010',
+      });
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7010,
+          echo_id: 'echo-wa-996-rt',
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'Missed call template',
+          message_type: 1,
+          status: 'sent',
+          created_at: 1796315001,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7010,
+        status: 'sent',
+        source_id: 'wamid.7010',
+      });
+    });
+
+    it('collapses existing duplicate pending and persisted rows sharing server id or echo_id and ignores stale optimistic failed writes', () => {
+      const state = {
+        allConversations: [
+          {
+            id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29280, 29999],
+            channels: [
+              {
+                conversation_id: 29999,
+                inbox_id: 199,
+                channel_key: 'conversation:29999',
+              },
+            ],
+            messages: [
+              {
+                id: 'echo-dup-collapse',
+                echo_id: 'echo-dup-collapse',
+                communicationThreadId: 14581,
+                inbox_id: 199,
+                content: 'Hello',
+                message_type: 1,
+                status: 'progress',
+                created_at: 1796315000,
+              },
+              {
+                id: 7015,
+                conversation_id: 29999,
+                inbox_id: 199,
+                content: 'Hello',
+                message_type: 1,
+                status: 'delivered',
+                source_id: 'wamid.7015',
+                created_at: 1796315001,
+              },
+            ],
+          },
+        ],
+      };
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 7015,
+          echo_id: 'echo-dup-collapse',
+          conversation_id: 29999,
+          communication_thread_id: 14581,
+          inbox_id: 199,
+          content: 'Hello',
+          message_type: 1,
+          status: 'sent',
+          created_at: 1796315001,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7015,
+        status: 'delivered',
+        source_id: 'wamid.7015',
+      });
+
+      mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+        chatId: 14581,
+        message: {
+          id: 'echo-dup-collapse',
+          echo_id: 'echo-dup-collapse',
+          communicationThreadId: 14581,
+          inbox_id: 199,
+          content: 'Hello',
+          message_type: 1,
+          status: 'failed',
+          created_at: 1796315000,
+        },
+      });
+
+      expect(state.allConversations[0].messages).toHaveLength(1);
+      expect(state.allConversations[0].messages[0]).toMatchObject({
+        id: 7015,
+        status: 'delivered',
+        source_id: 'wamid.7015',
+      });
+    });
   });
 });
