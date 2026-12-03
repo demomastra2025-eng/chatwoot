@@ -92,6 +92,7 @@
     "md5": "^2.3.0",
     "mitt": "^3.0.1",
     "opus-recorder": "^8.0.5",
+    "pdfjs-dist": "4.10.38",
     "pinia": "^3.0.4",
     "prosemirror-commands": "^1.7.1",
     "prosemirror-schema-list": "^1.5.1",

@@ -555,6 +555,33 @@
           "SCREEN_REQUIRED": "Экранға өту үшін бастапқы экран ID көрсетіңіз."
         }
       }
+    },
+    "PDF_VIEWER": {
+      "BADGE": "PDF",
+      "VIEW": "Қарау",
+      "PAGE_COUNT": "{count} бет",
+      "PAGE_INDICATOR": "{total} ішінен {current}-бет",
+      "ZOOM_IN": "Үлкейту",
+      "ZOOM_OUT": "Кішірейту",
+      "FIT_WIDTH": "Ені бойынша",
+      "PREV_PAGE": "Алдыңғы бет",
+      "NEXT_PAGE": "Келесі бет",
+      "CLOSE": "Жабу",
+      "LOADING": "PDF жүктелуде...",
+      "LOAD_ERROR": "PDF ашу мүмкін болмады. Қарау үшін файлды жүктеп алыңыз.",
+      "PASSWORD_PROTECTED_ERROR": "PDF құпиясөзбен қорғалған. Қарау үшін файлды жүктеп алыңыз.",
+      "RETRY": "Қайталау",
+      "OPEN_PREVIEW_ARIA": "{fileName} PDF файлын ашу",
+      "VIEWER_ARIA": "{fileName} PDF қарау",
+      "DEFAULT_FILE_NAME": "Құжат.pdf",
+      "SIZE_UNITS": {
+        "B": "Б",
+        "KB": "КБ",
+        "MB": "МБ",
+        "GB": "ГБ"
+      },
+      "TOO_LARGE_ERROR": "PDF алдын ала қарау үшін тым үлкен. Қарау үшін файлды жүктеп алыңыз.",
+      "PAGE_RENDER_ERROR": "Бетті көрсету мүмкін болмады"
     }
   },
   "EMAIL_TRANSCRIPT": {

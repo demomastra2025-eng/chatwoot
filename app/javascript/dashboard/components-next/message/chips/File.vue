@@ -8,6 +8,8 @@ import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 
 import FileIcon from 'next/icon/FileIcon.vue';
 import Icon from 'next/icon/Icon.vue';
+import PdfAttachmentCard from '../components/PdfAttachmentCard.vue';
+import { isPdfAttachment } from '../helpers/pdfAttachment';
 
 const props = defineProps({
   attachment: {
@@ -26,6 +28,8 @@ const attachmentRef = computed(() => props.attachment);
 const { isPurged, refreshAfterMediaFailure } =
   useAttachmentAvailability(attachmentRef);
 const isDownloading = ref(false);
+
+const isPdf = computed(() => isPdfAttachment(props.attachment));
 
 const fileDetails = computed(() => {
   return getFileInfo(props.attachment?.dataUrl || '');
@@ -99,6 +103,14 @@ const handleDownload = async () => {
   >
     {{ t('COMPONENTS.MEDIA.LOADING_FAILED') }}
   </div>
+  <PdfAttachmentCard
+    v-else-if="isPdf"
+    v-bind="attrs"
+    :attachment="attachment"
+    :is-downloading="isDownloading"
+    :parsed-text="parsedText"
+    @download="handleDownload"
+  />
   <div
     v-else
     class="max-w-[28rem] overflow-hidden rounded-lg border border-n-container bg-n-alpha-white"

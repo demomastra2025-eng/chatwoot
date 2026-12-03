@@ -619,6 +619,33 @@
           "SCREEN_REQUIRED": "Для перехода на экран укажите ID первого экрана."
         }
       }
+    },
+    "PDF_VIEWER": {
+      "BADGE": "PDF",
+      "VIEW": "Смотреть",
+      "PAGE_COUNT": "{count} стр.",
+      "PAGE_INDICATOR": "Стр. {current} из {total}",
+      "ZOOM_IN": "Увеличить",
+      "ZOOM_OUT": "Уменьшить",
+      "FIT_WIDTH": "По ширине",
+      "PREV_PAGE": "Предыдущая страница",
+      "NEXT_PAGE": "Следующая страница",
+      "CLOSE": "Закрыть",
+      "LOADING": "Загружаем PDF...",
+      "LOAD_ERROR": "Не удалось открыть PDF. Скачайте файл для просмотра.",
+      "PASSWORD_PROTECTED_ERROR": "PDF защищён паролем. Скачайте файл для просмотра.",
+      "RETRY": "Повторить",
+      "OPEN_PREVIEW_ARIA": "Открыть PDF {fileName}",
+      "VIEWER_ARIA": "Просмотр PDF {fileName}",
+      "DEFAULT_FILE_NAME": "Документ.pdf",
+      "SIZE_UNITS": {
+        "B": "Б",
+        "KB": "КБ",
+        "MB": "МБ",
+        "GB": "ГБ"
+      },
+      "TOO_LARGE_ERROR": "PDF слишком большой для предпросмотра. Скачайте файл для просмотра.",
+      "PAGE_RENDER_ERROR": "Не удалось отобразить страницу"
     }
   },
   "EMAIL_TRANSCRIPT": {

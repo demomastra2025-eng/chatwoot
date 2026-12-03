@@ -610,6 +610,33 @@
           "SCREEN_REQUIRED": "Initial screen ID is required for screen navigation."
         }
       }
+    },
+    "PDF_VIEWER": {
+      "BADGE": "PDF",
+      "VIEW": "View",
+      "PAGE_COUNT": "{count} p.",
+      "PAGE_INDICATOR": "Page {current} of {total}",
+      "ZOOM_IN": "Zoom in",
+      "ZOOM_OUT": "Zoom out",
+      "FIT_WIDTH": "Fit width",
+      "PREV_PAGE": "Previous page",
+      "NEXT_PAGE": "Next page",
+      "CLOSE": "Close",
+      "LOADING": "Loading PDF...",
+      "LOAD_ERROR": "Could not open PDF. Download the file to view it.",
+      "PASSWORD_PROTECTED_ERROR": "This PDF is password-protected. Download the file to view it.",
+      "RETRY": "Retry",
+      "OPEN_PREVIEW_ARIA": "Open PDF {fileName}",
+      "VIEWER_ARIA": "PDF viewer {fileName}",
+      "DEFAULT_FILE_NAME": "Document.pdf",
+      "SIZE_UNITS": {
+        "B": "B",
+        "KB": "KB",
+        "MB": "MB",
+        "GB": "GB"
+      },
+      "TOO_LARGE_ERROR": "This PDF is too large for inline preview. Download the file to view it.",
+      "PAGE_RENDER_ERROR": "Could not render page"
     }
   },
   "EMAIL_TRANSCRIPT": {

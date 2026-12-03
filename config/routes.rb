@@ -805,6 +805,12 @@ Rails.application.routes.draw do
             end
           end
 
+          resources :attachments, only: [] do
+            member do
+              get :preview
+            end
+          end
+
           resources :upload, only: [:create]
         end
       end
