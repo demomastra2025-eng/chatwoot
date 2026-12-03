@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
   <div
     ref="cardRef"
     data-testid="pdf-attachment-card"
-    class="w-[17rem] max-w-full sm:w-[19rem]"
+    class="w-[17rem] max-w-full sm:w-[18rem]"
     :class="
       embedded
         ? 'flex flex-col gap-2'
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
       tabindex="0"
       :aria-label="openPreviewAriaLabel"
       data-testid="pdf-preview-surface"
-      class="relative flex h-36 w-full cursor-pointer items-center justify-center overflow-hidden focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-n-brand"
+      class="relative flex h-28 w-full cursor-pointer items-center justify-center overflow-hidden focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-n-brand"
       :class="
         embedded
           ? 'rounded-lg bg-n-alpha-2'
@@ -276,67 +276,70 @@ onBeforeUnmount(() => {
         <Spinner v-if="previewState === 'loading'" :size="20" />
         <Icon v-else icon="i-lucide-file-text" class="size-6" />
       </div>
+      <span
+        v-if="pageCount"
+        data-testid="pdf-page-count"
+        class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium leading-none text-white tabular-nums backdrop-blur-[2px]"
+      >
+        {{ t('CONVERSATION.PDF_VIEWER.PAGE_COUNT', { count: pageCount }) }}
+      </span>
     </div>
 
     <div
-      class="flex items-center gap-2.5"
-      :class="embedded ? 'px-0.5' : 'px-3 py-2.5'"
+      class="flex items-center gap-2"
+      :class="embedded ? 'px-0.5' : 'px-2.5 py-2'"
     >
-      <FileIcon file-type="pdf" class="size-7 shrink-0" />
-      <div class="min-w-0 flex-1">
-        <div
-          data-testid="pdf-file-name"
-          class="truncate text-sm font-medium text-n-slate-12"
-          :title="fileName"
-        >
-          {{ fileName }}
-        </div>
-        <div
-          data-testid="pdf-file-meta"
-          class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-n-slate-11 tabular-nums"
-        >
-          <span>{{ t('CONVERSATION.PDF_VIEWER.BADGE') }}</span>
-          <template v-if="pageCount">
-            <span>{{ META_SEPARATOR }}</span>
-            <span data-testid="pdf-page-count">
-              {{
-                t('CONVERSATION.PDF_VIEWER.PAGE_COUNT', { count: pageCount })
-              }}
-            </span>
-          </template>
-          <template v-if="formattedFileSize">
-            <span>{{ META_SEPARATOR }}</span>
-            <span data-testid="pdf-file-size">{{ formattedFileSize }}</span>
-          </template>
+      <div
+        role="button"
+        tabindex="0"
+        :aria-label="openPreviewAriaLabel"
+        data-testid="pdf-footer-trigger"
+        class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg text-left transition-opacity duration-150 ease-out hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-n-brand"
+        @click.stop="openViewer"
+        @keydown.enter.prevent="openViewer"
+        @keydown.space.prevent="openViewer"
+      >
+        <FileIcon file-type="pdf" class="size-6 shrink-0" />
+        <div class="min-w-0 flex-1">
+          <div
+            data-testid="pdf-file-name"
+            class="truncate text-[13px] font-medium leading-4 text-n-slate-12"
+            :title="fileName"
+          >
+            {{ fileName }}
+          </div>
+          <div
+            data-testid="pdf-file-meta"
+            class="mt-0.5 flex items-center gap-x-1 truncate text-[11px] leading-4 text-n-slate-11 tabular-nums"
+          >
+            <span>{{ t('CONVERSATION.PDF_VIEWER.BADGE') }}</span>
+            <template v-if="!showPreviewRegion && pageCount">
+              <span>{{ META_SEPARATOR }}</span>
+              <span data-testid="pdf-page-count">
+                {{
+                  t('CONVERSATION.PDF_VIEWER.PAGE_COUNT', { count: pageCount })
+                }}
+              </span>
+            </template>
+            <template v-if="formattedFileSize">
+              <span>{{ META_SEPARATOR }}</span>
+              <span data-testid="pdf-file-size">{{ formattedFileSize }}</span>
+            </template>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div
-      class="flex flex-wrap items-center gap-2 border-t border-n-weak"
-      :class="embedded ? 'pt-2' : 'px-3 py-2'"
-    >
       <NextButton
-        type="button"
-        variant="solid"
-        color="blue"
-        size="sm"
-        icon="i-lucide-eye"
-        :label="t('CONVERSATION.PDF_VIEWER.VIEW')"
-        class="flex-auto shrink-0 max-w-full"
-        data-testid="pdf-view-button"
-        @click.stop="openViewer"
-      />
-      <NextButton
+        v-tooltip.top="t('CONVERSATION.DOWNLOAD')"
         type="button"
         variant="outline"
         color="slate"
         size="sm"
         icon="i-lucide-download"
-        :label="t('CONVERSATION.DOWNLOAD')"
         :is-loading="isDownloading"
         :disabled="isDownloading"
-        class="flex-auto shrink-0 max-w-full"
+        :aria-label="t('CONVERSATION.DOWNLOAD')"
+        class="shrink-0"
         data-testid="pdf-download-button"
         @click.stop="emit('download')"
       />

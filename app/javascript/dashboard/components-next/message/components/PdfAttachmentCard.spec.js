@@ -76,9 +76,13 @@ describe('PdfAttachmentCard', () => {
       props: { attachment, ...extraProps },
       global: {
         stubs: {
+          NextButton: false,
           FileIcon: true,
           Icon: true,
-          Spinner: true,
+          Spinner: {
+            name: 'Spinner',
+            template: '<span data-testid="spinner" />',
+          },
           PdfViewerModal: {
             name: 'PdfViewerModal',
             props: ['show', 'attachment'],
@@ -88,11 +92,11 @@ describe('PdfAttachmentCard', () => {
       },
     });
 
-  it('lazily renders page 1 preview and page count only after IntersectionObserver triggers', async () => {
+  it('lazily renders compact h-28 preview with bottom-right page badge and single footer row', async () => {
     fetchPdfBytesMock.mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
     renderPdfFirstPageThumbnailMock.mockResolvedValue({
       thumbnailUrl: 'data:image/jpeg;base64,thumb',
-      pageCount: 3,
+      pageCount: 8,
     });
 
     const wrapper = mountCard({
@@ -101,13 +105,13 @@ describe('PdfAttachmentCard', () => {
       fileType: 'file',
       contentType: 'application/pdf',
       extension: 'pdf',
-      fileSize: Math.round(1.4 * 1024 * 1024),
+      fileSize: 966 * 1024,
       dataUrl: 'https://app.test/rails/active_storage/blobs/contract.pdf',
     });
 
-    expect(wrapper.find('[data-testid="pdf-preview-surface"]').exists()).toBe(
-      true
-    );
+    const previewSurface = wrapper.find('[data-testid="pdf-preview-surface"]');
+    expect(previewSurface.exists()).toBe(true);
+    expect(previewSurface.classes()).toContain('h-28');
     expect(fetchPdfBytesMock).not.toHaveBeenCalled();
 
     observerCallback([{ isIntersecting: true }]);
@@ -120,16 +124,22 @@ describe('PdfAttachmentCard', () => {
     expect(wrapper.find('[data-testid="pdf-preview-image"]').exists()).toBe(
       true
     );
-    expect(wrapper.find('[data-testid="pdf-page-count"]').text()).toBe(
-      '3 стр.'
+    expect(previewSurface.find('[data-testid="pdf-page-count"]').text()).toBe(
+      '8 стр.'
     );
-    expect(wrapper.find('[data-testid="pdf-file-size"]').text()).toBe('1,4 МБ');
+    expect(wrapper.find('[data-testid="pdf-file-meta"]').text()).not.toContain(
+      '8 стр.'
+    );
+    expect(wrapper.find('[data-testid="pdf-file-size"]').text()).toBe('966 КБ');
     expect(wrapper.find('[data-testid="pdf-file-name"]').text()).toBe(
       'contract.pdf'
     );
+    expect(wrapper.find('[data-testid="pdf-view-button"]').exists()).toBe(
+      false
+    );
   });
 
-  it('skips thumbnail preview and shows clean fallback card for PDFs larger than 10 MB', async () => {
+  it('skips thumbnail preview and keeps clickable footer + icon download for PDFs larger than 10 MB', async () => {
     const wrapper = mountCard({
       id: 102,
       accountId: 5,
@@ -146,7 +156,12 @@ describe('PdfAttachmentCard', () => {
       false
     );
     expect(fetchPdfBytesMock).not.toHaveBeenCalled();
-    expect(wrapper.find('[data-testid="pdf-view-button"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="pdf-view-button"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="pdf-footer-trigger"]').exists()).toBe(
+      true
+    );
     expect(wrapper.find('[data-testid="pdf-download-button"]').exists()).toBe(
       true
     );
@@ -177,34 +192,59 @@ describe('PdfAttachmentCard', () => {
     expect(wrapper.find('[data-testid="pdf-file-name"]').text()).toBe(
       'protected.pdf'
     );
-    expect(wrapper.find('[data-testid="pdf-view-button"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="pdf-view-button"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="pdf-footer-trigger"]').exists()).toBe(
+      true
+    );
   });
 
-  it('opens the embedded PDF viewer on View click and emits download on Download click', async () => {
-    const wrapper = mountCard({
+  it('opens PdfViewerModal on preview click AND footer click, and handles compact download icon + spinner', async () => {
+    const attachment = {
       id: 104,
       accountId: 5,
       fileType: 'file',
       contentType: 'application/pdf',
       extension: 'pdf',
-      fileSize: null,
+      fileSize: 4096,
       dataUrl: 'https://app.test/rails/active_storage/blobs/manual.pdf',
-    });
+    };
 
+    const wrapper = mountCard(attachment);
     expect(wrapper.find('[data-testid="stub-pdf-viewer-modal"]').exists()).toBe(
       false
     );
 
-    await wrapper.find('[data-testid="pdf-view-button"]').trigger('click');
+    await wrapper.find('[data-testid="pdf-preview-surface"]').trigger('click');
     expect(wrapper.find('[data-testid="stub-pdf-viewer-modal"]').exists()).toBe(
       true
     );
 
-    await wrapper.find('[data-testid="pdf-download-button"]').trigger('click');
+    const footerWrapper = mountCard(attachment);
+    await footerWrapper
+      .find('[data-testid="pdf-footer-trigger"]')
+      .trigger('click');
+    expect(
+      footerWrapper.find('[data-testid="stub-pdf-viewer-modal"]').exists()
+    ).toBe(true);
+
+    const downloadBtn = wrapper.find('[data-testid="pdf-download-button"]');
+    expect(downloadBtn.text()).toBe('');
+    expect(downloadBtn.attributes('aria-label')).toBe('Скачать');
+    expect(downloadBtn.classes()).toEqual(
+      expect.arrayContaining(['h-8', 'w-8'])
+    );
+
+    await downloadBtn.trigger('click');
     expect(wrapper.emitted('download')).toHaveLength(1);
+
+    await wrapper.setProps({ isDownloading: true });
+    expect(downloadBtn.attributes('disabled')).toBeDefined();
+    expect(downloadBtn.find('[data-testid="spinner"]').exists()).toBe(true);
   });
 
-  it('avoids nested card chrome in embedded mode and allows wrapping action buttons without forced clipping', () => {
+  it('avoids nested card chrome in embedded mode and keeps compact width without bottom button row', () => {
     const attachment = {
       id: 105,
       accountId: 5,
@@ -219,6 +259,7 @@ describe('PdfAttachmentCard', () => {
     const embeddedRoot = embeddedWrapper.find(
       '[data-testid="pdf-attachment-card"]'
     );
+    expect(embeddedRoot.classes()).toContain('sm:w-[18rem]');
     expect(embeddedRoot.classes()).not.toContain('bg-n-solid-2');
     expect(embeddedRoot.classes()).not.toContain('rounded-lg');
     expect(embeddedRoot.classes()).not.toContain('rounded-xl');
@@ -227,16 +268,10 @@ describe('PdfAttachmentCard', () => {
       '[data-testid="pdf-preview-surface"]'
     );
     expect(previewSurface.classes()).toContain('rounded-lg');
-
-    const viewBtn = embeddedWrapper.find('[data-testid="pdf-view-button"]');
-    const downloadBtn = embeddedWrapper.find(
-      '[data-testid="pdf-download-button"]'
-    );
-    expect(viewBtn.classes()).toContain('flex-auto');
-    expect(downloadBtn.classes()).toContain('flex-auto');
-    expect(viewBtn.element.parentElement.classList.contains('flex-wrap')).toBe(
-      true
-    );
+    expect(previewSurface.classes()).toContain('h-28');
+    expect(
+      embeddedWrapper.find('[data-testid="pdf-view-button"]').exists()
+    ).toBe(false);
 
     const standaloneWrapper = mountCard(attachment, { embedded: false });
     const standaloneRoot = standaloneWrapper.find(
