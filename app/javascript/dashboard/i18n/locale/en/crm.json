@@ -256,7 +256,16 @@
       "TASK_STATUS_REQUIRES_FIELDS": "Fill required fields before marking the task as done: {fields}.",
       "TASK_COMMAND_REQUIRED": "Use the task completion, cancellation, reopening, or result action to change lifecycle fields.",
       "STALE_RECORD": "This record changed in another request. Refresh and try again.",
-      "VALIDATION_ERROR": "Please fix the form errors and try again."
+      "VALIDATION_ERROR": "Please fix the form errors and try again.",
+      "VALIDATION": {
+        "CURRENCY_REQUIRED_WITH_AMOUNT": "Select a currency when an amount is set.",
+        "FIELD_INTEGER": "{field}: must be a whole number.",
+        "FIELD_MAX": "{field}: must be at most {max}.",
+        "FIELD_MIN": "{field}: must be at least {min}.",
+        "FIELD_PERCENT": "{field}: must be between 0 and 100.",
+        "FIELD_REQUIRED": "{field}: is required.",
+        "STAGE_PIPELINE_MISMATCH": "Selected stage does not belong to this pipeline."
+      }
     },
     "CONFLICT": {
       "TITLE": "This record changed elsewhere",
@@ -508,7 +517,8 @@
         "XLSX": "Download Excel (.xlsx)",
         "CSV": "Download CSV (.csv)",
         "ERROR": "Failed to export deals"
-      }
+      },
+      "VALIDATION_ERROR_TITLE": "Could not save deal"
     },
     "TASKS": {
       "PANEL_TITLE": "Задачи",

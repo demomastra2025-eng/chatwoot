@@ -234,7 +234,17 @@ const linkedSourceCard = computed(() => {
 const defaultDealCurrency = 'KZT';
 const dealCurrencyOptions = ['KZT', 'USD', 'EUR', 'RUB'];
 
-const formatErrorMessage = error => formatCrmErrorMessage(error, t);
+const dealFieldLabelByKey = computed(() =>
+  dealFieldDefinitions.value.reduce((result, definition) => {
+    if (definition?.key && definition?.label) {
+      result[definition.key] = definition.label;
+    }
+    return result;
+  }, {})
+);
+
+const formatErrorMessage = error =>
+  formatCrmErrorMessage(error, t, { fieldLabels: dealFieldLabelByKey.value });
 
 function formatConversationDisplayLabel(value) {
   if (!value) return '';
@@ -583,12 +593,17 @@ const createCompany = async company => {
   }
 };
 
-const buildPayload = () =>
-  compactPayload({
-    amount_minor: majorAmountToMinor(form.amount),
+const buildPayload = () => {
+  const amountMinor = majorAmountToMinor(form.amount);
+  return compactPayload({
+    amount_minor: amountMinor,
     company_id: form.companyId ? Number(form.companyId) : undefined,
     contact_ids: form.contactIds.map(Number),
-    currency: form.currency || undefined,
+    currency:
+      form.currency ||
+      (amountMinor !== undefined && amountMinor !== null
+        ? defaultDealCurrency
+        : undefined),
     custom_attributes: form.customAttributes,
     description: form.description || undefined,
     expected_close_on: form.expectedCloseOn || undefined,
@@ -613,6 +628,7 @@ const buildPayload = () =>
         ? undefined
         : Number(form.winProbability),
   });
+};
 
 const saveDeal = async () => {
   ui.isSaving = true;

@@ -1881,3 +1881,162 @@ it('uses show metadata when opening a deep-linked deal without a list', async ()
   const timeline = wrapper.findComponent({ name: 'CrmTimelineFeed' });
   expect(timeline.props('timeZone')).toBe('America/New_York');
 });
+
+it('includes selected default currency in PATCH when saving amount on a deal with null currency', async () => {
+  const { state } = await mountPage();
+  const dealWithoutCurrency = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+  };
+  state.selectedDeal = dealWithoutCurrency;
+  state.populateFormFromDeal(dealWithoutCurrency);
+  state.dealEditSnapshot = state.buildDealEditSnapshot(dealWithoutCurrency);
+
+  expect(state.form.currency).toBe('KZT');
+  state.form.amount = 35000;
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...dealWithoutCurrency,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 2,
+    })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledExactlyOnceWith(114775, {
+    amount_minor: 3500000,
+    currency: 'KZT',
+    lock_version: 1,
+  });
+});
+
+it('sends currency and transitions stage when saving required amount from pendingStageEntry', async () => {
+  const { state } = await mountPage();
+  const dealWithoutCurrency = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+  };
+  state.pendingStageEntry = {
+    canOverride: false,
+    missingFields: [{ key: 'amount_minor', label: 'Сумма' }],
+    ruleViolations: [],
+    stageId: 200,
+  };
+
+  await state.openEditDrawer(dealWithoutCurrency);
+  state.form.amount = 35000;
+
+  const updatedDeal = {
+    ...dealWithoutCurrency,
+    amountMinor: 3500000,
+    currency: 'KZT',
+    lockVersion: 2,
+  };
+  CrmDealsAPI.update.mockResolvedValueOnce(response(updatedDeal));
+  CrmDealsAPI.transitionStage.mockResolvedValueOnce(
+    response({ ...updatedDeal, lockVersion: 3, stageId: 200 })
+  );
+
+  await state.saveDeal();
+
+  expect(CrmDealsAPI.update).toHaveBeenCalledExactlyOnceWith(114775, {
+    amount_minor: 3500000,
+    currency: 'KZT',
+    lock_version: 1,
+  });
+  expect(CrmDealsAPI.transitionStage).toHaveBeenCalledExactlyOnceWith(114775, {
+    closing_reasons: [],
+    lock_version: 2,
+    stage_id: 200,
+  });
+});
+
+it('surfaces specific 422 validation error details inline and in alert instead of a generic banner', async () => {
+  const { state, wrapper } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+  };
+  await state.openEditDrawer(original);
+  state.form.amount = 35000;
+
+  CrmDealsAPI.update.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      data: {
+        code: 'VALIDATION_ERROR',
+        details: {
+          currency: ['Currency must be present when amount_minor is set'],
+        },
+        error: 'Currency must be present when amount_minor is set',
+      },
+      status: 422,
+    },
+  });
+
+  await state.saveDeal();
+  await nextTick();
+
+  expect(state.dealFormErrors).toEqual([
+    'Currency must be present when amount_minor is set',
+  ]);
+  expect(useAlert).toHaveBeenCalledWith(
+    'Currency must be present when amount_minor is set'
+  );
+  const errorNotice = wrapper.find('[data-test="crm-deal-validation-error"]');
+  expect(errorNotice.exists()).toBe(true);
+  expect(errorNotice.text()).toContain(
+    'Currency must be present when amount_minor is set'
+  );
+});
+
+it('rebases lockVersion when PATCH succeeds before a 422 stage transition failure', async () => {
+  const { state } = await mountPage();
+  const original = {
+    ...deal(114775, 'Editorial Deal'),
+    amountMinor: null,
+    currency: null,
+    lockVersion: 1,
+  };
+  await state.openEditDrawer(original);
+  state.form.amount = 35000;
+  state.form.stageId = 200;
+
+  CrmDealsAPI.update.mockResolvedValueOnce(
+    response({
+      ...original,
+      amountMinor: 3500000,
+      currency: 'KZT',
+      lockVersion: 2,
+    })
+  );
+  CrmDealsAPI.transitionStage.mockRejectedValueOnce({
+    message: 'Request failed with status code 422',
+    response: {
+      data: {
+        code: 'DEAL_STAGE_REQUIRES_FIELDS',
+        details: {
+          missing_fields: [
+            { key: 'publication_link', label: 'Ссылка на выход' },
+          ],
+        },
+        error: 'Заполните обязательные поля этапа: Ссылка на выход.',
+      },
+      status: 422,
+    },
+  });
+
+  await state.saveDeal();
+
+  expect(state.selectedDeal.lockVersion).toBe(2);
+  expect(state.dealEditSnapshot.deal.lockVersion).toBe(2);
+  expect(state.dealFormErrors).toEqual([
+    'Заполните обязательные поля этапа: Ссылка на выход.',
+  ]);
+});

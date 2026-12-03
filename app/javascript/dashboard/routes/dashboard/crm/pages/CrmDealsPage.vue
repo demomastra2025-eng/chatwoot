@@ -91,6 +91,7 @@ import {
 import {
   compactPayload,
   extractCrmError,
+  extractCrmValidationErrors,
   formatCrmErrorMessage,
   normalizeMeta,
   normalizePayload,
@@ -120,7 +121,7 @@ import { emitter } from 'shared/helpers/mitt';
 import { createLatestRequestGuard } from 'dashboard/routes/dashboard/crm/helpers/latestRequestGuard';
 import {
   assertCrmEditCurrent,
-  changedDraftPayload,
+  buildDealUpdatePayload,
   createCrmConflictStateMachine,
   isStaleCrmError,
   rebaseSnapshotLockVersion,
@@ -166,6 +167,7 @@ const {
 } = createCrmConflictStateMachine();
 let dealEditorGeneration = 0;
 let dealTimelineGeneration = 0;
+const dealFormErrors = ref([]);
 const pendingStageEntry = ref(null);
 const stageRuleOverrideReason = ref('');
 const closingReasonDialogRef = ref(null);
@@ -1547,7 +1549,46 @@ const shouldShowPrimaryContactSelect = computed(
   () => form.contactIds.length > 1
 );
 
-const formatErrorMessage = error => formatCrmErrorMessage(error, t);
+const dealFieldLabelByKey = computed(() =>
+  dealFieldDefinitions.value.reduce((result, definition) => {
+    if (definition?.key && definition?.label) {
+      result[definition.key] = definition.label;
+    }
+    return result;
+  }, {})
+);
+
+const formatErrorMessage = error =>
+  formatCrmErrorMessage(error, t, { fieldLabels: dealFieldLabelByKey.value });
+
+const clearDealFormErrors = () => {
+  dealFormErrors.value = [];
+};
+
+const applyDealFormErrors = error => {
+  const crmError = extractCrmError(error);
+  const isValidationError =
+    crmError.status === 422 ||
+    [
+      'VALIDATION_ERROR',
+      'DEAL_STAGE_REQUIRES_FIELDS',
+      'DEAL_STAGE_ENTRY_RESTRICTED',
+      'DEAL_STAGE_REQUIRES_CLOSING_REASONS',
+      'DEAL_STAGE_INVALID_CLOSING_REASONS',
+    ].includes(crmError.code);
+
+  if (!isValidationError) {
+    clearDealFormErrors();
+    return;
+  }
+
+  const messages = extractCrmValidationErrors(error, t, {
+    fieldLabels: dealFieldLabelByKey.value,
+  });
+  dealFormErrors.value = messages.length
+    ? messages
+    : [formatErrorMessage(error)];
+};
 
 const formatDealAmountLabel = deal =>
   formatDealAmount({
@@ -2054,6 +2095,7 @@ const openCreateDrawer = async prefill => {
   ui.isTimelineLoading = false;
   ui.timelineError = null;
   closeDealTitleEditor();
+  clearDealFormErrors();
   selectedDeal.value = null;
   dealEditSnapshot.value = null;
   resetDealConflict();
@@ -2087,6 +2129,7 @@ const openEditDrawer = async deal => {
   ui.isTimelineLoading = false;
   ui.timelineError = null;
   closeDealTitleEditor();
+  clearDealFormErrors();
   resetDealConflict();
   pendingCreateCustomFieldDefaultsHydration.value = false;
   selectedDeal.value = deal;
@@ -2094,10 +2137,12 @@ const openEditDrawer = async deal => {
   dealActivityTab.value = 'history';
   hasVisitedDealTasksTab.value = false;
   populateFormFromDeal(deal);
-  if (pendingStageEntry.value) form.stageId = pendingStageEntry.value.stageId;
+  // Capture baseline from the persisted deal before applying pendingStageEntry
+  // so saving missing required fields still runs transitionStage.
   // Declared with the save boundary below; this handler only runs after setup.
   // eslint-disable-next-line no-use-before-define
   dealEditSnapshot.value = buildDealEditSnapshot(deal);
+  if (pendingStageEntry.value) form.stageId = pendingStageEntry.value.stageId;
   drawerOpen.value = true;
   showLinkedConversationPanel.value = true;
   resetDealConversationDraft();
@@ -2196,6 +2241,7 @@ const closeDrawer = () => {
   ui.isTimelineLoading = false;
   ui.timelineError = null;
   closeDealTitleEditor();
+  clearDealFormErrors();
   resetDealConflict();
   pendingStageEntry.value = null;
   stageRuleOverrideReason.value = '';
@@ -2341,16 +2387,19 @@ const isEmptyDealAmount = value =>
   value === '' || value === null || value === undefined;
 
 const buildPayload = () => {
+  const amountMinor = isEmptyDealAmount(form.amount)
+    ? undefined
+    : majorAmountToMinor(form.amount);
   const payload = compactPayload({
     // An empty amount stays empty: sending 0 would count as a filled value for
     // the required-field checks of stages that need an amount.
-    amount_minor: isEmptyDealAmount(form.amount)
-      ? undefined
-      : majorAmountToMinor(form.amount),
+    amount_minor: amountMinor,
     company_id: form.companyId ? Number(form.companyId) : undefined,
     contact_ids: form.contactIds.map(Number),
     closing_reasons: normalizedTextValues(form.closingReasons),
-    currency: form.currency || undefined,
+    currency:
+      form.currency ||
+      (amountMinor !== undefined ? defaultDealCurrency : undefined),
     custom_attributes: form.customAttributes,
     description: form.description || undefined,
     expected_close_on: form.expectedCloseOn || undefined,
@@ -2555,6 +2604,7 @@ const saveDeal = async () => {
     form.closingReasons = closingReasons;
   }
 
+  clearDealFormErrors();
   ui.isSaving = true;
   const editorGeneration = dealEditorGeneration;
   const editorDealId = Number(selectedDeal.value?.id) || null;
@@ -2575,13 +2625,16 @@ const saveDeal = async () => {
       const stageChangedByDraft =
         Number(payload.stage_id) !==
         Number(dealEditSnapshot.value?.payload?.stage_id);
-      const updatePayload = changedDraftPayload(
-        dealEditSnapshot.value?.payload,
-        payload,
-        ['closing_reasons', 'lock_version', 'stage_id']
-      );
+      const updatePayload = buildDealUpdatePayload({
+        baselinePayload: dealEditSnapshot.value?.payload,
+        deal: selectedDeal.value,
+        excludedKeys: ['closing_reasons', 'lock_version', 'stage_id'],
+        fallbackCurrency: defaultDealCurrency,
+        requestedPayload: payload,
+      });
       updatePayload.lock_version = selectedDeal.value.lockVersion;
 
+      let updatedDealAfterPatch = null;
       if (Object.keys(updatePayload).length > 1) {
         const response = await CrmDealsAPI.update(
           selectedDeal.value.id,
@@ -2589,6 +2642,7 @@ const saveDeal = async () => {
         );
         if (!isCurrentEditor()) return;
         deal = normalizePayload(response.data);
+        updatedDealAfterPatch = deal;
       } else {
         deal = selectedDeal.value;
       }
@@ -2598,13 +2652,28 @@ const saveDeal = async () => {
         Number(form.stageId) !== Number(currentStageId) &&
         form.stageId
       ) {
-        const transitionResponse = await CrmDealsAPI.transitionStage(deal.id, {
-          closing_reasons: form.closingReasons,
-          lock_version: deal.lockVersion,
-          stage_id: Number(form.stageId),
-        });
-        if (!isCurrentEditor()) return;
-        deal = normalizePayload(transitionResponse.data);
+        try {
+          const transitionResponse = await CrmDealsAPI.transitionStage(
+            deal.id,
+            {
+              closing_reasons: form.closingReasons,
+              lock_version: deal.lockVersion,
+              stage_id: Number(form.stageId),
+            }
+          );
+          if (!isCurrentEditor()) return;
+          deal = normalizePayload(transitionResponse.data);
+        } catch (transitionError) {
+          if (updatedDealAfterPatch && isCurrentEditor()) {
+            selectedDeal.value = updatedDealAfterPatch;
+            upsertDeal(updatedDealAfterPatch);
+            rebaseDealEditSnapshot(
+              updatedDealAfterPatch,
+              Object.keys(updatePayload).filter(key => key !== 'lock_version')
+            );
+          }
+          throw transitionError;
+        }
       }
     } else {
       const response = await CrmDealsAPI.create(payload);
@@ -2682,6 +2751,7 @@ const saveDeal = async () => {
         // Keep the original mutation error as the surfaced failure.
       }
     }
+    applyDealFormErrors(error);
     useAlert(formatErrorMessage(error));
   } finally {
     if (isCurrentEditor()) ui.isSaving = false;
@@ -3646,6 +3716,7 @@ const performDealLifecycleAction = async action => {
     payload.stage_id = transitionTargetStage.id;
   if (action === 'undo') payload.event_id = latestUndoableTransition.value?.id;
 
+  clearDealFormErrors();
   ui.isSaving = true;
   try {
     const response = await callDealLifecycleApi(action, deal.id, payload);
@@ -3664,7 +3735,10 @@ const performDealLifecycleAction = async action => {
     if (!isCurrentEditor()) return;
     useAlert(lifecycleSuccessMessage(action));
   } catch (error) {
-    if (isCurrentEditor()) useAlert(formatErrorMessage(error));
+    if (isCurrentEditor()) {
+      applyDealFormErrors(error);
+      useAlert(formatErrorMessage(error));
+    }
   } finally {
     if (isCurrentEditor()) ui.isSaving = false;
   }
@@ -4828,6 +4902,46 @@ watch(
                   @reload="reloadDealConflict"
                   @retry="saveDeal"
                 />
+
+                <section
+                  v-if="dealFormErrors.length"
+                  role="alert"
+                  data-test="crm-deal-validation-error"
+                  class="grid gap-2 rounded-xl border border-n-ruby-6 bg-n-ruby-2 p-3 text-sm text-n-slate-12"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2">
+                      <Icon
+                        icon="i-lucide-circle-alert"
+                        class="mt-0.5 size-4 shrink-0 text-n-ruby-11"
+                      />
+                      <div class="grid gap-1">
+                        <strong>{{
+                          $t('CRM.DEALS.VALIDATION_ERROR_TITLE')
+                        }}</strong>
+                        <ul
+                          v-if="dealFormErrors.length > 1"
+                          class="mb-0 grid list-disc gap-1 pl-4 text-n-slate-11"
+                        >
+                          <li v-for="message in dealFormErrors" :key="message">
+                            {{ message }}
+                          </li>
+                        </ul>
+                        <p v-else class="mb-0 text-n-slate-11">
+                          {{ dealFormErrors[0] }}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      color="slate"
+                      variant="ghost"
+                      icon="i-lucide-x"
+                      :aria-label="$t('CRM.GENERAL.CLOSE')"
+                      @click="clearDealFormErrors"
+                    />
+                  </div>
+                </section>
 
                 <div
                   v-if="pendingStageEntry"

@@ -1380,4 +1380,35 @@ RSpec.describe 'CRM Deals API', type: :request do
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body['code']).to eq('IDEMPOTENCY_KEY_REUSED')
   end
+
+  it 'returns structured 422 currency details when patching amount_minor without currency on a null-currency deal' do
+    deal = create(:crm_deal, account: account, amount_minor: nil, currency: nil)
+
+    patch "#{path}/#{deal.id}",
+          params: { amount_minor: 3_500_000, lock_version: deal.lock_version },
+          headers: headers,
+          as: :json
+
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body['code']).to eq('VALIDATION_ERROR')
+    expect(response.parsed_body['error']).to include('Currency must be present when amount_minor is set')
+    expect(response.parsed_body.dig('details', 'currency')).to include('Currency must be present when amount_minor is set')
+    expect(deal.reload.amount_minor).to be_nil
+    expect(deal.currency).to be_nil
+  end
+
+  it 'saves amount_minor together with currency when patching a null-currency deal' do
+    deal = create(:crm_deal, account: account, amount_minor: nil, currency: nil)
+
+    patch "#{path}/#{deal.id}",
+          params: { amount_minor: 3_500_000, currency: 'kzt', lock_version: deal.lock_version },
+          headers: headers,
+          as: :json
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'amount_minor')).to eq(3_500_000)
+    expect(response.parsed_body.dig('payload', 'currency')).to eq('KZT')
+    expect(deal.reload.amount_minor).to eq(3_500_000)
+    expect(deal.currency).to eq('KZT')
+  end
 end

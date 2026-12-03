@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { formatCrmErrorMessage, normalizeMeta } from './shared';
+import {
+  extractCrmValidationErrors,
+  formatCrmErrorMessage,
+  normalizeMeta,
+} from './shared';
 
 describe('normalizeMeta', () => {
   it('keeps ISO currency codes in aggregate keys', () => {
@@ -81,6 +85,89 @@ describe('formatCrmErrorMessage', () => {
 
     expect(formatCrmErrorMessage(error, t)).toBe(
       'translated:CRM.ERRORS.STALE_RECORD'
+    );
+  });
+
+  it('formats currency-required 422 validation errors with a specific localized message', () => {
+    const t = vi.fn(key => `translated:${key}`);
+    const error = {
+      message: 'Request failed with status code 422',
+      response: {
+        data: {
+          code: 'VALIDATION_ERROR',
+          details: {
+            currency: ['Currency must be present when amount_minor is set'],
+          },
+          error: 'Currency must be present when amount_minor is set',
+        },
+        status: 422,
+      },
+    };
+
+    expect(formatCrmErrorMessage(error, t)).toBe(
+      'translated:CRM.ERRORS.VALIDATION.CURRENCY_REQUIRED_WITH_AMOUNT'
+    );
+    expect(extractCrmValidationErrors(error, t)).toEqual([
+      'translated:CRM.ERRORS.VALIDATION.CURRENCY_REQUIRED_WITH_AMOUNT',
+    ]);
+  });
+
+  it('formats custom attribute 422 validation errors using custom field labels', () => {
+    const t = vi.fn((key, params = {}) =>
+      params.field ? `${key}(${params.field})` : `translated:${key}`
+    );
+    const error = {
+      response: {
+        data: {
+          code: 'VALIDATION_ERROR',
+          details: {
+            'custom_attributes.service_type': ['is required'],
+          },
+          error: 'custom_attributes.service_type is required',
+        },
+        status: 422,
+      },
+    };
+
+    expect(
+      formatCrmErrorMessage(error, t, {
+        fieldLabels: { service_type: 'Услуга по прайсу' },
+      })
+    ).toBe('CRM.ERRORS.VALIDATION.FIELD_REQUIRED(Услуга по прайсу)');
+  });
+
+  it('surfaces specific server error text when VALIDATION_ERROR has no details hash', () => {
+    const t = vi.fn((key, params = {}) =>
+      params.field ? `${key}(${params.field})` : key
+    );
+    const error = {
+      message: 'Request failed with status code 422',
+      response: {
+        data: {
+          code: 'VALIDATION_ERROR',
+          error: 'expected_close_on must be YYYY-MM-DD',
+        },
+        status: 422,
+      },
+    };
+
+    expect(formatCrmErrorMessage(error, t)).toBe(
+      'expected close on: must be YYYY-MM-DD'
+    );
+  });
+
+  it('falls back to generic VALIDATION_ERROR only when no specific detail or server message exists', () => {
+    const t = vi.fn(key => `translated:${key}`);
+    const error = {
+      message: 'Request failed with status code 422',
+      response: {
+        data: { code: 'VALIDATION_ERROR' },
+        status: 422,
+      },
+    };
+
+    expect(formatCrmErrorMessage(error, t)).toBe(
+      'translated:CRM.ERRORS.VALIDATION_ERROR'
     );
   });
 });

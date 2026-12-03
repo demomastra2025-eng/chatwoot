@@ -603,3 +603,51 @@ it('auto-expands Meta Ad referral when present, on async arrival, and on chat sw
   await flushPromises();
   expect(state.metaAdReferralExpanded).toBe(true);
 });
+
+it('surfaces specific 422 validation errors inline and in alert instead of raw Axios status text', async () => {
+  const validationError = new Error('Request failed with status code 422');
+  validationError.response = {
+    status: 422,
+    data: {
+      code: 'VALIDATION_ERROR',
+      error: 'Currency must be present when amount_minor is set',
+      details: {
+        currency: ['Currency must be present when amount_minor is set'],
+      },
+    },
+  };
+  CrmDealsAPI.update.mockRejectedValueOnce(validationError);
+
+  const wrapper = await mountWithDeals([
+    dealFixture({ amountMinor: null, currency: null }),
+  ]);
+  const state = wrapper.vm.$.setupState;
+
+  await state.saveDeal(state.accordionItems[0]);
+  await flushPromises();
+
+  expect(useAlert).toHaveBeenCalledWith(
+    'Currency must be present when amount_minor is set'
+  );
+  const errorNotice = wrapper.find(
+    '[data-test="crm-sidebar-deal-validation-error"]'
+  );
+  expect(errorNotice.exists()).toBe(true);
+  expect(errorNotice.text()).toContain(
+    'Currency must be present when amount_minor is set'
+  );
+});
+
+it('includes fallback default currency when building sidebar deal payload with empty currency', async () => {
+  const wrapper = await mountWithDeals([
+    dealFixture({ amountMinor: null, currency: null }),
+  ]);
+  const state = wrapper.vm.$.setupState;
+  state.forms['deal-1'].amount = 35000;
+  state.forms['deal-1'].currency = '';
+
+  expect(state.buildPayload(state.forms['deal-1'])).toMatchObject({
+    amount_minor: 3500000,
+    currency: 'KZT',
+  });
+});
