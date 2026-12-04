@@ -215,4 +215,174 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
       expect(quoted_entry[:protected]).to be(true)
     end
   end
+
+  describe 'cross-inbox campaign and marketing broadcast filtering' do
+    let(:contact) { create(:contact, account: account) }
+    let(:other_inbox) { create(:inbox, account: account) }
+    let(:admin) { create(:user, account: account, role: :administrator) }
+    let(:admin_account_user) { account.account_users.find_by!(user_id: admin.id) }
+    let(:other_conversation) { create(:conversation, account: account, inbox: other_inbox, contact: contact) }
+
+    before do
+      conversation.update!(contact: contact)
+      thread = create(:communication_thread, account: account, contact: contact)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: other_conversation)
+      conversation.association(:communication_thread_conversation).reset
+      conversation.association(:communication_thread).reset
+    end
+
+    def built_contents
+      described_class.new(
+        account: account, conversation: conversation, user: admin, account_user: admin_account_user, require_user_authorization: true
+      ).perform.pluck(:content)
+    end
+
+    it 'excludes cross-inbox outgoing campaign and marketing broadcasts while keeping normal cross-inbox and same-inbox messages' do
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Акция на маммолога (campaign_id)',
+                       additional_attributes: { 'campaign_id' => 25, 'campaign_run_id' => 22,
+                                                'template_params' => { 'name' => 'promo_mammologist', 'category' => 'MARKETING' } })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Рассылка с campaign_run_id', additional_attributes: { 'campaign_run_id' => 99 })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Маркетинговый шаблон в нижнем регистре',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_lower', 'category' => 'marketing' } })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Контентный campaign_id', content_attributes: { 'campaign_id' => 77 })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Категория кампании', additional_attributes: { 'campaign_category' => 'MARKETING' })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Напоминание о приёме (UTILITY)',
+                       additional_attributes: { 'template_params' => { 'name' => 'appt_reminder', 'category' => 'UTILITY' } })
+      null_attrs_msg = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                        message_type: :outgoing, content: 'Обычный ответ клиники без атрибутов')
+      null_attrs_msg.update_columns(additional_attributes: nil, content_attributes: nil) # rubocop:disable Rails/SkipsModelValidations
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :incoming,
+                       content: 'Сообщение пациента из соседнего инбокса')
+      add_message(:outgoing, 'Скидка на чекап в этом инбоксе',
+                  additional_attributes: { 'campaign_id' => 30, 'template_params' => { 'name' => 'same_promo', 'category' => 'MARKETING' } })
+      add_message(:incoming, 'Нужен невролог')
+
+      contents = built_contents
+
+      expect(contents).not_to include(
+        'Акция на маммолога (campaign_id)', 'Рассылка с campaign_run_id',
+        'Маркетинговый шаблон в нижнем регистре', 'Контентный campaign_id', 'Категория кампании'
+      )
+      expect(contents).to include(
+        'Напоминание о приёме (UTILITY)', 'Обычный ответ клиники без атрибутов',
+        'Сообщение пациента из соседнего инбокса', 'Скидка на чекап в этом инбоксе', 'Нужен невролог'
+      )
+    end
+
+    it 'filters cross-inbox broadcasts in SQL before applying HISTORY_MESSAGE_LIMIT so history slots are not wasted' do
+      add_message(:incoming, 'Первое важное сообщение про невролога')
+      Captain::Assistant::HISTORY_MESSAGE_LIMIT.times do |idx|
+        create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                         content: "Кросс-инбокс рассылка #{idx}", additional_attributes: { 'campaign_id' => 100 + idx })
+      end
+      add_message(:incoming, 'Подскажите время к неврологу')
+
+      contents = built_contents
+
+      expect(contents).to eq(['Первое важное сообщение про невролога', 'Подскажите время к неврологу'])
+    end
+
+    it 'excludes catalog-only WhatsApp MARKETING templates while keeping UTILITY templates and huge-number JSON replies' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: account,
+        provider: 'whatsapp_cloud',
+        validate_provider_config: false,
+        sync_templates: false,
+        message_templates: [
+          {
+            'name' => 'promo_sale', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Скидка 40% на чекап' }]
+          },
+          {
+            'name' => 'visit_reminder', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Напоминаем о визите завтра' }]
+          }
+        ]
+      )
+      wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: contact)
+      create(:communication_thread_conversation, communication_thread: conversation.communication_thread, conversation: wa_conv)
+
+      # Historical row without category key
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Историческая акция без category',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_sale', 'language' => 'ru' } })
+      # Built via standard MessageBuilder without category in params
+      Messages::MessageBuilder.new(
+        admin, wa_conv,
+        { content: 'Новая акция через MessageBuilder', template_params: { name: 'promo_sale', language: 'ru' } },
+        skip_send_reply: true, skip_delivery_policy: true
+      ).perform
+      Messages::MessageBuilder.new(
+        admin, wa_conv,
+        { content: 'Утилити напоминание через MessageBuilder', template_params: { name: 'visit_reminder', language: 'ru' } },
+        skip_send_reply: true, skip_delivery_policy: true
+      ).perform
+      huge_reply = create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                                    content: 'Обычный ответ с 1e131072')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"n": 1e131072}'.to_json)}::json WHERE id = #{huge_reply.id}")
+      add_message(:incoming, 'Во сколько приём?')
+
+      contents = built_contents
+
+      expect(contents).not_to include('Историческая акция без category', 'Новая акция через MessageBuilder')
+      expect(contents).to include('Утилити напоминание через MessageBuilder', 'Обычный ответ с 1e131072', 'Во сколько приём?')
+    end
+
+    it 'keeps excluding delivered marketing after catalog updates and reads raw PG json objects safely' do
+      wa_channel = create(
+        :channel_whatsapp, account: account, provider: 'whatsapp_cloud',
+                           validate_provider_config: false, sync_templates: false, message_templates: []
+      )
+      wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: contact)
+      create(:communication_thread_conversation, communication_thread: conversation.communication_thread, conversation: wa_conv)
+
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Доставленная рассылка после очистки каталога',
+                       additional_attributes: { 'template_params' => { 'name' => 'old_promo', 'language' => 'ru' } },
+                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Доставленный utility EN',
+                       additional_attributes: { 'template_params' => { 'name' => 'old_promo', 'language' => 'en' } },
+                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'utility' } } })
+      raw_huge = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                  message_type: :outgoing, content: 'Сырой JSON с 1e131072')
+      raw_int = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                 message_type: :outgoing, content: 'Сырой JSON с 42')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{raw_huge.id}")
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 42}')}::json WHERE id = #{raw_int.id}")
+      add_message(:incoming, 'Можно на завтра?')
+
+      contents = built_contents
+
+      expect(contents).not_to include('Доставленная рассылка после очистки каталога')
+      expect(contents).to include('Доставленный utility EN', 'Сырой JSON с 1e131072', 'Сырой JSON с 42', 'Можно на завтра?')
+    end
+
+    it 'reads messages whose PostgreSQL additional_attributes holds 42, string, huge-number JSON string, or array without error' do
+      conn = ActiveRecord::Base.connection
+      ['42', '"plain text"', '"{\"metric\": 1e131072}"', '["a"]'].each_with_index do |raw_jsonb, idx|
+        msg = add_message(:outgoing, "Ответ с нестандартным jsonb #{idx}")
+        conn.execute("UPDATE messages SET additional_attributes = #{conn.quote(raw_jsonb)}::jsonb WHERE id = #{msg.id}")
+      end
+      add_message(:incoming, 'Спасибо')
+
+      built = described_class.new(account: account, conversation: conversation).perform
+      expect(built.pluck(:content)).to include(
+        'Ответ с нестандартным jsonb 0', 'Ответ с нестандартным jsonb 1',
+        'Ответ с нестандартным jsonb 2', 'Ответ с нестандартным jsonb 3', 'Спасибо'
+      )
+      expect { Captain::ReplySuggestion::BackgroundDraft.history_stamp(conversation) }.not_to raise_error
+      expect { Captain::Conversation::ContextMemory.assemble(history: built, conversation: conversation) }.not_to raise_error
+    end
+  end
 end

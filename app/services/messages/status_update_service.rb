@@ -29,7 +29,7 @@ class Messages::StatusUpdateService
       message.lock! if reminder
       yield
       if provider_status_regression?
-        message.save! if message.changed?
+        save_provider_metadata! if message.changed?
         next false
       end
 
@@ -44,9 +44,21 @@ class Messages::StatusUpdateService
     message.delivered? && status.in?(%w[sent failed])
   end
 
+  def save_provider_metadata!
+    normalize_legacy_additional_attributes!
+    message.save!
+  end
+
+  def normalize_legacy_additional_attributes!
+    return if message.additional_attributes.is_a?(Hash)
+
+    message.additional_attributes = Message.attributes_hash(message.additional_attributes)
+  end
+
   def update_message_status(reminder)
     return false unless valid_status_transition?
 
+    normalize_legacy_additional_attributes!
     message.update!(
       status: status,
       external_error: (status == 'failed' ? external_error : nil)
@@ -60,7 +72,7 @@ class Messages::StatusUpdateService
   end
 
   def touch_delivery_reminder
-    touch_id = message.additional_attributes.to_h['touch_id']
+    touch_id = Message.attributes_hash(message.additional_attributes)['touch_id']
     return if touch_id.blank?
 
     Reminder.find_by(id: touch_id, account_id: message.account_id)

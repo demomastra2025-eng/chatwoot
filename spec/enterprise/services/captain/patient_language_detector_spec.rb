@@ -569,5 +569,103 @@ RSpec.describe Captain::PatientLanguageDetector do
 
       expect(described_class.new(conversation: conversation).call).to eq('kk')
     end
+
+    it 'does not split the current patient turn on a cross-inbox marketing broadcast while real outgoing replies still bound the turn' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: account,
+        provider: 'whatsapp_cloud',
+        validate_provider_config: false,
+        sync_templates: false,
+        message_templates: [
+          { 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }
+        ]
+      )
+      other_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+      thread = create(:communication_thread, account: account, contact: conversation.contact)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: other_conv)
+      conversation.association(:communication_thread_conversation).reset
+      conversation.association(:communication_thread).reset
+
+      patient_says('Здравствуйте, нужен приём к неврологу')
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                       content: 'Рассылка с campaign_id', additional_attributes: { 'campaign_id' => 25 })
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                       content: 'Рассылка из каталога MARKETING',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_checkup', 'language' => 'ru' } })
+      patient_says('Завтра?')
+
+      captured_input = nil
+      allow(Llm::Runtime).to receive(:decide) do |**kwargs|
+        captured_input = kwargs[:input]
+        decision.new('ru', 0.95)
+      end
+
+      expect(detector.call).to eq('ru')
+      expect(captured_input[:messages]).to eq(['Здравствуйте, нужен приём к неврологу', 'Завтра?'])
+      expect(captured_input[:current_turn]).to be_nil
+
+      # A real outgoing reply in the linked inbox DOES bound the current turn
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                       content: 'Да, завтра есть время в 14:00')
+      patient_says('Хорошо, запишите')
+
+      expect(described_class.new(conversation: conversation, assistant: assistant).call).to eq('ru')
+      expect(captured_input[:current_turn]).to eq(['Хорошо, запишите'])
+    end
+
+    it 'invalidates stale pre-filter ru cache and recomputes kk across a cross-inbox MARKETING broadcast' do
+      wa_channel = create(
+        :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                           message_templates: [{ 'name' => 'promo_kk', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+      )
+      other_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+      thread = create(:communication_thread, account: account, contact: conversation.contact)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: other_conv)
+      conversation.association(:communication_thread_conversation).reset
+      conversation.association(:communication_thread).reset
+
+      first_kk = patient_says('Сәлеметсіз бе, дәрігерге жазылғым келеді')
+      promo = create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                               content: 'Скидка на чек-ап',
+                               additional_attributes: { 'template_params' => { 'name' => 'promo_kk', 'language' => 'ru' } })
+      last_short = patient_says('УЗИ?')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{promo.id}")
+
+      legacy_sig = Digest::SHA256.hexdigest(JSON.generate([[first_kk.id, first_kk.content], [last_short.id, last_short.content]]))[0, 12]
+      conversation.update!(
+        additional_attributes: {
+          described_class::ATTRIBUTE => 'ru',
+          described_class::MESSAGE_ID_ATTRIBUTE => last_short.id,
+          described_class::SIGNATURE_ATTRIBUTE => legacy_sig
+        }
+      )
+
+      expect(Llm::Runtime).not_to receive(:decide)
+      expect(detector.call).to eq('kk')
+      expect(conversation.reload.additional_attributes[described_class::ATTRIBUTE]).to eq('kk')
+
+      # Reverse catalog sync: cached v2 ru computed while catalog was empty invalidates once catalog marks promo MARKETING
+      wa_channel.update_column(:message_templates, []) # rubocop:disable Rails/SkipsModelValidations
+      empty_turn_sig = Digest::SHA256.hexdigest(
+        JSON.generate([described_class::SIGNATURE_VERSION, [[first_kk.id, first_kk.content], [last_short.id, last_short.content]], [last_short.id]])
+      )[0, 12]
+      conversation.update!(
+        additional_attributes: {
+          described_class::ATTRIBUTE => 'ru',
+          described_class::MESSAGE_ID_ATTRIBUTE => last_short.id,
+          described_class::SIGNATURE_ATTRIBUTE => empty_turn_sig
+        }
+      )
+      wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+        :message_templates,
+        [{ 'name' => 'promo_kk', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+      )
+
+      expect(described_class.new(conversation: conversation, assistant: assistant).call).to eq('kk')
+    end
   end
 end

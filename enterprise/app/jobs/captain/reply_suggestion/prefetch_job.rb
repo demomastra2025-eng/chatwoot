@@ -82,7 +82,9 @@ class Captain::ReplySuggestion::PrefetchJob < ApplicationJob
     Captain::ShadowTraining::Eligibility.allowed?(message.account) &&
       !Captain::ShadowTraining::MonthlySpend.new(message.account).budget_exceeded? &&
       !Compliance::ExplicitAiConsentGate.blocked?(conversation) && !conversation.inbox.captain_auto_reply_allowed? &&
-      Captain::ReplySuggestion::BackgroundDraft.messages(conversation).maximum(:id) == message.id
+      Captain::ReplySuggestion::BackgroundDraft.messages(
+        conversation, user: conversation.assignee, require_user_authorization: conversation.assignee.present?
+      ).maximum(:id) == message.id
   end
 
   def incoming_text?(message)

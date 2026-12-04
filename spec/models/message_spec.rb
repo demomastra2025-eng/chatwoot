@@ -2588,4 +2588,101 @@ RSpec.describe Message do
       acc&.destroy!
     end
   end
+
+  describe 'content_attributes JsonStoreCoder' do
+    it 'reads raw PostgreSQL json objects (sanitizing 1e131072 to nil) and JSON-encoded strings without TypeError' do
+      msg = create(:message, content: 'Raw json check')
+      conn = ActiveRecord::Base.connection
+
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{msg.id}")
+      reloaded_huge = described_class.find(msg.id)
+      expect(reloaded_huge.content_attributes).to include('weird' => nil)
+      expect(reloaded_huge.in_reply_to).to be_nil
+      expect(described_class.where(id: msg.id).pick(:content_attributes)).to include('weird' => nil)
+
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 42, "in_reply_to": 77}')}::json WHERE id = #{msg.id}")
+      reloaded_int = described_class.find(msg.id)
+      expect(reloaded_int.content_attributes['weird']).to eq(42)
+      expect(reloaded_int.in_reply_to).to eq(77)
+
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}'.to_json)}::json WHERE id = #{msg.id}")
+      reloaded_str = described_class.find(msg.id)
+      expect(reloaded_str.content_attributes).to include('weird' => nil)
+    end
+
+    it 'preserves whatsapp_delivery marketing metadata on webhook update when content_attributes holds 1e131072' do
+      acc = create(:account)
+      wa_channel = create(:channel_whatsapp, account: acc, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: [])
+      other_inbox = create(:inbox, account: acc)
+      contact = create(:contact, account: acc)
+      wa_conv = create(:conversation, account: acc, inbox: wa_channel.inbox, contact: contact)
+      other_conv = create(:conversation, account: acc, inbox: other_inbox, contact: contact)
+      msg = create(:message, account: acc, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                             content: 'Promo', source_id: 'wamid.nonfinite.1',
+                             additional_attributes: { 'template_params' => { 'name' => 'removed_promo', 'language' => 'ru' } })
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"metric": 1e131072}')}::json WHERE id = #{msg.id}")
+
+      webhook_params = {
+        entry: [{ changes: [{ 'value' => { statuses: [{
+          id: 'wamid.nonfinite.1', status: 'delivered', timestamp: '1700000000',
+          pricing: { billable: true, category: 'marketing', pricing_model: 'CBP' }
+        }] } }] }]
+      }.with_indifferent_access
+      Whatsapp::IncomingMessageWhatsappCloudService.new(inbox: wa_channel.inbox, params: webhook_params).perform
+
+      raw_sql = conn.select_value("SELECT content_attributes::text FROM messages WHERE id = #{msg.id}")
+      reloaded = described_class.find(msg.id)
+      expect(raw_sql).to be_present
+      expect(reloaded.status).to eq('delivered')
+      expect(reloaded.content_attributes).to include('metric' => nil)
+      expect(reloaded.content_attributes.dig('whatsapp_delivery', 'pricing', 'category')).to eq('marketing')
+      expect(Captain::Conversation::CrossInboxCampaignFilter.call(described_class.where(id: msg.id), conversation: other_conv)).to be_empty
+    end
+
+    it 'normalizes non-Hash PostgreSQL jsonb additional_attributes safely without raising' do
+      msg = create(:message, content: 'Non-hash additional attrs')
+      conn = ActiveRecord::Base.connection
+      ['42', '"plain"', '"{\"metric\": 1e131072}"', '["a"]'].each do |raw_jsonb|
+        conn.execute("UPDATE messages SET additional_attributes = #{conn.quote(raw_jsonb)}::jsonb WHERE id = #{msg.id}")
+        reloaded = described_class.find(msg.id)
+        expect(described_class.attributes_hash(reloaded.additional_attributes)).to be_a(Hash)
+        expect(reloaded.public_additional_attributes).to be_a(Hash)
+        expect(reloaded.external_additional_attributes).to be_a(Hash)
+      end
+    end
+
+    it 'saves delivered marketing webhook without JSON::NestingError when content_attributes has 112 nesting levels' do
+      acc = create(:account)
+      wa_channel = create(:channel_whatsapp, account: acc, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: [])
+      contact = create(:contact, account: acc)
+      wa_conv = create(:conversation, account: acc, inbox: wa_channel.inbox, contact: contact)
+      nested_tree = (1..112).reduce('leaf') { |inner, _| { 'lvl' => inner } }
+      nested_json = JSON.generate({ 'deep' => nested_tree }, max_nesting: false)
+      conn = ActiveRecord::Base.connection
+
+      wamid = 'wamid.nested.112'
+      msg = create(:message, account: acc, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                             content: 'Nested 112', source_id: wamid)
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote(nested_json.to_json)}::json WHERE id = #{msg.id}")
+
+      webhook_params = {
+        entry: [{ changes: [{ 'value' => { statuses: [{
+          id: wamid, status: 'delivered', timestamp: '1700000100',
+          pricing: { billable: true, category: 'marketing', pricing_model: 'CBP' }
+        }] } }] }]
+      }.with_indifferent_access
+      Whatsapp::IncomingMessageWhatsappCloudService.new(inbox: wa_channel.inbox, params: webhook_params).perform
+
+      reloaded = described_class.find(msg.id)
+      expect(reloaded.status).to eq('delivered')
+      expect(reloaded.content_attributes.dig('whatsapp_delivery', 'pricing', 'category')).to eq('marketing')
+      expect(reloaded.content_attributes['deep']).to eq(nested_tree)
+      expect(described_class::JsonStoreCoder.load(described_class::JsonStoreCoder.dump({ 'deep' => nested_tree }))).to eq(
+        'deep' => nested_tree
+      )
+    end
+  end
 end

@@ -87,9 +87,10 @@ class JsonSchemaValidator < ActiveModel::Validator
   end
 
   def get_name_from_data_pointer(error)
-    data = error['data_pointer']
+    data = error['data_pointer'].to_s
+    return :base if data.blank?
 
     # if data starts with a "/" remove it
-    data[1..] if data[0] == '/'
+    data[0] == '/' ? data[1..] : data
   end
 end

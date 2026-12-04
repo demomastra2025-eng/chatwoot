@@ -787,4 +787,257 @@ RSpec.describe Captain::Conversation::ContextMemory do
       end
     end
   end
+
+  describe 'cross-inbox campaign and marketing broadcast filtering in prior_conversation_entries' do
+    let(:mem_account) { create(:account) }
+    let(:branch_inbox) { create(:inbox, account: mem_account, name: 'Талғар') }
+    let(:promo_inbox) { create(:inbox, account: mem_account, name: 'Интермедикал') }
+    let(:patient) { create(:contact, account: mem_account) }
+    let(:admin) { create(:user, account: mem_account, role: :administrator) }
+    let(:admin_au) { mem_account.account_users.find_by!(user_id: admin.id) }
+    let(:current_conv) { create(:conversation, account: mem_account, inbox: branch_inbox, contact: patient) }
+    let(:other_inbox_prior) { create(:conversation, account: mem_account, inbox: promo_inbox, contact: patient) }
+    let(:same_inbox_prior) { create(:conversation, account: mem_account, inbox: branch_inbox, contact: patient) }
+
+    it 'excludes cross-inbox marketing/campaign broadcasts from FactCardExtractor while keeping same-inbox broadcasts and normal prior replies' do
+      create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior, message_type: :outgoing,
+                       content: 'Специальная акция: приём врача маммолога Ивановой в филиале Алматы!',
+                       additional_attributes: { 'campaign_id' => 25, 'campaign_run_id' => 22,
+                                                'template_params' => { 'name' => 'promo_mammologist', 'category' => 'MARKETING' } })
+      create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior, message_type: :outgoing,
+                       content: 'Скидка на УЗИ у доктора Петрова',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_uzi', 'category' => 'marketing' } })
+      create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior, message_type: :outgoing,
+                       content: 'Уточните, к терапевту Сидорову запись актуальна?',
+                       additional_attributes: { 'template_params' => { 'name' => 'appt_utility', 'category' => 'UTILITY' } })
+      null_prior = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                    message_type: :outgoing, content: 'Нормальный ответ из другого инбокса с NULL')
+      null_prior.update_columns(additional_attributes: nil, content_attributes: nil) # rubocop:disable Rails/SkipsModelValidations
+      create(:message, account: mem_account, inbox: branch_inbox, conversation: same_inbox_prior, message_type: :outgoing,
+                       content: 'Акция в текущем инбоксе: консультация кардиолога',
+                       additional_attributes: { 'campaign_id' => 88, 'template_params' => { 'name' => 'local_cardio', 'category' => 'MARKETING' } })
+
+      memory = described_class.new(
+        history: [{ role: 'user', content: 'Нужен невролог' }],
+        conversation: current_conv,
+        use_cache: false,
+        user: admin,
+        account_user: admin_au,
+        require_user_authorization: true
+      )
+
+      entries = memory.send(:prior_conversation_entries)
+      contents = entries.pluck(:content)
+
+      expect(contents).not_to include(
+        'Специальная акция: приём врача маммолога Ивановой в филиале Алматы!',
+        'Скидка на УЗИ у доктора Петрова'
+      )
+      expect(contents).to include(
+        'Уточните, к терапевту Сидорову запись актуальна?',
+        'Нормальный ответ из другого инбокса с NULL',
+        'Акция в текущем инбоксе: консультация кардиолога'
+      )
+
+      result = memory.assemble
+      expect(result.prompt_text.to_s).not_to include('маммолог', 'Ивановой', 'Петрова')
+    end
+
+    it 'handles NULL JSON columns, blank campaign attributes, content_attributes signals, and whitespace safely in SQL' do
+      null_attrs = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                    message_type: :outgoing, content: 'NULL json columns')
+      null_attrs.update_columns(additional_attributes: nil, content_attributes: nil) # rubocop:disable Rails/SkipsModelValidations
+      blank_campaign = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                        message_type: :outgoing, content: 'Blank campaign keys',
+                                        additional_attributes: { 'campaign_id' => '   ', 'campaign_run_id' => nil,
+                                                                 'template_params' => { 'name' => 'tpl', 'category' => '' } })
+      content_run = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                     message_type: :outgoing, content: 'Content campaign_run_id',
+                                     content_attributes: { 'campaign_run_id' => 55 })
+      content_marketing = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                           message_type: :outgoing, content: 'Content template marketing',
+                                           content_attributes: { 'template_params' => { 'category' => '  Marketing  ' } })
+      incoming_promo_inbox = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                              message_type: :incoming, content: 'Patient reply in promo inbox',
+                                              additional_attributes: { 'campaign_id' => 999 })
+
+      expect(Message.where(id: null_attrs.id).where('additional_attributes IS NULL AND content_attributes IS NULL')).to exist
+
+      scope = Message.where(id: [null_attrs.id, blank_campaign.id, content_run.id, content_marketing.id, incoming_promo_inbox.id])
+      filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id)
+
+      expect(filtered_ids).to contain_exactly(null_attrs.id, blank_campaign.id, incoming_promo_inbox.id)
+    end
+
+    context 'when WhatsApp template category lives only in channel message_templates catalog' do
+      def build_wa_conv(templates)
+        channel = create(
+          :channel_whatsapp,
+          account: mem_account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+          message_templates: templates
+        )
+        create(:conversation, account: mem_account, inbox: channel.inbox, contact: patient)
+      end
+
+      def create_tpl_msg(conv, text, template_params)
+        create(:message, account: mem_account, inbox: conv.inbox, conversation: conv, message_type: :outgoing,
+                         content: text, additional_attributes: { 'template_params' => template_params })
+      end
+
+      it 'excludes cross-inbox catalog MARKETING while preserving UTILITY, AUTHENTICATION, explicit overrides, and same-inbox' do
+        wa_conv = build_wa_conv([
+                                  { 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+                                  { 'name' => 'promo_checkup', 'language' => 'kk', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+                                  { 'name' => 'appt_reminder', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+                                  { 'name' => 'otp_verify', 'language' => 'ru', 'category' => 'AUTHENTICATION', 'status' => 'APPROVED' },
+                                  { 'name' => 'status_priority', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'REJECTED' },
+                                  { 'name' => 'status_priority', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+                                  { 'name' => 'promo_no_lang', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }
+                                ])
+        same_wa_conv = build_wa_conv([{ 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }])
+        excluded = [
+          create_tpl_msg(wa_conv, 'Catalog marketing RU', { 'name' => 'promo_checkup', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Catalog marketing without language', { 'name' => 'promo_no_lang' })
+        ]
+        kept = [
+          create_tpl_msg(wa_conv, 'Catalog utility KK', { 'name' => 'promo_checkup', 'language' => 'kk' }),
+          create_tpl_msg(wa_conv, 'Catalog utility reminder', { 'name' => 'appt_reminder', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Catalog auth OTP', { 'name' => 'otp_verify', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Approved utility beats rejected', { 'name' => 'status_priority', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Explicit utility overrides catalog', { 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'UTILITY' }),
+          create_tpl_msg(same_wa_conv, 'Same inbox catalog marketing', { 'name' => 'promo_checkup', 'language' => 'ru' })
+        ]
+
+        filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(
+          Message.where(id: (excluded + kept).map(&:id)), inbox_id: same_wa_conv.inbox_id
+        ).pluck(:id)
+
+        expect(filtered_ids).to match_array(kept.map(&:id))
+
+        memory = described_class.new(
+          history: [], conversation: same_wa_conv, use_cache: false,
+          user: admin, account_user: admin_au, require_user_authorization: true
+        )
+        entries = memory.send(:prior_conversation_entries)
+        expect(entries.pluck(:content)).not_to include('Catalog marketing RU', 'Catalog marketing without language')
+        expect(entries.pluck(:content)).to include('Catalog utility reminder', 'Catalog auth OTP')
+      end
+    end
+
+    it 'safely handles huge JSON numbers like 1e131072 in content_attributes without PostgreSQL numeric overflow' do
+      huge_json_string = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                          message_type: :outgoing, content: 'Reply with huge JSON string number')
+      huge_json_object = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                          message_type: :outgoing, content: 'Reply with huge JSON object number')
+      huge_campaign_string = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                              message_type: :outgoing, content: 'Campaign with huge JSON string number')
+      huge_additional_string = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                                message_type: :outgoing, content: 'Reply with huge additional JSON string')
+
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"metric": 1e131072}'.to_json)}::json WHERE id = #{huge_json_string.id}")
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"metric": 1e131072}')}::json WHERE id = #{huge_json_object.id}")
+      campaign_json_str = '{"campaign_id": 99, "metric": 1e131072}'.to_json
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote(campaign_json_str)}::json WHERE id = #{huge_campaign_string.id}")
+      conn.execute(
+        "UPDATE messages SET additional_attributes = #{conn.quote('{"metric": 1e131072}'.to_json)}::jsonb WHERE id = #{huge_additional_string.id}"
+      )
+
+      scope = Message.where(id: [huge_json_string.id, huge_json_object.id, huge_campaign_string.id, huge_additional_string.id])
+      filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id)
+
+      expect(filtered_ids).to contain_exactly(huge_json_string.id, huge_json_object.id, huge_additional_string.id)
+      reloaded_obj = Message.find(huge_json_object.id)
+      expect(reloaded_obj.content_attributes['metric']).to be_nil
+      expect(described_class.quoted_reply_messages(scope, recent_messages: [reloaded_obj])).to eq([])
+    end
+
+    it 'retains confirmed whatsapp_delivery marketing exclusion after catalog removal, empty catalog, or utility change' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: mem_account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+        message_templates: [
+          { 'name' => 'promo_delivered', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+          { 'name' => 'promo_delivered', 'language' => 'en', 'category' => 'UTILITY', 'status' => 'APPROVED' }
+        ]
+      )
+      wa_conv = create(:conversation, account: mem_account, inbox: wa_channel.inbox, contact: patient)
+      delivered_mkt = create(:message, account: mem_account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                       content: 'Delivered marketing RU',
+                                       additional_attributes: { 'template_params' => { 'name' => 'promo_delivered', 'language' => 'ru' } },
+                                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      delivered_util = create(:message, account: mem_account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                        content: 'Delivered utility EN',
+                                        additional_attributes: { 'template_params' => { 'name' => 'promo_delivered', 'language' => 'en' } },
+                                        content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'utility' } } })
+      same_inbox_mkt = create(:message, account: mem_account, inbox: current_conv.inbox, conversation: current_conv, message_type: :outgoing,
+                                        content: 'Same inbox delivered marketing',
+                                        content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      scope = Message.where(id: [delivered_mkt.id, delivered_util.id, same_inbox_mkt.id])
+
+      [
+        [{ 'name' => 'promo_delivered', 'language' => 'en', 'category' => 'UTILITY', 'status' => 'APPROVED' }],
+        [],
+        [{ 'name' => 'promo_delivered', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+         { 'name' => 'promo_delivered', 'language' => 'en', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+      ].each do |updated_catalog|
+        wa_channel.update_column(:message_templates, updated_catalog) # rubocop:disable Rails/SkipsModelValidations
+        expect(described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id))
+          .to contain_exactly(delivered_util.id, same_inbox_mkt.id)
+      end
+    end
+
+    it 'resolves a 250-template catalog over 1,000 cross-inbox template messages accurately without per-row catalog scans' do
+      catalog = Array.new(250) do |i|
+        { 'name' => "bulk_tpl_#{i}", 'language' => 'ru', 'category' => (i.even? ? 'MARKETING' : 'UTILITY'), 'status' => 'APPROVED' }
+      end
+      wa_channel = create(:channel_whatsapp, account: mem_account, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: catalog)
+      wa_conv = create(:conversation, account: mem_account, inbox: wa_channel.inbox, contact: patient)
+      now = Time.current
+      rows = Array.new(1000) do |i|
+        { account_id: mem_account.id, inbox_id: wa_channel.inbox.id, conversation_id: wa_conv.id,
+          message_type: Message.message_types[:outgoing], content: "Bulk #{i}",
+          additional_attributes: { 'template_params' => { 'name' => "bulk_tpl_#{i % 250}", 'language' => 'ru' } },
+          content_attributes: '{}', created_at: now, updated_at: now }
+      end
+      Message.insert_all!(rows) # rubocop:disable Rails/SkipsModelValidations
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      kept_count = described_class.exclude_cross_inbox_campaign_broadcasts(wa_conv.messages, conversation: current_conv).count
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(kept_count).to eq(500)
+      expect(elapsed).to be < 3.0
+    end
+
+    it 'resolves namespaced template precedence accurately via flat arrays with zero VALUES scan' do
+      catalog = [
+        { 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_mkt', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+        { 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_util', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+        { 'name' => 'mixed_tpl', 'language' => 'ru', 'namespace' => 'ns_override', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+        { 'name' => 'mixed_tpl', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+        { 'name' => 'prio_tpl', 'language' => 'ru', 'namespace' => 'ns_p', 'category' => 'MARKETING', 'status' => 'PENDING' },
+        { 'name' => 'prio_tpl', 'language' => 'ru', 'namespace' => 'ns_p', 'category' => 'UTILITY', 'status' => 'APPROVED' }
+      ]
+      wa_channel = create(:channel_whatsapp, account: mem_account, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: catalog)
+      wa_conv = create(:conversation, account: mem_account, inbox: wa_channel.inbox, contact: patient)
+
+      mk_tpl = lambda do |content, params|
+        create(:message, account: mem_account, inbox: wa_channel.inbox, conversation: wa_conv,
+                         message_type: :outgoing, content: content, additional_attributes: { 'template_params' => params })
+      end
+      m_mkt = mk_tpl.call('Shared mkt', 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_mkt')
+      m_util = mk_tpl.call('Shared util', 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_util')
+      m_ov = mk_tpl.call('Mixed override utility', 'name' => 'mixed_tpl', 'language' => 'ru', 'namespace' => 'ns_override')
+      m_wild = mk_tpl.call('Mixed unknown ns hits wildcard marketing', 'name' => 'mixed_tpl', 'language' => 'ru', 'namespace' => 'ns_other')
+      m_prio = mk_tpl.call('Approved utility beats pending marketing', 'name' => 'prio_tpl', 'language' => 'ru', 'namespace' => 'ns_p')
+
+      filtered = described_class.exclude_cross_inbox_campaign_broadcasts(wa_conv.messages, conversation: current_conv)
+      expect(filtered.to_sql).not_to include('VALUES (')
+      expect(filtered.pluck(:id)).to contain_exactly(m_util.id, m_ov.id, m_prio.id)
+      expect(filtered.pluck(:id)).not_to include(m_mkt.id, m_wild.id)
+    end
+  end
 end

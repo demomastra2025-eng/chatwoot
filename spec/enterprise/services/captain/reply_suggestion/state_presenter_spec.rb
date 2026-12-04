@@ -76,5 +76,21 @@ RSpec.describe Captain::ReplySuggestion::StatePresenter do
 
       expect(described_class.new(record(based_on).merge('status' => 'draft')).as_json).to include(stale: true)
     end
+
+    it 'ignores hidden incoming messages in inaccessible linked inboxes when computing stale?' do
+      agent = create(:user, account: account, role: :agent)
+      InboxMember.find_or_create_by!(user: agent, inbox: whatsapp)
+      InboxMember.where(user: agent, inbox: telegram).delete_all
+      link_to_thread(asked_in, other_channel)
+      based_on = incoming(asked_in, 'Нужен ЛОР')
+      incoming(other_channel, 'Скрытое сообщение в недоступном канале')
+      user_record = record(based_on).merge('user_id' => agent.id, 'status' => 'draft')
+
+      expect(described_class.stale?(user_record)).to be(false)
+      expect(described_class.new(user_record).as_json).to include(stale: false)
+
+      InboxMember.find_or_create_by!(user: agent, inbox: telegram)
+      expect(described_class.stale?(user_record)).to be(true)
+    end
   end
 end

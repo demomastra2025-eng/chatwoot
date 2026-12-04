@@ -130,7 +130,6 @@ describe Messages::StatusUpdateService do
       end
     end
 
-
     it 'advances the Captain follow-up after confirmed delivery and keeps webhook replays idempotent' do
       records = captain_follow_up_delivery_records
 
@@ -154,6 +153,39 @@ describe Messages::StatusUpdateService do
         service = described_class.new(message, 'delivered')
         expect(service.perform).to be false
         expect(message.reload.status).to eq('read')
+      end
+    end
+
+    context 'when legacy additional_attributes is not a Hash' do
+      it 'persists delivered/read status and WhatsApp marketing category across all 5 legacy shapes' do
+        conn = ActiveRecord::Base.connection
+        legacy_sql_values = [
+          "#{conn.quote('["a", 1]')}::jsonb",
+          "#{conn.quote('"legacy"')}::jsonb",
+          "#{conn.quote('42')}::jsonb",
+          "#{conn.quote('null')}::jsonb",
+          'NULL'
+        ]
+
+        legacy_sql_values.each_with_index do |sql_expr, idx|
+          msg = create(:message, conversation: conversation, account: account, message_type: :outgoing, content: "Legacy #{idx}")
+          conn.execute("UPDATE messages SET additional_attributes = #{sql_expr} WHERE id = #{msg.id}")
+          reloaded = Message.find(msg.id)
+
+          described_class.new(reloaded, 'delivered').perform do
+            reloaded.content_attributes = Message.attributes_hash(reloaded.content_attributes).merge(
+              'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } }
+            )
+          end
+
+          after_delivered = Message.find(msg.id)
+          expect(after_delivered.status).to eq('delivered')
+          expect(after_delivered.additional_attributes).to eq({})
+          expect(after_delivered.content_attributes.dig('whatsapp_delivery', 'pricing', 'category')).to eq('marketing')
+
+          described_class.new(after_delivered, 'read').perform
+          expect(Message.find(msg.id).status).to eq('read')
+        end
       end
     end
   end

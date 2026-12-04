@@ -15,6 +15,7 @@ class Captain::PatientLanguageDetector
   ATTRIBUTE = 'captain_patient_language'
   MESSAGE_ID_ATTRIBUTE = 'captain_patient_language_message_id'
   SIGNATURE_ATTRIBUTE = 'captain_patient_language_signature'
+  SIGNATURE_VERSION = 'v2'
   EXPLICIT_KAZAKH_SWITCH = /(?<![[:alpha:]])(?:қазақша|казакша|qazaqsha|kazakhsha|по[-\s]?казахски|на\s+казахском)(?![[:alpha:]])/i
   NEGATED_SWITCH = /(?<![[:alpha:]])не\s+(?:\S+\s+){0,2}(?:по[-\s]?(?:русски|казахски)|на\s+(?:русском|казахском))(?![[:alpha:]])|
                     (?<![[:alpha:]])(?:қазақша|казакша)\s+(?:емес|білмеймін|түсінбеймін|билмеймин|тусинбеймин)(?![[:alpha:]])/ix
@@ -55,9 +56,11 @@ class Captain::PatientLanguageDetector
     saved = saved_attributes
     ctx = contact_language_context
     messages = patient_messages
-    return base_language(saved, ctx) if reuse_saved_decision?(saved, messages)
+    return base_language(saved, ctx) if messages.empty?
 
-    evaluate_turn(messages, saved, ctx)
+    turn = current_turn(messages)
+    sig = cache_signature(messages, turn)
+    reuse_saved_decision?(saved, messages, sig) ? base_language(saved, ctx) : evaluate_turn(messages, turn, saved, ctx, sig)
   rescue StandardError => e
     Rails.logger.warn("[CAPTAIN][PatientLanguage] unavailable error_class=#{e.class.name}")
     fallback_language_on_error(messages)
@@ -69,9 +72,7 @@ class Captain::PatientLanguageDetector
 
   private
 
-  def evaluate_turn(messages, saved, ctx)
-    signature = cache_signature(messages)
-    turn = current_turn(messages)
+  def evaluate_turn(messages, turn, saved, ctx, signature)
     turn_texts = (turn.presence || messages.last(1)).map(&:last)
     return resolve_choice('kk', messages.last.first, saved, ctx, signature) if Captain::PatientLanguage::KazakhMarkers.kazakh_turn?(turn_texts)
 
@@ -83,9 +84,7 @@ class Captain::PatientLanguageDetector
     resolve_choice(normalize_decision(decision, turn_texts, previous), messages.last.first, saved, ctx, signature)
   end
 
-  def reuse_saved_decision?(saved, messages)
-    messages.empty? || [saved[MESSAGE_ID_ATTRIBUTE].to_i, saved[SIGNATURE_ATTRIBUTE]] == [messages.last.first, cache_signature(messages)]
-  end
+  def reuse_saved_decision?(saved, msgs, sig) = [saved[MESSAGE_ID_ATTRIBUTE].to_i, saved[SIGNATURE_ATTRIBUTE]] == [msgs.last.first, sig]
 
   def decide(input, model)
     Timeout.timeout(TIMEOUT_SECONDS) do
@@ -122,8 +121,7 @@ class Captain::PatientLanguageDetector
   end
 
   def raw_confidence(result, choice)
-    raw = result.respond_to?(:confidence) ? result.confidence : nil
-    raw.nil? && result.respond_to?(:probabilities) ? result.probabilities.to_h[choice] : raw
+    (raw = result.try(:confidence)).nil? ? result.try(:probabilities)&.to_h&.dig(choice) : raw
   end
 
   def confident?(raw) = (val = Float(raw, exception: false)) ? val.finite? && val >= MIN_CONFIDENCE : false
@@ -175,18 +173,21 @@ class Captain::PatientLanguageDetector
   end
 
   def current_turn(messages)
-    last_id = message_scope.where(message_type: :outgoing, private: false).reorder(id: :desc).limit(1).pick(:id)
-    last_id ? messages.select { |id, _text| id > last_id } : messages
+    return [] if messages.empty?
+
+    scope = message_scope(:outgoing).where('messages.id < ?', messages.last.first)
+    filtered = Captain::Conversation::ContextMemory.exclude_cross_inbox_campaign_broadcasts(scope, conversation: @conversation)
+    filtered.reorder(id: :desc).limit(1).pick(:id).then { |last_id| last_id ? messages.select { |id, _| id > last_id } : messages }
   end
 
-  def cache_signature(messages) = Digest::SHA256.hexdigest(JSON.generate(messages))[0, 12]
+  def cache_signature(messages, turn) = Digest::SHA256.hexdigest(JSON.generate([SIGNATURE_VERSION, messages, turn.map(&:first)]))[0, 12]
 
-  def message_scope = Captain::Conversation::ControlService.messages_scope(@conversation)
+  def message_scope(type) = Captain::Conversation::ControlService.messages_scope(@conversation).where(message_type: type, private: false)
 
   def saved_attributes = @conversation.class.where(id: @conversation.id).pick(:additional_attributes).to_h
 
   def patient_messages
-    rows = message_scope.where(message_type: :incoming, private: false).reorder(id: :desc).limit(MESSAGE_COUNT).includes(:attachments).to_a.reverse
+    rows = message_scope(:incoming).reorder(id: :desc).limit(MESSAGE_COUNT).includes(:attachments).to_a.reverse
     rows.filter_map { |msg| (text = message_text(msg)).present? ? [msg.id, text] : nil }.last(RECENT_MESSAGE_COUNT)
   end
 

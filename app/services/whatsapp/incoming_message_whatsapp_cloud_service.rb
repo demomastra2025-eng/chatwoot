@@ -89,7 +89,7 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
   def skip_inbound_flow_processing?
     return true if @history_import || Current.suppress_runtime_events || outgoing_echo
 
-    @message.blank? || !@message.incoming? || @message.content_attributes.to_h['whatsapp_flow_response'].blank?
+    @message.blank? || !@message.incoming? || Message.attributes_hash(@message.content_attributes)['whatsapp_flow_response'].blank?
   end
 
   def processed_params
@@ -109,8 +109,8 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     delivery_metadata = normalized_delivery_metadata(status)
     return if delivery_metadata.empty?
 
-    content_attributes = message.content_attributes.to_h.deep_stringify_keys
-    existing_delivery_metadata = content_attributes['whatsapp_delivery'].to_h.deep_stringify_keys
+    content_attributes = Message.attributes_hash(message.content_attributes).deep_stringify_keys
+    existing_delivery_metadata = Message.attributes_hash(content_attributes['whatsapp_delivery']).deep_stringify_keys
     updated_delivery_metadata = existing_delivery_metadata.merge(delivery_metadata)
     message.content_attributes = content_attributes.merge('whatsapp_delivery' => updated_delivery_metadata)
   end

@@ -76,6 +76,16 @@ class Message < ApplicationRecord
     "(CASE WHEN (#{reference} #>> '{}') IS JSON OBJECT THEN (#{reference} #>> '{}')::jsonb ELSE '{}'::jsonb END)"
   end
 
+  # An attributes expression as PostgreSQL json (without casting to jsonb) so valid JSON numbers
+  # outside PostgreSQL numeric range (e.g. 1e131072) never raise numeric overflow errors.
+  def self.json_object_sql(expr)
+    "(CASE WHEN (#{expr} #>> '{}') IS JSON OBJECT THEN (#{expr} #>> '{}')::json ELSE '{}'::json END)"
+  end
+
+  def self.attributes_json_object_sql(column, table_alias)
+    json_object_sql("#{connection.quote_table_name(table_alias)}.#{column}")
+  end
+
   UNICODE_WHITESPACE_CODEPOINTS = [
     *0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, *0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000
   ].freeze
@@ -104,6 +114,25 @@ class Message < ApplicationRecord
 
   def self.jsonb_present_sql(jsonb_expr, key)
     "(NOT #{jsonb_blank_sql(jsonb_expr, key)})"
+  end
+
+  def self.json_blank_sql(json_expr, key)
+    val = "(#{json_expr} -> '#{key}')"
+    <<~SQL.squish
+      (CASE json_typeof(#{val})
+        WHEN 'null' THEN TRUE
+        WHEN 'boolean' THEN (#{json_expr} ->> '#{key}') = 'false'
+        WHEN 'string' THEN BTRIM(#{json_expr} ->> '#{key}', #{UNICODE_WHITESPACE_SQL}) = ''
+        WHEN 'array' THEN json_array_length(#{val}) = 0
+        WHEN 'object' THEN NOT EXISTS (SELECT 1 FROM json_object_keys(#{val}))
+        WHEN 'number' THEN FALSE
+        ELSE TRUE
+      END)
+    SQL
+  end
+
+  def self.json_present_sql(json_expr, key)
+    "(NOT #{json_blank_sql(json_expr, key)})"
   end
 
   def self.not_imported_history_jsonb_sql(content)
@@ -249,11 +278,11 @@ class Message < ApplicationRecord
   end
 
   def self.parse_attributes_object(value)
-    return value if value.is_a?(Hash)
+    return JsonStoreCoder.sanitize(value) if value.is_a?(Hash)
     return unless value.is_a?(String)
 
-    parsed = JSON.parse(value, max_nesting: 2048)
-    parsed if parsed.is_a?(Hash)
+    parsed = JSON.parse(value, max_nesting: JsonStoreCoder::MAX_NESTING)
+    JsonStoreCoder.sanitize(parsed) if parsed.is_a?(Hash)
   rescue JSON::ParserError
     nil
   end
@@ -319,7 +348,7 @@ class Message < ApplicationRecord
   validates_with ContentAttributeValidator
   validates_with JsonSchemaValidator,
                  schema: TEMPLATE_PARAMS_SCHEMA,
-                 attribute_resolver: ->(record) { record.additional_attributes }
+                 attribute_resolver: ->(record) { Message.attributes_hash(record.additional_attributes) }
 
   validates :content_type, presence: true
   validates :content, length: { maximum: 150_000 }
@@ -358,10 +387,48 @@ class Message < ApplicationRecord
   # [:external_created_at] : Can specify if the message was created at a different timestamp externally
   # [:external_error : Can specify if the message creation failed due to an error at external API
   # [:data] : Used for structured content types such as voice_call
+  # ActiveRecord::Store defaults to JSON.load, which raises TypeError when PostgreSQL json
+  # columns hold raw JSON objects/arrays instead of JSON-encoded strings.
+  module JsonStoreCoder
+    MAX_NESTING = 2048
+
+    module_function
+
+    def dump(obj)
+      JSON.generate(sanitize(obj), max_nesting: MAX_NESTING)
+    end
+
+    def load(value)
+      parsed = case value
+               when Hash then value
+               when String
+                 value.present? ? JSON.parse(value, max_nesting: MAX_NESTING) : {}
+               else
+                 {}
+               end
+      parsed.is_a?(Hash) ? sanitize(parsed) : {}
+    rescue JSON::ParserError
+      {}
+    end
+
+    def sanitize(value)
+      case value
+      when Float, BigDecimal
+        value.finite? ? value : nil
+      when Hash
+        value.transform_values { |item| sanitize(item) }
+      when Array
+        value.map { |item| sanitize(item) }
+      else
+        value
+      end
+    end
+  end
+
   store :content_attributes, accessors: [:submitted_email, :items, :submitted_values, :email, :in_reply_to, :deleted,
                                          :external_created_at, :story_sender, :story_id, :external_error,
                                          :translations, :in_reply_to_external_id, :is_unsupported, :data,
-                                         :meta_referral, :meta_ad_referral_id], coder: JSON
+                                         :meta_referral, :meta_ad_referral_id], coder: JsonStoreCoder
 
   # ActiveRecord::Store can persist this JSON column as a JSON string. Search its serialized root
   # for candidate aliases; callers inspect the decoded payload and confirm exact field ownership.
@@ -801,7 +868,7 @@ class Message < ApplicationRecord
       delivery_attempted = source_id.present? || status.in?(%w[delivered read failed])
       raise ActiveJob::EnqueueError, 'Could not enqueue outbound reply' if !delivery_attempted && !enqueue_reply_job
 
-      update_columns(additional_attributes: additional_attributes.except(DELIVERY_ENQUEUE_PENDING_KEY)) # rubocop:disable Rails/SkipsModelValidations
+      update_columns(additional_attributes: self.class.attributes_hash(additional_attributes).except(DELIVERY_ENQUEUE_PENDING_KEY)) # rubocop:disable Rails/SkipsModelValidations
     end
   end
 
@@ -1256,7 +1323,7 @@ class Message < ApplicationRecord
   def mark_reply_enqueue_pending
     return if !outgoing? || private? || skip_send_reply || runtime_events_suppressed?
 
-    self.additional_attributes = additional_attributes.to_h.merge(DELIVERY_ENQUEUE_PENDING_KEY => true)
+    self.additional_attributes = self.class.attributes_hash(additional_attributes).merge(DELIVERY_ENQUEUE_PENDING_KEY => true)
   end
 
   def delivery_enqueue_pending?
@@ -1269,7 +1336,9 @@ class Message < ApplicationRecord
     policy = Outbound::PlaygroundDeliveryPolicy.policy_for(conversation: conversation, message: self)
     return if policy.nil?
 
-    self.additional_attributes = additional_attributes.to_h.merge(Outbound::PlaygroundDeliveryPolicy::ATTRIBUTE_KEY => policy.deep_dup)
+    self.additional_attributes = self.class.attributes_hash(additional_attributes).merge(
+      Outbound::PlaygroundDeliveryPolicy::ATTRIBUTE_KEY => policy.deep_dup
+    )
     return if private?
     return if Outbound::PlaygroundDeliveryPolicy.allowed?(policy, conversation: conversation)
 
@@ -1578,7 +1647,7 @@ class Message < ApplicationRecord
 
     Reminders::SyncConversationTimingService.new(
       conversation: conversation,
-      exclude_touch_id: content_attributes.to_h['touch_id']
+      exclude_touch_id: self.class.attributes_hash(content_attributes)['touch_id']
     ).perform
   end
 

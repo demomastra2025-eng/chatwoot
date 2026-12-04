@@ -59,6 +59,12 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       same_inbox_conversation_ids(candidates, conversation: conversation, include_current: include_current, limit: limit)
     end
 
+    # Keeps same-inbox campaign/marketing broadcasts so Captain understands direct replies to a promo,
+    # while excluding outgoing campaign/marketing broadcasts originating from other inboxes in the same thread/contact.
+    def exclude_cross_inbox_campaign_broadcasts(scope, conversation: nil, inbox_id: nil)
+      Captain::Conversation::CrossInboxCampaignFilter.call(scope, conversation: conversation, inbox_id: inbox_id)
+    end
+
     # Collects all in_reply_to quoted target messages referenced by the current incoming patient burst
     # (all incoming messages after the last outgoing clinic reply) plus the recent verbatim window.
     def quoted_reply_messages(scope, recent_messages: [])
@@ -273,6 +279,7 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
     scope = Message.where(account_id: @conversation.account_id, conversation_id: prior_ids, private: false,
                           message_type: [:incoming, :outgoing])
+    scope = self.class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: @conversation)
     scope = apply_cutoff(scope)
     scope.reorder(created_at: :desc, id: :desc)
          .limit(PRIOR_CONVERSATIONS_LIMIT * PRIOR_MESSAGES_PER_CONVERSATION)

@@ -191,4 +191,139 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
 
     expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
   end
+
+  it 'ignores pre-fix drafts cached under the unversioned Redis key or pre-versioned history_stamp' do
+    legacy_key = "captain:background_draft:#{conversation.account_id}:#{conversation.id}:#{user.id}"
+    legacy_payload = {
+      'record' => record,
+      'calendar' => described_class.stamp(conversation),
+      'last_message_id' => incoming.id,
+      'history_stamp' => 'pre-v2-stamp'
+    }
+    Redis::Alfred.set(legacy_key, JSON.generate(legacy_payload), ex: 3600)
+
+    expect(described_class.key(conversation, user.id)).not_to eq(legacy_key)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+
+    Redis::Alfred.set(described_class.key(conversation, user.id), JSON.generate(legacy_payload), ex: 3600)
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'computes history_stamp safely when content_attributes holds a JSON string with 1e131072' do
+    conn = ActiveRecord::Base.connection
+    conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"n": 1e131072}'.to_json)}::json WHERE id = #{incoming.id}")
+
+    expect { described_class.history_stamp(conversation) }.not_to raise_error
+  end
+
+  it 'keeps draft fresh across a cross-inbox catalog-only MARKETING broadcast and invalidates on reverse catalog sync' do
+    wa_channel = create(
+      :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                         message_templates: [{ 'name' => 'promo_bg', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.find_or_create_by!(user: user, inbox: wa_channel.inbox)
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    cache
+    broadcast = create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                 content: 'Catalog promo',
+                                 additional_attributes: { 'template_params' => { 'name' => 'promo_bg', 'language' => 'ru' } })
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+
+    wa_channel.update_column(:message_templates, []) # rubocop:disable Rails/SkipsModelValidations
+    described_class.store(record, calendar: described_class.stamp(conversation), last_message_id: broadcast.id)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+
+    wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+      :message_templates,
+      [{ 'name' => 'promo_bg', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'ignores v2 cached drafts under v3 and handles raw PG json objects in history_stamp' do
+    v2_key = "captain:background_draft:v2:#{conversation.account_id}:#{conversation.id}:#{user.id}"
+    payload = { 'record' => record, 'calendar' => described_class.stamp(conversation), 'last_message_id' => incoming.id }
+    Redis::Alfred.set(v2_key, JSON.generate(payload), ex: 3600)
+
+    expect(described_class.key(conversation, user.id)).not_to eq(v2_key)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+
+    conn = ActiveRecord::Base.connection
+    conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{incoming.id}")
+    expect { described_class.history_stamp(conversation) }.not_to raise_error
+  end
+
+  it 'invalidates history_stamp when a double-space template name changes category' do
+    wa_channel = create(
+      :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                         message_templates: [{ 'name' => 'promo  v1', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' }]
+    )
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.find_or_create_by!(user: user, inbox: wa_channel.inbox)
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    broadcast = create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                 content: 'Double-space promo',
+                                 additional_attributes: { 'template_params' => { 'name' => 'promo  v1', 'language' => 'ru' } })
+    described_class.store(record, calendar: described_class.stamp(conversation), last_message_id: broadcast.id)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+
+    wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+      :message_templates,
+      [{ 'name' => 'promo  v1', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'scopes messages and draft freshness to inboxes visible to a restricted agent' do
+    restricted_inbox = create(:inbox, account: account)
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.where(user: user, inbox: restricted_inbox).delete_all
+    restricted_conv = create(:conversation, account: account, inbox: restricted_inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: restricted_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    cache
+    secret = create(:message, account: account, inbox: restricted_inbox, conversation: restricted_conv,
+                              message_type: :incoming, content: 'Secret inbox message')
+
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).to eq([incoming.id])
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).not_to include(secret.id)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+  end
+
+  it 'enforces operator authorization on a standalone non-linked conversation when access is revoked' do
+    expect(conversation.communication_thread).to be_nil
+    empty_conv = create(:conversation, account: account)
+    empty_stamp = described_class.history_stamp(empty_conv)
+
+    InboxMember.where(user: user, inbox: conversation.inbox).delete_all
+    history = Captain::ReplySuggestion::HistoryBuilder.new(
+      account: account, conversation: conversation, user: user, require_user_authorization: true
+    ).perform
+
+    expect(history).to eq([{ role: 'user', content: Captain::ReplySuggestion::HistoryBuilder::FALLBACK_USER_PROMPT }])
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true)).to be_empty
+    expect(described_class.history_stamp(conversation, user: user, require_user_authorization: true)).to eq(empty_stamp)
+
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).to eq([incoming.id])
+    expect(described_class.history_stamp(conversation, user: user, require_user_authorization: true)).not_to eq(empty_stamp)
+  end
 end
