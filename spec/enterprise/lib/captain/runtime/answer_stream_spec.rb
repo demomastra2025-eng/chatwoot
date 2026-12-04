@@ -274,5 +274,79 @@ RSpec.describe Captain::Runtime::AnswerStream do
         expect(calls).to be_empty
       end
     end
+
+    it 'reserves known unindexed IDs and matches provisional slots by compatible name in ToolTracker (R12 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      known_follow = [
+        { index: nil, id: nil, name: nil, arguments: '"Fix"}' },
+        { index: nil, id: 'call_search', name: nil, arguments: '"10:00"}' }
+      ]
+      prov_follow = [
+        { index: nil, id: 'call_task', name: 'create_task', arguments: '"Fix"}' },
+        { index: nil, id: 'call_search', name: 'search_slots', arguments: '"10:00"}' }
+      ]
+      [[0, 1], [nil, nil]].each do |task_idx, search_idx|
+        open_known = [
+          { index: task_idx, id: 'call_task', name: 'create_task', arguments: '{"title":' },
+          { index: search_idx, id: 'call_search', name: 'search_slots', arguments: '{"query":' }
+        ]
+        known_follow.permutation.each do |order|
+          tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+          suppressed = false
+          tracker.extract_piece(delta_chunk.call(open_known), on_suppress: -> { suppressed = true })
+          tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+          expect(suppressed).to be(false)
+          expect(tracker.instance_variable_get(:@id_by_key).values).to contain_exactly('call_task', 'call_search')
+        end
+
+        open_prov = [
+          { index: task_idx, id: '', name: 'create_task', arguments: '{"title":' },
+          { index: search_idx, id: '', name: 'search_slots', arguments: '{"query":' }
+        ]
+        prov_follow.permutation.each do |order|
+          tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+          suppressed = false
+          tracker.extract_piece(delta_chunk.call(open_prov), on_suppress: -> { suppressed = true })
+          tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+          expect(suppressed).to be(false)
+          expect(tracker.instance_variable_get(:@id_by_key).values).to contain_exactly('call_task', 'call_search')
+          expect(tracker.instance_variable_get(:@name_by_key).values).to contain_exactly('create_task', 'search_slots')
+        end
+      end
+    end
+
+    it 'binds new index one event before repeated ID and normalizes padded final tool names for preview (R12 HIGH 2 & MEDIUM 1)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: []|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR,
+                                    { finish_reasons: finish_reasons, refusal: nil })
+        chunk
+      end
+
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+      consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+      consume.call(status_chunk.call(deltas: [{ index: nil, id: 'call_final', name: 'submit_final_response ', arguments: '{"response":"Hi' }]))
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: ' submit_final_response', arguments: ' there' }]))
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: 'call_final', name: nil, arguments: '!"}' }]))
+      consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(calls.join).to eq('{"response":"Hi there!"}')
+
+      # Guard: second bound explicit index with same ID still suppresses preview
+      conflict_calls = []
+      conflict_wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { conflict_calls << text }] })
+      conflict_consume = described_class.consumer('Диана', conflict_wrapper, tool_transport: true)
+      conflict_consume.call(status_chunk.call(deltas: [{ index: nil, id: 'call_final', name: 'submit_final_response', arguments: '{"response":"A' }]))
+      conflict_consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: nil, arguments: '"}' }]))
+      conflict_consume.call(status_chunk.call(deltas: [{ index: 1, id: 'call_final', name: 'submit_final_response', arguments: '{"response":"B"}' }]))
+      conflict_consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(conflict_calls).to be_empty
+    end
   end
 end

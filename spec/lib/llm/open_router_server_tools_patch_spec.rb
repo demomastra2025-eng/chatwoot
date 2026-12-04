@@ -290,5 +290,71 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
         expect(Llm::StructuredOutputTool.batch_violation_error(conflict_msg)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
       end
     end
+
+    it 'reserves known unindexed IDs before anonymous continuations across permutations (R12 HIGH 1)' do
+      [[0, 1], [0, nil], [nil, 1], [nil, nil]].each do |task_idx, search_idx|
+        open_calls = [
+          { 'index' => task_idx, 'id' => 'call_task', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }.compact,
+          { 'index' => search_idx, 'id' => 'call_search', 'function' => { 'name' => 'search_slots', 'arguments' => '{"query":' } }.compact
+        ]
+        follow = [
+          { 'function' => { 'arguments' => '"Fix"}' } },
+          { 'id' => 'call_search', 'function' => { 'arguments' => '"10:00"}' } }
+        ]
+        follow.permutation.each do |order|
+          msg = run_stream_events([sse_tool_event(open_calls), sse_tool_event(order, finish_reason: 'tool_calls')])
+          expect(msg.tool_calls.keys).to contain_exactly('call_task', 'call_search')
+          expect(msg.tool_calls['call_task'].arguments).to eq({ 'title' => 'Fix' })
+          expect(msg.tool_calls['call_search'].arguments).to eq({ 'query' => '10:00' })
+          expect(described_class.provider_stop_info(msg)[:tool_calls].pluck(:id)).to contain_exactly('call_task', 'call_search')
+        end
+      end
+    end
+
+    it 'filters provisional blank-ID slots by compatible tool name before uniqueness for new IDs (R12 HIGH 1)' do
+      [[0, 1], [nil, nil]].each do |task_idx, search_idx|
+        open_calls = [
+          { 'index' => task_idx, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }.compact,
+          { 'index' => search_idx, 'id' => '', 'function' => { 'name' => 'search_slots', 'arguments' => '{"query":' } }.compact
+        ]
+        follow = [
+          { 'id' => 'call_task', 'function' => { 'name' => 'create_task', 'arguments' => '"Fix"}' } },
+          { 'id' => 'call_search', 'function' => { 'name' => 'search_slots', 'arguments' => '"10:00"}' } }
+        ]
+        follow.permutation.each do |order|
+          msg = run_stream_events([sse_tool_event(open_calls), sse_tool_event(order, finish_reason: 'tool_calls')])
+          expect(msg.tool_calls.keys).to eq(%w[call_task call_search])
+          expect(msg.tool_calls['call_task'].arguments).to eq({ 'title' => 'Fix' })
+          expect(msg.tool_calls['call_search'].arguments).to eq({ 'query' => '10:00' })
+          expect(described_class.provider_stop_info(msg)[:tool_calls]).to eq(
+            [{ id: 'call_task', name: 'create_task' }, { id: 'call_search', name: 'search_slots' }]
+          )
+        end
+      end
+    end
+
+    it 'binds a new index one event before repeated ID while preserving bound-index conflict rejection (R12 HIGH 2)' do
+      [[0, 0], [0, nil], [2, 2], [2, nil]].each do |mid_idx, tail_idx|
+        tail = { 'id' => 'call_task', 'function' => { 'arguments' => ' bug"}' } }
+        tail['index'] = tail_idx unless tail_idx.nil?
+        msg = run_stream_events([
+                                  sse_tool_event([{ 'id' => 'call_task', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }]),
+                                  sse_tool_event([{ 'index' => mid_idx, 'function' => { 'arguments' => '"Fix' } }]),
+                                  sse_tool_event([tail], finish_reason: 'tool_calls')
+                                ])
+        expect(msg.tool_calls.keys).to eq(['call_task'])
+        expect(msg.tool_calls['call_task'].arguments).to eq({ 'title' => 'Fix bug' })
+        expect(described_class.provider_stop_info(msg)[:tool_calls]).to eq([{ id: 'call_task', name: 'create_task' }])
+      end
+
+      conflict_events = [
+        sse_tool_event([{ 'id' => 'call_task', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }]),
+        sse_tool_event([{ 'index' => 0, 'function' => { 'arguments' => '"Fix"}' } }]),
+        sse_tool_event([{ 'index' => 1, 'id' => 'call_task', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"dup"}' } }])
+      ]
+      conflict_msg = run_stream_events(conflict_events)
+      expect(described_class.provider_stop_info(conflict_msg)[:tool_calls].pluck(:id)).to eq(%w[call_task call_task])
+      expect(Llm::StructuredOutputTool.batch_violation_error(conflict_msg)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
+    end
   end
 end
