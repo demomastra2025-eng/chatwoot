@@ -3,7 +3,7 @@
 class Captain::Runtime::ProviderRefusalFallback
   CANDIDATE_MODELS = %w[google/gemini-3.8-flash anthropic/claude-haiku-5.5 google/gemini-3.1-flash-lite openai/gpt-5.4-mini].freeze
   DEEPSEEK_FALLBACK_ERRORS = [RubyLLM::Error, Faraday::Error, Llm::StructuredOutputPolicy::InvalidStructuredOutputError].freeze
-  VENDOR_THINKING_KEYS = %i[thinking thinking_signature reasoning reasoning_details native_reasoning].freeze
+  VENDOR_THINKING_KEYS = %w[thinking thinking_signature reasoning reasoning_details native_reasoning].flat_map { |k| [k.to_sym, k] }.freeze
 
   class << self
     def effective_model(session) = session[:model_override].presence || session[:current_agent].model
@@ -11,41 +11,30 @@ class Captain::Runtime::ProviderRefusalFallback
     def next_model(session)
       return if session[:provider_refusal_retried] || !model_fallbacks_allowed?(session)
 
-      current_model = effective_model(session).to_s
-      current_vendor = vendor_for(current_model)
-      candidates_for(current_model).find do |candidate|
-        eligible_candidate?(candidate, current_model: current_model, current_vendor: current_vendor, session: session)
-      end
+      current = effective_model(session).to_s
+      vendor = vendor_for(current)
+      candidates_for(current).find { |candidate| eligible_candidate?(candidate, current_model: current, current_vendor: vendor, session: session) }
     end
 
     def next_deepseek_fallback_model(session)
       return if session[:provider_refusal_retried] || !model_fallbacks_allowed?(session)
 
-      current_model = effective_model(session).to_s
-      return unless Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(current_model)
+      current = effective_model(session).to_s
+      return unless Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(current)
 
       candidate = Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_FALLBACK_MODEL
-      return candidate if eligible_candidate?(candidate, current_model: current_model, current_vendor: vendor_for(current_model), session: session)
-
-      nil
+      candidate if eligible_candidate?(candidate, current_model: current, current_vendor: vendor_for(current), session: session)
     end
 
     def preserve_tool_progress!(session, old_chat, initial_count)
       context = session[:context_wrapper]&.context
-      unless tool_messages_added?(old_chat, initial_count)
-        sanitize_existing_history!(context)
-        return false
-      end
+      return sanitize_existing_history!(context) unless tool_messages_added?(old_chat, initial_count)
 
-      prior_excluded = excluded_tool_call_ids_in_history(context&.dig(:conversation_history))
-      extracted = Captain::Runtime::MessageExtractor.extract_messages(old_chat, session[:current_agent], preserve_in_memory_content: true)
-      cleaned = drop_trailing_assistant_messages(sanitize_tool_history(strip_vendor_thinking(extracted), extra_excluded: prior_excluded))
-      unless cleaned.any? { |msg| hash_field(msg, :role) == 'tool' }
-        sanitize_existing_history!(context)
-        return false
-      end
+      prior = sanitize_tool_history(strip_vendor_thinking(context&.dig(:conversation_history)))
+      current = extract_current_run_messages(old_chat, initial_count, session[:current_agent])
+      return assign_prior_only!(context, prior) unless current.any? { |msg| hash_field(msg, :role) == 'tool' }
 
-      context[:conversation_history] = cleaned if context
+      context[:conversation_history] = drop_colliding_prior_tool_ids(prior, current) + current if context
       true
     end
 
@@ -60,9 +49,8 @@ class Captain::Runtime::ProviderRefusalFallback
       return text.split('/', 2).first.presence if text.include?('/')
       return 'google' if text.start_with?('gemini-')
       return 'anthropic' if text.start_with?('claude-')
-      return 'openai' if text.match?(/\A(?:gpt-|o[134]-)/)
 
-      nil
+      'openai' if text.match?(/\A(?:gpt-|o[134]-)/)
     end
 
     private
@@ -72,11 +60,9 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def eligible_candidate?(candidate, current_model:, current_vendor:, session:)
-      return false if candidate == current_model
-      return false if current_vendor.present? && vendor_for(candidate) == current_vendor
-      return false unless provider_only_compatible?(candidate, session)
+      return false if candidate == current_model || (current_vendor.present? && vendor_for(candidate) == current_vendor)
 
-      supported_for_session?(candidate, session)
+      provider_only_compatible?(candidate, session) && supported_for_session?(candidate, session)
     end
 
     def provider_only_compatible?(candidate, session)
@@ -103,10 +89,16 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def sanitize_existing_history!(context)
-      return unless context.is_a?(Hash) && context[:conversation_history].is_a?(Array)
-
-      context[:conversation_history] = sanitize_tool_history(strip_vendor_thinking(context[:conversation_history]))
+      assign_prior_only!(context, sanitize_tool_history(strip_vendor_thinking(context[:conversation_history]))) if history_array?(context)
+      false
     end
+
+    def assign_prior_only!(context, prior)
+      context[:conversation_history] = prior if history_array?(context)
+      false
+    end
+
+    def history_array?(context) = context.is_a?(Hash) && context[:conversation_history].is_a?(Array)
 
     def drop_trailing_assistant_messages(messages)
       Array(messages).dup.tap { |res| res.pop while res.last.is_a?(Hash) && hash_field(res.last, :role) == 'assistant' }
@@ -134,6 +126,17 @@ class Captain::Runtime::ProviderRefusalFallback
       end
     end
 
+    def extract_current_run_messages(old_chat, initial_count, current_agent)
+      delta_chat = Struct.new(:messages).new(Array(old_chat.messages[initial_count.to_i..]))
+      extracted = Captain::Runtime::MessageExtractor.extract_messages(delta_chat, current_agent, preserve_in_memory_content: true)
+      drop_trailing_assistant_messages(sanitize_tool_history(strip_vendor_thinking(extracted)))
+    end
+
+    def drop_colliding_prior_tool_ids(prior, current)
+      current_ids = all_assistant_tool_calls(current).filter_map { |tc| hash_field(tc, :id).presence }.to_set
+      current_ids.empty? ? prior : sanitize_tool_history(prior, extra_excluded: current_ids)
+    end
+
     def sanitize_tool_history(messages, extra_excluded: Set.new)
       list = Array(messages)
       excluded_ids = excluded_tool_call_ids_in_history(list) | extra_excluded
@@ -144,19 +147,22 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def excluded_tool_call_ids_in_history(list)
-      Array(list).each_with_object(Set.new) do |msg, ids|
-        next unless msg.is_a?(Hash) && hash_field(msg, :role) == 'assistant'
-
-        collect_ambiguous_or_final_ids!(assistant_tool_calls(msg), ids)
-      end
+      counts = Hash.new(0)
+      ids = Set.new
+      all_assistant_tool_calls(list).each { |tc| tally_history_tool_call!(tc, counts, ids) }
+      counts.each_with_object(ids) { |(id, count), acc| acc << id if count > 1 }
     end
 
-    def collect_ambiguous_or_final_ids!(calls, ids)
-      counts = calls.each_with_object(Hash.new(0)) { |tc, map| map[hash_field(tc, :id)] += 1 if hash_field(tc, :id).present? }
-      calls.each do |tc|
-        id = hash_field(tc, :id)
-        ids << id if id.present? && (counts[id] > 1 || hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME)
-      end
+    def all_assistant_tool_calls(list)
+      Array(list).select { |msg| msg.is_a?(Hash) && hash_field(msg, :role) == 'assistant' }.flat_map { |msg| assistant_tool_calls(msg) }
+    end
+
+    def tally_history_tool_call!(tool_call, counts, ids)
+      id = hash_field(tool_call, :id)
+      return if id.blank?
+
+      counts[id] += 1
+      ids << id if hash_field(tool_call, :name) == Llm::StructuredOutputTool::TOOL_NAME
     end
 
     def append_sanitized_history_step(result, list, index, excluded_ids)
@@ -213,11 +219,8 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def replace_tool_calls(message, kept) = message.dup.tap { |c| c[c.key?(:tool_calls) ? :tool_calls : 'tool_calls'] = kept }
-
     def hash_field(hash, key) = (hash[key] || hash[key.to_s]).to_s
 
-    def strip_vendor_thinking(messages)
-      Array(messages).map { |msg| msg.is_a?(Hash) ? msg.except(*VENDOR_THINKING_KEYS, *VENDOR_THINKING_KEYS.map(&:to_s)) : msg }
-    end
+    def strip_vendor_thinking(messages) = Array(messages).map { |m| m.is_a?(Hash) ? m.except(*VENDOR_THINKING_KEYS) : m }
   end
 end

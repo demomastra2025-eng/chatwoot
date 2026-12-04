@@ -22,6 +22,7 @@ module Llm::OpenRouterServerToolsPatch
 
     def accumulate_indexed_tool_deltas(deltas)
       @tool_calls_by_index ||= {}
+      @provisional_tool_call_ids ||= Set.new
       seen_slots = Set.new
       deltas.each { |delta| accumulate_indexed_tool_delta(delta, seen_slots) }
     end
@@ -52,43 +53,70 @@ module Llm::OpenRouterServerToolsPatch
       return @tool_calls_by_index[delta[:index]] unless delta[:index].nil?
 
       id = delta[:id].to_s.strip.presence
-      id ? @tool_calls[id] : @tool_calls[@latest_tool_call_id]
+      return @tool_calls[id] if id && @tool_calls.key?(id)
+
+      latest = @tool_calls[@latest_tool_call_id]
+      latest if id.nil? || provisional_tool_call?(latest)
+    end
+
+    def provisional_tool_call?(tool_call)
+      tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
     end
 
     def continuation_tool_delta?(existing, delta)
       id = delta[:id].to_s.strip.presence
       name = delta[:name].to_s.strip.presence
-      (id.nil? || existing.id == id) && (name.nil? || existing.name.blank? || existing.name == name)
+      id_ok = id.nil? || existing.id == id || provisional_tool_call?(existing)
+      id_ok && (name.nil? || existing.name.blank? || existing.name == name)
     end
 
     def append_indexed_tool_delta(existing, delta)
-      target = fill_missing_tool_name(existing, delta)
+      target = update_existing_tool_call(existing, delta)
       fragment = delta[:arguments]
       target.arguments << fragment if fragment.is_a?(String) && !fragment.empty?
       sig = delta[:thought_signature]
       target.thought_signature = sig if sig && target.thought_signature.nil?
     end
 
-    def fill_missing_tool_name(existing, delta)
-      name = delta[:name].to_s.strip.presence
-      return existing unless name.present? && existing.name.blank?
+    def update_existing_tool_call(existing, delta)
+      provider_id = delta[:id].to_s.strip.presence
+      new_id = provisional_tool_call?(existing) && provider_id ? provider_id : existing.id
+      new_name = existing.name.presence || delta[:name].to_s.strip.presence
+      return existing if new_id == existing.id && new_name == existing.name
 
+      replace_tool_call_entry(existing, id: new_id, name: new_name, index: delta[:index])
+    end
+
+    def replace_tool_call_entry(existing, id:, name:, index:)
+      old_id = existing.id
       updated = RubyLLM::ToolCall.new(
-        id: existing.id, name: name, arguments: existing.arguments, thought_signature: existing.thought_signature
+        id: id, name: name, arguments: existing.arguments, thought_signature: existing.thought_signature
       )
-      @tool_calls[existing.id] = updated
-      @tool_calls_by_index[delta[:index]] = updated unless delta[:index].nil?
+      promote_tool_call_key!(existing, updated, old_id: old_id, new_id: id, index: index)
       updated
     end
 
+    def promote_tool_call_key!(existing, updated, old_id:, new_id:, index:)
+      if old_id != new_id
+        @tool_calls.delete(old_id)
+        @provisional_tool_call_ids.delete(old_id)
+      end
+      @tool_calls[new_id] = updated
+      @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }
+      @tool_calls_by_index[index] = updated unless index.nil?
+      @latest_tool_call_id = new_id if @latest_tool_call_id == old_id
+    end
+
     def start_indexed_tool_call(delta)
-      tool_call_id = delta[:id].to_s.strip.presence || SecureRandom.uuid
+      provider_id = delta[:id].to_s.strip.presence
+      tool_call_id = provider_id || SecureRandom.uuid
       args = delta[:arguments]
       buffer = args.is_a?(String) && !args.empty? ? +args : +''
       tc = RubyLLM::ToolCall.new(
         id: tool_call_id, name: delta[:name].to_s.strip.presence,
         arguments: buffer, thought_signature: delta[:thought_signature]
       )
+      @provisional_tool_call_ids << tool_call_id if provider_id.nil?
       @tool_calls[tool_call_id] = tc
       @tool_calls_by_index[delta[:index]] = tc unless delta[:index].nil?
       @latest_tool_call_id = tool_call_id

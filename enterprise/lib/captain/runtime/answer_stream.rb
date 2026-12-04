@@ -11,9 +11,9 @@ module Captain::Runtime::AnswerStream
       Captain::Runtime::Runner.reply_suggestion?(context) && !context[:part_run] && context_wrapper.callback_manager.listening?(EVENT)
     end
 
-    def consumer(agent_name, context_wrapper, schema: nil)
+    def consumer(agent_name, context_wrapper, schema: nil, tool_transport: false)
       emit = ->(piece) { context_wrapper.callback_manager.emit(EVENT, agent_name, piece, context_wrapper) }
-      state = fresh_stream_state(schema)
+      state = fresh_stream_state(schema, tool_transport: tool_transport)
       lambda do |chunk|
         process_chunk(chunk, state, emit)
       rescue StandardError => e
@@ -23,9 +23,9 @@ module Captain::Runtime::AnswerStream
 
     private
 
-    def fresh_stream_state(schema)
-      { schema: schema, final_by_key: {}, id_by_key: {}, last_key: nil, buffered: [],
-        suppressed: false, any_tool_seen: false, non_final_seen: false, final_keys: Set.new }
+    def fresh_stream_state(schema, tool_transport: false)
+      { schema: schema, tool_transport: tool_transport, final_by_key: {}, id_by_key: {}, last_key: nil,
+        buffered: [], suppressed: false, any_tool_seen: false, non_final_seen: false, final_keys: Set.new }
     end
 
     def process_chunk(chunk, state, emit)
@@ -46,7 +46,7 @@ module Captain::Runtime::AnswerStream
     def emit_or_buffer_chunk(chunk, state, emit)
       piece = extract_final_tool_piece(chunk, state)
       state[:buffered] << piece if !state[:suppressed] && non_empty_string?(piece)
-      text = state[:any_tool_seen] || state[:suppressed] ? nil : chunk_text(chunk)
+      text = state[:tool_transport] || state[:any_tool_seen] || state[:suppressed] ? nil : chunk_text(chunk)
       return unless text
 
       state[:last_key] = nil
@@ -55,7 +55,7 @@ module Captain::Runtime::AnswerStream
 
     def flush_terminal!(state, finish_reasons, emit)
       state[:buffered].each(&emit) if flushable_final_buffer?(state, finish_reasons)
-      state.replace(fresh_stream_state(state[:schema]))
+      state.replace(fresh_stream_state(state[:schema], tool_transport: state[:tool_transport]))
     end
 
     def flushable_final_buffer?(state, finish_reasons)
@@ -67,7 +67,12 @@ module Captain::Runtime::AnswerStream
     end
 
     def suppress_buffered_final!(state) = (state[:suppressed] = true) && state[:buffered].clear
-    def extract_chunk_piece(chunk, state) = (text = chunk_text(chunk)) ? ((state[:last_key] = nil) || text) : extract_final_tool_piece(chunk, state)
+
+    def extract_chunk_piece(chunk, state)
+      return extract_final_tool_piece(chunk, state) if state[:tool_transport]
+
+      (text = chunk_text(chunk)) ? ((state[:last_key] = nil) || text) : extract_final_tool_piece(chunk, state)
+    end
 
     def extract_final_tool_piece(chunk, state)
       deltas = Llm::OpenRouterServerToolsPatch.stream_tool_deltas(chunk)
