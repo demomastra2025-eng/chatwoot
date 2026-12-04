@@ -257,9 +257,9 @@ onBeforeUnmount(() => {
           ? 'rounded-lg bg-n-alpha-2'
           : 'border-b border-n-weak bg-n-solid-1'
       "
-      @click.stop="openViewer"
-      @keydown.enter.prevent="openViewer"
-      @keydown.space.prevent="openViewer"
+      @click.stop.prevent="openViewer"
+      @keydown.enter.stop.prevent="openViewer"
+      @keydown.space.stop.prevent="openViewer"
     >
       <img
         v-if="previewState === 'ready' && thumbnailUrl"
@@ -295,9 +295,9 @@ onBeforeUnmount(() => {
         :aria-label="openPreviewAriaLabel"
         data-testid="pdf-footer-trigger"
         class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg text-left transition-opacity duration-150 ease-out hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-n-brand"
-        @click.stop="openViewer"
-        @keydown.enter.prevent="openViewer"
-        @keydown.space.prevent="openViewer"
+        @click.stop.prevent="openViewer"
+        @keydown.enter.stop.prevent="openViewer"
+        @keydown.space.stop.prevent="openViewer"
       >
         <FileIcon file-type="pdf" class="size-6 shrink-0" />
         <div class="min-w-0 flex-1">
@@ -341,7 +341,7 @@ onBeforeUnmount(() => {
         :aria-label="t('CONVERSATION.DOWNLOAD')"
         class="shrink-0"
         data-testid="pdf-download-button"
-        @click.stop="emit('download')"
+        @click.stop.prevent="emit('download')"
       />
     </div>
 

@@ -280,4 +280,106 @@ describe('PdfAttachmentCard', () => {
     expect(standaloneRoot.classes()).toContain('rounded-xl');
     expect(standaloneRoot.classes()).toContain('bg-n-solid-2');
   });
+
+  it('prevents anchor navigation and stops bubbling when preview, filename, or download is clicked inside a link wrapper', async () => {
+    const attachment = {
+      id: 106,
+      accountId: 5,
+      fileType: 'file',
+      contentType: 'application/pdf',
+      extension: 'pdf',
+      fileSize: 4096,
+      dataUrl: 'https://app.test/rails/active_storage/blobs/search-result.pdf',
+    };
+    const onAnchorClick = vi.fn();
+    const onDownload = vi.fn();
+
+    const mountWrapped = () =>
+      mount(
+        {
+          components: { PdfAttachmentCard },
+          setup() {
+            return { attachment, onAnchorClick, onDownload };
+          },
+          template: `
+            <a href="/app/accounts/5/conversations/99" @click="onAnchorClick">
+              <PdfAttachmentCard :attachment="attachment" @download="onDownload" />
+            </a>
+          `,
+        },
+        {
+          global: {
+            stubs: {
+              PdfViewerModal: {
+                template: '<div data-testid="stub-pdf-viewer-modal" />',
+              },
+              FileIcon: true,
+              Icon: true,
+              Spinner: { template: '<span data-testid="spinner" />' },
+              NextButton: {
+                props: ['label', 'disabled', 'isLoading'],
+                template: `
+                  <button type="button" :disabled="disabled">
+                    <span v-if="isLoading" data-testid="spinner" />
+                    {{ label }}
+                  </button>
+                `,
+              },
+            },
+            directives: {
+              tooltip: () => {},
+            },
+          },
+        }
+      );
+
+    // 1. Clicking preview surface opens modal without triggering anchor navigation
+    const previewWrapper = mountWrapped();
+    const previewClick = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    previewWrapper
+      .find('[data-testid="pdf-preview-surface"]')
+      .element.dispatchEvent(previewClick);
+    await flushPromises();
+    expect(previewClick.defaultPrevented).toBe(true);
+    expect(onAnchorClick).not.toHaveBeenCalled();
+    expect(
+      previewWrapper.find('[data-testid="stub-pdf-viewer-modal"]').exists()
+    ).toBe(true);
+
+    // 2. Clicking filename inside footer trigger opens modal without triggering anchor navigation
+    const footerWrapper = mountWrapped();
+    const footerClick = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    footerWrapper
+      .find('[data-testid="pdf-file-name"]')
+      .element.dispatchEvent(footerClick);
+    await flushPromises();
+    expect(footerClick.defaultPrevented).toBe(true);
+    expect(onAnchorClick).not.toHaveBeenCalled();
+    expect(
+      footerWrapper.find('[data-testid="stub-pdf-viewer-modal"]').exists()
+    ).toBe(true);
+
+    // 3. Clicking download button emits download without triggering anchor navigation
+    const downloadWrapper = mountWrapped();
+    const downloadClick = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    downloadWrapper
+      .find('[data-testid="pdf-download-button"]')
+      .element.dispatchEvent(downloadClick);
+    await flushPromises();
+    expect(downloadClick.defaultPrevented).toBe(true);
+    expect(onAnchorClick).not.toHaveBeenCalled();
+    expect(onDownload).toHaveBeenCalledTimes(1);
+    expect(
+      downloadWrapper.find('[data-testid="stub-pdf-viewer-modal"]').exists()
+    ).toBe(false);
+  });
 });
