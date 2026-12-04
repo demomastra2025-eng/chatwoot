@@ -1458,5 +1458,140 @@ RSpec.describe Captain::Runtime::Runner do
         expect(pieces.join).to include(clean_suggestion['response'])
       end
     end
+
+    it 'orders reverse-opened SSE tool slots [1, 0] by numeric index on DeepSeek and Luna (R8 #1)' do
+      luna_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      luna_final_sse = sse_stream(
+        sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+        sse_chunk({}, finish_reason: 'stop')
+      )
+      open_calls = [
+        { index: 1, id: '', type: 'function', function: { name: 'search_slots', arguments: '{"query":' } },
+        { index: 0, id: '', type: 'function', function: { name: 'search_slots', arguments: '{"query":' } }
+      ]
+      late_one = { index: 1, id: 'late_1', type: 'function', function: { arguments: '"one"}' } }
+      late_zero = { index: 0, id: 'late_0', type: 'function', function: { arguments: '"zero"}' } }
+      targets = [[agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]]
+
+      [[late_one, late_zero], [late_zero, late_one]].each do |late_chunks|
+        reverse_open_sse = sse_stream(
+          sse_chunk({ role: 'assistant', tool_calls: open_calls }),
+          sse_chunk({ tool_calls: [late_chunks[0]] }),
+          sse_chunk({ tool_calls: [late_chunks[1]] }),
+          sse_chunk({}, finish_reason: 'tool_calls')
+        )
+
+        targets.each do |target_agent, final_sse|
+          lookup_tool.executions.clear
+          sent = []
+          responses = [openrouter_response(reverse_open_sse, type: 'text/event-stream'),
+                       openrouter_response(final_sse, type: 'text/event-stream')]
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+            sent << JSON.parse(req.body)
+            responses.shift
+          end
+
+          result = described_class.new.run(
+            target_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                             callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                             llm_context: llm_context, account: account, max_turns: 1
+          )
+
+          expect(result.error).to be_nil
+          expect(lookup_tool.executions).to eq([{ query: 'zero' }, { query: 'one' }])
+          assistant_calls = sent.last['messages'].find { |m| m['role'] == 'assistant' && m['tool_calls'].present? }['tool_calls']
+          expect(assistant_calls.pluck('id')).to eq(%w[late_0 late_1])
+        end
+      end
+    end
+
+    it 'preserves DraftStream preview in 1 request when late ID arrives without index (R8 #2)' do
+      clean_suggestion = valid_reply_hash.merge('operator_note' => '')
+      payload_json = clean_suggestion.to_json
+      split_at = payload_json.length / 2
+      suggestion_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      second_names = [nil, 'submit_final_response']
+
+      [0, nil].each do |first_index|
+        second_names.each do |second_name|
+          first_call = { id: '', type: 'function', function: { name: 'submit_final_response', arguments: payload_json[0...split_at] } }
+          first_call[:index] = first_index unless first_index.nil?
+          second_fn = { arguments: payload_json[split_at..] }
+          second_fn[:name] = second_name if second_name
+          late_no_index_sse = sse_stream(
+            sse_chunk({ role: 'assistant', tool_calls: [first_call] }),
+            sse_chunk({ tool_calls: [{ id: 'call_late_final', type: 'function', function: second_fn }] }),
+            sse_chunk({}, finish_reason: 'tool_calls')
+          )
+          pieces = []
+          request_count = 0
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do
+            request_count += 1
+            openrouter_response(late_no_index_sse, type: 'text/event-stream')
+          end
+
+          result = described_class.new.run(
+            suggestion_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                                 callbacks: { answer_delta: [->(_a, text, _c) { pieces << text }] },
+                                                 llm_context: llm_context, account: account, max_turns: 1
+          )
+
+          expect(result.error).to be_nil
+          expect(request_count).to eq(1)
+          expect(pieces.join).to eq(payload_json)
+        end
+      end
+    end
+
+    it 'still rejects genuine second final call and mixed batch without index (R8 #2 guard)' do
+      clean_suggestion = valid_reply_hash.merge('operator_note' => '')
+      payload_json = clean_suggestion.to_json
+      bad_payload = { response: 'BAD', confidence: 0.9, operator_note: '' }.to_json
+      suggestion_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+
+      dup_final_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function',
+                                                      function: { name: 'submit_final_response', arguments: bad_payload } }] }),
+        sse_chunk({ tool_calls: [{ id: 'call_2', type: 'function',
+                                   function: { name: 'submit_final_response', arguments: bad_payload } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      mixed_batch_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: '', type: 'function',
+                                                      function: { name: 'submit_final_response', arguments: bad_payload } }] }),
+        sse_chunk({ tool_calls: [{ id: 'call_2', type: 'function',
+                                   function: { name: 'search_slots', arguments: '{"query":"tomorrow"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+
+      [dup_final_sse, mixed_batch_sse].each do |bad_sse|
+        pieces = []
+        responses = [
+          openrouter_response(bad_sse, type: 'text/event-stream'),
+          openrouter_response(sse_tool_submit_stream(clean_suggestion), type: 'text/event-stream')
+        ]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+        result = described_class.new.run(
+          suggestion_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                               callbacks: { answer_delta: [->(_a, text, _c) { pieces << text }] },
+                                               llm_context: llm_context, account: account, max_turns: 1
+        )
+
+        expect(result.error).to be_nil
+        expect(responses).to be_empty
+        expect(pieces.join).to eq(payload_json)
+        expect(pieces.join).not_to include('BAD')
+      end
+    end
   end
 end

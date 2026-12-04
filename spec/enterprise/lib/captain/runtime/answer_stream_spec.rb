@@ -137,5 +137,47 @@ RSpec.describe Captain::Runtime::AnswerStream do
       consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
       expect(calls).to eq(['{"response":"OK"}'])
     end
+
+    it 'merges unambiguous late provider ID without index and suppresses genuine second/mixed calls (R8 #2)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: []|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR,
+                                    { finish_reasons: finish_reasons, refusal: nil })
+        chunk
+      end
+
+      [[0, nil], [0, 'submit_final_response'], [nil, nil], [nil, 'submit_final_response']].each do |first_idx, second_name|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+
+        consume.call(status_chunk.call(deltas: [{ index: first_idx, id: '', name: 'submit_final_response', arguments: '{"response":"Hi' }]))
+        consume.call(status_chunk.call(deltas: [{ index: nil, id: 'call_late', name: second_name, arguments: ' there"}' }]))
+        consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+
+        expect(calls.join).to eq('{"response":"Hi there"}')
+      end
+
+      # Negative control: genuine 2nd call without index after non-blank ID is suppressed
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+      consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+      consume.call(status_chunk.call(deltas: [{ index: nil, id: 'c1', name: 'submit_final_response', arguments: '{"response":"A"}' }]))
+      consume.call(status_chunk.call(deltas: [{ index: nil, id: 'c2', name: 'submit_final_response', arguments: '{"response":"B"}' }]))
+      consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(calls).to be_empty
+
+      # Negative control: same-event blank-ID + late-ID pair is suppressed
+      calls = []
+      consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+      same_event_deltas = [
+        { index: nil, id: '', name: 'submit_final_response', arguments: '{"response":"A"}' },
+        { index: nil, id: 'c2', name: 'submit_final_response', arguments: '{"response":"B"}' }
+      ]
+      consume.call(status_chunk.call(deltas: same_event_deltas))
+      consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(calls).to be_empty
+    end
   end
 end
