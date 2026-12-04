@@ -807,5 +807,55 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       msg = run_stream_events([sse_tool_event(ev1), sse_tool_event(ev2, finish_reason: 'tool_calls')])
       expect(described_class.provider_stop_info(msg)[:ambiguous_tool_calls]).to be(true)
     end
+
+    it 'preserves exact-name complete JSON binding alongside an open partial JSON slot in both orders (R18 HIGH 1)' do
+      ev1_b = { 'index' => 1, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+      ev2_second = sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"second"}' } }])
+
+      scenarios = [
+        [
+          { 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"title":"alpha' } },
+          ev2_second,
+          sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => ' beta"}' } }],
+                         finish_reason: 'tool_calls'),
+          { 'title' => 'alpha beta' },
+          { 'title' => 'second' }
+        ],
+        [
+          { 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"alpha' } },
+          ev2_second,
+          sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => ' beta"}' } }], finish_reason: 'tool_calls'),
+          { 'title' => 'alpha beta' },
+          { 'title' => 'second' }
+        ],
+        [
+          { 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"title":"alpha' } },
+          sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => '{}' } }]),
+          sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => ' beta"}' } }],
+                         finish_reason: 'tool_calls'),
+          { 'title' => 'alpha beta' },
+          {}
+        ],
+        [
+          { 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"meta":' } },
+          ev2_second,
+          sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '{"k":"v"}}' } }],
+                         finish_reason: 'tool_calls'),
+          { 'meta' => { 'k' => 'v' } },
+          { 'title' => 'second' }
+        ]
+      ]
+
+      scenarios.each do |ev1_a, ev2, ev3, expected_a, expected_b|
+        [[ev1_a, ev1_b], [ev1_b, ev1_a]].each do |ev1_order|
+          msg = run_stream_events([sse_tool_event(ev1_order), ev2, ev3])
+          expect(msg.tool_calls.transform_values(&:arguments)).to eq('task_a' => expected_a, 'task_b' => expected_b)
+          stop = described_class.provider_stop_info(msg)
+          expect(stop[:tool_calls].map { |tc| tc[:id] }).to contain_exactly('task_a', 'task_b')
+          expect(stop[:ambiguous_tool_calls]).to be_nil
+          expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+        end
+      end
+    end
   end
 end

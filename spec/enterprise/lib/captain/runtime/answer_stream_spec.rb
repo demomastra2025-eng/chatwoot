@@ -810,5 +810,33 @@ RSpec.describe Captain::Runtime::AnswerStream do
       expect(first_piece).to eq('{"response":"same-event-leak"}')
       expect(reconcilable_tracker.final_conflict?).to be(false)
     end
+
+    it 'keeps exact-name complete JSON bound to empty slot instead of corrupting open partial JSON in ToolTracker (R18 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+      args_by_id = lambda do |t|
+        args = t.instance_variable_get(:@args_by_key)
+        t.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = args[k] }
+      end
+
+      d1b = { index: 1, id: 'task_b', name: 'create_task', arguments: '' }
+      d2 = [{ index: nil, id: nil, name: 'create_task', arguments: '{"title":"second"}' }]
+      d3 = [{ index: 0, id: 'task_a', name: 'create_task', arguments: ' beta"}' }]
+
+      [
+        { index: 0, id: 'task_a', name: nil, arguments: '{"title":"alpha' },
+        { index: 0, id: 'task_a', name: 'create_task', arguments: '{"title":"alpha' }
+      ].each do |d1a|
+        [[d1a, d1b], [d1b, d1a]].each do |order|
+          tracker = described_class::ToolTracker.new
+          [order, d2, d3].each { |deltas| tracker.extract_piece(delta_chunk.call(deltas), on_suppress: -> {}) }
+          expect(args_by_id.call(tracker)).to eq('task_a' => '{"title":"alpha beta"}', 'task_b' => '{"title":"second"}')
+          expect(tracker.final_conflict?).to be(false)
+        end
+      end
+    end
   end
 end

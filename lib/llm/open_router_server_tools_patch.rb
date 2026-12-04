@@ -2,6 +2,7 @@
 
 module Llm; end
 
+require_relative 'open_router_stream_json_prefix'
 require_relative 'open_router_stream_tool_matcher'
 require_relative 'open_router_stream_accumulator_reconciler'
 
@@ -173,12 +174,24 @@ module Llm::OpenRouterServerToolsPatch
     false
   end
 
+  def self.valid_open_continuation?(slot_args, incoming_args)
+    open_partial_json?(slot_args) && Llm::OpenRouterStreamJsonPrefix.valid_continuation?(slot_args, incoming_args)
+  end
+
+  def self.open_continuation_candidate?(slot_args, incoming_args, complete_incoming:)
+    valid_open_continuation?(slot_args, incoming_args) &&
+      (!complete_incoming || Llm::OpenRouterStreamJsonPrefix.accepts_value?(slot_args))
+  end
+
   def self.continuable_slot_args?(slot_args, incoming_args)
-    !(complete_json_object?(slot_args) && non_blank_string?(incoming_args))
+    return false if complete_json_object?(slot_args) && non_blank_string?(incoming_args)
+    return true unless non_empty_string?(incoming_args) && open_partial_json?(slot_args)
+
+    Llm::OpenRouterStreamJsonPrefix.valid_continuation?(slot_args, incoming_args)
   end
 
   def self.continuable_for_new_index?(slot_args, incoming_args, provisional:, incoming_id:)
-    return true unless complete_json_object?(slot_args)
+    return continuable_slot_args?(slot_args, incoming_args) unless complete_json_object?(slot_args)
 
     provisional && incoming_id.present? && !non_blank_string?(incoming_args)
   end
@@ -263,7 +276,8 @@ module Llm::OpenRouterServerToolsPatch
   def self.continuation_tail_candidates(candidates, incoming_args, &)
     return candidates unless non_empty_string?(incoming_args)
 
-    open_slots = candidates.select { |slot| open_partial_json?(yield(slot)) }
+    complete = complete_json_object?(incoming_args)
+    open_slots = candidates.select { |slot| open_continuation_candidate?(yield(slot), incoming_args, complete_incoming: complete) }
     open_slots.empty? ? candidates : open_slots
   end
 
