@@ -12,6 +12,7 @@ class Api::V1::Accounts::Telephony::AutodialerController < Api::V1::Accounts::Te
   ].freeze
 
   before_action :check_admin_authorization?
+  rescue_from Cache::SynthesisInProgressError, with: :render_synthesis_in_progress
 
   def show
     render_payload(setting_payload)
@@ -61,6 +62,11 @@ class Api::V1::Accounts::Telephony::AutodialerController < Api::V1::Accounts::Te
   end
 
   private
+
+  def render_synthesis_in_progress(error)
+    response.set_header('Retry-After', error.retry_after.to_s)
+    render_error(code: 'SYNTHESIS_IN_PROGRESS', error: error.message, status: :service_unavailable)
+  end
 
   def find_or_create_locked_setting!
     record = Setting.lock.find_by(account_id: Current.account.id)

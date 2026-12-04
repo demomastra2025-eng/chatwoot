@@ -48,6 +48,7 @@ RSpec.describe Telephony::Autodialer::ClipCache do
   it 'deletes the uploaded WAV file and leaves zero orphan blobs when attach_audio! rolls back before commit' do
     speech_stub('VoiceRU', 'ru', 'Тест.')
     blobs_before = ActiveStorage::Blob.count
+    attachments_before = ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count
     uploaded_blob = capture_uploaded_blob
     fail_clip_metadata_update(ActiveRecord::StatementInvalid.new('db failure'))
 
@@ -55,7 +56,7 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     expect { cache.fetch! }.to raise_error(ActiveRecord::StatementInvalid, /db failure/)
     expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
     expect(ActiveStorage::Blob.count).to eq(blobs_before)
-    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(0)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(attachments_before)
     expect(cache.cached).not_to be_ready
   end
 
@@ -70,6 +71,44 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
     expect(ActiveStorage::Blob.count).to eq(blobs_before)
     expect(cache.cached).not_to be_ready
+  end
+
+  it 'deletes the uploaded WAV file and leaves zero orphan blobs when storage upload raises IOError after writing bytes' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    blobs_before = ActiveStorage::Blob.count
+    attachments_before = ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count
+    uploaded_blob = capture_uploaded_blob
+    wrote_before_failure = false
+
+    allow(ActiveStorage::Blob.service).to receive(:upload).and_wrap_original do |original, key, io, **kwargs|
+      original.call(key, io, **kwargs)
+      wrote_before_failure = ActiveStorage::Blob.service.exist?(key)
+      raise IOError, 'storage upload confirmation failed'
+    end
+
+    cache = described_class.new(setting, 'ru')
+    expect { cache.fetch! }.to raise_error(IOError, /storage upload confirmation failed/)
+    expect(wrote_before_failure).to be(true)
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(attachments_before)
+    expect(cache.cached).not_to be_ready
+  end
+
+  it 'raises SynthesisInProgressError without calling ElevenLabs when waiting times out on a live Redis lock' do
+    stub_const("#{described_class}::SYNTHESIS_LOCK_WAIT_TIMEOUT", 0.15)
+    speech = speech_stub('VoiceRU', 'ru', 'Тест.')
+    cache = described_class.new(setting, 'ru')
+    lock_key = cache.send(:synthesis_lock_key)
+    Redis::Alfred.set(lock_key, 'active-owner-token', ex: 60)
+
+    expect { cache.fetch! }.to raise_error(described_class::SynthesisInProgressError) do |error|
+      expect(error.retry_after).to eq(described_class::SYNTHESIS_RETRY_AFTER_SECONDS)
+    end
+    expect(speech).not_to have_been_requested
+    expect(Redis::Alfred.get(lock_key)).to eq('active-owner-token')
+  ensure
+    Redis::Alfred.delete(lock_key) if lock_key
   end
 
   it 'degrades gracefully and synthesizes the clip when Redis locking is unavailable' do
@@ -109,7 +148,7 @@ RSpec.describe Telephony::Autodialer::ClipCache do
 
   def capture_uploaded_blob
     captured = nil
-    allow(ActiveStorage::Blob).to receive(:create_and_upload!).and_wrap_original do |original, **kwargs|
+    allow(ActiveStorage::Blob).to receive(:build_after_unfurling).and_wrap_original do |original, **kwargs|
       captured = original.call(**kwargs)
     end
     -> { captured }

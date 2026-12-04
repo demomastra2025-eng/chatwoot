@@ -190,6 +190,8 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
 
   it 'preserves the committed WAV file and serves audio when AnalyzeJob enqueue fails after COMMIT' do
     account = create(:account)
+    account.enable_features!('channel_voice')
+    administrator = create(:user, account: account, role: :administrator)
     setting = create(:telephony_autodialer_setting, account: account, voice_id_ru: 'VoiceRU', script_template_ru: 'Тест.')
     pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
     client = instance_double(Telephony::Autodialer::ElevenLabsClient)
@@ -204,7 +206,7 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
     expect(clip.audio.blob.service.exist?(clip.audio.blob.key)).to be(true)
     expect(Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch!).to eq(clip)
     expect(client).to have_received(:synthesize).once
-    verify_preserved_clip_audio(clip)
+    verify_preserved_clip_audio(clip, administrator.create_new_auth_token)
   end
 
   it 'returns 200 for both concurrent first PATCH requests on an account without settings and persists both updates' do
@@ -268,6 +270,45 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
     ensure
       release_synthesis << true if release_synthesis
       [first_thread, second_thread].compact.each { |thread| thread.join(20) }
+    end
+  end
+
+  it 'raises SynthesisInProgressError on second concurrent fetch! when wait times out while live lock is held' do
+    stub_const('Telephony::Autodialer::ClipCache::SYNTHESIS_LOCK_WAIT_TIMEOUT', 0.2)
+    with_shared_alfred_pool do
+      account = create(:account)
+      setting = create(:telephony_autodialer_setting, account: account, voice_id_ru: 'VoiceRU', script_template_ru: 'Тест.')
+      pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
+      synthesis_calls = Concurrent::AtomicFixnum.new(0)
+      synthesis_started = Queue.new
+      release_synthesis = Queue.new
+      stub_counted_paused_synthesis(pcm, synthesis_calls, synthesis_started, release_synthesis)
+
+      first_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection { Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch! }
+      end
+      Timeout.timeout(15) { synthesis_started.pop }
+
+      second_result = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch!
+        rescue Telephony::Autodialer::ClipCache::SynthesisInProgressError => e
+          e
+        end
+      end
+
+      expect(Timeout.timeout(15) { second_result.value }).to be_a(Telephony::Autodialer::ClipCache::SynthesisInProgressError)
+      expect(synthesis_calls.value).to eq(1)
+      expect(Redis::LockManager.new.locked?(Telephony::Autodialer::ClipCache.new(setting, 'ru').send(:synthesis_lock_key))).to be(true)
+
+      release_synthesis << true
+      clip = Timeout.timeout(20) { first_thread.value }
+      expect(clip).to be_ready
+      expect(Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch!).to eq(clip)
+      expect(synthesis_calls.value).to eq(1)
+    ensure
+      release_synthesis << true if release_synthesis
+      [first_thread, second_result].compact.each { |thread| thread.join(20) }
     end
   end
 
@@ -410,10 +451,18 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
     end
   end
 
-  def verify_preserved_clip_audio(clip)
+  def verify_preserved_clip_audio(clip, headers)
     expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip', record_id: clip.id).count).to eq(1)
     expect(ActiveStorage::Blob.exists?(clip.audio.blob.id)).to be(true)
-    verify_webhook_audio(clip, clip.wav_bytes)
+    wav = clip.wav_bytes
+    verify_preview_audio(clip, headers, wav)
+    verify_webhook_audio(clip, wav)
+  end
+
+  def verify_preview_audio(clip, headers, wav)
+    get "/api/v1/accounts/#{clip.account_id}/telephony/autodialer/clips/#{clip.language}", headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(response.body.b).to eq(wav.b)
   end
 
   def verify_webhook_audio(clip, wav)

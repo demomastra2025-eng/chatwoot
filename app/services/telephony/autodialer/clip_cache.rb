@@ -5,13 +5,23 @@ class Telephony::Autodialer::ClipCache
   Client = Telephony::Autodialer::ElevenLabsClient
   WAV_FORMAT = 'wav_pcm16_mono_8000'.freeze
   SYNTHESIS_LOCK_KEY = 'AUTODIALER_CLIP_SYNTHESIS_LOCK::%<account_id>d::%<cache_key>s'.freeze
-  SYNTHESIS_LOCK_TTL = 30
+  SYNTHESIS_LOCK_TTL = 40
   SYNTHESIS_LOCK_WAIT_TIMEOUT = 15.0
   SYNTHESIS_LOCK_POLL_INTERVAL = 0.05
   SYNTHESIS_LOCK_MAX_POLL_INTERVAL = 0.25
+  SYNTHESIS_RETRY_AFTER_SECONDS = 5
   REDIS_LOCK_ERRORS = [Redis::BaseError, RedisClient::Error, ConnectionPool::TimeoutError].freeze
 
   class Unconfigured < StandardError; end
+
+  class SynthesisInProgressError < StandardError
+    attr_reader :retry_after
+
+    def initialize(message = 'speech synthesis is already in progress, retry shortly', retry_after: SYNTHESIS_RETRY_AFTER_SECONDS)
+      @retry_after = retry_after
+      super(message)
+    end
+  end
 
   def initialize(setting, language)
     raise ArgumentError, 'language must be ru or kk' unless Telephony::Autodialer::Setting::LANGUAGES.include?(language)
@@ -101,7 +111,7 @@ class Telephony::Autodialer::ClipCache
       return true if lock_manager.lock(key, SYNTHESIS_LOCK_TTL)
 
       remaining = deadline - monotonic_now
-      return false unless remaining.positive?
+      raise SynthesisInProgressError unless remaining.positive?
 
       sleep([interval, remaining].min)
       interval = [interval * 1.5, SYNTHESIS_LOCK_MAX_POLL_INTERVAL].min
@@ -131,8 +141,7 @@ class Telephony::Autodialer::ClipCache
       clip = Clip.uncached { scope.with_attached_audio.lock.find(clip_id) }
       next clip if clip.ready?
 
-      blob = upload_wav_blob!(audio)
-      transaction.after_rollback { delete_rolled_back_blob(blob) }
+      blob = upload_wav_blob!(audio, transaction)
       clip.audio.attach(blob)
       clip.update!(sha256: audio[:sha256], duration_ms: audio[:duration_ms])
       clip
@@ -145,10 +154,16 @@ class Telephony::Autodialer::ClipCache
     Rails.logger.warn("[Autodialer::ClipCache] Failed to delete rolled-back blob #{blob.key}: #{e.class}: #{e.message}")
   end
 
-  def upload_wav_blob!(audio)
-    ActiveStorage::Blob.create_and_upload!(
-      io: StringIO.new(audio[:wav]), filename: "#{audio[:sha256]}.wav", content_type: 'audio/wav', identify: false
+  def upload_wav_blob!(audio, transaction)
+    io = StringIO.new(audio[:wav])
+    blob = ActiveStorage::Blob.build_after_unfurling(
+      io: io, filename: "#{audio[:sha256]}.wav", content_type: 'audio/wav', identify: false
     )
+    blob.save!
+    transaction.after_rollback { delete_rolled_back_blob(blob) }
+    io.rewind
+    blob.upload_without_unfurling(io)
+    blob
   end
 
   def resample(raw)

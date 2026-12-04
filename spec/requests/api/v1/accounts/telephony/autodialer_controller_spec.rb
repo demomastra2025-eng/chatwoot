@@ -70,6 +70,19 @@ RSpec.describe Api::V1::Accounts::Telephony::AutodialerController do
     verify_signed_media(response.body)
   end
 
+  it 'returns 503 with Retry-After when clip synthesis is already in progress' do
+    create(:telephony_autodialer_setting, account: account, voice_id_ru: 'SyntheticRU', script_template_ru: 'Тест.')
+    cache = instance_double(Telephony::Autodialer::ClipCache)
+    allow(Telephony::Autodialer::ClipCache).to receive(:new).and_return(cache)
+    allow(cache).to receive(:fetch!).and_raise(Telephony::Autodialer::ClipCache::SynthesisInProgressError)
+
+    post "#{path}/clips/ru/refresh", headers: headers, as: :json
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.headers['Retry-After']).to eq(Telephony::Autodialer::ClipCache::SYNTHESIS_RETRY_AFTER_SECONDS.to_s)
+    expect(response.parsed_body).to include('code' => 'SYNTHESIS_IN_PROGRESS')
+    expect(response.parsed_body.fetch('error')).to match(/in progress/i)
+  end
+
   it 'reports missing clips and rejects unsupported languages' do
     get "#{path}/clips/kk", headers: headers
     expect(response).to have_http_status(:not_found)
