@@ -387,10 +387,29 @@ class Message < ApplicationRecord
   # [:external_created_at] : Can specify if the message was created at a different timestamp externally
   # [:external_error : Can specify if the message creation failed due to an error at external API
   # [:data] : Used for structured content types such as voice_call
+  # ActiveRecord::Store defaults to JSON.load, which raises TypeError when PostgreSQL json
+  # columns hold raw JSON objects/arrays instead of JSON-encoded strings.
+  module JsonStoreCoder
+    module_function
+
+    def dump(obj)
+      JSON.dump(obj)
+    end
+
+    def load(value)
+      return value if value.is_a?(Hash) || value.is_a?(Array)
+      return {} unless value.is_a?(String) && value.present?
+
+      JSON.parse(value, max_nesting: 2048)
+    rescue JSON::ParserError
+      {}
+    end
+  end
+
   store :content_attributes, accessors: [:submitted_email, :items, :submitted_values, :email, :in_reply_to, :deleted,
                                          :external_created_at, :story_sender, :story_id, :external_error,
                                          :translations, :in_reply_to_external_id, :is_unsupported, :data,
-                                         :meta_referral, :meta_ad_referral_id], coder: JSON
+                                         :meta_referral, :meta_ad_referral_id], coder: JsonStoreCoder
 
   # ActiveRecord::Store can persist this JSON column as a JSON string. Search its serialized root
   # for candidate aliases; callers inspect the decoded payload and confirm exact field ownership.

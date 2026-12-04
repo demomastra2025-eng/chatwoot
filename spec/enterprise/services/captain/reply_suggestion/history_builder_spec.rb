@@ -336,5 +336,36 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
       expect(contents).not_to include('Историческая акция без category', 'Новая акция через MessageBuilder')
       expect(contents).to include('Утилити напоминание через MessageBuilder', 'Обычный ответ с 1e131072', 'Во сколько приём?')
     end
+
+    it 'keeps excluding delivered marketing after catalog updates and reads raw PG json objects safely' do
+      wa_channel = create(
+        :channel_whatsapp, account: account, provider: 'whatsapp_cloud',
+                           validate_provider_config: false, sync_templates: false, message_templates: []
+      )
+      wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: contact)
+      create(:communication_thread_conversation, communication_thread: conversation.communication_thread, conversation: wa_conv)
+
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Доставленная рассылка после очистки каталога',
+                       additional_attributes: { 'template_params' => { 'name' => 'old_promo', 'language' => 'ru' } },
+                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Доставленный utility EN',
+                       additional_attributes: { 'template_params' => { 'name' => 'old_promo', 'language' => 'en' } },
+                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'utility' } } })
+      raw_huge = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                  message_type: :outgoing, content: 'Сырой JSON с 1e131072')
+      raw_int = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                 message_type: :outgoing, content: 'Сырой JSON с 42')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{raw_huge.id}")
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 42}')}::json WHERE id = #{raw_int.id}")
+      add_message(:incoming, 'Можно на завтра?')
+
+      contents = built_contents
+
+      expect(contents).not_to include('Доставленная рассылка после очистки каталога')
+      expect(contents).to include('Доставленный utility EN', 'Сырой JSON с 1e131072', 'Сырой JSON с 42', 'Можно на завтра?')
+    end
   end
 end

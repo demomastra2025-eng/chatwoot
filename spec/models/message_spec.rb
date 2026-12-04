@@ -2588,4 +2588,26 @@ RSpec.describe Message do
       acc&.destroy!
     end
   end
+
+  describe 'content_attributes JsonStoreCoder' do
+    it 'reads raw PostgreSQL json objects (including 1e131072 and integers) and JSON-encoded strings without TypeError' do
+      msg = create(:message, content: 'Raw json check')
+      conn = ActiveRecord::Base.connection
+
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{msg.id}")
+      reloaded_huge = described_class.find(msg.id)
+      expect(reloaded_huge.content_attributes['weird']).to eq(Float::INFINITY)
+      expect(reloaded_huge.in_reply_to).to be_nil
+      expect(described_class.where(id: msg.id).pick(:content_attributes)['weird']).to eq(Float::INFINITY)
+
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 42, "in_reply_to": 77}')}::json WHERE id = #{msg.id}")
+      reloaded_int = described_class.find(msg.id)
+      expect(reloaded_int.content_attributes['weird']).to eq(42)
+      expect(reloaded_int.in_reply_to).to eq(77)
+
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}'.to_json)}::json WHERE id = #{msg.id}")
+      reloaded_str = described_class.find(msg.id)
+      expect(reloaded_str.content_attributes['weird']).to eq(Float::INFINITY)
+    end
+  end
 end

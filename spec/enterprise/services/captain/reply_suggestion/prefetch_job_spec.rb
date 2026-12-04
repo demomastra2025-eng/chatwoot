@@ -141,4 +141,29 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
     expect(Captain::ReplySuggestion::StartService).not_to receive(:new)
     described_class.perform_now(incoming.id)
   end
+
+  it 'still prefetches an incoming message after a cross-inbox catalog-only MARKETING broadcast arrives' do
+    wa_channel = create(
+      :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                         message_templates: [{ 'name' => 'promo_prefetch', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+
+    message = incoming
+    create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                     content: 'Catalog promo after inbound',
+                     additional_attributes: { 'template_params' => { 'name' => 'promo_prefetch', 'language' => 'ru' } })
+
+    service = instance_double(Captain::ReplySuggestion::StartService)
+    expect(Captain::ShadowTraining::Decider).to receive(:substantive?).with(message).and_return(true)
+    expect(Captain::ReplySuggestion::StartService).to receive(:new).once.and_return(service)
+    expect(service).to receive(:perform).with(background: true, inbound_message: message)
+                                        .and_return(Captain::ReplySuggestion::StartService::Result.new(:accepted,
+                                                                                                       { suggestion_request_id: 'prefetch-mkt' }))
+
+    described_class.perform_now(message.id)
+  end
 end

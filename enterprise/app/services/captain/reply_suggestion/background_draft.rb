@@ -2,7 +2,7 @@
 
 # User-scoped because approval cards and permissions belong to the requesting manager.
 class Captain::ReplySuggestion::BackgroundDraft
-  CACHE_VERSION = 'v2'
+  CACHE_VERSION = 'v3'
   MAX_AGE = 6.hours
   CALENDAR = [Captain::Assistant, Captain::AssistantResponse, Captain::Document, Captain::DocumentChunk,
               Captain::KnowledgeGrant, Captain::KnowledgeNode, Captain::KnowledgeEdge, Captain::Scenario, Captain::Skill,
@@ -16,8 +16,11 @@ class Captain::ReplySuggestion::BackgroundDraft
   end
 
   def self.messages(conversation)
-    Captain::Conversation::ControlService.messages_scope(conversation)
-                                         .where(message_type: %i[incoming outgoing], private: false)
+    Captain::Conversation::ContextMemory.exclude_cross_inbox_campaign_broadcasts(
+      Captain::Conversation::ControlService.messages_scope(conversation)
+                                           .where(message_type: %i[incoming outgoing], private: false),
+      conversation: conversation
+    )
   end
 
   STAMP_TIME_EXPR = "to_char(MAX(updated_at), 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS max_updated_at"

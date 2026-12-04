@@ -444,4 +444,39 @@ RSpec.describe Captain::ReplySuggestion::StartService do
     expect(result.body).to include(status: 'queued')
     expect(result.body[:cached]).to be_nil
   end
+
+  it 'does not serve cached: true after catalog sync reclassifies a linked-inbox template as MARKETING' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
+    wa_channel = create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud',
+                                           validate_provider_config: false, sync_templates: false, message_templates: [])
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, content: 'Сколько стоит УЗИ?')
+    promo = create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                             content: 'Акция на check-up',
+                             additional_attributes: { 'template_params' => { 'name' => 'promo_sync', 'language' => 'ru' } })
+    drafts = Captain::ReplySuggestion::BackgroundDraft
+    draft_record = {
+      'id' => SecureRandom.uuid, 'account_id' => account.id, 'user_id' => agent.id,
+      'conversation_id' => conversation.id, 'conversation_display_id' => conversation.display_id,
+      'status' => 'draft', 'created_at' => Time.current.iso8601,
+      'result' => { 'message' => 'Draft built before catalog sync', 'pending_actions' => [] }
+    }
+    drafts.store(draft_record, calendar: drafts.stamp(conversation), last_message_id: promo.id)
+    expect(drafts.fresh(conversation, agent.id)).to include('id' => draft_record['id'])
+
+    wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+      :message_templates,
+      [{ 'name' => 'promo_sync', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+
+    result = service.perform
+    expect(result.body).to include(status: 'queued')
+    expect(result.body[:cached]).to be_nil
+  end
 end

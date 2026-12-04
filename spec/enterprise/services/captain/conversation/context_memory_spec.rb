@@ -947,6 +947,68 @@ RSpec.describe Captain::Conversation::ContextMemory do
       filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id)
 
       expect(filtered_ids).to contain_exactly(huge_json_string.id, huge_json_object.id, huge_additional_string.id)
+      reloaded_obj = Message.find(huge_json_object.id)
+      expect(reloaded_obj.content_attributes['metric']).to eq(Float::INFINITY)
+      expect(described_class.quoted_reply_messages(scope, recent_messages: [reloaded_obj])).to eq([])
+    end
+
+    it 'retains confirmed whatsapp_delivery marketing exclusion after catalog removal, empty catalog, or utility change' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: mem_account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+        message_templates: [
+          { 'name' => 'promo_delivered', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+          { 'name' => 'promo_delivered', 'language' => 'en', 'category' => 'UTILITY', 'status' => 'APPROVED' }
+        ]
+      )
+      wa_conv = create(:conversation, account: mem_account, inbox: wa_channel.inbox, contact: patient)
+      delivered_mkt = create(:message, account: mem_account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                       content: 'Delivered marketing RU',
+                                       additional_attributes: { 'template_params' => { 'name' => 'promo_delivered', 'language' => 'ru' } },
+                                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      delivered_util = create(:message, account: mem_account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                        content: 'Delivered utility EN',
+                                        additional_attributes: { 'template_params' => { 'name' => 'promo_delivered', 'language' => 'en' } },
+                                        content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'utility' } } })
+      same_inbox_mkt = create(:message, account: mem_account, inbox: current_conv.inbox, conversation: current_conv, message_type: :outgoing,
+                                        content: 'Same inbox delivered marketing',
+                                        content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      scope = Message.where(id: [delivered_mkt.id, delivered_util.id, same_inbox_mkt.id])
+
+      [
+        [{ 'name' => 'promo_delivered', 'language' => 'en', 'category' => 'UTILITY', 'status' => 'APPROVED' }],
+        [],
+        [{ 'name' => 'promo_delivered', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+         { 'name' => 'promo_delivered', 'language' => 'en', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+      ].each do |updated_catalog|
+        wa_channel.update_column(:message_templates, updated_catalog) # rubocop:disable Rails/SkipsModelValidations
+        expect(described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id))
+          .to contain_exactly(delivered_util.id, same_inbox_mkt.id)
+      end
+    end
+
+    it 'resolves a 250-template catalog over 1,000 cross-inbox template messages accurately without per-row catalog scans' do
+      catalog = Array.new(250) do |i|
+        { 'name' => "bulk_tpl_#{i}", 'language' => 'ru', 'category' => (i.even? ? 'MARKETING' : 'UTILITY'), 'status' => 'APPROVED' }
+      end
+      wa_channel = create(:channel_whatsapp, account: mem_account, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: catalog)
+      wa_conv = create(:conversation, account: mem_account, inbox: wa_channel.inbox, contact: patient)
+      now = Time.current
+      rows = Array.new(1000) do |i|
+        { account_id: mem_account.id, inbox_id: wa_channel.inbox.id, conversation_id: wa_conv.id,
+          message_type: Message.message_types[:outgoing], content: "Bulk #{i}",
+          additional_attributes: { 'template_params' => { 'name' => "bulk_tpl_#{i % 250}", 'language' => 'ru' } },
+          content_attributes: '{}', created_at: now, updated_at: now }
+      end
+      Message.insert_all!(rows) # rubocop:disable Rails/SkipsModelValidations
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      kept_count = described_class.exclude_cross_inbox_campaign_broadcasts(wa_conv.messages, conversation: current_conv).count
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(kept_count).to eq(500)
+      expect(elapsed).to be < 3.0
     end
   end
 end

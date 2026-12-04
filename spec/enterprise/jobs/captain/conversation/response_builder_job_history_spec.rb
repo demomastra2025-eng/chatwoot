@@ -171,5 +171,36 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, type: :job do
       expect(contents).not_to include('Catalog marketing promo')
       expect(contents).to include('Catalog utility notice', 'Cross-inbox reply with 1e131072', 'Подскажите цену УЗИ')
     end
+
+    it 'excludes delivered whatsapp_delivery marketing after catalog changes to UTILITY and reads raw PG json objects' do
+      wa_channel = create(
+        :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                           message_templates: [{ 'name' => 'promo_old', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' }]
+      )
+      wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: contact)
+      create(:communication_thread_conversation, communication_thread: conversation.communication_thread, conversation: wa_conv)
+
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Delivered marketing after catalog changed to utility',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_old', 'language' => 'ru' } },
+                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'marketing' } } })
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Delivered utility notice',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_old', 'language' => 'en' } },
+                       content_attributes: { 'whatsapp_delivery' => { 'pricing' => { 'category' => 'utility' } } })
+      raw_huge = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                  message_type: :outgoing, content: 'Raw JSON object 1e131072')
+      raw_int = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                 message_type: :outgoing, content: 'Raw JSON object 42')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{raw_huge.id}")
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 42}')}::json WHERE id = #{raw_int.id}")
+      create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, content: 'Сколько стоит?')
+
+      contents = history.pluck(:content)
+
+      expect(contents).not_to include('Delivered marketing after catalog changed to utility')
+      expect(contents).to include('Delivered utility notice', 'Raw JSON object 1e131072', 'Raw JSON object 42', 'Сколько стоит?')
+    end
   end
 end

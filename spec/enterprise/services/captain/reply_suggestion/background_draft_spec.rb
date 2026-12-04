@@ -216,4 +216,46 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
 
     expect { described_class.history_stamp(conversation) }.not_to raise_error
   end
+
+  it 'keeps draft fresh across a cross-inbox catalog-only MARKETING broadcast and invalidates on reverse catalog sync' do
+    wa_channel = create(
+      :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                         message_templates: [{ 'name' => 'promo_bg', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    cache
+    broadcast = create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                 content: 'Catalog promo',
+                                 additional_attributes: { 'template_params' => { 'name' => 'promo_bg', 'language' => 'ru' } })
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+
+    wa_channel.update_column(:message_templates, []) # rubocop:disable Rails/SkipsModelValidations
+    described_class.store(record, calendar: described_class.stamp(conversation), last_message_id: broadcast.id)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+
+    wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+      :message_templates,
+      [{ 'name' => 'promo_bg', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'ignores v2 cached drafts under v3 and handles raw PG json objects in history_stamp' do
+    v2_key = "captain:background_draft:v2:#{conversation.account_id}:#{conversation.id}:#{user.id}"
+    payload = { 'record' => record, 'calendar' => described_class.stamp(conversation), 'last_message_id' => incoming.id }
+    Redis::Alfred.set(v2_key, JSON.generate(payload), ex: 3600)
+
+    expect(described_class.key(conversation, user.id)).not_to eq(v2_key)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+
+    conn = ActiveRecord::Base.connection
+    conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{incoming.id}")
+    expect { described_class.history_stamp(conversation) }.not_to raise_error
+  end
 end
