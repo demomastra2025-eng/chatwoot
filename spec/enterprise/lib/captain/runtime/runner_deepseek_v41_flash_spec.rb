@@ -2135,5 +2135,90 @@ RSpec.describe Captain::Runtime::Runner do
                                                           llm_context: llm_context, account: account, max_turns: 1)
       expect(deltas.join).not_to include('FORBIDDEN_LEAK_TEXT')
     end
+
+    it 'disambiguates contended anonymous JSON via late args on DeepSeek and Luna and rejects unresolved contention (R15 HIGH 1)' do
+      task_tool = Class.new(Captain::Runtime::Tool) do
+        params(type: 'object', properties: { title: { type: 'string' } }, required: [], additionalProperties: true)
+        def executions = (@executions ||= [])
+        def name = 'create_task'
+        def description = 'create_task'
+        def metadata = { read_only: true, risk_level: 'low' }
+        def perform(_ctx, **args) = executions.push(args).then { { ok: true }.to_json }
+      end.new
+
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [task_tool], response_schema: Captain::ResponseSchema)
+      luna_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+                                               tools: [task_tool], response_schema: Captain::SuggestionResponseSchema)
+      luna_final_sse = sse_stream(sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+                                  sse_chunk({}, finish_reason: 'stop'))
+      run_opts = { context: { state: { source: 'reply_suggestion' } }, callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                   llm_context: llm_context, account: account, max_turns: 1 }
+
+      ev1 = sse_chunk({ role: 'assistant',
+                        tool_calls: [{ type: 'function', function: { name: 'create_task', arguments: '{"title":"action-zero"}' } }] })
+      ev2 = sse_chunk({ tool_calls: [{ index: 0, type: 'function', function: { name: 'create_task', arguments: '' } }] })
+      ev3_pair = [{ index: 0, id: 'task_a', type: 'function', function: { arguments: '' } },
+                  { id: 'task_b', type: 'function', function: { arguments: '' } }]
+      ev4 = sse_chunk({ tool_calls: [{ id: 'task_b', type: 'function', function: { name: 'create_task', arguments: '{"title":"action-one"}' } }] },
+                      finish_reason: 'tool_calls')
+
+      [ev3_pair, ev3_pair.reverse].each do |ev3_order|
+        tool_sse = sse_stream(ev1, ev2, sse_chunk({ tool_calls: ev3_order }), ev4)
+        [[ds_agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]].each do |target_agent, final_sse|
+          task_tool.executions.clear
+          responses = [openrouter_response(tool_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+          result = described_class.new.run(target_agent, 'Создай две задачи', **run_opts)
+          expect(result.error).to be_nil
+          expect(task_tool.executions).to eq([{ title: 'action-zero' }, { title: 'action-one' }])
+        end
+      end
+
+      task_tool.executions.clear
+      unresolved_sse = sse_stream(ev1, ev2, sse_chunk({ tool_calls: ev3_pair }, finish_reason: 'tool_calls'))
+      responses = [openrouter_response(unresolved_sse, type: 'text/event-stream'),
+                   openrouter_response(sse_tool_submit_stream(valid_reply_hash), type: 'text/event-stream')]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+      result = described_class.new.run(ds_agent, 'Создай задачу', **run_opts)
+      expect(result.error).to be_nil
+      expect(task_tool.executions).to be_empty
+    end
+
+    it 'blocks deferred preview when refusal or SSE error arrives after finish_reason=tool_calls (R15 MEDIUM 1)' do
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [lookup_tool], response_schema: Captain::ResponseSchema)
+      leaked_payload = valid_reply_hash.merge('response' => 'FORBIDDEN_TRAILING_LEAK')
+      late_base = [
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: 'final_1', type: 'function', function: { arguments: leaked_payload.to_json } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: '', type: 'function', function: { name: 'submit_final_response', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: 'final_1', type: 'function', function: { arguments: '' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      ]
+      early_base = [
+        sse_chunk({ role: 'assistant',
+                    tool_calls: [{ index: 0, id: 'final_1', type: 'function',
+                                   function: { name: 'submit_final_response', arguments: leaked_payload.to_json } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      ]
+      trailing_error = "event: error\ndata: #{{ error: { message: 'stream failed' } }.to_json}\n\n"
+      bad_streams = [
+        sse_stream(*late_base, sse_chunk({ refusal: 'blocked' }, finish_reason: 'content_filter')),
+        sse_stream(*early_base, sse_chunk({ refusal: 'blocked' }, finish_reason: 'content_filter')),
+        "#{late_base.map { |c| "data: #{c.to_json}\n\n" }.join}#{trailing_error}",
+        "#{early_base.map { |c| "data: #{c.to_json}\n\n" }.join}#{trailing_error}"
+      ]
+
+      bad_streams.each do |bad_sse|
+        deltas = []
+        responses = [openrouter_response(bad_sse, type: 'text/event-stream'),
+                     openrouter_response(sse_tool_submit_stream(valid_reply_hash), type: 'text/event-stream')]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+        described_class.new.run(ds_agent, 'Ответь клиенту', context: { state: { source: 'reply_suggestion' } },
+                                                            callbacks: { answer_delta: [->(_a, text, _c) { deltas << text }] },
+                                                            llm_context: llm_context, account: account, max_turns: 1)
+        expect(deltas.join).not_to include('FORBIDDEN_TRAILING_LEAK')
+      end
+    end
   end
 end

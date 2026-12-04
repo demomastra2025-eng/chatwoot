@@ -1,0 +1,144 @@
+# frozen_string_literal: true
+
+# Worklist propagator that commits unique claims and defers contended or oversubscribed targets.
+class Llm::OpenRouterStreamToolMatcher::Solver
+  BUCKET_KEYS = Llm::OpenRouterStreamToolMatcher::TargetIndex::BUCKET_KEYS
+
+  def initialize(index, claimants)
+    @index = index
+    @named = Hash.new { |h, k| h[k] = [] }
+    @unnamed = Hash.new { |h, k| h[k] = [] }
+    partition_claimants!(claimants)
+    @dirty = Set.new(@named.keys)
+    @matches = []
+    @contended = Set.new
+    @deferred_pos = Set.new
+  end
+
+  def solve
+    loop do
+      forced = collect_forced
+      break if forced.empty?
+      break unless apply_round!(forced)
+    end
+    { matches: @matches, contended: @contended, deferred_pos: @deferred_pos }
+  end
+
+  private
+
+  def partition_claimants!(claimants)
+    claimants.each do |claimant|
+      if claimant[:name]
+        @named[claimant[:name]] << claimant
+      else
+        @unnamed[@index.unnamed_bucket_key(claimant)] << claimant
+      end
+    end
+  end
+
+  def collect_forced
+    forced = Hash.new { |h, k| h[k] = [] }
+    collect_named_forced!(forced)
+    collect_unnamed_forced!(forced)
+    forced
+  end
+
+  def collect_named_forced!(forced)
+    names = @dirty.to_a
+    @dirty.clear
+    names.each { |name| check_named_bucket!(name, forced) }
+  end
+
+  def check_named_bucket!(name, forced)
+    @named[name].each do |claimant|
+      next if claimant[:done]
+      next unless (target = @index.unique_candidate(claimant))
+
+      forced[target] << claimant unless forced[target].include?(claimant)
+    end
+  end
+
+  def collect_unnamed_forced!(forced)
+    @unnamed.each do |bkey, list|
+      pool = @index.bucket(bkey)
+      next unless pool.size == 1
+
+      only = pool.first
+      add_unnamed_forced!(list, only, forced)
+      check_named_bucket!(only[:name], forced) if only[:name] && @named.key?(only[:name])
+    end
+  end
+
+  def add_unnamed_forced!(list, only, forced)
+    list.each do |claimant|
+      next if claimant[:done] || claimant[:cur_ref] == only[:ref]
+
+      forced[only] << claimant unless forced[only].include?(claimant)
+    end
+  end
+
+  def apply_round!(forced)
+    counts = round_counts(forced)
+    progressed = false
+    forced.each { |target, list| progressed = true if resolve_target!(target, list, counts) }
+    progressed
+  end
+
+  def round_counts(forced)
+    singles = Hash.new(0)
+    forced.each do |target, list|
+      next unless list.size == 1 && list.first[:active]
+
+      BUCKET_KEYS.each { |bkey| singles[bkey] += 1 if @index.bucket(bkey).include?(target) }
+    end
+    { singles: singles, pool_sizes: BUCKET_KEYS.index_with { |bkey| @index.bucket(bkey).size },
+      live_unnamed: @unnamed.transform_values { |list| list.count { !it[:done] } } }
+  end
+
+  def resolve_target!(target, list, counts)
+    if list.size > 1 || (list.first[:active] && oversubscribed?(target, list.first, counts))
+      mark_contended!(target, list)
+      return true
+    end
+    return false unless list.first[:active]
+
+    commit_match!(list.first, target)
+    true
+  end
+
+  def oversubscribed?(target, claimant, counts)
+    @unnamed.each_key do |bkey|
+      next unless @index.bucket(bkey).include?(target)
+
+      u_live = counts[:live_unnamed][bkey]
+      u_live -= 1 if claimant[:name].nil? && @index.unnamed_bucket_key(claimant) == bkey
+      return true if u_live.positive? && u_live > (counts[:pool_sizes][bkey] - counts[:singles][bkey])
+    end
+    false
+  end
+
+  def mark_contended!(target, list)
+    @index.remove!(target)
+    @contended << target[:ref]
+    list.each { |claimant| defer_claimant!(claimant) }
+    enqueue_affected!(target)
+  end
+
+  def defer_claimant!(claimant)
+    return unless claimant[:active]
+
+    claimant[:done] = true
+    @deferred_pos << claimant[:pos] if claimant[:pos] && claimant[:kind] != :reconcile
+  end
+
+  def commit_match!(claimant, target)
+    @index.remove!(target)
+    claimant[:done] = true
+    @matches << [claimant, target]
+    enqueue_affected!(target)
+  end
+
+  def enqueue_affected!(target)
+    target[:name] ? (@dirty << target[:name] if @named.key?(target[:name])) : @dirty.merge(@named.keys)
+  end
+end

@@ -577,5 +577,71 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
                 )
       end
     end
+
+    it 'defers contended anonymous JSON until late arguments disambiguate and rejects unresolved contention (R15 HIGH 1)' do
+      ev3_orders = [
+        [{ 'index' => 0, 'id' => 'task_a' }, { 'id' => 'task_b' }],
+        [{ 'id' => 'task_b' }, { 'index' => 0, 'id' => 'task_a' }]
+      ]
+      ev3_orders.each do |order|
+        msg = run_stream_events([
+                                  sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                  sse_tool_event([{ 'index' => 0, 'function' => { 'name' => 'create_task' } }]),
+                                  sse_tool_event(order),
+                                  sse_tool_event([{ 'id' => 'task_b',
+                                                    'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-one"}' } }],
+                                                 finish_reason: 'tool_calls')
+                                ])
+        expect(msg.tool_calls.keys).to contain_exactly('task_a', 'task_b')
+        expect(msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
+        expect(msg.tool_calls['task_b'].arguments).to eq({ 'title' => 'action-one' })
+        expect(described_class.provider_stop_info(msg)[:ambiguous_tool_calls]).to be_nil
+        expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+      end
+
+      unresolved = run_stream_events([
+                                       sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                       sse_tool_event([{ 'index' => 0, 'function' => { 'name' => 'create_task' } }]),
+                                       sse_tool_event([{ 'index' => 0, 'id' => 'task_a' }, { 'id' => 'task_b' }], finish_reason: 'tool_calls')
+                                     ])
+      expect(described_class.provider_stop_info(unresolved)[:ambiguous_tool_calls]).to be(true)
+      expect(Llm::StructuredOutputTool.batch_violation_error(unresolved)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
+    end
+
+    it 'resolves large 64-call batches in linear solver work with bounded worst-case runtime (R15 LOW 1)' do
+      n = 64
+      half = n / 2
+      ev1 = (0...n).map { |i| { 'function' => { 'name' => "tool_#{i}", 'arguments' => %({"k":#{i}}) } } }
+      ev2 = (0...n).map { |i| i < half ? { 'index' => i, 'function' => { 'name' => "tool_#{i}" } } : { 'index' => i } }
+      ev3 = ((half...n).to_a + (0...half).to_a).map { |i| { 'index' => i, 'id' => "call_#{i}" } }
+
+      checks = 0
+      allow(Llm::OpenRouterStreamToolMatcher::TargetIndex).to receive(:new).and_wrap_original do |m, *args|
+        index = m.call(*args)
+        allow(index).to receive(:unique_candidate).and_wrap_original do |orig, *c_args|
+          checks += 1
+          orig.call(*c_args)
+        end
+        index
+      end
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      msg = run_stream_events([sse_tool_event(ev1), sse_tool_event(ev2), sse_tool_event(ev3, finish_reason: 'tool_calls')])
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(elapsed).to be < 0.5
+      expect(checks).to be <= n * 4
+      expect(msg.tool_calls.values.count { |tc| tc.id.start_with?('call_') && tc.arguments.is_a?(Hash) && tc.arguments.key?('k') }).to eq(half)
+      expect(described_class.provider_stop_info(msg)[:ambiguous_tool_calls]).to be(true)
+
+      unresolvable_ev1 = (0...n).map { |i| { 'function' => { 'name' => 'shared', 'arguments' => %({"k":#{i}}) } } }
+      unresolvable_ev2 = (0...n).map { |i| { 'index' => i, 'function' => { 'name' => 'shared' } } }
+      unresolvable_ev3 = (0...n).map { |i| { 'index' => i, 'id' => "u_#{i}" } }
+      u_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      u_msg = run_stream_events([sse_tool_event(unresolvable_ev1), sse_tool_event(unresolvable_ev2),
+                                 sse_tool_event(unresolvable_ev3, finish_reason: 'tool_calls')])
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - u_started).to be < 0.5
+      expect(described_class.provider_stop_info(u_msg)[:ambiguous_tool_calls]).to be(true)
+    end
   end
 end

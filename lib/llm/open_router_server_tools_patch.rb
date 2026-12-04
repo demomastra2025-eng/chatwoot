@@ -2,6 +2,8 @@
 
 module Llm; end
 
+require_relative 'open_router_stream_tool_matcher'
+
 module Llm::OpenRouterServerToolsPatch
   SERVER_TOOLS_PARAM = :openrouter_server_tools_payload
   OMIT_TEMPERATURE_PARAM = :openrouter_omit_temperature
@@ -20,16 +22,30 @@ module Llm::OpenRouterServerToolsPatch
       reserved = reserved_call_oids(deltas)
       seen = patch.event_seen_state(reserved, track_keys: :slots)
       deltas.each_with_index { |delta, pos| accumulate_indexed_tool_delta(delta, patch.item_seen_state(seen, reserved, pos)) }
+      reconcile_deferred_provisional_calls!
+    end
+
+    def reconcile_deferred_provisional_calls!
+      return if @provisional_tool_call_ids.empty?
+
+      by_oid = @tool_calls.values.index_by(&:object_id)
+      patch.deferred_provisional_reconciliations(@tool_calls.values.map { call_info(it) }).each do |rec_oid, don_oid|
+        next unless (rec = by_oid[rec_oid]) && (don = by_oid[don_oid])
+
+        retire_call_id!(don.id, rec.id)
+        append_indexed_tool_delta(rec, { name: don.name, arguments: don.arguments, thought_signature: don.thought_signature })
+      end
+    end
+
+    def retire_call_id!(old_id, fallback_id)
+      [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order].each { it.delete(old_id) }
+      @latest_tool_call_id = fallback_id if @latest_tool_call_id == old_id
     end
 
     def reserved_call_oids(deltas)
-      patch.reserve_event_tool_slots(
-        deltas,
-        slots: @tool_calls.values.map { call_info(it) },
-        by_index: ->(idx, id) { indexed_or_unindexed_call(idx, id)&.object_id },
-        by_id: ->(id) { @tool_calls[id]&.object_id },
-        active_index: ->(idx) { @tool_calls_by_index[idx]&.object_id }
-      )
+      patch.reserve_event_tool_slots(deltas, slots: @tool_calls.values.map { call_info(it) },
+                                             by_index: ->(i, id) { indexed_or_unindexed_call(i, id)&.object_id },
+                                             by_id: ->(id) { @tool_calls[id]&.object_id }, active_index: ->(i) { @tool_calls_by_index[i]&.object_id })
     end
 
     def init_indexed_tool_state!
@@ -42,29 +58,25 @@ module Llm::OpenRouterServerToolsPatch
 
     def accumulate_indexed_tool_delta(delta, seen)
       existing = patch.duplicate_event_entry?(seen[:slots], delta) ? nil : resolve_indexed_tool_call(delta, seen)
-      existing = nil if existing && seen[:touched].include?(existing.object_id)
-      target = resolve_target_tool_call(existing, delta, seen)
-      seen[:touched] << target.object_id
+      seen[:touched] << resolve_target_tool_call((existing unless seen[:touched].include?(existing&.object_id)), delta, seen).object_id
     end
 
     def resolve_target_tool_call(existing, delta, seen)
       return start_indexed_tool_call(delta) unless existing
-
-      reconciled = reconcile_provisional_call!(existing, delta, seen)
-      return reconciled if reconciled
+      return reconcile_provisional_call!(existing, delta, seen) if seen[:own_reconcile] && reconcilable_target(seen)
 
       cont = patch.continuation_tool_delta?(existing, normalized_delta_id(delta), delta[:name], provisional: provisional?(existing))
       cont ? append_indexed_tool_delta(existing, delta) : start_indexed_tool_call(delta)
     end
 
-    def reconcile_provisional_call!(placeholder, delta, seen)
-      target = seen[:own_reconcile] && @tool_calls.values.find { it.object_id == seen[:own_reconcile] }
-      return nil unless target && seen[:touched].exclude?(target.object_id)
+    def reconcilable_target(seen) = @tool_calls.values.find { it.object_id == seen[:own_reconcile] && seen[:touched].exclude?(it.object_id) }
 
-      [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order].each { it.delete(placeholder.id) }
+    def reconcile_provisional_call!(placeholder, delta, seen)
+      target = reconcilable_target(seen)
+      retire_call_id!(placeholder.id, nil)
       @tool_calls_by_index.delete_if { |_, tc| tc.equal?(placeholder) }
       merged = patch.merge_reconciled_delta(delta, name: placeholder.name, thought_signature: placeholder.thought_signature)
-      append_indexed_tool_delta(target, merged).tap { @latest_tool_call_id = it.id if @latest_tool_call_id == placeholder.id }
+      append_indexed_tool_delta(target, merged).tap { @latest_tool_call_id ||= it.id }
     end
 
     def normalized_delta_id(delta) = patch.normalized_tool_token(delta[:id])
@@ -72,24 +84,20 @@ module Llm::OpenRouterServerToolsPatch
     def provisional?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
     def patch = Llm::OpenRouterServerToolsPatch
     def call_info(call) = patch.call_slot_info(call, @indexed_tool_call_ids, @provisional_tool_call_ids)
-
     def indexed_or_unindexed_call(idx, id) = @tool_calls_by_index[idx] || (id && @indexed_tool_call_ids.exclude?(id) ? @tool_calls[id] : nil)
+    def pick_provisional(delta, seen, &) = patch.unique_provisional_slot(available_calls(seen, delta[:name]), &)
 
     def resolve_indexed_tool_call(delta, seen)
       id = normalized_delta_id(delta)
-      return indexed_or_unindexed_call(delta[:index], id) || unindexed_call_for_new_index(delta, id, seen) unless delta[:index].nil?
+      return indexed_or_unindexed_call(delta[:index], id) || new_index_slot(delta, id, seen) unless delta[:index].nil?
       return blank_id_call(delta, seen) if id.nil?
       return (patch.known_id_available?(@tool_calls[id].object_id, seen) ? @tool_calls[id] : nil) if @tool_calls[id]
 
-      args = delta[:arguments]
-      patch.unique_provisional_slot(available_calls(seen, delta[:name])) { provisional?(it) && patch.continuable_slot_args?(it.arguments, args) }
+      pick_provisional(delta, seen) { provisional?(it) && patch.continuable_slot_args?(it.arguments, delta[:arguments]) }
     end
 
-    def unindexed_call_for_new_index(delta, id, seen)
-      return nil if id && @tool_calls.key?(id)
-
-      patch.unique_provisional_slot(available_calls(seen, delta[:name])) { patch.continuable_new_index_slot?(call_info(it), id, delta[:arguments]) }
-    end
+    def new_index_slot(delta, id, seen) = id && @tool_calls.key?(id) ? nil : pick_provisional(delta, seen) { new_idx_ok?(it, id, delta) }
+    def new_idx_ok?(call, id, delta) = patch.continuable_new_index_slot?(call_info(call), id, delta[:arguments])
 
     def blank_id_call(delta, seen)
       cands = available_calls(seen, delta[:name]).select { patch.continuable_slot_args?(it.arguments, delta[:arguments]) }
@@ -99,7 +107,7 @@ module Llm::OpenRouterServerToolsPatch
     def append_indexed_tool_delta(existing, delta) = patch.append_tool_delta_fields!(update_existing_tool_call(existing, delta), delta)
 
     def update_existing_tool_call(existing, delta)
-      new_id = provisional?(existing) && normalized_delta_id(delta) ? normalized_delta_id(delta) : existing.id
+      new_id = (provisional?(existing) && normalized_delta_id(delta)) || existing.id
       new_name = existing.name.presence || patch.normalized_tool_token(delta[:name])
       return bind_existing_index!(existing, delta[:index]) if new_id == existing.id && new_name == existing.name
 
@@ -122,15 +130,13 @@ module Llm::OpenRouterServerToolsPatch
       @provisional_tool_call_ids << id if provider_id.nil?
       @indexed_tool_call_ids << id unless delta[:index].nil?
       @tool_call_order[id] = [patch.tool_call_index_rank(delta[:index]), (@next_tool_call_seq += 1)]
-      @latest_tool_call_id = id
-      store_tool_call!(id, patch.build_stream_tool_call(id, delta), delta[:index])
+      store_tool_call!(@latest_tool_call_id = id, patch.build_stream_tool_call(id, delta), delta[:index])
     end
 
     def store_tool_call!(id, tool_call, index)
       @tool_calls[id] = tool_call
       @tool_calls.replace(@tool_calls.sort_by { |key, _| @tool_call_order[key] || [Float::INFINITY, Float::INFINITY] }.to_h)
-      @tool_calls_by_index[index] = tool_call unless index.nil?
-      tool_call
+      index.nil? ? tool_call : (@tool_calls_by_index[index] = tool_call)
     end
   end
 
@@ -215,34 +221,6 @@ module Llm::OpenRouterServerToolsPatch
       continuable_for_new_index?(slot_info[:arguments], incoming_args, provisional: slot_info[:provisional], incoming_id: incoming_id)
   end
 
-  def self.named_slot_match?(slot_info, delta_info)
-    return false unless exact_tool_name?(slot_info[:name], delta_info[:name])
-    return continuable_new_index_slot?(slot_info, delta_info[:id], delta_info[:arguments]) unless delta_info[:index].nil?
-
-    (delta_info[:id].nil? || slot_info[:provisional]) && continuable_slot_args?(slot_info[:arguments], delta_info[:arguments])
-  end
-
-  def self.unique_named_slot_ref(slot_infos, delta_info, reserved)
-    return nil if delta_info[:id] && slot_infos.any? { it[:id] == delta_info[:id] }
-
-    candidates = slot_infos.filter_map { it[:ref] if reserved.exclude?(it[:ref]) && named_slot_match?(it, delta_info) }
-    candidates.first if candidates.size == 1
-  end
-
-  def self.unique_provisional_slot_ref(slot_infos, delta_info, reserved)
-    return nil if delta_info[:id].nil? || slot_infos.any? { it[:id] == delta_info[:id] }
-
-    candidates = slot_infos.filter_map { it[:ref] if reserved.exclude?(it[:ref]) && provisional_event_slot_match?(it, delta_info) }
-    candidates.first if candidates.size == 1
-  end
-
-  def self.provisional_event_slot_match?(info, delta_info)
-    return false unless compatible_tool_name?(info[:name], delta_info[:name])
-    return continuable_new_index_slot?(info, delta_info[:id], delta_info[:arguments]) unless delta_info[:index].nil?
-
-    info[:provisional] && continuable_slot_args?(info[:arguments], delta_info[:arguments])
-  end
-
   def self.compatible_slot?(ref, slot_name, seen, name)
     return false if seen[:touched].include?(ref)
     return ref == seen[:own_reserved] if seen[:own_reserved]
@@ -301,44 +279,6 @@ module Llm::OpenRouterServerToolsPatch
     (total_keys - placeholders.size) > 1 || final_keys.count { |slot_key, _| placeholders.exclude?(slot_key) } > 1
   end
 
-  def self.reconcile_target_for_slot(slot_infos, current_info, delta_info, excluded, mode: :all)
-    return nil unless reconcilable_indexed_slot?(current_info, delta_info)
-
-    if mode != :provisional
-      by_id = reconcile_known_id_target(slot_infos, current_info, delta_info, excluded)
-      return by_id unless by_id.nil?
-      return nil if mode == :known_id
-    end
-    return nil if non_blank_string?(delta_info[:arguments]) || slot_infos.any? { it[:id] == delta_info[:id] }
-
-    reconcile_provisional_target(slot_infos, current_info, delta_info, excluded)
-  end
-
-  def self.reconcile_known_id_target(slot_infos, current_info, delta_info, excluded)
-    matches = slot_infos.select do |info|
-      info[:id] == delta_info[:id] && !info[:indexed] && excluded.exclude?(info[:ref]) &&
-        reconcile_compatible_target?(info, current_info, delta_info)
-    end
-    matches.first[:ref] if matches.size == 1
-  end
-
-  def self.reconcile_provisional_target(slot_infos, current_info, delta_info, excluded)
-    matches = slot_infos.select { reconcile_provisional_match?(it, current_info, delta_info, excluded) }
-    return matches.first&.dig(:ref) if matches.size <= 1
-
-    unique_exact_named_ref(matches, normalized_tool_token(delta_info[:name]) || normalized_tool_token(current_info[:name]))
-  end
-
-  def self.reconcile_provisional_match?(info, current_info, delta_info, excluded)
-    info[:provisional] && !info[:indexed] && non_blank_string?(info[:arguments]) &&
-      excluded.exclude?(info[:ref]) && reconcile_compatible_target?(info, current_info, delta_info)
-  end
-
-  def self.unique_exact_named_ref(matches, name)
-    exact = name ? matches.select { exact_tool_name?(it[:name], name) } : []
-    exact.first[:ref] if exact.size == 1
-  end
-
   def self.reconcile_compatible_target?(target_info, current_info, delta_info)
     target_info[:ref] != current_info[:ref] &&
       compatible_tool_name?(target_info[:name], current_info[:name]) &&
@@ -346,15 +286,16 @@ module Llm::OpenRouterServerToolsPatch
       continuable_slot_args?(target_info[:arguments], delta_info[:arguments])
   end
 
-  def self.reserve_event_tool_slots(items, slots:, by_index:, by_id:, active_index: nil)
-    state = { acc: { indexed: Set.new, exact: Set.new, by_pos: {}, reconcile_by_pos: {} },
-              claimed: Set.new, indexed_pos: [], first_pos: first_event_key_positions(items),
-              slots: slots, info_by_ref: slots.index_by { it[:ref] }, active_index: active_index }
-    reserve_indexed_event_slots!(items, state, by_index)
-    reserve_id_event_slots!(items, state, by_id)
-    reserve_reconcile_event_slots!(state, mode: :known_id)
-    reserve_provisional_and_reconcile!(items, state)
-    state[:acc]
+  def self.reserve_event_tool_slots(items, **) = Llm::OpenRouterStreamToolMatcher.reserve(items, **)
+  def self.deferred_provisional_reconciliations(slot_infos) = Llm::OpenRouterStreamToolMatcher.deferred_reconciliations(slot_infos)
+  def self.unresolved_provisional_contention?(slot_infos) = Llm::OpenRouterStreamToolMatcher.unresolved_contention?(slot_infos)
+
+  def self.register_stream_end_callback!(&callback)
+    meta = Thread.current[STREAM_STACK_KEY]&.last
+    return false unless meta && callback
+
+    meta[:on_stream_end] << callback
+    true
   end
 
   def self.first_event_key_positions(items)
@@ -379,105 +320,6 @@ module Llm::OpenRouterServerToolsPatch
 
   def self.duplicate_event_pos?(item, pos, first_pos)
     (key = event_entry_key(item)) && first_pos[key] != pos
-  end
-
-  def self.reserve_indexed_event_slots!(items, state, by_index)
-    items.each_with_index do |item, pos|
-      idx = tool_entry_field(item, :index)
-      next if idx.nil? || duplicate_event_pos?(item, pos, state[:first_pos])
-
-      id = normalized_tool_token(tool_entry_field(item, :id))
-      next unless (ref = by_index.call(idx, id))
-
-      state[:acc][:indexed] << ref
-      state[:acc][:exact] << ref
-      state[:claimed] << pos
-      state[:indexed_pos] << [pos, idx, event_delta_info(item, idx, id)]
-    end
-  end
-
-  def self.claim_reconciled_slot!(state, pos, target_ref)
-    state[:acc][:indexed] << target_ref
-    state[:acc][:exact] << target_ref
-    state[:acc][:reconcile_by_pos][pos] = target_ref
-  end
-
-  def self.reserve_id_event_slots!(items, state, by_id)
-    items.each_with_index do |item, pos|
-      next unless tool_entry_field(item, :index).nil?
-      next if duplicate_event_pos?(item, pos, state[:first_pos])
-
-      id = normalized_tool_token(tool_entry_field(item, :id))
-      next unless id && (ref = by_id.call(id))
-      next if state[:acc][:indexed].include?(ref)
-
-      state[:acc][:exact] << ref
-      state[:claimed] << pos
-    end
-  end
-
-  def self.reserve_reconcile_event_slots!(state, mode:)
-    return unless state[:active_index]
-
-    loop do
-      break unless reserve_one_reconcile!(state, mode: mode)
-    end
-  end
-
-  def self.reserve_provisional_and_reconcile!(items, state)
-    loop do
-      progressed = reserve_named_event_slots!(items, state)
-      progressed = true if reserve_provisional_event_slots!(items, state)
-      next if progressed
-      break unless state[:active_index] && reserve_one_reconcile!(state, mode: :provisional)
-    end
-  end
-
-  def self.reserve_one_reconcile!(state, mode:)
-    state[:indexed_pos].each do |pos, idx, info|
-      next if state[:acc][:reconcile_by_pos].key?(pos)
-
-      cur_info = state[:info_by_ref][state[:active_index].call(idx)]
-      next unless cur_info
-
-      target_ref = reconcile_target_for_slot(state[:slots], cur_info, info, state[:acc][:exact], mode: mode)
-      next unless target_ref
-
-      claim_reconciled_slot!(state, pos, target_ref)
-      return true
-    end
-    false
-  end
-
-  def self.reserve_named_event_slots!(items, state)
-    reserve_unclaimed_event_slots!(items, state) do |info, reserved|
-      unique_named_slot_ref(state[:slots], info, reserved) if info[:name]
-    end
-  end
-
-  def self.reserve_provisional_event_slots!(items, state)
-    reserve_unclaimed_event_slots!(items, state) do |info, reserved|
-      unique_provisional_slot_ref(state[:slots], info, reserved) if info[:id]
-    end
-  end
-
-  def self.reserve_unclaimed_event_slots!(items, state)
-    any_progressed = false
-    loop do
-      progressed = false
-      items.each_with_index do |item, pos|
-        next if state[:claimed].include?(pos) || duplicate_event_pos?(item, pos, state[:first_pos])
-        next unless (ref = yield(event_delta_info(item), state[:acc][:exact]))
-
-        state[:acc][:exact] << ref
-        state[:acc][:by_pos][pos] = ref
-        state[:claimed] << pos
-        progressed = true
-        any_progressed = true
-      end
-      break unless progressed
-    end
-    any_progressed
   end
 
   def self.pick_blank_id_slot(available, latest:, &)
@@ -516,6 +358,7 @@ module Llm::OpenRouterServerToolsPatch
       refusal: stripped_string_presence(info[:refusal]),
       tool_call_names: normalized_stop_tool_names(info[:tool_call_names], calls).presence,
       tool_calls: calls.presence,
+      ambiguous_tool_calls: (true if info[:ambiguous_tool_calls]),
       content: stripped_string_presence(info[:content])
     }.compact
   end
@@ -585,13 +428,18 @@ module Llm::OpenRouterServerToolsPatch
 
   def stream_response(connection, payload, additional_headers = {}, &)
     stack = (Thread.current[STREAM_STACK_KEY] ||= [])
-    meta = { finish_reasons: [], refusal: +'', content: +'', stream_tool_calls: [], stream_tool_calls_by_index: {} }
+    meta = fresh_stream_meta
     stack.push(meta)
-    attach_stream_stop_info!(super, meta)
+    completed = false
+    message = attach_stream_stop_info!(super, meta)
+    completed = true
+    notify_stream_end!(meta, completed: true)
+    message
   rescue JSON::ParserError => e
     attach_stream_stop_info!(e, meta, include_content: true)
     raise
   ensure
+    notify_stream_end!(meta, completed: false) unless completed
     stack&.pop
     Thread.current[STREAM_STACK_KEY] = nil if stack&.empty?
   end
@@ -637,6 +485,20 @@ module Llm::OpenRouterServerToolsPatch
     ].compact
   end
 
+  def fresh_stream_meta
+    { finish_reasons: [], refusal: +'', content: +'', stream_tool_calls: [], stream_tool_calls_by_index: {}, on_stream_end: [] }
+  end
+
+  def notify_stream_end!(meta, completed:)
+    return if meta[:on_stream_end].empty?
+
+    payload = { completed: completed, finish_reasons: patch.normalize_finish_reasons(meta[:finish_reasons]) || [],
+                refusal: patch.stripped_string_presence(meta[:refusal]), ambiguous_tool_calls: ambiguous_stream_tool_calls?(meta) }
+    meta[:on_stream_end].each { |callback| callback.call(payload) }
+  ensure
+    meta[:on_stream_end].clear
+  end
+
   def capture_stream_tool_calls!(meta, raw_calls)
     entries = Array(raw_calls).grep(Hash)
     slots = meta[:stream_tool_calls]
@@ -644,6 +506,23 @@ module Llm::OpenRouterServerToolsPatch
     reserved = reserved_stream_tool_oids(entries, slots, active_by_index)
     seen = patch.event_seen_state(reserved, track_keys: :keys)
     entries.each_with_index { |entry, pos| record_stream_tool_entry!(slots, active_by_index, patch.item_seen_state(seen, reserved, pos), entry) }
+    reconcile_deferred_stream_slots!(slots)
+  end
+
+  def reconcile_deferred_stream_slots!(slots)
+    pairs = patch.deferred_provisional_reconciliations(slots.map { stream_slot_info(it) })
+    return if pairs.empty?
+
+    by_oid = slots.index_by(&:object_id)
+    pairs.each { |rec_oid, don_oid| absorb_deferred_stream_slot!(slots, by_oid[rec_oid], by_oid[don_oid]) }
+  end
+
+  def absorb_deferred_stream_slot!(slots, recipient, donor)
+    return unless recipient && donor
+
+    slots.delete_if { it.equal?(donor) }
+    recipient[:name] ||= donor[:name]
+    recipient[:arguments] << donor[:arguments] if donor[:arguments].is_a?(String) && !donor[:arguments].empty?
   end
 
   def reserved_stream_tool_oids(entries, slots, active_by_index)
@@ -776,13 +655,18 @@ module Llm::OpenRouterServerToolsPatch
   def switched_stream_tool_name?(current_name, name) = name.present? && current_name.present? && current_name != name
 
   def attach_stream_stop_info!(target, meta, include_content: false)
-    Llm::OpenRouterServerToolsPatch.attach_stop_info!(
+    patch.attach_stop_info!(
       target,
       finish_reasons: meta[:finish_reasons],
       refusal: meta[:refusal],
       tool_calls: include_content ? [] : meta[:stream_tool_calls],
+      ambiguous_tool_calls: !include_content && ambiguous_stream_tool_calls?(meta),
       content: include_content ? meta[:content] : nil
     )
+  end
+
+  def ambiguous_stream_tool_calls?(meta)
+    patch.unresolved_provisional_contention?(meta[:stream_tool_calls].map { stream_slot_info(it) })
   end
 
   def attach_stream_tool_deltas!(chunk, data)
@@ -811,11 +695,15 @@ module Llm::OpenRouterServerToolsPatch
     choice = Array(data['choices']).first
     choice_hash = choice.is_a?(Hash) ? choice : {}
     delta = choice_hash['delta'].is_a?(Hash) ? choice_hash['delta'] : {}
-    status = {
-      finish_reasons: choice_finish_reasons(choice_hash, delta).filter_map { |r| r.to_s.strip.downcase.presence }.uniq,
-      refusal: delta['refusal'].is_a?(String) ? delta['refusal'].strip.presence : nil
+    chunk.instance_variable_set(STREAM_CHUNK_STATUS_IVAR, build_stream_chunk_status(choice_hash, delta))
+  end
+
+  def build_stream_chunk_status(choice_hash, delta)
+    {
+      finish_reasons: patch.normalize_finish_reasons(choice_finish_reasons(choice_hash, delta)) || [],
+      refusal: patch.stripped_string_presence(delta['refusal']),
+      stream_managed: !Thread.current[STREAM_STACK_KEY].nil?
     }
-    chunk.instance_variable_set(STREAM_CHUNK_STATUS_IVAR, status)
   end
 
   def attach_sync_stop_info!(message, response, include_content: false)

@@ -23,6 +23,8 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
 
   class << self
     def batch_violation_error(assistant_msg)
+      return DUPLICATE_ID_BATCH_ERROR if ambiguous_tool_calls?(assistant_msg)
+
       slots = assistant_tool_slots(assistant_msg)
       return if slots.size <= 1
 
@@ -37,6 +39,10 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
       return DUPLICATE_BATCH_ERROR if names.count(TOOL_NAME) > 1
 
       nil
+    end
+
+    def ambiguous_tool_calls?(assistant_msg)
+      assistant_msg && Llm::OpenRouterServerToolsPatch.provider_stop_info(assistant_msg)[:ambiguous_tool_calls] == true
     end
 
     def duplicate_id_violation_error(slots)

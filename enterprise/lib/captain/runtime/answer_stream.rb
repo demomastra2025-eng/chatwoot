@@ -3,7 +3,7 @@
 # Streams assistant answer deltas for reply suggestions to listeners (see Captain::ReplySuggestion::DraftStream).
 module Captain::Runtime::AnswerStream
   EVENT = :answer_delta
-  CLEAN_TOOL_FINISH_REASONS = %w[tool_calls stop].freeze
+  CLEAN_TOOL_FINISH_REASONS = %w[tool_calls stop tool_use end_turn function_call completed].freeze
 
   class << self
     def enabled?(wrapper)
@@ -24,24 +24,53 @@ module Captain::Runtime::AnswerStream
     private
 
     def fresh_stream_state(schema, tool_transport: false)
-      { schema: schema, tool_transport: tool_transport, tracker: ToolTracker.new, buffered: [], suppressed: false }
+      { schema: schema, tool_transport: tool_transport, tracker: ToolTracker.new,
+        buffered: [], suppressed: false, finish_reasons: [], end_hook_registered: false }
     end
 
     def process_chunk(chunk, state, emit)
       if (status = Llm::OpenRouterServerToolsPatch.stream_chunk_status(chunk))
         process_status_aware_chunk(chunk, status, state, emit)
-      elsif (piece = extract_chunk_piece(chunk, state)) && non_empty_string?(piece)
-        emit.call(piece)
+      else
+        process_legacy_chunk(chunk, state, emit)
       end
     end
 
+    def process_legacy_chunk(chunk, state, emit)
+      piece = extract_chunk_piece(chunk, state)
+      emit.call(piece) if non_empty_string?(piece)
+    end
+
     def process_status_aware_chunk(chunk, status, state, emit)
+      managed = register_managed_stream!(status, state, emit)
       finish_reasons = Array(status[:finish_reasons])
+      state[:finish_reasons].concat(finish_reasons)
       refused?(status, finish_reasons) ? suppress_buffered_final!(state) : emit_or_buffer_chunk(chunk, state, emit)
-      flush_terminal!(state, finish_reasons, emit) if finish_reasons.any?
+      flush_terminal!(state, state[:finish_reasons].uniq, emit) if !managed && finish_reasons.any?
+    end
+
+    def register_managed_stream!(status, state, emit)
+      return false unless status[:stream_managed]
+      return true if state[:end_hook_registered]
+
+      registered = Llm::OpenRouterServerToolsPatch.register_stream_end_callback! { |end_status| safe_finish_stream!(state, end_status, emit) }
+      state[:end_hook_registered] = registered
+    end
+
+    def safe_finish_stream!(state, end_status, emit)
+      finish_managed_stream!(state, end_status, emit)
+    rescue StandardError => e
+      Rails.logger.warn("[Captain::Runtime] answer stream end failed: #{e.class}")
+    end
+
+    def finish_managed_stream!(state, end_status, emit)
+      reasons = (state[:finish_reasons] + Array(end_status[:finish_reasons])).uniq
+      suppress_buffered_final!(state) if !end_status[:completed] || end_status[:ambiguous_tool_calls] || refused?(end_status, reasons)
+      flush_terminal!(state, reasons, emit)
     end
 
     def refused?(status, reasons) = status[:refusal].present? || reasons.intersect?(Llm::StructuredOutputPolicy::CONTENT_FILTER_FINISH_REASONS)
+    def clean_finish_reasons?(reasons) = reasons.any? && reasons.all? { CLEAN_TOOL_FINISH_REASONS.include?(it) }
     def raw_text_blocked?(state) = state[:tool_transport] || state[:tracker].any_tool_seen? || state[:suppressed]
 
     def emit_or_buffer_chunk(chunk, state, emit)
@@ -59,7 +88,7 @@ module Captain::Runtime::AnswerStream
     end
 
     def flushable_final_pieces(state, finish_reasons)
-      return [] if state[:suppressed] || state[:tracker].final_conflict? || !finish_reasons.intersect?(CLEAN_TOOL_FINISH_REASONS)
+      return [] if state[:suppressed] || state[:tracker].final_conflict? || !clean_finish_reasons?(finish_reasons)
 
       pieces = resolved_final_pieces(state)
       return [] if pieces.empty?

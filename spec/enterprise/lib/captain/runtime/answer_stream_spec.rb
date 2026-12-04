@@ -539,5 +539,105 @@ RSpec.describe Captain::Runtime::AnswerStream do
         expect(calls).to be_empty
       end
     end
+
+    it 'defers contended anonymous JSON in ToolTracker until late args disambiguate and flags unresolved contention (R15 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+      ev3_orders = [
+        [{ index: 0, id: 'task_a', name: nil, arguments: '' }, { index: nil, id: 'task_b', name: nil, arguments: '' }],
+        [{ index: nil, id: 'task_b', name: nil, arguments: '' }, { index: 0, id: 'task_a', name: nil, arguments: '' }]
+      ]
+      ev3_orders.each do |order|
+        tracker = described_class::ToolTracker.new
+        tracker.extract_piece(delta_chunk.call([{ index: nil, id: '', name: 'create_task', arguments: '{"title":"action-zero"}' }]),
+                              on_suppress: -> {})
+        tracker.extract_piece(delta_chunk.call([{ index: 0, id: '', name: 'create_task', arguments: '' }]), on_suppress: -> {})
+        tracker.extract_piece(delta_chunk.call(order), on_suppress: -> {})
+        tracker.extract_piece(delta_chunk.call([{ index: nil, id: 'task_b', name: 'create_task', arguments: '{"title":"action-one"}' }]),
+                              on_suppress: -> {})
+        by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = tracker.instance_variable_get(:@args_by_key)[k] }
+        expect(by_id).to eq('task_a' => '{"title":"action-zero"}', 'task_b' => '{"title":"action-one"}')
+        expect(tracker.final_conflict?).to be(false)
+      end
+
+      unresolved = described_class::ToolTracker.new
+      unresolved.extract_piece(delta_chunk.call([{ index: nil, id: '', name: 'create_task', arguments: '{"title":"action-zero"}' }]),
+                               on_suppress: -> {})
+      unresolved.extract_piece(delta_chunk.call([{ index: 0, id: '', name: 'create_task', arguments: '' }]), on_suppress: -> {})
+      unresolved.extract_piece(delta_chunk.call(ev3_orders.first), on_suppress: -> {})
+      expect(unresolved.final_conflict?).to be(true)
+    end
+
+    it 'blocks deferred preview on combined non-clean finish reasons or trailing refusal/error in managed stream (R15 MEDIUM 1)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: [], refusal: nil, stream_managed: false|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        status = { finish_reasons: finish_reasons, refusal: refusal, stream_managed: stream_managed }
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR, status)
+        chunk
+      end
+
+      [%w[tool_calls length], %w[tool_calls error], %w[tool_calls content_filter]].each do |reasons|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: 'final_1', name: 'submit_final_response', arguments: '{"response":"Hi"}' }]))
+        consume.call(status_chunk.call(finish_reasons: reasons))
+        expect(calls).to be_empty
+      end
+
+      [true, false].each do |abort_with_error|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        meta = { finish_reasons: [], refusal: nil, on_stream_end: [], stream_tool_calls: [], stream_tool_calls_by_index: {},
+                 stream_tool_calls_by_id: {}, last_stream_tool_call: nil }
+        Thread.current[Llm::OpenRouterServerToolsPatch::STREAM_STACK_KEY] = [meta]
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: 'final_1', name: 'submit_final_response', arguments: '{"response":"SECRET"}' }],
+                                       stream_managed: true))
+        consume.call(status_chunk.call(finish_reasons: ['tool_calls'], stream_managed: true))
+        expect(calls).to be_empty
+        consume.call(status_chunk.call(finish_reasons: ['content_filter'], refusal: 'blocked', stream_managed: true)) unless abort_with_error
+        meta[:on_stream_end].each { |cb| cb.call(completed: !abort_with_error, finish_reasons: ['tool_calls']) }
+        expect(calls).to be_empty
+      ensure
+        Thread.current[Llm::OpenRouterServerToolsPatch::STREAM_STACK_KEY] = nil
+      end
+    end
+
+    it 'blocks suppressed accumulated JSON on legacy non-status-aware Chunk#tool_calls conflicts (R15 MEDIUM 2)' do
+      tc = ->(id:, name:, args:) { RubyLLM::ToolCall.new(id: id, name: name, arguments: args) }
+      mk = ->(tool_calls: nil, content: nil) { RubyLLM::Chunk.new(role: :assistant, content: content, tool_calls: tool_calls) }
+
+      conflict_streams = [
+        [mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: nil, args: '{"response":"leak"}') }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: ''),
+                               'search_1' => tc.call(id: 'search_1', name: 'search_slots', args: '{}') })],
+        [mk.call(tool_calls: { 'search_1' => tc.call(id: 'search_1', name: 'search_slots', args: '{}') }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: nil, args: '{"response":"leak"}') }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: '') })],
+        [mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: nil, args: '{"response":"one"}'),
+                               'final_2' => tc.call(id: 'final_2', name: nil, args: '{"response":"two"}') }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: ''),
+                               'final_2' => tc.call(id: 'final_2', name: 'submit_final_response', args: '') })]
+      ]
+      conflict_streams.each do |chunks|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper)
+        chunks.each { |c| consume.call(c) }
+        expect(calls).to be_empty
+      end
+
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+      consume = described_class.consumer('Диана', wrapper)
+      consume.call(mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: nil, args: '{"response":"ok"}') }))
+      consume.call(mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: '') }))
+      expect(calls).to eq(['{"response":"ok"}'])
+    end
   end
 end
