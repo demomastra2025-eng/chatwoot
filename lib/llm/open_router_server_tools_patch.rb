@@ -10,6 +10,91 @@ module Llm::OpenRouterServerToolsPatch
   STREAM_TOOL_DELTAS_IVAR = :@onelink_stream_tool_deltas
   STREAM_CHUNK_STATUS_IVAR = :@onelink_stream_chunk_status
 
+  module StreamAccumulatorPatch
+    private
+
+    def handle_chunk_content(chunk)
+      deltas = Llm::OpenRouterServerToolsPatch.stream_tool_deltas(chunk)
+      return accumulate_indexed_tool_deltas(deltas) if deltas.is_a?(Array) && deltas.any?
+
+      super
+    end
+
+    def accumulate_indexed_tool_deltas(deltas)
+      @tool_calls_by_index ||= {}
+      seen_slots = Set.new
+      deltas.each { |delta| accumulate_indexed_tool_delta(delta, seen_slots) }
+    end
+
+    def accumulate_indexed_tool_delta(delta, seen_slots)
+      duplicate_in_event = duplicate_event_slot?(delta, seen_slots)
+      existing = duplicate_in_event ? nil : resolve_indexed_tool_call(delta)
+      if existing && continuation_tool_delta?(existing, delta)
+        append_indexed_tool_delta(existing, delta)
+      else
+        start_indexed_tool_call(delta)
+      end
+    end
+
+    def duplicate_event_slot?(delta, seen_slots)
+      key = delta_event_slot_key(delta)
+      key ? !seen_slots.add?(key) : false
+    end
+
+    def delta_event_slot_key(delta)
+      return [:index, delta[:index]] unless delta[:index].nil?
+
+      id = delta[:id].to_s.strip.presence
+      [:id, id] if id
+    end
+
+    def resolve_indexed_tool_call(delta)
+      return @tool_calls_by_index[delta[:index]] unless delta[:index].nil?
+
+      id = delta[:id].to_s.strip.presence
+      id ? @tool_calls[id] : @tool_calls[@latest_tool_call_id]
+    end
+
+    def continuation_tool_delta?(existing, delta)
+      id = delta[:id].to_s.strip.presence
+      name = delta[:name].to_s.strip.presence
+      (id.nil? || existing.id == id) && (name.nil? || existing.name.blank? || existing.name == name)
+    end
+
+    def append_indexed_tool_delta(existing, delta)
+      target = fill_missing_tool_name(existing, delta)
+      fragment = delta[:arguments]
+      target.arguments << fragment if fragment.is_a?(String) && !fragment.empty?
+      sig = delta[:thought_signature]
+      target.thought_signature = sig if sig && target.thought_signature.nil?
+    end
+
+    def fill_missing_tool_name(existing, delta)
+      name = delta[:name].to_s.strip.presence
+      return existing unless name.present? && existing.name.blank?
+
+      updated = RubyLLM::ToolCall.new(
+        id: existing.id, name: name, arguments: existing.arguments, thought_signature: existing.thought_signature
+      )
+      @tool_calls[existing.id] = updated
+      @tool_calls_by_index[delta[:index]] = updated unless delta[:index].nil?
+      updated
+    end
+
+    def start_indexed_tool_call(delta)
+      tool_call_id = delta[:id].to_s.strip.presence || SecureRandom.uuid
+      args = delta[:arguments]
+      buffer = args.is_a?(String) && !args.empty? ? +args : +''
+      tc = RubyLLM::ToolCall.new(
+        id: tool_call_id, name: delta[:name].to_s.strip.presence,
+        arguments: buffer, thought_signature: delta[:thought_signature]
+      )
+      @tool_calls[tool_call_id] = tc
+      @tool_calls_by_index[delta[:index]] = tc unless delta[:index].nil?
+      @latest_tool_call_id = tool_call_id
+    end
+  end
+
   def self.provider_stop_info(message)
     return {} unless message.instance_variable_defined?(MESSAGE_STOP_INFO_IVAR)
 
@@ -117,10 +202,7 @@ module Llm::OpenRouterServerToolsPatch
 
   def stream_response(connection, payload, additional_headers = {}, &)
     stack = (Thread.current[STREAM_STACK_KEY] ||= [])
-    meta = {
-      finish_reasons: [], refusal: +'', content: +'',
-      stream_tool_calls: [], stream_tool_calls_by_index: {}, latest_stream_tool_call_id: nil
-    }
+    meta = { finish_reasons: [], refusal: +'', content: +'', stream_tool_calls: [], stream_tool_calls_by_index: {} }
     stack.push(meta)
     attach_stream_stop_info!(super, meta)
   rescue JSON::ParserError => e
@@ -132,10 +214,8 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   def build_chunk(data)
-    meta = Thread.current[STREAM_STACK_KEY]&.last
-    chunk_data = sanitize_stream_tool_continuations(data, meta)
     capture_stream_stop_info!(data)
-    chunk = super(chunk_data)
+    chunk = super
     attach_stream_tool_deltas!(chunk, data)
     attach_stream_chunk_status!(chunk, data)
     chunk
@@ -150,56 +230,6 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   private
-
-  def sanitize_stream_tool_continuations(data, meta)
-    choice, delta, raw_calls = stream_delta_tool_calls(data)
-    return data unless meta && raw_calls
-
-    sanitized_calls = raw_calls.map { |entry| continuation_stream_tool_entry?(meta, entry) ? strip_continuation_identity(entry) : entry }
-    return data if sanitized_calls == raw_calls
-
-    clone_chunk_with_tool_calls(data, choice, delta, sanitized_calls)
-  end
-
-  def stream_delta_tool_calls(data)
-    choice = data.is_a?(Hash) ? Array(data['choices']).first : nil
-    delta = choice.is_a?(Hash) ? choice['delta'] : nil
-    raw_calls = delta.is_a?(Hash) ? delta['tool_calls'] : nil
-    raw_calls.is_a?(Array) && raw_calls.any? ? [choice, delta, raw_calls] : nil
-  end
-
-  def continuation_stream_tool_entry?(meta, entry)
-    return false unless entry.is_a?(Hash)
-
-    id = entry['id'].to_s.strip.presence
-    return false if id.blank? || id != meta[:latest_stream_tool_call_id]
-
-    current = active_stream_slot(meta, entry['index'])
-    continuation_slot_match?(current, id, entry.dig('function', 'name').to_s.strip.presence)
-  end
-
-  def active_stream_slot(meta, index)
-    index.nil? ? meta[:stream_tool_calls].last : meta[:stream_tool_calls_by_index][index]
-  end
-
-  def continuation_slot_match?(current, id, name)
-    return false unless current && current[:id] == id && current[:name].present?
-
-    name.blank? || current[:name] == name
-  end
-
-  def strip_continuation_identity(entry)
-    cleaned = entry.dup
-    cleaned.delete('id')
-    cleaned['function'] = cleaned['function'].except('name') if cleaned['function'].is_a?(Hash)
-    cleaned
-  end
-
-  def clone_chunk_with_tool_calls(data, choice, delta, sanitized_calls)
-    new_choices = data['choices'].dup
-    new_choices[0] = choice.merge('delta' => delta.merge('tool_calls' => sanitized_calls))
-    data.merge('choices' => new_choices)
-  end
 
   def capture_stream_stop_info!(data)
     meta = Thread.current[STREAM_STACK_KEY]&.last
@@ -228,38 +258,63 @@ module Llm::OpenRouterServerToolsPatch
   def capture_stream_tool_calls!(meta, raw_calls)
     slots = meta[:stream_tool_calls]
     active_by_index = meta[:stream_tool_calls_by_index]
+    seen_in_event = Set.new
 
     Array(raw_calls).grep(Hash).each do |entry|
-      id = entry['id'].to_s.strip.presence
-      name = entry.dig('function', 'name').to_s.strip.presence
-      slot = resolve_stream_tool_slot(slots, active_by_index, index: entry['index'], id: id, name: name)
-      slot[:id] ||= id
-      slot[:name] ||= name
-      meta[:latest_stream_tool_call_id] = slot[:id] if id.present? && slot[:id].present?
+      record_stream_tool_entry!(slots, active_by_index, seen_in_event, entry)
     end
   end
 
-  def resolve_stream_tool_slot(slots, active_by_index, index:, id:, name:)
-    current = index.nil? ? slots.last : active_by_index[index]
-    return current if current && !new_stream_tool_slot?(current, index: index, id: id, name: name)
+  def record_stream_tool_entry!(slots, active_by_index, seen_in_event, entry)
+    index = entry['index']
+    id = entry['id'].to_s.strip.presence
+    name = entry.dig('function', 'name').to_s.strip.presence
+    duplicate = duplicate_raw_event_entry?(seen_in_event, index, id)
+    slot = resolve_stream_tool_slot(slots, active_by_index, { index: index, id: id, name: name, force_new: duplicate })
+    slot[:id] ||= id
+    slot[:name] ||= name
+  end
 
-    slot = { index: index, id: carried_stream_tool_id(current, id, name), name: name }
+  def duplicate_raw_event_entry?(seen_in_event, index, id)
+    key = raw_event_entry_key(index, id)
+    key ? !seen_in_event.add?(key) : false
+  end
+
+  def raw_event_entry_key(index, id)
+    return [:index, index] unless index.nil?
+
+    [:id, id] if id
+  end
+
+  def resolve_stream_tool_slot(slots, active_by_index, attrs)
+    index = attrs[:index]
+    current = index.nil? ? slots.last : active_by_index[index]
+    return current if reuse_stream_tool_slot?(current, attrs)
+
+    slot = { index: index, id: carried_stream_tool_id(current, attrs), name: carried_stream_tool_name(current, attrs) }
     slots << slot
     active_by_index[index] = slot unless index.nil?
     slot
   end
 
-  def carried_stream_tool_id(current, id, name)
-    return id if id.present?
-    return current[:id] if current && switched_stream_tool_name?(current[:name], name)
+  def reuse_stream_tool_slot?(current, attrs)
+    current && !attrs[:force_new] && !new_stream_tool_slot?(current, attrs)
+  end
+
+  def carried_stream_tool_name(current, attrs)
+    attrs[:name] || (current[:name] if attrs[:force_new] && current)
+  end
+
+  def carried_stream_tool_id(current, attrs)
+    return attrs[:id] if attrs[:id].present?
+    return current[:id] if current && (attrs[:force_new] || switched_stream_tool_name?(current[:name], attrs[:name]))
 
     nil
   end
 
-  def new_stream_tool_slot?(current, index:, id:, name:)
-    return true if distinct_stream_tool_id?(current[:id], index: index, id: id)
-
-    switched_stream_tool_name?(current[:name], name)
+  def new_stream_tool_slot?(current, attrs)
+    distinct_stream_tool_id?(current[:id], index: attrs[:index], id: attrs[:id]) ||
+      switched_stream_tool_name?(current[:name], attrs[:name])
   end
 
   def distinct_stream_tool_id?(current_id, index:, id:)
@@ -288,15 +343,18 @@ module Llm::OpenRouterServerToolsPatch
     raw_calls = Array(data.dig('choices', 0, 'delta', 'tool_calls')).grep(Hash)
     return if raw_calls.empty?
 
-    deltas = raw_calls.map do |entry|
-      {
-        index: entry['index'],
-        id: entry['id'],
-        name: entry.dig('function', 'name'),
-        arguments: entry.dig('function', 'arguments')
-      }
-    end
+    deltas = raw_calls.map { |entry| build_stream_tool_delta(entry) }
     chunk.instance_variable_set(STREAM_TOOL_DELTAS_IVAR, deltas)
+  end
+
+  def build_stream_tool_delta(entry)
+    {
+      index: entry['index'],
+      id: entry['id'],
+      name: entry.dig('function', 'name'),
+      arguments: entry.dig('function', 'arguments'),
+      thought_signature: (extract_tool_call_thought_signature(entry) if respond_to?(:extract_tool_call_thought_signature, true))
+    }
   end
 
   def attach_stream_chunk_status!(chunk, data)
@@ -353,3 +411,4 @@ module Llm::OpenRouterServerToolsPatch
 end
 
 RubyLLM::Providers::OpenRouter.prepend(Llm::OpenRouterServerToolsPatch) if defined?(RubyLLM::Providers::OpenRouter)
+RubyLLM::StreamAccumulator.prepend(Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch) if defined?(RubyLLM::StreamAccumulator)

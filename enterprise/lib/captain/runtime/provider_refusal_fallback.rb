@@ -37,8 +37,9 @@ class Captain::Runtime::ProviderRefusalFallback
         return false
       end
 
+      prior_excluded = excluded_tool_call_ids_in_history(context&.dig(:conversation_history))
       extracted = Captain::Runtime::MessageExtractor.extract_messages(old_chat, session[:current_agent], preserve_in_memory_content: true)
-      cleaned = drop_trailing_assistant_messages(sanitize_tool_history(strip_vendor_thinking(extracted)))
+      cleaned = drop_trailing_assistant_messages(sanitize_tool_history(strip_vendor_thinking(extracted), extra_excluded: prior_excluded))
       unless cleaned.any? { |msg| hash_field(msg, :role) == 'tool' }
         sanitize_existing_history!(context)
         return false
@@ -67,8 +68,7 @@ class Captain::Runtime::ProviderRefusalFallback
     private
 
     def model_fallbacks_allowed?(session)
-      runtime_prefs = session[:context_wrapper]&.context&.dig(:state, :captain_runtime) || {}
-      Llm::OpenRouterRoutingProfile.model_fallbacks_allowed?(account: session[:account], runtime_preferences: runtime_prefs)
+      Llm::OpenRouterRoutingProfile.model_fallbacks_allowed?(account: session[:account], runtime_preferences: runtime_prefs_for(session))
     end
 
     def eligible_candidate?(candidate, current_model:, current_vendor:, session:)
@@ -80,10 +80,11 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def provider_only_compatible?(candidate, session)
-      runtime_prefs = session[:context_wrapper]&.context&.dig(:state, :captain_runtime) || {}
-      only = Llm::OpenRouterRoutingProfile.explicit_provider_only(account: session[:account], runtime_preferences: runtime_prefs)
+      only = Llm::OpenRouterRoutingProfile.explicit_provider_only(account: session[:account], runtime_preferences: runtime_prefs_for(session))
       Llm::OpenRouterRoutingProfile.provider_only_compatible_with_model?(candidate, only)
     end
+
+    def runtime_prefs_for(session) = session[:context_wrapper]&.context&.dig(:state, :captain_runtime) || {}
 
     def supported_for_session?(candidate, session)
       agent = session[:current_agent]
@@ -108,9 +109,7 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def drop_trailing_assistant_messages(messages)
-      result = Array(messages).dup
-      result.pop while result.last.is_a?(Hash) && hash_field(result.last, :role) == 'assistant'
-      result
+      Array(messages).dup.tap { |res| res.pop while res.last.is_a?(Hash) && hash_field(res.last, :role) == 'assistant' }
     end
 
     def tool_messages_added?(chat, initial_count)
@@ -135,22 +134,28 @@ class Captain::Runtime::ProviderRefusalFallback
       end
     end
 
-    def sanitize_tool_history(messages)
+    def sanitize_tool_history(messages, extra_excluded: Set.new)
       list = Array(messages)
-      excluded_ids = final_tool_call_ids_in_history(list)
+      excluded_ids = excluded_tool_call_ids_in_history(list) | extra_excluded
       result = []
       index = 0
       index = append_sanitized_history_step(result, list, index, excluded_ids) while index < list.length
       result
     end
 
-    def final_tool_call_ids_in_history(list)
-      list.each_with_object(Set.new) do |msg, ids|
+    def excluded_tool_call_ids_in_history(list)
+      Array(list).each_with_object(Set.new) do |msg, ids|
         next unless msg.is_a?(Hash) && hash_field(msg, :role) == 'assistant'
 
-        assistant_tool_calls(msg).each do |tc|
-          ids << hash_field(tc, :id) if hash_field(tc, :id).present? && hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME
-        end
+        collect_ambiguous_or_final_ids!(assistant_tool_calls(msg), ids)
+      end
+    end
+
+    def collect_ambiguous_or_final_ids!(calls, ids)
+      counts = calls.each_with_object(Hash.new(0)) { |tc, map| map[hash_field(tc, :id)] += 1 if hash_field(tc, :id).present? }
+      calls.each do |tc|
+        id = hash_field(tc, :id)
+        ids << id if id.present? && (counts[id] > 1 || hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME)
       end
     end
 
@@ -207,15 +212,12 @@ class Captain::Runtime::ProviderRefusalFallback
       Llm::MessageFormat.content_empty?(cleaned[:content] || cleaned['content']) ? nil : cleaned
     end
 
-    def replace_tool_calls(message, kept)
-      message.dup.tap { |cleaned| cleaned[cleaned.key?(:tool_calls) ? :tool_calls : 'tool_calls'] = kept }
-    end
+    def replace_tool_calls(message, kept) = message.dup.tap { |c| c[c.key?(:tool_calls) ? :tool_calls : 'tool_calls'] = kept }
 
     def hash_field(hash, key) = (hash[key] || hash[key.to_s]).to_s
 
     def strip_vendor_thinking(messages)
-      keys = VENDOR_THINKING_KEYS + VENDOR_THINKING_KEYS.map(&:to_s)
-      Array(messages).map { |msg| msg.is_a?(Hash) ? msg.except(*keys) : msg }
+      Array(messages).map { |msg| msg.is_a?(Hash) ? msg.except(*VENDOR_THINKING_KEYS, *VENDOR_THINKING_KEYS.map(&:to_s)) : msg }
     end
   end
 end

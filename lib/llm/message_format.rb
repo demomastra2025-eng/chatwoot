@@ -82,15 +82,28 @@ module Llm::MessageFormat
   end
 
   def build_tool_calls(tool_calls)
-    Array(tool_calls).each_with_object({}) do |tool_call, hash|
+    calls = Array(tool_calls)
+    id_counts = tool_call_id_counts(calls)
+    calls.each_with_object({}) do |tool_call, hash|
       tool_call_id = tool_call[:id] || tool_call['id']
-      next unless tool_call_id
+      next unless tool_call_id.present? && id_counts[tool_call_id.to_s] == 1
 
-      hash[tool_call_id] = RubyLLM::ToolCall.new(
-        id: tool_call_id,
-        name: tool_call[:name] || tool_call['name'],
-        arguments: tool_call[:arguments] || tool_call['arguments'] || {}
-      )
+      hash[tool_call_id] = build_single_tool_call(tool_call, tool_call_id)
+    end
+  end
+
+  def build_single_tool_call(tool_call, tool_call_id)
+    RubyLLM::ToolCall.new(
+      id: tool_call_id,
+      name: tool_call[:name] || tool_call['name'],
+      arguments: tool_call[:arguments] || tool_call['arguments'] || {}
+    )
+  end
+
+  def tool_call_id_counts(calls)
+    calls.each_with_object(Hash.new(0)) do |tool_call, counts|
+      tool_call_id = tool_call[:id] || tool_call['id']
+      counts[tool_call_id.to_s] += 1 if tool_call_id.present?
     end
   end
 
@@ -201,7 +214,10 @@ module Llm::MessageFormat
     return add_tool_result_payload(params, message) if role == :tool
     return unless role == :assistant && message_tool_calls(message).present?
 
-    params[:tool_calls] = build_tool_calls(message_tool_calls(message))
+    built = build_tool_calls(message_tool_calls(message))
+    return :invalid if built.empty? && content_empty?(params[:content])
+
+    params[:tool_calls] = built if built.present?
   end
 
   def add_tool_result_payload(params, message)

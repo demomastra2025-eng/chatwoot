@@ -897,5 +897,213 @@ RSpec.describe Captain::Runtime::Runner do
       expect(conflicting.error).to be_present
       expect(sent_models).to eq([deepseek_model])
     end
+
+    it 'drops ambiguous prior history IDs even after a new search executes before Luna fallback (R5 #1)' do
+      [
+        [
+          { role: 'user', content: 'Первый вопрос' },
+          {
+            role: 'assistant',
+            content: nil,
+            tool_calls: [
+              { id: 'shared_old', name: 'submit_final_response', arguments: { response: 'старый финал' } },
+              { id: 'shared_old', name: 'search_slots', arguments: { query: 'old' } }
+            ]
+          },
+          { role: 'tool', tool_call_id: 'shared_old', content: 'СПОРНЫЙ_СТАРЫЙ_ТЕКСТ' }
+        ],
+        [
+          { role: 'user', content: 'Первый вопрос' },
+          {
+            role: 'assistant',
+            content: nil,
+            tool_calls: [
+              { id: 'shared_old', name: 'search_slots', arguments: { query: 'a' } },
+              { id: 'shared_old', name: 'search_slots', arguments: { query: 'b' } }
+            ]
+          },
+          { role: 'tool', tool_call_id: 'shared_old', content: 'СПОРНЫЙ_СТАРЫЙ_ТЕКСТ' }
+        ]
+      ].each do |prior_history|
+        lookup_tool.executions.clear
+        sent = []
+        responses = [
+          openrouter_response(tool_call_body(id: 'new_search_1', name: 'search_slots', arguments: { query: 'fresh' })),
+          openrouter_response(
+            multi_tool_call_body(
+              [{ id: 'c_ref', type: 'function', function: { name: 'submit_final_response', arguments: valid_reply_hash.to_json } }],
+              id: 'ref_after_new', finish_reason: 'content_filter'
+            )
+          ),
+          openrouter_response(text_json_body(valid_reply_hash))
+        ]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+          sent << JSON.parse(req.body)
+          responses.shift
+        end
+
+        result = described_class.new.run(
+          agent, 'Уточните время', context: { conversation_history: prior_history }, llm_context: llm_context, account: account, max_turns: 1
+        )
+
+        expect(result.error).to be_nil
+        expect(lookup_tool.executions).to eq([{ query: 'fresh' }])
+        expect_paired_tool_history(sent.last, ['new_search_1'], forbidden: 'СПОРНЫЙ_СТАРЫЙ_ТЕКСТ')
+      end
+    end
+
+    it 'rejects two duplicate search_slots entries inside the same SSE event before execution (R5 #2)' do
+      same_event_dup_sse = sse_stream(
+        sse_chunk(
+          {
+            role: 'assistant',
+            tool_calls: [
+              { index: 0, id: 'dup_same_evt', type: 'function', function: { name: 'search_slots', arguments: '{"query":"morning"}' } },
+              { index: 0, id: 'dup_same_evt', type: 'function', function: { name: 'search_slots', arguments: '{"query":"afternoon"}' } }
+            ]
+          }
+        ),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      responses = [
+        openrouter_response(same_event_dup_sse, type: 'text/event-stream'),
+        openrouter_response(sse_tool_submit_stream(valid_reply_hash), type: 'text/event-stream')
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+      invalid_events = []
+      repair_events = []
+      result = nil
+      ActiveSupport::Notifications.subscribed(->(*, payload) { invalid_events << payload }, 'llm.schema.invalid') do
+        ActiveSupport::Notifications.subscribed(->(*, payload) { repair_events << payload }, 'llm.schema.repair_requested') do
+          result = described_class.new.run(
+            agent, 'Проверьте слоты', context: { state: { source: 'reply_suggestion' } },
+                                      callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                      llm_context: llm_context, account: account, max_turns: 1
+          )
+        end
+      end
+
+      expect(result.error).to be_nil
+      expect(lookup_tool.executions).to be_empty
+      expect(invalid_events.size).to eq(1)
+      expect(repair_events.size).to eq(1)
+    end
+
+    it 'routes interleaved SSE tool-call fragments by index without swapping or resetting arguments (R5 #3)' do
+      interleaved_no_id_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_a', type: 'function',
+                                                      function: { name: 'search_slots', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 1, id: 'call_b', type: 'function', function: { name: 'search_slots', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, function: { arguments: '{"query":"morning"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      repeated_id_interleaved_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_x', type: 'function',
+                                                      function: { name: 'search_slots', arguments: '{"query":' } }] }),
+        sse_chunk({ tool_calls: [{ index: 1, id: 'call_y', type: 'function',
+                                   function: { name: 'search_slots', arguments: '{"query":"second"}' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: 'call_x', type: 'function',
+                                   function: { name: 'search_slots', arguments: '"first"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+
+      [
+        [interleaved_no_id_sse, [{ query: 'morning' }, {}]],
+        [repeated_id_interleaved_sse, [{ query: 'first' }, { query: 'second' }]]
+      ].each do |tool_sse, expected_execs|
+        lookup_tool.executions.clear
+        responses = [
+          openrouter_response(tool_sse, type: 'text/event-stream'),
+          openrouter_response(sse_tool_submit_stream(valid_reply_hash), type: 'text/event-stream')
+        ]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+        result = described_class.new.run(
+          agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                    callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                    llm_context: llm_context, account: account, max_turns: 1
+        )
+
+        expect(result.error).to be_nil
+        expect(lookup_tool.executions).to eq(expected_execs)
+      end
+    end
+
+    it 'routes interleaved SSE tool-call fragments by index on Luna too (R5 #3)' do
+      luna_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      interleaved_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'luna_a', type: 'function',
+                                                      function: { name: 'search_slots', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 1, id: 'luna_b', type: 'function', function: { name: 'search_slots', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, function: { arguments: '{"query":"morning"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      final_luna_sse = sse_stream(
+        sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+        sse_chunk({}, finish_reason: 'stop')
+      )
+      responses = [
+        openrouter_response(interleaved_sse, type: 'text/event-stream'),
+        openrouter_response(final_luna_sse, type: 'text/event-stream')
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+      result = described_class.new.run(
+        luna_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                       callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                       llm_context: llm_context, account: account, max_turns: 1
+      )
+
+      expect(result.error).to be_nil
+      expect(lookup_tool.executions).to eq([{ query: 'morning' }, {}])
+    end
+
+    it 'does not leak preview text on mixed tool+content delta or length-truncated submit_final_response (R5 #4)' do
+      suggestion_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      clean_suggestion = valid_reply_hash.merge('operator_note' => '')
+      leaked_payload = clean_suggestion.merge('response' => 'ОТКЛОНЁННАЯ_ФРАЗА_ПРЕВЬЮ')
+
+      mixed_with_content_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'c_fin', type: 'function',
+                                                      function: { name: 'submit_final_response', arguments: leaked_payload.to_json } }] }),
+        sse_chunk({ content: 'проверяю', tool_calls: [{ index: 1, id: 'c_biz', type: 'function',
+                                                        function: { name: 'search_slots', arguments: '{"query":"x"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      length_truncated_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'c_len', type: 'function',
+                                                      function: { name: 'submit_final_response',
+                                                                  arguments: '{"response_mode":"reply","response":"ОТКЛОНЁННАЯ_ФРАЗА_ПРЕВЬЮ' } }] }),
+        sse_chunk({}, finish_reason: 'length')
+      )
+
+      [mixed_with_content_sse, length_truncated_sse].each do |bad_sse|
+        lookup_tool.executions.clear
+        preview_pieces = []
+        responses = [
+          openrouter_response(bad_sse, type: 'text/event-stream'),
+          openrouter_response(sse_tool_submit_stream(clean_suggestion), type: 'text/event-stream')
+        ]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+        result = described_class.new.run(
+          suggestion_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                               callbacks: { answer_delta: [->(_a, text, _c) { preview_pieces << text }] },
+                                               llm_context: llm_context, account: account, max_turns: 1
+        )
+
+        expect(result.error).to be_nil
+        expect(lookup_tool.executions).to be_empty
+        expect(preview_pieces.join).not_to include('ОТКЛОНЁННАЯ_ФРАЗА_ПРЕВЬЮ')
+        expect(preview_pieces.join).to include(clean_suggestion['response'])
+      end
+    end
   end
 end

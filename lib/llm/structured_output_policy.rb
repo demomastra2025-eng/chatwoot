@@ -84,6 +84,20 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
       chat.instance_variable_get(CHAT_SCHEMA_IVAR)
     end
 
+    def valid_payload?(schema, payload)
+      return false unless payload.is_a?(Hash)
+
+      normalized = Llm::CaptainResponseContentNormalizer.apply_defaults(schema, payload.with_indifferent_access)
+      ensure_not_structured_provider_refusal!(normalized)
+      return true if schema.blank?
+
+      validate_content!(schema, normalized)
+      validate_semantic_content!(schema, normalized)
+      true
+    rescue InvalidStructuredOutputError, ProviderRefusalError
+      false
+    end
+
     private
 
     def with_attempt_budget(chat, max_attempts:)

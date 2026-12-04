@@ -235,7 +235,7 @@ class Captain::Runtime::Runner
   def answer_stream(session)
     return unless Captain::Runtime::AnswerStream.enabled?(session[:context_wrapper])
 
-    Captain::Runtime::AnswerStream.consumer(session[:current_agent].name, session[:context_wrapper])
+    Captain::Runtime::AnswerStream.consumer(session[:current_agent].name, session[:context_wrapper], schema: session[:current_agent].response_schema)
   end
 
   def chat_request_options(session)
