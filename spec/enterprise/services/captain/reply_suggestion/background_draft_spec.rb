@@ -222,6 +222,8 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
       :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
                          message_templates: [{ 'name' => 'promo_bg', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
     )
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.find_or_create_by!(user: user, inbox: wa_channel.inbox)
     wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
     thread = create(:communication_thread, account: account, contact: conversation.contact)
     create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
@@ -257,5 +259,52 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
     conn = ActiveRecord::Base.connection
     conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"weird": 1e131072}')}::json WHERE id = #{incoming.id}")
     expect { described_class.history_stamp(conversation) }.not_to raise_error
+  end
+
+  it 'invalidates history_stamp when a double-space template name changes category' do
+    wa_channel = create(
+      :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                         message_templates: [{ 'name' => 'promo  v1', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' }]
+    )
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.find_or_create_by!(user: user, inbox: wa_channel.inbox)
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    broadcast = create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                                 content: 'Double-space promo',
+                                 additional_attributes: { 'template_params' => { 'name' => 'promo  v1', 'language' => 'ru' } })
+    described_class.store(record, calendar: described_class.stamp(conversation), last_message_id: broadcast.id)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
+
+    wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+      :message_templates,
+      [{ 'name' => 'promo  v1', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'scopes messages and draft freshness to inboxes visible to a restricted agent' do
+    restricted_inbox = create(:inbox, account: account)
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.where(user: user, inbox: restricted_inbox).delete_all
+    restricted_conv = create(:conversation, account: account, inbox: restricted_inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: restricted_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    cache
+    secret = create(:message, account: account, inbox: restricted_inbox, conversation: restricted_conv,
+                              message_type: :incoming, content: 'Secret inbox message')
+
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).to eq([incoming.id])
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).not_to include(secret.id)
+    expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
   end
 end

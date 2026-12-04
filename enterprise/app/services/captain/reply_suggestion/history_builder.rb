@@ -40,6 +40,23 @@ class Captain::ReplySuggestion::HistoryBuilder
     (boundary <=> [inbound.created_at, inbound.id]) <= 0 && (boundary <=> [human.created_at, human.id]).negative?
   end
 
+  def self.permitted_conversation_ids(conversation, user: nil, account_user: nil, require_user_authorization: false)
+    thread = conversation.communication_thread
+    candidates = if thread
+                   thread.conversations.where(account_id: conversation.account_id)
+                 else
+                   Conversation.where(account_id: conversation.account_id, id: conversation.id)
+                 end
+    Captain::Conversation::ContextMemory.permitted_conversation_ids(
+      candidates,
+      conversation: conversation,
+      user: user,
+      account_user: account_user,
+      require_user_authorization: require_user_authorization == true,
+      include_current: true
+    )
+  end
+
   private
 
   def history_messages_with_quoted_ids
@@ -59,19 +76,11 @@ class Captain::ReplySuggestion::HistoryBuilder
   end
 
   def authorized_messages_scope
-    thread = conversation.communication_thread
-    candidates = if thread
-                   thread.conversations.where(account_id: conversation.account_id)
-                 else
-                   Conversation.where(account_id: conversation.account_id, id: conversation.id)
-                 end
-    permitted_ids = Captain::Conversation::ContextMemory.permitted_conversation_ids(
-      candidates,
-      conversation: conversation,
+    permitted_ids = self.class.permitted_conversation_ids(
+      conversation,
       user: user,
       account_user: account_user,
-      require_user_authorization: require_user_authorization == true,
-      include_current: true
+      require_user_authorization: require_user_authorization
     )
     return Message.none if permitted_ids.empty?
 
@@ -130,7 +139,7 @@ class Captain::ReplySuggestion::HistoryBuilder
     }
     entry[:protected] = true if protected
     entry[:voice_call] = true if message.voice_call?
-    agent_name = message.additional_attributes.to_h['agent_name'].presence
+    agent_name = Message.attributes_hash(message.additional_attributes)['agent_name'].presence
     entry[:agent_name] = agent_name if agent_name.present?
     entry
   end

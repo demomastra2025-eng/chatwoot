@@ -278,11 +278,11 @@ class Message < ApplicationRecord
   end
 
   def self.parse_attributes_object(value)
-    return value if value.is_a?(Hash)
+    return JsonStoreCoder.sanitize(value) if value.is_a?(Hash)
     return unless value.is_a?(String)
 
     parsed = JSON.parse(value, max_nesting: 2048)
-    parsed if parsed.is_a?(Hash)
+    JsonStoreCoder.sanitize(parsed) if parsed.is_a?(Hash)
   rescue JSON::ParserError
     nil
   end
@@ -393,16 +393,33 @@ class Message < ApplicationRecord
     module_function
 
     def dump(obj)
-      JSON.dump(obj)
+      JSON.generate(sanitize(obj))
     end
 
     def load(value)
-      return value if value.is_a?(Hash) || value.is_a?(Array)
-      return {} unless value.is_a?(String) && value.present?
-
-      JSON.parse(value, max_nesting: 2048)
+      parsed = case value
+               when Hash then value
+               when String
+                 value.present? ? JSON.parse(value, max_nesting: 2048) : {}
+               else
+                 {}
+               end
+      parsed.is_a?(Hash) ? sanitize(parsed) : {}
     rescue JSON::ParserError
       {}
+    end
+
+    def sanitize(value)
+      case value
+      when Float, BigDecimal
+        value.finite? ? value : nil
+      when Hash
+        value.transform_values { |item| sanitize(item) }
+      when Array
+        value.map { |item| sanitize(item) }
+      else
+        value
+      end
     end
   end
 
@@ -849,7 +866,7 @@ class Message < ApplicationRecord
       delivery_attempted = source_id.present? || status.in?(%w[delivered read failed])
       raise ActiveJob::EnqueueError, 'Could not enqueue outbound reply' if !delivery_attempted && !enqueue_reply_job
 
-      update_columns(additional_attributes: additional_attributes.except(DELIVERY_ENQUEUE_PENDING_KEY)) # rubocop:disable Rails/SkipsModelValidations
+      update_columns(additional_attributes: self.class.attributes_hash(additional_attributes).except(DELIVERY_ENQUEUE_PENDING_KEY)) # rubocop:disable Rails/SkipsModelValidations
     end
   end
 
@@ -1304,7 +1321,7 @@ class Message < ApplicationRecord
   def mark_reply_enqueue_pending
     return if !outgoing? || private? || skip_send_reply || runtime_events_suppressed?
 
-    self.additional_attributes = additional_attributes.to_h.merge(DELIVERY_ENQUEUE_PENDING_KEY => true)
+    self.additional_attributes = self.class.attributes_hash(additional_attributes).merge(DELIVERY_ENQUEUE_PENDING_KEY => true)
   end
 
   def delivery_enqueue_pending?
@@ -1317,7 +1334,9 @@ class Message < ApplicationRecord
     policy = Outbound::PlaygroundDeliveryPolicy.policy_for(conversation: conversation, message: self)
     return if policy.nil?
 
-    self.additional_attributes = additional_attributes.to_h.merge(Outbound::PlaygroundDeliveryPolicy::ATTRIBUTE_KEY => policy.deep_dup)
+    self.additional_attributes = self.class.attributes_hash(additional_attributes).merge(
+      Outbound::PlaygroundDeliveryPolicy::ATTRIBUTE_KEY => policy.deep_dup
+    )
     return if private?
     return if Outbound::PlaygroundDeliveryPolicy.allowed?(policy, conversation: conversation)
 
@@ -1626,7 +1645,7 @@ class Message < ApplicationRecord
 
     Reminders::SyncConversationTimingService.new(
       conversation: conversation,
-      exclude_touch_id: content_attributes.to_h['touch_id']
+      exclude_touch_id: self.class.attributes_hash(content_attributes)['touch_id']
     ).perform
   end
 

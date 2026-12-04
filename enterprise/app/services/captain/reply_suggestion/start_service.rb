@@ -155,7 +155,7 @@ class Captain::ReplySuggestion::StartService
         'conversation_display_id' => conversation_display_id.to_i, 'engine' => engine[:engine], 'background' => @background,
         'history_cutoff' => true,
         'calendar_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.stamp(conversation) : nil),
-        'history_stamp' => (@background ? Captain::ReplySuggestion::BackgroundDraft.history_stamp(conversation) : nil),
+        'history_stamp' => (@background ? background_history_stamp : nil),
         'last_message_id' => anchor&.id, 'history_anchor_created_at' => anchor&.created_at&.utc&.iso8601(6),
         'based_on_message_id' => based_on_message_id,
         'budget_seconds' => Captain::ReplySuggestion.budget_seconds(router: routed?(engine))
@@ -177,8 +177,16 @@ class Captain::ReplySuggestion::StartService
     { 'id' => id, 'account_id' => account.id, 'user_id' => user.id, 'conversation_id' => conversation.id }
   end
 
+  def background_history_stamp
+    Captain::ReplySuggestion::BackgroundDraft.history_stamp(
+      conversation, user: user, account_user: Current.account_user, require_user_authorization: true
+    )
+  end
+
   def history_anchor
-    @inbound_message || Captain::ReplySuggestion::BackgroundDraft.messages(conversation).reorder(created_at: :desc, id: :desc).first
+    @inbound_message || Captain::ReplySuggestion::BackgroundDraft.messages(
+      conversation, user: user, account_user: Current.account_user, require_user_authorization: true
+    ).reorder(created_at: :desc, id: :desc).first
   end
 
   # The latest customer message across the thread (see StatePresenter.stale?).

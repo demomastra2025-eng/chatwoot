@@ -147,6 +147,8 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
       :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
                          message_templates: [{ 'name' => 'promo_prefetch', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
     )
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    InboxMember.find_or_create_by!(user: user, inbox: wa_channel.inbox)
     wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
     thread = create(:communication_thread, account: account, contact: conversation.contact)
     create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)

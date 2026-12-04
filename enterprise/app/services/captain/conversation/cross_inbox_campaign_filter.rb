@@ -2,6 +2,10 @@
 
 class Captain::Conversation::CrossInboxCampaignFilter
   UNICODE_TRIM_REGEX = /\A[#{Regexp.escape(Message::UNICODE_WHITESPACE_CHARS)}]+|[#{Regexp.escape(Message::UNICODE_WHITESPACE_CHARS)}]+\z/
+  RULE_KEYS = %i[
+    any_lang_any_ns any_lang_exact_ns any_lang_wildcard_ns any_lang_excluded_ns
+    exact_lang_any_ns exact_lang_exact_ns exact_lang_wildcard_ns exact_lang_excluded_ns
+  ].freeze
 
   def self.call(scope, conversation: nil, inbox_id: nil) = new(scope, conversation: conversation, inbox_id: inbox_id).call
 
@@ -97,40 +101,37 @@ class Captain::Conversation::CrossInboxCampaignFilter
   end
 
   def catalog_rules_lookup_sql(table, catalog_rules)
-    branches = []
-    branches << exact_lang_lookup_sql(table, catalog_rules[:exact_lang_keys]) if catalog_rules[:exact_lang_keys].any?
-    branches << any_lang_lookup_sql(table, catalog_rules[:any_lang_keys]) if catalog_rules[:any_lang_keys].any?
-    branches << namespaced_catalog_lookup_sql(table, catalog_rules[:namespaced_rows]) if catalog_rules[:namespaced_rows].any?
-    branches.join(' OR ')
+    any_lang_sql = lang_ns_branches_sql("t.tpl_lang = ''", inbox_name_sql(table), inbox_name_ns_sql(table), catalog_rules, :any_lang)
+    exact_lang_sql = lang_ns_branches_sql("t.tpl_lang <> ''", inbox_name_lang_sql(table), inbox_name_lang_ns_sql(table), catalog_rules, :exact_lang)
+    (any_lang_sql + exact_lang_sql).join(' OR ')
   end
 
-  def exact_lang_lookup_sql(table, keys)
-    key = "CONCAT(#{table}.inbox_id::text, ':', OCTET_LENGTH(t.tpl_name)::text, ':', t.tpl_name, ':', t.tpl_lang)"
-    "(t.tpl_lang <> '' AND #{key} = ANY(ARRAY[#{quoted_sql_list(keys)}]::text[]))"
+  def lang_ns_branches_sql(lang_guard, base_sql, ns_sql, rules, prefix)
+    out = []
+    any_ns = rules[:"#{prefix}_any_ns"]
+    exact_ns = rules[:"#{prefix}_exact_ns"]
+    wildcard_ns = rules[:"#{prefix}_wildcard_ns"]
+    excluded_ns = rules[:"#{prefix}_excluded_ns"]
+    out << "(#{lang_guard} AND t.tpl_ns = '' AND #{any_array_sql(base_sql, any_ns)})" if any_ns.any?
+    out << "(#{lang_guard} AND t.tpl_ns <> '' AND #{any_array_sql(ns_sql, exact_ns)})" if exact_ns.any?
+    if wildcard_ns.any?
+      excl = excluded_ns.any? ? " AND NOT (#{any_array_sql(ns_sql, excluded_ns)})" : ''
+      out << "(#{lang_guard} AND t.tpl_ns <> '' AND #{any_array_sql(base_sql, wildcard_ns)}#{excl})"
+    end
+    out
   end
 
-  def any_lang_lookup_sql(table, keys)
-    "(t.tpl_lang = '' AND CONCAT(#{table}.inbox_id::text, ':', t.tpl_name) = ANY(ARRAY[#{quoted_sql_list(keys)}]::text[]))"
-  end
+  def any_array_sql(expr, values) = "#{expr} = ANY(ARRAY[#{quoted_sql_list(values)}]::text[])"
 
-  def namespaced_catalog_lookup_sql(table, rows)
-    values_sql = rows.map { |row| namespaced_row_sql(row) }.join(', ')
-    <<~SQL.squish
-      COALESCE((
-        SELECT catalog_row.is_marketing
-        FROM (VALUES #{values_sql}) AS catalog_row(inbox_id, name, lang, ns, prio, ord, is_marketing)
-        WHERE catalog_row.inbox_id = #{table}.inbox_id AND catalog_row.name = t.tpl_name
-          AND (t.tpl_lang = '' OR catalog_row.lang = t.tpl_lang)
-          AND (t.tpl_ns = '' OR catalog_row.ns = '' OR catalog_row.ns = t.tpl_ns)
-        ORDER BY catalog_row.prio ASC, catalog_row.ord ASC LIMIT 1
-      ), FALSE)
-    SQL
-  end
+  def inbox_name_sql(table) = "CONCAT(#{table}.inbox_id::text, ':', t.tpl_name)"
 
-  def namespaced_row_sql(row)
-    conn = Message.connection
-    "(#{row[:inbox_id].to_i}, #{conn.quote(row[:name])}, #{conn.quote(row[:lang])}, #{conn.quote(row[:ns])}, " \
-      "#{row[:priority].to_i}, #{row[:ord].to_i}, #{row[:marketing] ? 'TRUE' : 'FALSE'})"
+  def inbox_name_ns_sql(table) = "CONCAT(#{table}.inbox_id::text, ':', OCTET_LENGTH(t.tpl_name)::text, ':', t.tpl_name, ':', t.tpl_ns)"
+
+  def inbox_name_lang_sql(table) = "CONCAT(#{table}.inbox_id::text, ':', OCTET_LENGTH(t.tpl_name)::text, ':', t.tpl_name, ':', t.tpl_lang)"
+
+  def inbox_name_lang_ns_sql(table)
+    "CONCAT(#{table}.inbox_id::text, ':', OCTET_LENGTH(t.tpl_name)::text, ':', t.tpl_name, ':', " \
+      "OCTET_LENGTH(t.tpl_lang)::text, ':', t.tpl_lang, ':', t.tpl_ns)"
   end
 
   def quoted_sql_list(values) = values.map { |value| Message.connection.quote(value) }.join(', ')
@@ -146,7 +147,7 @@ class Captain::Conversation::CrossInboxCampaignFilter
   end
 
   def compile_catalog_rules(rows)
-    rules = { exact_lang_keys: [], any_lang_keys: [], namespaced_rows: [] }
+    rules = RULE_KEYS.index_with { [] }
     rows.each { |wa_inbox_id, templates| collect_inbox_catalog_rules(wa_inbox_id, templates, rules) if templates.is_a?(Array) }
     rules if rules.values.any?(&:any?)
   end
@@ -161,11 +162,31 @@ class Captain::Conversation::CrossInboxCampaignFilter
   end
 
   def record_template_rules(wa_inbox_id, name, ordered, rules)
-    if ordered.any? { |entry| entry[:ns].present? }
-      ordered.each { |entry| rules[:namespaced_rows] << entry.merge(inbox_id: wa_inbox_id, name: name) }
-    else
-      record_unnamespaced_rules(wa_inbox_id, name, ordered, rules)
+    record_ns_rules(ordered, "#{wa_inbox_id}:#{name}", rules, :any_lang) { |ns| "#{wa_inbox_id}:#{name.bytesize}:#{name}:#{ns}" }
+    ordered.group_by { |entry| entry[:lang] }.each do |lang, lang_entries|
+      next if lang.empty? || lang_entries.none? { |entry| entry[:marketing] }
+
+      base_key = "#{wa_inbox_id}:#{name.bytesize}:#{name}:#{lang}"
+      record_ns_rules(lang_entries, base_key, rules, :exact_lang) { |ns| "#{wa_inbox_id}:#{name.bytesize}:#{name}:#{lang.bytesize}:#{lang}:#{ns}" }
     end
+  end
+
+  def record_ns_rules(entries, base_key, rules, prefix, &)
+    rules[:"#{prefix}_any_ns"] << base_key if entries.first[:marketing]
+    wildcard_marketing = entries.find { |entry| entry[:ns].empty? }&.dig(:marketing) == true
+    rules[:"#{prefix}_wildcard_ns"] << base_key if wildcard_marketing
+    record_known_ns_rules(entries, rules, prefix, wildcard_marketing, &)
+  end
+
+  def record_known_ns_rules(entries, rules, prefix, wildcard_marketing)
+    target = rules[:"#{prefix}_#{wildcard_marketing ? 'excluded' : 'exact'}_ns"]
+    entries.filter_map { |entry| entry[:ns].presence }.uniq.each do |ns|
+      target << yield(ns) if ns_winner_marketing?(entries, ns) != wildcard_marketing
+    end
+  end
+
+  def ns_winner_marketing?(entries, namespace)
+    entries.find { |entry| entry[:ns].empty? || entry[:ns] == namespace }&.dig(:marketing) == true
   end
 
   def group_catalog_entries(templates)
@@ -181,13 +202,6 @@ class Captain::Conversation::CrossInboxCampaignFilter
     { lang: normalize_token(tpl['language']).tr('-', '_'), ns: trim_unicode(tpl['namespace']),
       priority: normalize_token(tpl['status']) == 'approved' ? 0 : 1, ord: ord,
       marketing: normalize_token(tpl['category']) == 'marketing' }
-  end
-
-  def record_unnamespaced_rules(wa_inbox_id, name, ordered, rules)
-    rules[:any_lang_keys] << "#{wa_inbox_id}:#{name}" if ordered.first[:marketing]
-    ordered.group_by { |entry| entry[:lang] }.each do |lang, lang_entries|
-      rules[:exact_lang_keys] << "#{wa_inbox_id}:#{name.bytesize}:#{name}:#{lang}" if lang.present? && lang_entries.first[:marketing]
-    end
   end
 
   def normalize_token(value) = trim_unicode(value).downcase

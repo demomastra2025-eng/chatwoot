@@ -948,7 +948,7 @@ RSpec.describe Captain::Conversation::ContextMemory do
 
       expect(filtered_ids).to contain_exactly(huge_json_string.id, huge_json_object.id, huge_additional_string.id)
       reloaded_obj = Message.find(huge_json_object.id)
-      expect(reloaded_obj.content_attributes['metric']).to eq(Float::INFINITY)
+      expect(reloaded_obj.content_attributes['metric']).to be_nil
       expect(described_class.quoted_reply_messages(scope, recent_messages: [reloaded_obj])).to eq([])
     end
 
@@ -1009,6 +1009,35 @@ RSpec.describe Captain::Conversation::ContextMemory do
 
       expect(kept_count).to eq(500)
       expect(elapsed).to be < 3.0
+    end
+
+    it 'resolves namespaced template precedence accurately via flat arrays with zero VALUES scan' do
+      catalog = [
+        { 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_mkt', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+        { 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_util', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+        { 'name' => 'mixed_tpl', 'language' => 'ru', 'namespace' => 'ns_override', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+        { 'name' => 'mixed_tpl', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+        { 'name' => 'prio_tpl', 'language' => 'ru', 'namespace' => 'ns_p', 'category' => 'MARKETING', 'status' => 'PENDING' },
+        { 'name' => 'prio_tpl', 'language' => 'ru', 'namespace' => 'ns_p', 'category' => 'UTILITY', 'status' => 'APPROVED' }
+      ]
+      wa_channel = create(:channel_whatsapp, account: mem_account, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: catalog)
+      wa_conv = create(:conversation, account: mem_account, inbox: wa_channel.inbox, contact: patient)
+
+      mk_tpl = lambda do |content, params|
+        create(:message, account: mem_account, inbox: wa_channel.inbox, conversation: wa_conv,
+                         message_type: :outgoing, content: content, additional_attributes: { 'template_params' => params })
+      end
+      m_mkt = mk_tpl.call('Shared mkt', 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_mkt')
+      m_util = mk_tpl.call('Shared util', 'name' => 'shared  tpl', 'language' => 'ru', 'namespace' => 'ns_util')
+      m_ov = mk_tpl.call('Mixed override utility', 'name' => 'mixed_tpl', 'language' => 'ru', 'namespace' => 'ns_override')
+      m_wild = mk_tpl.call('Mixed unknown ns hits wildcard marketing', 'name' => 'mixed_tpl', 'language' => 'ru', 'namespace' => 'ns_other')
+      m_prio = mk_tpl.call('Approved utility beats pending marketing', 'name' => 'prio_tpl', 'language' => 'ru', 'namespace' => 'ns_p')
+
+      filtered = described_class.exclude_cross_inbox_campaign_broadcasts(wa_conv.messages, conversation: current_conv)
+      expect(filtered.to_sql).not_to include('VALUES (')
+      expect(filtered.pluck(:id)).to contain_exactly(m_util.id, m_ov.id, m_prio.id)
+      expect(filtered.pluck(:id)).not_to include(m_mkt.id, m_wild.id)
     end
   end
 end

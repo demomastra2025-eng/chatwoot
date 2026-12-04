@@ -60,7 +60,7 @@ class Messages::StatusUpdateService
   end
 
   def touch_delivery_reminder
-    touch_id = message.additional_attributes.to_h['touch_id']
+    touch_id = Message.attributes_hash(message.additional_attributes)['touch_id']
     return if touch_id.blank?
 
     Reminder.find_by(id: touch_id, account_id: message.account_id)

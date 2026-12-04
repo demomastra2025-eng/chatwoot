@@ -367,5 +367,22 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
       expect(contents).not_to include('Доставленная рассылка после очистки каталога')
       expect(contents).to include('Доставленный utility EN', 'Сырой JSON с 1e131072', 'Сырой JSON с 42', 'Можно на завтра?')
     end
+
+    it 'reads messages whose PostgreSQL additional_attributes holds 42, string, huge-number JSON string, or array without error' do
+      conn = ActiveRecord::Base.connection
+      ['42', '"plain text"', '"{\"metric\": 1e131072}"', '["a"]'].each_with_index do |raw_jsonb, idx|
+        msg = add_message(:outgoing, "Ответ с нестандартным jsonb #{idx}")
+        conn.execute("UPDATE messages SET additional_attributes = #{conn.quote(raw_jsonb)}::jsonb WHERE id = #{msg.id}")
+      end
+      add_message(:incoming, 'Спасибо')
+
+      built = described_class.new(account: account, conversation: conversation).perform
+      expect(built.pluck(:content)).to include(
+        'Ответ с нестандартным jsonb 0', 'Ответ с нестандартным jsonb 1',
+        'Ответ с нестандартным jsonb 2', 'Ответ с нестандартным jsonb 3', 'Спасибо'
+      )
+      expect { Captain::ReplySuggestion::BackgroundDraft.history_stamp(conversation) }.not_to raise_error
+      expect { Captain::Conversation::ContextMemory.assemble(history: built, conversation: conversation) }.not_to raise_error
+    end
   end
 end

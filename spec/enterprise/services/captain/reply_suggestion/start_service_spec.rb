@@ -449,6 +449,8 @@ RSpec.describe Captain::ReplySuggestion::StartService do
     account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
     wa_channel = create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud',
                                            validate_provider_config: false, sync_templates: false, message_templates: [])
+    InboxMember.find_or_create_by!(user: agent, inbox: inbox)
+    InboxMember.find_or_create_by!(user: agent, inbox: wa_channel.inbox)
     wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
     thread = create(:communication_thread, account: account, contact: conversation.contact)
     create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
@@ -478,5 +480,62 @@ RSpec.describe Captain::ReplySuggestion::StartService do
     result = service.perform
     expect(result.body).to include(status: 'queued')
     expect(result.body[:cached]).to be_nil
+  end
+
+  it 'does not serve cached: true after a double-space template name changes from UTILITY to MARKETING' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
+    wa_channel = create(
+      :channel_whatsapp, account: account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+                         message_templates: [{ 'name' => 'promo  v1', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' }]
+    )
+    InboxMember.find_or_create_by!(user: agent, inbox: inbox)
+    InboxMember.find_or_create_by!(user: agent, inbox: wa_channel.inbox)
+    wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: wa_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, content: 'Цена?')
+    promo = create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                             content: 'Акция', additional_attributes: { 'template_params' => { 'name' => 'promo  v1', 'language' => 'ru' } })
+    drafts = Captain::ReplySuggestion::BackgroundDraft
+    draft_record = {
+      'id' => SecureRandom.uuid, 'account_id' => account.id, 'user_id' => agent.id,
+      'conversation_id' => conversation.id, 'conversation_display_id' => conversation.display_id,
+      'status' => 'draft', 'created_at' => Time.current.iso8601,
+      'result' => { 'message' => 'Draft built before double-space change', 'pending_actions' => [] }
+    }
+    drafts.store(draft_record, calendar: drafts.stamp(conversation), last_message_id: promo.id)
+    expect(drafts.fresh(conversation, agent.id)).to include('id' => draft_record['id'])
+
+    wa_channel.update_column( # rubocop:disable Rails/SkipsModelValidations
+      :message_templates,
+      [{ 'name' => 'promo  v1', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }]
+    )
+
+    result = service.perform
+    expect(result.body).to include(status: 'queued')
+    expect(result.body[:cached]).to be_nil
+  end
+
+  it 'anchors last_message_id only on inboxes visible to the requesting regular agent' do
+    restricted_inbox = create(:inbox, account: account)
+    InboxMember.find_or_create_by!(user: agent, inbox: inbox)
+    InboxMember.where(user: agent, inbox: restricted_inbox).delete_all
+    restricted_conv = create(:conversation, account: account, inbox: restricted_inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: restricted_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    visible = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, content: 'Доступное')
+    create(:message, account: account, inbox: restricted_inbox, conversation: restricted_conv, message_type: :incoming, content: 'Закрытое')
+
+    body = service.perform.body
+    record = Captain::ReplySuggestion::RequestStore.fetch_raw(body[:suggestion_request_id])
+    expect(record['last_message_id']).to eq(visible.id)
   end
 end
