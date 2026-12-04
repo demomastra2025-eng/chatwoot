@@ -58,12 +58,12 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
     end
 
     cands = available_keys(seen, name).select { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args) }
-    patch.unique_continuation_slot(cands, args) { @args_by_key[it] } || next_slot_key!
+    patch.unique_continuation_slot(cands, args, name: name, slot_name: ->(k) { @name_by_key[k] }) { @args_by_key[it] } || next_slot_key!
   end
 
   def resolve_blank_id_key(name, args, seen)
     candidates = available_keys(seen, name).select { patch.continuable_slot_args?(@args_by_key[it], args) }
-    candidates = patch.continuation_tail_candidates(candidates, args) { @args_by_key[it] }
+    candidates = patch.continuation_tail_candidates(candidates, args, name: name, slot_name: ->(k) { @name_by_key[k] }) { @args_by_key[it] }
     patch.pick_blank_id_slot(candidates, latest: @last_key) { |key| @id_by_key[key].nil? } || next_slot_key!
   end
 

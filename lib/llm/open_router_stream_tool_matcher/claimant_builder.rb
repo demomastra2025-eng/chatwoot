@@ -5,10 +5,12 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
   module_function
 
   def patch = Llm::OpenRouterServerToolsPatch
+  def prep = Llm::OpenRouterStreamToolMatcher::SlotPrep
 
   def reserve_known_id_reconciles!(state, &)
-    return unless state[:active_index]
+    return unless prep.known_id_reconcile_possible?(state)
 
+    prep.ensure_prepared_slots!(state)
     by_id = unindexed_slots_by_id(state[:slots])
     state[:indexed_pos].each do |pos, idx, info|
       ref = unique_known_id_ref(state, by_id, idx, info)
@@ -82,9 +84,10 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
 
     kind = info[:id] ? :event_provisional : :named_blank_id
     args = info[:arguments]
+    nb = patch.non_blank_string?(args)
     { kind: kind, pos: pos, index: info[:index], id: info[:id], name: info[:name], arguments: args,
-      events: nil, non_blank: patch.non_blank_string?(args), has_args: patch.non_empty_string?(args),
-      complete: patch.complete_json_object?(args), active: true, done: false }
+      events: nil, non_blank: nb, has_args: patch.non_empty_string?(args),
+      complete: nb && patch.complete_json_object?(args), active: true, done: false }
   end
 
   def passive_claimants(state, active_refs)

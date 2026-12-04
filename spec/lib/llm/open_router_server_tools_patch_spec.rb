@@ -857,5 +857,80 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
         end
       end
     end
+
+    it 'keeps {} continuation fragments inside open JSON strings instead of corrupting an empty slot in both orders (R19 HIGH 1)' do
+      ev1_a = { 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"alpha ' } }
+      ev3 = sse_tool_event([
+                             { 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => ' beta"}' } },
+                             { 'index' => 1, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"second"}' } }
+                           ], finish_reason: 'tool_calls')
+
+      scenarios = [
+        [
+          { 'index' => 1, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } },
+          sse_tool_event([{ 'function' => { 'arguments' => '{}' } }])
+        ],
+        [
+          { 'index' => 1, 'id' => 'task_b', 'function' => { 'arguments' => '' } },
+          sse_tool_event([{ 'function' => { 'arguments' => '{}' } }])
+        ],
+        [
+          { 'index' => 1, 'id' => 'task_b', 'function' => { 'arguments' => '' } },
+          sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => '{}' } }])
+        ]
+      ]
+
+      scenarios.each do |ev1_b, ev2|
+        [[ev1_a, ev1_b], [ev1_b, ev1_a]].each do |ev1_order|
+          msg = run_stream_events([sse_tool_event(ev1_order), ev2, ev3])
+          expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+            'task_a' => { 'title' => 'alpha {} beta' }, 'task_b' => { 'title' => 'second' }
+          )
+          stop = described_class.provider_stop_info(msg)
+          expect(stop[:tool_calls].map { |tc| tc[:id] }).to contain_exactly('task_a', 'task_b')
+          expect(stop[:ambiguous_tool_calls]).to be_nil
+          expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+        end
+      end
+    end
+
+    it 'skips JSON-prefix parsing on uniquely indexed chunks and resolves K parallel exact continuations in O(K) checks (R19 MEDIUM 2)' do
+      buf = +''
+      prefix_calls = 0
+      allow(Llm::OpenRouterStreamJsonPrefix).to receive(:cursor_for).and_wrap_original do |orig, *args|
+        prefix_calls += 1
+        orig.call(*args)
+      end
+
+      raw = "{\"nums\":[#{(1..1000).to_a.join(',')}]}"
+      raw.scan(/.{1,32}/).each do |chunk|
+        slots = [{ ref: 1, id: 'call_1', name: 'create_task', indexed: true, provisional: false, arguments: buf, events: nil }]
+        Llm::OpenRouterStreamToolMatcher.reserve(
+          [{ 'index' => 0, 'id' => 'call_1', 'function' => { 'arguments' => chunk } }],
+          slots: slots, by_index: ->(idx, _id) { idx == 0 ? 1 : nil }, by_id: ->(_id) { 1 }, active_index: ->(idx) { idx == 0 ? 1 : nil }
+        )
+        buf << chunk
+      end
+      expect(prefix_calls).to eq(0)
+
+      k = 64
+      named = (0...k).map do |i|
+        { ref: "n_#{i}", id: "id_#{i}", name: "tool_#{i}", indexed: true, provisional: false, arguments: %({"title":"a_#{i}), events: nil }
+      end
+      unnamed = (0...k).map do |i|
+        { ref: "u_#{i}", id: "uid_#{i}", name: nil, indexed: true, provisional: false, arguments: %({"n":#{i},"x":), events: nil }
+      end
+      items = (0...k).map { |i| { 'function' => { 'name' => "tool_#{i}", 'arguments' => ' b"}' } } }
+
+      pair_checks = 0
+      allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+        pair_checks += 1
+        orig.call(*args)
+      end
+
+      res = Llm::OpenRouterStreamToolMatcher.reserve(items, slots: named + unnamed, by_index: ->(*) {}, by_id: ->(*) {})
+      expect((0...k).map { |i| res[:by_pos][i] }).to eq((0...k).map { |i| "n_#{i}" })
+      expect(pair_checks).to eq(k)
+    end
   end
 end

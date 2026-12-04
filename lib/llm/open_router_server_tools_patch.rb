@@ -75,17 +75,20 @@ module Llm::OpenRouterServerToolsPatch
       return blank_id_call(delta, seen) if id.nil?
       return (patch.known_id_available?(@tool_calls[id].object_id, seen) ? @tool_calls[id] : nil) if @tool_calls[id]
 
+      provisional_id_call(delta, seen)
+    end
+
+    def provisional_id_call(delta, seen)
       cands = available_calls(seen, delta[:name]).select { provisional?(it) && patch.continuable_slot_args?(it.arguments, delta[:arguments]) }
-      patch.unique_continuation_slot(cands, delta[:arguments], &:arguments)
+      patch.unique_continuation_slot(cands, delta[:arguments], name: delta[:name], slot_name: :name, &:arguments)
     end
 
     def new_index_slot(delta, id, seen) = id && @tool_calls.key?(id) ? nil : pick_provisional(delta, seen) { new_idx_ok?(it, id, delta) }
     def new_idx_ok?(call, id, delta) = patch.continuable_new_index_slot?(call_info(call), id, delta[:arguments])
 
     def blank_id_call(delta, seen)
-      cands = patch.continuation_tail_candidates(
-        available_calls(seen, delta[:name]).select { patch.continuable_slot_args?(it.arguments, delta[:arguments]) }, delta[:arguments], &:arguments
-      )
+      cands = available_calls(seen, delta[:name]).select { patch.continuable_slot_args?(it.arguments, delta[:arguments]) }
+      cands = patch.continuation_tail_candidates(cands, delta[:arguments], name: delta[:name], slot_name: :name, &:arguments)
       patch.pick_blank_id_slot(cands, latest: @tool_calls[@latest_tool_call_id]) { provisional?(it) }
     end
 
@@ -160,27 +163,16 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   def self.non_empty_string?(value) = value.is_a?(String) && !value.empty?
-  def self.non_blank_string?(value) = value.is_a?(String) && !value.strip.empty?
-  def self.open_partial_json?(raw) = non_blank_string?(raw) && !complete_json_object?(raw)
 
-  def self.complete_json_object?(raw)
-    return false unless raw.is_a?(String)
-
-    trimmed = raw.strip
-    return false unless trimmed.start_with?('{') && trimmed.end_with?('}')
-
-    JSON.parse(trimmed).is_a?(Hash)
-  rescue JSON::ParserError
-    false
+  def self.non_blank_string?(value)
+    value.is_a?(String) && !value.empty? && (value.valid_encoding? ? value.match?(/\S/) : value.b.match?(/\S/))
   end
+
+  def self.open_partial_json?(raw) = non_blank_string?(raw) && !complete_json_object?(raw)
+  def self.complete_json_object?(raw) = Llm::OpenRouterStreamJsonPrefix.complete?(raw)
 
   def self.valid_open_continuation?(slot_args, incoming_args)
     open_partial_json?(slot_args) && Llm::OpenRouterStreamJsonPrefix.valid_continuation?(slot_args, incoming_args)
-  end
-
-  def self.open_continuation_candidate?(slot_args, incoming_args, complete_incoming:)
-    valid_open_continuation?(slot_args, incoming_args) &&
-      (!complete_incoming || Llm::OpenRouterStreamJsonPrefix.accepts_value?(slot_args))
   end
 
   def self.continuable_slot_args?(slot_args, incoming_args)
@@ -273,17 +265,12 @@ module Llm::OpenRouterServerToolsPatch
     (events_map[to_key] ||= Set.new).merge(events)
   end
 
-  def self.continuation_tail_candidates(candidates, incoming_args, &)
-    return candidates unless non_empty_string?(incoming_args)
-
-    complete = complete_json_object?(incoming_args)
-    open_slots = candidates.select { |slot| open_continuation_candidate?(yield(slot), incoming_args, complete_incoming: complete) }
-    open_slots.empty? ? candidates : open_slots
+  def self.continuation_tail_candidates(candidates, incoming_args, **, &)
+    Llm::OpenRouterStreamToolMatcher.continuation_tail_candidates(candidates, incoming_args, **, &)
   end
 
-  def self.unique_continuation_slot(candidates, incoming_args, &)
-    narrowed = continuation_tail_candidates(candidates, incoming_args, &)
-    narrowed.first if narrowed.size == 1
+  def self.unique_continuation_slot(candidates, incoming_args, **, &)
+    Llm::OpenRouterStreamToolMatcher.unique_continuation_slot(candidates, incoming_args, **, &)
   end
 
   def self.reserve_event_tool_slots(items, **) = Llm::OpenRouterStreamToolMatcher.reserve(items, **)
@@ -646,7 +633,7 @@ module Llm::OpenRouterServerToolsPatch
     cands = available_stream_slots(slots, seen, attrs[:name]).select do |slot|
       slot[:id].blank? && patch.continuable_slot_args?(slot[:arguments], attrs[:arguments])
     end
-    patch.unique_continuation_slot(cands, attrs[:arguments]) { it[:arguments] }
+    patch.unique_continuation_slot(cands, attrs[:arguments], name: attrs[:name], slot_name: ->(s) { s[:name] }) { it[:arguments] }
   end
 
   def patch = Llm::OpenRouterServerToolsPatch
@@ -654,7 +641,7 @@ module Llm::OpenRouterServerToolsPatch
 
   def blank_id_stream_tool_slot(slots, seen, name, arguments)
     candidates = available_stream_slots(slots, seen, name).select { patch.continuable_slot_args?(it[:arguments], arguments) }
-    candidates = patch.continuation_tail_candidates(candidates, arguments) { it[:arguments] }
+    candidates = patch.continuation_tail_candidates(candidates, arguments, name: name, slot_name: ->(s) { s[:name] }) { it[:arguments] }
     patch.pick_blank_id_slot(candidates, latest: slots.last) { it[:id].blank? }
   end
 

@@ -13,42 +13,41 @@ module Llm::OpenRouterStreamToolMatcher
   end
 
   def deferred_reconciliations(slot_infos)
-    prepared = slot_infos.map { prepare_slot(it) }
-    donors = eligible_deferred_donors(prepared)
-    recipients = prepared.select { !it[:provisional] && !it[:non_blank] }
-    return [] if donors.empty? || recipients.empty?
+    return [] unless SlotPrep.deferred_reconciliation_possible?(slot_infos)
 
+    prepared = slot_infos.map { SlotPrep.prepare_slot(it) }
+    donors = eligible_deferred_donors(prepared)
+    return [] if donors.empty?
+
+    solve_deferred_reconciliations(prepared, donors)
+  end
+
+  def unresolved_contention?(slot_infos)
+    donors = slot_infos.select { SlotPrep.raw_donor_slot?(it) }
+    return false if donors.empty?
+
+    empties = slot_infos.select { SlotPrep.raw_empty_claimant_slot?(it) }
+    donors.any? { |d| empties.any? { |e| !disjoint_events?(d[:events], e[:events]) && patch.compatible_tool_name?(d[:name], e[:name]) } }
+  end
+
+  def continuation_tail_candidates(candidates, incoming_args, **, &) = TailSelector.continuation_tail_candidates(candidates, incoming_args, **, &)
+  def unique_continuation_slot(candidates, incoming_args, **, &) = TailSelector.unique_continuation_slot(candidates, incoming_args, **, &)
+  def disjoint_events?(left_events, right_events) = !left_events.nil? && !right_events.nil? && left_events.intersect?(right_events)
+  def patch = Llm::OpenRouterServerToolsPatch
+  def donor_slot?(slot) = slot[:provisional] && !slot[:indexed] && slot[:non_blank]
+  def prepare_slot(slot) = SlotPrep.prepare_slot(slot)
+
+  def solve_deferred_reconciliations(prepared, donors)
+    recipients = prepared.select { !it[:provisional] && !it[:non_blank] }
     placeholders = prepared.select { it[:provisional] && it[:indexed] && !it[:non_blank] }
     claimants = ClaimantBuilder.deferred_claimants(recipients, placeholders)
     Solver.new(TargetIndex.new(donors), claimants).solve[:matches].map { |c, t| [c[:cur_ref], t[:ref]] }
   end
 
-  def unresolved_contention?(slot_infos)
-    prepared = slot_infos.map { prepare_slot(it) }
-    donors = prepared.select { donor_slot?(it) }
-    empties = prepared.select { empty_claimant_slot?(it) }
-    donors.any? { |d| empties.any? { |e| !disjoint_events?(d[:events], e[:events]) && patch.compatible_tool_name?(d[:name], e[:name]) } }
-  end
-
-  def disjoint_events?(left_events, right_events) = !left_events.nil? && !right_events.nil? && left_events.intersect?(right_events)
-  def patch = Llm::OpenRouterServerToolsPatch
-  def donor_slot?(slot) = slot[:provisional] && !slot[:indexed] && slot[:non_blank]
-  def empty_claimant_slot?(slot) = !slot[:non_blank] && (!slot[:provisional] || slot[:indexed])
-
-  def prepare_slot(slot)
-    args = slot[:arguments]
-    complete = (nb = patch.non_blank_string?(args)) && patch.complete_json_object?(args)
-    { ref: slot[:ref], id: slot[:id], name: patch.normalized_tool_token(slot[:name]), indexed: slot[:indexed],
-      provisional: slot[:provisional], arguments: args, events: (slot[:events] if slot[:events]&.any?),
-      non_blank: nb, complete: complete, open: (open = nb && !complete),
-      accepts_object: open && Llm::OpenRouterStreamJsonPrefix.accepts_value?(args) }
-  end
-
   def init_reserve_state(items, slots, active_index)
-    prepared = slots.map { prepare_slot(it) }
     { acc: { indexed: Set.new, exact: Set.new, by_pos: {}, reconcile_by_pos: {} },
       claimed: Set.new, indexed_pos: [], first_pos: patch.first_event_key_positions(items),
-      slots: prepared, info_by_ref: prepared.index_by { it[:ref] }, active_index: active_index,
+      raw_slots: slots, slots: nil, info_by_ref: nil, active_index: active_index,
       refs_getting_args: Set.new, incoming_name_by_ref: {} }
   end
 
@@ -99,9 +98,11 @@ module Llm::OpenRouterStreamToolMatcher
   end
 
   def resolve_step4!(items, state)
-    available = state[:slots].reject { state[:acc][:exact].include?(it[:ref]) }
-    return if available.empty?
+    available_raw = state[:raw_slots].reject { state[:acc][:exact].include?(it[:ref]) }
+    return if available_raw.empty? || !SlotPrep.step4_needed?(items, state, available_raw)
 
+    SlotPrep.ensure_prepared_slots!(state)
+    available = state[:slots].reject { state[:acc][:exact].include?(it[:ref]) }
     claimants = ClaimantBuilder.step4_claimants(items, state)
     apply_step4_result!(state, Solver.new(TargetIndex.new(available), claimants).solve) if claimants.any?
   end
@@ -126,6 +127,8 @@ module Llm::OpenRouterStreamToolMatcher
   end
 end
 
+require_relative 'open_router_stream_tool_matcher/slot_prep'
 require_relative 'open_router_stream_tool_matcher/target_index'
 require_relative 'open_router_stream_tool_matcher/solver'
 require_relative 'open_router_stream_tool_matcher/claimant_builder'
+require_relative 'open_router_stream_tool_matcher/tail_selector'

@@ -838,5 +838,36 @@ RSpec.describe Captain::Runtime::AnswerStream do
         end
       end
     end
+
+    it 'keeps {} continuation fragments inside open JSON strings across both open orders in ToolTracker (R19 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+      args_by_id = lambda do |t|
+        args = t.instance_variable_get(:@args_by_key)
+        t.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = args[k] }
+      end
+
+      d1a = { index: 0, id: 'task_a', name: 'create_task', arguments: '{"title":"alpha ' }
+      d3 = [
+        { index: 0, id: 'task_a', name: nil, arguments: ' beta"}' },
+        { index: 1, id: 'task_b', name: 'create_task', arguments: '{"title":"second"}' }
+      ]
+
+      [
+        [{ index: 1, id: 'task_b', name: 'create_task', arguments: '' }, [{ index: nil, id: nil, name: nil, arguments: '{}' }]],
+        [{ index: 1, id: 'task_b', name: nil, arguments: '' }, [{ index: nil, id: nil, name: nil, arguments: '{}' }]],
+        [{ index: 1, id: 'task_b', name: nil, arguments: '' }, [{ index: nil, id: nil, name: 'create_task', arguments: '{}' }]]
+      ].each do |d1b, d2|
+        [[d1a, d1b], [d1b, d1a]].each do |order|
+          tracker = described_class::ToolTracker.new
+          [order, d2, d3].each { |deltas| tracker.extract_piece(delta_chunk.call(deltas), on_suppress: -> {}) }
+          expect(args_by_id.call(tracker)).to eq('task_a' => '{"title":"alpha {} beta"}', 'task_b' => '{"title":"second"}')
+          expect(tracker.final_conflict?).to be(false)
+        end
+      end
+    end
   end
 end

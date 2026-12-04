@@ -1,131 +1,49 @@
 # frozen_string_literal: true
 
-require 'strscan'
-
-# Validates whether a string is a syntactically valid prefix of a JSON object and classifies its trailing state.
+# Incremental JSON-object prefix validator for streamed tool-call argument chunks.
 module Llm::OpenRouterStreamJsonPrefix
-  WS = /[ \t\r\n]*/
-  STRING_CHUNK = /[^"\\\x00-\x1f]+/
-  ESCAPE_SEQ = %r{\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})}
-  TRUNCATED_ESCAPE = /\\(?:u[0-9a-fA-F]{0,3})?\z/
-  KEYWORDS = %w[true false null].freeze
+  CACHE_KEY = :onelink_openrouter_stream_json_prefix_cache
+  WS_BYTES = [32, 9, 13, 10].freeze
 
   module_function
 
+  def state(raw) = cursor_for(raw).public_state
+  def complete?(raw) = raw.is_a?(String) && !raw.empty? && cursor_for(raw).done?
+  def accepts_value?(raw) = cursor_for(raw).accepts_value?
+  def phase_group(raw) = cursor_for(raw).phase_group
+
   def valid_continuation?(existing, incoming)
-    existing.is_a?(String) && incoming.is_a?(String) && state("#{existing}#{incoming}") != :invalid
+    return false unless existing.is_a?(String) && incoming.is_a?(String)
+
+    base = cursor_for(existing)
+    return false if base.invalid?
+    return true if incoming.empty?
+
+    !base.dup.advance!(incoming).invalid?
   end
 
-  def accepts_value?(raw) = %i[val arr_val].include?(state(raw))
-  def state(raw) = raw.is_a?(String) ? scan(StringScanner.new(raw)) : :invalid
+  def cursor_for(raw)
+    return Cursor.invalid unless raw.is_a?(String)
 
-  def scan(scanner)
-    stack = []
-    cur = :root
-    loop do
-      scanner.skip(WS)
-      return cur if scanner.eos?
+    cache = (Thread.current[CACHE_KEY] ||= ObjectSpace::WeakMap.new)
+    entry = cache[raw]
+    return entry if entry&.exact_match?(raw)
+    return entry.advance_from!(raw, entry.synced_len) if entry&.prefix_match?(raw)
 
-      cur = step(scanner, stack, cur)
-      return cur if %i[open invalid].include?(cur)
-    end
+    cache[raw] = Cursor.new.advance_from!(raw, 0)
   end
 
-  def step(scanner, stack, cur)
-    case cur
-    when :val then scan_value(scanner, stack)
-    when :arr_val then scanner.scan(']') ? close_container(stack, :arr) : scan_value(scanner, stack)
-    when :after_val then step_after_val(scanner, stack)
-    else step_object(scanner, stack, cur)
-    end
+  def leading_bytes(incoming)
+    return [nil, nil] unless incoming.is_a?(String) && !incoming.empty?
+
+    first = incoming.getbyte(0)
+    idx = 0
+    len = incoming.bytesize
+    idx += 1 while idx < len && WS_BYTES.include?(incoming.getbyte(idx))
+    [first, idx < len ? incoming.getbyte(idx) : nil]
   end
 
-  def step_object(scanner, stack, cur)
-    case cur
-    when :root then open_container(scanner, stack, '{', :obj, :obj_key_or_end)
-    when :obj_key_or_end then scanner.scan('}') ? close_container(stack, :obj) : scan_key(scanner)
-    when :obj_key then scan_key(scanner)
-    when :obj_colon then scanner.scan(':') ? :val : :invalid
-    else :invalid
-    end
-  end
-
-  def scan_key(scanner) = scanner.scan('"') ? scan_string(scanner, :obj_colon) : :invalid
-
-  def step_after_val(scanner, stack)
-    return (stack.last == :obj ? :obj_key : :val) if scanner.scan(',')
-    return close_container(stack, :obj) if scanner.scan('}')
-    return close_container(stack, :arr) if scanner.scan(']')
-
-    :invalid
-  end
-
-  def open_container(scanner, stack, token, kind, next_state)
-    return :invalid unless scanner.scan(token)
-
-    stack << kind
-    next_state
-  end
-
-  def close_container(stack, kind)
-    return :invalid unless stack.last == kind
-
-    stack.pop
-    stack.empty? ? :done : :after_val
-  end
-
-  def scan_value(scanner, stack)
-    return open_container(scanner, stack, '{', :obj, :obj_key_or_end) if scanner.check('{')
-    return open_container(scanner, stack, '[', :arr, :arr_val) if scanner.check('[')
-    return scan_string(scanner, :after_val) if scanner.scan('"')
-    return scan_number(scanner) if scanner.check(/[-0-9]/)
-    return scan_keyword(scanner) if scanner.check(/[tfn]/)
-
-    :invalid
-  end
-
-  def scan_string(scanner, after_state)
-    loop do
-      return :open if scanner.eos?
-      next if scanner.scan(STRING_CHUNK) || scanner.scan(ESCAPE_SEQ)
-      return after_state if scanner.scan('"')
-      return :open if scanner.scan(TRUNCATED_ESCAPE)
-
-      return :invalid
-    end
-  end
-
-  def scan_number(scanner)
-    scanner.scan('-')
-    return :open if scanner.eos?
-    return :invalid unless scanner.scan(/0|[1-9]\d*/)
-
-    scan_number_fraction(scanner)
-  end
-
-  def scan_number_fraction(scanner)
-    return :after_val if scanner.eos?
-
-    if scanner.scan('.')
-      return :open if scanner.eos?
-      return :invalid unless scanner.scan(/\d+/)
-    end
-    scan_number_exponent(scanner)
-  end
-
-  def scan_number_exponent(scanner)
-    return :after_val if scanner.eos? || !scanner.scan(/[eE]/)
-    return :open if scanner.eos?
-
-    scanner.scan(/[+-]/)
-    return :open if scanner.eos?
-
-    scanner.scan(/\d+/) ? :after_val : :invalid
-  end
-
-  def scan_keyword(scanner)
-    return :after_val if scanner.scan(/true|false|null/)
-
-    KEYWORDS.any? { |kw| kw.start_with?(scanner.rest) } ? :open : :invalid
-  end
+  def phase_group_accepts?(group, first_byte, non_ws_byte) = Cursor.phase_group_accepts?(group, first_byte, non_ws_byte)
 end
+
+require_relative 'open_router_stream_json_prefix/cursor'
