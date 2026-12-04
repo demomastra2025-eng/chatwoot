@@ -14,8 +14,82 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
   DUPLICATE_BATCH_ERROR = <<~TEXT.squish.freeze
     Call submit_final_response only once per step. Submit a single final structured response alone.
   TEXT
+  DUPLICATE_ID_BATCH_ERROR = <<~TEXT.squish.freeze
+    Each tool call in a step must have a unique tool call ID and name.
+    Retry with clean tool calls that use distinct tool call IDs.
+  TEXT
 
   attr_reader :schema
+
+  class << self
+    def batch_violation_error(assistant_msg)
+      slots = assistant_tool_slots(assistant_msg)
+      return if slots.size <= 1
+
+      final_batch_violation_error(slots) || duplicate_id_violation_error(slots)
+    end
+
+    private
+
+    def final_batch_violation_error(slots)
+      names = slots.filter_map { |slot| slot[:name].to_s.strip.presence }
+      return PARALLEL_BATCH_ERROR if names.include?(TOOL_NAME) && names.any? { |tool_name| tool_name != TOOL_NAME }
+      return DUPLICATE_BATCH_ERROR if names.count(TOOL_NAME) > 1
+
+      nil
+    end
+
+    def duplicate_id_violation_error(slots)
+      ids = slots.filter_map { |slot| slot[:id].to_s.strip.presence }
+      DUPLICATE_ID_BATCH_ERROR if ids.size != ids.uniq.size
+    end
+
+    def assistant_tool_slots(assistant_msg)
+      parsed = parsed_tool_slots(assistant_msg)
+      raw = raw_tool_slots(assistant_msg)
+      raw.size >= parsed.size && raw.any? ? raw : parsed
+    end
+
+    def parsed_tool_slots(assistant_msg)
+      return [] unless assistant_msg.respond_to?(:tool_calls) && assistant_msg.tool_calls.respond_to?(:values)
+
+      assistant_msg.tool_calls.values.map { |tc| { id: tc.id.to_s.strip.presence, name: tc.name.to_s.strip.presence } }
+    end
+
+    def raw_tool_slots(assistant_msg)
+      return [] unless assistant_msg
+
+      stop_info = Llm::OpenRouterServerToolsPatch.provider_stop_info(assistant_msg)
+      from_calls = Array(stop_info[:tool_calls])
+      return from_calls if from_calls.any?
+
+      from_names = Array(stop_info[:tool_call_names]).map { |name| { id: nil, name: name.to_s.strip.presence } }
+      return from_names if from_names.any?
+
+      raw_body_tool_slots(assistant_msg)
+    end
+
+    def raw_body_tool_slots(assistant_msg)
+      body = parsed_raw_body(assistant_msg)
+      return [] unless body
+
+      Array(body.dig('choices', 0, 'message', 'tool_calls')).grep(Hash).filter_map do |tc|
+        id = tc['id'].to_s.strip.presence
+        name = tc.dig('function', 'name').to_s.strip.presence
+        next if id.nil? && name.nil?
+
+        { id: id, name: name }
+      end
+    end
+
+    def parsed_raw_body(assistant_msg)
+      body = assistant_msg.respond_to?(:raw) ? assistant_msg.raw&.body : nil
+      body = JSON.parse(body) if body.is_a?(String) && body.present?
+      body if body.is_a?(Hash)
+    rescue JSON::ParserError
+      nil
+    end
+  end
 
   def initialize(schema:, chat:)
     super()
@@ -42,7 +116,7 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
 
   def call(args)
     assistant_msg = latest_assistant_message
-    batch_error = batch_violation_error(assistant_msg)
+    batch_error = self.class.batch_violation_error(assistant_msg)
     return fail_batch!(batch_error) if batch_error
 
     normalized = Llm::StructuredOutputPolicy.validate_tool_payload!(
@@ -73,50 +147,6 @@ class Llm::StructuredOutputTool < RubyLLM::Tool
       publish_invalid: false,
       fallback_budget: @fallback_budget
     )
-  end
-
-  def batch_violation_error(assistant_msg)
-    tool_names = assistant_tool_names(assistant_msg)
-    return if tool_names.size <= 1
-    return PARALLEL_BATCH_ERROR if tool_names.any? { |tool_name| tool_name != TOOL_NAME }
-
-    DUPLICATE_BATCH_ERROR
-  end
-
-  def assistant_tool_names(assistant_msg)
-    parsed = parsed_tool_names(assistant_msg)
-    raw = raw_tool_names(assistant_msg)
-    raw.size >= parsed.size && raw.any? ? raw : parsed
-  end
-
-  def parsed_tool_names(assistant_msg)
-    return [] unless assistant_msg.respond_to?(:tool_calls) && assistant_msg.tool_calls.respond_to?(:values)
-
-    assistant_msg.tool_calls.values.map { |tc| tc.name.to_s }
-  end
-
-  def raw_tool_names(assistant_msg)
-    return [] unless assistant_msg
-
-    from_patch = Array(Llm::OpenRouterServerToolsPatch.provider_stop_info(assistant_msg)[:tool_call_names])
-    return from_patch if from_patch.any?
-
-    raw_body_tool_names(assistant_msg)
-  end
-
-  def raw_body_tool_names(assistant_msg)
-    body = parsed_raw_body(assistant_msg)
-    return [] unless body
-
-    Array(body.dig('choices', 0, 'message', 'tool_calls')).grep(Hash).filter_map { |tc| tc.dig('function', 'name').to_s.strip.presence }
-  end
-
-  def parsed_raw_body(assistant_msg)
-    body = assistant_msg.respond_to?(:raw) ? assistant_msg.raw&.body : nil
-    body = JSON.parse(body) if body.is_a?(String) && body.present?
-    body if body.is_a?(Hash)
-  rescue JSON::ParserError
-    nil
   end
 
   def latest_assistant_message

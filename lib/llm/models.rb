@@ -98,6 +98,8 @@ module Llm::Models
 
     # Retained in the catalog for history, but never selected for active requests.
     def retired_model?(model_name)
+      return model_name.any? { |entry| retired_model?(entry) } if model_name.is_a?(Array)
+
       canonical_model_name(model_name.to_s.strip).match?(%r{(?:\A|[/.])gpt-oss(?:-|:|\z)}i)
     end
 

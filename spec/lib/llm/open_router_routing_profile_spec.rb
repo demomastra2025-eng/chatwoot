@@ -476,5 +476,19 @@ RSpec.describe Llm::OpenRouterRoutingProfile do
 
       expect(profile.provider_preferences[:allow_fallbacks]).to be(false)
     end
+
+    it 'uses consistent openrouter_provider_only precedence over provider_only and checks model compatibility (H5)' do
+      prefs = { 'openrouter_provider_only' => %w[openai], 'provider_only' => %w[cohere/fp8] }
+
+      expect(described_class.explicit_provider_only(runtime_preferences: prefs)).to eq(%w[openai])
+      expect do
+        described_class.for(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017', runtime_preferences: prefs)
+      end.to raise_error(described_class::IncompatibleProviderConstraintError)
+
+      expect(described_class.provider_only_compatible_with_model?('google/gemini-3.8-flash', %w[cohere/fp8])).to be(false)
+      expect(described_class.provider_only_compatible_with_model?('google/gemini-3.8-flash', %w[openai])).to be(false)
+      expect(described_class.provider_only_compatible_with_model?('openai/gpt-6-luna', %w[openai])).to be(false)
+      expect(described_class.provider_only_compatible_with_model?('google/gemini-3.8-flash', %w[google-vertex])).to be(true)
+    end
   end
 end

@@ -7,24 +7,24 @@ module Captain::Runtime::MessageExtractor
     Llm::MessageFormat.content_empty?(content)
   end
 
-  def extract_messages(chat, current_agent)
+  def extract_messages(chat, current_agent, preserve_in_memory_content: false)
     return [] unless chat.respond_to?(:messages)
 
     chat.messages.filter_map do |msg|
       case msg.role
       when :user, :assistant
-        extract_user_or_assistant_message(msg, current_agent)
+        extract_user_or_assistant_message(msg, current_agent, preserve_in_memory_content: preserve_in_memory_content)
       when :tool
         extract_tool_message(msg)
       end
     end
   end
 
-  def extract_user_or_assistant_message(msg, current_agent)
+  def extract_user_or_assistant_message(msg, current_agent, preserve_in_memory_content: false)
     return nil unless persistable_message?(msg)
-    return base_message(msg) unless msg.role == :assistant
+    return base_message(msg, preserve_in_memory_content: preserve_in_memory_content) unless msg.role == :assistant
 
-    assistant_message(msg, current_agent)
+    assistant_message(msg, current_agent, preserve_in_memory_content: preserve_in_memory_content)
   end
   private_class_method :extract_user_or_assistant_message
 
@@ -33,16 +33,33 @@ module Captain::Runtime::MessageExtractor
   end
   private_class_method :persistable_message?
 
-  def base_message(msg)
+  def base_message(msg, preserve_in_memory_content: false)
     {
       role: msg.role,
-      content: message_content?(msg) ? Llm::MessageFormat.serialize_content(msg.content) : ''
+      content: message_content?(msg) ? serialized_content(msg.content, preserve_in_memory_content: preserve_in_memory_content) : ''
     }
   end
   private_class_method :base_message
 
-  def assistant_message(msg, current_agent)
-    base_message(msg).tap do |message|
+  def serialized_content(content, preserve_in_memory_content: false)
+    return content if preserve_in_memory_content && in_memory_ruby_llm_content?(content)
+
+    Llm::MessageFormat.serialize_content(content)
+  end
+  private_class_method :serialized_content
+
+  def in_memory_ruby_llm_content?(content)
+    return false unless defined?(RubyLLM::Content) && content.is_a?(RubyLLM::Content)
+
+    Array(content.attachments).any? do |attachment|
+      source = attachment.respond_to?(:source) ? attachment.source : attachment
+      !(source.is_a?(URI::Generic) || source.is_a?(String))
+    end
+  end
+  private_class_method :in_memory_ruby_llm_content?
+
+  def assistant_message(msg, current_agent, preserve_in_memory_content: false)
+    base_message(msg, preserve_in_memory_content: preserve_in_memory_content).tap do |message|
       message[:agent_name] = current_agent.name if current_agent
       message[:tool_calls] = msg.tool_calls.values.map(&:to_h) if assistant_tool_calls?(msg)
       add_thinking_payload(message, msg)

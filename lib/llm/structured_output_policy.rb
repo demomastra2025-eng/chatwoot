@@ -186,9 +186,22 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
         next unless assistant_msg
 
         ensure_not_raw_provider_refusal!(assistant_msg)
+        ensure_valid_tool_call_batch!(chat, assistant_msg)
       rescue ProviderRefusalError => e
         handle_provider_refusal!(chat: chat, response: assistant_msg, schema: schema_for(chat), error: e)
       end
+    end
+
+    def ensure_valid_tool_call_batch!(chat, assistant_msg)
+      return if schema_for(chat).blank?
+
+      batch_error = Llm::StructuredOutputTool.batch_violation_error(assistant_msg)
+      return if batch_error.blank?
+
+      error = InvalidStructuredOutputError.new(batch_error)
+      rollback_failed_response!(chat, assistant_msg)
+      publish_invalid_event(chat: chat, response: assistant_msg, error: error)
+      raise error
     end
 
     def tool_budget_exhausted?(budget, response)
@@ -346,15 +359,21 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     def response_finish_reasons(response)
       reasons = []
       reasons << response.finish_reason if response.respond_to?(:finish_reason)
-      stop_info = Llm::OpenRouterServerToolsPatch.provider_stop_info(response)
-      reasons.concat(Array(stop_info[:finish_reasons]))
-      if (choice = raw_choice(response))
-        reasons << choice['finish_reason']
-        reasons << choice['native_finish_reason']
-      end
+      reasons.concat(Array(Llm::OpenRouterServerToolsPatch.provider_stop_info(response)[:finish_reasons]))
+      reasons.concat(raw_choice_finish_reasons(raw_choice(response)))
       reasons.filter_map { |item| item.to_s.strip.downcase.presence }.uniq
     rescue StandardError
       []
+    end
+
+    def raw_choice_finish_reasons(choice)
+      return [] unless choice
+
+      [
+        choice['finish_reason'], choice['native_finish_reason'],
+        choice.dig('message', 'finish_reason'), choice.dig('message', 'native_finish_reason'),
+        choice.dig('delta', 'finish_reason'), choice.dig('delta', 'native_finish_reason')
+      ]
     end
 
     def raw_provider_refusal_text(response)

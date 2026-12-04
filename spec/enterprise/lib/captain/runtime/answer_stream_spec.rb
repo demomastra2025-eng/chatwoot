@@ -113,5 +113,29 @@ RSpec.describe Captain::Runtime::AnswerStream do
       expect(calls.join).to eq('{"response":"10 000"}')
       expect(calls.join).not_to include('LEAK_ME')
     end
+
+    it 'holds status-aware submit_final_response deltas until clean finish and drops them on content_filter (R4 #5)' do
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_agent, text, _run) { calls << text }] })
+      consume = described_class.consumer('Диана', wrapper)
+
+      status_chunk = lambda do |deltas: nil, finish_reasons: [], refusal: nil|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR,
+                                    { finish_reasons: finish_reasons, refusal: refusal })
+        chunk
+      end
+
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: 'c1', name: 'submit_final_response', arguments: '{"response":"REJECTED"}' }]))
+      expect(calls).to be_empty
+      consume.call(status_chunk.call(finish_reasons: ['content_filter']))
+      expect(calls).to be_empty
+
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: 'c2', name: 'submit_final_response', arguments: '{"response":"OK"}' }]))
+      expect(calls).to be_empty
+      consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(calls).to eq(['{"response":"OK"}'])
+    end
   end
 end

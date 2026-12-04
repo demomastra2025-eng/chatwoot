@@ -81,6 +81,11 @@ class Llm::OpenRouterRoutingProfile
     'openai' => %w[openai azure].freeze,
     'perplexity' => %w[perplexity].freeze
   }.freeze
+  VENDOR_COMPATIBLE_PROVIDERS = {
+    'google' => %w[google google-vertex google-ai-studio].freeze,
+    'anthropic' => %w[anthropic amazon-bedrock google-vertex].freeze,
+    'openai' => %w[openai azure].freeze
+  }.freeze
   # OpenRouter rejects a request whose `models` array has more than three items ("'models' array must have 3 items or fewer").
   MAX_MODELS = 3
   EXCLUDED_CAPTAIN_PROVIDER_ENDPOINTS = %w[openai/fast openai/priority openai/flex].freeze
@@ -126,10 +131,24 @@ class Llm::OpenRouterRoutingProfile
     def explicit_provider_only(account: nil, runtime_preferences: {})
       prefs = runtime_preferences.respond_to?(:to_h) ? runtime_preferences.to_h.deep_stringify_keys : {}
       account_prefs = account_runtime_preferences_for(account)
-      raw = %w[openrouter_provider_only provider_only].lazy.filter_map { |k| prefs[k].presence || account_prefs[k].presence }.first
+      raw = first_present_provider_only(prefs) || first_present_provider_only(account_prefs)
       Array(raw).filter_map { |slug| slug.to_s.strip.presence }.uniq
     rescue StandardError
       []
+    end
+
+    def provider_only_compatible_with_model?(model, only_providers)
+      normalized_only = Array(only_providers).filter_map { |slug| standardize_captain_provider(slug).to_s.strip.downcase.presence }.uniq
+      return true if normalized_only.blank?
+
+      canonical = canonical_route_model(model)
+      return normalized_only.intersect?(DEEPSEEK_V41_FLASH_PROVIDERS) if deepseek_v41_flash_model?(canonical)
+      return false if canonical == LUNA_PRIMARY_MODEL
+
+      endpoints = Llm::OpenRouterEndpointCatalog.endpoints_for(canonical)
+      return endpoint_matches_only_providers?(endpoints, normalized_only) if endpoints.present?
+
+      vendor_matches_only_providers?(canonical, normalized_only)
     end
 
     def account_runtime_preferences_for(account)
@@ -167,6 +186,58 @@ class Llm::OpenRouterRoutingProfile
     def normalize_feature(feature)
       key = feature.to_s.presence || 'captain_agent'
       FEATURE_ALIASES.fetch(key, key)
+    end
+
+    private
+
+    def first_present_provider_only(prefs)
+      %w[openrouter_provider_only provider_only].each do |key|
+        next unless prefs.key?(key)
+
+        values = Array(prefs[key]).filter_map { |entry| entry.to_s.strip.presence }
+        return values if values.any?
+      end
+      nil
+    end
+
+    def canonical_route_model(model)
+      raw = model.to_s.strip
+      Llm::Models.respond_to?(:canonical_model_name) ? Llm::Models.canonical_model_name(raw).to_s.strip : raw
+    end
+
+    def endpoint_matches_only_providers?(endpoints, normalized_only)
+      Array(endpoints).any? do |endpoint|
+        candidates = endpoint_provider_slugs(endpoint)
+        normalized_only.any? { |slug| candidates.include?(slug) || (slug.exclude?('/') && candidates.include?(slug.split('/', 2).first)) }
+      end
+    end
+
+    def endpoint_provider_slugs(endpoint)
+      hash = endpoint.respond_to?(:to_h) ? endpoint.to_h.deep_stringify_keys : {}
+      [
+        hash['tag'],
+        hash['provider_key'],
+        hash['provider_name'].to_s.parameterize,
+        hash['tag'].to_s.split('/', 2).first
+      ].filter_map { |value| value.to_s.strip.downcase.presence }.uniq
+    end
+
+    def vendor_matches_only_providers?(canonical, normalized_only)
+      vendor = model_vendor_for(canonical)
+      allowed = VENDOR_COMPATIBLE_PROVIDERS[vendor]
+      return false if allowed.blank?
+
+      normalized_only.any? { |slug| allowed.include?(slug) || allowed.include?(slug.split('/', 2).first) }
+    end
+
+    def model_vendor_for(model)
+      text = model.to_s.strip.downcase
+      return text.split('/', 2).first.presence if text.include?('/')
+      return 'google' if text.start_with?('gemini-')
+      return 'anthropic' if text.start_with?('claude-')
+      return 'openai' if text.match?(/\A(?:gpt-|o[134]-)/)
+
+      nil
     end
   end
 
@@ -389,6 +460,7 @@ class Llm::OpenRouterRoutingProfile
 
   def runtime_provider_preferences
     PROVIDER_RUNTIME_PREFERENCE_KEYS.each_with_object({}) do |(preference_key, provider_key), result|
+      next if result.key?(provider_key)
       next unless runtime_preferences.key?(preference_key)
 
       value = normalize_provider_preference_value(provider_key, runtime_preferences[preference_key])

@@ -980,5 +980,14 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
     expect do
       compile(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017', base_params: { 'model' => 'openai/gpt-oss-20b' })
     end.to raise_error(RubyLLM::ConfigurationError, /retired/)
+
+    retired_variants = [{ model: ['gpt-oss-20b'] }, { 'model' => ['gpt-oss-20b'] }]
+    %w[deepseek/deepseek-v4.1-flash-1017 openai/gpt-6-luna].each do |route_model|
+      retired_variants.each do |retired_params|
+        expect do
+          compile(feature: :captain_agent, model: route_model, base_params: retired_params)
+        end.to raise_error(RubyLLM::ConfigurationError, /retired/)
+      end
+    end
   end
 end

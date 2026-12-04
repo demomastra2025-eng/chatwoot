@@ -6,9 +6,7 @@ class Captain::Runtime::ProviderRefusalFallback
   VENDOR_THINKING_KEYS = %i[thinking thinking_signature reasoning reasoning_details native_reasoning].freeze
 
   class << self
-    def effective_model(session)
-      session[:model_override].presence || session[:current_agent].model
-    end
+    def effective_model(session) = session[:model_override].presence || session[:current_agent].model
 
     def next_model(session)
       return if session[:provider_refusal_retried] || !model_fallbacks_allowed?(session)
@@ -39,7 +37,7 @@ class Captain::Runtime::ProviderRefusalFallback
         return false
       end
 
-      extracted = Captain::Runtime::MessageExtractor.extract_messages(old_chat, session[:current_agent])
+      extracted = Captain::Runtime::MessageExtractor.extract_messages(old_chat, session[:current_agent], preserve_in_memory_content: true)
       cleaned = drop_trailing_assistant_messages(sanitize_tool_history(strip_vendor_thinking(extracted)))
       unless cleaned.any? { |msg| hash_field(msg, :role) == 'tool' }
         sanitize_existing_history!(context)
@@ -51,11 +49,9 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def publish_fallback_event(session:, from_model:, to_model:, error:)
-      Llm::EventBus.publish(
-        'run.provider_refusal_fallback',
-        agent_name: session[:current_agent]&.name, from_model: from_model,
-        to_model: to_model, turn: session[:current_turn], reason: error.message
-      )
+      Llm::EventBus.publish('run.provider_refusal_fallback', agent_name: session[:current_agent]&.name,
+                                                             from_model: from_model, to_model: to_model,
+                                                             turn: session[:current_turn], reason: error.message)
     end
 
     def vendor_for(model)
@@ -86,10 +82,7 @@ class Captain::Runtime::ProviderRefusalFallback
     def provider_only_compatible?(candidate, session)
       runtime_prefs = session[:context_wrapper]&.context&.dig(:state, :captain_runtime) || {}
       only = Llm::OpenRouterRoutingProfile.explicit_provider_only(account: session[:account], runtime_preferences: runtime_prefs)
-      return true if only.blank?
-      return false if candidate == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL
-
-      only.none? { |slug| Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_PROVIDERS.include?(slug.downcase) }
+      Llm::OpenRouterRoutingProfile.provider_only_compatible_with_model?(candidate, only)
     end
 
     def supported_for_session?(candidate, session)
@@ -144,27 +137,38 @@ class Captain::Runtime::ProviderRefusalFallback
 
     def sanitize_tool_history(messages)
       list = Array(messages)
+      excluded_ids = final_tool_call_ids_in_history(list)
       result = []
       index = 0
-      index = append_sanitized_history_step(result, list, index) while index < list.length
+      index = append_sanitized_history_step(result, list, index, excluded_ids) while index < list.length
       result
     end
 
-    def append_sanitized_history_step(result, list, index)
+    def final_tool_call_ids_in_history(list)
+      list.each_with_object(Set.new) do |msg, ids|
+        next unless msg.is_a?(Hash) && hash_field(msg, :role) == 'assistant'
+
+        assistant_tool_calls(msg).each do |tc|
+          ids << hash_field(tc, :id) if hash_field(tc, :id).present? && hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME
+        end
+      end
+    end
+
+    def append_sanitized_history_step(result, list, index, excluded_ids)
       message = list[index]
       if message.is_a?(Hash)
         role = hash_field(message, :role)
         return index + 1 if role == 'tool'
-        return append_sanitized_tool_exchange(result, list, index) if role == 'assistant' && assistant_tool_calls(message).any?
+        return append_sanitized_tool_exchange(result, list, index, excluded_ids) if role == 'assistant' && assistant_tool_calls(message).any?
       end
       result << message
       index + 1
     end
 
-    def append_sanitized_tool_exchange(result, list, assistant_index)
+    def append_sanitized_tool_exchange(result, list, assistant_index, excluded_ids)
       assistant_msg = list[assistant_index]
       following_tools = list[(assistant_index + 1)..].take_while { |m| m.is_a?(Hash) && hash_field(m, :role) == 'tool' }
-      business_calls = extract_business_tool_calls(assistant_msg)
+      business_calls = extract_business_tool_calls(assistant_msg, excluded_ids)
       kept_tools, answered_ids = match_contiguous_tool_results(business_calls, following_tools)
       sanitized = finalize_assistant_with_tool_calls(assistant_msg, business_calls, answered_ids)
       result << sanitized if sanitized
@@ -172,11 +176,12 @@ class Captain::Runtime::ProviderRefusalFallback
       assistant_index + 1 + following_tools.length
     end
 
-    def extract_business_tool_calls(message)
-      seen = Set.new
-      assistant_tool_calls(message).select do |tc|
+    def extract_business_tool_calls(message, excluded_ids)
+      calls = assistant_tool_calls(message)
+      id_counts = calls.each_with_object(Hash.new(0)) { |tc, counts| counts[hash_field(tc, :id)] += 1 if hash_field(tc, :id).present? }
+      calls.select do |tc|
         id = hash_field(tc, :id)
-        id.present? && hash_field(tc, :name) != Llm::StructuredOutputTool::TOOL_NAME && seen.add?(id)
+        id.present? && id_counts[id] == 1 && excluded_ids.exclude?(id) && hash_field(tc, :name) != Llm::StructuredOutputTool::TOOL_NAME
       end
     end
 
@@ -203,14 +208,10 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def replace_tool_calls(message, kept)
-      cleaned = message.dup
-      cleaned.key?(:tool_calls) ? cleaned[:tool_calls] = kept : cleaned['tool_calls'] = kept
-      cleaned
+      message.dup.tap { |cleaned| cleaned[cleaned.key?(:tool_calls) ? :tool_calls : 'tool_calls'] = kept }
     end
 
-    def hash_field(hash, key)
-      (hash[key] || hash[key.to_s]).to_s
-    end
+    def hash_field(hash, key) = (hash[key] || hash[key.to_s]).to_s
 
     def strip_vendor_thinking(messages)
       keys = VENDOR_THINKING_KEYS + VENDOR_THINKING_KEYS.map(&:to_s)

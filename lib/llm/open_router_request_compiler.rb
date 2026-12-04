@@ -153,10 +153,10 @@ class Llm::OpenRouterRequestCompiler
 
   def ensure_active_models!(models, params)
     candidate_models = [
-      @model, *models,
-      params[:model], params['model'], *Array(params[:models]), *Array(params['models']),
-      @base_params[:model], @base_params['model'], *Array(@base_params[:models]), *Array(@base_params['models'])
-    ]
+      @model, *Array(models),
+      *Array(params[:model]), *Array(params['model']), *Array(params[:models]), *Array(params['models']),
+      *Array(@base_params[:model]), *Array(@base_params['model']), *Array(@base_params[:models]), *Array(@base_params['models'])
+    ].flatten
     candidate_models.each { |model| Llm::Models.ensure_active_model!(model) }
   end
 
