@@ -188,6 +188,89 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
     [fetch_thread, destroy_thread].compact.each { |thread| thread.join(20) }
   end
 
+  it 'preserves the committed WAV file and serves audio when AnalyzeJob enqueue fails after COMMIT' do
+    account = create(:account)
+    setting = create(:telephony_autodialer_setting, account: account, voice_id_ru: 'VoiceRU', script_template_ru: 'Тест.')
+    pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
+    client = instance_double(Telephony::Autodialer::ElevenLabsClient)
+    allow(Telephony::Autodialer::ElevenLabsClient).to receive(:new).and_return(client)
+    allow(client).to receive(:synthesize).and_return(pcm)
+    allow(ActiveStorage::AnalyzeJob).to receive(:perform_later).and_raise(RedisClient::CannotConnectError, 'redis unavailable')
+
+    expect { Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch! }.to raise_error(RedisClient::CannotConnectError, /redis unavailable/)
+
+    clip = Telephony::Autodialer::Clip.where(account_id: account.id).sole
+    expect(clip).to be_ready
+    expect(clip.audio.blob.service.exist?(clip.audio.blob.key)).to be(true)
+    expect(Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch!).to eq(clip)
+    expect(client).to have_received(:synthesize).once
+    verify_preserved_clip_audio(clip)
+  end
+
+  it 'returns 200 for both concurrent first PATCH requests on an account without settings and persists both updates' do
+    account = create(:account)
+    account.enable_features!('channel_voice')
+    admin_one = create(:user, account: account, role: :administrator)
+    admin_two = create(:user, account: account, role: :administrator)
+    expect(Telephony::Autodialer::Setting.where(account_id: account.id).count).to eq(0)
+
+    barrier = Concurrent::CyclicBarrier.new(2)
+    synchronize_first_setting_insert(account.id, barrier)
+
+    first_thread = send_concurrent_patch(account.id, admin_one.create_new_auth_token, { enabled: true })
+    second_thread = send_concurrent_patch(
+      account.id, admin_two.create_new_auth_token, { lead_minutes: 125, allowlisted_numbers: ['+77011234567'] }
+    )
+
+    statuses = [first_thread, second_thread].map { |thread| Timeout.timeout(20) { thread.value } }
+    expect(statuses).to eq([200, 200])
+    expect(Telephony::Autodialer::Setting.where(account_id: account.id).count).to eq(1)
+    expect(Telephony::Autodialer::Setting.find_by!(account_id: account.id)).to have_attributes(
+      enabled: true, lead_minutes: 125, allowlisted_numbers: ['+77011234567']
+    )
+  ensure
+    barrier&.reset
+    [first_thread, second_thread].compact.each { |thread| thread.join(20) }
+  end
+
+  it 'synthesizes ElevenLabs once across concurrent ClipCache#fetch! calls for the same uncached clip' do
+    with_shared_alfred_pool do
+      account = create(:account)
+      setting = create(:telephony_autodialer_setting, account: account, voice_id_ru: 'VoiceRU', script_template_ru: 'Тест.')
+      pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
+      blobs_before = ActiveStorage::Blob.count
+
+      synthesis_calls = Concurrent::AtomicFixnum.new(0)
+      synthesis_started = Queue.new
+      release_synthesis = Queue.new
+      contended = Queue.new
+      stub_counted_paused_synthesis(pcm, synthesis_calls, synthesis_started, release_synthesis)
+      track_synthesis_lock_contention(contended)
+
+      first_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection { Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch! }
+      end
+      Timeout.timeout(15) { synthesis_started.pop }
+
+      second_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection { Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch! }
+      end
+      Timeout.timeout(15) { contended.pop }
+      release_synthesis << true
+
+      clips = [first_thread, second_thread].map { |thread| Timeout.timeout(20) { thread.value } }
+      expect(synthesis_calls.value).to eq(1)
+      expect(clips.map(&:id).uniq.size).to eq(1)
+      expect(clips).to all(be_ready)
+      expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip', record_id: clips.first.id).count).to eq(1)
+      expect(ActiveStorage::Blob.count).to eq(blobs_before + 1)
+      expect(Redis::LockManager.new.locked?(Telephony::Autodialer::ClipCache.new(setting, 'ru').send(:synthesis_lock_key))).to be(false)
+    ensure
+      release_synthesis << true if release_synthesis
+      [first_thread, second_thread].compact.each { |thread| thread.join(20) }
+    end
+  end
+
   def create_healthy_account_with_due_visit
     healthy = create(:account)
     healthy.enable_features!('channel_voice')
@@ -282,6 +365,74 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
       ensure
         release_destroy << true
       end
+    end
+  end
+
+  def synchronize_first_setting_insert(account_id, barrier)
+    allow(Telephony::Autodialer::Setting).to receive(:create!).and_wrap_original do |original, *args, **kwargs, &block|
+      barrier.wait(15) if kwargs[:account_id] == account_id
+      original.call(*args, **kwargs, &block)
+    end
+  end
+
+  def send_concurrent_patch(account_id, headers, attributes)
+    Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        session = ActionDispatch::Integration::Session.new(Rails.application)
+        session.patch(
+          "/api/v1/accounts/#{account_id}/telephony/autodialer",
+          params: { autodialer: attributes }, headers: headers, as: :json
+        )
+        session.response.status
+      end
+    end
+  end
+
+  def with_shared_alfred_pool
+    original_pool = $alfred # rubocop:disable Style/GlobalVars
+    shared_redis = MockRedis.new
+    $alfred = ConnectionPool.new(size: 1, timeout: 5) do # rubocop:disable Style/GlobalVars
+      Redis::Namespace.new('alfred', redis: shared_redis, warning: true)
+    end
+    yield
+  ensure
+    $alfred = original_pool # rubocop:disable Style/GlobalVars
+  end
+
+  def stub_counted_paused_synthesis(pcm, synthesis_calls, synthesis_started, release_synthesis)
+    client = instance_double(Telephony::Autodialer::ElevenLabsClient)
+    allow(Telephony::Autodialer::ElevenLabsClient).to receive(:new).and_return(client)
+    allow(client).to receive(:synthesize) do
+      synthesis_calls.increment
+      synthesis_started << true
+      Timeout.timeout(15) { release_synthesis.pop }
+      pcm
+    end
+  end
+
+  def verify_preserved_clip_audio(clip)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip', record_id: clip.id).count).to eq(1)
+    expect(ActiveStorage::Blob.exists?(clip.audio.blob.id)).to be(true)
+    verify_webhook_audio(clip, clip.wav_bytes)
+  end
+
+  def verify_webhook_audio(clip, wav)
+    expect(wav.byteslice(0, 4)).to eq('RIFF')
+    token = clip.signed_id(purpose: Telephony::Autodialer::Clip::MEDIA_PURPOSE, expires_in: 3.minutes)
+    get '/webhooks/autodialer/audio.wav', params: { token: token }
+    expect(response).to have_http_status(:ok)
+    expect(response.body.b).to eq(wav.b)
+  end
+
+  def track_synthesis_lock_contention(contended)
+    allow(Redis::LockManager).to receive(:new).and_wrap_original do |original|
+      manager = original.call
+      allow(manager).to receive(:lock).and_wrap_original do |lock_method, *args|
+        acquired = lock_method.call(*args)
+        contended << true unless acquired
+        acquired
+      end
+      manager
     end
   end
 

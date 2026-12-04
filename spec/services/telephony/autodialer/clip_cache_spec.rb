@@ -45,6 +45,84 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     expect(response).to have_been_requested.once
   end
 
+  it 'deletes the uploaded WAV file and leaves zero orphan blobs when attach_audio! rolls back before commit' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    blobs_before = ActiveStorage::Blob.count
+    uploaded_blob = capture_uploaded_blob
+    fail_clip_metadata_update(ActiveRecord::StatementInvalid.new('db failure'))
+
+    cache = described_class.new(setting, 'ru')
+    expect { cache.fetch! }.to raise_error(ActiveRecord::StatementInvalid, /db failure/)
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(0)
+    expect(cache.cached).not_to be_ready
+  end
+
+  it 'deletes the uploaded WAV file when attach_audio! hits ActiveRecord::Rollback' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    blobs_before = ActiveStorage::Blob.count
+    uploaded_blob = capture_uploaded_blob
+    fail_clip_metadata_update(ActiveRecord::Rollback.new)
+
+    cache = described_class.new(setting, 'ru')
+    expect(cache.fetch!).to be_nil
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+    expect(cache.cached).not_to be_ready
+  end
+
+  it 'degrades gracefully and synthesizes the clip when Redis locking is unavailable' do
+    speech = speech_stub('VoiceRU', 'ru', 'Тест.')
+    allow(Redis::LockManager).to receive(:new).and_wrap_original do |original|
+      manager = original.call
+      allow(manager).to receive(:lock).and_raise(RedisClient::CannotConnectError, 'redis down')
+      manager
+    end
+
+    clip = described_class.new(setting, 'ru').fetch!
+    expect(clip).to be_ready
+    expect(speech).to have_been_requested.once
+    check_wav(clip)
+  end
+
+  it 'does not release a successor lock owned by another token after lease replacement' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    cache = described_class.new(setting, 'ru')
+    lock_key = cache.send(:synthesis_lock_key)
+
+    allow(Telephony::Autodialer::ElevenLabsClient).to receive(:new).and_wrap_original do |original|
+      client = original.call
+      allow(client).to receive(:synthesize).and_wrap_original do |synthesize, **kwargs|
+        Redis::Alfred.set(lock_key, 'successor-owner-token', ex: 60)
+        synthesize.call(**kwargs)
+      end
+      client
+    end
+
+    clip = cache.fetch!
+    expect(clip).to be_ready
+    expect(Redis::Alfred.get(lock_key)).to eq('successor-owner-token')
+  ensure
+    Redis::Alfred.delete(lock_key) if lock_key
+  end
+
+  def capture_uploaded_blob
+    captured = nil
+    allow(ActiveStorage::Blob).to receive(:create_and_upload!).and_wrap_original do |original, **kwargs|
+      captured = original.call(**kwargs)
+    end
+    -> { captured }
+  end
+
+  def fail_clip_metadata_update(error)
+    allow(Telephony::Autodialer::Clip).to receive(:uncached).and_wrap_original do |original, &block|
+      clip = original.call(&block)
+      allow(clip).to receive(:update!).and_raise(error)
+      clip
+    end
+  end
+
   def speech_stub(voice, language, text)
     stub_request(:post, "https://api.elevenlabs.io/v1/text-to-speech/#{voice}?output_format=pcm_16000")
       .with(body: { model_id: 'eleven_v3', text: text, language_code: language }, headers: { 'xi-api-key' => 'synthetic' })

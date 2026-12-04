@@ -21,7 +21,7 @@ class Api::V1::Accounts::Telephony::AutodialerController < Api::V1::Accounts::Te
     attributes = setting_params
     @setting = Account.transaction do
       Account.lock('FOR KEY SHARE').find(Current.account.id)
-      record = Setting.find_or_initialize_by(account_id: Current.account.id)
+      record = find_or_create_locked_setting!
       record.update!(attributes)
       record
     end
@@ -61,6 +61,16 @@ class Api::V1::Accounts::Telephony::AutodialerController < Api::V1::Accounts::Te
   end
 
   private
+
+  def find_or_create_locked_setting!
+    record = Setting.lock.find_by(account_id: Current.account.id)
+    return record if record
+
+    Setting.transaction(requires_new: true) { Setting.create!(account_id: Current.account.id) }
+    Setting.uncached { Setting.lock.find_by!(account_id: Current.account.id) }
+  rescue ActiveRecord::RecordNotUnique
+    Setting.uncached { Setting.lock.find_by!(account_id: Current.account.id) }
+  end
 
   def setting
     @setting ||= Setting.find_or_initialize_by(account_id: Current.account.id)

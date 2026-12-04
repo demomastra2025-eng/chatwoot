@@ -4,6 +4,12 @@ class Telephony::Autodialer::ClipCache
   Clip = Telephony::Autodialer::Clip
   Client = Telephony::Autodialer::ElevenLabsClient
   WAV_FORMAT = 'wav_pcm16_mono_8000'.freeze
+  SYNTHESIS_LOCK_KEY = 'AUTODIALER_CLIP_SYNTHESIS_LOCK::%<account_id>d::%<cache_key>s'.freeze
+  SYNTHESIS_LOCK_TTL = 30
+  SYNTHESIS_LOCK_WAIT_TIMEOUT = 15.0
+  SYNTHESIS_LOCK_POLL_INTERVAL = 0.05
+  SYNTHESIS_LOCK_MAX_POLL_INTERVAL = 0.25
+  REDIS_LOCK_ERRORS = [Redis::BaseError, RedisClient::Error, ConnectionPool::TimeoutError].freeze
 
   class Unconfigured < StandardError; end
 
@@ -32,7 +38,12 @@ class Telephony::Autodialer::ClipCache
     clip = find_or_create_clip!
     return clip if clip.ready?
 
-    attach_audio!(clip.id, synthesize_wav)
+    with_synthesis_lock(clip.id) do
+      current = reload_clip!(clip.id)
+      next current if current.ready?
+
+      attach_audio!(clip.id, synthesize_wav)
+    end
   end
 
   private
@@ -45,11 +56,66 @@ class Telephony::Autodialer::ClipCache
     @cache_key ||= Digest::SHA256.hexdigest([@text, @voice_id, @language, Client::MODEL, Client::FORMAT, WAV_FORMAT].to_json)
   end
 
+  def synthesis_lock_key
+    format(SYNTHESIS_LOCK_KEY, account_id: @setting.account_id, cache_key: cache_key)
+  end
+
   def find_or_create_clip!
     Account.transaction do
       Account.lock('FOR KEY SHARE').find(@setting.account_id)
       scope.create_or_find_by!(input_sha256: cache_key) { |row| row.language = @language }
     end
+  end
+
+  def reload_clip!(clip_id)
+    Clip.uncached { scope.with_attached_audio.find(clip_id) }
+  end
+
+  def with_synthesis_lock(clip_id)
+    lock_manager = Redis::LockManager.new
+    key = synthesis_lock_key
+    acquired = acquire_synthesis_lock(lock_manager, key, clip_id)
+    return acquired if acquired.is_a?(Clip)
+
+    yield
+  ensure
+    release_synthesis_lock(lock_manager, key) if acquired == true
+  end
+
+  def acquire_synthesis_lock(lock_manager, key, clip_id)
+    return true if lock_manager.lock(key, SYNTHESIS_LOCK_TTL)
+
+    wait_for_synthesis_lock(lock_manager, key, clip_id)
+  rescue *REDIS_LOCK_ERRORS => e
+    Rails.logger.warn("[Autodialer::ClipCache] Redis lock unavailable for #{key}: #{e.class}: #{e.message}")
+    false
+  end
+
+  def wait_for_synthesis_lock(lock_manager, key, clip_id)
+    deadline = monotonic_now + SYNTHESIS_LOCK_WAIT_TIMEOUT
+    interval = SYNTHESIS_LOCK_POLL_INTERVAL
+
+    loop do
+      current = reload_clip!(clip_id)
+      return current if current.ready?
+      return true if lock_manager.lock(key, SYNTHESIS_LOCK_TTL)
+
+      remaining = deadline - monotonic_now
+      return false unless remaining.positive?
+
+      sleep([interval, remaining].min)
+      interval = [interval * 1.5, SYNTHESIS_LOCK_MAX_POLL_INTERVAL].min
+    end
+  end
+
+  def release_synthesis_lock(lock_manager, key)
+    lock_manager.unlock(key)
+  rescue *REDIS_LOCK_ERRORS => e
+    Rails.logger.warn("[Autodialer::ClipCache] Failed to release Redis lock #{key}: #{e.class}: #{e.message}")
+  end
+
+  def monotonic_now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
   def synthesize_wav
@@ -60,20 +126,23 @@ class Telephony::Autodialer::ClipCache
   end
 
   def attach_audio!(clip_id, audio)
-    blob = nil
-    Account.transaction do
+    Account.transaction(requires_new: true) do |transaction|
       Account.lock('FOR KEY SHARE').find(@setting.account_id)
-      clip = scope.lock.find(clip_id)
+      clip = Clip.uncached { scope.with_attached_audio.lock.find(clip_id) }
       next clip if clip.ready?
 
       blob = upload_wav_blob!(audio)
+      transaction.after_rollback { delete_rolled_back_blob(blob) }
       clip.audio.attach(blob)
       clip.update!(sha256: audio[:sha256], duration_ms: audio[:duration_ms])
       clip
     end
-  rescue StandardError
-    blob&.delete
-    raise
+  end
+
+  def delete_rolled_back_blob(blob)
+    blob.delete
+  rescue StandardError => e
+    Rails.logger.warn("[Autodialer::ClipCache] Failed to delete rolled-back blob #{blob.key}: #{e.class}: #{e.message}")
   end
 
   def upload_wav_blob!(audio)
