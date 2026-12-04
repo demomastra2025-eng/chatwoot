@@ -6,6 +6,7 @@
 
 :queues:
   - telephony_realtime
+  - autodialer
 
 production:
   :concurrency: <%= ENV.fetch("TELEPHONY_REALTIME_SIDEKIQ_CONCURRENCY", 3) %>

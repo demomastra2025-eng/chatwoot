@@ -14,6 +14,13 @@ trigger_scheduled_items_job:
   class: 'TriggerScheduledItemsJob'
   queue: scheduled_jobs
 
+# Schedules the disabled-by-default appointment autodialer and recovers interrupted attempts.
+appointment_autodialer_sweep_job:
+  cron: '*/1 * * * *'
+  class: 'Telephony::Autodialer::SweepJob'
+  queue: scheduled_jobs
+  active_job: true
+
 # PostgreSQL-backed recovery for acknowledged AI messages; independent of enqueue success.
 drain_ai_usage_job:
   cron: '17 * * * * *'

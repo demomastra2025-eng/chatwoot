@@ -1,4 +1,62 @@
+require 'uri'
 require 'rack-timeout'
+
+module Rack::Timeout::RouteServiceTimeout
+  AUTODIALER_CLIP_REFRESH_LANGUAGES = %w[ru kk].freeze
+  AUTODIALER_CLIP_REFRESH_SERVICE_TIMEOUT = 35
+  AUTODIALER_CLIP_REFRESH_PATH = %r{
+    \A/api/v1/accounts/[^/.?]+/telephony/autodialer/clips/([^/.?]+)/refresh(?:\.[^/.?]+)?\z
+  }x
+  INVALID_PERCENT_ESCAPE = /%(?![0-9A-Fa-f]{2})/
+
+  def call(env)
+    target_timeout = route_service_timeout(env)
+    return super unless target_timeout
+
+    route_timeout_middleware(target_timeout).call(env)
+  end
+
+  private
+
+  def route_service_timeout(env)
+    base_timeout = service_timeout
+    return nil unless base_timeout
+    return nil unless base_timeout < AUTODIALER_CLIP_REFRESH_SERVICE_TIMEOUT || !service_past_wait
+    return nil unless autodialer_clip_refresh_request?(env)
+
+    [base_timeout, AUTODIALER_CLIP_REFRESH_SERVICE_TIMEOUT].max
+  end
+
+  def autodialer_clip_refresh_request?(env)
+    return false unless env['REQUEST_METHOD'] == 'POST'
+
+    path = env['PATH_INFO'].to_s
+    return false if path.empty?
+
+    normalized = "/#{path}".squeeze('/').delete_suffix('/')
+    return false if normalized.match?(INVALID_PERCENT_ESCAPE)
+
+    match = AUTODIALER_CLIP_REFRESH_PATH.match(normalized)
+    return false unless match
+
+    AUTODIALER_CLIP_REFRESH_LANGUAGES.include?(URI.decode_uri_component(match[1]))
+  rescue ArgumentError, Encoding::CompatibilityError
+    false
+  end
+
+  def route_timeout_middleware(target_timeout)
+    self.class.new(
+      @app,
+      service_timeout: target_timeout,
+      wait_timeout: wait_timeout,
+      wait_overtime: wait_overtime,
+      service_past_wait: true,
+      term_on_timeout: term_on_timeout
+    )
+  end
+end
+
+Rack::Timeout.prepend(Rack::Timeout::RouteServiceTimeout) unless Rack::Timeout <= Rack::Timeout::RouteServiceTimeout
 
 # Reduce noise by filtering state=ready and state=completed which are logged at INFO level
 Rails.application.config.after_initialize do

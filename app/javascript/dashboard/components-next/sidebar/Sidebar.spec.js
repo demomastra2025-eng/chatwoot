@@ -643,6 +643,20 @@ describe('Sidebar', () => {
       ]);
     });
 
+    it('keeps Settings Telephony active on the standalone autodialer route', async () => {
+      const wrapper = await mountSidebar({
+        permissions: ADMINISTRATOR,
+        routeName: 'settings_telephony_autodialer',
+      });
+
+      expect(secondaryColumn(wrapper).props('label')).toBe(
+        sidebarGroup(wrapper, 'Settings').props('label')
+      );
+      expect(renderedLeaves(wrapper).filter(leaf => leaf.active)).toEqual([
+        { name: 'Settings Telephony', active: true },
+      ]);
+    });
+
     it('shows broadcasts as one top-level item without a secondary column', async () => {
       const wrapper = await mountSidebar({
         permissions: ADMINISTRATOR,

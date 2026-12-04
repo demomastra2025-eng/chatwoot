@@ -105,6 +105,9 @@ class Account < ApplicationRecord
   has_many :campaign_deliveries, dependent: :delete_all
   has_many :confirmation_requests, dependent: :destroy_async
   has_many :reminders, dependent: :destroy_async
+  has_one :autodialer_setting, class_name: 'Telephony::Autodialer::Setting', dependent: :destroy, inverse_of: :account
+  has_many :autodialer_attempts, class_name: 'Telephony::Autodialer::Attempt', dependent: :destroy, inverse_of: :account
+  has_many :autodialer_clips, class_name: 'Telephony::Autodialer::Clip', dependent: :destroy, inverse_of: :account
   has_many :reminder_groups, dependent: :destroy_async
   has_many :touch_plan_enrollments, dependent: :destroy_async
   has_many :touch_occurrence_claims, dependent: :destroy_async
@@ -207,6 +210,7 @@ class Account < ApplicationRecord
     before, after = saved_change_to_settings
     before.to_h.slice(*keys) != after.to_h.slice(*keys)
   end
+  before_destroy :lock_for_destroy, prepend: true
   after_destroy :remove_account_sequences
 
   def agents
@@ -804,6 +808,15 @@ class Account < ApplicationRecord
     return if reporting_timezone.blank? || ActiveSupport::TimeZone[reporting_timezone].present?
 
     errors.add(:reporting_timezone, I18n.t('errors.account.reporting_timezone.invalid'))
+  end
+
+  def lock_for_destroy
+    return unless persisted?
+
+    self.class.where(id: id).lock('FOR UPDATE').pick(:id)
+    %i[autodialer_setting autodialer_attempts autodialer_clips].each do |name|
+      association(name).reset if association_cached?(name)
+    end
   end
 
   def remove_account_sequences

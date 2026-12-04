@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_11_22_180000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -4032,6 +4032,78 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_22_180000) do
     t.index ["provider_model_id"], name: "index_fish_voices_on_provider_model_id", unique: true
   end
 
+  create_table "telephony_autodialer_attempts", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.bigint "appointment_id", null: false
+    t.bigint "contact_id"
+    t.bigint "conversation_id"
+    t.string "appointment_version", limit: 64, null: false
+    t.integer "attempt_number", null: false
+    t.string "status", default: "queued", null: false
+    t.uuid "idempotency_key", null: false
+    t.string "ari_channel_id", null: false
+    t.string "sip_channel_id"
+    t.integer "sip_hangup_cause"
+    t.string "sip_reason"
+    t.string "dtmf_digit", limit: 1
+    t.string "reason"
+    t.string "language", limit: 2
+    t.string "clip_sha256", limit: 64
+    t.boolean "line_reserved", default: false, null: false
+    t.datetime "scheduled_at", null: false
+    t.datetime "started_at"
+    t.datetime "completed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "appointment_id", "attempt_number"], name: "idx_autodialer_visit_attempt", unique: true
+    t.index ["account_id", "scheduled_at", "id"], name: "idx_autodialer_account_history"
+    t.index ["idempotency_key"], name: "index_telephony_autodialer_attempts_on_idempotency_key", unique: true
+    t.index ["line_reserved"], name: "idx_autodialer_pilot_line", unique: true, where: "line_reserved"
+    t.index ["scheduled_at", "id"], name: "idx_autodialer_queue", where: "((status)::text = 'queued'::text)"
+    t.check_constraint "attempt_number = ANY (ARRAY[1, 2])", name: "autodialer_attempt_number"
+  end
+
+  create_table "telephony_autodialer_callback_receipts", force: :cascade do |t|
+    t.bigint "attempt_id", null: false
+    t.string "event_id", limit: 128, null: false
+    t.string "body_sha256", limit: 64, null: false
+    t.string "result", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["attempt_id"], name: "index_telephony_autodialer_callback_receipts_on_attempt_id"
+    t.index ["event_id"], name: "index_telephony_autodialer_callback_receipts_on_event_id", unique: true
+  end
+
+  create_table "telephony_autodialer_clips", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.string "language", limit: 2, null: false
+    t.string "input_sha256", limit: 64, null: false
+    t.string "sha256", limit: 64
+    t.integer "duration_ms"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id", "input_sha256"], name: "idx_on_account_id_input_sha256_be1b2d6494", unique: true
+  end
+
+  create_table "telephony_autodialer_settings", force: :cascade do |t|
+    t.bigint "account_id", null: false
+    t.boolean "enabled", default: false, null: false
+    t.integer "lead_minutes", default: 120, null: false
+    t.integer "retry_delay_minutes", default: 15, null: false
+    t.integer "max_attempts", default: 2, null: false
+    t.integer "concurrency_limit", default: 1, null: false
+    t.boolean "amd_enabled", default: false, null: false
+    t.jsonb "quiet_hours", default: {"days" => [1, 2, 3, 4, 5], "ends_at" => "20:00", "timezone" => "Asia/Almaty", "starts_at" => "09:00"}, null: false
+    t.string "voice_id_ru"
+    t.string "voice_id_kk"
+    t.text "script_template_ru"
+    t.text "script_template_kk"
+    t.string "allowlisted_numbers", default: [], null: false, array: true
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["account_id"], name: "index_telephony_autodialer_settings_on_account_id", unique: true
+  end
+
   create_table "telephony_call_sessions", force: :cascade do |t|
     t.bigint "account_id", null: false
     t.bigint "conversation_id"
@@ -4933,6 +5005,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_11_22_180000) do
   add_foreign_key "telephony_agent_bindings", "users"
   add_foreign_key "telephony_ai_voice_fish_voices", "accounts", on_delete: :cascade
   add_foreign_key "telephony_ai_voice_fish_voices", "users", column: "created_by_id", on_delete: :nullify
+  add_foreign_key "telephony_autodialer_callback_receipts", "telephony_autodialer_attempts", column: "attempt_id", on_delete: :cascade, validate: false
   add_foreign_key "telephony_call_sessions", "accounts"
   add_foreign_key "telephony_call_sessions", "contacts"
   add_foreign_key "telephony_call_sessions", "conversations", on_delete: :nullify

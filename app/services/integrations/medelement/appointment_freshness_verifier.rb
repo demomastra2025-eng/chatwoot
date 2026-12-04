@@ -9,10 +9,11 @@ class Integrations::Medelement::AppointmentFreshnessVerifier
     end
   end
 
-  def initialize(appointment:, client: nil)
+  def initialize(appointment:, client: nil, required_status: nil)
     @appointment = appointment
     @configuration = configuration
     @client = client
+    @required_status = required_status
   end
 
   def perform
@@ -50,9 +51,23 @@ class Integrations::Medelement::AppointmentFreshnessVerifier
     return result('cancelled', reason: 'provider_reception_cancelled') if removed?(reception)
     return result('blocked', reason: 'provider_response_invalid') unless active?(reception)
     return result('blocked', reason: 'provider_reception_time_changed') unless time_matches?(reception)
+
+    verify_subject(reception)
+  end
+
+  def verify_subject(reception)
     return result('blocked', reason: 'provider_reception_specialist_changed') unless specialist_matches?(reception)
 
+    return result('blocked', reason: 'provider_reception_status_changed') unless status_matches?(reception)
+
     result('fresh')
+  end
+
+  def status_matches?(reception)
+    return true unless @required_status
+
+    importer = Integrations::Medelement::AppointmentImporterService.new(account: appointment.account)
+    importer.provider_status_for(appointment, reception, appointment.starts_at) == @required_status
   end
 
   def invalid_reception_result(reception)

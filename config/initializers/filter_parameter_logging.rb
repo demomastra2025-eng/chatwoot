@@ -7,6 +7,7 @@ Rails.application.config.filter_parameters += [
   :data, :base64, :qrcode, :media_data, :raw_payload, :janus_ticket,
   :api_hash, :string_session, :session_string, :pending_phone_code_hash, :qr_login_url, :verification_pin,
   :webhook_secret, :contact,
+  :allowlisted_numbers, :script_template_ru, :script_template_kk,
   # WebRTC SDP can include local network candidates/fingerprints and is too large/noisy for app logs.
   :sdp_answer, :sdp_offer,
   # Telegram notification binding uses profile access tokens inside incoming message text.

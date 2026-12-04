@@ -548,6 +548,13 @@ Rails.application.routes.draw do
           get 'voice/calls/export', to: 'telephony/calls#export'
 
           namespace :telephony do
+            resource :autodialer, only: [:show, :update], controller: 'autodialer' do
+              get :attempts
+              get :stats
+              get 'clips/:language', action: :preview
+              post 'clips/:language/refresh', action: :refresh
+            end
+
             resources :calls, only: [:index, :show], param: :call_ref, constraints: { call_ref: %r{[^/]+} } do
               member do
                 get :recording
@@ -1065,6 +1072,8 @@ Rails.application.routes.draw do
   post 'webhooks/meta_lead_forms', to: 'webhooks/meta_lead_forms#events'
   post 'webhooks/tiktok', to: 'webhooks/tiktok#events'
   post 'webhooks/shopify', to: 'webhooks/shopify#events'
+  post 'webhooks/autodialer/callback', to: 'webhooks/autodialer#callback'
+  get 'webhooks/autodialer/audio.wav', to: 'webhooks/autodialer#audio', format: false
   post 'webhooks/macrocrm/:webhook_key/manager_changed', to: 'webhooks/macrocrm#manager_changed'
   post 'webhooks/bcc_ecom', to: 'webhooks/bcc_ecom#process_payload'
   namespace :twitter do
