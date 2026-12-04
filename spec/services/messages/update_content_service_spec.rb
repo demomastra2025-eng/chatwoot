@@ -101,5 +101,57 @@ RSpec.describe Messages::UpdateContentService do
         'edited_at' => second_attrs['edited_at']
       )
     end
+
+    it 'locks and reloads the message after the provider edit so overlapping edits stay monotonic', :aggregate_failures do
+      channel = create(:channel_telegram_personal)
+      conversation = create(:conversation, account: channel.account, inbox: channel.inbox)
+      message = create(
+        :message,
+        account: channel.account,
+        inbox: channel.inbox,
+        conversation: conversation,
+        message_type: :outgoing,
+        source_id: '404',
+        content: 'original text'
+      )
+
+      allow(channel).to receive(:update_message)
+      described_class.new(message: message, content: 'edit 1').perform
+      persisted_versions = [message.reload.content_attributes['content_version']]
+
+      slow_message = Message.find(message.id)
+      expect(slow_message.content_attributes['content_version']).to eq(1)
+
+      allow(slow_message.conversation.inbox.channel).to receive(:update_message) do
+        %w[edit_2 edit_3].each do |faster_content|
+          fresh_message = Message.find(message.id)
+          allow(fresh_message.conversation.inbox.channel).to receive(:update_message)
+          described_class.new(message: fresh_message, content: faster_content).perform
+          persisted_versions << message.reload.content_attributes['content_version']
+        end
+
+        concurrent_row = Message.find(message.id)
+        concurrent_row.update!(
+          content_attributes: concurrent_row.content_attributes.merge('concurrent_meta' => { 'source' => 'provider' })
+        )
+      end
+
+      expect(slow_message).to receive(:with_lock).and_call_original
+
+      result = described_class.new(message: slow_message, content: 'edit 4 slow').perform
+      reloaded = message.reload
+      persisted_versions << reloaded.content_attributes['content_version']
+
+      expect(persisted_versions).to eq([1, 2, 3, 4])
+      expect(reloaded.content).to eq('edit 4 slow')
+      expect(reloaded.content_attributes).to include(
+        'edited' => true,
+        'content_version' => 4,
+        'concurrent_meta' => { 'source' => 'provider' }
+      )
+      expect(reloaded.content_attributes['edited_at']).to be_present
+      expect(result.content).to eq('edit 4 slow')
+      expect(result.content_attributes['content_version']).to eq(4)
+    end
   end
 end

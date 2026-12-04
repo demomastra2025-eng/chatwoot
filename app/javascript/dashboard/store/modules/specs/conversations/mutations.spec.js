@@ -4195,5 +4195,85 @@ describe('#mutations', () => {
       expect(state.attachments['conversation:29999']).toEqual([]);
       expect(state.attachmentTotals['conversation:29999']).toBe(0);
     });
+
+    it('applies the 4th saved text cleanly across monotonic content_version 1 -> 2 -> 3 -> 4', () => {
+      const state = {
+        selectedChatId: 14581,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          {
+            id: 14581,
+            communication_thread_id: 14581,
+            is_communication_thread: true,
+            conversation_ids: [29999],
+            channels: [{ conversation_id: 29999, inbox_id: 199 }],
+            messages: [
+              {
+                id: 7004,
+                conversation_id: 29999,
+                communication_thread_id: 14581,
+                inbox_id: 199,
+                content: 'original text',
+                status: 'sent',
+                created_at: 1796318000,
+                updated_at: 1796318000,
+                content_attributes: {},
+              },
+            ],
+          },
+        ],
+      };
+
+      [
+        {
+          version: 1,
+          content: 'edit 1',
+          ts: 1796318005,
+          editedAt: '2026-12-04T10:20:05.000Z',
+        },
+        {
+          version: 2,
+          content: 'edit 2',
+          ts: 1796318006,
+          editedAt: '2026-12-04T10:20:06.000Z',
+        },
+        {
+          version: 3,
+          content: 'edit 3',
+          ts: 1796318007,
+          editedAt: '2026-12-04T10:20:07.000Z',
+        },
+        {
+          version: 4,
+          content: 'edit 4 slow',
+          ts: 1796318008,
+          editedAt: '2026-12-04T10:20:08.000Z',
+        },
+      ].forEach(({ version, content, ts, editedAt }) => {
+        mutations[types.ADD_MESSAGE_TO_CHAT](state, {
+          chatId: 14581,
+          message: {
+            id: 7004,
+            conversation_id: 29999,
+            communication_thread_id: 14581,
+            inbox_id: 199,
+            content,
+            status: 'read',
+            created_at: 1796318000,
+            updated_at: ts,
+            content_attributes: {
+              edited: true,
+              content_version: version,
+              edited_at: editedAt,
+            },
+          },
+        });
+      });
+
+      expect(state.allConversations[0].messages[0].content).toBe('edit 4 slow');
+      expect(
+        state.allConversations[0].messages[0].content_attributes.content_version
+      ).toBe(4);
+    });
   });
 });

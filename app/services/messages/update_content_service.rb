@@ -14,7 +14,7 @@ class Messages::UpdateContentService
     raise Error, 'Message content cannot be blank' if sanitized_content.blank?
 
     channel.update_message(message: message, content: sanitized_content)
-    message.update!(content: sanitized_content, content_attributes: edited_content_attributes)
+    persist_edited_content!(sanitized_content)
 
     message
   rescue StandardError => e
@@ -26,17 +26,26 @@ class Messages::UpdateContentService
   private
 
   delegate :conversation, :attachments, to: :message
-
-  def edited_content_attributes
-    current_attrs = (message.content_attributes || {}).with_indifferent_access
-    current_attrs.to_h.merge(
-      'edited' => true,
-      'edited_at' => Time.current.iso8601(3),
-      'content_version' => current_attrs[:content_version].to_i + 1
-    )
-  end
   delegate :inbox, to: :conversation
   delegate :channel, to: :inbox
+
+  def persist_edited_content!(sanitized_content)
+    message.with_lock do
+      message.update!(
+        content: sanitized_content,
+        content_attributes: edited_content_attributes
+      )
+    end
+  end
+
+  def edited_content_attributes
+    current_attrs = (message.content_attributes || {}).deep_dup.stringify_keys
+    current_attrs.merge(
+      'edited' => true,
+      'edited_at' => Time.current.iso8601(3),
+      'content_version' => current_attrs['content_version'].to_i + 1
+    )
+  end
 
   def validate_message!
     raise Error, 'Message editing is only available for WhatsApp Web, Telegram, and Telegram Personal' unless editable_channel?
