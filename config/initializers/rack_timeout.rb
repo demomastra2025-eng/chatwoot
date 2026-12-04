@@ -2,13 +2,12 @@ require 'uri'
 require 'rack-timeout'
 
 module Rack::Timeout::RouteServiceTimeout
-  AUTODIALER_CLIP_REFRESH_CONTROLLER = 'api/v1/accounts/telephony/autodialer'.freeze
-  AUTODIALER_CLIP_REFRESH_ACTION = 'refresh'.freeze
   AUTODIALER_CLIP_REFRESH_LANGUAGES = %w[ru kk].freeze
   AUTODIALER_CLIP_REFRESH_SERVICE_TIMEOUT = 35
-  FALLBACK_AUTODIALER_CLIP_REFRESH_PATH = %r{
-    \A/api/v1/accounts/[^/.?\s]+/telephony/autodialer/clips/([^/.?\s]+)/refresh(?:\.[^/.?\s]+)?\z
+  AUTODIALER_CLIP_REFRESH_PATH = %r{
+    \A/api/v1/accounts/[^/.?]+/telephony/autodialer/clips/([^/.?]+)/refresh(?:\.[^/.?]+)?\z
   }x
+  INVALID_PERCENT_ESCAPE = /%(?![0-9A-Fa-f]{2})/
 
   def call(env)
     target_timeout = route_service_timeout(env)
@@ -32,49 +31,16 @@ module Rack::Timeout::RouteServiceTimeout
     return false unless env['REQUEST_METHOD'] == 'POST'
 
     path = env['PATH_INFO'].to_s
-    return false if path.empty? || path.include?('://') || path.include?('?')
+    return false if path.empty?
 
-    routes = rails_routes
-    return recognize_autodialer_clip_refresh_route?(routes, path) if routes
+    normalized = "/#{path}".squeeze('/').delete_suffix('/')
+    return false if normalized.match?(INVALID_PERCENT_ESCAPE)
 
-    fallback_autodialer_clip_refresh_path?(path)
-  end
-
-  def rails_routes
-    return nil unless defined?(Rails) && Rails.respond_to?(:application)
-
-    application = Rails.application
-    return nil unless application.respond_to?(:routes)
-
-    routes = application.routes
-    routes.respond_to?(:recognize_path) ? routes : nil
-  end
-
-  def recognize_autodialer_clip_refresh_route?(routes, path)
-    recognized = routes.recognize_path(path, method: 'POST')
-    recognized.is_a?(Hash) &&
-      recognized[:controller] == AUTODIALER_CLIP_REFRESH_CONTROLLER &&
-      recognized[:action] == AUTODIALER_CLIP_REFRESH_ACTION &&
-      AUTODIALER_CLIP_REFRESH_LANGUAGES.include?(recognized[:language].to_s)
-  rescue *route_recognition_errors
-    false
-  end
-
-  def route_recognition_errors
-    errors = [URI::InvalidURIError, ArgumentError]
-    errors << ActionController::RoutingError if defined?(ActionController::RoutingError)
-    errors
-  end
-
-  def fallback_autodialer_clip_refresh_path?(path)
-    normalized = path.squeeze('/').sub(%r{/+\z}, '')
-    return false if normalized.match?(/%(?![0-9A-Fa-f]{2})/)
-
-    match = FALLBACK_AUTODIALER_CLIP_REFRESH_PATH.match(normalized)
+    match = AUTODIALER_CLIP_REFRESH_PATH.match(normalized)
     return false unless match
 
     AUTODIALER_CLIP_REFRESH_LANGUAGES.include?(URI.decode_uri_component(match[1]))
-  rescue ArgumentError
+  rescue ArgumentError, Encoding::CompatibilityError
     false
   end
 

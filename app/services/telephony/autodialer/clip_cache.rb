@@ -135,13 +135,34 @@ class Telephony::Autodialer::ClipCache
     { wav: wav, sha256: Digest::SHA256.hexdigest(wav), duration_ms: pcm.bytesize * 500 / Clip::SAMPLE_RATE }
   end
 
+  RollbackGuard = Struct.new(:connection, :cleanup) do
+    def trigger_transactional_callbacks?
+      true
+    end
+
+    def before_committed!; end
+
+    def committed!(**)
+      enclosing = connection.current_transaction
+      return unless enclosing.open? && !enclosing.state&.finalized?
+
+      enclosing.after_rollback(&cleanup)
+      connection.add_transaction_record(self)
+    end
+
+    def rolledback!(**)
+      cleanup.call
+    end
+  end
+
   def attach_audio!(clip_id, audio)
+    enclosing = Account.connection.current_transaction
     Account.transaction(requires_new: true) do |transaction|
       Account.lock('FOR KEY SHARE').find(@setting.account_id)
       clip = Clip.uncached { scope.with_attached_audio.lock.find(clip_id) }
       next clip if clip.ready?
 
-      blob = upload_wav_blob!(audio, transaction)
+      blob = upload_wav_blob!(audio, transaction, enclosing)
       clip.audio.attach(blob)
       clip.update!(sha256: audio[:sha256], duration_ms: audio[:duration_ms])
       clip
@@ -154,7 +175,7 @@ class Telephony::Autodialer::ClipCache
     Rails.logger.warn("[Autodialer::ClipCache] Failed to delete rolled-back blob #{blob.key}: #{e.class}: #{e.message}")
   end
 
-  def register_blob_rollback_cleanup(transaction, blob)
+  def register_blob_rollback_cleanup(transaction, enclosing, blob)
     deleted = false
     cleanup = lambda do
       next if deleted
@@ -162,24 +183,18 @@ class Telephony::Autodialer::ClipCache
       deleted = true
       delete_rolled_back_blob(blob)
     end
-    attach_rollback_cleanup(transaction, cleanup)
-  end
-
-  def attach_rollback_cleanup(transaction, cleanup)
     transaction.after_rollback(&cleanup)
-    transaction.after_commit do
-      enclosing = Account.connection.current_transaction
-      attach_rollback_cleanup(enclosing, cleanup) if enclosing.open? && !enclosing.state&.finalized?
-    end
+    enclosing.after_rollback(&cleanup) if enclosing.open? && !enclosing.state&.finalized?
+    Account.connection.add_transaction_record(RollbackGuard.new(Account.connection, cleanup))
   end
 
-  def upload_wav_blob!(audio, transaction)
+  def upload_wav_blob!(audio, transaction, enclosing)
     io = StringIO.new(audio[:wav])
     blob = ActiveStorage::Blob.build_after_unfurling(
       io: io, filename: "#{audio[:sha256]}.wav", content_type: 'audio/wav', identify: false
     )
+    register_blob_rollback_cleanup(transaction, enclosing, blob)
     blob.save!
-    register_blob_rollback_cleanup(transaction, blob)
     io.rewind
     blob.upload_without_unfurling(io)
     blob

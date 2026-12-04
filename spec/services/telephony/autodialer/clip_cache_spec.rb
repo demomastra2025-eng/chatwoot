@@ -127,6 +127,48 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     check_wav(cache.cached)
   end
 
+  it 'deletes the uploaded WAV file and leaves zero orphans when analyze_later raises Redis error inside an outer joinable: false rollback' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    blobs_before = ActiveStorage::Blob.count
+    attachments_before = ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count
+    uploaded_blob = capture_uploaded_blob(analyze_later_error: Redis::CannotConnectError.new('redis down'))
+    cache = described_class.new(setting, 'ru')
+
+    expect do
+      Account.transaction(joinable: false) do
+        cache.fetch!
+      end
+    end.to raise_error(Redis::CannotConnectError, /redis down/)
+
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(attachments_before)
+    expect(cache.cached).to be_nil
+    expect(Redis::Alfred.get(cache.send(:synthesis_lock_key))).to be_nil
+  end
+
+  it 'deletes the uploaded WAV file when analyze_later raises Redis error inside a joinable: true transaction nested in joinable: false' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    blobs_before = ActiveStorage::Blob.count
+    attachments_before = ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count
+    uploaded_blob = capture_uploaded_blob(analyze_later_error: Redis::CannotConnectError.new('redis down'))
+    cache = described_class.new(setting, 'ru')
+
+    expect do
+      Account.transaction(joinable: false) do
+        Account.transaction(joinable: true) do
+          cache.fetch!
+        end
+      end
+    end.to raise_error(Redis::CannotConnectError, /redis down/)
+
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(attachments_before)
+    expect(cache.cached).to be_nil
+    expect(Redis::Alfred.get(cache.send(:synthesis_lock_key))).to be_nil
+  end
+
   it 'deletes the uploaded WAV file and leaves zero orphan blobs when storage upload raises IOError after writing bytes' do
     speech_stub('VoiceRU', 'ru', 'Тест.')
     blobs_before = ActiveStorage::Blob.count
@@ -210,10 +252,12 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     Redis::Alfred.delete(lock_key) if lock_key
   end
 
-  def capture_uploaded_blob
+  def capture_uploaded_blob(analyze_later_error: nil)
     captured = nil
     allow(ActiveStorage::Blob).to receive(:build_after_unfurling).and_wrap_original do |original, **kwargs|
       captured = original.call(**kwargs)
+      allow(captured).to receive(:analyze_later).and_raise(analyze_later_error) if analyze_later_error
+      captured
     end
     -> { captured }
   end
