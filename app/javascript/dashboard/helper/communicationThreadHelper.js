@@ -624,14 +624,22 @@ export const getCommunicationContactIdentityLabel = channel => {
 
 export const isMessageInCommunicationThread = (chat, message) => {
   if (!isCommunicationThread(chat)) return false;
-  if (message?.communication_thread_id) {
-    return String(chat.id) === String(message.communication_thread_id);
+  const messageThreadId =
+    message?.communication_thread_id || message?.communicationThreadId;
+  if (messageThreadId) {
+    return String(chat.id) === String(messageThreadId);
+  }
+
+  if (
+    message?.conversation_id === undefined ||
+    message?.conversation_id === null
+  ) {
+    return false;
   }
 
   const conversationIds = chat.conversation_ids || [];
   return conversationIds.some(
-    conversationId =>
-      String(conversationId) === String(message?.conversation_id)
+    conversationId => String(conversationId) === String(message.conversation_id)
   );
 };
 
@@ -707,6 +715,13 @@ const compactPayload = payload => {
 // The dialog of a person who has none yet (see buildPersonDialogChat).
 export const isDraftDialog = chat => Boolean(chat?.is_draft);
 
+export const isUnlinkedCommunicationChannel = channel => {
+  const channelKey = String(
+    channel?.message_channel_key || channel?.channel_key || ''
+  );
+  return !channel?.conversation_id || channelKey.startsWith('inbox:');
+};
+
 export const decoratePayloadWithCommunicationThread = (
   payload,
   chat,
@@ -725,21 +740,50 @@ export const decoratePayloadWithCommunicationThread = (
       : payload;
   }
 
+  const isDraft = isDraftDialog(chat);
+  let targetChannel = replyChannel;
+  if (
+    payload.private &&
+    !isDraft &&
+    isUnlinkedCommunicationChannel(replyChannel)
+  ) {
+    const existingLinkedChannel = getUniqueCommunicationChannels(
+      chat?.channels || []
+    ).find(channel => !isUnlinkedCommunicationChannel(channel));
+    if (existingLinkedChannel) {
+      targetChannel = existingLinkedChannel;
+    }
+  }
+
+  const {
+    conversationId: _staleConversationId,
+    conversation_id: _staleConversationSnakeId,
+    channelKey: _staleChannelKey,
+    targetInboxId: _staleTargetInboxId,
+    targetContactInboxId: _staleTargetContactInboxId,
+    inbox_id: _staleInboxId,
+    contact_inbox_id: _staleContactInboxId,
+    ...basePayload
+  } = payload;
+  const resolvedChannelKey =
+    targetChannel.message_channel_key || targetChannel.channel_key;
+  const isUnlinked = isUnlinkedCommunicationChannel(targetChannel);
+
   return {
-    ...payload,
+    ...basePayload,
     ...compactPayload({
-      conversationId: replyChannel.conversation_id,
+      conversationId: isUnlinked ? null : targetChannel.conversation_id,
       // A person without a dialog has no thread yet: the message goes to the person, and the first one makes the dialog.
-      communicationThreadId: isDraftDialog(chat) ? null : chat.id,
-      person_contact_id: isDraftDialog(chat) ? chat.person_contact_id : null,
-      channelKey: replyChannel.message_channel_key || replyChannel.channel_key,
-      targetInboxId: replyChannel.inbox_id,
-      targetContactInboxId: replyChannel.contact_inbox_id,
-      inbox_id: replyChannel.inbox_id,
-      inbox_name: replyChannel.inbox_name,
-      contact_inbox_id: replyChannel.contact_inbox_id,
-      channel: replyChannel.channel,
-      medium: replyChannel.medium,
+      communicationThreadId: isDraft ? null : chat.id,
+      person_contact_id: isDraft ? chat.person_contact_id : null,
+      channelKey: resolvedChannelKey,
+      targetInboxId: targetChannel.inbox_id,
+      targetContactInboxId: targetChannel.contact_inbox_id,
+      inbox_id: targetChannel.inbox_id,
+      inbox_name: targetChannel.inbox_name,
+      contact_inbox_id: targetChannel.contact_inbox_id,
+      channel: targetChannel.channel,
+      medium: targetChannel.medium,
     }),
   };
 };

@@ -619,6 +619,40 @@ describe('#getters', () => {
       const state = { selectedChatId: null, attachments: {} };
       expect(getters.getSelectedChatAttachmentsLoaded(state)).toBe(false);
     });
+
+    it('isolates attachments, totals, and loaded state between a communication thread and conversation sharing the same numeric id', () => {
+      const state = {
+        selectedChatId: 501,
+        selectedChatType: 'communication_thread',
+        allConversations: [
+          { id: 501, is_communication_thread: true, conversation_ids: [888] },
+          { id: 501, is_communication_thread: false },
+        ],
+        attachments: {
+          'communication_thread:501': [],
+          'conversation:501': [{ id: 901, file_name: 'foreign.pdf' }],
+        },
+        attachmentTotals: {
+          'communication_thread:501': 0,
+          'conversation:501': 1,
+        },
+        fullyLoadedAttachments: {
+          'communication_thread:501': true,
+          'conversation:501': false,
+        },
+      };
+
+      expect(getters.getSelectedChatAttachments(state)).toEqual([]);
+      expect(getters.getSelectedChatAttachmentsTotal(state)).toBe(0);
+      expect(getters.getSelectedChatAttachmentsLoaded(state)).toBe(true);
+
+      state.selectedChatType = 'conversation';
+      expect(getters.getSelectedChatAttachments(state)).toEqual([
+        { id: 901, file_name: 'foreign.pdf' },
+      ]);
+      expect(getters.getSelectedChatAttachmentsTotal(state)).toBe(1);
+      expect(getters.getSelectedChatAttachmentsLoaded(state)).toBe(false);
+    });
   });
 
   describe('#getContextMenuChatId', () => {

@@ -52,32 +52,114 @@ const sameNonEmptyContent = (leftMessage, rightMessage) => {
 const isOutgoingTextMessage = message =>
   message?.message_type === MESSAGE_TYPE.OUTGOING && !hasAttachments(message);
 
+const normalizeMessageIdentifier = value => {
+  if (value === undefined || value === null) return null;
+  const normalized = String(value).trim();
+  return normalized || null;
+};
+
+const POSITIVE_INTEGER_ID_REGEX = /^[1-9]\d*$/;
+
+export const getMessageEchoId = message =>
+  normalizeMessageIdentifier(message?.echo_id) ||
+  normalizeMessageIdentifier(message?.additional_attributes?.echo_id);
+
+const hasValidServerNumericId = message => {
+  const normalizedId = normalizeMessageIdentifier(message?.id);
+  if (!normalizedId || !POSITIVE_INTEGER_ID_REGEX.test(normalizedId)) {
+    return false;
+  }
+  const numericId = Number(normalizedId);
+  return Number.isSafeInteger(numericId) && numericId > 0;
+};
+
+export const isTemporaryClientMessage = message => {
+  if (!message) return false;
+  const normalizedId = normalizeMessageIdentifier(message.id);
+  const echoId = getMessageEchoId(message);
+  if (normalizedId && echoId && normalizedId === echoId) {
+    return true;
+  }
+  return !hasValidServerNumericId(message);
+};
+
+export const hasPersistedServerMessageId = message =>
+  Boolean(message) && !isTemporaryClientMessage(message);
+
+export const isSameMessageByIdOrEchoId = (left, right) => {
+  if (!left || !right) return false;
+
+  const leftId = normalizeMessageIdentifier(left.id);
+  const rightId = normalizeMessageIdentifier(right.id);
+  const leftEchoId = getMessageEchoId(left);
+  const rightEchoId = getMessageEchoId(right);
+
+  return Boolean(
+    (leftId && rightId && leftId === rightId) ||
+      (leftId && rightEchoId && leftId === rightEchoId) ||
+      (leftEchoId && rightId && leftEchoId === rightId) ||
+      (leftEchoId && rightEchoId && leftEchoId === rightEchoId)
+  );
+};
+
 export const isStalePendingMessageMatch = (pendingMessage, serverMessage) => {
+  if (!isTemporaryClientMessage(pendingMessage)) return false;
+  if (!hasPersistedServerMessageId(serverMessage)) return false;
   if (pendingMessage?.status !== MESSAGE_STATUS.PROGRESS) return false;
   if (!ACCEPTED_OUTGOING_STATUSES.has(serverMessage?.status)) return false;
   if (!isOutgoingTextMessage(pendingMessage)) return false;
   if (!isOutgoingTextMessage(serverMessage)) return false;
+  const pendingEchoId = getMessageEchoId(pendingMessage);
+  const serverEchoId = getMessageEchoId(serverMessage);
+  if (pendingEchoId && serverEchoId && pendingEchoId !== serverEchoId) {
+    return false;
+  }
   if (!sameConversation(pendingMessage, serverMessage)) return false;
   if (!sameNonEmptyContent(pendingMessage, serverMessage)) return false;
 
   return timestampsAreClose(pendingMessage, serverMessage);
 };
 
-export const findPendingMessageIndex = (chat, message) => {
+export const findMatchingMessageIndices = (chat, message) => {
   const messages = Array.isArray(chat?.messages) ? chat.messages : [];
-  const { echo_id: tempMessageId } = message;
-  const sameMessageId = (leftId, rightId) =>
-    leftId !== undefined &&
-    leftId !== null &&
-    rightId !== undefined &&
-    rightId !== null &&
-    String(leftId) === String(rightId);
-  const identityIndex = messages.findIndex(
-    m => sameMessageId(m.id, message.id) || sameMessageId(m.id, tempMessageId)
-  );
-  if (identityIndex !== -1) return identityIndex;
+  const matchedIndexSet = new Set();
+  const matchedEchoIds = new Set();
 
-  return messages.findIndex(m => isStalePendingMessageMatch(m, message));
+  messages.forEach((existingMessage, index) => {
+    if (isSameMessageByIdOrEchoId(existingMessage, message)) {
+      matchedIndexSet.add(index);
+      const existingEchoId = getMessageEchoId(existingMessage);
+      if (existingEchoId) matchedEchoIds.add(existingEchoId);
+    }
+  });
+
+  if (matchedIndexSet.size && matchedEchoIds.size) {
+    messages.forEach((existingMessage, index) => {
+      if (matchedIndexSet.has(index)) return;
+      const existingId = normalizeMessageIdentifier(existingMessage?.id);
+      const existingEchoId = getMessageEchoId(existingMessage);
+      if (
+        (existingId && matchedEchoIds.has(existingId)) ||
+        (existingEchoId && matchedEchoIds.has(existingEchoId))
+      ) {
+        matchedIndexSet.add(index);
+      }
+    });
+  }
+
+  if (matchedIndexSet.size) {
+    return [...matchedIndexSet].sort((left, right) => left - right);
+  }
+
+  const stalePendingIndex = messages.findIndex(m =>
+    isStalePendingMessageMatch(m, message)
+  );
+  return stalePendingIndex !== -1 ? [stalePendingIndex] : [];
+};
+
+export const findPendingMessageIndex = (chat, message) => {
+  const matchingIndices = findMatchingMessageIndices(chat, message);
+  return matchingIndices.length ? matchingIndices[0] : -1;
 };
 
 export const filterByStatus = (chatStatus, filterStatus) =>
@@ -369,12 +451,8 @@ export const getLastNonActivityMessage = (
       const candidateId = Number(candidate.id);
       const latestId = Number(latestMessage.id);
       const canCompareNumericIds =
-        candidate.id !== undefined &&
-        candidate.id !== null &&
-        latestMessage.id !== undefined &&
-        latestMessage.id !== null &&
-        Number.isFinite(candidateId) &&
-        Number.isFinite(latestId) &&
+        hasPersistedServerMessageId(candidate) &&
+        hasPersistedServerMessageId(latestMessage) &&
         candidateId !== latestId;
 
       if (canCompareNumericIds ? candidateId > latestId : true) {
@@ -450,17 +528,11 @@ export const sortComparator = (a, b, sortKey) => {
 const hasOwnKey = (object, key) =>
   Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
 
-const hasFiniteNumericId = message =>
-  message?.id !== undefined &&
-  message?.id !== null &&
-  message?.id !== '' &&
-  Number.isFinite(Number(message.id));
-
 const isOptimisticPendingSnapshotMessage = message =>
   Boolean(
     message &&
       message.status === MESSAGE_STATUS.PROGRESS &&
-      (message.echo_id !== undefined || !Number.isFinite(Number(message.id)))
+      isTemporaryClientMessage(message)
   );
 
 const isPublicPreviewMessage = message => {
@@ -469,34 +541,8 @@ const isPublicPreviewMessage = message => {
   return type !== MESSAGE_TYPE.ACTIVITY && type !== 'activity';
 };
 
-const samePreviewMessageIdentity = (left, right) => {
-  if (!left || !right) return false;
-  if (
-    left.id !== undefined &&
-    left.id !== null &&
-    right.id !== undefined &&
-    right.id !== null &&
-    String(left.id) === String(right.id)
-  ) {
-    return true;
-  }
-  if (
-    left.echo_id !== undefined &&
-    left.echo_id !== null &&
-    (String(left.echo_id) === String(right.echo_id) ||
-      String(left.echo_id) === String(right.id))
-  ) {
-    return true;
-  }
-  if (
-    right.echo_id !== undefined &&
-    right.echo_id !== null &&
-    String(right.echo_id) === String(left.id)
-  ) {
-    return true;
-  }
-  return false;
-};
+const samePreviewMessageIdentity = (left, right) =>
+  isSameMessageByIdOrEchoId(left, right);
 
 const isPreviewStrictlyNewer = (candidate, reference) => {
   const candidateTs = timestampInSeconds(
@@ -508,7 +554,10 @@ const isPreviewStrictlyNewer = (candidate, reference) => {
   if (candidateTs === null) return false;
   if (referenceTs === null) return true;
   if (candidateTs !== referenceTs) return candidateTs > referenceTs;
-  if (hasFiniteNumericId(candidate) && hasFiniteNumericId(reference)) {
+  if (
+    hasPersistedServerMessageId(candidate) &&
+    hasPersistedServerMessageId(reference)
+  ) {
     return Number(candidate.id) > Number(reference.id);
   }
   return false;
@@ -787,7 +836,14 @@ export const hasNewerIncomingMessageSinceBaseline = (
 
 export const resolveInFlightMessageReplay = (chat, message) => {
   if (!chat || !message) return { apply: false, preserveUnread: false };
-  if (findPendingMessageIndex(chat, message) !== -1) {
+  const matchingIndices = findMatchingMessageIndices(chat, message);
+  if (matchingIndices.length) {
+    const hasPersistedMatch = matchingIndices.some(index =>
+      hasPersistedServerMessageId(chat.messages?.[index])
+    );
+    if (hasPersistedMatch && isTemporaryClientMessage(message)) {
+      return { apply: false, preserveUnread: false };
+    }
     return { apply: true, preserveUnread: false };
   }
 
@@ -795,6 +851,12 @@ export const resolveInFlightMessageReplay = (chat, message) => {
     chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
   if (currentLast) {
     if (samePreviewMessageIdentity(currentLast, message)) {
+      if (
+        hasPersistedServerMessageId(currentLast) &&
+        isTemporaryClientMessage(message)
+      ) {
+        return { apply: false, preserveUnread: false };
+      }
       return { apply: true, preserveUnread: true };
     }
     if (isPreviewStrictlyNewer(currentLast, message)) {
@@ -935,4 +997,32 @@ export const recordInFlightReconcileEvent = (event, state = null) => {
       buffer.touchedKeys.add(`${prefix}:${enrichedEvent.payload.id}`);
     }
   });
+};
+
+export const normalizeAttachmentConversationType = (
+  conversationType = null,
+  isThread = false
+) => {
+  if (conversationType === 'communication_thread' || isThread) {
+    return 'communication_thread';
+  }
+  return conversationType || 'conversation';
+};
+
+export const attachmentStoreKey = (id, conversationType = 'conversation') => {
+  if (id === undefined || id === null || id === '') return null;
+  const scope = normalizeAttachmentConversationType(conversationType);
+  return `${scope}:${String(id)}`;
+};
+
+export const readScopedAttachmentEntry = (map, id, conversationType = null) => {
+  if (!map || id === undefined || id === null || id === '') return undefined;
+  const scopedKey = attachmentStoreKey(id, conversationType || 'conversation');
+  if (Object.prototype.hasOwnProperty.call(map, scopedKey)) {
+    return map[scopedKey];
+  }
+  if (!conversationType && Object.prototype.hasOwnProperty.call(map, id)) {
+    return map[id];
+  }
+  return undefined;
 };

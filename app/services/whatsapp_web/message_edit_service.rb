@@ -34,14 +34,29 @@ class WhatsappWeb::MessageEditService
     return if WhatsappWeb::MessageSoftDeleteService.revoked_for?(message)
     return unless matching_direction?(message)
 
-    attributes = message.content_attributes.to_h
+    attributes = message.content_attributes.to_h.deep_dup.stringify_keys
     watermark = updated_watermark(attributes)
     return unless watermark
 
-    changes = { content_attributes: attributes.merge(watermark).merge('edited' => true) }
-    changes[:content] = edited_content if local_content || !self_authored_edit_echo?(message)
+    apply_content = local_content || !self_authored_edit_echo?(message)
+    changes = { content_attributes: merged_content_attributes(attributes, watermark, apply_content, message) }
+    changes[:content] = edited_content if apply_content
     message.assign_attributes(changes)
     message.save! if message.changed?
+  end
+
+  def merged_content_attributes(attributes, watermark, apply_content, message)
+    updated = attributes.merge(watermark).merge('edited' => true)
+    return updated unless bump_content_version?(attributes, apply_content, message)
+
+    updated.merge(
+      'edited_at' => Time.current.iso8601(3),
+      'content_version' => updated['content_version'].to_i + 1
+    )
+  end
+
+  def bump_content_version?(attributes, apply_content, message)
+    !attributes['edited'] || (apply_content && edited_content != message.content)
   end
 
   def matching_direction?(message)

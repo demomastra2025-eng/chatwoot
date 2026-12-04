@@ -459,6 +459,7 @@ describe('conversation actions', () => {
       expect(conversationAttachmentsSpy).not.toHaveBeenCalled();
       expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
         id: 7,
+        conversationType: 'communication_thread',
         data: [{ id: 99, file_type: 'image' }],
       });
     });
@@ -489,6 +490,7 @@ describe('conversation actions', () => {
       expect(conversationAttachmentsSpy).not.toHaveBeenCalled();
       expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
         id: 7,
+        conversationType: 'communication_thread',
         data: [{ id: 100, file_type: 'file' }],
       });
     });
@@ -527,6 +529,7 @@ describe('conversation actions', () => {
         expect(result.map(item => item.id)).toEqual([1, 2, 3, 4, 5]);
         expect(commit).toHaveBeenLastCalledWith(types.SET_ALL_ATTACHMENTS, {
           id: 7,
+          conversationType: 'conversation',
           data: result,
           total: 5,
         });
@@ -550,6 +553,7 @@ describe('conversation actions', () => {
         expect(commit).toHaveBeenCalledTimes(1);
         expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
           id: 7,
+          conversationType: 'conversation',
           data: [
             { id: 1, file_type: 'file' },
             { id: 2, file_type: 'file' },
@@ -613,10 +617,10 @@ describe('conversation actions', () => {
           );
 
           expect(request).toHaveBeenCalledTimes(2);
-          expect(state.attachments[7].map(item => item.id)).toEqual([
-            1, 2, 3, 4,
-          ]);
-          expect(state.fullyLoadedAttachments[7]).toBe(true);
+          expect(
+            state.attachments['conversation:7'].map(item => item.id)
+          ).toEqual([1, 2, 3, 4]);
+          expect(state.fullyLoadedAttachments['conversation:7']).toBe(true);
         });
 
         it('stops loading and keeps the loaded pages when another chat is opened', async () => {
@@ -635,7 +639,9 @@ describe('conversation actions', () => {
           );
 
           expect(request).toHaveBeenCalledTimes(2);
-          expect(state.attachments[7].map(item => item.id)).toEqual([1, 2]);
+          expect(
+            state.attachments['conversation:7'].map(item => item.id)
+          ).toEqual([1, 2]);
         });
 
         it('keeps an attachment that the realtime feed added and counts it in the total', async () => {
@@ -644,8 +650,11 @@ describe('conversation actions', () => {
             .mockResolvedValueOnce(page([4, 3], 4))
             .mockImplementationOnce(async () => {
               // A new file arrives: it is first in the list, so the later pages shift by one.
-              state.attachments[7] = [...state.attachments[7], { id: 9 }];
-              state.attachmentTotals = { 7: 5 };
+              state.attachments['conversation:7'] = [
+                ...state.attachments['conversation:7'],
+                { id: 9 },
+              ];
+              state.attachmentTotals = { 'conversation:7': 5 };
               return page([3, 2], 4);
             })
             .mockResolvedValueOnce(page([1], 4));
@@ -655,15 +664,19 @@ describe('conversation actions', () => {
             identity
           );
 
-          expect(state.attachments[7].map(item => item.id).sort()).toEqual([
-            1, 2, 3, 4, 9,
-          ]);
-          expect(state.attachmentTotals[7]).toBe(5);
+          expect(
+            state.attachments['conversation:7'].map(item => item.id).sort()
+          ).toEqual([1, 2, 3, 4, 9]);
+          expect(state.attachmentTotals['conversation:7']).toBe(5);
         });
 
         it('drops an attachment that is gone from the server once every page is loaded', async () => {
           const { state, rootState, commit } = buildContext();
-          state.attachments[7] = [{ id: 1 }, { id: 2 }, { id: 50 }];
+          state.attachments['conversation:7'] = [
+            { id: 1 },
+            { id: 2 },
+            { id: 50 },
+          ];
           vi.spyOn(ConversationApi, 'getAllAttachments')
             .mockResolvedValueOnce(page([1, 2], 3))
             .mockResolvedValueOnce(page([3], 3));
@@ -673,12 +686,19 @@ describe('conversation actions', () => {
             identity
           );
 
-          expect(state.attachments[7].map(item => item.id)).toEqual([1, 2, 3]);
+          expect(
+            state.attachments['conversation:7'].map(item => item.id)
+          ).toEqual([1, 2, 3]);
         });
 
         it('keeps what the store already had when a later page fails', async () => {
           const { state, rootState, commit } = buildContext();
-          state.attachments[7] = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
+          state.attachments['conversation:7'] = [
+            { id: 1 },
+            { id: 2 },
+            { id: 3 },
+            { id: 4 },
+          ];
           vi.spyOn(ConversationApi, 'getAllAttachments')
             .mockResolvedValueOnce(page([1, 2], 4))
             .mockRejectedValueOnce(new Error('timeout'));
@@ -688,10 +708,10 @@ describe('conversation actions', () => {
             identity
           );
 
-          expect(state.attachments[7].map(item => item.id).sort()).toEqual([
-            1, 2, 3, 4,
-          ]);
-          expect(state.attachmentTotals[7]).toBe(4);
+          expect(
+            state.attachments['conversation:7'].map(item => item.id).sort()
+          ).toEqual([1, 2, 3, 4]);
+          expect(state.attachmentTotals['conversation:7']).toBe(4);
         });
       });
 
@@ -740,6 +760,7 @@ describe('conversation actions', () => {
         expect(result.map(item => item.id)).toEqual([1, 2]);
         expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
           id: 7,
+          conversationType: 'conversation',
           data: result,
           total: 5,
         });
@@ -775,6 +796,7 @@ describe('conversation actions', () => {
         expect(request).toHaveBeenCalledTimes(1);
         expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
           id: 7,
+          conversationType: 'conversation',
           data: [{ id: 1 }],
         });
       });
@@ -790,8 +812,8 @@ describe('conversation actions', () => {
             commit,
             state: {
               ...conversationState,
-              attachments: { 7: [{ id: 1 }] },
-              attachmentTotals: { 7: 4 },
+              attachments: { 'conversation:7': [{ id: 1 }] },
+              attachmentTotals: { 'conversation:7': 4 },
             },
           },
           7
@@ -799,6 +821,7 @@ describe('conversation actions', () => {
 
         expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
           id: 7,
+          conversationType: 'conversation',
           data: [{ id: 1 }],
           total: 4,
         });
@@ -838,6 +861,7 @@ describe('conversation actions', () => {
       expect(result).toEqual(attachments);
       expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
         id: 7,
+        conversationType: 'conversation',
         data: attachments,
       });
     });
@@ -854,7 +878,7 @@ describe('conversation actions', () => {
           commit,
           state: {
             allConversations: [{ id: 7 }],
-            attachments: { 7: existingAttachments },
+            attachments: { 'conversation:7': existingAttachments },
             selectedChatId: 7,
             selectedChatType: 'conversation',
           },
@@ -877,6 +901,7 @@ describe('conversation actions', () => {
       expect(result).toEqual([]);
       expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
         id: 7,
+        conversationType: 'conversation',
         data: existingAttachments,
       });
     });
@@ -898,6 +923,7 @@ describe('conversation actions', () => {
       expect(result).toEqual([]);
       expect(commit).toHaveBeenCalledWith(types.SET_ALL_ATTACHMENTS, {
         id: 7,
+        conversationType: 'conversation',
         data: [],
       });
     });

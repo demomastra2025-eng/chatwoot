@@ -17,11 +17,7 @@ class Messages::UpdateContentService
     response = channel.update_message(message: message, content: sanitized_content)
     return persist_whatsapp_web_edit(response, sanitized_content, requested_at) if channel.is_a?(Channel::WhatsappWeb)
 
-    message.update!(
-      content: sanitized_content,
-      content_attributes: (message.content_attributes || {}).merge(edited: true)
-    )
-
+    persist_edited_content!(sanitized_content)
     message
   rescue StandardError => e
     raise e if e.is_a?(Error)
@@ -44,6 +40,24 @@ class Messages::UpdateContentService
     }
     WhatsappWeb::MessageEditService.new(inbox: inbox, edit: edit, local_content: sanitized_content).perform
     message.reload
+  end
+
+  def persist_edited_content!(sanitized_content)
+    message.with_lock do
+      message.update!(
+        content: sanitized_content,
+        content_attributes: edited_content_attributes
+      )
+    end
+  end
+
+  def edited_content_attributes
+    current_attrs = (message.content_attributes || {}).deep_dup.stringify_keys
+    current_attrs.merge(
+      'edited' => true,
+      'edited_at' => Time.current.iso8601(3),
+      'content_version' => current_attrs['content_version'].to_i + 1
+    )
   end
 
   def validate_message!

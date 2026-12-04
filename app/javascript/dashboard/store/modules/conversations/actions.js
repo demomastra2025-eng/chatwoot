@@ -6,8 +6,12 @@ import { MESSAGE_STATUS, MESSAGE_TYPE } from 'shared/constants/messages';
 import {
   applyUnreadSnapshotPatch,
   createReconcileInFlightBuffer,
+  getMessageEchoId,
   hasNewerIncomingMessageSinceBaseline,
+  hasPersistedServerMessageId,
   isStaleConversationSnapshot,
+  isTemporaryClientMessage,
+  readScopedAttachmentEntry,
   recordInFlightReconcileEvent,
   releaseReconcileInFlightBuffer,
   resolveInFlightMessageReplay,
@@ -321,15 +325,9 @@ const UNSETTLED_OUTGOING_STATUSES = new Set([
   MESSAGE_STATUS.DELIVERED,
 ]);
 
-const hasPersistedNumericMessageId = message =>
-  message?.id !== undefined &&
-  message?.id !== null &&
-  message?.id !== '' &&
-  Number.isFinite(Number(message.id));
-
 const lastPersistedMessageId = (messages = []) => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (hasPersistedNumericMessageId(messages[index])) {
+    if (hasPersistedServerMessageId(messages[index])) {
       return messages[index].id;
     }
   }
@@ -337,7 +335,7 @@ const lastPersistedMessageId = (messages = []) => {
 };
 
 const isUnsettledOutgoingMessage = message =>
-  hasPersistedNumericMessageId(message) &&
+  hasPersistedServerMessageId(message) &&
   [MESSAGE_TYPE.OUTGOING, MESSAGE_TYPE.TEMPLATE].includes(
     Number(message?.message_type)
   ) &&
@@ -420,6 +418,62 @@ const communicationThreadIdsForMessage = (state, message) => {
     .map(chat => chat.id);
 };
 
+const CONFIRMED_OUTGOING_STATUSES = new Set([
+  MESSAGE_STATUS.SENT,
+  MESSAGE_STATUS.DELIVERED,
+  MESSAGE_STATUS.READ,
+]);
+
+const findPersistedMessageForPending = (
+  state,
+  pendingMessage,
+  { communicationThreadId, conversationId }
+) => {
+  const conversations = state?.allConversations;
+  if (!Array.isArray(conversations) || !conversations.length) return null;
+
+  const pendingEchoId = getMessageEchoId(pendingMessage);
+  const pendingHasPersistedId = hasPersistedServerMessageId(pendingMessage);
+  if (!pendingEchoId && !pendingHasPersistedId) return null;
+
+  const isThreadSend =
+    communicationThreadId !== undefined && communicationThreadId !== null;
+  if (
+    !isThreadSend &&
+    (conversationId === undefined || conversationId === null)
+  ) {
+    return null;
+  }
+
+  const targetChat = conversations.find(chat =>
+    isThreadSend
+      ? isCommunicationThread(chat) &&
+        String(chat.id) === String(communicationThreadId)
+      : !isCommunicationThread(chat) &&
+        String(chat.id) === String(conversationId)
+  );
+  if (!targetChat) return null;
+
+  const messages = Array.isArray(targetChat.messages)
+    ? targetChat.messages
+    : [];
+  return (
+    messages.find(item => {
+      if (!hasPersistedServerMessageId(item)) return false;
+      if (pendingEchoId && getMessageEchoId(item) === pendingEchoId) {
+        return true;
+      }
+      if (
+        pendingHasPersistedId &&
+        String(item.id) === String(pendingMessage.id)
+      ) {
+        return true;
+      }
+      return false;
+    }) || null
+  );
+};
+
 const addMessageToCommunicationThreads = (commit, state, message) => {
   communicationThreadIdsForMessage(state, message).forEach(chatId => {
     commit(types.ADD_MESSAGE_TO_CHAT, { chatId, message });
@@ -449,7 +503,10 @@ const admitMessageDeletionAuthority = async (context, message) => {
     chat => isCommunicationThread(chat) && String(chat.id) === String(target.id)
   );
   if (!current) return false;
-  const canonical = buildCommunicationThreadConversation(data);
+  const canonical = buildCommunicationThreadConversation({
+    ...data,
+    channels_complete: data?.channels_complete !== false,
+  });
   const channelIds = new Set(
     (canonical.channels || []).map(channel => String(channel.conversation_id))
   );
@@ -474,6 +531,9 @@ const needsMessageWindow = (data, after) =>
     after &&
       !data.messages?.some(message => String(message.id) === String(after))
   );
+const isDeletedMessage = message =>
+  Boolean(message?.content_attributes?.deleted || message?.deleted);
+
 const conversationStoreType = conversation =>
   isCommunicationThread(conversation) ? 'communication_thread' : 'conversation';
 
@@ -576,6 +636,27 @@ const resolveAttachmentTarget = (state, payload) => {
     return {
       conversationId,
       isCommunicationThread: Boolean(payload.isCommunicationThread),
+    };
+  }
+
+  const explicitType =
+    hasPayloadObject &&
+    (payload.conversationType || payload.expectedSelectedChatType);
+  if (explicitType) {
+    return {
+      conversationId,
+      isCommunicationThread: explicitType === 'communication_thread',
+    };
+  }
+
+  if (
+    conversationState.selectedChatType &&
+    String(conversationState.selectedChatId) === String(conversationId)
+  ) {
+    return {
+      conversationId,
+      isCommunicationThread:
+        conversationState.selectedChatType === 'communication_thread',
     };
   }
 
@@ -928,7 +1009,10 @@ const actions = {
         return null;
 
       const communicationThread = preserveConversationState(
-        buildCommunicationThreadConversation(response.data),
+        buildCommunicationThreadConversation({
+          ...response.data,
+          channels_complete: response.data?.channels_complete !== false,
+        }),
         previousState
       );
       commit(types.SET_ALL_CONVERSATION, [communicationThread]);
@@ -1261,7 +1345,13 @@ const actions = {
         commit(types.UPDATE_CONVERSATION, {
           id: currentChat.id,
           ...(threaded
-            ? { is_communication_thread: true, channels: meta.channels }
+            ? {
+                is_communication_thread: true,
+                channels: meta.channels,
+                ...(meta.channels_complete === true
+                  ? { channels_complete: true }
+                  : {}),
+              }
             : {}),
           meta: {
             ...withFirstUnreadCursor(currentChat.meta, data, meta),
@@ -1301,6 +1391,9 @@ const actions = {
     let requestSucceeded = false;
     const { conversationId, isCommunicationThread: isThreadAttachmentTarget } =
       resolveAttachmentTarget(state, payload);
+    const attachmentConversationType = isThreadAttachmentTarget
+      ? 'communication_thread'
+      : 'conversation';
     const expectedContext =
       payload && typeof payload === 'object' ? payload : {};
     const hasExpectedContext = Boolean(
@@ -1356,19 +1449,24 @@ const actions = {
     // The realtime feed adds new attachments to the store while the pages load. They are the newest ones, so they come
     // before every page that is fetched later and are never on one: they are kept. What the store held before is
     // replaced only when every page is loaded.
-    const idsAtStart = new Set(
-      (state.attachments?.[conversationId] || []).map(({ id }) => id)
-    );
+    const getCurrentAttachments = () =>
+      readScopedAttachmentEntry(
+        state.attachments,
+        conversationId,
+        attachmentConversationType
+      ) || [];
+    const idsAtStart = new Set(getCurrentAttachments().map(({ id }) => id));
     const commitLoaded = () => {
       if (!isExpectedContextCurrent()) return;
 
       const fetchedIds = new Set(attachments.map(({ id }) => id));
-      const kept = (state.attachments?.[conversationId] || []).filter(
+      const kept = getCurrentAttachments().filter(
         ({ id }) => !fetchedIds.has(id) && !(isComplete && idsAtStart.has(id))
       );
       const data = [...attachments, ...kept];
       commit(types.SET_ALL_ATTACHMENTS, {
         id: conversationId,
+        conversationType: attachmentConversationType,
         data,
         ...optionalTotal(
           totalCount === undefined
@@ -1422,8 +1520,15 @@ const actions = {
       } else if (isExpectedContextCurrent()) {
         commit(types.SET_ALL_ATTACHMENTS, {
           id: conversationId,
-          data: state.attachments?.[conversationId] || [],
-          ...optionalTotal(state.attachmentTotals?.[conversationId]),
+          conversationType: attachmentConversationType,
+          data: getCurrentAttachments(),
+          ...optionalTotal(
+            readScopedAttachmentEntry(
+              state.attachmentTotals,
+              conversationId,
+              attachmentConversationType
+            )
+          ),
         });
       }
     }
@@ -1460,16 +1565,25 @@ const actions = {
     const initialMessages = [...(selectedChat.messages || [])];
     const initialLoadedIdSet = new Set(
       initialMessages
-        .filter(hasPersistedNumericMessageId)
+        .filter(hasPersistedServerMessageId)
         .map(msg => String(msg.id))
     );
     const initialUnsettledOutgoing = initialMessages.filter(
       isUnsettledOutgoingMessage
     );
-    const storedCursor =
+    const rawStoredCursor =
       syncConversationsMessages[syncKey] ??
       syncConversationsMessages[conversationId] ??
       null;
+    const storedCursor =
+      rawStoredCursor !== null &&
+      !initialMessages.some(
+        msg =>
+          isTemporaryClientMessage(msg) &&
+          String(msg.id).trim() === String(rawStoredCursor).trim()
+      )
+        ? rawStoredCursor
+        : null;
     let afterCursor =
       storedCursor ?? lastPersistedMessageId(initialMessages) ?? undefined;
     const reconciledIds = new Set();
@@ -1538,6 +1652,9 @@ const actions = {
             id: currentChat.id,
             is_communication_thread: true,
             channels: meta.channels,
+            ...(meta.channels_complete === true
+              ? { channels_complete: true }
+              : {}),
           });
         }
 
@@ -1596,7 +1713,7 @@ const actions = {
         const nextAnchorIds = allKnownMessages
           .filter(
             msg =>
-              hasPersistedNumericMessageId(msg) &&
+              hasPersistedServerMessageId(msg) &&
               Number(msg.id) > lastUnsettledNumericId
           )
           .map(msg => Number(msg.id))
@@ -2001,18 +2118,60 @@ const actions = {
           response.data.communication_thread
         );
       }
+      const targetThread = communicationThreadId
+        ? (context.state?.allConversations || []).find(
+            chat =>
+              isCommunicationThread(chat) &&
+              String(chat.id) === String(communicationThreadId)
+          )
+        : null;
+      const needsThreadTag =
+        Boolean(communicationThreadId) &&
+        !response.data?.communication_thread_id &&
+        (!targetThread ||
+          !isMessageInCommunicationThread(targetThread, response.data));
+      const resolvedStatus =
+        typeof response.data?.status === 'string' &&
+        response.data.status.trim() !== ''
+          ? response.data.status
+          : MESSAGE_STATUS.SENT;
       addMessage({
         ...response.data,
-        status: MESSAGE_STATUS.SENT,
+        ...(needsThreadTag
+          ? { communication_thread_id: communicationThreadId }
+          : {}),
+        status: resolvedStatus,
       });
       commit(types.ADD_CONVERSATION_ATTACHMENTS, {
         ...response.data,
-        status: MESSAGE_STATUS.SENT,
+        status: resolvedStatus,
       });
       return response.data;
     } catch (error) {
+      const persistedMessage = findPersistedMessageForPending(
+        context.state,
+        pendingMessage,
+        { communicationThreadId, conversationId }
+      );
+      if (
+        persistedMessage &&
+        CONFIRMED_OUTGOING_STATUSES.has(persistedMessage.status)
+      ) {
+        if (persistedMessage.attachments?.length) {
+          commit(types.ADD_CONVERSATION_ATTACHMENTS, persistedMessage);
+        }
+        return persistedMessage;
+      }
+      if (
+        persistedMessage &&
+        persistedMessage.status === MESSAGE_STATUS.FAILED &&
+        (!hasPersistedServerMessageId(pendingMessage) ||
+          Boolean(persistedMessage.content_attributes?.external_error))
+      ) {
+        throw error;
+      }
       const errorMessage = error.response
-        ? error.response.data.error
+        ? error.response.data?.error
         : undefined;
       addMessage({
         ...pendingMessage,
@@ -2044,7 +2203,9 @@ const actions = {
         canReply: true,
       });
     }
-    if (
+    if (isDeletedMessage(message)) {
+      commit(types.DELETE_CONVERSATION_ATTACHMENTS, message);
+    } else if (
       message.message_type === MESSAGE_TYPE.INCOMING ||
       message.attachments?.length
     ) {
@@ -2065,7 +2226,9 @@ const actions = {
     recordInFlightReconcileEvent({ type: 'message', payload: message }, state);
     commit(types.ADD_MESSAGE, message);
     addMessageToCommunicationThreads(commit, state, message);
-    if (message.attachments?.length) {
+    if (isDeletedMessage(message)) {
+      commit(types.DELETE_CONVERSATION_ATTACHMENTS, message);
+    } else if (message.attachments?.length) {
       commit(types.ADD_CONVERSATION_ATTACHMENTS, message);
     }
     handleVoiceCallUpdated(commit, message, rootGetters?.getCurrentUserID);

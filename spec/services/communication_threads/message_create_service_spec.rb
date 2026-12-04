@@ -163,10 +163,81 @@ RSpec.describe CommunicationThreads::MessageCreateService do
     before { events.clear }
 
     it 'sends into a linked conversation by its channel key', :aggregate_failures do
-      service = build_service({ channel_key: "conversation:#{existing.display_id}", content: 'Reply' })
+      service = build_service({ channel_key: "conversation:#{existing.display_id}", target_inbox_id: existing.inbox_id, content: 'Reply' })
 
       expect { service.perform }.not_to change(Conversation, :count)
       expect(service.message).to have_attributes(conversation_id: existing.id, content: 'Reply')
+    end
+
+    it 'rejects a public send when the explicit conversation and target inbox conflict', :aggregate_failures do
+      service = build_service({ channel_key: "conversation:#{existing.display_id}", target_inbox_id: api_inbox.id, content: 'Do not send' })
+
+      expect { service.perform }.to raise_error(described_class::Error) { |error| expect(error.code).to eq('channel_unavailable') }
+      expect(existing.messages.outgoing).to be_empty
+    end
+
+    it 'reuses a linked conversation in the target inbox when the legacy conversation ID points to another channel', :aggregate_failures do
+      target = build_service(start_params).perform.conversation
+      service = build_service({ target_inbox_id: api_inbox.id, conversation_id: existing.display_id, content: 'Reply' })
+
+      expect { service.perform }.not_to change(Conversation, :count)
+      expect(service.message.conversation).to eq(target)
+      expect(existing.messages.outgoing).to be_empty
+    end
+
+    it 'reuses the selected contact inbox conversation if its thread link has not been made yet', :aggregate_failures do
+      target = build_service(start_params).perform.conversation
+      target.communication_thread_conversation.destroy!
+      service = build_service(start_params(conversation_id: existing.display_id))
+
+      expect { service.perform }.not_to change(Conversation, :count)
+      expect(service.message.conversation).to eq(target)
+      expect(service.communication_thread.conversations).to include(target)
+    end
+
+    it 'starts a conversation in the requested legacy inbox when the conversation ID points to another channel', :aggregate_failures do
+      service = build_service({ inbox_id: api_inbox.id, target_inbox_id: '', conversation_id: existing.display_id, content: 'Reply' })
+
+      expect { service.perform }.to change(Conversation, :count).by(1)
+      expect(service.message.inbox).to eq(api_inbox)
+      expect(existing.messages.outgoing).to be_empty
+    end
+
+    it 'honors the target contact inbox over a stale conversation for a different identity in the same inbox', :aggregate_failures do
+      target_contact_inbox = create(:contact_inbox, contact: contact, inbox: existing.inbox)
+      service = build_service({ target_contact_inbox_id: target_contact_inbox.id, conversation_id: existing.display_id, content: 'Reply' })
+
+      expect { service.perform }.to change(Conversation, :count).by(1)
+      expect(service.message.conversation.contact_inbox).to eq(target_contact_inbox)
+      expect(existing.messages.outgoing).to be_empty
+    end
+
+    it 'rejects an inaccessible inbox even when the stale conversation is accessible', :aggregate_failures do
+      hidden_inbox = create(:channel_api, account: account).inbox
+      InboxMember.where(user: agent, inbox: hidden_inbox).delete_all
+      service = build_service(start_params(channel_key: "inbox:#{hidden_inbox.id}", conversation_id: existing.display_id))
+
+      expect { service.perform }.to raise_error(ActiveRecord::RecordNotFound)
+      expect(existing.messages.outgoing).to be_empty
+    end
+
+    it 'rejects an unreachable inbox even when the stale conversation can receive a message', :aggregate_failures do
+      contact.update!(phone_number: nil)
+      whatsapp_inbox = create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false).inbox
+      create(:inbox_member, user: agent, inbox: whatsapp_inbox)
+      service = build_service({ target_inbox_id: whatsapp_inbox.id, conversation_id: existing.display_id, content: 'Do not send' })
+
+      expect { service.perform }.to raise_error(described_class::Error) { |error| expect(error.code).to eq('channel_unavailable') }
+      expect(existing.messages.outgoing).to be_empty
+    end
+
+    it 'keeps a private note in the inbox named by its channel key', :aggregate_failures do
+      target = build_service(start_params).perform.conversation
+      service = build_service(start_params(conversation_id: existing.display_id, target_inbox_id: existing.inbox_id, private: true))
+
+      expect { service.perform }.not_to change(Conversation, :count)
+      expect(service.message).to have_attributes(conversation_id: target.id, private: true)
+      expect(existing.messages.outgoing).to be_empty
     end
 
     it 'joins the new channel to the thread with the status, assignee, team and priority of the dialog', :aggregate_failures do

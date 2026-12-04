@@ -69,6 +69,7 @@ import {
   isCommunicationVoiceChannel,
   isDraftDialog,
   isPersonDialogSending,
+  isUnlinkedCommunicationChannel,
 } from 'dashboard/helper/communicationThreadHelper';
 import {
   REPLY_INBOX_QUERY,
@@ -650,8 +651,12 @@ export default {
       if (!this.isCommunicationThreadConversation) {
         return this.currentChat.id;
       }
+      if (this.activeReplyChannel) {
+        return isUnlinkedCommunicationChannel(this.activeReplyChannel)
+          ? null
+          : this.activeReplyChannel.conversation_id || null;
+      }
       return (
-        this.activeReplyChannel?.conversation_id ||
         this.currentChat?.active_reply_channel_conversation_id ||
         this.currentChat?.conversation_ids?.[0] ||
         this.currentChat.id

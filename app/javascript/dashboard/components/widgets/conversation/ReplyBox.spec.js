@@ -639,4 +639,208 @@ describe('ReplyBox', () => {
       finalText: 'Здравствуйте! Записали на 15:00.',
     });
   });
+
+  it('omits foreign voice conversationId when sending a WhatsApp template to an unlinked inbox from a Voice-only thread', async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue({ id: 9001 });
+    const voiceChannel = {
+      conversation_id: 29280,
+      inbox_id: 194,
+      inbox_name: 'Voice',
+      channel: 'Channel::Voice',
+      channel_key: 'conversation:29280',
+      can_call: true,
+      can_reply: false,
+      can_send_text: false,
+    };
+    const whatsappUnlinkedChannel = {
+      conversation_id: null,
+      inbox_id: 199,
+      inbox_name: 'WhatsApp Cloud',
+      channel: 'Channel::Whatsapp',
+      channel_key: 'inbox:199',
+      requires_template: true,
+      can_reply: false,
+      can_send_text: false,
+    };
+    const currentChat = {
+      id: 14581,
+      is_communication_thread: true,
+      active_reply_channel_conversation_id: 29280,
+      conversation_ids: [29280],
+      channels: [voiceChannel, whatsappUnlinkedChannel],
+    };
+
+    const context = {
+      isDraft: false,
+      isAlternativeReply: false,
+      isCommunicationThreadConversation: true,
+      isFirstSendInFlight: false,
+      isOnPrivateNote: false,
+      currentChat,
+      selectedReplyConversationId: 'inbox:199',
+      activeReplyChannel: whatsappUnlinkedChannel,
+      sendWithSignature: false,
+      messageSignature: '',
+      inReplyTo: {},
+      hideWhatsappTemplatesModal: vi.fn(),
+      removeFromDraft: vi.fn(),
+      sendMessageAnalyticsData: vi.fn(),
+      normalizeMessageForCopilotComparison:
+        ReplyBox.methods.normalizeMessageForCopilotComparison,
+      decorateMessagePayload: ReplyBox.methods.decorateMessagePayload,
+      sendMessage: ReplyBox.methods.sendMessage,
+      $store: { dispatch: dispatchSpy },
+      $t: key => key,
+    };
+    Object.defineProperty(context, 'conversationId', {
+      get: () => ReplyBox.computed.conversationId.call(context),
+    });
+
+    expect(context.conversationId).toBeNull();
+
+    await ReplyBox.methods.onSendWhatsAppReply.call(context, {
+      message: 'Missed call follow-up',
+      templateParams: { name: 'missed_call', language: 'ru' },
+    });
+
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    const [actionName, sentPayload] = dispatchSpy.mock.calls[0];
+    expect(actionName).toBe('createPendingMessageAndSend');
+    expect(sentPayload).toMatchObject({
+      message: 'Missed call follow-up',
+      templateParams: { name: 'missed_call', language: 'ru' },
+      communicationThreadId: 14581,
+      channelKey: 'inbox:199',
+      targetInboxId: 199,
+    });
+    expect(sentPayload).not.toHaveProperty('conversationId');
+    expect(sentPayload).not.toHaveProperty('conversation_id');
+  });
+
+  it('omits foreign conversationId when switching from an existing channel to an unlinked inbox for a regular message, while preserving linked channels and private notes', async () => {
+    const dispatchSpy = vi.fn().mockResolvedValue({ id: 9002 });
+    const instagramChannel = {
+      conversation_id: 77,
+      inbox_id: 101,
+      inbox_name: 'Instagram',
+      contact_inbox_id: 501,
+      channel: 'Channel::Instagram',
+      channel_key: 'conversation:77',
+      can_reply: true,
+      can_send_text: true,
+    };
+    const emailUnlinkedChannel = {
+      conversation_id: null,
+      inbox_id: 303,
+      inbox_name: 'Email',
+      contact_inbox_id: 3003,
+      channel: 'Channel::Email',
+      channel_key: 'inbox:303',
+      can_reply: true,
+      can_send_text: true,
+    };
+    const currentChat = {
+      id: 8,
+      is_communication_thread: true,
+      active_reply_channel_conversation_id: 77,
+      conversation_ids: [77],
+      channels: [instagramChannel, emailUnlinkedChannel],
+    };
+
+    const buildContext = ({ selectedKey, activeChannel, isPrivate }) => {
+      const ctx = {
+        isDraft: false,
+        isAlternativeReply: false,
+        isCommunicationThreadConversation: true,
+        isOnPrivateNote: isPrivate,
+        isPrivate,
+        currentChat,
+        selectedReplyConversationId: selectedKey,
+        activeReplyChannel: activeChannel,
+        attachedFiles: [],
+        sender: { id: 1 },
+        ccEmails: '',
+        bccEmails: '',
+        toEmails: '',
+        sendWithSignature: false,
+        messageSignature: '',
+        inReplyTo: {},
+        getMessageWithQuotedEmailText: msg => msg,
+        setReplyToInPayload: payload => payload,
+        setVoiceNoteInPayload: payload => payload,
+        removeFromDraft: vi.fn(),
+        sendMessageAnalyticsData: vi.fn(),
+        normalizeMessageForCopilotComparison:
+          ReplyBox.methods.normalizeMessageForCopilotComparison,
+        decorateMessagePayload: ReplyBox.methods.decorateMessagePayload,
+        $store: { dispatch: dispatchSpy },
+        $t: key => key,
+      };
+      Object.defineProperty(ctx, 'conversationId', {
+        get: () => ReplyBox.computed.conversationId.call(ctx),
+      });
+      return ctx;
+    };
+
+    // 1. Switched to unlinked inbox:303 -> foreign conversationId 77 omitted
+    const unlinkedCtx = buildContext({
+      selectedKey: 'inbox:303',
+      activeChannel: emailUnlinkedChannel,
+      isPrivate: false,
+    });
+    expect(unlinkedCtx.conversationId).toBeNull();
+    const unlinkedPayload = ReplyBox.methods.getMessagePayload.call(
+      unlinkedCtx,
+      'Switching to email'
+    );
+    await ReplyBox.methods.sendMessage.call(unlinkedCtx, unlinkedPayload);
+    expect(dispatchSpy.mock.calls[0][1]).toMatchObject({
+      message: 'Switching to email',
+      communicationThreadId: 8,
+      channelKey: 'inbox:303',
+      targetInboxId: 303,
+      targetContactInboxId: 3003,
+    });
+    expect(dispatchSpy.mock.calls[0][1]).not.toHaveProperty('conversationId');
+
+    // 2. Linked conversation:77 -> conversationId 77 preserved
+    const linkedCtx = buildContext({
+      selectedKey: 'conversation:77',
+      activeChannel: instagramChannel,
+      isPrivate: false,
+    });
+    expect(linkedCtx.conversationId).toBe(77);
+    const linkedPayload = ReplyBox.methods.getMessagePayload.call(
+      linkedCtx,
+      'Reply on Instagram'
+    );
+    await ReplyBox.methods.sendMessage.call(linkedCtx, linkedPayload);
+    expect(dispatchSpy.mock.calls[1][1]).toMatchObject({
+      message: 'Reply on Instagram',
+      conversationId: 77,
+      communicationThreadId: 8,
+      channelKey: 'conversation:77',
+      targetInboxId: 101,
+    });
+
+    // 3. Private note while unlinked inbox selected -> targets existing linked conversation 77 cleanly
+    const privateNoteCtx = buildContext({
+      selectedKey: 'inbox:303',
+      activeChannel: emailUnlinkedChannel,
+      isPrivate: true,
+    });
+    const notePayload = ReplyBox.methods.getMessagePayload.call(
+      privateNoteCtx,
+      'Internal note'
+    );
+    await ReplyBox.methods.sendMessage.call(privateNoteCtx, notePayload);
+    expect(dispatchSpy.mock.calls[2][1]).toMatchObject({
+      message: 'Internal note',
+      private: true,
+      conversationId: 77,
+      communicationThreadId: 8,
+      channelKey: 'conversation:77',
+      targetInboxId: 101,
+    });
+  });
 });

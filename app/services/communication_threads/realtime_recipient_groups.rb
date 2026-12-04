@@ -19,8 +19,9 @@ class CommunicationThreads::RealtimeRecipientGroups
       visible_links = visible_source_links(user, visible_links)
       next if visible_links.blank?
 
-      group = groups[visible_links.map(&:id)] ||= { links: nil, users: [] }
-      group[:links] ||= visible_links
+      available_inboxes = accessible_inboxes_for(user)
+      group_key = [visible_links.map(&:id), available_inboxes.map(&:id)]
+      group = groups[group_key] ||= { links: visible_links, available_inboxes: available_inboxes, users: [] }
       group[:users] << user
     end
   end
@@ -71,6 +72,30 @@ class CommunicationThreads::RealtimeRecipientGroups
     return if conversations.empty?
 
     ActiveRecord::Associations::Preloader.new(records: conversations, associations: { team: :members }).call
+  end
+
+  def accessible_inboxes_for(user)
+    account_user = account_users_by_user_id[user.id]
+    return [] if account_user.blank?
+    return account_inboxes if account_user.administrator?
+
+    inbox_ids = member_inbox_ids_by_user_id[user.id]
+    return [] if inbox_ids.blank?
+
+    account_inboxes.select { |inbox| inbox_ids.include?(inbox.id) }
+  end
+
+  def account_inboxes
+    @account_inboxes ||= account.inboxes.includes(:channel).order(:id).to_a
+  end
+
+  def member_inbox_ids_by_user_id
+    @member_inbox_ids_by_user_id ||= InboxMember
+                                     .where(inbox_id: account_inboxes.map(&:id))
+                                     .pluck(:user_id, :inbox_id)
+                                     .each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) do |(uid, iid), map|
+                                       map[uid] << iid
+                                     end
   end
 
   def account_users_by_user_id
