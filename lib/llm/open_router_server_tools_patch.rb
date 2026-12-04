@@ -20,7 +20,8 @@ module Llm::OpenRouterServerToolsPatch
     def accumulate_indexed_tool_deltas(deltas)
       init_indexed_tool_state! unless @tool_call_order
       reserved = reserved_call_oids(deltas)
-      seen = patch.event_seen_state(reserved, track_keys: :slots)
+      event_seq = deltas.size > 1 ? (@tool_event_seq += 1) : nil
+      seen = patch.event_seen_state(reserved, track_keys: :slots, event_seq: event_seq)
       deltas.each_with_index { |delta, pos| accumulate_indexed_tool_delta(delta, patch.item_seen_state(seen, reserved, pos)) }
       reconcile_deferred_provisional_calls!
     end
@@ -32,15 +33,18 @@ module Llm::OpenRouterServerToolsPatch
       patch.deferred_provisional_reconciliations(@tool_calls.values.map { call_info(it) }).each do |rec_oid, don_oid|
         next unless (rec = by_oid[rec_oid]) && (don = by_oid[don_oid])
 
+        merge_call_events!(don.id, rec.id)
         retire_call_id!(don.id, rec.id)
         append_indexed_tool_delta(rec, { name: don.name, arguments: don.arguments, thought_signature: don.thought_signature })
       end
     end
 
     def retire_call_id!(old_id, fallback_id)
-      [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order].each { it.delete(old_id) }
+      [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order, @tool_call_events].each { it.delete(old_id) }
       @latest_tool_call_id = fallback_id if @latest_tool_call_id == old_id
     end
+
+    def merge_call_events!(from_id, to_id) = patch.merge_event_map!(@tool_call_events, from_id, to_id)
 
     def reserved_call_oids(deltas)
       patch.reserve_event_tool_slots(deltas, slots: @tool_calls.values.map { call_info(it) },
@@ -53,12 +57,16 @@ module Llm::OpenRouterServerToolsPatch
       @provisional_tool_call_ids = Set.new
       @indexed_tool_call_ids = Set.new
       @tool_call_order = {}
+      @tool_call_events = {}
+      @tool_event_seq = 0
       @next_tool_call_seq = 0
     end
 
     def accumulate_indexed_tool_delta(delta, seen)
       existing = patch.duplicate_event_entry?(seen[:slots], delta) ? nil : resolve_indexed_tool_call(delta, seen)
-      seen[:touched] << resolve_target_tool_call((existing unless seen[:touched].include?(existing&.object_id)), delta, seen).object_id
+      call = resolve_target_tool_call((existing unless seen[:touched].include?(existing&.object_id)), delta, seen)
+      (@tool_call_events[call.id] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
+      seen[:touched] << call.object_id
     end
 
     def resolve_target_tool_call(existing, delta, seen)
@@ -73,6 +81,7 @@ module Llm::OpenRouterServerToolsPatch
 
     def reconcile_provisional_call!(placeholder, delta, seen)
       target = reconcilable_target(seen)
+      merge_call_events!(placeholder.id, target.id)
       retire_call_id!(placeholder.id, nil)
       @tool_calls_by_index.delete_if { |_, tc| tc.equal?(placeholder) }
       merged = patch.merge_reconciled_delta(delta, name: placeholder.name, thought_signature: placeholder.thought_signature)
@@ -83,7 +92,7 @@ module Llm::OpenRouterServerToolsPatch
     def available_calls(seen, name = nil) = @tool_calls.values.select { patch.compatible_slot?(it.object_id, it.name, seen, name) }
     def provisional?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
     def patch = Llm::OpenRouterServerToolsPatch
-    def call_info(call) = patch.call_slot_info(call, @indexed_tool_call_ids, @provisional_tool_call_ids)
+    def call_info(call) = patch.call_slot_info(call, @indexed_tool_call_ids, @provisional_tool_call_ids, @tool_call_events[call.id])
     def indexed_or_unindexed_call(idx, id) = @tool_calls_by_index[idx] || (id && @indexed_tool_call_ids.exclude?(id) ? @tool_calls[id] : nil)
     def pick_provisional(delta, seen, &) = patch.unique_provisional_slot(available_calls(seen, delta[:name]), &)
 
@@ -100,7 +109,9 @@ module Llm::OpenRouterServerToolsPatch
     def new_idx_ok?(call, id, delta) = patch.continuable_new_index_slot?(call_info(call), id, delta[:arguments])
 
     def blank_id_call(delta, seen)
-      cands = available_calls(seen, delta[:name]).select { patch.continuable_slot_args?(it.arguments, delta[:arguments]) }
+      cands = patch.continuation_tail_candidates(
+        available_calls(seen, delta[:name]).select { patch.continuable_slot_args?(it.arguments, delta[:arguments]) }, delta[:arguments], &:arguments
+      )
       patch.pick_blank_id_slot(cands, latest: @tool_calls[@latest_tool_call_id]) { provisional?(it) }
     end
 
@@ -119,6 +130,7 @@ module Llm::OpenRouterServerToolsPatch
 
     def promote_key!(existing, updated, new_id, index)
       patch.rekey_tool_call_state!(existing.id, new_id, index, [@provisional_tool_call_ids, @tool_calls], @indexed_tool_call_ids)
+      merge_call_events!(existing.id, new_id)
       @tool_call_order[new_id] = patch.next_tool_call_order(@tool_call_order.delete(existing.id), index) { @next_tool_call_seq += 1 }
       @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }
       @latest_tool_call_id = new_id if @latest_tool_call_id == existing.id
@@ -155,10 +167,10 @@ module Llm::OpenRouterServerToolsPatch
     fn.is_a?(Hash) ? tool_entry_field(fn, key) : nil
   end
 
-  def self.call_slot_info(call, indexed_ids, provisional_ids)
+  def self.call_slot_info(call, indexed_ids, provisional_ids, events = nil)
     provisional = provisional_ids.include?(call.id)
     { ref: call.object_id, id: provisional ? nil : call.id, name: call.name, arguments: call.arguments,
-      indexed: indexed_ids.include?(call.id), provisional: provisional }
+      indexed: indexed_ids.include?(call.id), provisional: provisional, events: events }
   end
 
   def self.merge_reconciled_delta(delta, name:, thought_signature:)
@@ -240,8 +252,8 @@ module Llm::OpenRouterServerToolsPatch
       compatible_tool_name?(current_info[:name], delta_info[:name])
   end
 
-  def self.event_seen_state(reserved, track_keys: nil)
-    state = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed] }
+  def self.event_seen_state(reserved, track_keys: nil, event_seq: nil)
+    state = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed], event_seq: event_seq }
     state[track_keys] = Set.new if track_keys
     state
   end
@@ -281,9 +293,23 @@ module Llm::OpenRouterServerToolsPatch
 
   def self.reconcile_compatible_target?(target_info, current_info, delta_info)
     target_info[:ref] != current_info[:ref] &&
+      !Llm::OpenRouterStreamToolMatcher.disjoint_events?(target_info[:events], current_info[:events]) &&
       compatible_tool_name?(target_info[:name], current_info[:name]) &&
       compatible_tool_name?(target_info[:name], delta_info[:name]) &&
       continuable_slot_args?(target_info[:arguments], delta_info[:arguments])
+  end
+
+  def self.merge_event_map!(events_map, from_key, to_key)
+    return if from_key == to_key || !(events = events_map.delete(from_key))
+
+    (events_map[to_key] ||= Set.new).merge(events)
+  end
+
+  def self.continuation_tail_candidates(candidates, incoming_args, &)
+    return candidates unless non_blank_string?(incoming_args) && !incoming_args.lstrip.start_with?('{')
+
+    open_slots = candidates.select { |slot| non_blank_string?(yield(slot)) }
+    open_slots.empty? ? candidates : open_slots
   end
 
   def self.reserve_event_tool_slots(items, **) = Llm::OpenRouterStreamToolMatcher.reserve(items, **)
@@ -486,7 +512,8 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   def fresh_stream_meta
-    { finish_reasons: [], refusal: +'', content: +'', stream_tool_calls: [], stream_tool_calls_by_index: {}, on_stream_end: [] }
+    { finish_reasons: [], refusal: +'', content: +'', stream_tool_calls: [], stream_tool_calls_by_index: {},
+      on_stream_end: [], tool_event_seq: 0 }
   end
 
   def notify_stream_end!(meta, completed:)
@@ -501,10 +528,13 @@ module Llm::OpenRouterServerToolsPatch
 
   def capture_stream_tool_calls!(meta, raw_calls)
     entries = Array(raw_calls).grep(Hash)
+    return if entries.empty?
+
     slots = meta[:stream_tool_calls]
     active_by_index = meta[:stream_tool_calls_by_index]
     reserved = reserved_stream_tool_oids(entries, slots, active_by_index)
-    seen = patch.event_seen_state(reserved, track_keys: :keys)
+    event_seq = entries.size > 1 ? (meta[:tool_event_seq] += 1) : nil
+    seen = patch.event_seen_state(reserved, track_keys: :keys, event_seq: event_seq)
     entries.each_with_index { |entry, pos| record_stream_tool_entry!(slots, active_by_index, patch.item_seen_state(seen, reserved, pos), entry) }
     reconcile_deferred_stream_slots!(slots)
   end
@@ -523,6 +553,13 @@ module Llm::OpenRouterServerToolsPatch
     slots.delete_if { it.equal?(donor) }
     recipient[:name] ||= donor[:name]
     recipient[:arguments] << donor[:arguments] if donor[:arguments].is_a?(String) && !donor[:arguments].empty?
+    merge_stream_slot_events!(recipient, donor)
+  end
+
+  def merge_stream_slot_events!(target, source)
+    return unless source[:events]&.any?
+
+    (target[:events] ||= Set.new).merge(source[:events])
   end
 
   def reserved_stream_tool_oids(entries, slots, active_by_index)
@@ -537,20 +574,28 @@ module Llm::OpenRouterServerToolsPatch
 
   def stream_slot_info(slot)
     { ref: slot.object_id, id: slot[:id], name: slot[:name], arguments: slot[:arguments],
-      indexed: !slot[:index].nil?, provisional: slot[:id].blank? }
+      indexed: !slot[:index].nil?, provisional: slot[:id].blank?, events: slot[:events] }
   end
 
   def record_stream_tool_entry!(slots, active_by_index, seen, entry)
+    attrs = extract_stream_tool_attrs(entry, seen[:keys])
+    slot = resolve_stream_tool_slot(slots, active_by_index, seen, attrs)
+    apply_stream_tool_attrs!(slot, attrs, seen)
+  end
+
+  def extract_stream_tool_attrs(entry, seen_keys)
     index = entry['index']
     id = entry['id'].to_s.strip.presence
-    name = entry.dig('function', 'name').to_s.strip.presence
-    arguments = entry.dig('function', 'arguments')
-    duplicate = duplicate_raw_event_entry?(seen[:keys], index, id)
-    slot = resolve_stream_tool_slot(slots, active_by_index, seen,
-                                    { index: index, id: id, name: name, arguments: arguments, force_new: duplicate })
-    slot[:id] ||= id
-    slot[:name] ||= name
-    slot[:arguments] << arguments if arguments.is_a?(String) && !arguments.empty?
+    { index: index, id: id, name: entry.dig('function', 'name').to_s.strip.presence,
+      arguments: entry.dig('function', 'arguments'), force_new: duplicate_raw_event_entry?(seen_keys, index, id) }
+  end
+
+  def apply_stream_tool_attrs!(slot, attrs, seen)
+    slot[:id] ||= attrs[:id]
+    slot[:name] ||= attrs[:name]
+    args = attrs[:arguments]
+    slot[:arguments] << args if args.is_a?(String) && !args.empty?
+    (slot[:events] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
     seen[:touched] << slot.object_id
   end
 
@@ -581,6 +626,7 @@ module Llm::OpenRouterServerToolsPatch
     slots.delete_if { it.equal?(placeholder) }
     active_by_index.delete_if { |_, slot| slot.equal?(placeholder) }
     target[:name] ||= placeholder[:name]
+    merge_stream_slot_events!(target, placeholder)
     bind_stream_tool_index!(target, active_by_index, attrs[:index])
     target
   end
@@ -633,6 +679,7 @@ module Llm::OpenRouterServerToolsPatch
 
   def blank_id_stream_tool_slot(slots, seen, name, arguments)
     candidates = available_stream_slots(slots, seen, name).select { patch.continuable_slot_args?(it[:arguments], arguments) }
+    candidates = patch.continuation_tail_candidates(candidates, arguments) { it[:arguments] }
     patch.pick_blank_id_slot(candidates, latest: slots.last) { it[:id].blank? }
   end
 

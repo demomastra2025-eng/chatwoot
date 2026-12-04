@@ -27,9 +27,10 @@ module Llm::OpenRouterStreamToolMatcher
     prepared = slot_infos.map { prepare_slot(it) }
     donors = prepared.select { donor_slot?(it) }
     empties = prepared.select { empty_claimant_slot?(it) }
-    donors.any? { |donor| empties.any? { |empty| patch.compatible_tool_name?(donor[:name], empty[:name]) } }
+    donors.any? { |d| empties.any? { |e| !disjoint_events?(d[:events], e[:events]) && patch.compatible_tool_name?(d[:name], e[:name]) } }
   end
 
+  def disjoint_events?(left_events, right_events) = !left_events.nil? && !right_events.nil? && left_events.intersect?(right_events)
   def patch = Llm::OpenRouterServerToolsPatch
   def donor_slot?(slot) = slot[:provisional] && !slot[:indexed] && slot[:non_blank]
   def empty_claimant_slot?(slot) = !slot[:non_blank] && (!slot[:provisional] || slot[:indexed])
@@ -38,6 +39,7 @@ module Llm::OpenRouterStreamToolMatcher
     args = slot[:arguments]
     { ref: slot[:ref], id: slot[:id], name: patch.normalized_tool_token(slot[:name]),
       indexed: slot[:indexed], provisional: slot[:provisional], arguments: args,
+      events: (slot[:events] if slot[:events]&.any?),
       non_blank: patch.non_blank_string?(args), complete: patch.complete_json_object?(args) }
   end
 
@@ -87,9 +89,7 @@ module Llm::OpenRouterStreamToolMatcher
     state[:incoming_name_by_ref][ref] ||= info[:name] if info[:name]
   end
 
-  def reserve_known_id_reconciles!(state)
-    ClaimantBuilder.reserve_known_id_reconciles!(state) { |pos, ref| claim_reconciled!(state, pos, ref) }
-  end
+  def reserve_known_id_reconciles!(state) = ClaimantBuilder.reserve_known_id_reconciles!(state) { |pos, ref| claim_reconciled!(state, pos, ref) }
 
   def claim_reconciled!(state, pos, target_ref)
     state[:acc][:indexed] << target_ref

@@ -8,6 +8,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
     @index = index
     @named = Hash.new { |h, k| h[k] = [] }
     @unnamed = Hash.new { |h, k| h[k] = [] }
+    @event_unnamed = []
     partition_claimants!(claimants)
     @dirty = Set.new(@named.keys)
     @matches = []
@@ -31,7 +32,9 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       if claimant[:name]
         @named[claimant[:name]] << claimant
       else
-        @unnamed[@index.unnamed_bucket_key(claimant)] << claimant
+        bkey = @index.unnamed_bucket_key(claimant)
+        @unnamed[bkey] << claimant
+        @event_unnamed << claimant if claimant[:events] && @index.bucket_has_any_event?(bkey, claimant[:events])
       end
     end
   end
@@ -67,11 +70,23 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       add_unnamed_forced!(list, only, forced)
       check_named_bucket!(only[:name], forced) if only[:name] && @named.key?(only[:name])
     end
+    collect_event_unnamed_forced!(forced)
+  end
+
+  def collect_event_unnamed_forced!(forced)
+    @event_unnamed.each do |claimant|
+      next if claimant[:done]
+      next unless (target = @index.unique_candidate(claimant))
+
+      forced[target] << claimant unless forced[target].include?(claimant)
+      check_named_bucket!(target[:name], forced) if target[:name] && @named.key?(target[:name])
+    end
   end
 
   def add_unnamed_forced!(list, only, forced)
     list.each do |claimant|
       next if claimant[:done] || claimant[:cur_ref] == only[:ref]
+      next if Llm::OpenRouterStreamToolMatcher.disjoint_events?(claimant[:events], only[:events])
 
       forced[only] << claimant unless forced[only].include?(claimant)
     end
@@ -107,14 +122,25 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   end
 
   def oversubscribed?(target, claimant, counts)
-    @unnamed.each_key do |bkey|
-      next unless @index.bucket(bkey).include?(target)
+    @unnamed.each_key.any? { |bkey| bucket_oversubscribed?(bkey, target, claimant, counts) }
+  end
 
-      u_live = counts[:live_unnamed][bkey]
-      u_live -= 1 if claimant[:name].nil? && @index.unnamed_bucket_key(claimant) == bkey
-      return true if u_live.positive? && u_live > (counts[:pool_sizes][bkey] - counts[:singles][bkey])
+  def bucket_oversubscribed?(bkey, target, claimant, counts)
+    return false unless @index.bucket(bkey).include?(target)
+
+    u_live = counts[:live_unnamed][bkey]
+    u_live -= 1 if claimant[:name].nil? && @index.unnamed_bucket_key(claimant) == bkey
+    u_live.positive? && u_live > (counts[:pool_sizes][bkey] - counts[:singles][bkey]) &&
+      any_unnamed_compatible?(bkey, target, claimant)
+  end
+
+  def any_unnamed_compatible?(bkey, target, claimant)
+    return true if target[:events].nil?
+
+    @unnamed[bkey].any? do |u|
+      !u[:done] && !u.equal?(claimant) && u[:cur_ref] != target[:ref] &&
+        !Llm::OpenRouterStreamToolMatcher.disjoint_events?(u[:events], target[:events])
     end
-    false
   end
 
   def mark_contended!(target, list)

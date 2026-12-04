@@ -638,10 +638,92 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       unresolvable_ev2 = (0...n).map { |i| { 'index' => i, 'function' => { 'name' => 'shared' } } }
       unresolvable_ev3 = (0...n).map { |i| { 'index' => i, 'id' => "u_#{i}" } }
       u_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      u_checks = 0
+      allow(Llm::OpenRouterStreamToolMatcher::TargetIndex).to receive(:new).and_wrap_original do |m, *args|
+        index = m.call(*args)
+        allow(index).to receive(:unique_candidate).and_wrap_original do |orig, *c_args|
+          u_checks += 1
+          orig.call(*c_args)
+        end
+        index
+      end
       u_msg = run_stream_events([sse_tool_event(unresolvable_ev1), sse_tool_event(unresolvable_ev2),
                                  sse_tool_event(unresolvable_ev3, finish_reason: 'tool_calls')])
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - u_started).to be < 0.5
+      expect(u_checks).to be <= n * 6
       expect(described_class.provider_stop_info(u_msg)[:ambiguous_tool_calls]).to be(true)
+    end
+
+    it 'keeps same-event indexed and anonymous tool calls separate across both orders and intermediate empty events (R16 HIGH 1)' do
+      empty_sse = { 'choices' => [{ 'delta' => { 'content' => '' }, 'finish_reason' => nil }] }
+      ev1_a = { 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+      ev1_b = { 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-one"}' } }
+      ev2 = sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"title":"action-zero"}' } }])
+      late_b_variants = [
+        sse_tool_event([{ 'index' => 1, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                       finish_reason: 'tool_calls'),
+        sse_tool_event([{ 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                       finish_reason: 'tool_calls')
+      ]
+      gap_flags = [false, true]
+
+      [[ev1_a, ev1_b], [ev1_b, ev1_a]].each do |ev1_order|
+        late_b_variants.each do |ev3|
+          gap_flags.each do |with_gap|
+            msg = run_stream_events([sse_tool_event(ev1_order), (empty_sse if with_gap), ev2, ev3].compact)
+            expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+              'task_a' => { 'title' => 'action-zero' }, 'task_b' => { 'title' => 'action-one' }
+            )
+            stop = described_class.provider_stop_info(msg)
+            expect(stop[:ambiguous_tool_calls]).to be_nil
+            expect(stop[:tool_calls].map { it[:id] }).to contain_exactly('task_a', 'task_b')
+            expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+          end
+        end
+      end
+    end
+
+    it 'keeps same-event indexed and anonymous tool calls separate with split arguments in both orders (R16 HIGH 1)' do
+      empty_sse = { 'choices' => [{ 'delta' => { 'content' => '' }, 'finish_reason' => nil }] }
+      ev1_a = { 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+      ev1_b_part1 = { 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }
+      ev3 = sse_tool_event([{ 'index' => 1, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                           finish_reason: 'tool_calls')
+
+      [[ev1_a, ev1_b_part1], [ev1_b_part1, ev1_a]].each do |split_order|
+        msg = run_stream_events([
+                                  sse_tool_event(split_order),
+                                  empty_sse,
+                                  sse_tool_event([{ 'function' => { 'arguments' => '"action-one"}' } }]),
+                                  sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"title":' } }]),
+                                  sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '"action-zero"}' } }]),
+                                  ev3
+                                ])
+        expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+          'task_a' => { 'title' => 'action-zero' }, 'task_b' => { 'title' => 'action-one' }
+        )
+        expect(described_class.provider_stop_info(msg)[:ambiguous_tool_calls]).to be_nil
+      end
+    end
+
+    it 'avoids quadratic slot scans inside same-name TargetIndex groups for 64 calls (R16 LOW 1)' do
+      n = 64
+      slots = (0...n).map do |i|
+        { ref: i, id: nil, name: 'shared', indexed: false, provisional: true,
+          arguments: %({"k":#{i}}), non_blank: true, complete: true, events: nil }
+      end
+      index = Llm::OpenRouterStreamToolMatcher::TargetIndex.new(slots)
+      claimants = (0...n).map { |i| { kind: :named_blank_id, pos: i, index: i, id: nil, name: 'shared', non_blank: false, events: nil } }
+
+      probes = 0
+      index.instance_variable_get(:@named_buckets)[:all]['shared'].define_singleton_method(:each) do |&blk|
+        probes += size
+        super(&blk)
+      end
+
+      results = claimants.map { |c| index.unique_candidate(c) }
+      expect(results).to all(be_nil)
+      expect(probes).to eq(0)
     end
   end
 end

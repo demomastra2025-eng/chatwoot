@@ -43,7 +43,7 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
   end
 
   def deferred_claimant(slot, kind, active:)
-    { kind: kind, cur_ref: slot[:ref], name: slot[:name], non_blank: false, active: active, done: false }
+    { kind: kind, cur_ref: slot[:ref], name: slot[:name], events: slot[:events], non_blank: false, active: active, done: false }
   end
 
   def reconcile_claimants(state, known_ids)
@@ -58,7 +58,7 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
 
       active_refs << cur[:ref]
       { kind: :reconcile, pos: pos, cur_ref: cur[:ref], name: info[:name] || cur[:name],
-        non_blank: false, active: true, done: false }
+        events: cur[:events], non_blank: false, active: true, done: false }
     end
     [list, active_refs]
   end
@@ -82,7 +82,7 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
 
     kind = info[:id] ? :event_provisional : :named_blank_id
     { kind: kind, pos: pos, index: info[:index], id: info[:id], name: info[:name],
-      non_blank: patch.non_blank_string?(info[:arguments]), active: true, done: false }
+      events: nil, non_blank: patch.non_blank_string?(info[:arguments]), active: true, done: false }
   end
 
   def passive_claimants(state, active_refs)
@@ -90,7 +90,7 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
       next unless eligible_passive_slot?(slot, state, active_refs)
 
       { kind: :passive, cur_ref: slot[:ref], name: slot[:name] || state[:incoming_name_by_ref][slot[:ref]],
-        non_blank: false, active: false, done: false }
+        events: slot[:events], non_blank: false, active: false, done: false }
     end
   end
 

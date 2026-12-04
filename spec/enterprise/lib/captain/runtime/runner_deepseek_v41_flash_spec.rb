@@ -2220,5 +2220,44 @@ RSpec.describe Captain::Runtime::Runner do
         expect(deltas.join).not_to include('FORBIDDEN_TRAILING_LEAK')
       end
     end
+
+    it 'preserves same-event indexed and anonymous tool calls without retry on DeepSeek and Luna (R16 HIGH 1)' do
+      task_tool = Class.new(Captain::Runtime::Tool) do
+        params(type: 'object', properties: { title: { type: 'string' } }, required: [], additionalProperties: true)
+        def executions = (@executions ||= [])
+        def name = 'create_task'
+        def description = 'create_task'
+        def metadata = { read_only: true, risk_level: 'low' }
+        def perform(_ctx, **args) = executions.push(args).then { { ok: true }.to_json }
+      end.new
+
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [task_tool], response_schema: Captain::ResponseSchema)
+      luna_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+                                               tools: [task_tool], response_schema: Captain::SuggestionResponseSchema)
+      luna_final_sse = sse_stream(sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+                                  sse_chunk({}, finish_reason: 'stop'))
+      run_opts = { context: { state: { source: 'reply_suggestion' } }, callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                   llm_context: llm_context, account: account, max_turns: 1 }
+
+      ev1_a = { index: 0, id: 'task_a', type: 'function', function: { name: 'create_task', arguments: '' } }
+      ev1_b = { type: 'function', function: { name: 'create_task', arguments: '{"title":"action-one"}' } }
+      ev_gap = sse_chunk({ content: '' })
+      ev2 = sse_chunk({ tool_calls: [{ index: 0, id: 'task_a', type: 'function', function: { arguments: '{"title":"action-zero"}' } }] })
+      ev3 = sse_chunk({ tool_calls: [{ index: 1, id: 'task_b', type: 'function', function: { name: 'create_task', arguments: '' } }] },
+                      finish_reason: 'tool_calls')
+
+      [[ev1_a, ev1_b], [ev1_b, ev1_a]].each do |ev1_order|
+        tool_sse = sse_stream(sse_chunk({ role: 'assistant', tool_calls: ev1_order }), ev_gap, ev2, ev3)
+        [[ds_agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]].each do |target_agent, final_sse|
+          task_tool.executions.clear
+          responses = [openrouter_response(tool_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+          result = described_class.new.run(target_agent, 'Создай две задачи', **run_opts)
+          expect(result.error).to be_nil
+          expect(task_tool.executions).to eq([{ title: 'action-zero' }, { title: 'action-one' }])
+        end
+      end
+    end
   end
 end

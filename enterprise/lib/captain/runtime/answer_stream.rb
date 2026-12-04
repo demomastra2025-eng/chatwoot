@@ -38,7 +38,7 @@ module Captain::Runtime::AnswerStream
 
     def process_legacy_chunk(chunk, state, emit)
       piece = extract_chunk_piece(chunk, state)
-      emit.call(piece) if non_empty_string?(piece)
+      emit.call(piece) if !state[:suppressed] && non_empty_string?(piece)
     end
 
     def process_status_aware_chunk(chunk, status, state, emit)

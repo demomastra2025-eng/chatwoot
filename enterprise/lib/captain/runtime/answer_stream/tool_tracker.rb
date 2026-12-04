@@ -11,10 +11,12 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @args_by_key = {}
     @key_by_index = {}
     @index_by_key = {}
+    @events_by_key = {}
     @final_keys = Set.new
     @suppressed_final_keys = Set.new
     @last_key = nil
     @slot_seq = 0
+    @event_seq = 0
     @any_tool_seen = false
     @non_final_seen = false
     @id_conflict = false
@@ -56,10 +58,10 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def resolve_guarded_piece(entry, blocked)
-    kind, key, piece = entry
+    key, piece = entry
     return nil unless non_empty_string?(piece)
 
-    if blocked && kind == :replayed
+    if blocked
       @suppressed_final_keys << key
       return nil
     end
@@ -70,7 +72,8 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def deltas_piece(deltas, on_suppress)
     with_suppress_guard(on_suppress) do |notify|
       reserved = reserved_delta_keys(deltas)
-      seen = patch.event_seen_state(reserved)
+      event_seq = deltas.size > 1 ? (@event_seq += 1) : nil
+      seen = patch.event_seen_state(reserved, event_seq: event_seq)
       pieces = deltas.each_with_index.filter_map { |d, pos| delta_fragment(d, patch.item_seen_state(seen, reserved, pos), notify) }
       reconcile_deferred_slots!(notify)
       pieces
@@ -87,6 +90,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
       @args_by_key[rec_key] << @args_by_key[don_key]
       carried_name = @name_by_key[don_key]
+      merge_slot_events!(don_key, rec_key)
       retire_placeholder_key!(don_key, rec_key)
       record_tool_name!(rec_key, carried_name) if @name_by_key[rec_key].nil? && carried_name
       on_suppress.call if immediate_final_conflict?
@@ -102,7 +106,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def slot_infos
     @id_by_key.each_key.map do |key|
       { ref: key, id: @id_by_key[key], name: @name_by_key[key], arguments: @args_by_key[key],
-        indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil? }
+        indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil?, events: @events_by_key[key] }
     end
   end
 
@@ -111,6 +115,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     name = normalized_token(delta[:name])
     key, carried_name = resolve_delta_key(delta[:index], id, name, delta[:arguments], seen)
     on_suppress.call if !key.nil? && !seen[:touched].add?(key)
+    (@events_by_key[key] ||= Set.new) << seen[:event_seq] if key && seen[:event_seq]
     apply_fragment(key, name: name || carried_name, id: id, args: delta[:arguments], on_suppress: on_suppress)
   end
 
@@ -123,22 +128,21 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def apply_fragment(key, name:, id:, args:, on_suppress:)
     init_slot_key!(key)
     was_final = @final_by_key[key]
-    replaying = !was_final && non_empty_string?(@args_by_key[key])
     @args_by_key[key] << args if non_empty_string?(args)
     bind_tool_id!(key, id, on_suppress)
     record_tool_name!(key, normalized_token(name))
     conflict = immediate_final_conflict?
     on_suppress.call if conflict
-    return nil if conflict && replaying && @suppressed_final_keys.add?(key)
+    return nil if conflict && @suppressed_final_keys.add?(key)
 
-    final_fragment_entry(key, was_final, replaying, args)
+    final_fragment_entry(key, was_final, args)
   end
 
-  def final_fragment_entry(key, was_final, replaying, args)
+  def final_fragment_entry(key, was_final, args)
     return nil if !@final_by_key[key] || @suppressed_final_keys.include?(key)
 
     piece = was_final ? args : @args_by_key[key].dup
-    [replaying ? :replayed : :direct, key, piece] if non_empty_string?(piece)
+    [key, piece] if non_empty_string?(piece)
   end
 
   def immediate_final_conflict?

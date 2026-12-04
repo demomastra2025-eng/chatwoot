@@ -65,15 +65,17 @@ RSpec.describe Captain::Runtime::AnswerStream do
     it 'streams argument string fragments of submit_final_response while ignoring regular tool calls' do
       calls = []
       wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(agent, text, run) { calls << [agent, text, run] }] })
-      consume = described_class.consumer('Диана', wrapper)
 
+      search_consume = described_class.consumer('Диана', wrapper)
       search_tc = RubyLLM::ToolCall.new(id: 'call_1', name: 'search_slots', arguments: '{"date":"2026-12-05"}')
-      consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { 'call_1' => search_tc }))
+      search_consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { 'call_1' => search_tc }))
+      expect(calls).to be_empty
 
+      final_consume = described_class.consumer('Диана', wrapper)
       final_start = RubyLLM::ToolCall.new(id: 'call_2', name: 'submit_final_response', arguments: '{"response_mode":"reply","response":"Здрав')
       final_cont = RubyLLM::ToolCall.new(id: nil, name: nil, arguments: 'ствуйте!"}')
-      consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { 'call_2' => final_start }))
-      consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { nil => final_cont }))
+      final_consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { 'call_2' => final_start }))
+      final_consume.call(RubyLLM::Chunk.new(role: :assistant, content: nil, tool_calls: { nil => final_cont }))
 
       expect(calls).to eq([
                             ['Диана', '{"response_mode":"reply","response":"Здрав', wrapper],
@@ -104,14 +106,23 @@ RSpec.describe Captain::Runtime::AnswerStream do
         chunk
       end
 
-      consume.call(chunk_with_deltas.call([{ index: 0, id: 'call_biz', name: 'search_slots', arguments: '{"secret_biz":' }]))
-      consume.call(chunk_with_deltas.call([{ index: 1, id: 'call_fin', name: 'submit_final_response', arguments: '{"response":"10' }]))
-      consume.call(chunk_with_deltas.call([{ index: 0, id: nil, name: nil, arguments: '"LEAK_ME"}' }]))
-      consume.call(chunk_with_deltas.call([{ index: 1, id: nil, name: nil, arguments: ' ' }]))
-      consume.call(chunk_with_deltas.call([{ index: 1, id: nil, name: nil, arguments: '000"}' }]))
-
+      # Whitespace preservation in clean submit_final_response delta stream
+      clean_consume = described_class.consumer('Диана', wrapper)
+      clean_consume.call(chunk_with_deltas.call([{ index: 0, id: 'call_fin', name: 'submit_final_response', arguments: '{"response":"10' }]))
+      clean_consume.call(chunk_with_deltas.call([{ index: 0, id: nil, name: nil, arguments: ' ' }]))
+      clean_consume.call(chunk_with_deltas.call([{ index: 0, id: nil, name: nil, arguments: '000"}' }]))
       expect(calls.join).to eq('{"response":"10 000"}')
-      expect(calls.join).not_to include('LEAK_ME')
+
+      # Interleaved search_slots + submit_final_response stays separated by index and suppresses mixed preview
+      calls.clear
+      mixed_consume = described_class.consumer('Диана', wrapper)
+      mixed_consume.call(chunk_with_deltas.call([{ index: 0, id: 'call_biz', name: 'search_slots', arguments: '{"secret_biz":' }]))
+      mixed_consume.call(chunk_with_deltas.call([{ index: 1, id: 'call_fin', name: 'submit_final_response', arguments: '{"response":"10' }]))
+      mixed_consume.call(chunk_with_deltas.call([{ index: 0, id: nil, name: nil, arguments: '"LEAK_ME"}' }]))
+      mixed_consume.call(chunk_with_deltas.call([{ index: 1, id: nil, name: nil, arguments: ' ' }]))
+      mixed_consume.call(chunk_with_deltas.call([{ index: 1, id: nil, name: nil, arguments: '000"}' }]))
+
+      expect(calls).to be_empty
     end
 
     it 'holds status-aware submit_final_response deltas until clean finish and drops them on content_filter (R4 #5)' do
@@ -638,6 +649,79 @@ RSpec.describe Captain::Runtime::AnswerStream do
       consume.call(mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: nil, args: '{"response":"ok"}') }))
       consume.call(mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: '') }))
       expect(calls).to eq(['{"response":"ok"}'])
+    end
+
+    it 'keeps same-event indexed and anonymous deltas separate in ToolTracker across both orders and empty chunks (R16 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk
+      end
+      d1a = { index: 0, id: 'task_a', name: 'create_task', arguments: '' }
+      d1b = { index: nil, id: '', name: 'create_task', arguments: '{"title":"action-one"}' }
+      d2 = [{ index: 0, id: 'task_a', name: nil, arguments: '{"title":"action-zero"}' }]
+      late_b_variants = [
+        [{ index: 1, id: 'task_b', name: 'create_task', arguments: '' }],
+        [{ index: nil, id: 'task_b', name: 'create_task', arguments: '' }]
+      ]
+
+      args_by_id = lambda do |t|
+        args = t.instance_variable_get(:@args_by_key)
+        t.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = args[k] }
+      end
+
+      [[d1a, d1b], [d1b, d1a]].each do |order|
+        late_b_variants.each do |d3|
+          tracker = described_class::ToolTracker.new
+          [order, nil, d2, d3].each { |deltas| tracker.extract_piece(delta_chunk.call(deltas), on_suppress: -> {}) }
+          expect(args_by_id.call(tracker)).to eq('task_a' => '{"title":"action-zero"}', 'task_b' => '{"title":"action-one"}')
+          expect(tracker.final_conflict?).to be(false)
+        end
+      end
+
+      d1b_part1 = { index: nil, id: '', name: 'create_task', arguments: '{"title":' }
+      [[d1a, d1b_part1], [d1b_part1, d1a]].each do |order|
+        tracker = described_class::ToolTracker.new
+        [order, [{ index: nil, id: '', name: nil, arguments: '"action-one"}' }], d2, late_b_variants.first].each do |deltas|
+          tracker.extract_piece(delta_chunk.call(deltas), on_suppress: -> {})
+        end
+        expect(args_by_id.call(tracker)).to eq('task_a' => '{"title":"action-zero"}', 'task_b' => '{"title":"action-one"}')
+        expect(tracker.final_conflict?).to be(false)
+      end
+    end
+
+    it 'suppresses all early-named submit_final_response preview frames in conflicted legacy Chunk#tool_calls streams (R16 MEDIUM 1)' do
+      tc = ->(id:, name:, args:) { RubyLLM::ToolCall.new(id: id, name: name, arguments: args) }
+      mk = ->(tool_calls: nil, content: nil) { RubyLLM::Chunk.new(role: :assistant, content: content, tool_calls: tool_calls) }
+      final_one = tc.call(id: 'final_1', name: 'submit_final_response', args: '{"response":"leak-one"}')
+      final_two = tc.call(id: 'final_2', name: 'submit_final_response', args: '{"response":"leak-two"}')
+      search_call = tc.call(id: 'search_1', name: 'search_slots', args: '{}')
+
+      conflict_streams = [
+        [mk.call(tool_calls: { 'final_1' => final_one, 'search_1' => search_call })],
+        [mk.call(tool_calls: { 'search_1' => search_call, 'final_1' => final_one })],
+        [mk.call(tool_calls: { 'search_1' => search_call }), mk.call(tool_calls: { 'final_1' => final_one })],
+        [mk.call(tool_calls: { 'final_1' => final_one, 'final_2' => final_two })]
+      ]
+      conflict_streams.each do |chunks|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper)
+        chunks.each { |c| consume.call(c) }
+        expect(calls).to be_empty
+      end
+
+      clean_calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { clean_calls << text }] })
+      clean_consume = described_class.consumer('Диана', wrapper)
+      clean_consume.call(mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: '{"response":"clean"}') }))
+      expect(clean_calls).to eq(['{"response":"clean"}'])
+
+      text_calls = []
+      text_wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { text_calls << text }] })
+      text_consume = described_class.consumer('Диана', text_wrapper)
+      text_consume.call(mk.call(content: 'Привет'))
+      expect(text_calls).to eq(['Привет'])
     end
   end
 end

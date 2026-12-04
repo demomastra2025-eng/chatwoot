@@ -25,12 +25,19 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
     return nil unless placeholder && target && @id_by_key.key?(target) && [placeholder, target].none? { seen[:touched].include?(it) }
 
     carried_name = @name_by_key[placeholder]
+    merge_slot_events!(placeholder, target)
     retire_placeholder_key!(placeholder, target)
     [bind_index_to_key!(index, target), carried_name]
   end
 
+  def merge_slot_events!(from_key, to_key)
+    return if from_key == to_key || !(events = @events_by_key.delete(from_key))
+
+    (@events_by_key[to_key] ||= Set.new).merge(events)
+  end
+
   def retire_placeholder_key!(placeholder, target)
-    [@id_by_key, @name_by_key, @args_by_key, @final_by_key, @index_by_key].each { it.delete(placeholder) }
+    [@id_by_key, @name_by_key, @args_by_key, @final_by_key, @index_by_key, @events_by_key].each { it.delete(placeholder) }
     @key_by_index.delete_if { |_, value| value == placeholder }
     @final_keys.delete_if { |slot_key, _| slot_key == placeholder }
     @last_key = target if @last_key == placeholder
@@ -56,6 +63,7 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
 
   def resolve_blank_id_key(name, args, seen)
     candidates = available_keys(seen, name).select { patch.continuable_slot_args?(@args_by_key[it], args) }
+    candidates = patch.continuation_tail_candidates(candidates, args) { @args_by_key[it] }
     patch.pick_blank_id_slot(candidates, latest: @last_key) { |key| @id_by_key[key].nil? } || next_slot_key!
   end
 
