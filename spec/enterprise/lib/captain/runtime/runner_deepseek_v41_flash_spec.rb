@@ -1593,5 +1593,49 @@ RSpec.describe Captain::Runtime::Runner do
         expect(pieces.join).not_to include('BAD')
       end
     end
+
+    it 'reserves explicitly indexed slots before matching unindexed calls in the same SSE event on DeepSeek and Luna (R9 HIGH 1)' do
+      luna_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      luna_final_sse = sse_stream(
+        sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }), sse_chunk({}, finish_reason: 'stop')
+      )
+      open0 = { index: 0, id: '', type: 'function', function: { name: 'search_slots', arguments: '' } }
+      open1 = { index: 1, id: 'one', type: 'function', function: { name: 'search_slots', arguments: '{"query":"action-one"}' } }
+      cont0 = { index: 0, id: 'zero', type: 'function', function: { arguments: '{"query":"action-zero"}' } }
+      scenarios = [
+        [[open0], [{ id: 'one', type: 'function', function: { name: 'search_slots', arguments: '{"query":"action-one"}' } }, cont0],
+         [{ query: 'action-zero' }, { query: 'action-one' }], %w[zero one]],
+        [[open0, open1], [{ id: 'unidx', type: 'function', function: { name: 'search_slots', arguments: '{"query":"action-unindexed"}' } }, cont0],
+         [{ query: 'action-zero' }, { query: 'action-one' }, { query: 'action-unindexed' }], %w[zero one unidx]]
+      ]
+      targets = [[agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]]
+
+      scenarios.each do |open_calls, second_calls, expected_queries, expected_ids|
+        mixed_sse = sse_stream(sse_chunk({ role: 'assistant', tool_calls: open_calls }),
+                               sse_chunk({ tool_calls: second_calls }), sse_chunk({}, finish_reason: 'tool_calls'))
+        targets.each do |target_agent, final_sse|
+          lookup_tool.executions.clear
+          sent = []
+          responses = [openrouter_response(mixed_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+            sent << JSON.parse(req.body)
+            responses.shift
+          end
+
+          result = described_class.new.run(
+            target_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                             callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                             llm_context: llm_context, account: account, max_turns: 1
+          )
+          expect(result.error).to be_nil
+          expect(lookup_tool.executions).to eq(expected_queries)
+          assistant_calls = sent.last['messages'].find { |m| m['role'] == 'assistant' && m['tool_calls'].present? }['tool_calls']
+          expect(assistant_calls.pluck('id')).to eq(expected_ids)
+        end
+      end
+    end
   end
 end

@@ -28,8 +28,9 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
   def deltas_piece(deltas, on_suppress)
     @any_tool_seen = true
+    reserved = deltas.filter_map { |delta| delta[:index] unless delta[:index].nil? }.to_set
     seen = Set.new
-    join_fragments(deltas.filter_map { |delta| delta_fragment(delta, seen, on_suppress) })
+    join_fragments(deltas.filter_map { |delta| delta_fragment(delta, seen, reserved, on_suppress) })
   end
 
   def calls_piece(calls, on_suppress)
@@ -37,27 +38,38 @@ class Captain::Runtime::AnswerStream::ToolTracker
     join_fragments(calls.filter_map { |map_key, tc| tool_call_fragment(map_key, tc, on_suppress) })
   end
 
-  def delta_fragment(delta, seen, on_suppress)
-    key = resolve_delta_key(delta, seen)
+  def delta_fragment(delta, seen, reserved, on_suppress)
+    key = resolve_delta_key(delta, seen, reserved)
     on_suppress.call if !key.nil? && !seen.add?(key)
     apply_fragment(key, name: delta[:name], id: delta[:id], args: delta[:arguments], on_suppress: on_suppress)
   end
 
-  def resolve_delta_key(delta, seen)
+  def resolve_delta_key(delta, seen, reserved)
     return delta[:index] unless delta[:index].nil?
 
     id = delta[:id].to_s.strip.presence
-    return @last_key || next_provisional_key! if id.nil?
+    return unindexed_blank_id_key(reserved) if id.nil?
 
-    @id_by_key.key(id) || unique_provisional_key(delta[:name], seen) || id
+    existing = @id_by_key.key(id)
+    return existing if existing && reserved.exclude?(existing)
+
+    unique_provisional_key(delta[:name], seen, reserved) || id
   end
 
-  def unique_provisional_key(name, seen)
+  def unindexed_blank_id_key(reserved)
+    !@last_key.nil? && reserved.exclude?(@last_key) ? @last_key : next_provisional_key!
+  end
+
+  def unique_provisional_key(name, seen, reserved)
     open_keys = @id_by_key.each_key.select { |key| @id_by_key[key].nil? }
     key = open_keys.size == 1 ? open_keys.first : nil
-    return nil if key.nil? || seen.include?(key) || switched_name?(key, name)
+    return nil if key.nil? || blocked_provisional_key?(key, name, seen, reserved)
 
     key
+  end
+
+  def blocked_provisional_key?(key, name, seen, reserved)
+    seen.include?(key) || reserved.include?(key) || switched_name?(key, name)
   end
 
   def switched_name?(key, name)

@@ -178,6 +178,18 @@ RSpec.describe Captain::Runtime::AnswerStream do
       consume.call(status_chunk.call(deltas: same_event_deltas))
       consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
       expect(calls).to be_empty
+
+      # R9 HIGH 1: unindexed call before explicit index: 0 continuation in same event does not hijack index: 0
+      calls = []
+      consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: '', name: 'submit_final_response', arguments: '{"response":"A' }]))
+      reserved_event_deltas = [
+        { index: nil, id: 'other', name: 'submit_final_response', arguments: '{"response":"B"}' },
+        { index: 0, id: 'zero', name: nil, arguments: '"}' }
+      ]
+      consume.call(status_chunk.call(deltas: reserved_event_deltas))
+      consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(calls).to be_empty
     end
   end
 end

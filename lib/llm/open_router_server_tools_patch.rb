@@ -19,16 +19,22 @@ module Llm::OpenRouterServerToolsPatch
     end
 
     def accumulate_indexed_tool_deltas(deltas)
-      @tool_calls_by_index ||= {}
-      @provisional_tool_call_ids ||= Set.new
-      @tool_call_order ||= {}
-      @next_tool_call_seq ||= 0
-      seen = { slots: Set.new, calls: Set.new }
+      init_indexed_tool_state! unless @tool_call_order
+      seen = { slots: Set.new, calls: Set.new, reserved: reserved_event_tool_ids(deltas) }
       deltas.each { |delta| accumulate_indexed_tool_delta(delta, seen) }
     end
 
+    def init_indexed_tool_state!
+      @tool_calls_by_index = {}
+      @provisional_tool_call_ids = Set.new
+      @tool_call_order = {}
+      @next_tool_call_seq = 0
+    end
+
+    def reserved_event_tool_ids(deltas) = deltas.filter_map { |d| @tool_calls_by_index[d[:index]]&.id unless d[:index].nil? }.to_set
+
     def accumulate_indexed_tool_delta(delta, seen)
-      existing = duplicate_event_slot?(delta, seen[:slots]) ? nil : resolve_indexed_tool_call(delta)
+      existing = duplicate_event_slot?(delta, seen[:slots]) ? nil : resolve_indexed_tool_call(delta, seen[:reserved])
       existing = nil if existing && seen[:calls].include?(existing.object_id)
       target = existing && continuation_tool_delta?(existing, delta) ? append_indexed_tool_delta(existing, delta) : start_indexed_tool_call(delta)
       seen[:calls] << target.object_id
@@ -36,20 +42,16 @@ module Llm::OpenRouterServerToolsPatch
 
     def duplicate_event_slot?(delta, seen_slots) = (key = delta_event_slot_key(delta)) ? !seen_slots.add?(key) : false
 
-    def delta_event_slot_key(delta)
-      return [:index, delta[:index]] unless delta[:index].nil?
+    def delta_event_slot_key(delta) = delta[:index].nil? ? ((id = delta[:id].to_s.strip.presence) && [:id, id]) : [:index, delta[:index]]
 
-      (id = delta[:id].to_s.strip.presence) && [:id, id]
-    end
-
-    def resolve_indexed_tool_call(delta)
+    def resolve_indexed_tool_call(delta, reserved_ids)
       return @tool_calls_by_index[delta[:index]] unless delta[:index].nil?
 
-      id = delta[:id].to_s.strip.presence
-      return @tool_calls[id] if id && @tool_calls.key?(id)
-
-      id.nil? ? @tool_calls[@latest_tool_call_id] : unique_provisional_tool_call
+      candidate = resolve_unindexed_tool_call(delta[:id].to_s.strip.presence)
+      candidate if candidate && reserved_ids.exclude?(candidate.id)
     end
+
+    def resolve_unindexed_tool_call(id) = id.nil? ? @tool_calls[@latest_tool_call_id] : (@tool_calls[id] || unique_provisional_tool_call)
 
     def unique_provisional_tool_call = @provisional_tool_call_ids.size == 1 ? @tool_calls[@provisional_tool_call_ids.first] : nil
     def provisional_tool_call?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
@@ -293,13 +295,13 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   def capture_stream_tool_calls!(meta, raw_calls)
+    entries = Array(raw_calls).grep(Hash)
     slots = meta[:stream_tool_calls]
     active_by_index = meta[:stream_tool_calls_by_index]
-    seen = { keys: Set.new, slots: Set.new }
+    reserved = entries.filter_map { |entry| active_by_index[entry['index']]&.object_id unless entry['index'].nil? }.to_set
+    seen = { keys: Set.new, slots: Set.new, reserved: reserved }
 
-    Array(raw_calls).grep(Hash).each do |entry|
-      record_stream_tool_entry!(slots, active_by_index, seen, entry)
-    end
+    entries.each { |entry| record_stream_tool_entry!(slots, active_by_index, seen, entry) }
   end
 
   def record_stream_tool_entry!(slots, active_by_index, seen, entry)
@@ -307,7 +309,7 @@ module Llm::OpenRouterServerToolsPatch
     id = entry['id'].to_s.strip.presence
     name = entry.dig('function', 'name').to_s.strip.presence
     duplicate = duplicate_raw_event_entry?(seen[:keys], index, id)
-    slot = resolve_stream_tool_slot(slots, active_by_index, seen[:slots],
+    slot = resolve_stream_tool_slot(slots, active_by_index, seen,
                                     { index: index, id: id, name: name, force_new: duplicate })
     slot[:id] ||= id
     slot[:name] ||= name
@@ -325,10 +327,10 @@ module Llm::OpenRouterServerToolsPatch
     [:id, id] if id
   end
 
-  def resolve_stream_tool_slot(slots, active_by_index, seen_slots, attrs)
+  def resolve_stream_tool_slot(slots, active_by_index, seen, attrs)
     index = attrs[:index]
-    current = find_stream_tool_slot(slots, active_by_index, attrs)
-    return current if current && seen_slots.exclude?(current.object_id) && reuse_stream_tool_slot?(current, attrs)
+    current = find_stream_tool_slot(slots, active_by_index, seen[:reserved], attrs)
+    return current if current && seen[:slots].exclude?(current.object_id) && reuse_stream_tool_slot?(current, attrs)
 
     slot = { index: index, id: carried_stream_tool_id(current, attrs), name: carried_stream_tool_name(current, attrs) }
     slots << slot
@@ -336,11 +338,17 @@ module Llm::OpenRouterServerToolsPatch
     slot
   end
 
-  def find_stream_tool_slot(slots, active_by_index, attrs)
+  def find_stream_tool_slot(slots, active_by_index, reserved, attrs)
     return active_by_index[attrs[:index]] unless attrs[:index].nil?
-    return slots.last if attrs[:id].blank?
 
-    slots.reverse_each.find { |slot| slot[:id] == attrs[:id] } || unique_provisional_stream_slot(slots)
+    slot = unindexed_stream_tool_slot(slots, attrs[:id])
+    slot if slot && reserved.exclude?(slot.object_id)
+  end
+
+  def unindexed_stream_tool_slot(slots, id)
+    return slots.last if id.blank?
+
+    slots.reverse_each.find { |slot| slot[:id] == id } || unique_provisional_stream_slot(slots)
   end
 
   def unique_provisional_stream_slot(slots)
