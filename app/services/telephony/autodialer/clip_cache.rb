@@ -154,13 +154,32 @@ class Telephony::Autodialer::ClipCache
     Rails.logger.warn("[Autodialer::ClipCache] Failed to delete rolled-back blob #{blob.key}: #{e.class}: #{e.message}")
   end
 
+  def register_blob_rollback_cleanup(transaction, blob)
+    deleted = false
+    cleanup = lambda do
+      next if deleted
+
+      deleted = true
+      delete_rolled_back_blob(blob)
+    end
+    attach_rollback_cleanup(transaction, cleanup)
+  end
+
+  def attach_rollback_cleanup(transaction, cleanup)
+    transaction.after_rollback(&cleanup)
+    transaction.after_commit do
+      enclosing = Account.connection.current_transaction
+      attach_rollback_cleanup(enclosing, cleanup) if enclosing.open? && !enclosing.state&.finalized?
+    end
+  end
+
   def upload_wav_blob!(audio, transaction)
     io = StringIO.new(audio[:wav])
     blob = ActiveStorage::Blob.build_after_unfurling(
       io: io, filename: "#{audio[:sha256]}.wav", content_type: 'audio/wav', identify: false
     )
     blob.save!
-    transaction.after_rollback { delete_rolled_back_blob(blob) }
+    register_blob_rollback_cleanup(transaction, blob)
     io.rewind
     blob.upload_without_unfurling(io)
     blob

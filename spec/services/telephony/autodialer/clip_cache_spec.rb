@@ -73,6 +73,60 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     expect(cache.cached).not_to be_ready
   end
 
+  [true, false].each do |joinable|
+    it "deletes the uploaded WAV file and leaves zero orphans when an outer joinable: #{joinable} transaction rolls back" do
+      speech_stub('VoiceRU', 'ru', 'Тест.')
+      blobs_before = ActiveStorage::Blob.count
+      attachments_before = ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count
+      uploaded_blob = capture_uploaded_blob
+      cache = described_class.new(setting, 'ru')
+
+      Account.transaction(joinable: joinable) do
+        clip = cache.fetch!
+        expect(clip).to be_ready
+        raise ActiveRecord::Rollback
+      end
+
+      expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+      expect(ActiveStorage::Blob.count).to eq(blobs_before)
+      expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip').count).to eq(attachments_before)
+      expect(cache.cached).to be_nil
+      expect(Redis::Alfred.get(cache.send(:synthesis_lock_key))).to be_nil
+    end
+  end
+
+  it 'deletes the uploaded WAV file when a nested transaction inside a joinable: false transaction rolls back' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    blobs_before = ActiveStorage::Blob.count
+    uploaded_blob = capture_uploaded_blob
+    cache = described_class.new(setting, 'ru')
+
+    Account.transaction(joinable: false) do
+      Account.transaction(joinable: true) do
+        expect(cache.fetch!).to be_ready
+      end
+      raise ActiveRecord::Rollback
+    end
+
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(false)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+    expect(cache.cached).to be_nil
+  end
+
+  it 'preserves the uploaded WAV file when an outer joinable: false transaction commits' do
+    speech_stub('VoiceRU', 'ru', 'Тест.')
+    uploaded_blob = capture_uploaded_blob
+    cache = described_class.new(setting, 'ru')
+
+    Account.transaction(joinable: false) do
+      expect(cache.fetch!).to be_ready
+    end
+
+    expect(uploaded_blob.call.service.exist?(uploaded_blob.call.key)).to be(true)
+    expect(cache.cached).to be_ready
+    check_wav(cache.cached)
+  end
+
   it 'deletes the uploaded WAV file and leaves zero orphan blobs when storage upload raises IOError after writing bytes' do
     speech_stub('VoiceRU', 'ru', 'Тест.')
     blobs_before = ActiveStorage::Blob.count

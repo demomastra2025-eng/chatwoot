@@ -8,60 +8,68 @@ RSpec.describe 'Autodialer clip refresh Rack::Timeout budget', type: :request do
   let(:default_timeout) { 15 }
   let(:route_timeout) { Rack::Timeout::RouteServiceTimeout::AUTODIALER_CLIP_REFRESH_SERVICE_TIMEOUT }
 
-  it 'applies the 35s service timeout only to autodialer clip refresh POST routes and keeps 15s elsewhere' do
-    observed = {}
-    app = lambda do |env|
-      observed[env['PATH_INFO']] = env['rack-timeout.info'].timeout
-      [200, {}, ['ok']]
-    end
-    middleware = with_modified_env('RACK_TIMEOUT_SERVICE_TIMEOUT' => nil) { Rack::Timeout.new(app) }
+  it 'applies the 35s service timeout to all Rails-routed autodialer clip refresh POST variants and keeps 15s elsewhere' do
+    expect(Rack::Timeout::RouteServiceTimeout::AUTODIALER_CLIP_REFRESH_LANGUAGES).to eq(Telephony::Autodialer::Setting::LANGUAGES)
+    middleware = with_modified_env('RACK_TIMEOUT_SERVICE_TIMEOUT' => nil) { Rack::Timeout.new(->(_env) { [200, {}, ['ok']] }) }
 
-    %w[ru kk].each do |language|
-      middleware.call('REQUEST_METHOD' => 'POST', 'PATH_INFO' => "/api/v1/accounts/42/telephony/autodialer/clips/#{language}/refresh")
-    end
-    middleware.call('REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh.json')
-    middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer')
-    middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer/clips/ru')
-    middleware.call('REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer/clips/en/refresh')
-    middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/api/v1/accounts/42/conversations')
-
-    expect(observed).to eq(
-      '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh' => route_timeout,
-      '/api/v1/accounts/42/telephony/autodialer/clips/kk/refresh' => route_timeout,
-      '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh.json' => route_timeout,
-      '/api/v1/accounts/42/telephony/autodialer' => default_timeout,
-      '/api/v1/accounts/42/telephony/autodialer/clips/ru' => default_timeout,
-      '/api/v1/accounts/42/telephony/autodialer/clips/en/refresh' => default_timeout,
-      '/api/v1/accounts/42/conversations' => default_timeout
-    )
+    expect(observe_route_timeouts(middleware)).to eq(expected_route_timeouts)
   end
 
-  it 'preserves disabled and higher global timeouts and enforces default timeout on non-refresh routes' do
-    observed_timeout = nil
-    app = lambda do |env|
-      observed_timeout = env['rack-timeout.info'].timeout
-      [200, {}, ['ok']]
-    end
+  it 'matches the same route variants in isolated Rack fallback mode and stays thread-safe on a frozen instance' do
+    middleware = Rack::Timeout.new(->(_env) { [200, {}, ['ok']] }, service_timeout: default_timeout)
+    allow(middleware).to receive(:rails_routes).and_return(nil)
+
+    expect(observe_route_timeouts(middleware)).to eq(expected_route_timeouts)
+
+    frozen_middleware = Rack::Timeout.new(->(_env) { [200, {}, ['ok']] }, service_timeout: default_timeout).freeze
+    results = Array.new(12) do
+      Thread.new do
+        Array.new(8) do |index|
+          env = if index.even?
+                  { 'REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/api/v1/accounts/123-qa/telephony/autodialer/clips/r%75/refresh.json/' }
+                else
+                  { 'REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer' }
+                end
+          frozen_middleware.call(env)
+          [index.even? ? route_timeout : default_timeout, env['rack-timeout.info'].timeout]
+        end
+      end
+    end.flat_map(&:value)
+
+    expect(results).to all(satisfy { |expected, actual| actual == expected })
+  end
+
+  it 'preserves disabled and custom global timeouts and enforces default timeout on non-refresh routes' do
+    app = ->(_env) { [200, {}, ['ok']] }
     refresh_env = { 'REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh' }
+    other_env = { 'REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/api/v1/accounts/42/conversations' }
 
-    Rack::Timeout.new(app, service_timeout: 0).call(refresh_env.dup)
-    expect(observed_timeout).to be_nil
-
-    Rack::Timeout.new(app, service_timeout: 60).call(refresh_env.dup)
-    expect(observed_timeout).to eq(60)
-
-    Rack::Timeout.new(app, service_timeout: default_timeout).call(
-      refresh_env.merge('HTTP_X_REQUEST_START' => format('t=%.3f', Time.now.to_f - 0.05))
-    )
-    expect(observed_timeout).to be > 34.0
+    expect(call_and_read_timeout(Rack::Timeout.new(app, service_timeout: 0), refresh_env)).to be_nil
+    expect(call_and_read_timeout(Rack::Timeout.new(app, service_timeout: 7), refresh_env)).to eq(route_timeout)
+    expect(call_and_read_timeout(Rack::Timeout.new(app, service_timeout: 7), other_env)).to eq(7)
+    expect(call_and_read_timeout(Rack::Timeout.new(app, service_timeout: 35), refresh_env)).to eq(35)
+    expect(call_and_read_timeout(Rack::Timeout.new(app, service_timeout: 60), refresh_env)).to eq(60)
 
     slow_app = lambda do |_env|
       sleep(0.5)
       [200, {}, ['ok']]
     end
     expect do
-      Rack::Timeout.new(slow_app, service_timeout: 0.15).call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/api/v1/accounts/42/conversations')
+      Rack::Timeout.new(slow_app, service_timeout: 0.15).call(other_env.dup)
     end.to raise_error(Rack::Timeout::RequestTimeoutError)
+  end
+
+  it 'grants full service budget past X-Request-Start queue wait while keeping wait_timeout expiry protection' do
+    app = ->(_env) { [200, {}, ['ok']] }
+    refresh_env = { 'REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh' }
+    queued_12s = { 'HTTP_X_REQUEST_START' => format('t=%.3f', Time.now.to_f - 12.0) }
+    stale_31s = { 'HTTP_X_REQUEST_START' => format('t=%.3f', Time.now.to_f - 31.0) }
+    middleware = Rack::Timeout.new(app, service_timeout: default_timeout, wait_timeout: 30, service_past_wait: false)
+
+    expect(call_and_read_timeout(middleware, refresh_env.merge(queued_12s))).to eq(route_timeout)
+    expect(call_and_read_timeout(Rack::Timeout.new(app, service_timeout: 60, wait_timeout: 30, service_past_wait: false),
+                                 refresh_env.merge(queued_12s))).to eq(60)
+    expect { middleware.call(refresh_env.merge(stale_31s)) }.to raise_error(Rack::Timeout::RequestExpiryError)
   end
 
   it 'completes a 17.5s owner synthesis with HTTP 200 while a concurrent waiter returns 503 under 15s Rack::Timeout' do
@@ -94,24 +102,56 @@ RSpec.describe 'Autodialer clip refresh Rack::Timeout budget', type: :request do
     end
   end
 
-  it 'returns typed 503 SYNTHESIS_UNAVAILABLE instead of 500 Rack::Timeout when slow trailers hit the client deadline past 15s' do
-    stub_const('Telephony::Autodialer::ElevenLabsClient::TOTAL_TIMEOUT_SECONDS', 16.0)
-
+  it 'completes a slow 16s synthesis on refresh.json/ with HTTP 200 and byte-exact WAV under 15s Rack::Timeout' do
     with_shared_alfred_pool do
       account, headers, setting = create_autodialer_refresh_context
-      pcm = [0, 1000, 0, -1000].pack('s<*') * 200
+      pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
 
       with_modified_env('AUTODIALER_ELEVENLABS_API_KEY' => 'synthetic', 'RACK_TIMEOUT_SERVICE_TIMEOUT' => nil) do
         with_rack_timeout_observer do |timed_out_events|
-          with_chunked_tls_server(pcm: pcm, chunks: 1, delay: 0.05, trailers: 10, trailer_delay: 4.0) do |port, requests|
+          with_chunked_tls_server(pcm: pcm, chunks: 8, delay: 2.0) do |port, requests|
             redirect_elevenlabs_to_local_tls(port)
             timed_app = Rack::Timeout.new(Rails.application)
-            result = post_refresh_sync(timed_app, account.id, headers)
+            result = post_refresh_sync(
+              timed_app,
+              account.id,
+              headers,
+              path: "/api/v1/accounts/#{account.id}/telephony/autodialer/clips/ru/refresh.json/"
+            )
+
+            expect(result[:status]).to eq(200)
+            expect(result[:elapsed]).to be >= 15.5
+            expect(timed_out_events.value).to eq(0)
+            expect(requests.value).to eq(1)
+            verify_saved_clip_and_unlocked(setting, headers)
+          end
+        end
+      end
+    end
+  end
+
+  it 'returns typed 503 SYNTHESIS_UNAVAILABLE instead of 500 Rack::Timeout when slow trailers hit the 25s deadline after 12s X-Request-Start wait' do
+    with_shared_alfred_pool do
+      account, headers, setting = create_autodialer_refresh_context
+      pcm = [0, 1000, 0, -1000].pack('s<*') * 200
+      queued_headers = headers.merge('X-Request-Start' => format('t=%.3f', Time.now.to_f - 12.0))
+
+      with_modified_env(
+        'AUTODIALER_ELEVENLABS_API_KEY' => 'synthetic',
+        'RACK_TIMEOUT_SERVICE_TIMEOUT' => nil,
+        'RACK_TIMEOUT_WAIT_TIMEOUT' => nil,
+        'RACK_TIMEOUT_SERVICE_PAST_WAIT' => nil
+      ) do
+        with_rack_timeout_observer do |timed_out_events|
+          with_chunked_tls_server(pcm: pcm, chunks: 1, delay: 0.05, trailers: 10, trailer_delay: 5.0) do |port, requests|
+            redirect_elevenlabs_to_local_tls(port)
+            timed_app = Rack::Timeout.new(Rails.application)
+            result = post_refresh_sync(timed_app, account.id, queued_headers, empty_body: true)
 
             expect(result[:status]).to eq(503)
             expect(result[:body]).to include('code' => 'SYNTHESIS_UNAVAILABLE', 'error' => 'speech provider timed out')
-            expect(result[:elapsed]).to be >= 15.5
-            expect(result[:elapsed]).to be < 20.0
+            expect(result[:elapsed]).to be >= 24.5
+            expect(result[:elapsed]).to be < 30.0
             expect(timed_out_events.value).to eq(0)
             expect(requests.value).to eq(1)
             verify_no_saved_clip_and_unlocked(setting)
@@ -159,10 +199,48 @@ RSpec.describe 'Autodialer clip refresh Rack::Timeout budget', type: :request do
     end
   end
 
-  def post_refresh_sync(app, account_id, headers)
+  def call_and_read_timeout(middleware, env)
+    request_env = env.dup
+    middleware.call(request_env)
+    request_env['rack-timeout.info'].timeout
+  end
+
+  def observe_route_timeouts(middleware)
+    expected_route_timeouts.keys.each_with_object({}) do |(method, path), observed|
+      observed[[method, path]] = call_and_read_timeout(middleware, 'REQUEST_METHOD' => method, 'PATH_INFO' => path)
+    end
+  end
+
+  def expected_route_timeouts
+    {
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/kk/refresh'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh/'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh//'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh.json'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh.json/'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh.xml'] => route_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/r%75/refresh'] => route_timeout,
+      ['POST', '/api/v1/accounts/123-qa/telephony/autodialer/clips/ru/refresh'] => route_timeout,
+      ['GET', '/api/v1/accounts/42/telephony/autodialer'] => default_timeout,
+      ['GET', '/api/v1/accounts/42/telephony/autodialer/clips/ru'] => default_timeout,
+      ['GET', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh'] => default_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/en/refresh'] => default_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/ru/refresh/extra'] => default_timeout,
+      ['POST', '/api/v1/accounts/42/telephony/autodialer/clips/r%ZZ/refresh'] => default_timeout,
+      ['GET', '/api/v1/accounts/42/conversations'] => default_timeout
+    }
+  end
+
+  def post_refresh_sync(app, account_id, headers, path: nil, empty_body: false)
     session = ActionDispatch::Integration::Session.new(app)
+    target = path || "/api/v1/accounts/#{account_id}/telephony/autodialer/clips/ru/refresh"
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    session.post("/api/v1/accounts/#{account_id}/telephony/autodialer/clips/ru/refresh", headers: headers, as: :json)
+    if empty_body
+      session.post(target, headers: headers)
+    else
+      session.post(target, headers: headers, as: :json)
+    end
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
     {
       status: session.response.status,
