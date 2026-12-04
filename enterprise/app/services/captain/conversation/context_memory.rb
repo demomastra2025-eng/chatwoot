@@ -61,13 +61,13 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
     # Keeps same-inbox campaign/marketing broadcasts so Captain understands direct replies to a promo,
     # while excluding outgoing campaign/marketing broadcasts originating from other inboxes in the same thread/contact.
-    def exclude_cross_inbox_campaign_broadcasts(scope, conversation:)
-      inbox_id = conversation&.inbox_id
-      return scope if inbox_id.blank?
+    def exclude_cross_inbox_campaign_broadcasts(scope, conversation: nil, inbox_id: nil)
+      resolved_inbox_id = inbox_id.presence || conversation&.inbox_id
+      return scope if resolved_inbox_id.blank?
 
       scope.where(
         cross_inbox_campaign_broadcast_exclusion_sql,
-        inbox_id: inbox_id,
+        inbox_id: resolved_inbox_id,
         outgoing_type: Message.message_types[:outgoing]
       )
     end
@@ -148,28 +148,85 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       <<~SQL.squish
         (#{table}.inbox_id = :inbox_id
           OR #{table}.message_type <> :outgoing_type
-          OR NOT (#{campaign_broadcast_message_sql}))
+          OR NOT COALESCE((#{campaign_broadcast_message_sql}), FALSE))
       SQL
     end
 
     def campaign_broadcast_message_sql
-      additional = Message.attributes_object_sql('additional_attributes', Message.table_name)
-      content = Message.attributes_object_sql('content_attributes', Message.table_name)
+      additional = Message.attributes_json_object_sql('additional_attributes', Message.table_name)
+      content = Message.attributes_json_object_sql('content_attributes', Message.table_name)
       [
-        Message.jsonb_present_sql(additional, 'campaign_id'),
-        Message.jsonb_present_sql(additional, 'campaign_run_id'),
-        Message.jsonb_present_sql(content, 'campaign_id'),
-        Message.jsonb_present_sql(content, 'campaign_run_id'),
+        Message.json_present_sql(additional, 'campaign_id'),
+        Message.json_present_sql(additional, 'campaign_run_id'),
+        Message.json_present_sql(content, 'campaign_id'),
+        Message.json_present_sql(content, 'campaign_run_id'),
         marketing_category_sql(additional),
-        marketing_category_sql(content)
+        marketing_category_sql(content),
+        catalog_marketing_template_sql(additional, content)
       ].join(' OR ')
     end
 
     def marketing_category_sql(attrs_sql)
       ws = Message::UNICODE_WHITESPACE_SQL
-      template_category = "LOWER(BTRIM(COALESCE((#{attrs_sql} -> 'template_params') ->> 'category', ''), #{ws})) = 'marketing'"
+      tpl_sql = Message.json_object_sql("(#{attrs_sql} -> 'template_params')")
+      template_category = "LOWER(BTRIM(COALESCE(#{tpl_sql} ->> 'category', ''), #{ws})) = 'marketing'"
       campaign_category = "LOWER(BTRIM(COALESCE(#{attrs_sql} ->> 'campaign_category', ''), #{ws})) = 'marketing'"
       "(#{template_category} OR #{campaign_category})"
+    end
+
+    def catalog_marketing_template_sql(additional, content)
+      ws = Message::UNICODE_WHITESPACE_SQL
+      add_tpl = Message.json_object_sql("(#{additional} -> 'template_params')")
+      cnt_tpl = Message.json_object_sql("(#{content} -> 'template_params')")
+      tpl_expr = "(CASE WHEN BTRIM(COALESCE(#{add_tpl} ->> 'name', ''), #{ws}) <> '' THEN #{add_tpl} ELSE #{cnt_tpl} END)"
+      explicit_category = explicit_template_category_present_sql(additional, content, add_tpl, cnt_tpl)
+      tpl_name = "LOWER(BTRIM(COALESCE(#{tpl_expr} ->> 'name', ''), #{ws}))"
+      "(#{tpl_name} <> '' AND NOT (#{explicit_category}) AND #{whatsapp_catalog_marketing_lookup_sql(tpl_expr, tpl_name)})"
+    end
+
+    def explicit_template_category_present_sql(additional, content, add_tpl, cnt_tpl)
+      ws = Message::UNICODE_WHITESPACE_SQL
+      [
+        "BTRIM(COALESCE(#{add_tpl} ->> 'category', ''), #{ws}) <> ''",
+        "BTRIM(COALESCE(#{additional} ->> 'campaign_category', ''), #{ws}) <> ''",
+        "BTRIM(COALESCE(#{cnt_tpl} ->> 'category', ''), #{ws}) <> ''",
+        "BTRIM(COALESCE(#{content} ->> 'campaign_category', ''), #{ws}) <> ''"
+      ].join(' OR ')
+    end
+
+    def whatsapp_catalog_marketing_lookup_sql(tpl_expr, tpl_name)
+      ws = Message::UNICODE_WHITESPACE_SQL
+      conditions = whatsapp_catalog_match_conditions_sql(tpl_expr, tpl_name, ws)
+      <<~SQL.squish
+        COALESCE((
+          SELECT LOWER(BTRIM(COALESCE(catalog_tpl ->> 'category', ''), #{ws}))
+          FROM inboxes catalog_inbox
+          INNER JOIN channel_whatsapp catalog_wa
+            ON catalog_wa.id = catalog_inbox.channel_id AND catalog_inbox.channel_type = 'Channel::Whatsapp'
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(catalog_wa.message_templates) = 'array' THEN catalog_wa.message_templates ELSE '[]'::jsonb END
+          ) WITH ORDINALITY AS catalog_elem(catalog_tpl, catalog_ord)
+          WHERE #{conditions}
+          ORDER BY CASE WHEN LOWER(BTRIM(COALESCE(catalog_tpl ->> 'status', ''), #{ws})) = 'approved' THEN 0 ELSE 1 END ASC,
+                   catalog_elem.catalog_ord ASC
+          LIMIT 1
+        ), '') = 'marketing'
+      SQL
+    end
+
+    def whatsapp_catalog_match_conditions_sql(tpl_expr, tpl_name, whitespace_sql)
+      table = Message.connection.quote_table_name(Message.table_name)
+      tpl_lang = "LOWER(REPLACE(COALESCE(NULLIF(BTRIM(COALESCE(#{tpl_expr} ->> 'language', ''), #{whitespace_sql}), ''), " \
+                 "BTRIM(COALESCE(#{tpl_expr} ->> 'language_code', ''), #{whitespace_sql})), '-', '_'))"
+      tpl_ns = "BTRIM(COALESCE(#{tpl_expr} ->> 'namespace', ''), #{whitespace_sql})"
+      cat_ns = "BTRIM(COALESCE(catalog_tpl ->> 'namespace', ''), #{whitespace_sql})"
+      <<~SQL.squish
+        catalog_inbox.id = #{table}.inbox_id
+        AND jsonb_typeof(catalog_tpl) = 'object'
+        AND LOWER(BTRIM(COALESCE(catalog_tpl ->> 'name', ''), #{whitespace_sql})) = #{tpl_name}
+        AND (#{tpl_lang} = '' OR LOWER(REPLACE(BTRIM(COALESCE(catalog_tpl ->> 'language', ''), #{whitespace_sql}), '-', '_')) = #{tpl_lang})
+        AND (#{tpl_ns} = '' OR #{cat_ns} = '' OR #{cat_ns} = #{tpl_ns})
+      SQL
     end
   end
 

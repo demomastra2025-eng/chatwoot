@@ -175,18 +175,18 @@ class Captain::PatientLanguageDetector
   end
 
   def current_turn(messages)
-    last_id = message_scope.where(message_type: :outgoing, private: false).reorder(id: :desc).limit(1).pick(:id)
-    last_id ? messages.select { |id, _text| id > last_id } : messages
+    scope = Captain::Conversation::ContextMemory.exclude_cross_inbox_campaign_broadcasts(message_scope(:outgoing), inbox_id: @conversation.inbox_id)
+    scope.reorder(id: :desc).limit(1).pick(:id).then { |last_id| last_id ? messages.select { |id, _| id > last_id } : messages }
   end
 
   def cache_signature(messages) = Digest::SHA256.hexdigest(JSON.generate(messages))[0, 12]
 
-  def message_scope = Captain::Conversation::ControlService.messages_scope(@conversation)
+  def message_scope(type) = Captain::Conversation::ControlService.messages_scope(@conversation).where(message_type: type, private: false)
 
   def saved_attributes = @conversation.class.where(id: @conversation.id).pick(:additional_attributes).to_h
 
   def patient_messages
-    rows = message_scope.where(message_type: :incoming, private: false).reorder(id: :desc).limit(MESSAGE_COUNT).includes(:attachments).to_a.reverse
+    rows = message_scope(:incoming).reorder(id: :desc).limit(MESSAGE_COUNT).includes(:attachments).to_a.reverse
     rows.filter_map { |msg| (text = message_text(msg)).present? ? [msg.id, text] : nil }.last(RECENT_MESSAGE_COUNT)
   end
 

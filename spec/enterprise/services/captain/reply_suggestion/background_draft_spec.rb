@@ -191,4 +191,29 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
 
     expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
   end
+
+  it 'ignores pre-fix drafts cached under the unversioned Redis key or pre-versioned history_stamp' do
+    legacy_key = "captain:background_draft:#{conversation.account_id}:#{conversation.id}:#{user.id}"
+    legacy_payload = {
+      'record' => record,
+      'calendar' => described_class.stamp(conversation),
+      'last_message_id' => incoming.id,
+      'history_stamp' => 'pre-v2-stamp'
+    }
+    Redis::Alfred.set(legacy_key, JSON.generate(legacy_payload), ex: 3600)
+
+    expect(described_class.key(conversation, user.id)).not_to eq(legacy_key)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+
+    Redis::Alfred.set(described_class.key(conversation, user.id), JSON.generate(legacy_payload), ex: 3600)
+    expect(described_class.reusable?(described_class.read(conversation, user.id), conversation)).to be(false)
+    expect(described_class.fresh(conversation, user.id)).to be_nil
+  end
+
+  it 'computes history_stamp safely when content_attributes holds a JSON string with 1e131072' do
+    conn = ActiveRecord::Base.connection
+    conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"n": 1e131072}'.to_json)}::json WHERE id = #{incoming.id}")
+
+    expect { described_class.history_stamp(conversation) }.not_to raise_error
+  end
 end

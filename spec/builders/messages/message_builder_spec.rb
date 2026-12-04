@@ -179,11 +179,12 @@ describe Messages::MessageBuilder do
                                            })
         end
 
-        it 'allows the outgoing template message' do
+        it 'allows the outgoing template message and stamps template category from the channel catalog' do
           message = message_builder
 
           expect(message.content).to eq('Shipping update: 2')
           expect(message.additional_attributes.dig('template_params', 'name')).to eq('sample_shipping_confirmation')
+          expect(message.additional_attributes.dig('template_params', 'category')).to eq('SHIPPING_UPDATE')
         end
       end
 

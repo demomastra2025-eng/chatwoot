@@ -569,5 +569,50 @@ RSpec.describe Captain::PatientLanguageDetector do
 
       expect(described_class.new(conversation: conversation).call).to eq('kk')
     end
+
+    it 'does not split the current patient turn on a cross-inbox marketing broadcast while real outgoing replies still bound the turn' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: account,
+        provider: 'whatsapp_cloud',
+        validate_provider_config: false,
+        sync_templates: false,
+        message_templates: [
+          { 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }
+        ]
+      )
+      other_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: conversation.contact)
+      thread = create(:communication_thread, account: account, contact: conversation.contact)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: other_conv)
+      conversation.association(:communication_thread_conversation).reset
+      conversation.association(:communication_thread).reset
+
+      patient_says('Здравствуйте, нужен приём к неврологу')
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                       content: 'Рассылка с campaign_id', additional_attributes: { 'campaign_id' => 25 })
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                       content: 'Рассылка из каталога MARKETING',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_checkup', 'language' => 'ru' } })
+      patient_says('Завтра?')
+
+      captured_input = nil
+      allow(Llm::Runtime).to receive(:decide) do |**kwargs|
+        captured_input = kwargs[:input]
+        decision.new('ru', 0.95)
+      end
+
+      expect(detector.call).to eq('ru')
+      expect(captured_input[:messages]).to eq(['Здравствуйте, нужен приём к неврологу', 'Завтра?'])
+      expect(captured_input[:current_turn]).to be_nil
+
+      # A real outgoing reply in the linked inbox DOES bound the current turn
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: other_conv, message_type: :outgoing,
+                       content: 'Да, завтра есть время в 14:00')
+      patient_says('Хорошо, запишите')
+
+      expect(described_class.new(conversation: conversation, assistant: assistant).call).to eq('ru')
+      expect(captured_input[:current_turn]).to eq(['Хорошо, запишите'])
+    end
   end
 end

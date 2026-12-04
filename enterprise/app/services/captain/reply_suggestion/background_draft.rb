@@ -2,6 +2,7 @@
 
 # User-scoped because approval cards and permissions belong to the requesting manager.
 class Captain::ReplySuggestion::BackgroundDraft
+  CACHE_VERSION = 'v2'
   MAX_AGE = 6.hours
   CALENDAR = [Captain::Assistant, Captain::AssistantResponse, Captain::Document, Captain::DocumentChunk,
               Captain::KnowledgeGrant, Captain::KnowledgeNode, Captain::KnowledgeEdge, Captain::Scenario, Captain::Skill,
@@ -11,7 +12,7 @@ class Captain::ReplySuggestion::BackgroundDraft
               Scheduling::WorkdayOverride].freeze
 
   def self.key(conversation, user_id)
-    "captain:background_draft:#{conversation.account_id}:#{conversation.id}:#{user_id}"
+    "captain:background_draft:#{CACHE_VERSION}:#{conversation.account_id}:#{conversation.id}:#{user_id}"
   end
 
   def self.messages(conversation)
@@ -53,13 +54,13 @@ class Captain::ReplySuggestion::BackgroundDraft
   def self.history_snapshot(conversation)
     scoped_sql = messages(conversation).reorder(nil).select(history_entry_projection).to_sql
     row = ActiveRecord::Base.connection.select_one(history_snapshot_query(scoped_sql)) || {}
-    stamp = Digest::SHA256.hexdigest("#{row['cnt']}:#{row['max_id']}:#{row['entries_md5']}:#{row['attachments_sig']}")
+    stamp = Digest::SHA256.hexdigest("#{CACHE_VERSION}:#{row['cnt']}:#{row['max_id']}:#{row['entries_md5']}:#{row['attachments_sig']}")
     { max_id: row['max_id']&.to_i, mutated_count: row['mutated_cnt'].to_i, stamp: stamp }
   end
   private_class_method :history_snapshot
 
   def self.history_entry_projection
-    attrs = Message.attributes_object_sql('content_attributes', Message.table_name)
+    attrs = Message.attributes_json_object_sql('content_attributes', Message.table_name)
     vc = Message.content_types.fetch('voice_call')
     entry = "CASE WHEN messages.content_type = #{vc} THEN messages.id::text || ':vc' " \
             "ELSE CONCAT_WS(':', messages.id::text, messages.content_type::text, md5(COALESCE(messages.content, '')), " \

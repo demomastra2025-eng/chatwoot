@@ -137,5 +137,39 @@ RSpec.describe Captain::Conversation::ResponseBuilderJob, type: :job do
       expect(Captain::Conversation::ControlService.messages_scope(conversation).pluck(:id)).to include(inbound.id, promo.id, staff_reply.id)
       expect(Captain::Conversation::ControlService.human_response_after?(conversation, inbound.id)).to be(true)
     end
+
+    it 'filters catalog-only WhatsApp MARKETING templates and preserves UTILITY and 1e131072 JSON replies' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: account,
+        provider: 'whatsapp_cloud',
+        validate_provider_config: false,
+        sync_templates: false,
+        message_templates: [
+          { 'name' => 'promo_only_catalog', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+          { 'name' => 'utility_only_catalog', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' }
+        ]
+      )
+      wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: contact)
+      create(:communication_thread_conversation, communication_thread: conversation.communication_thread, conversation: wa_conv)
+
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Catalog marketing promo',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_only_catalog', 'language' => 'ru' } })
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Catalog utility notice',
+                       additional_attributes: { 'template_params' => { 'name' => 'utility_only_catalog', 'language' => 'ru' } })
+      huge_reply = create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                                    content: 'Cross-inbox reply with 1e131072')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"n": 1e131072}'.to_json)}::json WHERE id = #{huge_reply.id}")
+      create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming,
+                       content: 'Подскажите цену УЗИ')
+
+      contents = history.pluck(:content)
+
+      expect(contents).not_to include('Catalog marketing promo')
+      expect(contents).to include('Catalog utility notice', 'Cross-inbox reply with 1e131072', 'Подскажите цену УЗИ')
+    end
   end
 end

@@ -423,4 +423,25 @@ RSpec.describe Captain::ReplySuggestion::StartService do
     allow(drafts).to receive(:fresh).and_return(nil)
     expect(service.perform.body).to include(status: 'queued')
   end
+
+  it 'does not serve a stale pre-fix draft stored under the legacy unversioned BackgroundDraft key' do
+    drafts = Captain::ReplySuggestion::BackgroundDraft
+    legacy_key = "captain:background_draft:#{conversation.account_id}:#{conversation.id}:#{agent.id}"
+    stale_record = {
+      'id' => SecureRandom.uuid, 'account_id' => account.id, 'user_id' => agent.id,
+      'conversation_id' => conversation.id, 'conversation_display_id' => conversation.display_id,
+      'status' => 'draft', 'created_at' => Time.current.iso8601,
+      'result' => { 'message' => 'Stale draft with leaked broadcast', 'pending_actions' => [] }
+    }
+    Redis::Alfred.set(
+      legacy_key,
+      JSON.generate('record' => stale_record, 'calendar' => drafts.stamp(conversation), 'last_message_id' => nil),
+      ex: 3600
+    )
+
+    result = service.perform
+
+    expect(result.body).to include(status: 'queued')
+    expect(result.body[:cached]).to be_nil
+  end
 end

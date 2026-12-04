@@ -76,6 +76,16 @@ class Message < ApplicationRecord
     "(CASE WHEN (#{reference} #>> '{}') IS JSON OBJECT THEN (#{reference} #>> '{}')::jsonb ELSE '{}'::jsonb END)"
   end
 
+  # An attributes expression as PostgreSQL json (without casting to jsonb) so valid JSON numbers
+  # outside PostgreSQL numeric range (e.g. 1e131072) never raise numeric overflow errors.
+  def self.json_object_sql(expr)
+    "(CASE WHEN (#{expr} #>> '{}') IS JSON OBJECT THEN (#{expr} #>> '{}')::json ELSE '{}'::json END)"
+  end
+
+  def self.attributes_json_object_sql(column, table_alias)
+    json_object_sql("#{connection.quote_table_name(table_alias)}.#{column}")
+  end
+
   UNICODE_WHITESPACE_CODEPOINTS = [
     *0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x1680, *0x2000..0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000
   ].freeze
@@ -104,6 +114,25 @@ class Message < ApplicationRecord
 
   def self.jsonb_present_sql(jsonb_expr, key)
     "(NOT #{jsonb_blank_sql(jsonb_expr, key)})"
+  end
+
+  def self.json_blank_sql(json_expr, key)
+    val = "(#{json_expr} -> '#{key}')"
+    <<~SQL.squish
+      (CASE json_typeof(#{val})
+        WHEN 'null' THEN TRUE
+        WHEN 'boolean' THEN (#{json_expr} ->> '#{key}') = 'false'
+        WHEN 'string' THEN BTRIM(#{json_expr} ->> '#{key}', #{UNICODE_WHITESPACE_SQL}) = ''
+        WHEN 'array' THEN json_array_length(#{val}) = 0
+        WHEN 'object' THEN NOT EXISTS (SELECT 1 FROM json_object_keys(#{val}))
+        WHEN 'number' THEN FALSE
+        ELSE TRUE
+      END)
+    SQL
+  end
+
+  def self.json_present_sql(json_expr, key)
+    "(NOT #{json_blank_sql(json_expr, key)})"
   end
 
   def self.not_imported_history_jsonb_sql(content)

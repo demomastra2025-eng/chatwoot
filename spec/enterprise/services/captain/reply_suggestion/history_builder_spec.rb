@@ -288,5 +288,53 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
 
       expect(contents).to eq(['Первое важное сообщение про невролога', 'Подскажите время к неврологу'])
     end
+
+    it 'excludes catalog-only WhatsApp MARKETING templates while keeping UTILITY templates and huge-number JSON replies' do
+      wa_channel = create(
+        :channel_whatsapp,
+        account: account,
+        provider: 'whatsapp_cloud',
+        validate_provider_config: false,
+        sync_templates: false,
+        message_templates: [
+          {
+            'name' => 'promo_sale', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Скидка 40% на чекап' }]
+          },
+          {
+            'name' => 'visit_reminder', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Напоминаем о визите завтра' }]
+          }
+        ]
+      )
+      wa_conv = create(:conversation, account: account, inbox: wa_channel.inbox, contact: contact)
+      create(:communication_thread_conversation, communication_thread: conversation.communication_thread, conversation: wa_conv)
+
+      # Historical row without category key
+      create(:message, account: account, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                       content: 'Историческая акция без category',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_sale', 'language' => 'ru' } })
+      # Built via standard MessageBuilder without category in params
+      Messages::MessageBuilder.new(
+        admin, wa_conv,
+        { content: 'Новая акция через MessageBuilder', template_params: { name: 'promo_sale', language: 'ru' } },
+        skip_send_reply: true, skip_delivery_policy: true
+      ).perform
+      Messages::MessageBuilder.new(
+        admin, wa_conv,
+        { content: 'Утилити напоминание через MessageBuilder', template_params: { name: 'visit_reminder', language: 'ru' } },
+        skip_send_reply: true, skip_delivery_policy: true
+      ).perform
+      huge_reply = create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                                    content: 'Обычный ответ с 1e131072')
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"n": 1e131072}'.to_json)}::json WHERE id = #{huge_reply.id}")
+      add_message(:incoming, 'Во сколько приём?')
+
+      contents = built_contents
+
+      expect(contents).not_to include('Историческая акция без category', 'Новая акция через MessageBuilder')
+      expect(contents).to include('Утилити напоминание через MessageBuilder', 'Обычный ответ с 1e131072', 'Во сколько приём?')
+    end
   end
 end

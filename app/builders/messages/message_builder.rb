@@ -219,11 +219,50 @@ class Messages::MessageBuilder
     ActiveModel::Type::Boolean.new.cast(@params[:preserve_waiting_since])
   end
 
+  def resolved_template_params
+    params = template_params
+    return params unless params.is_a?(Hash) && params['category'].blank?
+
+    category = resolved_whatsapp_template_category(params)
+    category.present? ? params.merge('category' => category) : params
+  end
+
+  def resolved_whatsapp_template_category(params)
+    templates = whatsapp_catalog_templates
+    name = params['name'].to_s.strip
+    return if name.blank? || templates.blank?
+
+    matched = find_whatsapp_catalog_template(templates, name, template_language(params), params['namespace'].to_s.strip)
+    matched&.dig('category').to_s.strip.presence
+  end
+
+  def whatsapp_catalog_templates
+    channel = @conversation.inbox&.channel
+    channel.message_templates if channel.is_a?(Channel::Whatsapp) && channel.message_templates.is_a?(Array)
+  end
+
+  def template_language(params)
+    (params['language'].presence || params['language_code'].presence).to_s.strip.tr('-', '_')
+  end
+
+  def find_whatsapp_catalog_template(templates, name, lang, namespace)
+    matches = templates.select { |tpl| whatsapp_catalog_template_match?(tpl, name, lang, namespace) }
+    matches.find { |tpl| tpl['status'].to_s.strip.casecmp?('approved') } || matches.first
+  end
+
+  def whatsapp_catalog_template_match?(template, name, lang, namespace)
+    return false unless template.is_a?(Hash) && template['name'].to_s.strip.casecmp?(name)
+    return false if lang.present? && !template['language'].to_s.strip.tr('-', '_').casecmp?(lang)
+
+    tpl_ns = template['namespace'].to_s.strip
+    namespace.blank? || tpl_ns.blank? || tpl_ns == namespace
+  end
+
   def additional_attributes
     attrs = {
       campaign_id: campaign_id,
       campaign_run_id: campaign_run_id,
-      template_params: template_params,
+      template_params: resolved_template_params,
       template_buttons: whatsapp_template_renderer&.render_buttons,
       # The key of the bubble the screen sent: the same key sent again is answered with this message, see CommunicationThreads::MessageCreateService.
       echo_id: @params[:echo_id].presence&.to_s,

@@ -868,5 +868,85 @@ RSpec.describe Captain::Conversation::ContextMemory do
 
       expect(filtered_ids).to contain_exactly(null_attrs.id, blank_campaign.id, incoming_promo_inbox.id)
     end
+
+    context 'when WhatsApp template category lives only in channel message_templates catalog' do
+      def build_wa_conv(templates)
+        channel = create(
+          :channel_whatsapp,
+          account: mem_account, provider: 'whatsapp_cloud', validate_provider_config: false, sync_templates: false,
+          message_templates: templates
+        )
+        create(:conversation, account: mem_account, inbox: channel.inbox, contact: patient)
+      end
+
+      def create_tpl_msg(conv, text, template_params)
+        create(:message, account: mem_account, inbox: conv.inbox, conversation: conv, message_type: :outgoing,
+                         content: text, additional_attributes: { 'template_params' => template_params })
+      end
+
+      it 'excludes cross-inbox catalog MARKETING while preserving UTILITY, AUTHENTICATION, explicit overrides, and same-inbox' do
+        wa_conv = build_wa_conv([
+                                  { 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' },
+                                  { 'name' => 'promo_checkup', 'language' => 'kk', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+                                  { 'name' => 'appt_reminder', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+                                  { 'name' => 'otp_verify', 'language' => 'ru', 'category' => 'AUTHENTICATION', 'status' => 'APPROVED' },
+                                  { 'name' => 'status_priority', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'REJECTED' },
+                                  { 'name' => 'status_priority', 'language' => 'ru', 'category' => 'UTILITY', 'status' => 'APPROVED' },
+                                  { 'name' => 'promo_no_lang', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }
+                                ])
+        same_wa_conv = build_wa_conv([{ 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'MARKETING', 'status' => 'APPROVED' }])
+        excluded = [
+          create_tpl_msg(wa_conv, 'Catalog marketing RU', { 'name' => 'promo_checkup', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Catalog marketing without language', { 'name' => 'promo_no_lang' })
+        ]
+        kept = [
+          create_tpl_msg(wa_conv, 'Catalog utility KK', { 'name' => 'promo_checkup', 'language' => 'kk' }),
+          create_tpl_msg(wa_conv, 'Catalog utility reminder', { 'name' => 'appt_reminder', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Catalog auth OTP', { 'name' => 'otp_verify', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Approved utility beats rejected', { 'name' => 'status_priority', 'language' => 'ru' }),
+          create_tpl_msg(wa_conv, 'Explicit utility overrides catalog', { 'name' => 'promo_checkup', 'language' => 'ru', 'category' => 'UTILITY' }),
+          create_tpl_msg(same_wa_conv, 'Same inbox catalog marketing', { 'name' => 'promo_checkup', 'language' => 'ru' })
+        ]
+
+        filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(
+          Message.where(id: (excluded + kept).map(&:id)), inbox_id: same_wa_conv.inbox_id
+        ).pluck(:id)
+
+        expect(filtered_ids).to match_array(kept.map(&:id))
+
+        memory = described_class.new(
+          history: [], conversation: same_wa_conv, use_cache: false,
+          user: admin, account_user: admin_au, require_user_authorization: true
+        )
+        entries = memory.send(:prior_conversation_entries)
+        expect(entries.pluck(:content)).not_to include('Catalog marketing RU', 'Catalog marketing without language')
+        expect(entries.pluck(:content)).to include('Catalog utility reminder', 'Catalog auth OTP')
+      end
+    end
+
+    it 'safely handles huge JSON numbers like 1e131072 in content_attributes without PostgreSQL numeric overflow' do
+      huge_json_string = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                          message_type: :outgoing, content: 'Reply with huge JSON string number')
+      huge_json_object = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                          message_type: :outgoing, content: 'Reply with huge JSON object number')
+      huge_campaign_string = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                              message_type: :outgoing, content: 'Campaign with huge JSON string number')
+      huge_additional_string = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                                message_type: :outgoing, content: 'Reply with huge additional JSON string')
+
+      conn = ActiveRecord::Base.connection
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"metric": 1e131072}'.to_json)}::json WHERE id = #{huge_json_string.id}")
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote('{"metric": 1e131072}')}::json WHERE id = #{huge_json_object.id}")
+      campaign_json_str = '{"campaign_id": 99, "metric": 1e131072}'.to_json
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote(campaign_json_str)}::json WHERE id = #{huge_campaign_string.id}")
+      conn.execute(
+        "UPDATE messages SET additional_attributes = #{conn.quote('{"metric": 1e131072}'.to_json)}::jsonb WHERE id = #{huge_additional_string.id}"
+      )
+
+      scope = Message.where(id: [huge_json_string.id, huge_json_object.id, huge_campaign_string.id, huge_additional_string.id])
+      filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id)
+
+      expect(filtered_ids).to contain_exactly(huge_json_string.id, huge_json_object.id, huge_additional_string.id)
+    end
   end
 end
