@@ -18,6 +18,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
   def any_tool_seen? = @any_tool_seen
   def clear_last_key! = (@last_key = nil)
+  def final_conflict? = @final_keys.any? && (@non_final_seen || @id_by_key.size > 1 || @final_keys.size > 1)
 
   def extract_piece(chunk, on_suppress:)
     deltas = patch.stream_tool_deltas(chunk)
@@ -32,27 +33,27 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def deltas_piece(deltas, on_suppress)
     @any_tool_seen = true
     reserved = reserved_delta_keys(deltas)
-    seen = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed] }
-    join_fragments(deltas.each_with_index.filter_map do |delta, pos|
-      delta_fragment(delta, seen.merge(own_reserved: reserved[:by_pos][pos]), on_suppress)
-    end)
+    seen = patch.event_seen_state(reserved)
+    join_fragments(deltas.each_with_index.filter_map { |d, pos| delta_fragment(d, patch.item_seen_state(seen, reserved, pos), on_suppress) })
   end
 
   def reserved_delta_keys(deltas)
-    patch.reserve_event_tool_slots(
-      deltas,
-      by_index: ->(idx, id) { @key_by_index[idx] || unindexed_key_for_id(id) },
-      by_id: ->(id) { latest_key_for_id(id) },
-      by_name: ->(info, res) { unique_named_key(info, res) }
-    )
+    patch.reserve_event_tool_slots(deltas, by_index: ->(idx, id) { @key_by_index[idx] || unindexed_key_for_id(id) },
+                                           by_id: method(:latest_key_for_id), by_name: method(:unique_named_key),
+                                           by_reconcile: method(:reconcile_key_for_index))
+  end
+
+  def reconcile_key_for_index(idx, info, res)
+    (cur = @key_by_index[idx]) && patch.reconcile_target_for_slot(@id_by_key.keys, key_slot_info(cur), info, res) { key_slot_info(it) }
+  end
+
+  def key_slot_info(key)
+    { ref: key, id: @id_by_key[key], name: @name_by_key[key], arguments: @args_by_key[key],
+      indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil? }
   end
 
   def unique_named_key(info, res)
-    return nil if info[:id] && @id_by_key.value?(info[:id])
-
-    patch.unique_named_slot(@id_by_key.keys, info, res) do |key|
-      { ref: key, name: @name_by_key[key], arguments: @args_by_key[key], indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil? }
-    end
+    info[:id] && @id_by_key.value?(info[:id]) ? nil : patch.unique_named_slot(@id_by_key.keys, info, res) { key_slot_info(it) }
   end
 
   def calls_piece(calls, on_suppress)
@@ -64,25 +65,54 @@ class Captain::Runtime::AnswerStream::ToolTracker
     id = normalized_token(delta[:id])
     name = normalized_token(delta[:name])
     args = delta[:arguments]
-    key = resolve_delta_key(delta[:index], id, name, args, seen)
+    key, carried_name = resolve_delta_key(delta[:index], id, name, args, seen)
     on_suppress.call if !key.nil? && !seen[:touched].add?(key)
-    apply_fragment(key, name: name, id: id, args: args, on_suppress: on_suppress)
+    apply_fragment(key, name: name || carried_name, id: id, args: args, on_suppress: on_suppress)
   end
 
   def resolve_delta_key(index, id, name, args, seen)
     return resolve_indexed_delta_key(index, id, name, args, seen) unless index.nil?
-    return resolve_blank_id_key(name, args, seen) if id.nil?
+    return [resolve_blank_id_key(name, args, seen), nil] if id.nil?
 
-    resolve_unindexed_id_key(id, name, args, seen)
+    [resolve_unindexed_id_key(id, name, args, seen), nil]
   end
 
   def resolve_indexed_delta_key(index, id, name, args, seen)
-    existing = @key_by_index[index] || unindexed_key_for_id(id) || unindexed_key_for_new_index(id, name, args, seen)
-    if existing && seen[:touched].exclude?(existing) && !switched_name?(existing, name) && !distinct_id?(existing, id)
-      return bind_index_to_key!(index, existing)
-    end
+    reconciled = reconcile_placeholder_key!(index, seen)
+    return reconciled if reconciled
 
-    bind_index_to_key!(index, next_slot_key!)
+    existing = reusable_indexed_key(index, id, name, args, seen)
+    [bind_index_to_key!(index, existing || next_slot_key!), nil]
+  end
+
+  def reusable_indexed_key(index, id, name, args, seen)
+    existing = @key_by_index[index] || unindexed_key_for_id(id) || unindexed_key_for_new_index(id, name, args, seen)
+    existing if existing && seen[:touched].exclude?(existing) && !switched_name?(existing, name) && !distinct_id?(existing, id)
+  end
+
+  def reconcile_placeholder_key!(index, seen)
+    placeholder, target = reconcilable_keys(index, seen)
+    return nil unless placeholder
+
+    carried_name = @name_by_key[placeholder]
+    retire_placeholder_key!(placeholder, target)
+    [bind_index_to_key!(index, target), carried_name]
+  end
+
+  def reconcilable_keys(index, seen)
+    placeholder = @key_by_index[index]
+    target = seen[:own_reconcile]
+    return nil unless placeholder && target && @id_by_key.key?(target)
+    return nil if [placeholder, target].any? { seen[:touched].include?(it) }
+
+    [placeholder, target]
+  end
+
+  def retire_placeholder_key!(placeholder, target)
+    [@id_by_key, @name_by_key, @args_by_key, @final_by_key, @index_by_key].each { it.delete(placeholder) }
+    @key_by_index.delete_if { |_, value| value == placeholder }
+    @final_keys.delete_if { |slot_key, _| slot_key == placeholder }
+    @last_key = target if @last_key == placeholder
   end
 
   def unindexed_key_for_new_index(id, name, args, seen)
@@ -95,11 +125,8 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def resolve_unindexed_id_key(id, name, args, seen)
-    existing = latest_key_for_id(id)
-    if existing
-      return existing if patch.known_id_available?(existing, seen) && !switched_name?(existing, name)
-
-      return next_slot_key!
+    if (existing = latest_key_for_id(id))
+      return patch.known_id_available?(existing, seen) && !switched_name?(existing, name) ? existing : next_slot_key!
     end
 
     unique_provisional_key(name, args, seen) || next_slot_key!
@@ -111,23 +138,12 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def unique_provisional_key(name, args, seen)
-    patch.unique_provisional_slot(available_keys(seen, name)) do |key|
-      @id_by_key[key].nil? && patch.continuable_slot_args?(@args_by_key[key], args)
-    end
+    patch.unique_provisional_slot(available_keys(seen, name)) { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args) }
   end
 
-  def unindexed_key_for_id(id)
-    return nil if id.nil?
+  def unindexed_key_for_id(id) = id && patch.unique_provisional_slot(@id_by_key.keys) { @id_by_key[it] == id && !@index_by_key.key?(it) }
 
-    candidates = @id_by_key.each_key.select { |key| @id_by_key[key] == id && !@index_by_key.key?(key) }
-    candidates.first if candidates.size == 1
-  end
-
-  def bind_index_to_key!(index, key)
-    @key_by_index[index] = key
-    @index_by_key[key] ||= index
-    key
-  end
+  def bind_index_to_key!(index, key) = ((@key_by_index[index] = key).tap { @index_by_key[it] ||= index })
 
   def patch = Llm::OpenRouterServerToolsPatch
   def latest_key_for_id(id) = @id_by_key.keys.reverse_each.find { |key| @id_by_key[key] == id }
@@ -148,9 +164,21 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @args_by_key[key] << args if non_empty_string?(args)
     norm_name = normalized_token(name)
     bind_tool_id!(key, id, on_suppress)
-    record_tool_name!(key, norm_name, on_suppress) if norm_name
-    on_suppress.call if @final_keys.any? && @id_by_key.size > 1
+    record_tool_name!(key, norm_name) if norm_name
+    on_suppress.call if immediate_final_conflict?
     @final_by_key[key] && non_empty_string?(args) ? args : nil
+  end
+
+  def immediate_final_conflict?
+    patch.immediate_final_conflict?(
+      total_keys: @id_by_key.size, final_keys: @final_keys, non_final_seen: @non_final_seen,
+      placeholders: @id_by_key.each_key.select { deferred_final_placeholder?(it) },
+      unindexed_finals: @id_by_key.each_key.count { !@index_by_key.key?(it) && @final_by_key[it] && patch.complete_json_object?(@args_by_key[it]) }
+    )
+  end
+
+  def deferred_final_placeholder?(key)
+    @index_by_key.key?(key) && @id_by_key[key].nil? && !patch.non_blank_string?(@args_by_key[key]) && (@name_by_key[key].nil? || @final_by_key[key])
   end
 
   def init_slot_key!(key)
@@ -161,12 +189,11 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @last_key = key
   end
 
-  def record_tool_name!(key, name, on_suppress)
+  def record_tool_name!(key, name)
     @name_by_key[key] ||= name
     is_final = (name == Llm::StructuredOutputTool::TOOL_NAME)
     @final_by_key[key] = is_final
     is_final ? @final_keys << [key, @id_by_key[key]] : @non_final_seen = true
-    on_suppress.call if (@non_final_seen && @final_keys.any?) || @final_keys.size > 1
   end
 
   def bind_tool_id!(key, id, on_suppress)

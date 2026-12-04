@@ -422,5 +422,88 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect(late_id_msg.tool_calls.keys).to eq(['task_a'])
       expect(late_id_msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
     end
+
+    it 'reconciles an empty indexed placeholder back onto a completed unindexed call when ID confirms it (R14 HIGH 1)' do
+      ev2_names = ['create_task', ' create_task ', '', nil]
+      [0, 1].each do |idx|
+        ev2_names.each do |ev2_name|
+          known_msg = run_stream_events([
+                                          sse_tool_event([{ 'id' => 'task_a',
+                                                            'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                          sse_tool_event([{ 'index' => idx, 'id' => '',
+                                                            'function' => { 'name' => ev2_name, 'arguments' => '' }.compact }]),
+                                          sse_tool_event([{ 'index' => idx, 'id' => 'task_a',
+                                                            'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                                                         finish_reason: 'tool_calls')
+                                        ])
+          expect([known_msg.tool_calls.keys, known_msg.tool_calls['task_a']&.arguments,
+                  described_class.provider_stop_info(known_msg)[:tool_calls],
+                  Llm::StructuredOutputTool.batch_violation_error(known_msg)]).to eq(
+                    [['task_a'], { 'title' => 'action-zero' }, [{ id: 'task_a', name: 'create_task' }], nil]
+                  )
+        end
+      end
+
+      late_msg = run_stream_events([
+                                     sse_tool_event([{ 'id' => '',
+                                                       'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                     sse_tool_event([{ 'index' => 0, 'id' => nil, 'function' => { 'name' => '', 'arguments' => '' } }]),
+                                     sse_tool_event([{ 'index' => 0, 'id' => 'task_a',
+                                                       'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                                                    finish_reason: 'tool_calls')
+                                   ])
+      expect([late_msg.tool_calls.keys, late_msg.tool_calls['task_a']&.arguments,
+              described_class.provider_stop_info(late_msg)[:tool_calls]]).to eq(
+                [['task_a'], { 'title' => 'action-zero' }, [{ id: 'task_a', name: 'create_task' }]]
+              )
+
+      final_msg = run_stream_events([
+                                      sse_tool_event([{ 'id' => 'final_1',
+                                                        'function' => { 'name' => 'submit_final_response', 'arguments' => '{"response":"Hi"}' } }]),
+                                      sse_tool_event([{ 'index' => 0, 'id' => '',
+                                                        'function' => { 'name' => 'submit_final_response', 'arguments' => '' } }]),
+                                      sse_tool_event([{ 'index' => 0, 'id' => 'final_1', 'function' => { 'arguments' => '' } }],
+                                                     finish_reason: 'tool_calls')
+                                    ])
+      expect([final_msg.tool_calls.keys, final_msg.tool_calls['final_1']&.arguments,
+              described_class.provider_stop_info(final_msg)[:tool_calls]]).to eq(
+                [['final_1'], { 'response' => 'Hi' }, [{ id: 'final_1', name: 'submit_final_response' }]]
+              )
+    end
+
+    it 'keeps separate calls for another ID after empty index and rejects duplicate-index ID conflicts (R14 guards)' do
+      other_msg = run_stream_events([
+                                      sse_tool_event([{ 'id' => 'task_a',
+                                                        'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                      sse_tool_event([{ 'index' => 0, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '' } }]),
+                                      sse_tool_event([{ 'index' => 0, 'id' => 'task_b', 'function' => { 'arguments' => '' } }]),
+                                      sse_tool_event([{ 'index' => 0, 'function' => { 'arguments' => '{"title":"action-one"}' } }],
+                                                     finish_reason: 'tool_calls')
+                                    ])
+      expect(other_msg.tool_calls.keys).to contain_exactly('task_a', 'task_b')
+      expect(other_msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
+      expect(other_msg.tool_calls['task_b'].arguments).to eq({ 'title' => 'action-one' })
+      expect(other_msg.tool_calls['task_b'].name).to eq('create_task')
+
+      conflict_indexed = run_stream_events([
+                                             sse_tool_event([{ 'index' => 0, 'id' => 'task_a',
+                                                               'function' => { 'name' => 'create_task', 'arguments' => '{"title":"A"}' } }]),
+                                             sse_tool_event([{ 'index' => 1, 'id' => '',
+                                                               'function' => { 'name' => 'create_task', 'arguments' => '' } }]),
+                                             sse_tool_event([{ 'index' => 1, 'id' => 'task_a', 'function' => { 'arguments' => '' } }],
+                                                            finish_reason: 'tool_calls')
+                                           ])
+      expect(Llm::StructuredOutputTool.batch_violation_error(conflict_indexed)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
+
+      conflict_args = run_stream_events([
+                                          sse_tool_event([{ 'id' => 'task_a',
+                                                            'function' => { 'name' => 'create_task', 'arguments' => '{"title":"A"}' } }]),
+                                          sse_tool_event([{ 'index' => 0, 'id' => '',
+                                                            'function' => { 'name' => 'create_task', 'arguments' => '' } }]),
+                                          sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"title":"B"}' } }],
+                                                         finish_reason: 'tool_calls')
+                                        ])
+      expect(Llm::StructuredOutputTool.batch_violation_error(conflict_args)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
+    end
   end
 end

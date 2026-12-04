@@ -59,7 +59,8 @@ module Captain::Runtime::AnswerStream
     end
 
     def flushable_final_buffer?(state, finish_reasons)
-      return false if state[:suppressed] || state[:buffered].empty? || !finish_reasons.intersect?(CLEAN_TOOL_FINISH_REASONS)
+      return false if state[:suppressed] || state[:tracker].final_conflict? || state[:buffered].empty? ||
+                      !finish_reasons.intersect?(CLEAN_TOOL_FINISH_REASONS)
 
       Llm::StructuredOutputPolicy.valid_payload?(state[:schema], JSON.parse(state[:buffered].join))
     rescue JSON::ParserError

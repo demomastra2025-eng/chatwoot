@@ -398,5 +398,61 @@ RSpec.describe Captain::Runtime::AnswerStream do
       expect(tracker.instance_variable_get(:@id_by_key).values).to contain_exactly('task_a', 'task_b')
       expect(tracker.instance_variable_get(:@args_by_key).values).to contain_exactly('{"title":"action-zero"}', '{"title":"action-one"}')
     end
+
+    it 'reconciles empty indexed placeholders onto completed calls and preserves submit_final_response preview (R14 HIGH 1)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: []|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR, { finish_reasons: finish_reasons, refusal: nil })
+        chunk
+      end
+
+      ['task_a', ''].each do |initial_id|
+        tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+        suppressed = false
+        tracker.extract_piece(status_chunk.call(deltas: [{ index: nil, id: initial_id, name: 'create_task', arguments: '{"title":"action-zero"}' }]),
+                              on_suppress: -> { suppressed = true })
+        tracker.extract_piece(status_chunk.call(deltas: [{ index: 0, id: nil, name: '', arguments: '' }]), on_suppress: -> { suppressed = true })
+        tracker.extract_piece(status_chunk.call(deltas: [{ index: 0, id: 'task_a', name: 'create_task', arguments: '' }]),
+                              on_suppress: -> { suppressed = true })
+        expect(suppressed).to be(false)
+        expect(tracker.instance_variable_get(:@id_by_key).values).to eq(['task_a'])
+        expect(tracker.instance_variable_get(:@args_by_key).values).to eq(['{"title":"action-zero"}'])
+      end
+
+      ['final_1', ''].each do |initial_id|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        consume.call(status_chunk.call(deltas: [{ index: nil, id: initial_id, name: 'submit_final_response', arguments: '{"response":"Hi"}' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: 'submit_final_response', arguments: '' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: 'final_1', name: 'submit_final_response', arguments: '' }]))
+        consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+        expect(calls.join).to eq('{"response":"Hi"}')
+      end
+    end
+
+    it 'suppresses preview on another ID or unreconciled empty placeholder after submit_final_response (R14 guards)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: []|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR, { finish_reasons: finish_reasons, refusal: nil })
+        chunk
+      end
+
+      [
+        [[{ index: 0, id: 'final_2', name: nil, arguments: '{"response":"B"}' }]],
+        []
+      ].each do |third_events|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        consume.call(status_chunk.call(deltas: [{ index: nil, id: 'final_1', name: 'submit_final_response', arguments: '{"response":"A"}' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: 'submit_final_response', arguments: '' }]))
+        third_events.each { |deltas| consume.call(status_chunk.call(deltas: deltas)) }
+        consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+        expect(calls).to be_empty
+      end
+    end
   end
 end

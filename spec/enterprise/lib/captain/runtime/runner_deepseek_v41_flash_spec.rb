@@ -1910,5 +1910,98 @@ RSpec.describe Captain::Runtime::Runner do
         expect(task_tool.executions).to contain_exactly({ title: 'action-zero' }, { title: 'action-one' })
       end
     end
+
+    it 'reconciles empty late index onto completed tool calls (known and late ID) and final tool preview on DeepSeek and Luna (R14 HIGH 1)' do
+      task_tool = Class.new(Captain::Runtime::Tool) do
+        params(type: 'object', properties: { title: { type: 'string' } }, required: [], additionalProperties: true)
+        def executions = (@executions ||= [])
+        def name = 'create_task'
+        def description = 'Create follow-up task'
+        def metadata = { read_only: true, risk_level: 'low' }
+        def perform(_tool_context, **arguments) = executions.push(arguments).then { { ok: true }.to_json }
+      end.new
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [task_tool], response_schema: Captain::ResponseSchema)
+      luna_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+                                               tools: [task_tool], response_schema: Captain::SuggestionResponseSchema)
+      luna_final_sse = sse_stream(sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+                                  sse_chunk({}, finish_reason: 'stop'))
+      ds_final_reconcile_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: 'final_1', type: 'function',
+                                                      function: { name: 'submit_final_response', arguments: valid_reply_hash.to_json } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: '', type: 'function', function: { name: 'submit_final_response', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: 'final_1', type: 'function', function: { name: 'submit_final_response', arguments: '' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      ['task_a', ''].each do |initial_id|
+        tool_sse = sse_stream(
+          sse_chunk({ role: 'assistant', tool_calls: [{ id: initial_id, type: 'function',
+                                                        function: { name: 'create_task', arguments: '{"title":"action-zero"}' } }] }),
+          sse_chunk({ tool_calls: [{ index: 0, id: '', type: 'function', function: { name: '', arguments: '' } }] }),
+          sse_chunk({ tool_calls: [{ index: 0, id: 'task_a', type: 'function', function: { name: 'create_task', arguments: '' } }] }),
+          sse_chunk({}, finish_reason: 'tool_calls')
+        )
+        [[ds_agent, ds_final_reconcile_sse, true], [luna_agent, luna_final_sse, false]].each do |target_agent, final_sse, expect_preview|
+          task_tool.executions.clear
+          deltas = []
+          responses = [openrouter_response(tool_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+          result = described_class.new.run(target_agent, 'Создай задачу', context: { state: { source: 'reply_suggestion' } },
+                                                                          callbacks: { answer_delta: [->(_a, text, _c) { deltas << text }] },
+                                                                          llm_context: llm_context, account: account, max_turns: 1)
+          expect(result.error).to be_nil
+          expect(responses).to be_empty
+          expect(task_tool.executions).to eq([{ title: 'action-zero' }])
+          expect(deltas.join).to include(valid_reply_hash['response']) if expect_preview
+        end
+      end
+    end
+
+    it 'keeps separate calls for another ID after empty index and blocks duplicate-index ID conflict before tool execution (R14 guards)' do
+      task_tool = Class.new(Captain::Runtime::Tool) do
+        params(type: 'object', properties: { title: { type: 'string' } }, required: [], additionalProperties: true)
+        def executions = (@executions ||= [])
+        def name = 'create_task'
+        def description = 'Create follow-up task'
+        def metadata = { read_only: true, risk_level: 'low' }
+        def perform(_tool_context, **arguments) = executions.push(arguments).then { { ok: true }.to_json }
+      end.new
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [task_tool], response_schema: Captain::ResponseSchema)
+      luna_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+                                               tools: [task_tool], response_schema: Captain::SuggestionResponseSchema)
+      luna_final_sse = sse_stream(sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+                                  sse_chunk({}, finish_reason: 'stop'))
+      other_id_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: 'task_a', type: 'function',
+                                                      function: { name: 'create_task', arguments: '{"title":"action-zero"}' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: '', type: 'function', function: { name: 'create_task', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: 'task_b', type: 'function', function: { arguments: '{"title":"action-one"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      conflict_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'task_a', type: 'function',
+                                                      function: { name: 'create_task', arguments: '{"title":"action-zero"}' } }] }),
+        sse_chunk({ tool_calls: [{ index: 1, id: '', type: 'function', function: { name: 'create_task', arguments: '' } }] }),
+        sse_chunk({ tool_calls: [{ index: 1, id: 'task_a', type: 'function', function: { name: 'create_task', arguments: '' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      run_opts = { context: { state: { source: 'reply_suggestion' } }, callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                   llm_context: llm_context, account: account, max_turns: 1 }
+      [[ds_agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]].each do |target_agent, final_sse|
+        task_tool.executions.clear
+        responses = [openrouter_response(other_id_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+        result = described_class.new.run(target_agent, 'Две задачи', **run_opts)
+        expect(result.error).to be_nil
+        expect(task_tool.executions).to contain_exactly({ title: 'action-zero' }, { title: 'action-one' })
+
+        task_tool.executions.clear
+        conflict_responses = [openrouter_response(conflict_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { conflict_responses.shift }
+        described_class.new.run(target_agent, 'Конфликт ID', **run_opts)
+        expect(task_tool.executions).to be_empty
+      end
+    end
   end
 end
