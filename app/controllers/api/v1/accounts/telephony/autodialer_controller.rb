@@ -19,7 +19,11 @@ class Api::V1::Accounts::Telephony::AutodialerController < Api::V1::Accounts::Te
 
   def update
     attributes = setting_params
-    Current.account.with_lock { setting.update!(attributes) }
+    @setting = Current.account.with_lock do
+      record = Setting.find_or_initialize_by(account_id: Current.account.id)
+      record.update!(attributes)
+      record
+    end
     render_payload(setting_payload)
   end
 

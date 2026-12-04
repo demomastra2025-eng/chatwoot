@@ -64,6 +64,36 @@ RSpec.describe Telephony::Autodialer::Scheduler do
     expect(attempt.reload.current_version?(appointment)).to be false
   end
 
+  it 'skips orphaned enabled settings whose account is missing without blocking healthy accounts' do
+    orphan_account = create(:account)
+    orphan_setting = create(:telephony_autodialer_setting, account: orphan_account, enabled: true)
+    Account.where(id: orphan_account.id).delete_all
+    expect(Telephony::Autodialer::Setting.exists?(orphan_setting.id)).to be true
+
+    create(:telephony_autodialer_setting, account: account, enabled: true)
+    visit(account: account, starts_at: 2.hours.from_now)
+
+    expect { described_class.new.perform }.to have_enqueued_job(dispatch_job)
+    expect(attempts.where(account_id: account.id).count).to eq(1)
+  end
+
+  it 'isolates per-account sweep errors and still schedules healthy accounts' do
+    broken_account = create(:account)
+    broken_account.enable_features!('channel_voice')
+    broken_setting = create(:telephony_autodialer_setting, account: broken_account, enabled: true)
+    create(:telephony_autodialer_setting, account: account, enabled: true)
+    visit(account: account, starts_at: 2.hours.from_now)
+
+    scheduler = described_class.new
+    allow(scheduler).to receive(:schedule_due_visits).and_call_original
+    allow(scheduler).to receive(:schedule_due_visits).with(broken_setting, anything).and_raise(StandardError, 'synthetic sweep boom')
+    allow(Rails.logger).to receive(:error)
+
+    expect { scheduler.perform }.to have_enqueued_job(dispatch_job)
+    expect(attempts.where(account_id: account.id).count).to eq(1)
+    expect(Rails.logger).to have_received(:error).with(/sweep_account failed account_id=#{broken_account.id}.*synthetic sweep boom/)
+  end
+
   def visit(account:, starts_at:, status: 'scheduled')
     create(:scheduling_appointment, account: account, starts_at: starts_at, ends_at: starts_at + 30.minutes, status: status)
   end

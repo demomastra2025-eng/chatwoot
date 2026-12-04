@@ -20,6 +20,7 @@ class Telephony::Autodialer::Attempt < ApplicationRecord
   validates :dtmf_digit, inclusion: { in: %w[1 2] }, allow_nil: true
 
   before_validation :assign_channel_ids, on: :create
+  before_create :lock_account_for_create
 
   scope :due, ->(now) { queued.where(scheduled_at: ..now) }
   scope :reserved, -> { where(line_reserved: true) }
@@ -46,6 +47,10 @@ class Telephony::Autodialer::Attempt < ApplicationRecord
   end
 
   private
+
+  def lock_account_for_create
+    Account.lock.find(account_id)
+  end
 
   def assign_channel_ids
     self.idempotency_key ||= SecureRandom.uuid

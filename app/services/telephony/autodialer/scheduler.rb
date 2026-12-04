@@ -3,10 +3,8 @@ class Telephony::Autodialer::Scheduler
   Setting = Telephony::Autodialer::Setting
 
   def perform(now: Time.current)
-    Setting.where(enabled: true).includes(:account).find_each do |setting|
-      next unless setting.account.active? && setting.account.feature_enabled?('channel_voice')
-
-      schedule_due_visits(setting, now)
+    Setting.where(enabled: true).joins(:account).includes(:account).find_each do |setting|
+      sweep_account(setting, now)
     end
 
     Attempt.due(now).find_each { |attempt| Telephony::Autodialer::DispatchJob.perform_later(attempt.id) }
@@ -17,6 +15,17 @@ class Telephony::Autodialer::Scheduler
 
   private
 
+  def sweep_account(setting, now)
+    return unless setting.account&.active? && setting.account.feature_enabled?('channel_voice')
+
+    schedule_due_visits(setting, now)
+  rescue StandardError => e
+    Rails.logger.error(
+      "[Autodialer::Scheduler] sweep_account failed account_id=#{setting.account_id} " \
+      "setting_id=#{setting.id} error=#{e.class}: #{e.message}"
+    )
+  end
+
   def schedule_due_visits(setting, now)
     latest = now + setting.lead_minutes.minutes
     setting.account.scheduling_appointments.where(status: 'scheduled', starts_at: (latest - Attempt::DISPATCH_WINDOW)..latest)
@@ -24,7 +33,9 @@ class Telephony::Autodialer::Scheduler
   end
 
   def schedule(setting, appointment, now)
-    appointment.with_lock do
+    Account.transaction do
+      Account.lock.find(appointment.account_id)
+      appointment.lock!
       next unless appointment.status == 'scheduled'
 
       scheduled_at = appointment.starts_at - setting.lead_minutes.minutes
@@ -33,7 +44,7 @@ class Telephony::Autodialer::Scheduler
       schedule_version(appointment, scheduled_at)
     end
   rescue ActiveRecord::RecordNotFound
-    # The visit was deleted before we acquired its row lock.
+    # The account or visit was deleted before we acquired its row lock.
     nil
   end
 

@@ -21,6 +21,7 @@ class Telephony::Autodialer::Setting < ApplicationRecord
   validates :script_template_ru, :script_template_kk, length: { maximum: 500 },
                                                       format: { without: STATIC_SCRIPT_INTERPOLATION }, allow_blank: true
   before_validation :normalize_window
+  before_create :lock_account_for_create
 
   validate :validate_quiet_hours
   validate :validate_allowlist
@@ -37,6 +38,10 @@ class Telephony::Autodialer::Setting < ApplicationRecord
   end
 
   private
+
+  def lock_account_for_create
+    Account.lock.find(account_id)
+  end
 
   def normalize_window
     self.quiet_hours = quiet_hours.stringify_keys if quiet_hours.is_a?(Hash)

@@ -29,7 +29,10 @@ class Telephony::Autodialer::ClipCache
   def fetch!
     raise Unconfigured, 'set a voice and a static script for this language' unless configured?
 
-    clip = scope.create_or_find_by!(input_sha256: cache_key) { |row| row.language = @language }
+    clip = Account.transaction do
+      Account.lock.find(@setting.account_id)
+      scope.create_or_find_by!(input_sha256: cache_key) { |row| row.language = @language }
+    end
     clip.with_lock do
       generate!(clip) unless clip.ready?
     end

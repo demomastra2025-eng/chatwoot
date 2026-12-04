@@ -48,22 +48,26 @@ class Telephony::Autodialer::Dispatch
 
       grant = validated_grant(setting, appointment, provider_version)
       next unless grant
+      next reject_capacity if Attempt.reserved.exists?
 
-      if Attempt.reserved.exists?
-        @attempt.finish!('capacity_rejected', reason: 'pilot_line_occupied')
-        next
-      end
-
-      @attempt.update!(
-        status: 'dialing', started_at: Time.current, line_reserved: true,
-        contact_id: grant.contact_id, conversation_id: grant.conversation_id, language: grant.language, clip_sha256: grant.clip_sha256
-      )
-      grant
+      reserve_attempt!(grant)
     end
   rescue ActiveRecord::RecordNotUnique
-    @attempt.with_lock do
-      @attempt.finish!('capacity_rejected', reason: 'pilot_line_occupied') if @attempt.queued?
-    end
+    @attempt.with_lock { reject_capacity if @attempt.queued? }
+  rescue ActiveRecord::RecordNotFound
+    nil
+  end
+
+  def reserve_attempt!(grant)
+    @attempt.update!(
+      status: 'dialing', started_at: Time.current, line_reserved: true,
+      contact_id: grant.contact_id, conversation_id: grant.conversation_id, language: grant.language, clip_sha256: grant.clip_sha256
+    )
+    grant
+  end
+
+  def reject_capacity
+    @attempt.finish!('capacity_rejected', reason: 'pilot_line_occupied')
     nil
   end
 
@@ -80,6 +84,8 @@ class Telephony::Autodialer::Dispatch
       yield
       true
     end
+  rescue ActiveRecord::RecordNotFound
+    false
   end
 
   def validated_grant(setting, appointment, provider_version)
@@ -113,7 +119,7 @@ class Telephony::Autodialer::Dispatch
   end
 
   def enabled_for_account?(setting)
-    setting&.enabled? && setting.account.active? && setting.account.feature_enabled?('channel_voice')
+    setting&.enabled? && setting.account&.active? && setting.account.feature_enabled?('channel_voice')
   end
 
   def retry_window_closed?(setting, appointment)
@@ -142,6 +148,7 @@ class Telephony::Autodialer::Dispatch
 
   def lock_context
     Attempt.transaction(requires_new: true) do
+      Account.lock.find(@attempt.account_id)
       setting = Setting.lock.find_by(account_id: @attempt.account_id)
       appointment = appointment_scope.lock.find_by(id: @attempt.appointment_id)
       @attempt.lock!

@@ -210,6 +210,7 @@ class Account < ApplicationRecord
     before, after = saved_change_to_settings
     before.to_h.slice(*keys) != after.to_h.slice(*keys)
   end
+  before_destroy :lock_for_destroy, prepend: true
   after_destroy :remove_account_sequences
 
   def agents
@@ -807,6 +808,14 @@ class Account < ApplicationRecord
     return if reporting_timezone.blank? || ActiveSupport::TimeZone[reporting_timezone].present?
 
     errors.add(:reporting_timezone, I18n.t('errors.account.reporting_timezone.invalid'))
+  end
+
+  def lock_for_destroy
+    return unless persisted?
+
+    lock!
+  rescue ActiveRecord::RecordNotFound
+    clear_association_cache
   end
 
   def remove_account_sequences

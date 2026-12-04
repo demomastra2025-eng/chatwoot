@@ -9,6 +9,8 @@ class Telephony::Autodialer::Clip < ApplicationRecord
   belongs_to :account, inverse_of: :autodialer_clips
   has_one_attached :audio
 
+  before_create :lock_account_for_create
+
   def ready?
     sha256.present? && audio.attached?
   end
@@ -22,5 +24,11 @@ class Telephony::Autodialer::Clip < ApplicationRecord
 
   def wav_bytes
     audio.blob.open(&:read)
+  end
+
+  private
+
+  def lock_account_for_create
+    Account.lock.find(account_id)
   end
 end
