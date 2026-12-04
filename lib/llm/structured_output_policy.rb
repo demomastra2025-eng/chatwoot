@@ -144,12 +144,19 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     def handle_json_parser_error!(chat:, budget:, error:)
       raise error if schema_for(chat).blank?
 
+      check_json_error_provider_refusal!(chat: chat, error: error)
       wrapped = InvalidStructuredOutputError.new(MALFORMED_JSON_ERROR_MESSAGE)
       publish_invalid_event(chat: chat, response: nil, error: wrapped)
       budget[:attempts] += 1
       raise wrapped if budget[:attempts] >= budget[:max_attempts]
 
       prepare_retry!(chat: chat, response: nil, error: wrapped, attempt: budget[:attempts])
+    end
+
+    def check_json_error_provider_refusal!(chat:, error:)
+      ensure_not_raw_provider_refusal!(error)
+    rescue ProviderRefusalError => e
+      handle_provider_refusal!(chat: chat, response: nil, schema: schema_for(chat), error: e)
     end
 
     def handle_invalid_output_error!(chat:, budget:, response:, error:)
@@ -322,7 +329,9 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
       finish = response_finish_reasons(response).find { |reason| CONTENT_FILTER_FINISH_REASONS.include?(reason) }
       raise ProviderRefusalError, "Provider stopped output with finish_reason=#{finish}" if finish.present?
       raise ProviderRefusalError, 'Provider returned an explicit refusal payload' if raw_provider_refusal_text(response).present?
-      return unless Llm::CaptainResponseContentNormalizer.provider_refusal?(response.content)
+
+      content = response.respond_to?(:content) ? response.content : Llm::OpenRouterServerToolsPatch.provider_stop_info(response)[:content]
+      return unless Llm::CaptainResponseContentNormalizer.provider_refusal?(content)
 
       raise ProviderRefusalError, 'Provider returned a plain-text safety refusal'
     end

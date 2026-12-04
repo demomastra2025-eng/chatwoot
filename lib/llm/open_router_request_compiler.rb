@@ -15,6 +15,10 @@ class Llm::OpenRouterRequestCompiler
     temperature: 'temperature',
     parallel_tool_calls: 'parallel_tool_calls'
   }.freeze
+  STRIPPED_BASE_PARAM_KEYS = %w[
+    provider plugins tools server_tools openrouter_server_tools service_tier parallel_tool_calls
+  ].freeze
+  PINNED_MODEL_PARAM_KEYS = %w[model models].freeze
 
   Compiled = Struct.new(:model, :models, :params, :headers, :native_endpoint, :metadata, keyword_init: true)
 
@@ -128,35 +132,32 @@ class Llm::OpenRouterRequestCompiler
   end
 
   def normalized_base_params
+    stripped_keys = pinned_route_models? ? STRIPPED_BASE_PARAM_KEYS + PINNED_MODEL_PARAM_KEYS : STRIPPED_BASE_PARAM_KEYS
     @base_params.deep_dup.tap do |params|
-      params.delete(:provider)
-      params.delete('provider')
-      params.delete(:plugins)
-      params.delete('plugins')
-      params.delete(:tools)
-      params.delete('tools')
-      params.delete(:server_tools)
-      params.delete('server_tools')
-      params.delete(:openrouter_server_tools)
-      params.delete('openrouter_server_tools')
-      params.delete(:service_tier)
-      params.delete('service_tier')
-      params.delete(:parallel_tool_calls)
-      params.delete('parallel_tool_calls')
+      stripped_keys.each do |key|
+        params.delete(key)
+        params.delete(key.to_sym)
+      end
     end
   end
 
+  def pinned_route_models?
+    deepseek_v41_flash_route? || (feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL)
+  end
+
   def compiled_models(profile)
-    return profile.models if Llm::OpenRouterRoutingProfile.deepseek_v41_flash_model?(@model)
-    return profile.models if feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL
+    return profile.models if pinned_route_models?
 
     request_models.presence || profile.models
   end
 
   def ensure_active_models!(models, params)
-    [@model, *models, params[:model], params['model'], *Array(params[:models]), *Array(params['models'])].each do |model|
-      Llm::Models.ensure_active_model!(model)
-    end
+    candidate_models = [
+      @model, *models,
+      params[:model], params['model'], *Array(params[:models]), *Array(params['models']),
+      @base_params[:model], @base_params['model'], *Array(@base_params[:models]), *Array(@base_params['models'])
+    ]
+    candidate_models.each { |model| Llm::Models.ensure_active_model!(model) }
   end
 
   def request_models
@@ -339,7 +340,7 @@ class Llm::OpenRouterRequestCompiler
 
   def enforce_captain_provider_policies!(provider, profile_preferences, existing)
     enforce_captain_provider_exclusions!(provider, profile_preferences)
-    enforce_luna_provider_selection!(provider, profile_preferences)
+    enforce_luna_provider_selection!(provider, profile_preferences, existing)
     enforce_deepseek_v41_flash_provider_selection!(provider, profile_preferences, existing)
   end
 
@@ -350,11 +351,11 @@ class Llm::OpenRouterRequestCompiler
     provider.delete('require_parameters') if provider['require_parameters'] == false
   end
 
-  def enforce_luna_provider_selection!(provider, profile_preferences)
+  def enforce_luna_provider_selection!(provider, profile_preferences, existing = {})
     return unless feature_key == 'captain_agent' && @model == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL
 
     provider[:sort] = { by: 'latency', partition: 'model' }
-    provider[:allow_fallbacks] = profile_preferences[:allow_fallbacks]
+    provider[:allow_fallbacks] = @trusted_provider_params && existing[:allow_fallbacks] == false ? false : profile_preferences[:allow_fallbacks]
     provider.except!(:only, :order, :preferred_max_latency, :preferred_min_throughput)
   end
 

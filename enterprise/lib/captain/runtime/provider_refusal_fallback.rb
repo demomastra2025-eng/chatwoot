@@ -78,8 +78,18 @@ class Captain::Runtime::ProviderRefusalFallback
     def eligible_candidate?(candidate, current_model:, current_vendor:, session:)
       return false if candidate == current_model
       return false if current_vendor.present? && vendor_for(candidate) == current_vendor
+      return false unless provider_only_compatible?(candidate, session)
 
       supported_for_session?(candidate, session)
+    end
+
+    def provider_only_compatible?(candidate, session)
+      runtime_prefs = session[:context_wrapper]&.context&.dig(:state, :captain_runtime) || {}
+      only = Llm::OpenRouterRoutingProfile.explicit_provider_only(account: session[:account], runtime_preferences: runtime_prefs)
+      return true if only.blank?
+      return false if candidate == Llm::OpenRouterRoutingProfile::LUNA_PRIMARY_MODEL
+
+      only.none? { |slug| Llm::OpenRouterRoutingProfile::DEEPSEEK_V41_FLASH_PROVIDERS.include?(slug.downcase) }
     end
 
     def supported_for_session?(candidate, session)
@@ -133,62 +143,59 @@ class Captain::Runtime::ProviderRefusalFallback
     end
 
     def sanitize_tool_history(messages)
-      final_ids, business_ids = partition_extracted_tool_call_ids(messages)
-      paired_ids = business_ids & extracted_answered_tool_ids(messages, final_ids)
-      Array(messages).filter_map { |message| sanitize_history_message(message, final_ids, paired_ids) }
+      list = Array(messages)
+      result = []
+      index = 0
+      index = append_sanitized_history_step(result, list, index) while index < list.length
+      result
     end
 
-    def sanitize_history_message(message, final_ids, paired_ids)
-      return message unless message.is_a?(Hash)
-
-      case hash_field(message, :role)
-      when 'tool'
-        keep_tool_message?(message, final_ids, paired_ids) ? message : nil
-      when 'assistant'
-        sanitize_assistant_tool_calls(message, paired_ids)
-      else
-        message
+    def append_sanitized_history_step(result, list, index)
+      message = list[index]
+      if message.is_a?(Hash)
+        role = hash_field(message, :role)
+        return index + 1 if role == 'tool'
+        return append_sanitized_tool_exchange(result, list, index) if role == 'assistant' && assistant_tool_calls(message).any?
       end
+      result << message
+      index + 1
     end
 
-    def keep_tool_message?(message, final_ids, paired_ids)
-      tool_call_id = hash_field(message, :tool_call_id)
-      tool_call_id.present? && final_ids.exclude?(tool_call_id) && paired_ids.include?(tool_call_id)
+    def append_sanitized_tool_exchange(result, list, assistant_index)
+      assistant_msg = list[assistant_index]
+      following_tools = list[(assistant_index + 1)..].take_while { |m| m.is_a?(Hash) && hash_field(m, :role) == 'tool' }
+      business_calls = extract_business_tool_calls(assistant_msg)
+      kept_tools, answered_ids = match_contiguous_tool_results(business_calls, following_tools)
+      sanitized = finalize_assistant_with_tool_calls(assistant_msg, business_calls, answered_ids)
+      result << sanitized if sanitized
+      result.concat(kept_tools) if sanitized && answered_ids.any?
+      assistant_index + 1 + following_tools.length
     end
 
-    def partition_extracted_tool_call_ids(messages)
-      calls = Array(messages).grep(Hash).flat_map { |msg| Array(msg[:tool_calls] || msg['tool_calls']).grep(Hash) }
-      calls.each_with_object([Set.new, Set.new]) do |tc, (final_ids, business_ids)|
+    def extract_business_tool_calls(message)
+      seen = Set.new
+      assistant_tool_calls(message).select do |tc|
         id = hash_field(tc, :id)
-        next if id.blank?
-
-        (hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME ? final_ids : business_ids) << id
+        id.present? && hash_field(tc, :name) != Llm::StructuredOutputTool::TOOL_NAME && seen.add?(id)
       end
     end
 
-    def extracted_answered_tool_ids(messages, excluded_ids)
-      Array(messages).grep(Hash).each_with_object(Set.new) do |message, ids|
-        next unless hash_field(message, :role) == 'tool'
-
-        id = hash_field(message, :tool_call_id)
-        ids << id if id.present? && excluded_ids.exclude?(id)
-      end
+    def match_contiguous_tool_results(business_calls, following_tools)
+      allowed = business_calls.to_set { |tc| hash_field(tc, :id) }
+      seen = Set.new
+      kept = following_tools.select { |m| (id = hash_field(m, :tool_call_id)).present? && allowed.include?(id) && seen.add?(id) }
+      [kept, seen]
     end
 
-    def sanitize_assistant_tool_calls(message, paired_ids)
-      calls = Array(message[:tool_calls] || message['tool_calls']).grep(Hash)
-      return message if calls.empty?
-
-      kept = calls.select { |tc| paired_business_tool_call?(tc, paired_ids) }
-      return replace_tool_calls(message, kept) if kept.present?
-      return nil if calls.any? { |tc| hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME }
+    def finalize_assistant_with_tool_calls(message, business_calls, answered_ids)
+      kept_calls = business_calls.select { |tc| answered_ids.include?(hash_field(tc, :id)) }
+      return replace_tool_calls(message, kept_calls) if kept_calls.present?
+      return nil if assistant_tool_calls(message).any? { |tc| hash_field(tc, :name) == Llm::StructuredOutputTool::TOOL_NAME }
 
       strip_tool_calls_or_drop(message)
     end
 
-    def paired_business_tool_call?(tool_call, paired_ids)
-      hash_field(tool_call, :name) != Llm::StructuredOutputTool::TOOL_NAME && paired_ids.include?(hash_field(tool_call, :id))
-    end
+    def assistant_tool_calls(message) = Array(message[:tool_calls] || message['tool_calls']).grep(Hash)
 
     def strip_tool_calls_or_drop(message)
       cleaned = message.except(:tool_calls, 'tool_calls')

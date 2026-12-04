@@ -101,9 +101,11 @@ class Llm::OpenRouterRoutingProfile
   class << self
     # The OpenRouter provider slugs that may serve an image model, nil for a vendor the platform does not trust with images.
     def deepseek_v41_flash_model?(model_name)
-      normalized = Llm::Models.canonical_model_name(model_name.to_s.strip).downcase
-      return false if normalized.blank?
+      raw = model_name.to_s.strip
+      return false if raw.blank?
 
+      canonical = Llm::Models.respond_to?(:canonical_model_name) ? Llm::Models.canonical_model_name(raw) : raw
+      normalized = canonical.to_s.strip.downcase
       normalized == DEEPSEEK_V41_FLASH_MODEL || normalized.start_with?("#{DEEPSEEK_V41_FLASH_MODEL}:")
     end
 
@@ -112,7 +114,7 @@ class Llm::OpenRouterRoutingProfile
       value = if prefs.key?(MODEL_FALLBACK_RUNTIME_KEY)
                 prefs[MODEL_FALLBACK_RUNTIME_KEY]
               else
-                account_model_fallback_preference(account)
+                account_runtime_preferences_for(account)[MODEL_FALLBACK_RUNTIME_KEY]
               end
       return true if value.nil?
 
@@ -121,11 +123,22 @@ class Llm::OpenRouterRoutingProfile
       true
     end
 
-    def account_model_fallback_preference(account)
+    def explicit_provider_only(account: nil, runtime_preferences: {})
+      prefs = runtime_preferences.respond_to?(:to_h) ? runtime_preferences.to_h.deep_stringify_keys : {}
+      account_prefs = account_runtime_preferences_for(account)
+      raw = %w[openrouter_provider_only provider_only].lazy.filter_map { |k| prefs[k].presence || account_prefs[k].presence }.first
+      Array(raw).filter_map { |slug| slug.to_s.strip.presence }.uniq
+    rescue StandardError
+      []
+    end
+
+    def account_runtime_preferences_for(account)
       if account.respond_to?(:captain_runtime_preferences)
-        account.captain_runtime_preferences.to_h.with_indifferent_access[MODEL_FALLBACK_RUNTIME_KEY]
+        account.captain_runtime_preferences.to_h.deep_stringify_keys
       elsif account.respond_to?(:captain_preferences)
-        account.captain_preferences[:runtime].to_h.with_indifferent_access[MODEL_FALLBACK_RUNTIME_KEY]
+        account.captain_preferences[:runtime].to_h.deep_stringify_keys
+      else
+        {}
       end
     end
 
@@ -304,7 +317,7 @@ class Llm::OpenRouterRoutingProfile
     return unless feature_key == 'captain_agent' && models.first == LUNA_PRIMARY_MODEL
 
     provider_preferences[:sort] = { by: 'latency', partition: 'model' }
-    provider_preferences[:allow_fallbacks] = true
+    provider_preferences[:allow_fallbacks] = true if provider_preferences[:allow_fallbacks].nil?
     provider_preferences.except!(:preferred_max_latency, :preferred_min_throughput, :order, :only)
   end
 

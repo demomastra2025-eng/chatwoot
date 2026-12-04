@@ -398,13 +398,14 @@ RSpec.describe SuperAdmin::AiModelsForm do
       expect(result.summary.join).not_to include('fc-secret')
     end
 
-    it 'says «рекомендуемый (5)» for a blank list, which the platform shows as its recommended models' do
+    it 'says «рекомендуемый (N)» for a blank list, which the platform shows as its recommended models' do
+      expected_count = Llm::Models::DEFAULT_CURATED_MODELS.size
       blank_to_six = form({ 'CAPTAIN_ASSISTANT_MODEL_ALLOWLIST' => %w[openai/gpt-6-luna openai/gpt-5.6-luna] }, stored_values: {})
       six_to_blank = form({ 'CAPTAIN_ASSISTANT_MODEL_ALLOWLIST' => '  ' },
                           stored_values: { 'CAPTAIN_ASSISTANT_MODEL_ALLOWLIST' => '["openai/gpt-6-luna"]' })
 
-      expect(blank_to_six.summary).to eq(['Короткий список моделей: рекомендуемый (5) → 2'])
-      expect(six_to_blank.summary).to eq(['Короткий список моделей: 1 → рекомендуемый (5)'])
+      expect(blank_to_six.summary).to eq(["Короткий список моделей: рекомендуемый (#{expected_count}) → 2"])
+      expect(six_to_blank.summary).to eq(["Короткий список моделей: 1 → рекомендуемый (#{expected_count})"])
     end
   end
 

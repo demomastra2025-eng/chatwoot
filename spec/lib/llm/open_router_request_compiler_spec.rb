@@ -959,4 +959,26 @@ RSpec.describe Llm::OpenRouterRequestCompiler do
       )
     end.to raise_error(Llm::OpenRouterRoutingProfile::IncompatibleProviderConstraintError)
   end
+
+  it 'strips caller model overrides on pinned DeepSeek and Luna routes while rejecting retired base models (H1, H5)' do
+    ds = compile(
+      feature: :captain_agent,
+      model: 'deepseek/deepseek-v4.1-flash-1017',
+      base_params: { 'model' => 'openai/gpt-5.4-mini', 'models' => %w[openai/gpt-5.4-mini] }
+    )
+    luna = compile(
+      feature: :captain_agent,
+      model: 'openai/gpt-6-luna',
+      runtime_preferences: { openrouter_allow_fallbacks: false },
+      base_params: { model: 'openai/gpt-5.4-mini' }
+    )
+
+    expect(ds.params).not_to include(:model, 'model', 'models')
+    expect(ds.params[:models]).to eq(%w[deepseek/deepseek-v4.1-flash-1017])
+    expect(luna.params).not_to include(:model, 'model')
+    expect(luna.params.dig(:provider, :allow_fallbacks)).to be(false)
+    expect do
+      compile(feature: :captain_agent, model: 'deepseek/deepseek-v4.1-flash-1017', base_params: { 'model' => 'openai/gpt-oss-20b' })
+    end.to raise_error(RubyLLM::ConfigurationError, /retired/)
+  end
 end
