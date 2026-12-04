@@ -12,6 +12,107 @@ class Telephony::Autodialer::ElevenLabsClient
 
   class Error < StandardError; end
 
+  module DeadlineIO
+    attr_writer :elevenlabs_deadline
+
+    def wait_readable(timeout = nil)
+      remaining = @elevenlabs_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return nil unless remaining.positive?
+
+      super(timeout ? [timeout, remaining].min : remaining)
+    end
+
+    def wait_writable(timeout = nil)
+      remaining = @elevenlabs_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return nil unless remaining.positive?
+
+      super(timeout ? [timeout, remaining].min : remaining)
+    end
+  end
+
+  module DeadlineBufferedIO
+    attr_writer :elevenlabs_deadline
+
+    def read(*)
+      raise Net::ReadTimeout, @io unless elevenlabs_remaining.positive?
+
+      super
+    end
+
+    def readuntil(*)
+      raise Net::ReadTimeout, @io unless elevenlabs_remaining.positive?
+
+      super
+    end
+
+    private
+
+    def rbuf_fill
+      remaining = elevenlabs_remaining
+      raise Net::ReadTimeout, @io unless remaining.positive?
+
+      @read_timeout = [READ_TIMEOUT_SECONDS, remaining].min
+      super
+    end
+
+    def write0(*)
+      remaining = elevenlabs_remaining
+      raise Net::WriteTimeout, @io unless remaining.positive?
+
+      @write_timeout = [WRITE_TIMEOUT_SECONDS, remaining].min
+      super
+    end
+
+    def elevenlabs_remaining
+      @elevenlabs_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+  end
+
+  module DeadlineHTTP
+    attr_writer :elevenlabs_deadline
+
+    private
+
+    def timeouted_connect(conn_addr, conn_port)
+      remaining = elevenlabs_remaining
+      raise Net::OpenTimeout unless remaining.positive?
+
+      @open_timeout = [OPEN_TIMEOUT_SECONDS, remaining].min
+      socket = super
+      apply_deadline_io(socket)
+      socket
+    end
+
+    def ssl_socket_connect(socket, timeout)
+      remaining = elevenlabs_remaining
+      raise Net::OpenTimeout unless remaining.positive?
+
+      bounded_timeout = timeout ? [timeout, remaining].min : remaining
+      super(socket, bounded_timeout)
+    end
+
+    def on_connect
+      super
+      return unless @socket
+
+      @socket.extend(DeadlineBufferedIO)
+      @socket.elevenlabs_deadline = @elevenlabs_deadline
+      raw_io = @socket.io.respond_to?(:to_io) ? @socket.io.to_io : nil
+      apply_deadline_io(raw_io) if raw_io
+    end
+
+    def apply_deadline_io(io)
+      io.extend(DeadlineIO) unless io.is_a?(DeadlineIO)
+      io.elevenlabs_deadline = @elevenlabs_deadline
+    end
+
+    def elevenlabs_remaining
+      @elevenlabs_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+  end
+
+  private_constant :DeadlineIO, :DeadlineBufferedIO, :DeadlineHTTP
+
   def synthesize(text:, voice_id:, language:)
     api_key = ENV['AUTODIALER_ELEVENLABS_API_KEY'].presence
     raise Error, 'speech synthesis is not configured' unless api_key
@@ -34,6 +135,8 @@ class Telephony::Autodialer::ElevenLabsClient
   def build_http(uri, deadline)
     remaining = remaining_time!(deadline)
     http = Net::HTTP.new(uri.host, uri.port, nil)
+    http.extend(DeadlineHTTP)
+    http.elevenlabs_deadline = deadline
     http.use_ssl = true
     http.open_timeout = [OPEN_TIMEOUT_SECONDS, remaining].min
     http.read_timeout = [READ_TIMEOUT_SECONDS, remaining].min

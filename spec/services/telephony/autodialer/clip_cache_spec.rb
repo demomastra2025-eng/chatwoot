@@ -95,6 +95,16 @@ RSpec.describe Telephony::Autodialer::ClipCache do
     expect(cache.cached).not_to be_ready
   end
 
+  it 'leaves clear headroom between synthesis lock wait timeout and default Rack::Timeout service timeout' do
+    default_service_timeout = with_modified_env('RACK_TIMEOUT_SERVICE_TIMEOUT' => nil) do
+      Rack::Timeout.new(->(_) { [200, {}, []] }).service_timeout
+    end
+
+    expect(default_service_timeout).to eq(15)
+    expect(described_class::SYNTHESIS_LOCK_WAIT_TIMEOUT).to be <= 10.0
+    expect(described_class::SYNTHESIS_LOCK_WAIT_TIMEOUT).to be < default_service_timeout - 4.0
+  end
+
   it 'raises SynthesisInProgressError without calling ElevenLabs when waiting times out on a live Redis lock' do
     stub_const("#{described_class}::SYNTHESIS_LOCK_WAIT_TIMEOUT", 0.15)
     speech = speech_stub('VoiceRU', 'ru', 'Тест.')

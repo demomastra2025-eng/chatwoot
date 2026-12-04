@@ -9,6 +9,7 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
 
   it 'keeps total synthesis timeout strictly below ClipCache synthesis lock TTL' do
     expect(Telephony::Autodialer::ClipCache::SYNTHESIS_LOCK_TTL).to be >= 35
+    expect(described_class::TOTAL_TIMEOUT_SECONDS).to be <= 25.0
     expect(described_class::TOTAL_TIMEOUT_SECONDS).to be < Telephony::Autodialer::ClipCache::SYNTHESIS_LOCK_TTL
   end
 
@@ -16,7 +17,7 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
     stub_const("#{described_class}::READ_TIMEOUT_SECONDS", 1.5)
     stub_const("#{described_class}::TOTAL_TIMEOUT_SECONDS", 0.35)
 
-    with_chunked_tls_server(chunks: 6, delay: 0.14) do |port|
+    with_chunked_tls_server(chunks: 6, delay: 0.14) do |port, requests|
       redirect_elevenlabs_to_local_tls(port)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -26,6 +27,7 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
 
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       expect(elapsed).to be < 0.75
+      expect(requests.value).to eq(1)
     end
   end
 
@@ -33,7 +35,7 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
     stub_const("#{described_class}::READ_TIMEOUT_SECONDS", 4.0)
     stub_const("#{described_class}::TOTAL_TIMEOUT_SECONDS", 0.4)
 
-    with_chunked_tls_server(chunks: 2, delay: 0.25, stall_after_first: 2.0) do |port|
+    with_chunked_tls_server(chunks: 2, delay: 0.25, stall_after_first: 2.0) do |port, requests|
       redirect_elevenlabs_to_local_tls(port)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -43,6 +45,64 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
 
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       expect(elapsed).to be < 1.0
+      expect(requests.value).to eq(1)
+    end
+  end
+
+  it 'aborts slow chunked trailers at the total synthesis deadline without retrying' do
+    stub_const("#{described_class}::READ_TIMEOUT_SECONDS", 1.5)
+    stub_const("#{described_class}::TOTAL_TIMEOUT_SECONDS", 0.45)
+
+    with_chunked_tls_server(chunks: 1, delay: 0.02, trailers: 10, trailer_delay: 0.15) do |port, requests|
+      redirect_elevenlabs_to_local_tls(port)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      expect do
+        described_class.new.synthesize(text: 'Тест.', voice_id: 'VoiceRU', language: 'ru')
+      end.to raise_error(described_class::Error, /timed out/)
+
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      expect(elapsed).to be >= 0.35
+      expect(elapsed).to be < 0.9
+      expect(requests.value).to eq(1)
+    end
+  end
+
+  it 'aborts slow response headers at the total synthesis deadline without retrying' do
+    stub_const("#{described_class}::READ_TIMEOUT_SECONDS", 1.5)
+    stub_const("#{described_class}::TOTAL_TIMEOUT_SECONDS", 0.45)
+
+    with_chunked_tls_server(chunks: 1, delay: 0.02, slow_headers: 10, header_delay: 0.15) do |port, requests|
+      redirect_elevenlabs_to_local_tls(port)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      expect do
+        described_class.new.synthesize(text: 'Тест.', voice_id: 'VoiceRU', language: 'ru')
+      end.to raise_error(described_class::Error, /timed out/)
+
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      expect(elapsed).to be >= 0.35
+      expect(elapsed).to be < 0.9
+      expect(requests.value).to eq(1)
+    end
+  end
+
+  it 'aborts a stalled TLS handshake at the total synthesis deadline without retrying' do
+    stub_const("#{described_class}::OPEN_TIMEOUT_SECONDS", 2.0)
+    stub_const("#{described_class}::TOTAL_TIMEOUT_SECONDS", 0.35)
+
+    with_stalled_tls_handshake_server do |port, connections|
+      redirect_elevenlabs_to_local_tls(port)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      expect do
+        described_class.new.synthesize(text: 'Тест.', voice_id: 'VoiceRU', language: 'ru')
+      end.to raise_error(described_class::Error, /timed out/)
+
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      expect(elapsed).to be >= 0.25
+      expect(elapsed).to be < 0.8
+      expect(connections.value).to eq(1)
     end
   end
 
@@ -51,10 +111,11 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
     stub_const("#{described_class}::TOTAL_TIMEOUT_SECONDS", 2.0)
     chunk_bytes = [0, 1000, 0, -1000].pack('s<*') * 100
 
-    with_chunked_tls_server(chunks: 3, delay: 0.05, payload: chunk_bytes) do |port|
+    with_chunked_tls_server(chunks: 3, delay: 0.05, payload: chunk_bytes) do |port, requests|
       redirect_elevenlabs_to_local_tls(port)
       pcm = described_class.new.synthesize(text: 'Тест.', voice_id: 'VoiceRU', language: 'ru')
       expect(pcm).to eq(chunk_bytes * 3)
+      expect(requests.value).to eq(1)
     end
   end
 
@@ -66,15 +127,40 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
     end
   end
 
-  def with_chunked_tls_server(chunks:, delay:, payload: [0, 1000].pack('s<*') * 200, stall_after_first: nil)
+  def with_stalled_tls_handshake_server
+    WebMock.disable!
+    tcp = TCPServer.new('127.0.0.1', 0)
+    connections = Concurrent::AtomicFixnum.new(0)
+    held = []
+    server_thread = Thread.new { accept_stalled_connections(tcp, connections, held) }
+    yield tcp.addr[1], connections
+  ensure
+    tcp&.close
+    held&.each { |conn| conn.close unless conn.closed? }
+    server_thread&.join(5)
+    WebMock.enable!
+  end
+
+  def accept_stalled_connections(tcp, connections, held)
+    loop do
+      client = tcp.accept
+      connections.increment
+      held << client
+    end
+  rescue IOError, Errno::EBADF
+    nil
+  end
+
+  def with_chunked_tls_server(**options)
     WebMock.disable!
     tcp = TCPServer.new('127.0.0.1', 0)
     ssl_server = OpenSSL::SSL::SSLServer.new(tcp, self_signed_ssl_context)
+    requests = Concurrent::AtomicFixnum.new(0)
     stop = false
     server_thread = Thread.new do
-      serve_chunked_connections(ssl_server, chunks: chunks, delay: delay, payload: payload, stall_after_first: stall_after_first) { stop }
+      serve_chunked_connections(ssl_server, requests, options) { stop }
     end
-    yield tcp.addr[1]
+    yield tcp.addr[1], requests
   ensure
     stop = true
     ssl_server&.close
@@ -82,11 +168,11 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
     WebMock.enable!
   end
 
-  def serve_chunked_connections(ssl_server, chunks:, delay:, payload:, stall_after_first:)
+  def serve_chunked_connections(ssl_server, requests, options)
     until yield
       client = ssl_server.accept
       Thread.new(client) do |conn|
-        write_chunked_response(conn, chunks: chunks, delay: delay, payload: payload, stall_after_first: stall_after_first)
+        write_chunked_response(conn, requests, options)
       ensure
         conn.close unless conn.closed?
       end
@@ -95,19 +181,49 @@ RSpec.describe Telephony::Autodialer::ElevenLabsClient do
     nil
   end
 
-  def write_chunked_response(conn, chunks:, delay:, payload:, stall_after_first:)
+  def write_chunked_response(conn, requests, options)
     read_http_request(conn)
-    conn.write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+    requests.increment
+    write_response_headers(conn, options)
+    write_pcm_chunks(conn, options)
+    write_chunked_trailers(conn, options)
+  rescue IOError, Errno::EPIPE, Errno::ECONNRESET, OpenSSL::SSL::SSLError
+    nil
+  end
+
+  def write_response_headers(conn, options)
+    conn.write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n")
     conn.flush
-    chunks.times do |index|
+    options.fetch(:slow_headers, 0).times do |index|
+      sleep(options.fetch(:header_delay, 0.15))
+      conn.write("X-Slow-Header-#{index}: keepalive\r\n")
+      conn.flush
+    end
+    conn.write("\r\n")
+    conn.flush
+  end
+
+  def write_pcm_chunks(conn, options)
+    payload = options.fetch(:payload, [0, 1000].pack('s<*') * 200)
+    delay = options.fetch(:delay)
+    stall_after_first = options[:stall_after_first]
+    options.fetch(:chunks).times do |index|
       sleep(index.positive? && stall_after_first ? stall_after_first : delay)
       conn.write("#{payload.bytesize.to_s(16)}\r\n#{payload}\r\n")
       conn.flush
     end
-    conn.write("0\r\n\r\n")
+  end
+
+  def write_chunked_trailers(conn, options)
+    conn.write("0\r\n")
     conn.flush
-  rescue IOError, Errno::EPIPE, Errno::ECONNRESET, OpenSSL::SSL::SSLError
-    nil
+    options.fetch(:trailers, 0).times do |index|
+      sleep(options.fetch(:trailer_delay, 0.15))
+      conn.write("X-Slow-Trailer-#{index}: keepalive\r\n")
+      conn.flush
+    end
+    conn.write("\r\n")
+    conn.flush
   end
 
   def read_http_request(conn)

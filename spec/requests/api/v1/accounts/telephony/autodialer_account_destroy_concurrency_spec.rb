@@ -312,6 +312,45 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
     end
   end
 
+  it 'returns 503 with Retry-After under default 15s Rack::Timeout when a concurrent refresh waits on a live lock' do
+    with_shared_alfred_pool do
+      account = create(:account)
+      account.enable_features!('channel_voice')
+      administrator = create(:user, account: account, role: :administrator)
+      headers = administrator.create_new_auth_token
+      setting = create(:telephony_autodialer_setting, account: account, voice_id_ru: 'VoiceRU', script_template_ru: 'Тест.')
+      pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
+      synthesis_calls = Concurrent::AtomicFixnum.new(0)
+      synthesis_started = Queue.new
+      release_synthesis = Queue.new
+      stub_counted_paused_synthesis(pcm, synthesis_calls, synthesis_started, release_synthesis)
+
+      first_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection { Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch! }
+      end
+      Timeout.timeout(15) { synthesis_started.pop }
+
+      timed_app = Rack::Timeout.new(Rails.application, service_timeout: 15)
+      session = ActionDispatch::Integration::Session.new(timed_app)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      session.post("/api/v1/accounts/#{account.id}/telephony/autodialer/clips/ru/refresh", headers: headers, as: :json)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(session.response).to have_http_status(:service_unavailable)
+      expect(session.response.headers['Retry-After']).to eq(Telephony::Autodialer::ClipCache::SYNTHESIS_RETRY_AFTER_SECONDS.to_s)
+      expect(session.response.parsed_body).to include('code' => 'SYNTHESIS_IN_PROGRESS')
+      expect(elapsed).to be < 12.0
+      expect(synthesis_calls.value).to eq(1)
+
+      release_synthesis << true
+      expect(Timeout.timeout(20) { first_thread.value }).to be_ready
+      expect(synthesis_calls.value).to eq(1)
+    ensure
+      release_synthesis << true if release_synthesis
+      first_thread&.join(20)
+    end
+  end
+
   def create_healthy_account_with_due_visit
     healthy = create(:account)
     healthy.enable_features!('channel_voice')
