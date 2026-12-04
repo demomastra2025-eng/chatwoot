@@ -14,11 +14,17 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @slot_seq = 0
     @any_tool_seen = false
     @non_final_seen = false
+    @id_conflict = false
   end
 
   def any_tool_seen? = @any_tool_seen
   def clear_last_key! = (@last_key = nil)
-  def final_conflict? = @final_keys.any? && (@non_final_seen || @id_by_key.size > 1 || @final_keys.size > 1)
+  def final_conflict? = @id_conflict || (@final_keys.any? && (@non_final_seen || @id_by_key.size > 1 || @final_keys.size > 1))
+
+  def resolved_final_arguments
+    key = !final_conflict? && @id_by_key.size == 1 ? @id_by_key.each_key.first : nil
+    key && @final_by_key[key] && non_empty_string?(@args_by_key[key]) ? @args_by_key[key].dup : nil
+  end
 
   def extract_piece(chunk, on_suppress:)
     deltas = patch.stream_tool_deltas(chunk)
@@ -38,22 +44,14 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def reserved_delta_keys(deltas)
-    patch.reserve_event_tool_slots(deltas, by_index: ->(idx, id) { @key_by_index[idx] || unindexed_key_for_id(id) },
-                                           by_id: method(:latest_key_for_id), by_name: method(:unique_named_key),
-                                           by_reconcile: method(:reconcile_key_for_index))
-  end
-
-  def reconcile_key_for_index(idx, info, res)
-    (cur = @key_by_index[idx]) && patch.reconcile_target_for_slot(@id_by_key.keys, key_slot_info(cur), info, res) { key_slot_info(it) }
+    patch.reserve_event_tool_slots(deltas, slots: @id_by_key.each_key.map { key_slot_info(it) },
+                                           by_index: ->(idx, id) { @key_by_index[idx] || unindexed_key_for_id(id) },
+                                           by_id: method(:latest_key_for_id), active_index: ->(idx) { @key_by_index[idx] })
   end
 
   def key_slot_info(key)
     { ref: key, id: @id_by_key[key], name: @name_by_key[key], arguments: @args_by_key[key],
       indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil? }
-  end
-
-  def unique_named_key(info, res)
-    info[:id] && @id_by_key.value?(info[:id]) ? nil : patch.unique_named_slot(@id_by_key.keys, info, res) { key_slot_info(it) }
   end
 
   def calls_piece(calls, on_suppress)
@@ -64,17 +62,15 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def delta_fragment(delta, seen, on_suppress)
     id = normalized_token(delta[:id])
     name = normalized_token(delta[:name])
-    args = delta[:arguments]
-    key, carried_name = resolve_delta_key(delta[:index], id, name, args, seen)
+    key, carried_name = resolve_delta_key(delta[:index], id, name, delta[:arguments], seen)
     on_suppress.call if !key.nil? && !seen[:touched].add?(key)
-    apply_fragment(key, name: name || carried_name, id: id, args: args, on_suppress: on_suppress)
+    apply_fragment(key, name: name || carried_name, id: id, args: delta[:arguments], on_suppress: on_suppress)
   end
 
   def resolve_delta_key(index, id, name, args, seen)
     return resolve_indexed_delta_key(index, id, name, args, seen) unless index.nil?
-    return [resolve_blank_id_key(name, args, seen), nil] if id.nil?
 
-    [resolve_unindexed_id_key(id, name, args, seen), nil]
+    [id.nil? ? resolve_blank_id_key(name, args, seen) : resolve_unindexed_id_key(id, name, args, seen), nil]
   end
 
   def resolve_indexed_delta_key(index, id, name, args, seen)
@@ -102,10 +98,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def reconcilable_keys(index, seen)
     placeholder = @key_by_index[index]
     target = seen[:own_reconcile]
-    return nil unless placeholder && target && @id_by_key.key?(target)
-    return nil if [placeholder, target].any? { seen[:touched].include?(it) }
-
-    [placeholder, target]
+    [placeholder, target] if placeholder && target && @id_by_key.key?(target) && [placeholder, target].none? { seen[:touched].include?(it) }
   end
 
   def retire_placeholder_key!(placeholder, target)
@@ -161,20 +154,33 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
   def apply_fragment(key, name:, id:, args:, on_suppress:)
     init_slot_key!(key)
+    was_final = @final_by_key[key]
     @args_by_key[key] << args if non_empty_string?(args)
-    norm_name = normalized_token(name)
     bind_tool_id!(key, id, on_suppress)
-    record_tool_name!(key, norm_name) if norm_name
+    record_tool_name!(key, normalized_token(name))
     on_suppress.call if immediate_final_conflict?
-    @final_by_key[key] && non_empty_string?(args) ? args : nil
+    final_fragment_piece(key, was_final, args)
+  end
+
+  def final_fragment_piece(key, was_final, args)
+    return nil unless @final_by_key[key]
+
+    piece = was_final ? args : @args_by_key[key].dup
+    piece if non_empty_string?(piece)
   end
 
   def immediate_final_conflict?
+    return true if @id_conflict && @final_keys.any?
+
     patch.immediate_final_conflict?(
       total_keys: @id_by_key.size, final_keys: @final_keys, non_final_seen: @non_final_seen,
       placeholders: @id_by_key.each_key.select { deferred_final_placeholder?(it) },
-      unindexed_finals: @id_by_key.each_key.count { !@index_by_key.key?(it) && @final_by_key[it] && patch.complete_json_object?(@args_by_key[it]) }
+      unindexed_finals: @id_by_key.each_key.count { unindexed_final_candidate?(it) }
     )
+  end
+
+  def unindexed_final_candidate?(key)
+    !@index_by_key.key?(key) && (@final_by_key[key] || @name_by_key[key].nil?) && patch.complete_json_object?(@args_by_key[key])
   end
 
   def deferred_final_placeholder?(key)
@@ -190,10 +196,11 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def record_tool_name!(key, name)
+    return unless name
+
     @name_by_key[key] ||= name
-    is_final = (name == Llm::StructuredOutputTool::TOOL_NAME)
-    @final_by_key[key] = is_final
-    is_final ? @final_keys << [key, @id_by_key[key]] : @non_final_seen = true
+    @final_by_key[key] = (name == Llm::StructuredOutputTool::TOOL_NAME)
+    @final_by_key[key] ? @final_keys << [key, @id_by_key[key]] : @non_final_seen = true
   end
 
   def bind_tool_id!(key, id, on_suppress)
@@ -204,6 +211,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @id_by_key[key] = norm_id
     return (@final_keys << [key, norm_id] if @final_keys.delete?([key, nil])) if prev.nil?
 
+    @id_conflict = true
     @final_by_key[key] = false
     on_suppress.call if @final_keys.any?
   end

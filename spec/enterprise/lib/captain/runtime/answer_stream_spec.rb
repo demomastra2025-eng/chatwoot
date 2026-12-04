@@ -454,5 +454,90 @@ RSpec.describe Captain::Runtime::AnswerStream do
         expect(calls).to be_empty
       end
     end
+
+    it 'resolves sibling late IDs and multi-placeholder fixed-point reconciliation in ToolTracker (R14 HIGH 1 & HIGH 2)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [
+        [{ index: nil, id: 'task_a', name: 'create_task', arguments: '' },
+         { index: 0, id: 'task_b', name: 'create_task', arguments: '' }]
+      ].first.permutation.each do |ev3_order|
+        tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+        suppressed = false
+        tracker.extract_piece(delta_chunk.call([{ index: nil, id: '', name: 'create_task', arguments: '{"title":"action-zero"}' }]),
+                              on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call([{ index: 0, id: '', name: 'create_task', arguments: '' }]),
+                              on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call(ev3_order), on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call([{ index: 0, id: nil, name: 'create_task', arguments: '{"title":"action-one"}' }]),
+                              on_suppress: -> { suppressed = true })
+        expect(suppressed).to be(false)
+        by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = tracker.instance_variable_get(:@args_by_key)[k] }
+        expect(by_id).to eq('task_a' => '{"title":"action-zero"}', 'task_b' => '{"title":"action-one"}')
+      end
+
+      ev3_pair = [
+        { index: 0, id: 'task_a', name: nil, arguments: '' },
+        { index: 1, id: 'search_b', name: 'search_slots', arguments: '' }
+      ]
+      ev3_pair.permutation.each do |order|
+        tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+        suppressed = false
+        tracker.extract_piece(delta_chunk.call([
+                                                 { index: nil, id: '', name: 'create_task', arguments: '{"title":"action-zero"}' },
+                                                 { index: nil, id: '', name: 'search_slots', arguments: '{"query":"10:00"}' }
+                                               ]), on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call([
+                                                 { index: 0, id: '', name: nil, arguments: '' },
+                                                 { index: 1, id: '', name: 'search_slots', arguments: '' }
+                                               ]), on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+        expect(suppressed).to be(false)
+        by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = tracker.instance_variable_get(:@args_by_key)[k] }
+        expect(by_id).to eq('task_a' => '{"title":"action-zero"}', 'search_b' => '{"query":"10:00"}')
+      end
+    end
+
+    it 'preserves preview on late submit_final_response name and blocks leaks on refusal, duplicate, or mixed batch (R14 MEDIUM 1)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: [], refusal: nil|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR, { finish_reasons: finish_reasons, refusal: refusal })
+        chunk
+      end
+
+      ['final_1', ''].each do |initial_id|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        consume.call(status_chunk.call(deltas: [{ index: nil, id: initial_id, name: nil, arguments: '{"response":"Hi"}' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: 'submit_final_response', arguments: '' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: 'final_1', name: nil, arguments: '' }]))
+        consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+        expect(calls.join).to eq('{"response":"Hi"}')
+      end
+
+      blocked_cases = [
+        { finish: ['length'], refusal: nil, extra: [] },
+        { finish: ['content_filter'], refusal: 'blocked', extra: [] },
+        { finish: ['tool_calls'], refusal: nil, extra: [[{ index: 1, id: 'search_1', name: 'search_slots', arguments: '{"q":"1"}' }]] },
+        { finish: ['tool_calls'], refusal: nil, extra: [[{ index: 1, id: 'final_2', name: 'submit_final_response', arguments: '{"response":"B"}' }]] }
+      ]
+      blocked_cases.each do |c|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        consume.call(status_chunk.call(deltas: [{ index: nil, id: 'final_1', name: nil, arguments: '{"response":"Hi"}' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: 'submit_final_response', arguments: '' }]))
+        consume.call(status_chunk.call(deltas: [{ index: 0, id: 'final_1', name: nil, arguments: '' }]))
+        c[:extra].each { |deltas| consume.call(status_chunk.call(deltas: deltas)) }
+        consume.call(status_chunk.call(finish_reasons: c[:finish], refusal: c[:refusal]))
+        expect(calls).to be_empty
+      end
+    end
   end
 end

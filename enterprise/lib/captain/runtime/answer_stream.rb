@@ -54,17 +54,26 @@ module Captain::Runtime::AnswerStream
     end
 
     def flush_terminal!(state, reasons, emit)
-      state[:buffered].each(&emit) if flushable_final_buffer?(state, reasons)
+      flushable_final_pieces(state, reasons).each(&emit)
       state.replace(fresh_stream_state(state[:schema], tool_transport: state[:tool_transport]))
     end
 
-    def flushable_final_buffer?(state, finish_reasons)
-      return false if state[:suppressed] || state[:tracker].final_conflict? || state[:buffered].empty? ||
-                      !finish_reasons.intersect?(CLEAN_TOOL_FINISH_REASONS)
+    def flushable_final_pieces(state, finish_reasons)
+      return [] if state[:suppressed] || state[:tracker].final_conflict? || !finish_reasons.intersect?(CLEAN_TOOL_FINISH_REASONS)
 
-      Llm::StructuredOutputPolicy.valid_payload?(state[:schema], JSON.parse(state[:buffered].join))
+      pieces = resolved_final_pieces(state)
+      return [] if pieces.empty?
+
+      Llm::StructuredOutputPolicy.valid_payload?(state[:schema], JSON.parse(pieces.join)) ? pieces : []
     rescue JSON::ParserError
-      false
+      []
+    end
+
+    def resolved_final_pieces(state)
+      resolved = state[:tracker].resolved_final_arguments
+      return [] unless resolved
+
+      state[:buffered].join == resolved ? state[:buffered] : [resolved]
     end
 
     def suppress_buffered_final!(state)

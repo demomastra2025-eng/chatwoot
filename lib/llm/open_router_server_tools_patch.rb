@@ -23,9 +23,13 @@ module Llm::OpenRouterServerToolsPatch
     end
 
     def reserved_call_oids(deltas)
-      patch.reserve_event_tool_slots(deltas, by_index: ->(idx, id) { indexed_or_unindexed_call(idx, id)&.object_id },
-                                             by_id: ->(id) { @tool_calls[id]&.object_id }, by_name: method(:unique_named_call_oid),
-                                             by_reconcile: method(:reconcile_call_oid))
+      patch.reserve_event_tool_slots(
+        deltas,
+        slots: @tool_calls.values.map { call_info(it) },
+        by_index: ->(idx, id) { indexed_or_unindexed_call(idx, id)&.object_id },
+        by_id: ->(id) { @tool_calls[id]&.object_id },
+        active_index: ->(idx) { @tool_calls_by_index[idx]&.object_id }
+      )
     end
 
     def init_indexed_tool_state!
@@ -53,10 +57,6 @@ module Llm::OpenRouterServerToolsPatch
       cont ? append_indexed_tool_delta(existing, delta) : start_indexed_tool_call(delta)
     end
 
-    def reconcile_call_oid(idx, info, res)
-      (cur = @tool_calls_by_index[idx]) && patch.reconcile_target_for_slot(@tool_calls.values, call_info(cur), info, res) { call_info(it) }&.object_id
-    end
-
     def reconcile_provisional_call!(placeholder, delta, seen)
       target = seen[:own_reconcile] && @tool_calls.values.find { it.object_id == seen[:own_reconcile] }
       return nil unless target && seen[:touched].exclude?(target.object_id)
@@ -74,10 +74,6 @@ module Llm::OpenRouterServerToolsPatch
     def call_info(call) = patch.call_slot_info(call, @indexed_tool_call_ids, @provisional_tool_call_ids)
 
     def indexed_or_unindexed_call(idx, id) = @tool_calls_by_index[idx] || (id && @indexed_tool_call_ids.exclude?(id) ? @tool_calls[id] : nil)
-
-    def unique_named_call_oid(info, res)
-      info[:id] && @tool_calls.key?(info[:id]) ? nil : patch.unique_named_slot(@tool_calls.values, info, res) { call_info(it) }
-    end
 
     def resolve_indexed_tool_call(delta, seen)
       id = normalized_delta_id(delta)
@@ -226,12 +222,25 @@ module Llm::OpenRouterServerToolsPatch
     (delta_info[:id].nil? || slot_info[:provisional]) && continuable_slot_args?(slot_info[:arguments], delta_info[:arguments])
   end
 
-  def self.unique_named_slot(slots, delta_info, reserved)
-    candidates = slots.filter_map do |slot|
-      info = yield(slot)
-      info[:ref] if reserved.exclude?(info[:ref]) && named_slot_match?(info, delta_info)
-    end
+  def self.unique_named_slot_ref(slot_infos, delta_info, reserved)
+    return nil if delta_info[:id] && slot_infos.any? { it[:id] == delta_info[:id] }
+
+    candidates = slot_infos.filter_map { it[:ref] if reserved.exclude?(it[:ref]) && named_slot_match?(it, delta_info) }
     candidates.first if candidates.size == 1
+  end
+
+  def self.unique_provisional_slot_ref(slot_infos, delta_info, reserved)
+    return nil if delta_info[:id].nil? || slot_infos.any? { it[:id] == delta_info[:id] }
+
+    candidates = slot_infos.filter_map { it[:ref] if reserved.exclude?(it[:ref]) && provisional_event_slot_match?(it, delta_info) }
+    candidates.first if candidates.size == 1
+  end
+
+  def self.provisional_event_slot_match?(info, delta_info)
+    return false unless compatible_tool_name?(info[:name], delta_info[:name])
+    return continuable_new_index_slot?(info, delta_info[:id], delta_info[:arguments]) unless delta_info[:index].nil?
+
+    info[:provisional] && continuable_slot_args?(info[:arguments], delta_info[:arguments])
   end
 
   def self.compatible_slot?(ref, slot_name, seen, name)
@@ -292,32 +301,42 @@ module Llm::OpenRouterServerToolsPatch
     (total_keys - placeholders.size) > 1 || final_keys.count { |slot_key, _| placeholders.exclude?(slot_key) } > 1
   end
 
-  def self.reconcile_target_for_slot(slots, current_info, delta_info, excluded, &)
+  def self.reconcile_target_for_slot(slot_infos, current_info, delta_info, excluded, mode: :all)
     return nil unless reconcilable_indexed_slot?(current_info, delta_info)
 
-    by_id = reconcile_known_id_target(slots, current_info, delta_info, excluded, &)
-    return by_id unless by_id.nil?
-    return nil if non_blank_string?(delta_info[:arguments]) || slots.any? { yield(it)[:id] == delta_info[:id] }
+    if mode != :provisional
+      by_id = reconcile_known_id_target(slot_infos, current_info, delta_info, excluded)
+      return by_id unless by_id.nil?
+      return nil if mode == :known_id
+    end
+    return nil if non_blank_string?(delta_info[:arguments]) || slot_infos.any? { it[:id] == delta_info[:id] }
 
-    reconcile_provisional_target(slots, current_info, delta_info, excluded, &)
+    reconcile_provisional_target(slot_infos, current_info, delta_info, excluded)
   end
 
-  def self.reconcile_known_id_target(slots, current_info, delta_info, excluded)
-    matches = slots.select do |slot|
-      info = yield(slot)
+  def self.reconcile_known_id_target(slot_infos, current_info, delta_info, excluded)
+    matches = slot_infos.select do |info|
       info[:id] == delta_info[:id] && !info[:indexed] && excluded.exclude?(info[:ref]) &&
         reconcile_compatible_target?(info, current_info, delta_info)
     end
-    matches.first if matches.size == 1
+    matches.first[:ref] if matches.size == 1
   end
 
-  def self.reconcile_provisional_target(slots, current_info, delta_info, excluded)
-    matches = slots.select do |slot|
-      info = yield(slot)
-      info[:provisional] && !info[:indexed] && non_blank_string?(info[:arguments]) &&
-        excluded.exclude?(info[:ref]) && reconcile_compatible_target?(info, current_info, delta_info)
-    end
-    matches.first if matches.size == 1
+  def self.reconcile_provisional_target(slot_infos, current_info, delta_info, excluded)
+    matches = slot_infos.select { reconcile_provisional_match?(it, current_info, delta_info, excluded) }
+    return matches.first&.dig(:ref) if matches.size <= 1
+
+    unique_exact_named_ref(matches, normalized_tool_token(delta_info[:name]) || normalized_tool_token(current_info[:name]))
+  end
+
+  def self.reconcile_provisional_match?(info, current_info, delta_info, excluded)
+    info[:provisional] && !info[:indexed] && non_blank_string?(info[:arguments]) &&
+      excluded.exclude?(info[:ref]) && reconcile_compatible_target?(info, current_info, delta_info)
+  end
+
+  def self.unique_exact_named_ref(matches, name)
+    exact = name ? matches.select { exact_tool_name?(it[:name], name) } : []
+    exact.first[:ref] if exact.size == 1
   end
 
   def self.reconcile_compatible_target?(target_info, current_info, delta_info)
@@ -327,12 +346,14 @@ module Llm::OpenRouterServerToolsPatch
       continuable_slot_args?(target_info[:arguments], delta_info[:arguments])
   end
 
-  def self.reserve_event_tool_slots(items, by_index:, by_id:, by_name: nil, by_reconcile: nil)
+  def self.reserve_event_tool_slots(items, slots:, by_index:, by_id:, active_index: nil)
     state = { acc: { indexed: Set.new, exact: Set.new, by_pos: {}, reconcile_by_pos: {} },
-              claimed: Set.new, first_pos: first_event_key_positions(items) }
-    reserve_indexed_event_slots!(items, state, by_index, by_reconcile)
+              claimed: Set.new, indexed_pos: [], first_pos: first_event_key_positions(items),
+              slots: slots, info_by_ref: slots.index_by { it[:ref] }, active_index: active_index }
+    reserve_indexed_event_slots!(items, state, by_index)
     reserve_id_event_slots!(items, state, by_id)
-    reserve_named_event_slots!(items, state, by_name) if by_name
+    reserve_reconcile_event_slots!(state, mode: :known_id)
+    reserve_provisional_and_reconcile!(items, state)
     state[:acc]
   end
 
@@ -360,7 +381,7 @@ module Llm::OpenRouterServerToolsPatch
     (key = event_entry_key(item)) && first_pos[key] != pos
   end
 
-  def self.reserve_indexed_event_slots!(items, state, by_index, by_reconcile = nil)
+  def self.reserve_indexed_event_slots!(items, state, by_index)
     items.each_with_index do |item, pos|
       idx = tool_entry_field(item, :index)
       next if idx.nil? || duplicate_event_pos?(item, pos, state[:first_pos])
@@ -368,18 +389,17 @@ module Llm::OpenRouterServerToolsPatch
       id = normalized_tool_token(tool_entry_field(item, :id))
       next unless (ref = by_index.call(idx, id))
 
-      target_ref = by_reconcile&.call(idx, event_delta_info(item, idx, id), state[:acc][:exact])
-      claim_indexed_event_slot!(state, pos, ref, target_ref)
+      state[:acc][:indexed] << ref
+      state[:acc][:exact] << ref
+      state[:claimed] << pos
+      state[:indexed_pos] << [pos, idx, event_delta_info(item, idx, id)]
     end
   end
 
-  def self.claim_indexed_event_slot!(state, pos, ref, target_ref)
-    [ref, target_ref].compact.each do |slot_ref|
-      state[:acc][:indexed] << slot_ref
-      state[:acc][:exact] << slot_ref
-    end
-    state[:acc][:reconcile_by_pos][pos] = target_ref if target_ref
-    state[:claimed] << pos
+  def self.claim_reconciled_slot!(state, pos, target_ref)
+    state[:acc][:indexed] << target_ref
+    state[:acc][:exact] << target_ref
+    state[:acc][:reconcile_by_pos][pos] = target_ref
   end
 
   def self.reserve_id_event_slots!(items, state, by_id)
@@ -396,31 +416,68 @@ module Llm::OpenRouterServerToolsPatch
     end
   end
 
-  def self.reserve_named_event_slots!(items, state, by_name)
+  def self.reserve_reconcile_event_slots!(state, mode:)
+    return unless state[:active_index]
+
+    loop do
+      break unless reserve_one_reconcile!(state, mode: mode)
+    end
+  end
+
+  def self.reserve_provisional_and_reconcile!(items, state)
+    loop do
+      progressed = reserve_named_event_slots!(items, state)
+      progressed = true if reserve_provisional_event_slots!(items, state)
+      next if progressed
+      break unless state[:active_index] && reserve_one_reconcile!(state, mode: :provisional)
+    end
+  end
+
+  def self.reserve_one_reconcile!(state, mode:)
+    state[:indexed_pos].each do |pos, idx, info|
+      next if state[:acc][:reconcile_by_pos].key?(pos)
+
+      cur_info = state[:info_by_ref][state[:active_index].call(idx)]
+      next unless cur_info
+
+      target_ref = reconcile_target_for_slot(state[:slots], cur_info, info, state[:acc][:exact], mode: mode)
+      next unless target_ref
+
+      claim_reconciled_slot!(state, pos, target_ref)
+      return true
+    end
+    false
+  end
+
+  def self.reserve_named_event_slots!(items, state)
+    reserve_unclaimed_event_slots!(items, state) do |info, reserved|
+      unique_named_slot_ref(state[:slots], info, reserved) if info[:name]
+    end
+  end
+
+  def self.reserve_provisional_event_slots!(items, state)
+    reserve_unclaimed_event_slots!(items, state) do |info, reserved|
+      unique_provisional_slot_ref(state[:slots], info, reserved) if info[:id]
+    end
+  end
+
+  def self.reserve_unclaimed_event_slots!(items, state)
+    any_progressed = false
     loop do
       progressed = false
       items.each_with_index do |item, pos|
         next if state[:claimed].include?(pos) || duplicate_event_pos?(item, pos, state[:first_pos])
-        next unless (ref = reserve_named_item(item, state[:acc][:exact], by_name))
+        next unless (ref = yield(event_delta_info(item), state[:acc][:exact]))
 
         state[:acc][:exact] << ref
         state[:acc][:by_pos][pos] = ref
         state[:claimed] << pos
         progressed = true
+        any_progressed = true
       end
       break unless progressed
     end
-  end
-
-  def self.reserve_named_item(item, reserved, by_name)
-    name = normalized_tool_token(tool_entry_function_field(item, :name))
-    return nil if name.nil?
-
-    by_name.call(
-      { index: tool_entry_field(item, :index), id: normalized_tool_token(tool_entry_field(item, :id)),
-        name: name, arguments: tool_entry_function_field(item, :arguments) },
-      reserved
-    )
+    any_progressed
   end
 
   def self.pick_blank_id_slot(available, latest:, &)
@@ -592,28 +649,16 @@ module Llm::OpenRouterServerToolsPatch
   def reserved_stream_tool_oids(entries, slots, active_by_index)
     patch.reserve_event_tool_slots(
       entries,
+      slots: slots.map { stream_slot_info(it) },
       by_index: ->(idx, id) { (active_by_index[idx] || unindexed_stream_slot_for_id(slots, id))&.object_id },
       by_id: ->(id) { latest_stream_slot_for_id(slots, id)&.object_id },
-      by_name: ->(info, res) { unique_named_stream_slot_oid(slots, info, res) },
-      by_reconcile: ->(idx, info, res) { reconcile_stream_slot_oid(slots, active_by_index[idx], info, res) }
+      active_index: ->(idx) { active_by_index[idx]&.object_id }
     )
-  end
-
-  def reconcile_stream_slot_oid(slots, current, info, res)
-    return nil unless current
-
-    patch.reconcile_target_for_slot(slots, stream_slot_info(current), info, res) { stream_slot_info(it) }&.object_id
   end
 
   def stream_slot_info(slot)
     { ref: slot.object_id, id: slot[:id], name: slot[:name], arguments: slot[:arguments],
       indexed: !slot[:index].nil?, provisional: slot[:id].blank? }
-  end
-
-  def unique_named_stream_slot_oid(slots, info, res)
-    return nil if info[:id] && slots.any? { it[:id] == info[:id] }
-
-    patch.unique_named_slot(slots, info, res) { stream_slot_info(it) }
   end
 
   def record_stream_tool_entry!(slots, active_by_index, seen, entry)

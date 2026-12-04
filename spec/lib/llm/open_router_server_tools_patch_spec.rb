@@ -505,5 +505,77 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
                                         ])
       expect(Llm::StructuredOutputTool.batch_violation_error(conflict_args)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
     end
+
+    it 'preserves sibling unindexed call when another ID arrives on an empty index in both orderings (R14 HIGH 1)' do
+      ev3_items = [
+        { 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '' } },
+        { 'index' => 0, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+      ]
+      ev3_items.permutation.each do |order|
+        msg = run_stream_events([
+                                  sse_tool_event([{ 'id' => '',
+                                                    'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                  sse_tool_event([{ 'index' => 0, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '' } }]),
+                                  sse_tool_event(order),
+                                  sse_tool_event([{ 'index' => 0,
+                                                    'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-one"}' } }],
+                                                 finish_reason: 'tool_calls')
+                                ])
+        expect(msg.tool_calls.keys).to contain_exactly('task_a', 'task_b')
+        expect(msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
+        expect(msg.tool_calls['task_b'].arguments).to eq({ 'title' => 'action-one' })
+        expect(described_class.provider_stop_info(msg)[:tool_calls]).to contain_exactly(
+          { id: 'task_a', name: 'create_task' }, { id: 'task_b', name: 'create_task' }
+        )
+        expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+      end
+    end
+
+    it 'reconciles multiple empty provisional indexes iteratively regardless of ordering (R14 HIGH 2)' do
+      ev2_pairs = [
+        [{ 'index' => 0, 'id' => '', 'function' => { 'arguments' => '' } },
+         { 'index' => 1, 'id' => '', 'function' => { 'name' => 'search_slots', 'arguments' => '' } }]
+      ]
+      ev3_items = [
+        { 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '' } },
+        { 'index' => 1, 'id' => 'search_b', 'function' => { 'name' => 'search_slots', 'arguments' => '' } }
+      ]
+      ev2_pairs.first.permutation.each do |ev2_order|
+        ev3_items.permutation.each do |ev3_order|
+          msg = run_stream_events([
+                                    sse_tool_event([
+                                                     { 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } },
+                                                     { 'function' => { 'name' => 'search_slots', 'arguments' => '{"query":"10:00"}' } }
+                                                   ]),
+                                    sse_tool_event(ev2_order),
+                                    sse_tool_event(ev3_order, finish_reason: 'tool_calls')
+                                  ])
+          expect(msg.tool_calls.keys).to eq(%w[task_a search_b])
+          expect(msg.tool_calls['task_a'].name).to eq('create_task')
+          expect(msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
+          expect(msg.tool_calls['search_b'].name).to eq('search_slots')
+          expect(msg.tool_calls['search_b'].arguments).to eq({ 'query' => '10:00' })
+          expect(described_class.provider_stop_info(msg)[:tool_calls]).to contain_exactly(
+            { id: 'task_a', name: 'create_task' }, { id: 'search_b', name: 'search_slots' }
+          )
+        end
+      end
+    end
+
+    it 'reconciles late submit_final_response name onto unnamed completed JSON (R14 MEDIUM 1)' do
+      ['final_1', ''].each do |initial_id|
+        msg = run_stream_events([
+                                  sse_tool_event([{ 'id' => initial_id, 'function' => { 'arguments' => '{"response":"Hi"}' } }]),
+                                  sse_tool_event([{ 'index' => 0, 'id' => '',
+                                                    'function' => { 'name' => 'submit_final_response', 'arguments' => '' } }]),
+                                  sse_tool_event([{ 'index' => 0, 'id' => 'final_1', 'function' => { 'arguments' => '' } }],
+                                                 finish_reason: 'tool_calls')
+                                ])
+        expect([msg.tool_calls.keys, msg.tool_calls['final_1']&.name, msg.tool_calls['final_1']&.arguments,
+                described_class.provider_stop_info(msg)[:tool_calls]]).to eq(
+                  [['final_1'], 'submit_final_response', { 'response' => 'Hi' }, [{ id: 'final_1', name: 'submit_final_response' }]]
+                )
+      end
+    end
   end
 end
