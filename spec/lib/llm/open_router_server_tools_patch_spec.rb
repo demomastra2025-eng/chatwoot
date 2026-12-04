@@ -156,7 +156,7 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
         provider = provider_class.new
 
         provider.complete([], tools: function_tools, temperature: nil, model: 'vendor/optional',
-                          params: original, thinking: Struct.new(:effort).new('none'))
+                              params: original, thinking: Struct.new(:effort).new('none'))
 
         expect(provider.payload).to include(reasoning: { enabled: false })
         expect(provider.payload).not_to include(:thinking, 'reasoning', :reasoning_effort, 'reasoning_effort')
@@ -170,6 +170,125 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       provider.complete([], tools: function_tools, temperature: nil, model: 'vendor/optional', thinking: thinking)
       expect(provider.payload[:thinking]).to equal(thinking)
       expect(provider.payload).not_to include(:reasoning)
+    end
+  end
+
+  context 'when accumulating and recording streamed SSE tool_calls (R11 HIGH 1 & HIGH 2)' do
+    let(:stream_provider_class) do
+      Class.new do
+        prepend Llm::OpenRouterServerToolsPatch
+
+        def stream_response(_connection, events, _headers = {})
+          accumulator = RubyLLM::StreamAccumulator.new
+          events.each do |data|
+            chunk = build_chunk(data)
+            accumulator.add(chunk)
+            yield chunk if block_given?
+          end
+          accumulator.to_message(nil)
+        end
+
+        def build_chunk(_data)
+          RubyLLM::Chunk.new(role: :assistant, content: nil)
+        end
+      end
+    end
+
+    def sse_tool_event(tool_calls, finish_reason: nil)
+      choice = { 'delta' => { 'tool_calls' => tool_calls } }
+      choice['finish_reason'] = finish_reason if finish_reason
+      { 'choices' => [choice] }
+    end
+
+    def run_stream_events(events)
+      stream_provider_class.new.stream_response(:conn, events)
+    end
+
+    it 'excludes reserved and seen slots before matching unindexed deltas across 2-index and 3-index permutations (HIGH 1)' do
+      open_two = [
+        { 'index' => 0, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } },
+        { 'index' => 1, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }
+      ]
+      fin_two = [
+        { 'id' => 'one', 'function' => { 'arguments' => '"action-one"}' } },
+        { 'index' => 0, 'id' => 'zero', 'function' => { 'arguments' => '"action-zero"}' } }
+      ]
+      fin_two.permutation.each do |order|
+        msg = run_stream_events([sse_tool_event(open_two), sse_tool_event(order, finish_reason: 'tool_calls')])
+        expect(msg.tool_calls.keys).to eq(%w[zero one])
+        expect(msg.tool_calls.values.map(&:arguments)).to eq([{ 'title' => 'action-zero' }, { 'title' => 'action-one' }])
+        expect(described_class.provider_stop_info(msg)[:tool_calls].pluck(:id)).to eq(%w[zero one])
+      end
+
+      open_three = [0, 2, 10].map { |i| { 'index' => i, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } } }
+      fin_three = [
+        { 'index' => 0, 'id' => 'zero', 'function' => { 'arguments' => '"a0"}' } },
+        { 'index' => 2, 'id' => 'two', 'function' => { 'arguments' => '"a2"}' } },
+        { 'id' => 'ten', 'function' => { 'arguments' => '"a10"}' } }
+      ]
+      fin_three.permutation.each do |order|
+        msg = run_stream_events([sse_tool_event(open_three), sse_tool_event(order, finish_reason: 'tool_calls')])
+        expect(msg.tool_calls.keys).to eq(%w[zero two ten])
+        expect(msg.tool_calls.values.map(&:arguments)).to eq([{ 'title' => 'a0' }, { 'title' => 'a2' }, { 'title' => 'a10' }])
+        expect(described_class.provider_stop_info(msg)[:tool_calls].pluck(:id)).to eq(%w[zero two ten])
+      end
+    end
+
+    it 'handles unindexed continuation without ID and new index opened in the same SSE event (HIGH 1)' do
+      open_two = [
+        { 'index' => 0, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } },
+        { 'index' => 1, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }
+      ]
+      event_deltas = [
+        { 'index' => 0, 'id' => 'zero', 'function' => { 'arguments' => '"a0"}' } },
+        { 'index' => 2, 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"a2"}' } },
+        { 'id' => '', 'function' => { 'arguments' => '"a1"}' } }
+      ]
+      late_ids = [
+        { 'index' => 1, 'id' => 'one', 'function' => { 'arguments' => '' } },
+        { 'index' => 2, 'id' => 'two', 'function' => { 'arguments' => '' } }
+      ]
+      event_deltas.permutation.each do |order|
+        msg = run_stream_events([sse_tool_event(open_two), sse_tool_event(order), sse_tool_event(late_ids, finish_reason: 'tool_calls')])
+        expect(msg.tool_calls.keys).to eq(%w[zero one two])
+        expect(msg.tool_calls.values.map(&:arguments)).to eq([{ 'title' => 'a0' }, { 'title' => 'a1' }, { 'title' => 'a2' }])
+        expect(described_class.provider_stop_info(msg)[:tool_calls].pluck(:id)).to eq(%w[zero one two])
+      end
+    end
+
+    it 'binds late explicit index to an open unindexed call with the same ID while keeping bound-index conflicts (HIGH 2)' do
+      msg = run_stream_events([
+                                sse_tool_event([{ 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }]),
+                                sse_tool_event([{ 'index' => 0, 'id' => 'zero', 'function' => { 'arguments' => '"action-' } }]),
+                                sse_tool_event([{ 'index' => 0, 'function' => { 'arguments' => 'zero"}' } }], finish_reason: 'tool_calls')
+                              ])
+      expect(msg.tool_calls.keys).to eq(['zero'])
+      expect(msg.tool_calls['zero'].name).to eq('create_task')
+      expect(msg.tool_calls['zero'].arguments).to eq({ 'title' => 'action-zero' })
+      expect(described_class.provider_stop_info(msg)[:tool_calls]).to eq([{ id: 'zero', name: 'create_task' }])
+
+      conflict_cases = [
+        [
+          sse_tool_event([{ 'index' => 0, 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"a"}' } }]),
+          sse_tool_event([{ 'index' => 1, 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"b"}' } }])
+        ],
+        [
+          sse_tool_event([{ 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }]),
+          sse_tool_event([{ 'index' => 0, 'id' => 'zero', 'function' => { 'arguments' => '"a"}' } }]),
+          sse_tool_event([{ 'index' => 1, 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"b"}' } }])
+        ],
+        [
+          sse_tool_event([
+                           { 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"a"}' } },
+                           { 'index' => 0, 'id' => 'zero', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"b"}' } }
+                         ])
+        ]
+      ]
+      conflict_cases.each do |events|
+        conflict_msg = run_stream_events(events)
+        expect(described_class.provider_stop_info(conflict_msg)[:tool_calls].pluck(:id)).to eq(%w[zero zero])
+        expect(Llm::StructuredOutputTool.batch_violation_error(conflict_msg)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
+      end
     end
   end
 end

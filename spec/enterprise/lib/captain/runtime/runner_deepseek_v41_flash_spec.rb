@@ -1637,5 +1637,115 @@ RSpec.describe Captain::Runtime::Runner do
         end
       end
     end
+
+    it 'excludes reserved and seen slots across 2-index, 3-index permutations, blank-ID continuations, and new indexes (R11 HIGH 1)' do
+      luna_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      luna_final_sse = sse_stream(
+        sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }), sse_chunk({}, finish_reason: 'stop')
+      )
+      open_fn = ->(idx) { { index: idx, id: '', type: 'function', function: { name: 'search_slots', arguments: '{"query":' } } }
+      targets = [[agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]]
+
+      two_cases = [
+        { id: 'one', type: 'function', function: { arguments: '"action-one"}' } },
+        { index: 0, id: 'zero', type: 'function', function: { arguments: '"action-zero"}' } }
+      ].permutation.map { |ord| [[open_fn.call(0), open_fn.call(1)], [ord], [{ query: 'action-zero' }, { query: 'action-one' }], %w[zero one]] }
+      three_cases = [
+        { index: 0, id: 'zero', type: 'function', function: { arguments: '"a0"}' } },
+        { index: 2, id: 'two', type: 'function', function: { arguments: '"a2"}' } },
+        { id: 'ten', type: 'function', function: { arguments: '"a10"}' } }
+      ].permutation.map do |ord|
+        [[open_fn.call(0), open_fn.call(2), open_fn.call(10)], [ord], [{ query: 'a0' }, { query: 'a2' }, { query: 'a10' }], %w[zero two ten]]
+      end
+      new_idx_cases = [
+        { index: 0, id: 'zero', type: 'function', function: { arguments: '"a0"}' } },
+        { index: 2, id: 'two', type: 'function', function: { name: 'search_slots', arguments: '{"query":"a2"}' } },
+        { id: '', type: 'function', function: { arguments: '"a1"}' } }
+      ].permutation.map do |ord|
+        [[open_fn.call(0), open_fn.call(1)], [ord, [{ index: 1, id: 'one', type: 'function', function: { arguments: '' } }]],
+         [{ query: 'a0' }, { query: 'a1' }, { query: 'a2' }], %w[zero one two]]
+      end
+
+      run_opts = { context: { state: { source: 'reply_suggestion' } }, callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                   llm_context: llm_context, account: account, max_turns: 1 }
+      (two_cases + three_cases + new_idx_cases).each do |open_calls, follow_batches, expected_queries, expected_ids|
+        mixed_sse = sse_stream(sse_chunk({ role: 'assistant', tool_calls: open_calls }), *follow_batches.map { |b| sse_chunk({ tool_calls: b }) },
+                               sse_chunk({}, finish_reason: 'tool_calls'))
+        targets.each do |target_agent, final_sse|
+          lookup_tool.executions.clear
+          sent = []
+          responses = [openrouter_response(mixed_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+          stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+            sent << JSON.parse(req.body)
+            responses.shift
+          end
+          result = described_class.new.run(target_agent, 'Свободные окна?', **run_opts)
+          expect(result.error).to be_nil
+          expect(responses).to be_empty
+          expect(lookup_tool.executions).to eq(expected_queries)
+          assistant_calls = sent.last['messages'].find { |m| m['role'] == 'assistant' && m['tool_calls'].present? }['tool_calls']
+          expect(assistant_calls.pluck('id')).to eq(expected_ids)
+        end
+      end
+    end
+
+    it 'binds late explicit index to an open unindexed call with the same ID on DeepSeek and Luna (R11 HIGH 2)' do
+      luna_agent = Captain::Runtime::Agent.new(
+        name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+        tools: [lookup_tool], response_schema: Captain::SuggestionResponseSchema
+      )
+      luna_final_sse = sse_stream(
+        sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }), sse_chunk({}, finish_reason: 'stop')
+      )
+      late_idx_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: 'zero', type: 'function', function: { name: 'search_slots', arguments: '{"query":' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: 'zero', type: 'function', function: { arguments: '"action-zero"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      [[agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]].each do |target_agent, final_sse|
+        lookup_tool.executions.clear
+        sent = []
+        responses = [openrouter_response(late_idx_sse, type: 'text/event-stream'), openrouter_response(final_sse, type: 'text/event-stream')]
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+          sent << JSON.parse(req.body)
+          responses.shift
+        end
+        result = described_class.new.run(
+          target_agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                           callbacks: { answer_delta: [->(_a, _t, _c) {}] }, llm_context: llm_context, account: account, max_turns: 1
+        )
+        expect(result.error).to be_nil
+        expect(responses).to be_empty
+        expect(lookup_tool.executions).to eq([{ query: 'action-zero' }])
+        assistant_calls = sent.last['messages'].find { |m| m['role'] == 'assistant' && m['tool_calls'].present? }['tool_calls']
+        expect(assistant_calls.pluck('id')).to eq(['zero'])
+      end
+    end
+
+    it 'retains conflict rejection when a second bound explicit index reuses the same ID (R11 HIGH 2 guard)' do
+      conflict_sse = sse_stream(
+        sse_chunk({ role: 'assistant', tool_calls: [{ id: 'zero', type: 'function', function: { name: 'search_slots', arguments: '{"query":' } }] }),
+        sse_chunk({ tool_calls: [{ index: 0, id: 'zero', type: 'function', function: { arguments: '"first"}' } }] }),
+        sse_chunk({ tool_calls: [{ index: 1, id: 'zero', type: 'function', function: { name: 'search_slots', arguments: '{"query":"dup"}' } }] }),
+        sse_chunk({}, finish_reason: 'tool_calls')
+      )
+      lookup_tool.executions.clear
+      responses = [
+        openrouter_response(conflict_sse, type: 'text/event-stream'),
+        openrouter_response(sse_tool_submit_stream(valid_reply_hash), type: 'text/event-stream')
+      ]
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+
+      result = described_class.new.run(
+        agent, 'Свободные окна?', context: { state: { source: 'reply_suggestion' } },
+                                  callbacks: { answer_delta: [->(_a, _t, _c) {}] }, llm_context: llm_context, account: account, max_turns: 1
+      )
+      expect(result.error).to be_nil
+      expect(responses).to be_empty
+      expect(lookup_tool.executions).to be_empty
+    end
   end
 end

@@ -14,122 +14,120 @@ module Llm::OpenRouterServerToolsPatch
     private
 
     def handle_chunk_content(chunk)
-      deltas = Llm::OpenRouterServerToolsPatch.stream_tool_deltas(chunk)
-      deltas.is_a?(Array) && deltas.any? ? accumulate_indexed_tool_deltas(deltas) : super
+      (deltas = patch.stream_tool_deltas(chunk)).is_a?(Array) && deltas.any? ? accumulate_indexed_tool_deltas(deltas) : super
     end
 
     def accumulate_indexed_tool_deltas(deltas)
       init_indexed_tool_state! unless @tool_call_order
-      seen = { slots: Set.new, calls: Set.new, reserved: reserved_event_tool_ids(deltas) }
+      seen = { slots: Set.new, calls: Set.new, reserved: reserved_event_tool_call_oids(deltas) }
       deltas.each { |delta| accumulate_indexed_tool_delta(delta, seen) }
     end
 
     def init_indexed_tool_state!
       @tool_calls_by_index = {}
       @provisional_tool_call_ids = Set.new
+      @indexed_tool_call_ids = Set.new
       @tool_call_order = {}
       @next_tool_call_seq = 0
     end
 
-    def reserved_event_tool_ids(deltas) = deltas.filter_map { |d| @tool_calls_by_index[d[:index]]&.id unless d[:index].nil? }.to_set
-
     def accumulate_indexed_tool_delta(delta, seen)
-      existing = duplicate_event_slot?(delta, seen[:slots]) ? nil : resolve_indexed_tool_call(delta, seen[:reserved])
+      existing = duplicate_event_slot?(delta, seen[:slots]) ? nil : resolve_indexed_tool_call(delta, seen)
       existing = nil if existing && seen[:calls].include?(existing.object_id)
       target = existing && continuation_tool_delta?(existing, delta) ? append_indexed_tool_delta(existing, delta) : start_indexed_tool_call(delta)
       seen[:calls] << target.object_id
     end
 
+    def reserved_event_tool_call_oids(deltas) = deltas.filter_map { |d| reserved_delta_oid(d) }.to_set
+    def reserved_delta_oid(delta) = delta[:index].nil? ? nil : indexed_or_unindexed_call(delta, normalized_delta_id(delta))&.object_id
     def duplicate_event_slot?(delta, seen_slots) = (key = delta_event_slot_key(delta)) ? !seen_slots.add?(key) : false
+    def delta_event_slot_key(delta) = delta[:index].nil? ? ((id = normalized_delta_id(delta)) && [:id, id]) : [:index, delta[:index]]
+    def normalized_delta_id(delta) = delta[:id].to_s.strip.presence
+    def indexed_or_unindexed_call(delta, id) = @tool_calls_by_index[delta[:index]] || unindexed_tool_call_for_id(id)
+    def unindexed_tool_call_for_id(id) = id && (tc = @tool_calls[id]) && @indexed_tool_call_ids.exclude?(tc.id) ? tc : nil
+    def available_calls(seen) = @tool_calls.values.select { |tc| available_tool_call?(tc, seen) }
+    def available_tool_call?(tool_call, seen) = seen[:reserved].exclude?(tool_call.object_id) && seen[:calls].exclude?(tool_call.object_id)
+    def provisional?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
+    def patch = Llm::OpenRouterServerToolsPatch
+    def sort_tool_calls! = @tool_calls.replace(@tool_calls.sort_by { |id, _| @tool_call_order[id] || [Float::INFINITY, Float::INFINITY] }.to_h)
 
-    def delta_event_slot_key(delta) = delta[:index].nil? ? ((id = delta[:id].to_s.strip.presence) && [:id, id]) : [:index, delta[:index]]
+    def resolve_indexed_tool_call(delta, seen)
+      id = normalized_delta_id(delta)
+      return indexed_or_unindexed_call(delta, id) unless delta[:index].nil?
+      return blank_id_call(seen) if id.nil?
 
-    def resolve_indexed_tool_call(delta, reserved_ids)
-      return @tool_calls_by_index[delta[:index]] unless delta[:index].nil?
+      existing = @tool_calls[id]
+      return (available_tool_call?(existing, seen) ? existing : nil) if existing
 
-      candidate = resolve_unindexed_tool_call(delta[:id].to_s.strip.presence)
-      candidate if candidate && reserved_ids.exclude?(candidate.id)
+      patch.unique_provisional_slot(available_calls(seen)) { |tc| provisional?(tc) }
     end
 
-    def resolve_unindexed_tool_call(id) = id.nil? ? @tool_calls[@latest_tool_call_id] : (@tool_calls[id] || unique_provisional_tool_call)
-
-    def unique_provisional_tool_call = @provisional_tool_call_ids.size == 1 ? @tool_calls[@provisional_tool_call_ids.first] : nil
-    def provisional_tool_call?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
+    def blank_id_call(seen) = patch.pick_blank_id_slot(available_calls(seen), latest: @tool_calls[@latest_tool_call_id]) { |t| provisional?(t) }
 
     def continuation_tool_delta?(existing, delta)
-      id = delta[:id].to_s.strip.presence
+      id = normalized_delta_id(delta)
       name = delta[:name].to_s.strip.presence
-      (id.nil? || existing.id == id || provisional_tool_call?(existing)) && (name.nil? || existing.name.blank? || existing.name == name)
+      (id.nil? || existing.id == id || provisional?(existing)) && (name.nil? || existing.name.blank? || existing.name == name)
     end
 
     def append_indexed_tool_delta(existing, delta)
       target = update_existing_tool_call(existing, delta)
-      fragment = delta[:arguments]
-      target.arguments << fragment if fragment.is_a?(String) && !fragment.empty?
+      target.arguments << delta[:arguments] if delta[:arguments].is_a?(String) && !delta[:arguments].empty?
       target.thought_signature = delta[:thought_signature] if delta[:thought_signature] && target.thought_signature.nil?
       target
     end
 
     def update_existing_tool_call(existing, delta)
-      provider_id = delta[:id].to_s.strip.presence
-      new_id = provisional_tool_call?(existing) && provider_id ? provider_id : existing.id
+      provider_id = normalized_delta_id(delta)
+      new_id = provisional?(existing) && provider_id ? provider_id : existing.id
       new_name = existing.name.presence || delta[:name].to_s.strip.presence
-      return existing if new_id == existing.id && new_name == existing.name
+      return bind_existing_tool_call_index!(existing, delta[:index]) if new_id == existing.id && new_name == existing.name
 
-      replace_tool_call_entry(existing, id: new_id, name: new_name, index: delta[:index])
+      updated = RubyLLM::ToolCall.new(id: new_id, name: new_name, arguments: existing.arguments, thought_signature: existing.thought_signature)
+      promote_tool_call_key!(existing, updated, old_id: existing.id, new_id: new_id, index: delta[:index])
     end
 
-    def replace_tool_call_entry(existing, id:, name:, index:)
-      updated = RubyLLM::ToolCall.new(id: id, name: name, arguments: existing.arguments, thought_signature: existing.thought_signature)
-      promote_tool_call_key!(existing, updated, old_id: existing.id, new_id: id, index: index)
-      updated
+    def bind_existing_tool_call_index!(tool_call, index)
+      return tool_call if index.nil? || @tool_calls_by_index[index].equal?(tool_call)
+
+      promote_tool_call_key!(tool_call, tool_call, old_id: tool_call.id, new_id: tool_call.id, index: index)
     end
 
     def promote_tool_call_key!(existing, updated, old_id:, new_id:, index:)
-      @provisional_tool_call_ids.delete(old_id) if old_id != new_id
+      rekey_tool_call_ids!(old_id, new_id, index)
       update_tool_call_order!(old_id, new_id, index)
-      @tool_calls.delete(old_id) if old_id != new_id
-      @tool_calls[new_id] = updated
-      sort_tool_calls!
       @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }
-      @tool_calls_by_index[index] = updated unless index.nil?
       @latest_tool_call_id = new_id if @latest_tool_call_id == old_id
+      store_tool_call!(new_id, updated, index)
+    end
+
+    def rekey_tool_call_ids!(old_id, new_id, index)
+      @provisional_tool_call_ids.delete(old_id) if old_id != new_id
+      @tool_calls.delete(old_id) if old_id != new_id
+      @indexed_tool_call_ids << new_id if @indexed_tool_call_ids.delete?(old_id) || !index.nil?
     end
 
     def update_tool_call_order!(old_id, new_id, index)
       prev = @tool_call_order.delete(old_id) || [Float::INFINITY, (@next_tool_call_seq += 1)]
-      rank = index.nil? ? prev.first : [prev.first, tool_call_index_rank(index)].min
-      @tool_call_order[new_id] = [rank, prev.last]
-    end
-
-    def sort_tool_calls! = @tool_calls.replace(@tool_calls.sort_by { |id, _| @tool_call_order[id] || [Float::INFINITY, Float::INFINITY] }.to_h)
-
-    def tool_call_index_rank(index)
-      return Float::INFINITY if index.nil?
-
-      index.is_a?(Integer) ? index : Integer(index.to_s, 10)
-    rescue ArgumentError, TypeError
-      Float::INFINITY
+      @tool_call_order[new_id] = [index.nil? ? prev.first : [prev.first, patch.tool_call_index_rank(index)].min, prev.last]
     end
 
     def start_indexed_tool_call(delta)
-      provider_id = delta[:id].to_s.strip.presence
-      tool_call_id = provider_id || SecureRandom.uuid
-      args = delta[:arguments]
-      tc = RubyLLM::ToolCall.new(
-        id: tool_call_id, name: delta[:name].to_s.strip.presence,
-        arguments: args.is_a?(String) && !args.empty? ? +args : +'', thought_signature: delta[:thought_signature]
-      )
-      register_tool_call!(tool_call_id, tc, index: delta[:index], provisional: provider_id.nil?)
+      id = (provider_id = normalized_delta_id(delta)) || SecureRandom.uuid
+      index = delta[:index]
+      args = +(delta[:arguments].is_a?(String) ? delta[:arguments] : '')
+      tc = RubyLLM::ToolCall.new(id: id, name: delta[:name].to_s.strip.presence, arguments: args, thought_signature: delta[:thought_signature])
+      @provisional_tool_call_ids << id if provider_id.nil?
+      @indexed_tool_call_ids << id unless index.nil?
+      @tool_call_order[id] = [patch.tool_call_index_rank(index), (@next_tool_call_seq += 1)]
+      @latest_tool_call_id = id
+      store_tool_call!(id, tc, index)
     end
 
-    def register_tool_call!(tool_call_id, tool_call, index:, provisional:)
-      @provisional_tool_call_ids << tool_call_id if provisional
-      @tool_call_order[tool_call_id] = [tool_call_index_rank(index), (@next_tool_call_seq += 1)]
-      @tool_calls[tool_call_id] = tool_call
+    def store_tool_call!(id, tool_call, index)
+      @tool_calls[id] = tool_call
       sort_tool_calls!
       @tool_calls_by_index[index] = tool_call unless index.nil?
-      @latest_tool_call_id = tool_call_id
       tool_call
     end
   end
@@ -144,6 +142,27 @@ module Llm::OpenRouterServerToolsPatch
     return nil unless chunk.instance_variable_defined?(STREAM_TOOL_DELTAS_IVAR)
 
     chunk.instance_variable_get(STREAM_TOOL_DELTAS_IVAR)
+  end
+
+  def self.pick_blank_id_slot(available, latest:, &)
+    return nil if available.empty?
+    return latest if latest && available.any? { |slot| slot.equal?(latest) }
+    return available.first if available.size == 1
+
+    unique_provisional_slot(available, &)
+  end
+
+  def self.unique_provisional_slot(available, &)
+    candidates = available.select(&)
+    candidates.first if candidates.size == 1
+  end
+
+  def self.tool_call_index_rank(index)
+    return Float::INFINITY if index.nil?
+
+    index.is_a?(Integer) ? index : Integer(index.to_s, 10)
+  rescue ArgumentError, TypeError
+    Float::INFINITY
   end
 
   def self.stream_chunk_status(chunk)
@@ -298,10 +317,17 @@ module Llm::OpenRouterServerToolsPatch
     entries = Array(raw_calls).grep(Hash)
     slots = meta[:stream_tool_calls]
     active_by_index = meta[:stream_tool_calls_by_index]
-    reserved = entries.filter_map { |entry| active_by_index[entry['index']]&.object_id unless entry['index'].nil? }.to_set
-    seen = { keys: Set.new, slots: Set.new, reserved: reserved }
+    seen = { keys: Set.new, slots: Set.new, reserved: reserved_stream_tool_oids(entries, slots, active_by_index) }
 
     entries.each { |entry| record_stream_tool_entry!(slots, active_by_index, seen, entry) }
+  end
+
+  def reserved_stream_tool_oids(entries, slots, active_by_index)
+    entries.filter_map do |entry|
+      next if entry['index'].nil?
+
+      (active_by_index[entry['index']] || unindexed_stream_slot_for_id(slots, entry['id'].to_s.strip.presence))&.object_id
+    end.to_set
   end
 
   def record_stream_tool_entry!(slots, active_by_index, seen, entry)
@@ -329,8 +355,11 @@ module Llm::OpenRouterServerToolsPatch
 
   def resolve_stream_tool_slot(slots, active_by_index, seen, attrs)
     index = attrs[:index]
-    current = find_stream_tool_slot(slots, active_by_index, seen[:reserved], attrs)
-    return current if current && seen[:slots].exclude?(current.object_id) && reuse_stream_tool_slot?(current, attrs)
+    current = find_stream_tool_slot(slots, active_by_index, seen, attrs)
+    if current && seen[:slots].exclude?(current.object_id) && reuse_stream_tool_slot?(current, attrs)
+      bind_stream_tool_index!(current, active_by_index, index)
+      return current
+    end
 
     slot = { index: index, id: carried_stream_tool_id(current, attrs), name: carried_stream_tool_name(current, attrs) }
     slots << slot
@@ -338,23 +367,45 @@ module Llm::OpenRouterServerToolsPatch
     slot
   end
 
-  def find_stream_tool_slot(slots, active_by_index, reserved, attrs)
-    return active_by_index[attrs[:index]] unless attrs[:index].nil?
+  def bind_stream_tool_index!(slot, active_by_index, index)
+    return if index.nil?
 
-    slot = unindexed_stream_tool_slot(slots, attrs[:id])
-    slot if slot && reserved.exclude?(slot.object_id)
+    slot[:index] = index if slot[:index].nil?
+    active_by_index[index] = slot
   end
 
-  def unindexed_stream_tool_slot(slots, id)
-    return slots.last if id.blank?
+  def find_stream_tool_slot(slots, active_by_index, seen, attrs)
+    return active_by_index[attrs[:index]] || unindexed_stream_slot_for_id(slots, attrs[:id]) unless attrs[:index].nil?
 
-    slots.reverse_each.find { |slot| slot[:id] == id } || unique_provisional_stream_slot(slots)
+    unindexed_stream_tool_slot(slots, seen, attrs[:id])
   end
 
-  def unique_provisional_stream_slot(slots)
-    provisional = slots.select { |slot| slot[:id].blank? }
-    provisional.first if provisional.size == 1
+  def unindexed_stream_slot_for_id(slots, id)
+    return nil if id.blank?
+
+    candidates = slots.select { |slot| slot[:id] == id && slot[:index].nil? }
+    candidates.first if candidates.size == 1
   end
+
+  def unindexed_stream_tool_slot(slots, seen, id)
+    return blank_id_stream_tool_slot(slots, seen) if id.blank?
+
+    existing = slots.reverse_each.find { |slot| slot[:id] == id }
+    return available_stream_slot?(existing, seen) ? existing : nil if existing
+
+    unique_provisional_stream_slot(slots, seen)
+  end
+
+  def blank_id_stream_tool_slot(slots, seen)
+    Llm::OpenRouterServerToolsPatch.pick_blank_id_slot(available_stream_slots(slots, seen), latest: slots.last) { |slot| slot[:id].blank? }
+  end
+
+  def unique_provisional_stream_slot(slots, seen)
+    Llm::OpenRouterServerToolsPatch.unique_provisional_slot(available_stream_slots(slots, seen)) { |slot| slot[:id].blank? }
+  end
+
+  def available_stream_slots(slots, seen) = slots.select { |slot| available_stream_slot?(slot, seen) }
+  def available_stream_slot?(slot, seen) = seen[:reserved].exclude?(slot.object_id) && seen[:slots].exclude?(slot.object_id)
 
   def reuse_stream_tool_slot?(current, attrs)
     current && !attrs[:force_new] && !new_stream_tool_slot?(current, attrs)

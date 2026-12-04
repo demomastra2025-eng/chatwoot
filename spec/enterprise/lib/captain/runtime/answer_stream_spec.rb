@@ -191,5 +191,88 @@ RSpec.describe Captain::Runtime::AnswerStream do
       consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
       expect(calls).to be_empty
     end
+
+    it 'excludes reserved and seen slots before matching unindexed deltas in ToolTracker (R11 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      open_three = [0, 2, 10].map { |i| { index: i, id: '', name: 'create_task', arguments: '{"title":' } }
+      fin_three = [
+        { index: 0, id: 'zero', name: nil, arguments: '"a0"}' },
+        { index: 2, id: 'two', name: nil, arguments: '"a2"}' },
+        { index: nil, id: 'ten', name: nil, arguments: '"a10"}' }
+      ]
+      fin_three.permutation.each do |order|
+        tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+        suppressed = false
+        tracker.extract_piece(delta_chunk.call(open_three), on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+        expect(suppressed).to be(false)
+        expect(tracker.instance_variable_get(:@id_by_key).values).to contain_exactly('zero', 'two', 'ten')
+      end
+
+      # Blank-ID continuation + newly opened index: 2 in the same batch across all 6 permutations
+      open_two = [0, 1].map { |i| { index: i, id: '', name: 'create_task', arguments: '{"title":' } }
+      mixed = [
+        { index: 0, id: 'zero', name: nil, arguments: '"a0"}' },
+        { index: 2, id: '', name: 'create_task', arguments: '{"title":"a2"}' },
+        { index: nil, id: '', name: nil, arguments: '"a1"}' }
+      ]
+      mixed.permutation.each do |order|
+        tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+        suppressed = false
+        tracker.extract_piece(delta_chunk.call(open_two), on_suppress: -> { suppressed = true })
+        tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+        expect(suppressed).to be(false)
+        expect(tracker.instance_variable_get(:@id_by_key).size).to eq(3)
+      end
+    end
+
+    it 'binds late explicit index to an open unindexed call with the same ID while keeping conflict suppression (R11 HIGH 2)' do
+      status_chunk = lambda do |deltas: nil, finish_reasons: []|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas) if deltas
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_CHUNK_STATUS_IVAR,
+                                    { finish_reasons: finish_reasons, refusal: nil })
+        chunk
+      end
+
+      calls = []
+      wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+      consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+      consume.call(status_chunk.call(deltas: [{ index: nil, id: 'zero', name: 'submit_final_response', arguments: '{"response":"Hi' }]))
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: 'zero', name: nil, arguments: ' there' }]))
+      consume.call(status_chunk.call(deltas: [{ index: 0, id: nil, name: nil, arguments: '"}' }]))
+      consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+      expect(calls.join).to eq('{"response":"Hi there"}')
+
+      conflict_batches = [
+        [
+          [{ index: 0, id: 'zero', name: 'submit_final_response', arguments: '{"response":"A"}' }],
+          [{ index: 1, id: 'zero', name: 'submit_final_response', arguments: '{"response":"B"}' }]
+        ],
+        [
+          [{ index: nil, id: 'zero', name: 'submit_final_response', arguments: '{"response":"A' }],
+          [{ index: 0, id: 'zero', name: nil, arguments: '"}' }],
+          [{ index: 1, id: 'zero', name: 'submit_final_response', arguments: '{"response":"B"}' }]
+        ],
+        [
+          [
+            { index: nil, id: 'zero', name: 'submit_final_response', arguments: '{"response":"A"}' },
+            { index: 0, id: 'zero', name: 'submit_final_response', arguments: '{"response":"B"}' }
+          ]
+        ]
+      ]
+      conflict_batches.each do |batches|
+        calls = []
+        consume = described_class.consumer('Диана', wrapper, tool_transport: true)
+        batches.each { |batch| consume.call(status_chunk.call(deltas: batch)) }
+        consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
+        expect(calls).to be_empty
+      end
+    end
   end
 end
