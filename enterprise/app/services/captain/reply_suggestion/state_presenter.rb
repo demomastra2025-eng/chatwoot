@@ -12,14 +12,35 @@ class Captain::ReplySuggestion::StatePresenter
       conversation = Conversation.find_by(id: record['conversation_id'])
       return false unless conversation
 
-      customer_messages(conversation).exists?(['messages.id > ?', based_on])
+      auth = record_authorization(record, conversation)
+      return false if auth.nil?
+
+      customer_messages(conversation, **auth).exists?(['messages.id > ?', based_on])
     end
 
-    # The public messages of the customer over the whole person: every conversation of the communication thread, as the history
-    # of the suggestion reads them (Captain::Conversation::ControlService.messages_scope, see HistoryBuilder). A message that came
-    # to another channel of the same person also makes a suggestion stale and moves the message it is based on.
-    def customer_messages(conversation)
-      Captain::Conversation::ControlService.messages_scope(conversation).where(message_type: :incoming, private: false)
+    # The public messages of the customer over the whole person: every conversation of the communication thread visible to the
+    # requesting operator (see BackgroundDraft.visible_messages_scope / HistoryBuilder). A message that came to another accessible
+    # channel of the same person also makes a suggestion stale and moves the message it is based on.
+    def customer_messages(conversation, user: nil, account_user: nil, require_user_authorization: false)
+      Captain::ReplySuggestion::BackgroundDraft.visible_messages_scope(
+        conversation, user: user, account_user: account_user, require_user_authorization: require_user_authorization
+      ).where(message_type: :incoming, private: false)
+    end
+
+    private
+
+    def record_authorization(record, conversation)
+      return {} if record['user_id'].blank?
+
+      user = User.find_by(id: record['user_id'])
+      return nil unless user
+
+      { user: user, account_user: matching_current_account_user(user, conversation), require_user_authorization: true }
+    end
+
+    def matching_current_account_user(user, conversation)
+      current_au = Current.account_user
+      current_au if current_au&.user_id == user.id && current_au.account_id == conversation.account_id
     end
   end
 

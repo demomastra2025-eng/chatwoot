@@ -537,5 +537,37 @@ RSpec.describe Captain::ReplySuggestion::StartService do
     body = service.perform.body
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(body[:suggestion_request_id])
     expect(record['last_message_id']).to eq(visible.id)
+    expect(record['based_on_message_id']).to eq(visible.id)
+    expect(body[:stale]).to be(false)
+  end
+
+  it 'keeps prefetched draft cached: true and stale: false when a newer hidden incoming exists in an inaccessible linked inbox' do
+    account.update!(shadow_training_settings: { mode: 'custom', percentage: 100 })
+    restricted_inbox = create(:inbox, account: account)
+    InboxMember.find_or_create_by!(user: agent, inbox: inbox)
+    InboxMember.where(user: agent, inbox: restricted_inbox).delete_all
+    restricted_conv = create(:conversation, account: account, inbox: restricted_inbox, contact: conversation.contact)
+    thread = create(:communication_thread, account: account, contact: conversation.contact)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+    create(:communication_thread_conversation, communication_thread: thread, conversation: restricted_conv)
+    conversation.association(:communication_thread_conversation).reset
+    conversation.association(:communication_thread).reset
+
+    visible = create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming, content: 'Видимый вопрос')
+    create(:message, account: account, inbox: restricted_inbox, conversation: restricted_conv, message_type: :incoming, content: 'Скрытый вопрос')
+
+    prefetched = service.perform(background: true, inbound_message: visible)
+    store = Captain::ReplySuggestion::RequestStore
+    bg_record = store.fetch_raw(prefetched.body[:suggestion_request_id])
+    finished = store.finish!(bg_record, status: 'draft', result: { 'message' => 'Черновик по видимому', 'pending_actions' => [] })
+    Captain::ReplySuggestion::RequestLocks.release!(bg_record)
+    Captain::ReplySuggestion::BackgroundDraft.store(
+      finished, calendar: finished['calendar_stamp'], last_message_id: visible.id, history_stamp: finished['history_stamp'], user: agent
+    )
+
+    manual = service.perform
+    expect(manual.body).to include(status: 'draft', cached: true, stale: false)
+    presented = Captain::ReplySuggestion::StatePresenter.new(store.fetch_raw(manual.body[:suggestion_request_id])).as_json
+    expect(presented).to include(stale: false)
   end
 end

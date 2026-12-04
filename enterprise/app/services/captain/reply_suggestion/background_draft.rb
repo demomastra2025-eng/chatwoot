@@ -24,8 +24,6 @@ class Captain::ReplySuggestion::BackgroundDraft
   end
 
   def self.visible_messages_scope(conversation, user: nil, account_user: nil, require_user_authorization: false)
-    return conversation.messages.where(account_id: conversation.account_id) unless conversation.communication_thread
-
     effective_user = user || Current.user
     return Captain::Conversation::ControlService.messages_scope(conversation) unless effective_user.present? || require_user_authorization
 
@@ -34,7 +32,6 @@ class Captain::ReplySuggestion::BackgroundDraft
     )
     permitted_ids.empty? ? Message.none : Message.where(account_id: conversation.account_id, conversation_id: permitted_ids)
   end
-  private_class_method :visible_messages_scope
 
   STAMP_TIME_EXPR = "to_char(MAX(updated_at), 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS max_updated_at"
 
@@ -148,7 +145,10 @@ class Captain::ReplySuggestion::BackgroundDraft
   end
 
   def self.history_fresh?(cached, conversation, user: nil)
-    effective_user = user || resolve_user(cached.dig('record', 'user_id'))
+    record_user_id = cached.dig('record', 'user_id')
+    effective_user = user || resolve_user(record_user_id)
+    return false if record_user_id.present? && effective_user.nil?
+
     snapshot = history_snapshot(conversation, user: effective_user, require_user_authorization: effective_user.present?)
     return false unless snapshot[:max_id] == cached['last_message_id']
     return snapshot[:mutated_count].zero? unless cached.key?('history_stamp')

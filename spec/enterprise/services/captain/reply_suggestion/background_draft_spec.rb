@@ -307,4 +307,23 @@ RSpec.describe Captain::ReplySuggestion::BackgroundDraft do
     expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).not_to include(secret.id)
     expect(described_class.fresh(conversation, user.id)).to include('id' => record['id'])
   end
+
+  it 'enforces operator authorization on a standalone non-linked conversation when access is revoked' do
+    expect(conversation.communication_thread).to be_nil
+    empty_conv = create(:conversation, account: account)
+    empty_stamp = described_class.history_stamp(empty_conv)
+
+    InboxMember.where(user: user, inbox: conversation.inbox).delete_all
+    history = Captain::ReplySuggestion::HistoryBuilder.new(
+      account: account, conversation: conversation, user: user, require_user_authorization: true
+    ).perform
+
+    expect(history).to eq([{ role: 'user', content: Captain::ReplySuggestion::HistoryBuilder::FALLBACK_USER_PROMPT }])
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true)).to be_empty
+    expect(described_class.history_stamp(conversation, user: user, require_user_authorization: true)).to eq(empty_stamp)
+
+    InboxMember.find_or_create_by!(user: user, inbox: conversation.inbox)
+    expect(described_class.messages(conversation, user: user, require_user_authorization: true).pluck(:id)).to eq([incoming.id])
+    expect(described_class.history_stamp(conversation, user: user, require_user_authorization: true)).not_to eq(empty_stamp)
+  end
 end

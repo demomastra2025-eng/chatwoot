@@ -150,4 +150,14 @@ RSpec.describe JsonSchemaValidator, type: :validator do
                                           })
     end
   end
+
+  context 'with non-hash root values' do
+    it 'adds a base type error instead of raising NoMethodError' do
+      [nil, ['a'], 'plain', 42].each do |raw_value|
+        model = TestModelForJSONValidation.new(raw_value)
+        expect(model.valid?).to be false
+        expect(model.errors.messages).to eq({ base: ['must be of type hash'] })
+      end
+    end
+  end
 end

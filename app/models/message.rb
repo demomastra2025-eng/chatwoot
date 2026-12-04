@@ -281,7 +281,7 @@ class Message < ApplicationRecord
     return JsonStoreCoder.sanitize(value) if value.is_a?(Hash)
     return unless value.is_a?(String)
 
-    parsed = JSON.parse(value, max_nesting: 2048)
+    parsed = JSON.parse(value, max_nesting: JsonStoreCoder::MAX_NESTING)
     JsonStoreCoder.sanitize(parsed) if parsed.is_a?(Hash)
   rescue JSON::ParserError
     nil
@@ -348,7 +348,7 @@ class Message < ApplicationRecord
   validates_with ContentAttributeValidator
   validates_with JsonSchemaValidator,
                  schema: TEMPLATE_PARAMS_SCHEMA,
-                 attribute_resolver: ->(record) { record.additional_attributes }
+                 attribute_resolver: ->(record) { Message.attributes_hash(record.additional_attributes) }
 
   validates :content_type, presence: true
   validates :content, length: { maximum: 150_000 }
@@ -390,17 +390,19 @@ class Message < ApplicationRecord
   # ActiveRecord::Store defaults to JSON.load, which raises TypeError when PostgreSQL json
   # columns hold raw JSON objects/arrays instead of JSON-encoded strings.
   module JsonStoreCoder
+    MAX_NESTING = 2048
+
     module_function
 
     def dump(obj)
-      JSON.generate(sanitize(obj))
+      JSON.generate(sanitize(obj), max_nesting: MAX_NESTING)
     end
 
     def load(value)
       parsed = case value
                when Hash then value
                when String
-                 value.present? ? JSON.parse(value, max_nesting: 2048) : {}
+                 value.present? ? JSON.parse(value, max_nesting: MAX_NESTING) : {}
                else
                  {}
                end

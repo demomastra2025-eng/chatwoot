@@ -189,10 +189,12 @@ class Captain::ReplySuggestion::StartService
     ).reorder(created_at: :desc, id: :desc).first
   end
 
-  # The latest customer message across the thread (see StatePresenter.stale?).
+  # The latest visible customer message across the thread (see StatePresenter.stale?).
   def based_on_message_id
     return @inbound_message.id if @inbound_message
 
-    Captain::ReplySuggestion::StatePresenter.customer_messages(conversation).maximum(:id)
+    Captain::ReplySuggestion::StatePresenter.customer_messages(
+      conversation, user: user, account_user: Current.account_user, require_user_authorization: true
+    ).maximum(:id)
   end
 end

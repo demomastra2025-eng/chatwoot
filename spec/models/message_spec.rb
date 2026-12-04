@@ -2652,5 +2652,37 @@ RSpec.describe Message do
         expect(reloaded.external_additional_attributes).to be_a(Hash)
       end
     end
+
+    it 'saves delivered marketing webhook without JSON::NestingError when content_attributes has 112 nesting levels' do
+      acc = create(:account)
+      wa_channel = create(:channel_whatsapp, account: acc, provider: 'whatsapp_cloud',
+                                             validate_provider_config: false, sync_templates: false, message_templates: [])
+      contact = create(:contact, account: acc)
+      wa_conv = create(:conversation, account: acc, inbox: wa_channel.inbox, contact: contact)
+      nested_tree = (1..112).reduce('leaf') { |inner, _| { 'lvl' => inner } }
+      nested_json = JSON.generate({ 'deep' => nested_tree }, max_nesting: false)
+      conn = ActiveRecord::Base.connection
+
+      wamid = 'wamid.nested.112'
+      msg = create(:message, account: acc, inbox: wa_channel.inbox, conversation: wa_conv, message_type: :outgoing,
+                             content: 'Nested 112', source_id: wamid)
+      conn.execute("UPDATE messages SET content_attributes = #{conn.quote(nested_json.to_json)}::json WHERE id = #{msg.id}")
+
+      webhook_params = {
+        entry: [{ changes: [{ 'value' => { statuses: [{
+          id: wamid, status: 'delivered', timestamp: '1700000100',
+          pricing: { billable: true, category: 'marketing', pricing_model: 'CBP' }
+        }] } }] }]
+      }.with_indifferent_access
+      Whatsapp::IncomingMessageWhatsappCloudService.new(inbox: wa_channel.inbox, params: webhook_params).perform
+
+      reloaded = described_class.find(msg.id)
+      expect(reloaded.status).to eq('delivered')
+      expect(reloaded.content_attributes.dig('whatsapp_delivery', 'pricing', 'category')).to eq('marketing')
+      expect(reloaded.content_attributes['deep']).to eq(nested_tree)
+      expect(described_class::JsonStoreCoder.load(described_class::JsonStoreCoder.dump({ 'deep' => nested_tree }))).to eq(
+        'deep' => nested_tree
+      )
+    end
   end
 end

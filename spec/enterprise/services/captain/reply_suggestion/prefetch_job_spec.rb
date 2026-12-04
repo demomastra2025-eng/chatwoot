@@ -168,4 +168,16 @@ RSpec.describe Captain::ReplySuggestion::PrefetchJob do
 
     described_class.perform_now(message.id)
   end
+
+  it 'does not prefetch or register a draft when assignee access to a standalone conversation is revoked' do
+    expect(conversation.communication_thread).to be_nil
+    message = incoming
+    InboxMember.where(user: user, inbox: conversation.inbox).delete_all
+
+    expect(Captain::ShadowTraining::Decider).not_to receive(:substantive?)
+    expect(Captain::ReplySuggestion::StartService).not_to receive(:new)
+
+    described_class.perform_now(message.id)
+    expect(message.reload.shadow_training_prefetch_request_id).to be_nil
+  end
 end
