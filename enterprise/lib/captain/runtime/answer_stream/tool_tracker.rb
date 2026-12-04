@@ -6,6 +6,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @final_by_key = {}
     @id_by_key = {}
     @name_by_key = {}
+    @args_by_key = {}
     @key_by_index = {}
     @index_by_key = {}
     @final_keys = Set.new
@@ -19,7 +20,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def clear_last_key! = (@last_key = nil)
 
   def extract_piece(chunk, on_suppress:)
-    deltas = Llm::OpenRouterServerToolsPatch.stream_tool_deltas(chunk)
+    deltas = patch.stream_tool_deltas(chunk)
     return deltas_piece(deltas, on_suppress) if deltas.is_a?(Array) && deltas.any?
 
     tool_calls = read_attr(chunk, :tool_calls)
@@ -31,16 +32,27 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def deltas_piece(deltas, on_suppress)
     @any_tool_seen = true
     reserved = reserved_delta_keys(deltas)
-    seen = Set.new
-    join_fragments(deltas.filter_map { |delta| delta_fragment(delta, seen, reserved, on_suppress) })
+    seen = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed] }
+    join_fragments(deltas.each_with_index.filter_map do |delta, pos|
+      delta_fragment(delta, seen.merge(own_reserved: reserved[:by_pos][pos]), on_suppress)
+    end)
   end
 
   def reserved_delta_keys(deltas)
-    Llm::OpenRouterServerToolsPatch.reserve_event_tool_slots(
+    patch.reserve_event_tool_slots(
       deltas,
       by_index: ->(idx, id) { @key_by_index[idx] || unindexed_key_for_id(id) },
-      by_id: ->(id) { latest_key_for_id(id) }
+      by_id: ->(id) { latest_key_for_id(id) },
+      by_name: ->(info, res) { unique_named_key(info, res) }
     )
+  end
+
+  def unique_named_key(info, res)
+    return nil if info[:id] && @id_by_key.value?(info[:id])
+
+    patch.unique_named_slot(@id_by_key.keys, info, res) do |key|
+      { ref: key, name: @name_by_key[key], arguments: @args_by_key[key], indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil? }
+    end
   end
 
   def calls_piece(calls, on_suppress)
@@ -48,57 +60,59 @@ class Captain::Runtime::AnswerStream::ToolTracker
     join_fragments(calls.filter_map { |map_key, tc| tool_call_fragment(map_key, tc, on_suppress) })
   end
 
-  def delta_fragment(delta, seen, reserved, on_suppress)
+  def delta_fragment(delta, seen, on_suppress)
     id = normalized_token(delta[:id])
     name = normalized_token(delta[:name])
-    key = resolve_delta_key(delta[:index], id, name, seen, reserved)
-    on_suppress.call if !key.nil? && !seen.add?(key)
-    apply_fragment(key, name: name, id: id, args: delta[:arguments], on_suppress: on_suppress)
+    args = delta[:arguments]
+    key = resolve_delta_key(delta[:index], id, name, args, seen)
+    on_suppress.call if !key.nil? && !seen[:touched].add?(key)
+    apply_fragment(key, name: name, id: id, args: args, on_suppress: on_suppress)
   end
 
-  def resolve_delta_key(index, id, name, seen, reserved)
-    return resolve_indexed_delta_key(index, id, name, seen, reserved) unless index.nil?
-    return resolve_blank_id_key(name, seen, reserved) if id.nil?
+  def resolve_delta_key(index, id, name, args, seen)
+    return resolve_indexed_delta_key(index, id, name, args, seen) unless index.nil?
+    return resolve_blank_id_key(name, args, seen) if id.nil?
 
-    resolve_unindexed_id_key(id, name, seen, reserved)
+    resolve_unindexed_id_key(id, name, args, seen)
   end
 
-  def resolve_indexed_delta_key(index, id, name, seen, reserved)
-    existing = @key_by_index[index] || unindexed_key_for_id(id) || unindexed_key_for_new_index(id, name, seen, reserved)
-    if existing && seen.exclude?(existing) && !switched_name?(existing, name) && !distinct_id?(existing, id)
+  def resolve_indexed_delta_key(index, id, name, args, seen)
+    existing = @key_by_index[index] || unindexed_key_for_id(id) || unindexed_key_for_new_index(id, name, args, seen)
+    if existing && seen[:touched].exclude?(existing) && !switched_name?(existing, name) && !distinct_id?(existing, id)
       return bind_index_to_key!(index, existing)
     end
 
     bind_index_to_key!(index, next_slot_key!)
   end
 
-  def unindexed_key_for_new_index(id, name, seen, reserved)
+  def unindexed_key_for_new_index(id, name, args, seen)
     return nil if id && @id_by_key.value?(id)
 
-    Llm::OpenRouterServerToolsPatch.unique_provisional_slot(available_keys(seen, reserved)) do |key|
-      !@index_by_key.key?(key) && (id.nil? || @id_by_key[key].nil?) && !switched_name?(key, name)
+    patch.unique_provisional_slot(available_keys(seen, name)) do |key|
+      !@index_by_key.key?(key) && (id.nil? || @id_by_key[key].nil?) &&
+        patch.continuable_for_new_index?(@args_by_key[key], args, provisional: @id_by_key[key].nil?, incoming_id: id)
     end
   end
 
-  def resolve_unindexed_id_key(id, name, seen, reserved)
+  def resolve_unindexed_id_key(id, name, args, seen)
     existing = latest_key_for_id(id)
     if existing
-      return existing if available_known_id_key?(existing, seen, reserved) && !switched_name?(existing, name)
+      return existing if patch.known_id_available?(existing, seen) && !switched_name?(existing, name)
 
       return next_slot_key!
     end
 
-    unique_provisional_key(name, seen, reserved) || next_slot_key!
+    unique_provisional_key(name, args, seen) || next_slot_key!
   end
 
-  def resolve_blank_id_key(name, seen, reserved)
-    candidates = available_keys(seen, reserved).reject { |key| switched_name?(key, name) }
-    Llm::OpenRouterServerToolsPatch.pick_blank_id_slot(candidates, latest: @last_key) { |key| @id_by_key[key].nil? } || next_slot_key!
+  def resolve_blank_id_key(name, args, seen)
+    candidates = available_keys(seen, name).select { patch.continuable_slot_args?(@args_by_key[it], args) }
+    patch.pick_blank_id_slot(candidates, latest: @last_key) { |key| @id_by_key[key].nil? } || next_slot_key!
   end
 
-  def unique_provisional_key(name, seen, reserved)
-    Llm::OpenRouterServerToolsPatch.unique_provisional_slot(available_keys(seen, reserved)) do |key|
-      @id_by_key[key].nil? && !switched_name?(key, name)
+  def unique_provisional_key(name, args, seen)
+    patch.unique_provisional_slot(available_keys(seen, name)) do |key|
+      @id_by_key[key].nil? && patch.continuable_slot_args?(@args_by_key[key], args)
     end
   end
 
@@ -115,13 +129,13 @@ class Captain::Runtime::AnswerStream::ToolTracker
     key
   end
 
+  def patch = Llm::OpenRouterServerToolsPatch
   def latest_key_for_id(id) = @id_by_key.keys.reverse_each.find { |key| @id_by_key[key] == id }
-  def available_keys(seen, reserved) = @id_by_key.each_key.select { |key| seen.exclude?(key) && reserved[:exact].exclude?(key) }
-  def available_known_id_key?(key, seen, reserved) = seen.exclude?(key) && reserved[:indexed].exclude?(key)
+  def available_keys(seen, name = nil) = @id_by_key.each_key.select { |key| patch.compatible_slot?(key, @name_by_key[key], seen, name) }
   def distinct_id?(key, id) = !id.nil? && !@id_by_key[key].nil? && @id_by_key[key] != id
-  def normalized_token(value) = Llm::OpenRouterServerToolsPatch.normalized_tool_token(value)
+  def normalized_token(value) = patch.normalized_tool_token(value)
   def next_slot_key! = [:slot, (@slot_seq += 1)]
-  def switched_name?(key, name) = !Llm::OpenRouterServerToolsPatch.compatible_tool_name?(@name_by_key[key], name)
+  def switched_name?(key, name) = !patch.compatible_tool_name?(@name_by_key[key], name)
 
   def tool_call_fragment(map_key, tool_call, on_suppress)
     id = normalized_token(read_attr(tool_call, :id))
@@ -130,15 +144,21 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def apply_fragment(key, name:, id:, args:, on_suppress:)
-    unless @id_by_key.key?(key)
-      @id_by_key[key] = nil
-      @last_key = key
-    end
+    init_slot_key!(key)
+    @args_by_key[key] << args if non_empty_string?(args)
     norm_name = normalized_token(name)
     bind_tool_id!(key, id, on_suppress)
     record_tool_name!(key, norm_name, on_suppress) if norm_name
     on_suppress.call if @final_keys.any? && @id_by_key.size > 1
     @final_by_key[key] && non_empty_string?(args) ? args : nil
+  end
+
+  def init_slot_key!(key)
+    return if @id_by_key.key?(key)
+
+    @id_by_key[key] = nil
+    @args_by_key[key] = +''
+    @last_key = key
   end
 
   def record_tool_name!(key, name, on_suppress)

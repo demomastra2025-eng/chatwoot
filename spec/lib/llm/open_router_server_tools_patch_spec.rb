@@ -356,5 +356,71 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect(described_class.provider_stop_info(conflict_msg)[:tool_calls].pluck(:id)).to eq(%w[call_task call_task])
       expect(Llm::StructuredOutputTool.batch_violation_error(conflict_msg)).to eq(Llm::StructuredOutputTool::DUPLICATE_ID_BATCH_ERROR)
     end
+
+    it 'reserves unique normalized tool-name matches before anonymous tails in the same SSE event (R13 HIGH 1)' do
+      open_known = [
+        { 'id' => 'call_task', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } },
+        { 'id' => 'call_search', 'function' => { 'name' => 'search_slots', 'arguments' => '{"query":' } }
+      ]
+      [0, 1, nil].each do |new_idx|
+        follow = [
+          { 'function' => { 'arguments' => '"Fix"}' } },
+          { 'index' => new_idx, 'function' => { 'name' => ' search_slots ', 'arguments' => '"10:00"}' } }.compact
+        ]
+        follow.permutation.each do |order|
+          msg = run_stream_events([sse_tool_event(open_known), sse_tool_event(order, finish_reason: 'tool_calls')])
+          expect(msg.tool_calls.keys).to contain_exactly('call_task', 'call_search')
+          expect(msg.tool_calls['call_task'].arguments).to eq({ 'title' => 'Fix' })
+          expect(msg.tool_calls['call_search'].arguments).to eq({ 'query' => '10:00' })
+          expect(described_class.provider_stop_info(msg)[:tool_calls]).to contain_exactly(
+            { id: 'call_task', name: 'create_task' }, { id: 'call_search', name: 'search_slots' }
+          )
+        end
+      end
+
+      open_prov = [
+        { 'id' => '', 'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } },
+        { 'id' => '', 'function' => { 'name' => 'search_slots', 'arguments' => '{"query":' } }
+      ]
+      prov_follow = [
+        { 'id' => 'call_task', 'function' => { 'arguments' => '"Fix"}' } },
+        { 'id' => 'call_search', 'function' => { 'name' => 'search_slots', 'arguments' => '"10:00"}' } }
+      ]
+      prov_follow.permutation.each do |order|
+        msg = run_stream_events([sse_tool_event(open_prov), sse_tool_event(order, finish_reason: 'tool_calls')])
+        expect(msg.tool_calls.keys).to contain_exactly('call_task', 'call_search')
+        expect(msg.tool_calls['call_task'].arguments).to eq({ 'title' => 'Fix' })
+        expect(msg.tool_calls['call_search'].arguments).to eq({ 'query' => '10:00' })
+      end
+    end
+
+    it 'opens a new slot when a new index starts a second call after a completed unindexed JSON call (R13 HIGH 2)' do
+      [0, 1].each do |new_idx|
+        msg = run_stream_events([
+                                  sse_tool_event([{ 'id' => 'task_a',
+                                                    'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                  sse_tool_event([{ 'index' => new_idx, 'id' => '',
+                                                    'function' => { 'name' => 'create_task', 'arguments' => '{"title":' } }]),
+                                  sse_tool_event([{ 'index' => new_idx, 'id' => 'task_b', 'function' => { 'arguments' => '"action-one"}' } }],
+                                                 finish_reason: 'tool_calls')
+                                ])
+        expect(msg.tool_calls.keys).to contain_exactly('task_a', 'task_b')
+        expect(msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
+        expect(msg.tool_calls['task_b'].arguments).to eq({ 'title' => 'action-one' })
+        expect(described_class.provider_stop_info(msg)[:tool_calls]).to contain_exactly(
+          { id: 'task_a', name: 'create_task' }, { id: 'task_b', name: 'create_task' }
+        )
+      end
+
+      # Provisional slot with completed JSON still accepts late ID + index when incoming arguments are blank
+      late_id_msg = run_stream_events([
+                                        sse_tool_event([{ 'id' => '',
+                                                          'function' => { 'name' => 'create_task', 'arguments' => '{"title":"action-zero"}' } }]),
+                                        sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '' } }],
+                                                       finish_reason: 'tool_calls')
+                                      ])
+      expect(late_id_msg.tool_calls.keys).to eq(['task_a'])
+      expect(late_id_msg.tool_calls['task_a'].arguments).to eq({ 'title' => 'action-zero' })
+    end
   end
 end

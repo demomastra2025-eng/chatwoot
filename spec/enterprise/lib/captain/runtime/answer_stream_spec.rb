@@ -348,5 +348,55 @@ RSpec.describe Captain::Runtime::AnswerStream do
       conflict_consume.call(status_chunk.call(finish_reasons: ['tool_calls']))
       expect(conflict_calls).to be_empty
     end
+
+    it 'reserves unique named tails before anonymous fragments in ToolTracker (R13 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      cases = [
+        [[{ index: nil, id: 'call_task', name: 'create_task', arguments: '{"title":' },
+          { index: nil, id: 'call_search', name: 'search_slots', arguments: '{"query":' }],
+         [{ index: nil, id: nil, name: nil, arguments: '"Fix"}' },
+          { index: 0, id: nil, name: ' search_slots ', arguments: '"10:00"}' }]],
+        [[{ index: nil, id: '', name: 'create_task', arguments: '{"title":' },
+          { index: nil, id: '', name: 'search_slots', arguments: '{"query":' }],
+         [{ index: nil, id: 'call_task', name: nil, arguments: '"Fix"}' },
+          { index: nil, id: 'call_search', name: 'search_slots', arguments: '"10:00"}' }]]
+      ]
+      cases.each do |open_deltas, follow_deltas|
+        follow_deltas.permutation.each do |order|
+          tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+          suppressed = false
+          tracker.extract_piece(delta_chunk.call(open_deltas), on_suppress: -> { suppressed = true })
+          tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+          expect(suppressed).to be(false)
+          expect(tracker.instance_variable_get(:@id_by_key).values).to contain_exactly('call_task', 'call_search')
+          expect(tracker.instance_variable_get(:@args_by_key).values).to contain_exactly('{"title":"Fix"}', '{"query":"10:00"}')
+        end
+      end
+    end
+
+    it 'splits a new-index call after a completed unindexed JSON call in ToolTracker (R13 HIGH 2)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      tracker = Captain::Runtime::AnswerStream::ToolTracker.new
+      suppressed = false
+      tracker.extract_piece(delta_chunk.call([{ index: nil, id: 'task_a', name: 'create_task', arguments: '{"title":"action-zero"}' }]),
+                            on_suppress: -> { suppressed = true })
+      tracker.extract_piece(delta_chunk.call([{ index: 0, id: '', name: 'create_task', arguments: '{"title":' }]),
+                            on_suppress: -> { suppressed = true })
+      tracker.extract_piece(delta_chunk.call([{ index: 0, id: 'task_b', name: nil, arguments: '"action-one"}' }]),
+                            on_suppress: -> { suppressed = true })
+      expect(suppressed).to be(false)
+      expect(tracker.instance_variable_get(:@id_by_key).values).to contain_exactly('task_a', 'task_b')
+      expect(tracker.instance_variable_get(:@args_by_key).values).to contain_exactly('{"title":"action-zero"}', '{"title":"action-one"}')
+    end
   end
 end
