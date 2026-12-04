@@ -82,7 +82,8 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
 
     kind = info[:id] ? :event_provisional : :named_blank_id
     { kind: kind, pos: pos, index: info[:index], id: info[:id], name: info[:name],
-      events: nil, non_blank: patch.non_blank_string?(info[:arguments]), active: true, done: false }
+      events: nil, non_blank: patch.non_blank_string?(info[:arguments]),
+      has_args: patch.non_empty_string?(info[:arguments]), active: true, done: false }
   end
 
   def passive_claimants(state, active_refs)

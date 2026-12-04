@@ -57,8 +57,8 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
       return patch.known_id_available?(existing, seen) && !switched_name?(existing, name) ? existing : next_slot_key!
     end
 
-    patch.unique_provisional_slot(available_keys(seen, name)) { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args) } ||
-      next_slot_key!
+    cands = available_keys(seen, name).select { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args) }
+    patch.unique_continuation_slot(cands, args) { @args_by_key[it] } || next_slot_key!
   end
 
   def resolve_blank_id_key(name, args, seen)

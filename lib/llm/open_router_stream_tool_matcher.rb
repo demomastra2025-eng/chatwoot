@@ -37,10 +37,10 @@ module Llm::OpenRouterStreamToolMatcher
 
   def prepare_slot(slot)
     args = slot[:arguments]
-    { ref: slot[:ref], id: slot[:id], name: patch.normalized_tool_token(slot[:name]),
-      indexed: slot[:indexed], provisional: slot[:provisional], arguments: args,
-      events: (slot[:events] if slot[:events]&.any?),
-      non_blank: patch.non_blank_string?(args), complete: patch.complete_json_object?(args) }
+    complete = patch.complete_json_object?(args)
+    { ref: slot[:ref], id: slot[:id], name: patch.normalized_tool_token(slot[:name]), indexed: slot[:indexed],
+      provisional: slot[:provisional], arguments: args, events: (slot[:events] if slot[:events]&.any?),
+      non_blank: (nb = patch.non_blank_string?(args)), complete: complete, open: nb && !complete }
   end
 
   def init_reserve_state(items, slots, active_index)

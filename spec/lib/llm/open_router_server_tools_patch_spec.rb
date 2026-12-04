@@ -725,5 +725,87 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect(results).to all(be_nil)
       expect(probes).to eq(0)
     end
+
+    it 'keeps split continuations with opening brace, late name, and whitespace-only chunks bound to open JSON in both orders (R17 HIGH 1)' do
+      ev1_a = { 'index' => 0, 'id' => 'task_a', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+      ev_a_args = sse_tool_event([{ 'index' => 0, 'id' => 'task_a', 'function' => { 'arguments' => '{"title":"action-zero"}' } }])
+      late_b_variants = [
+        sse_tool_event([{ 'index' => 1, 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                       finish_reason: 'tool_calls'),
+        sse_tool_event([{ 'id' => 'task_b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }],
+                       finish_reason: 'tool_calls')
+      ]
+
+      scenarios = [
+        [
+          { 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"nested","meta":' } },
+          [sse_tool_event([{ 'function' => { 'arguments' => '{"k":"v"}}' } }])],
+          { 'title' => 'nested', 'meta' => { 'k' => 'v' } }
+        ],
+        [
+          { 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"foo' } },
+          [sse_tool_event([{ 'function' => { 'arguments' => '{bar"}' } }])],
+          { 'title' => 'foo{bar' }
+        ],
+        [
+          { 'function' => { 'arguments' => '{"title":' } },
+          [sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => '"action-one"}' } }])],
+          { 'title' => 'action-one' }
+        ],
+        [
+          { 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"alpha' } },
+          [sse_tool_event([{ 'function' => { 'arguments' => ' ' } }]),
+           sse_tool_event([{ 'function' => { 'arguments' => 'beta"}' } }])],
+          { 'title' => 'alpha beta' }
+        ]
+      ]
+
+      scenarios.each do |ev1_b, cont_events, expected_b|
+        [[ev1_a, ev1_b], [ev1_b, ev1_a]].each do |ev1_order|
+          late_b_variants.each do |ev_bind_b|
+            msg = run_stream_events([sse_tool_event(ev1_order), *cont_events, ev_a_args, ev_bind_b])
+            expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+              'task_a' => { 'title' => 'action-zero' }, 'task_b' => expected_b
+            )
+            expect(described_class.provider_stop_info(msg)[:ambiguous_tool_calls]).to be_nil
+            expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+          end
+        end
+      end
+    end
+
+    it 'reuses per-group single-event candidate lookups in TargetIndex to avoid quadratic scans (R17 LOW 1)' do
+      empty_count = 32
+      event_one = Set[1]
+      donors = (0...(empty_count - 1)).map do |i|
+        { ref: "d_#{i}", id: nil, name: 'shared', indexed: false, provisional: true,
+          arguments: %({"k":#{i}}), non_blank: true, complete: true, open: false, events: event_one }
+      end
+      fresh_donor = { ref: 'd_fresh', id: nil, name: 'shared', indexed: false, provisional: true,
+                      arguments: '{"k":99}', non_blank: true, complete: true, open: false, events: nil }
+      index = Llm::OpenRouterStreamToolMatcher::TargetIndex.new(donors + [fresh_donor])
+      claimants = (0...empty_count).map do |i|
+        { kind: :recipient, cur_ref: "e_#{i}", name: 'shared', events: event_one, non_blank: false, active: true, done: false }
+      end
+
+      visits = 0
+      pool = index.instance_variable_get(:@named_buckets)[:donors]['shared']
+      pool.define_singleton_method(:find) do |&blk|
+        super() do |item|
+          visits += 1
+          blk.call(item)
+        end
+      end
+
+      results = claimants.map { |c| index.unique_candidate(c) }
+      expect(results).to all(equal(fresh_donor))
+      expect(visits).to be <= empty_count
+
+      ev1 = (0...empty_count).map { |i| { 'index' => i, 'id' => "slot_#{i}", 'function' => { 'name' => 'shared', 'arguments' => '' } } } +
+            (0...(empty_count - 1)).map { |i| { 'function' => { 'name' => 'shared', 'arguments' => %({"k":#{i}}) } } }
+      ev2 = [{ 'function' => { 'name' => 'shared', 'arguments' => '{"k":99}' } }]
+      msg = run_stream_events([sse_tool_event(ev1), sse_tool_event(ev2, finish_reason: 'tool_calls')])
+      expect(described_class.provider_stop_info(msg)[:ambiguous_tool_calls]).to be(true)
+    end
   end
 end

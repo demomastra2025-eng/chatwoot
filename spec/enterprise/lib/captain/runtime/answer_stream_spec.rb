@@ -723,5 +723,92 @@ RSpec.describe Captain::Runtime::AnswerStream do
       text_consume.call(mk.call(content: 'Привет'))
       expect(text_calls).to eq(['Привет'])
     end
+
+    it 'keeps opening-brace, late-name, and whitespace-only continuations on open JSON in ToolTracker across both orders (R17 HIGH 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+      args_by_id = lambda do |t|
+        args = t.instance_variable_get(:@args_by_key)
+        t.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = args[k] }
+      end
+
+      d1a = { index: 0, id: 'task_a', name: 'create_task', arguments: '' }
+      d_a_args = [{ index: 0, id: 'task_a', name: nil, arguments: '{"title":"action-zero"}' }]
+      d_bind_b = [{ index: 1, id: 'task_b', name: 'create_task', arguments: '' }]
+
+      scenarios = [
+        [{ index: nil, id: '', name: 'create_task', arguments: '{"title":"nested","meta":' },
+         [[{ index: nil, id: '', name: nil, arguments: '{"k":"v"}}' }]], '{"title":"nested","meta":{"k":"v"}}'],
+        [{ index: nil, id: '', name: 'create_task', arguments: '{"title":"foo' },
+         [[{ index: nil, id: '', name: nil, arguments: '{bar"}' }]], '{"title":"foo{bar"}'],
+        [{ index: nil, id: '', name: nil, arguments: '{"title":' },
+         [[{ index: nil, id: '', name: 'create_task', arguments: '"action-one"}' }]], '{"title":"action-one"}'],
+        [{ index: nil, id: '', name: 'create_task', arguments: '{"title":"alpha' },
+         [[{ index: nil, id: '', name: nil, arguments: ' ' }],
+          [{ index: nil, id: '', name: nil, arguments: 'beta"}' }]], '{"title":"alpha beta"}']
+      ]
+
+      scenarios.each do |d1b, conts, expected_b|
+        [[d1a, d1b], [d1b, d1a]].each do |order|
+          tracker = described_class::ToolTracker.new
+          [order, *conts, d_a_args, d_bind_b].each { |deltas| tracker.extract_piece(delta_chunk.call(deltas), on_suppress: -> {}) }
+          expect(args_by_id.call(tracker)).to eq('task_a' => '{"title":"action-zero"}', 'task_b' => expected_b)
+          expect(tracker.final_conflict?).to be(false)
+        end
+      end
+    end
+
+    it 'registers tool calls alongside text on legacy chunks and suppresses same-event empty-index preview conflicts (R17 MEDIUM 1)' do
+      tc = ->(id:, name:, args:) { RubyLLM::ToolCall.new(id: id, name: name, arguments: args) }
+      mk = ->(tool_calls: nil, content: nil) { RubyLLM::Chunk.new(role: :assistant, content: content, tool_calls: tool_calls) }
+      search = tc.call(id: 'search_1', name: 'search_slots', args: '{}')
+
+      mixed_text_streams = [
+        [mk.call(content: 'Проверяю слоты...', tool_calls: { 'search_1' => search }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: '{"response":"leak-early"}') })],
+        [mk.call(content: 'Проверяю слоты...', tool_calls: { 'search_1' => search }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: nil, args: '{"response":"leak-late"}') }),
+         mk.call(tool_calls: { 'final_1' => tc.call(id: 'final_1', name: 'submit_final_response', args: '') })]
+      ]
+      mixed_text_streams.each do |chunks|
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        consume = described_class.consumer('Диана', wrapper)
+        chunks.each { |c| consume.call(c) }
+        expect(calls).to be_empty
+      end
+
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+      empty_idx = { index: 0, id: nil, name: nil, arguments: '' }
+      final_delta = { index: nil, id: nil, name: 'submit_final_response', arguments: '{"response":"same-event-leak"}' }
+
+      [[empty_idx, final_delta], [final_delta, empty_idx]].each do |order|
+        tracker = described_class::ToolTracker.new
+        suppressed = false
+        piece = tracker.extract_piece(delta_chunk.call(order), on_suppress: -> { suppressed = true })
+        expect(piece).to be_nil
+        expect(suppressed).to be(true)
+        expect(tracker.final_conflict?).to be(true)
+
+        calls = []
+        wrapper = wrapper_for(source: 'reply_suggestion', callbacks: { answer_delta: [->(_a, text, _r) { calls << text }] })
+        described_class.consumer('Диана', wrapper).call(delta_chunk.call(order))
+        expect(calls).to be_empty
+      end
+
+      reconcilable_tracker = described_class::ToolTracker.new
+      first_piece = reconcilable_tracker.extract_piece(delta_chunk.call([final_delta]), on_suppress: -> {})
+      reconcilable_tracker.extract_piece(delta_chunk.call([empty_idx]), on_suppress: -> {})
+      reconcilable_tracker.extract_piece(delta_chunk.call([{ index: 0, id: 'final_1', name: nil, arguments: '' }]), on_suppress: -> {})
+      expect(first_piece).to eq('{"response":"same-event-leak"}')
+      expect(reconcilable_tracker.final_conflict?).to be(false)
+    end
   end
 end

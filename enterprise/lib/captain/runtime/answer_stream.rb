@@ -111,12 +111,12 @@ module Captain::Runtime::AnswerStream
     end
 
     def extract_chunk_piece(chunk, state)
-      if !state[:tool_transport] && (text = chunk_text(chunk))
-        state[:tracker].clear_last_key!
-        return text
-      end
+      piece = state[:tracker].extract_piece(chunk, on_suppress: -> { suppress_buffered_final!(state) })
+      return piece if non_empty_string?(piece)
+      return nil if raw_text_blocked?(state) || !(text = chunk_text(chunk))
 
-      state[:tracker].extract_piece(chunk, on_suppress: -> { suppress_buffered_final!(state) })
+      state[:tracker].clear_last_key!
+      text
     end
 
     def chunk_text(chunk) = chunk.respond_to?(:content) && non_empty_string?(chunk.content) ? chunk.content : nil

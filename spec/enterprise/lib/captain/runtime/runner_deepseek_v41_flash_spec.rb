@@ -2259,5 +2259,77 @@ RSpec.describe Captain::Runtime::Runner do
         end
       end
     end
+
+    def reply_suggestion_task_context(conversation, fixtures)
+      assistant = fixtures[:assistant]
+      contact = fixtures[:contact]
+      {
+        state: { account_id: account.id, assistant_id: assistant.id, source: 'reply_suggestion',
+                 conversation: { id: conversation.id, display_id: conversation.display_id },
+                 contact: { id: contact.id, name: contact.name, phone_number: contact.phone_number } },
+        current_agent: assistant.agent_name, acting_assistant_id: assistant.id
+      }
+    end
+
+    def stub_openrouter_sse_pair(tool_sse, final_sse)
+      responses = [tool_sse, final_sse].map { |sse| openrouter_response(sse, type: 'text/event-stream') }
+      stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return { responses.shift }
+      responses
+    end
+
+    def run_real_task_split_check(target_agent, final_sse, tool_sse, fixtures)
+      conversation = create(:conversation, account: account, inbox: fixtures[:inbox], contact: fixtures[:contact])
+      responses = stub_openrouter_sse_pair(tool_sse, final_sse)
+      result = described_class.new.run(target_agent, 'Создай задачи', context: reply_suggestion_task_context(conversation, fixtures),
+                                                                      callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                                                      llm_context: llm_context, account: account, max_turns: 1)
+      expect([result.error, responses]).to eq([nil, []])
+      Captain::ReplySuggestion::ActionApprovalService.pending_for(account_id: account.id, conversation_id: conversation.id)
+    end
+
+    it 'persists exact pending cards in Redis for brace, late-name, and whitespace-only continuations in both orders (R17 HIGH 1)' do
+      account.enable_features!('crm', 'crm_tasks')
+      assistant = create(:captain_assistant, account: account, name: 'Координатор', active: true,
+                                             config: { 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['create_task'] } } })
+      fixtures = { inbox: create(:inbox, account: account),
+                   contact: create(:contact, account: account, name: 'Иван Петров', phone_number: '+77011234567'),
+                   assistant: assistant }
+      real_tool = Captain::Tools::CreateTaskTool.new(assistant)
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [real_tool], response_schema: Captain::ResponseSchema)
+      luna_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+                                               tools: [real_tool], response_schema: Captain::SuggestionResponseSchema)
+      luna_final_sse = sse_stream(sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+                                  sse_chunk({}, finish_reason: 'stop'))
+
+      ev1_a = { index: 1, id: 'task_a', type: 'function', function: { name: 'create_task', arguments: '' } }
+      ev_a_args = sse_chunk({ tool_calls: [{ index: 1, id: 'task_a', type: 'function', function: { arguments: '{"title":"action-zero"}' } }] })
+      ev_bind_b = sse_chunk({ tool_calls: [{ index: 0, id: 'task_b', type: 'function', function: { name: 'create_task', arguments: '' } }] },
+                            finish_reason: 'tool_calls')
+
+      scenarios = [
+        [{ type: 'function', function: { name: 'create_task', arguments: '{"title":"foo' } },
+         [sse_chunk({ tool_calls: [{ type: 'function', function: { arguments: '{bar"}' } }] })], 'foo{bar'],
+        [{ type: 'function', function: { arguments: '{"title":' } },
+         [sse_chunk({ tool_calls: [{ type: 'function', function: { name: 'create_task', arguments: '"action-one"}' } }] })], 'action-one'],
+        [{ type: 'function', function: { name: 'create_task', arguments: '{"title":"alpha' } },
+         [sse_chunk({ tool_calls: [{ type: 'function', function: { arguments: ' ' } }] }),
+          sse_chunk({ tool_calls: [{ type: 'function', function: { arguments: 'beta"}' } }] })], 'alpha beta']
+      ]
+
+      scenarios.each do |ev1_b, cont_chunks, expected_title|
+        [[ev1_a, ev1_b], [ev1_b, ev1_a]].each do |ev1_order|
+          tool_sse = sse_stream(sse_chunk({ role: 'assistant', tool_calls: ev1_order }), *cont_chunks, ev_a_args, ev_bind_b)
+          [[ds_agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]].each do |target_agent, final_sse|
+            cards = run_real_task_split_check(target_agent, final_sse, tool_sse, fixtures)
+            expect(cards.map { it['status'] }).to eq(['pending'])
+            expect(cards.map { it['description'] }).to eq(["Задача: #{expected_title}"])
+            stored = Captain::ReplySuggestion::ActionApprovalService.fetch_record(cards.first['action_id'])
+            expect(stored['arguments']).to eq('title' => expected_title)
+            expect(Crm::Task.count).to eq(0)
+          end
+        end
+      end
+    end
   end
 end

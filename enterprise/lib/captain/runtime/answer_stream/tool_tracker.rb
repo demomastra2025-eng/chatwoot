@@ -148,10 +148,11 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def immediate_final_conflict?
     return true if @id_conflict && @final_keys.any?
 
+    unindexed_finals = @id_by_key.each_key.select { unindexed_final_candidate?(it) }
     patch.immediate_final_conflict?(
       total_keys: @id_by_key.size, final_keys: @final_keys, non_final_seen: @non_final_seen,
-      placeholders: @id_by_key.each_key.select { deferred_final_placeholder?(it) },
-      unindexed_finals: @id_by_key.each_key.count { unindexed_final_candidate?(it) }
+      placeholders: @id_by_key.each_key.select { deferred_final_placeholder?(it, unindexed_finals) },
+      unindexed_finals: unindexed_finals.size
     )
   end
 
@@ -159,8 +160,16 @@ class Captain::Runtime::AnswerStream::ToolTracker
     !@index_by_key.key?(key) && (@final_by_key[key] || @name_by_key[key].nil?) && patch.complete_json_object?(@args_by_key[key])
   end
 
-  def deferred_final_placeholder?(key)
+  def deferred_final_placeholder?(key, unindexed_finals)
+    empty_final_placeholder?(key) && unindexed_finals.any? { reconcilable_final_events?(key, it) }
+  end
+
+  def empty_final_placeholder?(key)
     @index_by_key.key?(key) && @id_by_key[key].nil? && !patch.non_blank_string?(@args_by_key[key]) && (@name_by_key[key].nil? || @final_by_key[key])
+  end
+
+  def reconcilable_final_events?(placeholder_key, final_key)
+    !Llm::OpenRouterStreamToolMatcher.disjoint_events?(@events_by_key[placeholder_key], @events_by_key[final_key])
   end
 
   def init_slot_key!(key)
