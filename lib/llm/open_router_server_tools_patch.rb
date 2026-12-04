@@ -59,9 +59,7 @@ module Llm::OpenRouterServerToolsPatch
       latest if id.nil? || provisional_tool_call?(latest)
     end
 
-    def provisional_tool_call?(tool_call)
-      tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
-    end
+    def provisional_tool_call?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
 
     def continuation_tool_delta?(existing, delta)
       id = delta[:id].to_s.strip.presence
@@ -97,14 +95,25 @@ module Llm::OpenRouterServerToolsPatch
     end
 
     def promote_tool_call_key!(existing, updated, old_id:, new_id:, index:)
-      if old_id != new_id
-        @tool_calls.delete(old_id)
-        @provisional_tool_call_ids.delete(old_id)
-      end
-      @tool_calls[new_id] = updated
+      @provisional_tool_call_ids.delete(old_id) if old_id != new_id
+      replace_tool_call_key_in_place!(old_id, new_id, updated)
       @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }
       @tool_calls_by_index[index] = updated unless index.nil?
       @latest_tool_call_id = new_id if @latest_tool_call_id == old_id
+    end
+
+    def replace_tool_call_key_in_place!(old_id, new_id, value)
+      return @tool_calls[new_id] = value if old_id == new_id || !@tool_calls.key?(old_id)
+
+      rebuilt = {}
+      @tool_calls.each do |key, entry|
+        if key == old_id
+          rebuilt[new_id] = value
+        elsif key != new_id
+          rebuilt[key] = entry
+        end
+      end
+      @tool_calls.replace(rebuilt)
     end
 
     def start_indexed_tool_call(delta)

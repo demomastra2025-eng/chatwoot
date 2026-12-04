@@ -4,6 +4,7 @@ require 'json_schemer'
 
 class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
   CHAT_SCHEMA_IVAR = :@onelink_structured_output_schema
+  CHAT_TOOL_TRANSPORT_IVAR = :@onelink_structured_output_tool_transport
   ATTEMPT_BUDGET_IVAR = :@onelink_structured_output_attempt_budget
   TOOL_REFUSAL_GUARD_IVAR = :@onelink_structured_output_tool_refusal_guard
   DEFAULT_MAX_ATTEMPTS = 3
@@ -24,6 +25,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
 
       validate_schema!(schema)
       chat.instance_variable_set(CHAT_SCHEMA_IVAR, schema)
+      chat.instance_variable_set(CHAT_TOOL_TRANSPORT_IVAR, false)
       install_tool_refusal_guard!(chat)
       return bind_tool_transport!(chat: chat, schema: schema) if tool_transport_required?(chat)
 
@@ -82,6 +84,10 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
 
     def schema_for(chat)
       chat.instance_variable_get(CHAT_SCHEMA_IVAR)
+    end
+
+    def tool_transport_enabled?(chat)
+      chat.respond_to?(:instance_variable_get) && chat.instance_variable_get(CHAT_TOOL_TRANSPORT_IVAR) == true
     end
 
     def valid_payload?(schema, payload)
@@ -252,6 +258,7 @@ class Llm::StructuredOutputPolicy # rubocop:disable Metrics/ClassLength
     end
 
     def bind_tool_transport!(chat:, schema:)
+      chat.instance_variable_set(CHAT_TOOL_TRANSPORT_IVAR, true)
       chat.with_tool(Llm::StructuredOutputTool.new(schema: schema, chat: chat))
       chat.with_instructions(TOOL_TRANSPORT_INSTRUCTIONS, append: true) if chat.respond_to?(:with_instructions)
       apply_required_tool_choice!(chat)

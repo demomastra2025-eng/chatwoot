@@ -8,16 +8,70 @@ module Llm::MessageFormat
   def restore_messages(chat, history)
     list = Array(history)
     excluded_ids = ambiguous_tool_call_ids(list)
-    valid_tool_call_ids = Set.new
+    index = 0
 
-    list.each do |message|
-      message_params = build_message_params(message, valid_tool_call_ids: valid_tool_call_ids, excluded_tool_call_ids: excluded_ids)
-      next unless message_params
+    index = restore_history_step(chat, list, index, excluded_ids) while index < list.length
+  end
 
-      llm_message = RubyLLM::Message.new(**message_params)
-      chat.add_message(llm_message)
-      register_tool_calls(valid_tool_call_ids, message_params, llm_message)
+  def restore_history_step(chat, list, index, excluded_ids)
+    message = list[index]
+    role = message_role(message)
+    if role == :tool
+      warn_skipped_tool_result(message)
+      return index + 1
     end
+    return restore_tool_exchange(chat, list, index, excluded_ids) if role == :assistant && message_tool_calls(message).present?
+
+    params = build_message_params(message, excluded_tool_call_ids: excluded_ids)
+    chat.add_message(RubyLLM::Message.new(**params)) if params
+    index + 1
+  end
+
+  def restore_tool_exchange(chat, list, assistant_index, excluded_ids)
+    following_tools = list[(assistant_index + 1)..].take_while { |msg| message_role(msg) == :tool }
+    params = build_message_params(list[assistant_index], excluded_tool_call_ids: excluded_ids)
+    restore_paired_exchange(chat, params, following_tools) if params
+    following_tools.each { |msg| warn_skipped_tool_result(msg) } unless params
+    assistant_index + 1 + following_tools.length
+  end
+
+  def restore_paired_exchange(chat, params, following_tools)
+    tool_calls = params[:tool_calls]
+    return add_exchange_messages(chat, params, [], following_tools) if tool_calls.blank?
+
+    matched_tools, answered_ids = match_tool_exchange_results(tool_calls, following_tools)
+    kept_calls = tool_calls.select { |id, _| answered_ids.include?(id.to_s) }
+    kept_calls.present? ? params[:tool_calls] = kept_calls : params.delete(:tool_calls)
+    return if params[:tool_calls].blank? && content_empty?(params[:content])
+
+    add_exchange_messages(chat, params, matched_tools, [])
+  end
+
+  def match_tool_exchange_results(tool_calls, following_tools)
+    allowed = tool_calls.keys.to_set(&:to_s)
+    seen = Set.new
+    matched = []
+    following_tools.each do |msg|
+      tool_params = build_message_params(msg)
+      id = tool_params && tool_params[:tool_call_id].to_s
+      if id.present? && allowed.include?(id) && seen.add?(id)
+        matched << tool_params
+      else
+        warn_skipped_tool_result(msg)
+      end
+    end
+    [matched, seen]
+  end
+
+  def add_exchange_messages(chat, assistant_params, matched_tools, skipped_tools)
+    chat.add_message(RubyLLM::Message.new(**assistant_params))
+    matched_tools.each { |tool_params| chat.add_message(RubyLLM::Message.new(**tool_params)) }
+    skipped_tools.each { |msg| warn_skipped_tool_result(msg) }
+  end
+
+  def warn_skipped_tool_result(message)
+    tool_call_id = message_tool_call_id(message)
+    Rails.logger.warn("[Llm::MessageFormat] Skipping tool message without matching assistant tool_call_id #{tool_call_id}")
   end
 
   def build_message_params(message, valid_tool_call_ids: nil, excluded_tool_call_ids: nil)

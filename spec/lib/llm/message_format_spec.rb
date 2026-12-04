@@ -67,6 +67,29 @@ RSpec.describe Llm::MessageFormat do
       expect(chat.messages.map(&:role)).to eq([:user])
       expect(chat.messages.first.content).to eq('Hello')
     end
+
+    it 'drops orphaned assistant tool calls whose results were displaced by a later assistant call (R7 #3)' do
+      chat = Struct.new(:messages) do
+        def add_message(message)
+          messages << message
+        end
+      end.new([])
+
+      described_class.restore_messages(
+        chat,
+        [
+          { role: :user, content: 'Check' },
+          { role: :assistant, content: '', tool_calls: [{ id: 'call_a', name: 'search_slots', arguments: { q: 'a' } }] },
+          { role: :assistant, content: '', tool_calls: [{ id: 'call_b', name: 'search_slots', arguments: { q: 'b' } }] },
+          { role: :tool, content: 'res_a', tool_call_id: 'call_a' },
+          { role: :tool, content: 'res_b', tool_call_id: 'call_b' }
+        ]
+      )
+
+      expect(chat.messages.map(&:role)).to eq(%i[user assistant tool])
+      expect(chat.messages[1].tool_calls.keys).to eq(['call_b'])
+      expect(chat.messages[2].tool_call_id).to eq('call_b')
+    end
   end
 
   describe '.serialize_content' do

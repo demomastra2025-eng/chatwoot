@@ -235,11 +235,11 @@ class Captain::Runtime::Runner
   def answer_stream(session)
     return unless Captain::Runtime::AnswerStream.enabled?(session[:context_wrapper])
 
-    schema = session[:current_agent].response_schema
-    model = Captain::Runtime::ProviderRefusalFallback.effective_model(session)
-    tool_transport = schema.present? && Llm::StructuredOutputPolicy.tool_transport_model?(model)
     Captain::Runtime::AnswerStream.consumer(
-      session[:current_agent].name, session[:context_wrapper], schema: schema, tool_transport: tool_transport
+      session[:current_agent].name,
+      session[:context_wrapper],
+      schema: session[:current_agent].response_schema,
+      tool_transport: Llm::StructuredOutputPolicy.tool_transport_enabled?(session[:chat])
     )
   end
 
