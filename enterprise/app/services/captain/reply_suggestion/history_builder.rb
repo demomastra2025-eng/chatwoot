@@ -44,10 +44,9 @@ class Captain::ReplySuggestion::HistoryBuilder
 
   def history_messages_with_quoted_ids
     limit = Captain::Assistant::HISTORY_MESSAGE_LIMIT
-    scope = bounded_history(
-      authorized_messages_scope
-        .where(message_type: [:incoming, :outgoing])
-        .where(private: false)
+    scope = Captain::Conversation::ContextMemory.exclude_cross_inbox_campaign_broadcasts(
+      bounded_history(authorized_messages_scope.where(message_type: [:incoming, :outgoing], private: false)),
+      conversation: conversation
     )
     messages = if limit.positive?
                  scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse

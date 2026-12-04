@@ -215,4 +215,78 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
       expect(quoted_entry[:protected]).to be(true)
     end
   end
+
+  describe 'cross-inbox campaign and marketing broadcast filtering' do
+    let(:contact) { create(:contact, account: account) }
+    let(:other_inbox) { create(:inbox, account: account) }
+    let(:admin) { create(:user, account: account, role: :administrator) }
+    let(:admin_account_user) { account.account_users.find_by!(user_id: admin.id) }
+    let(:other_conversation) { create(:conversation, account: account, inbox: other_inbox, contact: contact) }
+
+    before do
+      conversation.update!(contact: contact)
+      thread = create(:communication_thread, account: account, contact: contact)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: conversation)
+      create(:communication_thread_conversation, communication_thread: thread, conversation: other_conversation)
+      conversation.association(:communication_thread_conversation).reset
+      conversation.association(:communication_thread).reset
+    end
+
+    def built_contents
+      described_class.new(
+        account: account, conversation: conversation, user: admin, account_user: admin_account_user, require_user_authorization: true
+      ).perform.pluck(:content)
+    end
+
+    it 'excludes cross-inbox outgoing campaign and marketing broadcasts while keeping normal cross-inbox and same-inbox messages' do
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Акция на маммолога (campaign_id)',
+                       additional_attributes: { 'campaign_id' => 25, 'campaign_run_id' => 22,
+                                                'template_params' => { 'name' => 'promo_mammologist', 'category' => 'MARKETING' } })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Рассылка с campaign_run_id', additional_attributes: { 'campaign_run_id' => 99 })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Маркетинговый шаблон в нижнем регистре',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_lower', 'category' => 'marketing' } })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Контентный campaign_id', content_attributes: { 'campaign_id' => 77 })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Категория кампании', additional_attributes: { 'campaign_category' => 'MARKETING' })
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                       content: 'Напоминание о приёме (UTILITY)',
+                       additional_attributes: { 'template_params' => { 'name' => 'appt_reminder', 'category' => 'UTILITY' } })
+      null_attrs_msg = create(:message, account: account, inbox: other_inbox, conversation: other_conversation,
+                                        message_type: :outgoing, content: 'Обычный ответ клиники без атрибутов')
+      null_attrs_msg.update_columns(additional_attributes: nil, content_attributes: nil) # rubocop:disable Rails/SkipsModelValidations
+      create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :incoming,
+                       content: 'Сообщение пациента из соседнего инбокса')
+      add_message(:outgoing, 'Скидка на чекап в этом инбоксе',
+                  additional_attributes: { 'campaign_id' => 30, 'template_params' => { 'name' => 'same_promo', 'category' => 'MARKETING' } })
+      add_message(:incoming, 'Нужен невролог')
+
+      contents = built_contents
+
+      expect(contents).not_to include(
+        'Акция на маммолога (campaign_id)', 'Рассылка с campaign_run_id',
+        'Маркетинговый шаблон в нижнем регистре', 'Контентный campaign_id', 'Категория кампании'
+      )
+      expect(contents).to include(
+        'Напоминание о приёме (UTILITY)', 'Обычный ответ клиники без атрибутов',
+        'Сообщение пациента из соседнего инбокса', 'Скидка на чекап в этом инбоксе', 'Нужен невролог'
+      )
+    end
+
+    it 'filters cross-inbox broadcasts in SQL before applying HISTORY_MESSAGE_LIMIT so history slots are not wasted' do
+      add_message(:incoming, 'Первое важное сообщение про невролога')
+      Captain::Assistant::HISTORY_MESSAGE_LIMIT.times do |idx|
+        create(:message, account: account, inbox: other_inbox, conversation: other_conversation, message_type: :outgoing,
+                         content: "Кросс-инбокс рассылка #{idx}", additional_attributes: { 'campaign_id' => 100 + idx })
+      end
+      add_message(:incoming, 'Подскажите время к неврологу')
+
+      contents = built_contents
+
+      expect(contents).to eq(['Первое важное сообщение про невролога', 'Подскажите время к неврологу'])
+    end
+  end
 end

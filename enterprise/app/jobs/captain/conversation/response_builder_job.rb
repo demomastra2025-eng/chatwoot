@@ -886,10 +886,13 @@ class Captain::Conversation::ResponseBuilderJob < ApplicationJob
   end
 
   def conversation_messages_scope
-    Captain::Conversation::ControlService
-      .messages_scope(@conversation)
-      .where(message_type: [:incoming, :outgoing])
-      .where(private: false)
+    Captain::Conversation::ContextMemory.exclude_cross_inbox_campaign_broadcasts(
+      Captain::Conversation::ControlService
+        .messages_scope(@conversation)
+        .where(message_type: [:incoming, :outgoing])
+        .where(private: false),
+      conversation: @conversation
+    )
   end
 
   def history_message_limit

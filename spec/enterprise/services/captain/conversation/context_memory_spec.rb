@@ -787,4 +787,86 @@ RSpec.describe Captain::Conversation::ContextMemory do
       end
     end
   end
+
+  describe 'cross-inbox campaign and marketing broadcast filtering in prior_conversation_entries' do
+    let(:mem_account) { create(:account) }
+    let(:branch_inbox) { create(:inbox, account: mem_account, name: 'Талғар') }
+    let(:promo_inbox) { create(:inbox, account: mem_account, name: 'Интермедикал') }
+    let(:patient) { create(:contact, account: mem_account) }
+    let(:admin) { create(:user, account: mem_account, role: :administrator) }
+    let(:admin_au) { mem_account.account_users.find_by!(user_id: admin.id) }
+    let(:current_conv) { create(:conversation, account: mem_account, inbox: branch_inbox, contact: patient) }
+    let(:other_inbox_prior) { create(:conversation, account: mem_account, inbox: promo_inbox, contact: patient) }
+    let(:same_inbox_prior) { create(:conversation, account: mem_account, inbox: branch_inbox, contact: patient) }
+
+    it 'excludes cross-inbox marketing/campaign broadcasts from FactCardExtractor while keeping same-inbox broadcasts and normal prior replies' do
+      create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior, message_type: :outgoing,
+                       content: 'Специальная акция: приём врача маммолога Ивановой в филиале Алматы!',
+                       additional_attributes: { 'campaign_id' => 25, 'campaign_run_id' => 22,
+                                                'template_params' => { 'name' => 'promo_mammologist', 'category' => 'MARKETING' } })
+      create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior, message_type: :outgoing,
+                       content: 'Скидка на УЗИ у доктора Петрова',
+                       additional_attributes: { 'template_params' => { 'name' => 'promo_uzi', 'category' => 'marketing' } })
+      create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior, message_type: :outgoing,
+                       content: 'Уточните, к терапевту Сидорову запись актуальна?',
+                       additional_attributes: { 'template_params' => { 'name' => 'appt_utility', 'category' => 'UTILITY' } })
+      null_prior = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                    message_type: :outgoing, content: 'Нормальный ответ из другого инбокса с NULL')
+      null_prior.update_columns(additional_attributes: nil, content_attributes: nil) # rubocop:disable Rails/SkipsModelValidations
+      create(:message, account: mem_account, inbox: branch_inbox, conversation: same_inbox_prior, message_type: :outgoing,
+                       content: 'Акция в текущем инбоксе: консультация кардиолога',
+                       additional_attributes: { 'campaign_id' => 88, 'template_params' => { 'name' => 'local_cardio', 'category' => 'MARKETING' } })
+
+      memory = described_class.new(
+        history: [{ role: 'user', content: 'Нужен невролог' }],
+        conversation: current_conv,
+        use_cache: false,
+        user: admin,
+        account_user: admin_au,
+        require_user_authorization: true
+      )
+
+      entries = memory.send(:prior_conversation_entries)
+      contents = entries.pluck(:content)
+
+      expect(contents).not_to include(
+        'Специальная акция: приём врача маммолога Ивановой в филиале Алматы!',
+        'Скидка на УЗИ у доктора Петрова'
+      )
+      expect(contents).to include(
+        'Уточните, к терапевту Сидорову запись актуальна?',
+        'Нормальный ответ из другого инбокса с NULL',
+        'Акция в текущем инбоксе: консультация кардиолога'
+      )
+
+      result = memory.assemble
+      expect(result.prompt_text.to_s).not_to include('маммолог', 'Ивановой', 'Петрова')
+    end
+
+    it 'handles NULL JSON columns, blank campaign attributes, content_attributes signals, and whitespace safely in SQL' do
+      null_attrs = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                    message_type: :outgoing, content: 'NULL json columns')
+      null_attrs.update_columns(additional_attributes: nil, content_attributes: nil) # rubocop:disable Rails/SkipsModelValidations
+      blank_campaign = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                        message_type: :outgoing, content: 'Blank campaign keys',
+                                        additional_attributes: { 'campaign_id' => '   ', 'campaign_run_id' => nil,
+                                                                 'template_params' => { 'name' => 'tpl', 'category' => '' } })
+      content_run = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                     message_type: :outgoing, content: 'Content campaign_run_id',
+                                     content_attributes: { 'campaign_run_id' => 55 })
+      content_marketing = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                           message_type: :outgoing, content: 'Content template marketing',
+                                           content_attributes: { 'template_params' => { 'category' => '  Marketing  ' } })
+      incoming_promo_inbox = create(:message, account: mem_account, inbox: promo_inbox, conversation: other_inbox_prior,
+                                              message_type: :incoming, content: 'Patient reply in promo inbox',
+                                              additional_attributes: { 'campaign_id' => 999 })
+
+      expect(Message.where(id: null_attrs.id).where('additional_attributes IS NULL AND content_attributes IS NULL')).to exist
+
+      scope = Message.where(id: [null_attrs.id, blank_campaign.id, content_run.id, content_marketing.id, incoming_promo_inbox.id])
+      filtered_ids = described_class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: current_conv).pluck(:id)
+
+      expect(filtered_ids).to contain_exactly(null_attrs.id, blank_campaign.id, incoming_promo_inbox.id)
+    end
+  end
 end

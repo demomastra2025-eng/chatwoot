@@ -59,6 +59,19 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       same_inbox_conversation_ids(candidates, conversation: conversation, include_current: include_current, limit: limit)
     end
 
+    # Keeps same-inbox campaign/marketing broadcasts so Captain understands direct replies to a promo,
+    # while excluding outgoing campaign/marketing broadcasts originating from other inboxes in the same thread/contact.
+    def exclude_cross_inbox_campaign_broadcasts(scope, conversation:)
+      inbox_id = conversation&.inbox_id
+      return scope if inbox_id.blank?
+
+      scope.where(
+        cross_inbox_campaign_broadcast_exclusion_sql,
+        inbox_id: inbox_id,
+        outgoing_type: Message.message_types[:outgoing]
+      )
+    end
+
     # Collects all in_reply_to quoted target messages referenced by the current incoming patient burst
     # (all incoming messages after the last outgoing clinic reply) plus the recent verbatim window.
     def quoted_reply_messages(scope, recent_messages: [])
@@ -128,6 +141,35 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
       parsed = raw.strip.to_i
       parsed.positive? ? parsed : nil
+    end
+
+    def cross_inbox_campaign_broadcast_exclusion_sql
+      table = Message.connection.quote_table_name(Message.table_name)
+      <<~SQL.squish
+        (#{table}.inbox_id = :inbox_id
+          OR #{table}.message_type <> :outgoing_type
+          OR NOT (#{campaign_broadcast_message_sql}))
+      SQL
+    end
+
+    def campaign_broadcast_message_sql
+      additional = Message.attributes_object_sql('additional_attributes', Message.table_name)
+      content = Message.attributes_object_sql('content_attributes', Message.table_name)
+      [
+        Message.jsonb_present_sql(additional, 'campaign_id'),
+        Message.jsonb_present_sql(additional, 'campaign_run_id'),
+        Message.jsonb_present_sql(content, 'campaign_id'),
+        Message.jsonb_present_sql(content, 'campaign_run_id'),
+        marketing_category_sql(additional),
+        marketing_category_sql(content)
+      ].join(' OR ')
+    end
+
+    def marketing_category_sql(attrs_sql)
+      ws = Message::UNICODE_WHITESPACE_SQL
+      template_category = "LOWER(BTRIM(COALESCE((#{attrs_sql} -> 'template_params') ->> 'category', ''), #{ws})) = 'marketing'"
+      campaign_category = "LOWER(BTRIM(COALESCE(#{attrs_sql} ->> 'campaign_category', ''), #{ws})) = 'marketing'"
+      "(#{template_category} OR #{campaign_category})"
     end
   end
 
@@ -273,6 +315,7 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
     scope = Message.where(account_id: @conversation.account_id, conversation_id: prior_ids, private: false,
                           message_type: [:incoming, :outgoing])
+    scope = self.class.exclude_cross_inbox_campaign_broadcasts(scope, conversation: @conversation)
     scope = apply_cutoff(scope)
     scope.reorder(created_at: :desc, id: :desc)
          .limit(PRIOR_CONVERSATIONS_LIMIT * PRIOR_MESSAGES_PER_CONVERSATION)
