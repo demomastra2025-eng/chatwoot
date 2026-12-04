@@ -12,7 +12,7 @@ class Telephony::Autodialer::Attempt < ApplicationRecord
   RETRY_MINIMUM_LEAD = 15.minutes
   RECOVERY_AFTER = 3.minutes
 
-  belongs_to :account
+  belongs_to :account, inverse_of: :autodialer_attempts
 
   enum :status, STATUSES.index_with(&:itself)
   validates :appointment_id, :appointment_version, :scheduled_at, :idempotency_key, :ari_channel_id, presence: true

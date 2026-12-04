@@ -10,7 +10,7 @@ class Telephony::Autodialer::Setting < ApplicationRecord
   VOICE_FORMAT = /\A[a-zA-Z0-9_-]{1,80}\z/
   STATIC_SCRIPT_INTERPOLATION = /\{\{|[%$#]\{/
 
-  belongs_to :account
+  belongs_to :account, inverse_of: :autodialer_setting
 
   validates :lead_minutes, numericality: { only_integer: true, in: 15..(24 * 60) }
   validates :retry_delay_minutes, numericality: { only_integer: true, in: 15..60 }

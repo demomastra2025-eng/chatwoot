@@ -91,10 +91,7 @@ class CreateTelephonyAutodialer < ActiveRecord::Migration[7.2]
   end
 
   def add_autodialer_foreign_keys
-    add_foreign_key :telephony_autodialer_settings, :accounts, on_delete: :cascade, validate: false
-    add_foreign_key :telephony_autodialer_attempts, :accounts, on_delete: :cascade, validate: false
     add_foreign_key :telephony_autodialer_callback_receipts, :telephony_autodialer_attempts,
                     column: :attempt_id, on_delete: :cascade, validate: false
-    add_foreign_key :telephony_autodialer_clips, :accounts, on_delete: :cascade, validate: false
   end
 end

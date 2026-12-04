@@ -5005,10 +5005,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   add_foreign_key "telephony_agent_bindings", "users"
   add_foreign_key "telephony_ai_voice_fish_voices", "accounts", on_delete: :cascade
   add_foreign_key "telephony_ai_voice_fish_voices", "users", column: "created_by_id", on_delete: :nullify
-  add_foreign_key "telephony_autodialer_attempts", "accounts", on_delete: :cascade, validate: false
   add_foreign_key "telephony_autodialer_callback_receipts", "telephony_autodialer_attempts", column: "attempt_id", on_delete: :cascade, validate: false
-  add_foreign_key "telephony_autodialer_clips", "accounts", on_delete: :cascade, validate: false
-  add_foreign_key "telephony_autodialer_settings", "accounts", on_delete: :cascade, validate: false
   add_foreign_key "telephony_call_sessions", "accounts"
   add_foreign_key "telephony_call_sessions", "contacts"
   add_foreign_key "telephony_call_sessions", "conversations", on_delete: :nullify
