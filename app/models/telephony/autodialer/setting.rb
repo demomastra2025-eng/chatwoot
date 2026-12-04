@@ -40,7 +40,7 @@ class Telephony::Autodialer::Setting < ApplicationRecord
   private
 
   def lock_account_for_create
-    Account.lock.find(account_id)
+    Account.lock('FOR KEY SHARE').find(account_id)
   end
 
   def normalize_window

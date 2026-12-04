@@ -29,14 +29,10 @@ class Telephony::Autodialer::ClipCache
   def fetch!
     raise Unconfigured, 'set a voice and a static script for this language' unless configured?
 
-    clip = Account.transaction do
-      Account.lock.find(@setting.account_id)
-      scope.create_or_find_by!(input_sha256: cache_key) { |row| row.language = @language }
-    end
-    clip.with_lock do
-      generate!(clip) unless clip.ready?
-    end
-    clip
+    clip = find_or_create_clip!
+    return clip if clip.ready?
+
+    attach_audio!(clip.id, synthesize_wav)
   end
 
   private
@@ -49,14 +45,41 @@ class Telephony::Autodialer::ClipCache
     @cache_key ||= Digest::SHA256.hexdigest([@text, @voice_id, @language, Client::MODEL, Client::FORMAT, WAV_FORMAT].to_json)
   end
 
-  def generate!(clip)
+  def find_or_create_clip!
+    Account.transaction do
+      Account.lock('FOR KEY SHARE').find(@setting.account_id)
+      scope.create_or_find_by!(input_sha256: cache_key) { |row| row.language = @language }
+    end
+  end
+
+  def synthesize_wav
     raw = Client.new.synthesize(text: @text, voice_id: @voice_id, language: @language)
     pcm = resample(raw)
     wav = wav_bytes(pcm)
-    sha256 = Digest::SHA256.hexdigest(wav)
-    blob = ActiveStorage::Blob.create_and_upload!(io: StringIO.new(wav), filename: "#{sha256}.wav", content_type: 'audio/wav', identify: false)
-    clip.audio.attach(blob)
-    clip.update!(sha256: sha256, duration_ms: pcm.bytesize * 500 / Clip::SAMPLE_RATE)
+    { wav: wav, sha256: Digest::SHA256.hexdigest(wav), duration_ms: pcm.bytesize * 500 / Clip::SAMPLE_RATE }
+  end
+
+  def attach_audio!(clip_id, audio)
+    blob = nil
+    Account.transaction do
+      Account.lock('FOR KEY SHARE').find(@setting.account_id)
+      clip = scope.lock.find(clip_id)
+      next clip if clip.ready?
+
+      blob = upload_wav_blob!(audio)
+      clip.audio.attach(blob)
+      clip.update!(sha256: audio[:sha256], duration_ms: audio[:duration_ms])
+      clip
+    end
+  rescue StandardError
+    blob&.delete
+    raise
+  end
+
+  def upload_wav_blob!(audio)
+    ActiveStorage::Blob.create_and_upload!(
+      io: StringIO.new(audio[:wav]), filename: "#{audio[:sha256]}.wav", content_type: 'audio/wav', identify: false
+    )
   end
 
   def resample(raw)

@@ -53,7 +53,7 @@ class Telephony::Autodialer::Dispatch
       reserve_attempt!(grant)
     end
   rescue ActiveRecord::RecordNotUnique
-    @attempt.with_lock { reject_capacity if @attempt.queued? }
+    reject_capacity_safely
   rescue ActiveRecord::RecordNotFound
     nil
   end
@@ -68,6 +68,16 @@ class Telephony::Autodialer::Dispatch
 
   def reject_capacity
     @attempt.finish!('capacity_rejected', reason: 'pilot_line_occupied')
+    nil
+  end
+
+  def reject_capacity_safely
+    Attempt.transaction(requires_new: true) do
+      Account.lock('FOR KEY SHARE').find(@attempt.account_id)
+      @attempt.lock!
+      reject_capacity if @attempt.queued?
+    end
+  rescue ActiveRecord::RecordNotFound
     nil
   end
 
@@ -148,7 +158,7 @@ class Telephony::Autodialer::Dispatch
 
   def lock_context
     Attempt.transaction(requires_new: true) do
-      Account.lock.find(@attempt.account_id)
+      Account.lock('FOR KEY SHARE').find(@attempt.account_id)
       setting = Setting.lock.find_by(account_id: @attempt.account_id)
       appointment = appointment_scope.lock.find_by(id: @attempt.appointment_id)
       @attempt.lock!

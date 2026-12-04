@@ -50,7 +50,7 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
       ActiveRecord::Base.connection_pool.with_connection do |connection|
         destroy_pid << connection.select_value('SELECT pg_backend_pid()')
         account = Account.find(doomed_account.id)
-        account.autodialer_setting # Preload nil to verify lock! clears stale association cache.
+        account.autodialer_setting # Preload nil to verify lock_for_destroy resets stale association cache.
         account.destroy!
       end
     end
@@ -68,12 +68,169 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
     [updater, destroyer].compact.each { |thread| thread.join(20) }
   end
 
+  it 'destroys a dirty Account with unsaved changes and handles a stale already-deleted instance cleanly' do
+    dirty_account = create(:account)
+    dirty_account.name = 'unsaved-tmp-name'
+
+    expect { dirty_account.destroy! }.not_to raise_error
+    expect(Account.exists?(dirty_account.id)).to be false
+
+    account = create(:account)
+    stale_account = Account.find(account.id)
+    stale_account.autodialer_setting
+    account.destroy!
+
+    expect { stale_account.destroy! }.not_to raise_error
+    expect(stale_account).to be_destroyed
+  end
+
+  it 'runs Callback.for_digit(attempt, "2") concurrently with Scheduler#perform without SQLSTATE 40P01 deadlock' do
+    account, _appointment, attempt = create_answered_reschedule_context
+    callback_paused = Queue.new
+    release_callback = Queue.new
+    scheduler_pid = Queue.new
+
+    pause_before_crm_task_upsert(callback_paused, release_callback)
+
+    callback_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { Telephony::Autodialer::Callback.for_digit(attempt, '2') }
+    end
+    Timeout.timeout(15) { callback_paused.pop }
+
+    scheduler_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        scheduler_pid << connection.select_value('SELECT pg_backend_pid()')
+        Telephony::Autodialer::Scheduler.new.perform
+      end
+    end
+
+    wait_for_backend_lock(Timeout.timeout(15) { scheduler_pid.pop })
+    release_callback << true
+
+    expect(Timeout.timeout(20) { callback_thread.value }).to eq('reschedule_requested')
+    expect { Timeout.timeout(20) { scheduler_thread.value } }.not_to raise_error
+    expect(attempt.reload).to have_attributes(status: 'reschedule_requested', dtmf_digit: '2')
+    expect(account.crm_tasks.count).to eq(1)
+  ensure
+    release_callback << true if release_callback
+    [callback_thread, scheduler_thread].compact.each { |thread| thread.join(20) }
+  end
+
+  it 'runs Callback.for_digit(attempt, "2") concurrently with Account#destroy without SQLSTATE 40P01 deadlock' do
+    account, _appointment, attempt = create_answered_reschedule_context
+    callback_paused = Queue.new
+    release_callback = Queue.new
+    destroy_pid = Queue.new
+
+    pause_before_crm_task_upsert(callback_paused, release_callback)
+
+    callback_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { Telephony::Autodialer::Callback.for_digit(attempt, '2') }
+    end
+    Timeout.timeout(15) { callback_paused.pop }
+
+    destroy_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do |connection|
+        destroy_pid << connection.select_value('SELECT pg_backend_pid()')
+        Account.find(account.id).destroy!
+      rescue ActiveRecord::InvalidForeignKey
+        :fk_blocked
+      end
+    end
+
+    wait_for_backend_lock(Timeout.timeout(15) { destroy_pid.pop })
+    release_callback << true
+
+    expect(Timeout.timeout(20) { callback_thread.value }).to eq('reschedule_requested')
+    expect { Timeout.timeout(20) { destroy_thread.value } }.not_to raise_error
+    expect(attempt.reload).to have_attributes(status: 'reschedule_requested', dtmf_digit: '2')
+    expect(account.crm_tasks.count).to eq(1)
+  ensure
+    release_callback << true if release_callback
+    [callback_thread, destroy_thread].compact.each { |thread| thread.join(20) }
+  end
+
+  it 'leaves zero orphan ActiveStorage attachments or blobs when Account#destroy runs during ClipCache#fetch! synthesis' do
+    doomed_account = create(:account)
+    setting = create(:telephony_autodialer_setting, account: doomed_account, voice_id_ru: 'VoiceRU', script_template_ru: 'Тест.')
+    pcm = [0, 1000, 0, -1000].pack('s<*') * 4000
+    blobs_before = ActiveStorage::Blob.count
+
+    synthesis_started = Queue.new
+    release_synthesis = Queue.new
+    stub_paused_elevenlabs_synthesis(pcm, synthesis_started, release_synthesis)
+
+    fetch_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Telephony::Autodialer::ClipCache.new(setting, 'ru').fetch!
+      rescue ActiveRecord::RecordNotFound => e
+        e
+      end
+    end
+
+    Timeout.timeout(15) { synthesis_started.pop }
+    created_clip_id = Telephony::Autodialer::Clip.where(account_id: doomed_account.id).pick(:id)
+    expect(created_clip_id).to be_present
+
+    destroy_thread = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection { Account.find(doomed_account.id).destroy! }
+    end
+    Timeout.timeout(20) { destroy_thread.value }
+
+    release_synthesis << true
+    expect(Timeout.timeout(20) { fetch_thread.value }).to be_a(ActiveRecord::RecordNotFound)
+    expect(Account.exists?(doomed_account.id)).to be false
+    expect(Telephony::Autodialer::Clip.where(account_id: doomed_account.id).count).to eq(0)
+    expect(ActiveStorage::Attachment.where(record_type: 'Telephony::Autodialer::Clip', record_id: created_clip_id).count).to eq(0)
+    expect(ActiveStorage::Blob.count).to eq(blobs_before)
+  ensure
+    release_synthesis << true if release_synthesis
+    [fetch_thread, destroy_thread].compact.each { |thread| thread.join(20) }
+  end
+
   def create_healthy_account_with_due_visit
     healthy = create(:account)
     healthy.enable_features!('channel_voice')
     create(:telephony_autodialer_setting, account: healthy, enabled: true)
     create(:scheduling_appointment, account: healthy, starts_at: 2.hours.from_now, ends_at: 150.minutes.from_now, status: 'scheduled')
     healthy
+  end
+
+  def create_answered_reschedule_context
+    account = create(:account)
+    account.enable_features!('channel_voice', 'crm_tasks')
+    create(:user, account: account, role: :administrator)
+    create(:telephony_autodialer_setting, account: account, enabled: true)
+    conversation = create(:conversation, account: account)
+    appointment = create(
+      :scheduling_appointment,
+      account: account, contact: conversation.contact, conversation: conversation,
+      starts_at: 2.hours.from_now, ends_at: 150.minutes.from_now, status: 'scheduled'
+    )
+    attempt = create(:telephony_autodialer_attempt, :answered, appointment: appointment)
+    [account, appointment, attempt]
+  end
+
+  def pause_before_crm_task_upsert(callback_paused, release_callback)
+    allow(Crm::Tasks::UpsertService).to receive(:new).and_wrap_original do |original, **kwargs|
+      service = original.call(**kwargs)
+      allow(service).to receive(:perform).and_wrap_original do |perform_method, *args|
+        callback_paused << true
+        Timeout.timeout(15) { release_callback.pop }
+        perform_method.call(*args)
+      end
+      service
+    end
+  end
+
+  def stub_paused_elevenlabs_synthesis(pcm, synthesis_started, release_synthesis)
+    client = instance_double(Telephony::Autodialer::ElevenLabsClient)
+    allow(Telephony::Autodialer::ElevenLabsClient).to receive(:new).and_return(client)
+    allow(client).to receive(:synthesize) do
+      synthesis_started << true
+      Timeout.timeout(15) { release_synthesis.pop }
+      pcm
+    end
   end
 
   def start_paused_destroy(account_id, destroy_locked, release_destroy)
@@ -94,7 +251,8 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
   def start_paused_setting_enable(account_id, update_locked, release_update)
     Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do
-        Account.find(account_id).with_lock do
+        Account.transaction do
+          Account.lock('FOR KEY SHARE').find(account_id)
           update_locked << true
           Timeout.timeout(15) { release_update.pop }
           Telephony::Autodialer::Setting.find_or_initialize_by(account_id: account_id).update!(enabled: true)
@@ -113,7 +271,7 @@ RSpec.describe 'Autodialer account destruction concurrency', type: :request do
               WHERE pid <> #{Integer(destroy_pid)}
                 AND wait_event_type = 'Lock'
                 AND query ILIKE '%FROM "accounts"%'
-                AND query ILIKE '%FOR UPDATE%'
+                AND query ILIKE '%FOR KEY SHARE%'
               LIMIT 1
             SQL
             break if waiting

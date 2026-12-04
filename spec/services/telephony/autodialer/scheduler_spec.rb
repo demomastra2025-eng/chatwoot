@@ -77,6 +77,15 @@ RSpec.describe Telephony::Autodialer::Scheduler do
     expect(attempts.where(account_id: account.id).count).to eq(1)
   end
 
+  it 'does not re-enqueue orphaned queued attempts whose account is missing' do
+    orphan_account = create(:account)
+    orphan_attempt = create(:telephony_autodialer_attempt, account: orphan_account, scheduled_at: due_at, status: 'queued')
+    Account.where(id: orphan_account.id).delete_all
+    expect(attempts.exists?(orphan_attempt.id)).to be true
+
+    expect { described_class.new.perform }.not_to have_enqueued_job(dispatch_job).with(orphan_attempt.id)
+  end
+
   it 'isolates per-account sweep errors and still schedules healthy accounts' do
     broken_account = create(:account)
     broken_account.enable_features!('channel_voice')

@@ -813,9 +813,10 @@ class Account < ApplicationRecord
   def lock_for_destroy
     return unless persisted?
 
-    lock!
-  rescue ActiveRecord::RecordNotFound
-    clear_association_cache
+    self.class.where(id: id).lock('FOR UPDATE').pick(:id)
+    %i[autodialer_setting autodialer_attempts autodialer_clips].each do |name|
+      association(name).reset if association_cached?(name)
+    end
   end
 
   def remove_account_sequences

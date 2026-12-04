@@ -19,7 +19,8 @@ class Api::V1::Accounts::Telephony::AutodialerController < Api::V1::Accounts::Te
 
   def update
     attributes = setting_params
-    @setting = Current.account.with_lock do
+    @setting = Account.transaction do
+      Account.lock('FOR KEY SHARE').find(Current.account.id)
       record = Setting.find_or_initialize_by(account_id: Current.account.id)
       record.update!(attributes)
       record

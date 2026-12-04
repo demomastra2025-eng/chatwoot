@@ -49,11 +49,14 @@ class Telephony::Autodialer::Callback
     @attempt = Attempt.find_by(idempotency_key: @event['attempt'])
     authorize_leg!
     Attempt.transaction do
+      Account.lock('FOR KEY SHARE').find(@attempt.account_id)
       appointment = Scheduling::Appointment.lock.find_by(account_id: @attempt.account_id, id: @attempt.appointment_id)
       @attempt.lock!
       authorize_leg!
       record_result(appointment)
     end
+  rescue ActiveRecord::RecordNotFound
+    reject!('unknown_leg', :forbidden)
   end
 
   private

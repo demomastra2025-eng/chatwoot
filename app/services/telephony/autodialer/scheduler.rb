@@ -7,7 +7,7 @@ class Telephony::Autodialer::Scheduler
       sweep_account(setting, now)
     end
 
-    Attempt.due(now).find_each { |attempt| Telephony::Autodialer::DispatchJob.perform_later(attempt.id) }
+    Attempt.due(now).joins(:account).find_each { |attempt| Telephony::Autodialer::DispatchJob.perform_later(attempt.id) }
     Attempt.reserved.where(started_at: ..(now - Attempt::RECOVERY_AFTER)).find_each do |attempt|
       Telephony::Autodialer::ReconcileJob.perform_later(attempt.id)
     end
@@ -34,7 +34,7 @@ class Telephony::Autodialer::Scheduler
 
   def schedule(setting, appointment, now)
     Account.transaction do
-      Account.lock.find(appointment.account_id)
+      Account.lock('FOR KEY SHARE').find(appointment.account_id)
       appointment.lock!
       next unless appointment.status == 'scheduled'
 
