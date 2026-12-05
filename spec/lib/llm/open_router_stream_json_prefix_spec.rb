@@ -68,5 +68,64 @@ RSpec.describe Llm::OpenRouterStreamJsonPrefix do
       expect(described_class.valid_continuation?('{"a":0', '1}')).to be(false)
       expect(described_class.valid_continuation?('{"a":1', '2}')).to be(true)
     end
+
+    it 'reflects arbitrary in-place mutations and post-append freezing without stale cache hits (R20 LOW 3)' do
+      mutable = +'{"v":"abcdef"}'
+      expect(described_class.state(mutable)).to eq(:done)
+      mutable.setbyte(1, 'x'.ord)
+      expect(described_class.state(mutable)).to eq(:invalid)
+      expect(described_class.complete?(mutable)).to be(false)
+
+      open_buf = +'{"v":"abc'
+      expect(described_class.state(open_buf)).to eq(:open)
+      open_buf << '"}'
+      open_buf.freeze
+      expect(described_class.state(open_buf)).to eq(:done)
+      expect(described_class.complete?(open_buf)).to be(true)
+    end
+
+    it 'recovers cleanly across all 3 internal UTF-8 split points of a 4-byte emoji (R20 LOW 3)' do
+      full = '{"v":"😀"}'
+      [1, 2, 3].each do |split_at|
+        cut = 6 + split_at
+        head = full.byteslice(0, cut).force_encoding(Encoding::UTF_8)
+        rest_emoji = full.byteslice(cut, full.bytesize - cut - 2).force_encoding(Encoding::UTF_8)
+
+        expect(described_class.valid_continuation?(head, "#{rest_emoji}\"}")).to be(true)
+
+        buf = head.dup
+        cursor = described_class::Cursor.new
+        expect(described_class.state(buf, cursor)).to eq(:invalid)
+        buf << rest_emoji
+        expect(described_class.state(buf, cursor)).to eq(:open)
+        buf << '"}'
+        expect(described_class.state(buf, cursor)).to eq(:done)
+        expect(described_class.complete?(buf, cursor)).to be(true)
+      end
+    end
+
+    it 'keeps slot-owned cursor byte scanning strictly linear under forced GC.start every 32 chunks (R20 MEDIUM 1)' do
+      chunk = '1234567,' * 4
+      [128, 256, 512].each do |count|
+        buf = +'{"nums":['
+        cursor = described_class::Cursor.new
+        buf_bytes = 0
+        rescans = 0
+        allow(cursor).to receive(:sync_fast_slice!).and_wrap_original do |orig, raw|
+          buf_bytes += raw.bytesize - cursor.synced_len
+          rescans += 1 if cursor.synced_len.zero? && raw.bytesize > 32
+          orig.call(raw)
+        end
+
+        count.times do |idx|
+          GC.start if idx.positive? && (idx % 32).zero?
+          expect(described_class.valid_continuation?(buf, chunk, cursor)).to be(true)
+          buf << chunk
+        end
+
+        expect(rescans).to eq(0)
+        expect(buf_bytes).to eq(9 + ((count - 1) * 32))
+      end
+    end
   end
 end

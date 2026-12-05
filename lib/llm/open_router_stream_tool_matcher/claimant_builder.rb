@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Builds active and passive claimants for SSE reservation and deferred donor reconciliation.
+# Builds step-4 and deferred-reconciliation claimant descriptors for OpenRouterStreamToolMatcher.
 module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
   module_function
 
@@ -13,8 +13,8 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
     prep.ensure_prepared_slots!(state)
     by_id = unindexed_slots_by_id(state[:slots])
     state[:indexed_pos].each do |pos, idx, info|
-      ref = unique_known_id_ref(state, by_id, idx, info)
-      yield(pos, ref) if ref
+      target = unique_known_id_target(state, by_id, idx, info)
+      yield(pos, target[:ref], target[:slot]) if target
     end
   end
 
@@ -22,14 +22,14 @@ module Llm::OpenRouterStreamToolMatcher::ClaimantBuilder
     slots.each_with_object(Hash.new { |h, k| h[k] = [] }) { |s, map| map[s[:id]] << s if s[:id] && !s[:indexed] }
   end
 
-  def unique_known_id_ref(state, by_id, idx, info)
+  def unique_known_id_target(state, by_id, idx, info)
     cur = state[:info_by_ref][state[:active_index].call(idx)]
     return nil unless cur && patch.reconcilable_indexed_slot?(cur, info)
 
     matches = Array(by_id[info[:id]]).select do |slot|
       state[:acc][:exact].exclude?(slot[:ref]) && patch.reconcile_compatible_target?(slot, cur, info)
     end
-    matches.first[:ref] if matches.size == 1
+    matches.first if matches.size == 1
   end
 
   def step4_claimants(items, state)

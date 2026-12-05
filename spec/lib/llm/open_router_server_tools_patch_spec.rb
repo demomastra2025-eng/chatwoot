@@ -932,5 +932,140 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect((0...k).map { |i| res[:by_pos][i] }).to eq((0...k).map { |i| "n_#{i}" })
       expect(pair_checks).to eq(k)
     end
+
+    it 'avoids 2K layer slot rescans on distinct-name continuations and prunes same-name distinct-nesting slots in O(K) (R20 MEDIUM 2)' do
+      k = 64
+      open_named = (0...k).map { |i| { 'index' => i, 'id' => "id_#{i}", 'function' => { 'name' => "tool_#{i}", 'arguments' => "{\"t\":\"a_#{i}" } } }
+      open_unnamed = (0...k).map { |i| { 'index' => k + i, 'id' => "uid_#{i}", 'function' => { 'arguments' => %({"n":#{i},"x":) } } }
+      cont_entries = (0...k).map { |i| { 'function' => { 'name' => "tool_#{i}", 'arguments' => ' b"}' } } }
+
+      compat_visits = 0
+      allow(described_class).to receive(:compatible_slot?).and_wrap_original do |orig, *args|
+        compat_visits += 1
+        orig.call(*args)
+      end
+      vc_calls = 0
+      allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+        vc_calls += 1
+        orig.call(*args)
+      end
+
+      close_unnamed = (0...k).map { |i| { 'index' => k + i, 'id' => "uid_#{i}", 'function' => { 'arguments' => '1}' } } }
+      events = [sse_tool_event(open_named + open_unnamed), sse_tool_event(cont_entries), sse_tool_event(close_unnamed, finish_reason: 'tool_calls')]
+      msg = run_stream_events(events)
+      expect(compat_visits).to eq(0)
+      expect(vc_calls).to eq(2 * k)
+      expect((0...k).all? { |i| msg.tool_calls["id_#{i}"].arguments == { 't' => "a_#{i} b" } }).to be(true)
+
+      same_name_pairs = (0...k).map do |i|
+        prefix = +'{"k":'
+        close = +'}'
+        6.times do |bit|
+          if (i >> bit).allbits?(1)
+            prefix << '['
+            close.prepend(']')
+          else
+            prefix << '{"a":'
+            close.prepend('}')
+          end
+        end
+        prefix << '1'
+        [
+          { ref: "s_#{i}", id: "id_#{i}", name: 'create_task', indexed: true, provisional: false, arguments: prefix,
+            cursor: Llm::OpenRouterStreamJsonPrefix::Cursor.new, events: nil },
+          close
+        ]
+      end
+
+      same_name_checks = 0
+      allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+        same_name_checks += 1
+        orig.call(*args)
+      end
+
+      items = same_name_pairs.map { |_, close| { 'function' => { 'name' => 'create_task', 'arguments' => close } } }
+      res = Llm::OpenRouterStreamToolMatcher.reserve(items, slots: same_name_pairs.map(&:first), by_index: ->(*) {}, by_id: ->(*) {})
+      expect((0...k).map { |i| res[:by_pos][i] }).to eq((0...k).map { |i| "s_#{i}" })
+      expect(same_name_checks).to eq(k)
+    end
+
+    it 'recovers across all 3 mid-emoji UTF-8 splits and handles raw 0xFF invalid UTF-8 without ArgumentError (R20 LOW 3 & LOW 4)' do
+      full = '{"v":"😀"}'
+      [1, 2, 3].each do |split_at|
+        cut = 6 + split_at
+        p1 = full.byteslice(0, cut).force_encoding(Encoding::UTF_8)
+        p2 = full.byteslice(cut, full.bytesize - cut - 2).force_encoding(Encoding::UTF_8)
+
+        msg = run_stream_events([
+                                  sse_tool_event([
+                                                   { 'index' => 0, 'id' => 'emoji_1', 'function' => { 'name' => 'create_task', 'arguments' => p1 } },
+                                                   { 'function' => { 'name' => 'other_tool', 'arguments' => '{}' } }
+                                                 ]),
+                                  sse_tool_event([{ 'index' => 0, 'id' => 'emoji_1', 'function' => { 'arguments' => p2 } }]),
+                                  sse_tool_event([{ 'function' => { 'arguments' => '"}' } }], finish_reason: 'tool_calls')
+                                ])
+
+        expect(msg.tool_calls['emoji_1'].arguments).to eq('v' => '😀')
+        expect(msg.tool_calls.size).to eq(2)
+        expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(2)
+      end
+
+      bad = "\xFF".dup.force_encoding(Encoding::UTF_8)
+      expect do
+        run_stream_events([
+                            sse_tool_event([
+                                             { 'function' => { 'arguments' => bad } },
+                                             { 'index' => 0, 'id' => 'call_1', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+                                           ], finish_reason: 'tool_calls')
+                          ])
+      end.to raise_error(JSON::ParserError)
+    end
+
+    it 'keeps slot-owned cursors alive across GC.start in stream layers without leaking cursors into tool_calls (R20 MEDIUM 1)' do
+      chunk = '1234567,' * 4
+      acc = RubyLLM::StreamAccumulator.new
+      provider = Class.new do
+        include Llm::OpenRouterServerToolsPatch
+
+        def initialize
+          @meta = fresh_stream_meta
+        end
+
+        attr_reader :meta
+
+        def feed(data)
+          capture_stream_tool_calls!(@meta, data.dig('choices', 0, 'delta', 'tool_calls'))
+          chunk_obj = RubyLLM::Chunk.new(role: :assistant, content: nil)
+          attach_stream_tool_deltas!(chunk_obj, data)
+          chunk_obj
+        end
+      end.new
+
+      first_ev = sse_tool_event([{ 'index' => 0, 'id' => 'gc_1', 'function' => { 'name' => 'create_task', 'arguments' => '{"nums":[' } }])
+      acc.send(:handle_chunk_content, provider.feed(first_ev))
+      first_cont = sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => chunk } }])
+      acc.send(:handle_chunk_content, provider.feed(first_cont))
+
+      cursors = [
+        provider.meta[:stream_tool_cursors].values.first,
+        acc.instance_variable_get(:@tool_call_cursors)['gc_1']
+      ]
+      rescans = 0
+      cursors.each do |cur|
+        allow(cur).to receive(:sync_fast_slice!).and_wrap_original do |orig, raw|
+          rescans += 1 if cur.synced_len.zero? && raw.bytesize > 32
+          orig.call(raw)
+        end
+      end
+
+      63.times do |idx|
+        GC.start if (idx % 16).zero?
+        acc.send(:handle_chunk_content, provider.feed(sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => chunk } }])))
+      end
+
+      expect(rescans).to eq(0)
+      expect(acc.instance_variable_get(:@tool_calls)['gc_1'].arguments).to start_with('{"nums":[1234567,')
+      expect(provider.meta[:stream_tool_calls].first.keys).not_to include(:cursor)
+    end
   end
 end

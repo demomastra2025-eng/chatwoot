@@ -40,7 +40,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   end
 
   def collect_forced
-    forced = Hash.new { |h, k| h[k] = [] }
+    forced = Hash.new { |h, k| h[k] = [] }.compare_by_identity
     collect_named_forced!(forced)
     collect_unnamed_forced!(forced)
     forced
@@ -57,7 +57,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       next if claimant[:done]
       next unless (target = @index.unique_candidate(claimant))
 
-      forced[target] << claimant unless forced[target].include?(claimant)
+      add_forced!(forced, target, claimant)
     end
   end
 
@@ -66,7 +66,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       pool = @index.bucket(bkey)
       next unless pool.size == 1
 
-      only = pool.first
+      only = pool.each_key.first
       add_unnamed_forced!(list, only, forced)
       check_named_bucket!(only[:name], forced) if only[:name] && @named.key?(only[:name])
     end
@@ -78,7 +78,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       next if claimant[:done]
       next unless (target = @index.unique_candidate(claimant))
 
-      forced[target] << claimant unless forced[target].include?(claimant)
+      add_forced!(forced, target, claimant)
       check_named_bucket!(target[:name], forced) if target[:name] && @named.key?(target[:name])
     end
   end
@@ -88,8 +88,13 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       next if claimant[:done] || claimant[:cur_ref] == only[:ref]
       next if Llm::OpenRouterStreamToolMatcher.disjoint_events?(claimant[:events], only[:events])
 
-      forced[only] << claimant unless forced[only].include?(claimant)
+      add_forced!(forced, only, claimant)
     end
+  end
+
+  def add_forced!(forced, target, claimant)
+    list = forced[target]
+    list << claimant unless list.any? { it.equal?(claimant) }
   end
 
   def apply_round!(forced)
@@ -104,7 +109,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
     forced.each do |target, list|
       next unless list.size == 1 && list.first[:active]
 
-      BUCKET_KEYS.each { |bkey| singles[bkey] += 1 if @index.bucket(bkey).include?(target) }
+      BUCKET_KEYS.each { |bkey| singles[bkey] += 1 if @index.bucket(bkey).key?(target) }
     end
     { singles: singles, pool_sizes: BUCKET_KEYS.index_with { |bkey| @index.bucket(bkey).size },
       live_unnamed: @unnamed.transform_values { |list| list.count { !it[:done] } } }
@@ -126,7 +131,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   end
 
   def bucket_oversubscribed?(bkey, target, claimant, counts)
-    return false unless @index.bucket(bkey).include?(target)
+    return false unless @index.bucket(bkey).key?(target)
 
     u_live = counts[:live_unnamed][bkey]
     u_live -= 1 if claimant[:name].nil? && @index.unnamed_bucket_key(claimant) == bkey

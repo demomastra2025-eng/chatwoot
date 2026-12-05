@@ -869,5 +869,73 @@ RSpec.describe Captain::Runtime::AnswerStream do
         end
       end
     end
+
+    it 'uses O(1) direct reserved slots without 2K rescans on distinct-name continuations in ToolTracker (R20 MEDIUM 2)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      k = 32
+      tracker = described_class::ToolTracker.new
+      open_deltas = (0...k).map { |i| { index: i, id: "id_#{i}", name: "tool_#{i}", arguments: %({"title":"a_#{i}) } } +
+                    (0...k).map { |i| { index: k + i, id: "uid_#{i}", name: nil, arguments: %({"n":#{i},"x":) } }
+      tracker.extract_piece(delta_chunk.call(open_deltas), on_suppress: -> {})
+
+      compat_visits = 0
+      allow(Llm::OpenRouterServerToolsPatch).to receive(:compatible_slot?).and_wrap_original do |orig, *args|
+        compat_visits += 1
+        orig.call(*args)
+      end
+      vc_calls = 0
+      allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+        vc_calls += 1
+        orig.call(*args)
+      end
+
+      cont_deltas = (0...k).map { |i| { index: nil, id: nil, name: "tool_#{i}", arguments: ' b"}' } }
+      tracker.extract_piece(delta_chunk.call(cont_deltas), on_suppress: -> {})
+      expect(compat_visits).to eq(0)
+      expect(vc_calls).to eq(k)
+    end
+
+    it 'recovers across all 3 mid-emoji UTF-8 splits and survives raw 0xFF invalid UTF-8 in ToolTracker (R20 LOW 3 & LOW 4)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      full = '{"v":"😀"}'
+      [1, 2, 3].each do |split_at|
+        cut = 6 + split_at
+        p1 = full.byteslice(0, cut).force_encoding(Encoding::UTF_8)
+        p2 = full.byteslice(cut, full.bytesize - cut - 2).force_encoding(Encoding::UTF_8)
+        emoji_tracker = described_class::ToolTracker.new
+        [
+          [{ index: 0, id: 'emoji_1', name: 'create_task', arguments: p1 }, { index: nil, id: nil, name: 'other_tool', arguments: '{}' }],
+          [{ index: 0, id: 'emoji_1', name: nil, arguments: p2 }],
+          [{ index: nil, id: nil, name: nil, arguments: '"}' }]
+        ].each { |deltas| emoji_tracker.extract_piece(delta_chunk.call(deltas), on_suppress: -> {}) }
+        args_by_id = emoji_tracker.instance_variable_get(:@id_by_key).each_with_object({}) do |(key, id), map|
+          map[id] = emoji_tracker.instance_variable_get(:@args_by_key)[key]
+        end
+        expect(args_by_id['emoji_1']).to eq(full)
+        expect(emoji_tracker.instance_variable_get(:@id_by_key).size).to eq(2)
+      end
+
+      bad = "\xFF".dup.force_encoding(Encoding::UTF_8)
+      bad_tracker = described_class::ToolTracker.new
+      expect do
+        bad_tracker.extract_piece(
+          delta_chunk.call([
+                             { index: nil, id: nil, name: nil, arguments: bad },
+                             { index: 0, id: 'call_1', name: 'create_task', arguments: '' }
+                           ]),
+          on_suppress: -> {}
+        )
+      end.not_to raise_error
+    end
   end
 end

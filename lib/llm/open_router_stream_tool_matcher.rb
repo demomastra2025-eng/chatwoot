@@ -16,10 +16,8 @@ module Llm::OpenRouterStreamToolMatcher
     return [] unless SlotPrep.deferred_reconciliation_possible?(slot_infos)
 
     prepared = slot_infos.map { SlotPrep.prepare_slot(it) }
-    donors = eligible_deferred_donors(prepared)
-    return [] if donors.empty?
-
-    solve_deferred_reconciliations(prepared, donors)
+    donors = SlotPrep.eligible_deferred_donors(prepared)
+    donors.empty? ? [] : solve_deferred_reconciliations(prepared, donors)
   end
 
   def unresolved_contention?(slot_infos)
@@ -34,7 +32,6 @@ module Llm::OpenRouterStreamToolMatcher
   def unique_continuation_slot(candidates, incoming_args, **, &) = TailSelector.unique_continuation_slot(candidates, incoming_args, **, &)
   def disjoint_events?(left_events, right_events) = !left_events.nil? && !right_events.nil? && left_events.intersect?(right_events)
   def patch = Llm::OpenRouterServerToolsPatch
-  def donor_slot?(slot) = slot[:provisional] && !slot[:indexed] && slot[:non_blank]
   def prepare_slot(slot) = SlotPrep.prepare_slot(slot)
 
   def solve_deferred_reconciliations(prepared, donors)
@@ -45,7 +42,8 @@ module Llm::OpenRouterStreamToolMatcher
   end
 
   def init_reserve_state(items, slots, active_index)
-    { acc: { indexed: Set.new, exact: Set.new, by_pos: {}, reconcile_by_pos: {} },
+    { acc: { indexed: Set.new, exact: Set.new, by_pos: {}, target_by_pos: {}, verified_pos: Set.new,
+             reconcile_by_pos: {}, reconcile_target_by_pos: {} },
       claimed: Set.new, indexed_pos: [], first_pos: patch.first_event_key_positions(items),
       raw_slots: slots, slots: nil, info_by_ref: nil, active_index: active_index,
       refs_getting_args: Set.new, incoming_name_by_ref: {} }
@@ -65,10 +63,8 @@ module Llm::OpenRouterStreamToolMatcher
 
   def record_indexed_reservation!(state, pos, idx, ref, info)
     state[:acc][:indexed] << ref
-    state[:acc][:exact] << ref
-    state[:claimed] << pos
     state[:indexed_pos] << [pos, idx, info]
-    record_ref_delta!(state, ref, info)
+    record_exact_claim!(state, pos, ref, info)
   end
 
   def reserve_id_slots!(items, state, by_id)
@@ -78,23 +74,27 @@ module Llm::OpenRouterStreamToolMatcher
       info = patch.event_delta_info(item, nil)
       next unless info[:id] && (ref = by_id.call(info[:id])) && state[:acc][:indexed].exclude?(ref)
 
-      state[:acc][:exact] << ref
-      state[:claimed] << pos
-      record_ref_delta!(state, ref, info)
+      record_exact_claim!(state, pos, ref, info)
     end
   end
 
-  def record_ref_delta!(state, ref, info)
+  def record_exact_claim!(state, pos, ref, info)
+    state[:acc][:exact] << ref
+    state[:claimed] << pos
     state[:refs_getting_args] << ref if patch.non_blank_string?(info[:arguments])
     state[:incoming_name_by_ref][ref] ||= info[:name] if info[:name]
   end
 
-  def reserve_known_id_reconciles!(state) = ClaimantBuilder.reserve_known_id_reconciles!(state) { |pos, ref| claim_reconciled!(state, pos, ref) }
+  def reserve_known_id_reconciles!(state)
+    ClaimantBuilder.reserve_known_id_reconciles!(state) { |pos, ref, slot| claim_reconciled!(state, pos, ref, slot) }
+  end
 
-  def claim_reconciled!(state, pos, target_ref)
-    state[:acc][:indexed] << target_ref
-    state[:acc][:exact] << target_ref
-    state[:acc][:reconcile_by_pos][pos] = target_ref
+  def claim_reconciled!(state, pos, target_ref, target_slot = nil)
+    acc = state[:acc]
+    acc[:indexed] << target_ref
+    acc[:exact] << target_ref
+    acc[:reconcile_by_pos][pos] = target_ref
+    acc[:reconcile_target_by_pos][pos] = target_slot unless target_slot.nil?
   end
 
   def resolve_step4!(items, state)
@@ -108,22 +108,20 @@ module Llm::OpenRouterStreamToolMatcher
   end
 
   def apply_step4_result!(state, result)
-    result[:contended].each { |ref| state[:acc][:exact] << ref }
-    result[:deferred_pos].each { |pos| state[:acc][:by_pos][pos] = :deferred }
+    state[:acc][:exact].merge(result[:contended])
+    result[:deferred_pos].each { state[:acc][:by_pos][it] = :deferred }
     result[:matches].each { |claimant, target| commit_step4_match!(state, claimant, target) }
   end
 
   def commit_step4_match!(state, claimant, target)
-    return claim_reconciled!(state, claimant[:pos], target[:ref]) if claimant[:kind] == :reconcile
+    return claim_reconciled!(state, claimant[:pos], target[:ref], target[:slot]) if claimant[:kind] == :reconcile
 
-    state[:acc][:exact] << target[:ref]
-    state[:acc][:by_pos][claimant[:pos]] = target[:ref]
-    state[:claimed] << claimant[:pos]
-  end
-
-  def eligible_deferred_donors(prepared)
-    has_orphan_tail = prepared.any? { it[:non_blank] && !it[:arguments].lstrip.start_with?('{') }
-    prepared.select { donor_slot?(it) && (!has_orphan_tail || it[:complete]) }
+    acc = state[:acc]
+    pos = claimant[:pos]
+    acc[:exact] << (acc[:by_pos][pos] = target[:ref])
+    acc[:target_by_pos][pos] = target[:slot]
+    acc[:verified_pos] << pos if SlotPrep.verified_unindexed_match?(claimant, target)
+    state[:claimed] << pos
   end
 end
 

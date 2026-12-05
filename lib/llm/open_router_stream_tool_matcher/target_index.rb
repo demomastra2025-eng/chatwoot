@@ -10,7 +10,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   DONOR_BUCKET_KEYS = %i[donors complete_donors].freeze
   OPEN_BUCKET_KEYS = %i[all_open prov_open].freeze
   OPEN_KEY_MAP = { all: %i[all_open all_empty], prov: %i[prov_open prov_empty] }.freeze
-  EMPTY_SET = Set.new.freeze
+  EMPTY_POOL = {}.compare_by_identity.freeze
 
   def initialize(targets)
     @buckets = {}
@@ -24,9 +24,9 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
     targets.each { |target| add!(target) }
   end
 
-  def bucket(key) = @buckets[key] || EMPTY_SET
-  def named_pool(bkey, name) = @named_buckets.dig(bkey, name) || EMPTY_SET
-  def unnamed_pool(bkey) = @unnamed_buckets[bkey] || EMPTY_SET
+  def bucket(key) = @buckets[key] || EMPTY_POOL
+  def named_pool(bkey, name) = @named_buckets.dig(bkey, name) || EMPTY_POOL
+  def unnamed_pool(bkey) = @unnamed_buckets[bkey] || EMPTY_POOL
   def bucket_has_any_event?(bkey, events) = (map = @bucket_events[bkey]) && events.any? { |ev| map[ev]&.any? }
   def remove!(target) = target_bucket_keys(target).each { |bkey| remove_from_bucket!(bkey, target) }
 
@@ -49,6 +49,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
 
   private
 
+  def new_pool = {}.compare_by_identity
   def add!(target) = target_bucket_keys(target).each { |bkey| add_to_bucket!(bkey, target) }
 
   def target_bucket_keys(target)
@@ -85,9 +86,10 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
 
   def add_to_bucket!(bkey, target)
     pool = mutable_pool_for_target(bkey, target)
-    (@buckets[bkey] ||= Set.new) << target
-    pool << target
-    invalidate_caches!(bkey, pool)
+    (@buckets[bkey] ||= new_pool)[target] = true
+    pool[target] = true
+    invalidate_event_cache!(bkey, pool)
+    @open_phase_cache.clear if OPEN_BUCKET_KEYS.include?(bkey) && !@open_phase_cache.empty?
     index_target_events!(bkey, target) if target[:events] && DONOR_BUCKET_KEYS.include?(bkey)
   end
 
@@ -95,22 +97,19 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
     pool = existing_pool_for_target(bkey, target)
     @buckets[bkey]&.delete(target)
     pool&.delete(target)
-    invalidate_caches!(bkey, pool)
+    invalidate_event_cache!(bkey, pool)
+    remove_from_open_index!(bkey, target) if OPEN_BUCKET_KEYS.include?(bkey)
     unindex_target_events!(bkey, target) if target[:events] && DONOR_BUCKET_KEYS.include?(bkey)
   end
 
-  def invalidate_caches!(bkey, pool)
+  def invalidate_event_cache!(bkey, pool)
     @event_cache.delete(@buckets[bkey]) if @buckets[bkey]
     @event_cache.delete(pool) if pool
-    return unless OPEN_BUCKET_KEYS.include?(bkey)
-
-    @open_phase_cache.delete([bkey, :all])
-    @open_phase_cache.delete([bkey, :unnamed])
   end
 
   def mutable_pool_for_target(bkey, target)
     name = target[:name]
-    name ? ((@named_buckets[bkey] ||= {})[name] ||= Set.new) : (@unnamed_buckets[bkey] ||= Set.new)
+    name ? ((@named_buckets[bkey] ||= {})[name] ||= new_pool) : (@unnamed_buckets[bkey] ||= new_pool)
   end
 
   def existing_pool_for_target(bkey, target) = target[:name] ? @named_buckets.dig(bkey, target[:name]) : @unnamed_buckets[bkey]
@@ -123,8 +122,8 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
     b_events = (@bucket_events[bkey] ||= {})
     name_map = mutable_event_map(bkey, target[:name])
     target[:events].each do |ev|
-      (b_events[ev] ||= Set.new) << target
-      (name_map[ev] ||= Set.new) << target
+      (b_events[ev] ||= new_pool)[target] = true
+      (name_map[ev] ||= new_pool)[target] = true
     end
   end
 
@@ -152,7 +151,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
 
   def unique_named_blank(claimant)
     pool = named_pool(named_blank_bucket_key(claimant), claimant[:name])
-    pool.first if pool.size == 1
+    pool.each_key.first if pool.size == 1
   end
 
   def unique_from_bucket(claimant)
@@ -180,7 +179,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   def simple_candidate(pool)
     return :none if pool.empty?
 
-    pool.size == 1 ? pool.first : :many
+    pool.size == 1 ? pool.each_key.first : :many
   end
 
   def single_event_candidate(pool, event_seq, by_event)
@@ -194,14 +193,14 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
     remaining = pool.size - excluded.size
     return :none if remaining <= 0
 
-    remaining > 1 ? :many : pool.find { excluded.exclude?(it) }
+    remaining > 1 ? :many : pool.each_key.find { !excluded.key?(it) }
   end
 
   def multi_event_candidate(pool, events) = cached_event_candidate(pool, events) { compute_multi_event_candidate(pool, events) }
 
   def compute_multi_event_candidate(pool, events)
     found = nil
-    pool.each do |target|
+    pool.each_key do |target|
       next if Llm::OpenRouterStreamToolMatcher.disjoint_events?(events, target[:events])
       return :many if found
 

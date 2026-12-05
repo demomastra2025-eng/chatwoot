@@ -39,10 +39,27 @@ module Llm::OpenRouterStreamToolMatcher::SlotPrep
 
   def prepare_slot(slot)
     args = slot[:arguments]
-    complete = (nb = patch.non_blank_string?(args)) && patch.complete_json_object?(args)
-    { ref: slot[:ref], id: slot[:id], name: patch.normalized_tool_token(slot[:name]), indexed: slot[:indexed],
-      provisional: slot[:provisional], arguments: args, events: (slot[:events] if slot[:events]&.any?),
-      non_blank: nb, complete: complete, open: nb && !complete }
+    nb = patch.non_blank_string?(args)
+    cursor = resolve_slot_cursor(slot, args, nb)
+    complete = nb && patch.complete_json_object?(args, cursor)
+    { ref: slot[:ref], slot: slot.fetch(:slot, slot[:ref]), id: slot[:id], name: patch.normalized_tool_token(slot[:name]),
+      indexed: slot[:indexed], provisional: slot[:provisional], arguments: args, cursor: cursor,
+      events: (slot[:events] if slot[:events]&.any?), non_blank: nb, complete: complete, open: nb && !complete }
+  end
+
+  def resolve_slot_cursor(slot, args, non_blank)
+    slot[:cursor] || (Llm::OpenRouterStreamJsonPrefix.cursor_for(args) if non_blank)
+  end
+
+  def verified_unindexed_match?(claimant, target)
+    return false unless claimant[:index].nil?
+
+    !target[:non_blank] || !claimant[:has_args] || (target[:open] && claimant[:non_blank]) || (target[:complete] && !claimant[:non_blank])
+  end
+
+  def eligible_deferred_donors(prepared)
+    has_orphan_tail = prepared.any? { it[:non_blank] && Llm::OpenRouterStreamJsonPrefix.first_non_ws_byte(it[:arguments]) != 123 }
+    prepared.select { it[:provisional] && !it[:indexed] && it[:non_blank] && (!has_orphan_tail || it[:complete]) }
   end
 
   def ensure_prepared_slots!(state)

@@ -1,8 +1,26 @@
 # frozen_string_literal: true
 
-# Reconciliation and key-promotion helpers for Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch.
+# Reconciliation, cursor-ownership, and key-promotion helpers for Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch.
 module Llm::OpenRouterStreamAccumulatorReconciler
   private
+
+  def cursor_for_call(call) = (@tool_call_cursors[call.id] ||= Llm::OpenRouterStreamJsonPrefix::Cursor.new)
+
+  def available_calls(seen, name = nil)
+    if seen[:own_reserved]
+      slot = patch.direct_reserved_slot(seen)
+      return slot && @tool_calls[slot.id].equal?(slot) ? [slot] : []
+    end
+
+    @tool_calls.values.select { patch.compatible_slot?(it.object_id, it.name, seen, name) }
+  end
+
+  def verified_reserved_call(seen)
+    slot = seen[:own_slot]
+    slot if seen[:own_verified] && patch.reserved_slot_ready?(seen) && @tool_calls[slot.id].equal?(slot)
+  end
+
+  def call_tail_opts(delta) = { name: delta[:name], slot_name: :name, slot_cursor: method(:cursor_for_call) }
 
   def reconcile_deferred_provisional_calls!
     return if @provisional_tool_call_ids.empty?
@@ -11,13 +29,23 @@ module Llm::OpenRouterStreamAccumulatorReconciler
     patch.deferred_provisional_reconciliations(@tool_calls.values.map { call_info(it) }).each do |rec_oid, don_oid|
       next unless (rec = by_oid[rec_oid]) && (don = by_oid[don_oid])
 
+      transfer_deferred_cursor!(don, rec)
       merge_call_events!(don.id, rec.id)
       retire_call_id!(don.id, rec.id)
       append_indexed_tool_delta(rec, { name: don.name, arguments: don.arguments, thought_signature: don.thought_signature })
     end
   end
 
-  def reconcilable_target(seen) = @tool_calls.values.find { it.object_id == seen[:own_reconcile] && seen[:touched].exclude?(it.object_id) }
+  def transfer_deferred_cursor!(donor, recipient)
+    return unless recipient.arguments.empty? && @tool_call_cursors.key?(donor.id)
+
+    @tool_call_cursors[recipient.id] = @tool_call_cursors.delete(donor.id)
+  end
+
+  def reconcilable_target(seen)
+    target = seen[:own_reconcile_slot]
+    target if target && seen[:touched].exclude?(target.object_id) && @tool_calls[target.id].equal?(target)
+  end
 
   def reconcile_provisional_call!(placeholder, delta, seen)
     target = reconcilable_target(seen)
@@ -29,7 +57,9 @@ module Llm::OpenRouterStreamAccumulatorReconciler
   end
 
   def retire_call_id!(old_id, fallback_id)
-    [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order, @tool_call_events].each { it.delete(old_id) }
+    [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order, @tool_call_events, @tool_call_cursors].each do |map|
+      map.delete(old_id)
+    end
     @latest_tool_call_id = fallback_id if @latest_tool_call_id == old_id
   end
 
@@ -48,6 +78,7 @@ module Llm::OpenRouterStreamAccumulatorReconciler
 
   def promote_key!(existing, updated, new_id, index)
     patch.rekey_tool_call_state!(existing.id, new_id, index, [@provisional_tool_call_ids, @tool_calls], @indexed_tool_call_ids)
+    @tool_call_cursors[new_id] = @tool_call_cursors.delete(existing.id) if existing.id != new_id && @tool_call_cursors.key?(existing.id)
     merge_call_events!(existing.id, new_id)
     @tool_call_order[new_id] = patch.next_tool_call_order(@tool_call_order.delete(existing.id), index) { @next_tool_call_seq += 1 }
     @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }

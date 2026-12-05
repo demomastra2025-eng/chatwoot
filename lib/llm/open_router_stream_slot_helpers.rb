@@ -1,0 +1,75 @@
+# frozen_string_literal: true
+
+# Shared slot-matching, JSON-continuation, and reservation helpers extended onto Llm::OpenRouterServerToolsPatch.
+module Llm::OpenRouterStreamSlotHelpers
+  def compatible_tool_name?(slot_name, delta_name)
+    norm_slot = normalized_tool_token(slot_name)
+    norm_delta = normalized_tool_token(delta_name)
+    norm_delta.nil? || norm_slot.nil? || norm_slot == norm_delta
+  end
+
+  def exact_tool_name?(slot_name, delta_name)
+    norm_slot = normalized_tool_token(slot_name)
+    norm_delta = normalized_tool_token(delta_name)
+    !norm_slot.nil? && norm_slot == norm_delta
+  end
+
+  def non_empty_string?(value) = value.is_a?(String) && !value.empty?
+  def non_blank_string?(value) = Llm::OpenRouterStreamJsonPrefix.non_blank_bytes?(value)
+  def open_partial_json?(raw, cursor = nil) = non_blank_string?(raw) && !complete_json_object?(raw, cursor)
+  def complete_json_object?(raw, cursor = nil) = Llm::OpenRouterStreamJsonPrefix.complete?(raw, cursor)
+
+  def valid_open_continuation?(slot_args, incoming_args, cursor = nil)
+    open_partial_json?(slot_args, cursor) && Llm::OpenRouterStreamJsonPrefix.valid_continuation?(slot_args, incoming_args, cursor)
+  end
+
+  def continuable_slot_args?(slot_args, incoming_args, cursor = nil)
+    return false if complete_json_object?(slot_args, cursor) && non_blank_string?(incoming_args)
+    return true unless non_empty_string?(incoming_args) && open_partial_json?(slot_args, cursor)
+
+    Llm::OpenRouterStreamJsonPrefix.valid_continuation?(slot_args, incoming_args, cursor)
+  end
+
+  def continuable_for_new_index?(slot_args, incoming_args, provisional:, incoming_id:, cursor: nil)
+    return continuable_slot_args?(slot_args, incoming_args, cursor) unless complete_json_object?(slot_args, cursor)
+
+    provisional && incoming_id.present? && !non_blank_string?(incoming_args)
+  end
+
+  def continuable_new_index_slot?(slot_info, incoming_id, incoming_args)
+    !slot_info[:indexed] && (incoming_id.nil? || slot_info[:provisional]) &&
+      continuable_for_new_index?(slot_info[:arguments], incoming_args,
+                                 provisional: slot_info[:provisional], incoming_id: incoming_id, cursor: slot_info[:cursor])
+  end
+
+  def compatible_slot?(ref, slot_name, seen, name)
+    return false if seen[:touched].include?(ref)
+    return ref == seen[:own_reserved] if seen[:own_reserved]
+
+    seen[:reserved].exclude?(ref) && compatible_tool_name?(slot_name, name)
+  end
+
+  def known_id_available?(ref, seen) = seen[:reserved_indexed].exclude?(ref) && seen[:touched].exclude?(ref)
+  def empty_provisional_slot?(slot_info) = slot_info[:provisional] && !non_blank_string?(slot_info[:arguments])
+
+  def reconcilable_indexed_slot?(current_info, delta_info)
+    !delta_info[:id].nil? && empty_provisional_slot?(current_info) && compatible_tool_name?(current_info[:name], delta_info[:name])
+  end
+
+  def event_seen_state(reserved, track_keys: nil, event_seq: nil)
+    state = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed], event_seq: event_seq }
+    state[track_keys] = Set.new if track_keys
+    state
+  end
+
+  def item_seen_state(seen, reserved, pos)
+    seen.merge(
+      own_reserved: reserved[:by_pos][pos], own_slot: reserved[:target_by_pos][pos],
+      own_verified: reserved[:verified_pos].include?(pos),
+      own_reconcile: reserved[:reconcile_by_pos][pos], own_reconcile_slot: reserved[:reconcile_target_by_pos][pos]
+    )
+  end
+
+  def reserved_slot_ready?(seen) = !seen[:own_reserved].nil? && seen[:own_reserved] != :deferred && seen[:touched].exclude?(seen[:own_reserved])
+  def direct_reserved_slot(seen) = reserved_slot_ready?(seen) ? seen[:own_slot] : nil
+end

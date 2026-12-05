@@ -9,6 +9,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @id_by_key = {}
     @name_by_key = {}
     @args_by_key = {}
+    @cursor_by_key = {}
     @key_by_index = {}
     @index_by_key = {}
     @events_by_key = {}
@@ -86,15 +87,18 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
   def reconcile_deferred_slots!(on_suppress)
     patch.deferred_provisional_reconciliations(slot_infos).each do |rec_key, don_key|
-      next unless @id_by_key.key?(rec_key) && @id_by_key.key?(don_key)
-
-      @args_by_key[rec_key] << @args_by_key[don_key]
-      carried_name = @name_by_key[don_key]
-      merge_slot_events!(don_key, rec_key)
-      retire_placeholder_key!(don_key, rec_key)
-      record_tool_name!(rec_key, carried_name) if @name_by_key[rec_key].nil? && carried_name
-      on_suppress.call if immediate_final_conflict?
+      absorb_deferred_slot!(rec_key, don_key, on_suppress) if @id_by_key.key?(rec_key) && @id_by_key.key?(don_key)
     end
+  end
+
+  def absorb_deferred_slot!(rec_key, don_key, on_suppress)
+    @cursor_by_key[rec_key] = @cursor_by_key.delete(don_key) if @args_by_key[rec_key].empty? && @cursor_by_key.key?(don_key)
+    @args_by_key[rec_key] << @args_by_key[don_key]
+    carried_name = @name_by_key[don_key]
+    merge_slot_events!(don_key, rec_key)
+    retire_placeholder_key!(don_key, rec_key)
+    record_tool_name!(rec_key, carried_name) if @name_by_key[rec_key].nil? && carried_name
+    on_suppress.call if immediate_final_conflict?
   end
 
   def reserved_delta_keys(deltas)
@@ -105,10 +109,12 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
   def slot_infos
     @id_by_key.each_key.map do |key|
-      { ref: key, id: @id_by_key[key], name: @name_by_key[key], arguments: @args_by_key[key],
-        indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil?, events: @events_by_key[key] }
+      { ref: key, slot: key, id: @id_by_key[key], name: @name_by_key[key], arguments: @args_by_key[key],
+        cursor: cursor_for_key(key), indexed: @index_by_key.key?(key), provisional: @id_by_key[key].nil?, events: @events_by_key[key] }
     end
   end
+
+  def cursor_for_key(key) = (@cursor_by_key[key] ||= Llm::OpenRouterStreamJsonPrefix::Cursor.new)
 
   def delta_fragment(delta, seen, on_suppress)
     id = normalized_token(delta[:id])
@@ -157,7 +163,8 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def unindexed_final_candidate?(key)
-    !@index_by_key.key?(key) && (@final_by_key[key] || @name_by_key[key].nil?) && patch.complete_json_object?(@args_by_key[key])
+    !@index_by_key.key?(key) && (@final_by_key[key] || @name_by_key[key].nil?) &&
+      patch.complete_json_object?(@args_by_key[key], cursor_for_key(key))
   end
 
   def deferred_final_placeholder?(key, unindexed_finals)
@@ -177,6 +184,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
     @id_by_key[key] = nil
     @args_by_key[key] = +''
+    @cursor_by_key[key] = Llm::OpenRouterStreamJsonPrefix::Cursor.new
     @last_key = key
   end
 

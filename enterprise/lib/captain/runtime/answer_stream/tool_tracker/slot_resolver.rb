@@ -37,18 +37,18 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
   end
 
   def retire_placeholder_key!(placeholder, target)
-    [@id_by_key, @name_by_key, @args_by_key, @final_by_key, @index_by_key, @events_by_key].each { it.delete(placeholder) }
+    [@id_by_key, @name_by_key, @args_by_key, @cursor_by_key, @final_by_key, @index_by_key, @events_by_key].each { it.delete(placeholder) }
     @key_by_index.delete_if { |_, value| value == placeholder }
     @final_keys.delete_if { |slot_key, _| slot_key == placeholder }
     @last_key = target if @last_key == placeholder
   end
 
   def unindexed_key_for_new_index(id, name, args, seen)
-    return nil if id && @id_by_key.value?(id)
+    return nil if @index_by_key.size == @id_by_key.size || (id && @id_by_key.value?(id))
 
     patch.unique_provisional_slot(available_keys(seen, name)) do |key|
       !@index_by_key.key?(key) && (id.nil? || @id_by_key[key].nil?) &&
-        patch.continuable_for_new_index?(@args_by_key[key], args, provisional: @id_by_key[key].nil?, incoming_id: id)
+        patch.continuable_for_new_index?(@args_by_key[key], args, provisional: @id_by_key[key].nil?, incoming_id: id, cursor: cursor_for_key(key))
     end
   end
 
@@ -57,20 +57,47 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
       return patch.known_id_available?(existing, seen) && !switched_name?(existing, name) ? existing : next_slot_key!
     end
 
-    cands = available_keys(seen, name).select { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args) }
-    patch.unique_continuation_slot(cands, args, name: name, slot_name: ->(k) { @name_by_key[k] }) { @args_by_key[it] } || next_slot_key!
+    unindexed_provisional_id_key(name, args, seen)
+  end
+
+  def unindexed_provisional_id_key(name, args, seen)
+    return seen[:own_slot] if verified_reserved_key?(seen)
+    return next_slot_key! if seen[:own_reserved] == :deferred
+
+    cands = available_keys(seen, name).select { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args, cursor_for_key(it)) }
+    patch.unique_continuation_slot(cands, args, **tail_slot_opts(name)) { @args_by_key[it] } || next_slot_key!
   end
 
   def resolve_blank_id_key(name, args, seen)
-    candidates = available_keys(seen, name).select { patch.continuable_slot_args?(@args_by_key[it], args) }
-    candidates = patch.continuation_tail_candidates(candidates, args, name: name, slot_name: ->(k) { @name_by_key[k] }) { @args_by_key[it] }
-    patch.pick_blank_id_slot(candidates, latest: @last_key) { |key| @id_by_key[key].nil? } || next_slot_key!
+    return seen[:own_slot] if verified_reserved_key?(seen)
+    return next_slot_key! if seen[:own_reserved] == :deferred
+
+    candidates = available_keys(seen, name).select { patch.continuable_slot_args?(@args_by_key[it], args, cursor_for_key(it)) }
+    candidates = patch.continuation_tail_candidates(candidates, args, **tail_slot_opts(name)) { @args_by_key[it] }
+    patch.pick_blank_id_slot(candidates, latest: @last_key) { |slot_key| @id_by_key[slot_key].nil? } || next_slot_key!
   end
 
-  def unindexed_key_for_id(id) = id && patch.unique_provisional_slot(@id_by_key.keys) { @id_by_key[it] == id && !@index_by_key.key?(it) }
+  def tail_slot_opts(name) = { name: name, slot_name: ->(slot_key) { @name_by_key[slot_key] }, slot_cursor: method(:cursor_for_key) }
+  def verified_reserved_key?(seen) = seen[:own_verified] && patch.reserved_slot_ready?(seen) && @id_by_key.key?(seen[:own_slot])
+
+  def unindexed_key_for_id(id)
+    return nil unless id && @index_by_key.size < @id_by_key.size
+
+    patch.unique_provisional_slot(@id_by_key.keys) { @id_by_key[it] == id && !@index_by_key.key?(it) }
+  end
+
   def bind_index_to_key!(index, key) = ((@key_by_index[index] = key).tap { @index_by_key[it] ||= index })
-  def latest_key_for_id(id) = @id_by_key.keys.reverse_each.find { |key| @id_by_key[key] == id }
-  def available_keys(seen, name = nil) = @id_by_key.each_key.select { |key| patch.compatible_slot?(key, @name_by_key[key], seen, name) }
+  def latest_key_for_id(id) = @id_by_key.keys.reverse_each.find { |slot_key| @id_by_key[slot_key] == id }
+
+  def available_keys(seen, name = nil)
+    if seen[:own_reserved]
+      reserved_key = patch.direct_reserved_slot(seen)
+      return reserved_key && @id_by_key.key?(reserved_key) ? [reserved_key] : []
+    end
+
+    @id_by_key.each_key.select { |slot_key| patch.compatible_slot?(slot_key, @name_by_key[slot_key], seen, name) }
+  end
+
   def distinct_id?(key, id) = !id.nil? && !@id_by_key[key].nil? && @id_by_key[key] != id
   def next_slot_key! = [:slot, (@slot_seq += 1)]
   def switched_name?(key, name) = !patch.compatible_tool_name?(@name_by_key[key], name)
