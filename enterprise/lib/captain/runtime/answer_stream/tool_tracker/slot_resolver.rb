@@ -25,6 +25,7 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
     return nil unless placeholder && target && @id_by_key.key?(target) && [placeholder, target].none? { seen[:touched].include?(it) }
 
     carried_name = @name_by_key[placeholder]
+    patch.unindex_apply_ref!(seen, placeholder)
     merge_slot_events!(placeholder, target)
     retire_placeholder_key!(placeholder, target)
     [bind_index_to_key!(index, target), carried_name]
@@ -61,11 +62,16 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
 
   def unindexed_key_for_new_index(id, name, args, seen)
     return nil if @index_by_key.size == @id_by_key.size || known_id_present?(id)
+    return seen[:apply_index].new_index_slot(id: id, name: name, arguments: args) unless seen[:own_reserved]
 
-    patch.unique_provisional_slot(available_keys(seen, name)) do |key|
-      !@index_by_key.key?(key) && (id.nil? || @id_by_key[key].nil?) &&
-        patch.continuable_for_new_index?(@args_by_key[key], args, provisional: @id_by_key[key].nil?, incoming_id: id, cursor: cursor_for_key(key))
-    end
+    reserved_new_index_key(id, args, seen)
+  end
+
+  def reserved_new_index_key(id, args, seen)
+    key = direct_reserved_key(seen)
+    return nil unless key && !@index_by_key.key?(key) && (id.nil? || @id_by_key[key].nil?)
+
+    key if patch.continuable_for_new_index?(@args_by_key[key], args, provisional: @id_by_key[key].nil?, incoming_id: id, cursor: cursor_for_key(key))
   end
 
   def resolve_unindexed_id_key(id, name, args, seen)
@@ -78,22 +84,22 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
 
   def unindexed_provisional_id_key(name, args, seen)
     return seen[:own_slot] if verified_reserved_key?(seen)
-    return next_slot_key! if seen[:own_reserved] == :deferred
+    return (seen[:apply_index].provisional_id_slot(name: name, arguments: args) || next_slot_key!) unless seen[:own_reserved]
 
-    cands = available_keys(seen, name).select { @id_by_key[it].nil? && patch.continuable_slot_args?(@args_by_key[it], args, cursor_for_key(it)) }
-    patch.unique_continuation_slot(cands, args, **tail_slot_opts(name)) { @args_by_key[it] } || next_slot_key!
+    key = direct_reserved_key(seen)
+    key && @id_by_key[key].nil? && patch.continuable_slot_args?(@args_by_key[key], args, cursor_for_key(key)) ? key : next_slot_key!
   end
 
   def resolve_blank_id_key(name, args, seen)
     return seen[:own_slot] if verified_reserved_key?(seen)
-    return next_slot_key! if seen[:own_reserved] == :deferred
+    unless seen[:own_reserved]
+      return seen[:apply_index].blank_id_slot(name: name, arguments: args, latest: @last_key, latest_ref: @last_key) || next_slot_key!
+    end
 
-    candidates = available_keys(seen, name).select { patch.continuable_slot_args?(@args_by_key[it], args, cursor_for_key(it)) }
-    candidates = patch.continuation_tail_candidates(candidates, args, **tail_slot_opts(name)) { @args_by_key[it] }
-    patch.pick_blank_id_slot(candidates, latest: @last_key) { |slot_key| @id_by_key[slot_key].nil? } || next_slot_key!
+    key = direct_reserved_key(seen)
+    key && patch.continuable_slot_args?(@args_by_key[key], args, cursor_for_key(key)) ? key : next_slot_key!
   end
 
-  def tail_slot_opts(name) = { name: name, slot_name: ->(slot_key) { @name_by_key[slot_key] }, slot_cursor: method(:cursor_for_key) }
   def verified_reserved_key?(seen) = seen[:own_verified] && patch.reserved_slot_ready?(seen) && @id_by_key.key?(seen[:own_slot])
 
   def unindexed_key_for_id(id)
@@ -113,13 +119,9 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
 
   def latest_key_for_id(id) = patch.latest_ordered_slot_for_id(@keys_by_id, id)
 
-  def available_keys(seen, name = nil)
-    if seen[:own_reserved]
-      reserved_key = patch.direct_reserved_slot(seen)
-      return reserved_key && @id_by_key.key?(reserved_key) ? [reserved_key] : []
-    end
-
-    @id_by_key.each_key.select { |slot_key| patch.compatible_slot?(slot_key, @name_by_key[slot_key], seen, name) }
+  def direct_reserved_key(seen)
+    reserved_key = patch.direct_reserved_slot(seen)
+    reserved_key if reserved_key && @id_by_key.key?(reserved_key)
   end
 
   def distinct_id?(key, id) = !id.nil? && !@id_by_key[key].nil? && @id_by_key[key] != id

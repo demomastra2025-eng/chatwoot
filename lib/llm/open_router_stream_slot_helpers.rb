@@ -9,9 +9,7 @@ module Llm::OpenRouterStreamSlotHelpers
   end
 
   def exact_tool_name?(slot_name, delta_name)
-    norm_slot = normalized_tool_token(slot_name)
-    norm_delta = normalized_tool_token(delta_name)
-    !norm_slot.nil? && norm_slot == norm_delta
+    !(norm_slot = normalized_tool_token(slot_name)).nil? && norm_slot == normalized_tool_token(delta_name)
   end
 
   def non_empty_string?(value) = value.is_a?(String) && !value.empty?
@@ -57,10 +55,14 @@ module Llm::OpenRouterStreamSlotHelpers
   end
 
   def event_seen_state(reserved, track_keys: nil, event_seq: nil)
-    state = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed], event_seq: event_seq }
+    state = { touched: Set.new, reserved: reserved[:exact], reserved_indexed: reserved[:indexed],
+              event_seq: event_seq, apply_index: reserved[:apply_index] }
     state[track_keys] = Set.new if track_keys
     state
   end
+
+  def unindex_apply_ref!(seen, ref) = seen[:apply_index]&.remove_ref!(ref)
+  def mark_slot_touched!(seen, ref) = seen[:touched].add?(ref).tap { unindex_apply_ref!(seen, ref) }
 
   def item_seen_state(seen, reserved, pos)
     seen.merge(

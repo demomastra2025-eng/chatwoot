@@ -6,21 +6,15 @@ module Llm::OpenRouterStreamAccumulatorReconciler
 
   def cursor_for_call(call) = (@tool_call_cursors[call.id] ||= Llm::OpenRouterStreamJsonPrefix::Cursor.new)
 
-  def available_calls(seen, name = nil)
-    if seen[:own_reserved]
-      slot = patch.direct_reserved_slot(seen)
-      return slot && @tool_calls[slot.id].equal?(slot) ? [slot] : []
-    end
-
-    @tool_calls.values.select { patch.compatible_slot?(it.object_id, it.name, seen, name) }
+  def direct_reserved_call(seen)
+    slot = patch.direct_reserved_slot(seen)
+    slot if slot && @tool_calls[slot.id].equal?(slot)
   end
 
   def verified_reserved_call(seen)
     slot = seen[:own_slot]
     slot if seen[:own_verified] && patch.reserved_slot_ready?(seen) && @tool_calls[slot.id].equal?(slot)
   end
-
-  def call_tail_opts(delta) = { name: delta[:name], slot_name: :name, slot_cursor: method(:cursor_for_call) }
 
   def reconcile_deferred_provisional_calls!
     return if @provisional_tool_call_ids.empty?
@@ -49,6 +43,8 @@ module Llm::OpenRouterStreamAccumulatorReconciler
 
   def reconcile_provisional_call!(placeholder, delta, seen)
     target = reconcilable_target(seen)
+    seen[:apply_index]&.remove_ref!(placeholder.object_id)
+    seen[:apply_index]&.remove_ref!(target.object_id)
     merge_call_events!(placeholder.id, target.id)
     retire_call_id!(placeholder.id, nil)
     @tool_calls_by_index.delete_if { |_, tc| tc.equal?(placeholder) }
@@ -61,6 +57,7 @@ module Llm::OpenRouterStreamAccumulatorReconciler
       map.delete(old_id)
     end
     @latest_tool_call_id = fallback_id if @latest_tool_call_id == old_id
+    @tool_calls_order_dirty = @last_tool_call_order = nil if @tool_calls.empty?
   end
 
   def merge_call_events!(from_id, to_id) = patch.merge_event_map!(@tool_call_events, from_id, to_id)
@@ -84,5 +81,37 @@ module Llm::OpenRouterStreamAccumulatorReconciler
     @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }
     @latest_tool_call_id = new_id if @latest_tool_call_id == existing.id
     store_tool_call!(new_id, updated, index)
+  end
+
+  def append_reused_tool_call(existing, delta, seen)
+    patch.unindex_apply_ref!(seen, existing.object_id)
+    append_indexed_tool_delta(existing, delta)
+  end
+
+  def indexed_blank_id_call(delta, seen)
+    latest = @tool_calls[@latest_tool_call_id]
+    seen[:apply_index].blank_id_slot(name: delta[:name], arguments: delta[:arguments], latest: latest, latest_ref: latest&.object_id)
+  end
+
+  def tool_call_order_key(key) = @tool_call_order[key] || [Float::INFINITY, Float::INFINITY]
+
+  def mark_tool_calls_order!(id, existed)
+    return @tool_calls_order_dirty = true if existed
+
+    order = tool_call_order_key(id)
+    if @tool_calls.size == 1 || (!@tool_calls_order_dirty && @last_tool_call_order && (order <=> @last_tool_call_order) >= 0)
+      @last_tool_call_order = order
+    else
+      @tool_calls_order_dirty = true
+    end
+  end
+
+  def ensure_tool_calls_ordered!
+    return unless @tool_calls_order_dirty
+
+    @tool_calls.replace(@tool_calls.sort_by { |key, _| tool_call_order_key(key) }.to_h)
+    last_key = @tool_calls.keys.last
+    @last_tool_call_order = last_key ? tool_call_order_key(last_key) : nil
+    @tool_calls_order_dirty = false
   end
 end

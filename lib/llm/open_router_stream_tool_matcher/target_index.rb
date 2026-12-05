@@ -8,27 +8,33 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
 
   BUCKET_KEYS = %i[donors complete_donors prov prov_inc unidx_prov unidx_prov_inc].freeze
   DONOR_BUCKET_KEYS = %i[donors complete_donors].freeze
-  OPEN_BUCKET_KEYS = %i[all_open prov_open].freeze
-  OPEN_KEY_MAP = { all: %i[all_open all_empty], prov: %i[prov_open prov_empty] }.freeze
+  OPEN_BUCKET_KEYS = %i[all_open prov_open unidx_open unidx_prov_open].freeze
+  STATE_KEYS = {
+    all: %i[all_open all_empty all_complete],
+    prov: %i[prov_open prov_empty prov_complete],
+    unidx: %i[unidx_open unidx_empty],
+    unidx_prov: %i[unidx_prov_open unidx_prov_empty unidx_prov_complete]
+  }.freeze
   EMPTY_POOL = {}.compare_by_identity.freeze
 
   def initialize(targets)
-    @buckets = {}
-    @named_buckets = {}
-    @unnamed_buckets = {}
-    @bucket_events = {}
-    @named_events = {}
-    @unnamed_events = {}
+    @buckets, @named_buckets, @unnamed_buckets, @bucket_events, @named_events, @unnamed_events, @open_phase_cache, @by_ref = Array.new(8) { {} }
     @event_cache = {}.compare_by_identity
-    @open_phase_cache = {}
     targets.each { |target| add!(target) }
   end
 
+  def empty? = @by_ref.empty?
+  def target_for_ref(ref) = @by_ref[ref]
   def bucket(key) = @buckets[key] || EMPTY_POOL
   def named_pool(bkey, name) = @named_buckets.dig(bkey, name) || EMPTY_POOL
   def unnamed_pool(bkey) = @unnamed_buckets[bkey] || EMPTY_POOL
   def bucket_has_any_event?(bkey, events) = (map = @bucket_events[bkey]) && events.any? { |ev| map[ev]&.any? }
-  def remove!(target) = target_bucket_keys(target).each { |bkey| remove_from_bucket!(bkey, target) }
+  def remove_ref!(ref) = ((target = @by_ref[ref]) ? remove!(target) : nil)
+
+  def remove!(target)
+    @by_ref.delete(target[:ref])
+    target_bucket_keys(target).each { |bkey| remove_from_bucket!(bkey, target) }
+  end
 
   def unique_candidate(claimant)
     open = unique_open_candidate(claimant)
@@ -49,28 +55,32 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   private
 
   def new_pool = {}.compare_by_identity
-  def add!(target) = target_bucket_keys(target).each { |bkey| add_to_bucket!(bkey, target) }
+
+  def add!(target)
+    @by_ref[target[:ref]] = target
+    target_bucket_keys(target).each { |bkey| add_to_bucket!(bkey, target) }
+  end
 
   def target_bucket_keys(target)
     keys = [:all]
+    add_state_key(keys, target, :all)
     unless target[:complete]
       keys << :all_inc
-      add_open_or_empty_key(keys, target, :all)
       keys << :unidx_inc unless target[:indexed]
     end
+    add_state_key(keys, target, :unidx) unless target[:indexed]
     add_provisional_keys(keys, target) if target[:provisional]
     keys
   end
 
   def add_provisional_keys(keys, target)
     keys << :prov
-    unless target[:complete]
-      keys << :prov_inc
-      add_open_or_empty_key(keys, target, :prov)
-    end
+    add_state_key(keys, target, :prov)
+    keys << :prov_inc unless target[:complete]
     return if target[:indexed]
 
     keys << :unidx_prov
+    add_state_key(keys, target, :unidx_prov)
     keys << :unidx_prov_inc unless target[:complete]
     return unless target[:non_blank]
 
@@ -78,8 +88,10 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
     keys << :complete_donors if target[:complete]
   end
 
-  def add_open_or_empty_key(keys, target, scope)
-    open_key, empty_key = OPEN_KEY_MAP[scope]
+  def add_state_key(keys, target, scope)
+    open_key, empty_key, comp_key = STATE_KEYS[scope]
+    return (keys << comp_key if comp_key) if target[:complete]
+
     keys << (target[:open] ? open_key : empty_key)
   end
 
@@ -107,29 +119,22 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   end
 
   def mutable_pool_for_target(bkey, target)
-    name = target[:name]
-    name ? ((@named_buckets[bkey] ||= {})[name] ||= new_pool) : (@unnamed_buckets[bkey] ||= new_pool)
+    (name = target[:name]) ? ((@named_buckets[bkey] ||= {})[name] ||= new_pool) : (@unnamed_buckets[bkey] ||= new_pool)
   end
 
   def existing_pool_for_target(bkey, target) = target[:name] ? @named_buckets.dig(bkey, target[:name]) : @unnamed_buckets[bkey]
 
-  def mutable_event_map(bkey, name)
-    name ? ((@named_events[bkey] ||= {})[name] ||= {}) : (@unnamed_events[bkey] ||= {})
-  end
+  def mutable_event_map(bkey, name) = name ? ((@named_events[bkey] ||= {})[name] ||= {}) : (@unnamed_events[bkey] ||= {})
 
   def index_target_events!(bkey, target)
     b_events = (@bucket_events[bkey] ||= {})
     name_map = mutable_event_map(bkey, target[:name])
-    target[:events].each do |ev|
-      (b_events[ev] ||= new_pool)[target] = true
-      (name_map[ev] ||= new_pool)[target] = true
-    end
+    target[:events].each { |ev| (b_events[ev] ||= new_pool)[target] = (name_map[ev] ||= new_pool)[target] = true }
   end
 
   def unindex_target_events!(bkey, target)
-    name = target[:name]
     b_events = @bucket_events[bkey]
-    name_map = name ? @named_events.dig(bkey, name) : @unnamed_events[bkey]
+    name_map = target[:name] ? @named_events.dig(bkey, target[:name]) : @unnamed_events[bkey]
     target[:events].each do |ev|
       b_events&.[](ev)&.delete(target)
       name_map&.[](ev)&.delete(target)
@@ -143,9 +148,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   end
 
   def named_pool_bucket_key(claimant)
-    return :prov_empty if claimant[:kind] == :event_provisional && claimant[:index].nil? && claimant[:non_blank]
-
-    unnamed_bucket_key(claimant)
+    claimant[:kind] == :event_provisional && claimant[:index].nil? && claimant[:non_blank] ? :prov_empty : unnamed_bucket_key(claimant)
   end
 
   def fallback_unique_candidate(claimant)
@@ -156,11 +159,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   end
 
   def unverified_open_fallback?(claimant, target) = claimant[:index].nil? && claimant[:has_args] && target[:open]
-
-  def unique_named_blank(claimant)
-    pool = named_pool(named_blank_bucket_key(claimant), claimant[:name])
-    pool.each_key.first if pool.size == 1
-  end
+  def unique_named_blank(claimant) = ((pool = named_pool(named_blank_bucket_key(claimant), claimant[:name])).size == 1 ? pool.each_key.first : nil)
 
   def unique_from_bucket(claimant)
     bkey = unnamed_bucket_key(claimant)

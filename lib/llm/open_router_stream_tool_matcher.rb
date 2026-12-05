@@ -42,11 +42,10 @@ module Llm::OpenRouterStreamToolMatcher
   end
 
   def init_reserve_state(items, slots, active_index)
-    { acc: { indexed: Set.new, exact: Set.new, by_pos: {}, target_by_pos: {}, verified_pos: Set.new,
-             reconcile_by_pos: {}, reconcile_target_by_pos: {} },
-      claimed: Set.new, indexed_pos: [], first_pos: patch.first_event_key_positions(items),
-      raw_slots: slots, slots: nil, info_by_ref: nil, active_index: active_index,
-      refs_getting_args: Set.new, incoming_name_by_ref: {} }
+    acc = { indexed: Set.new, exact: Set.new, by_pos: {}, target_by_pos: {},
+            verified_pos: Set.new, reconcile_by_pos: {}, reconcile_target_by_pos: {} }
+    { acc: acc, claimed: Set.new, indexed_pos: [], first_pos: patch.first_event_key_positions(items),
+      raw_slots: slots, slots: nil, info_by_ref: nil, active_index: active_index, refs_getting_args: Set.new, incoming_name_by_ref: {} }
   end
 
   def reserve_indexed_slots!(items, state, by_index)
@@ -98,14 +97,17 @@ module Llm::OpenRouterStreamToolMatcher
   end
 
   def resolve_step4!(items, state)
-    available_raw = state[:raw_slots].reject { state[:acc][:exact].include?(it[:ref]) }
-    return if available_raw.empty? || !SlotPrep.step4_needed?(items, state, available_raw)
+    raw = unreserved_slots(state[:raw_slots], state)
+    return (state[:acc][:apply_index] = ApplyIndex.new(raw_slots: raw)) if raw.empty? || !SlotPrep.step4_needed?(items, state, raw)
 
     SlotPrep.ensure_prepared_slots!(state)
-    available = state[:slots].reject { state[:acc][:exact].include?(it[:ref]) }
+    index = TargetIndex.new(unreserved_slots(state[:slots], state))
     claimants = ClaimantBuilder.step4_claimants(items, state)
-    apply_step4_result!(state, Solver.new(TargetIndex.new(available), claimants).solve) if claimants.any?
+    apply_step4_result!(state, Solver.new(index, claimants).solve) if claimants.any?
+    state[:acc][:apply_index] = ApplyIndex.new(index: index)
   end
+
+  def unreserved_slots(slots, state) = slots.reject { state[:acc][:exact].include?(it[:ref]) }
 
   def apply_step4_result!(state, result)
     state[:acc][:exact].merge(result[:contended])
@@ -130,3 +132,4 @@ require_relative 'open_router_stream_tool_matcher/target_index'
 require_relative 'open_router_stream_tool_matcher/solver'
 require_relative 'open_router_stream_tool_matcher/claimant_builder'
 require_relative 'open_router_stream_tool_matcher/tail_selector'
+require_relative 'open_router_stream_tool_matcher/apply_index'

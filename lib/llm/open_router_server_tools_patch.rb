@@ -401,7 +401,7 @@ module Llm::OpenRouterServerToolsPatch
     slot[:name] ||= attrs[:name]
     slot[:arguments] << attrs[:arguments] if patch.non_empty_string?(attrs[:arguments])
     (slot[:events] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
-    seen[:touched] << slot.object_id
+    patch.mark_slot_touched!(seen, slot.object_id)
   end
 
   def duplicate_raw_event_entry?(seen_in_event, index, id) = (key = raw_event_entry_key(index, id)) ? !seen_in_event.add?(key) : false
@@ -432,6 +432,7 @@ module Llm::OpenRouterServerToolsPatch
     return nil unless target && seen[:touched].exclude?(target.object_id)
 
     seen[:cursors]&.delete(placeholder)
+    patch.unindex_apply_ref!(seen, placeholder.object_id)
     retire_stream_slot_id!(seen[:meta], placeholder)
     slots.delete_if { it.equal?(placeholder) }
     active_by_index.delete_if { |_, slot| slot.equal?(placeholder) }
@@ -465,15 +466,20 @@ module Llm::OpenRouterServerToolsPatch
 
   def unindexed_stream_slot_for_id(unindexed_by_id, id) = patch.unique_unindexed_slot_for_id(unindexed_by_id, id)
 
-  def unindexed_stream_slot_for_new_index(slots, seen, attrs)
+  def unindexed_stream_slot_for_new_index(_slots, seen, attrs)
     id = attrs[:id]
     return nil if patch.ordered_slot_id_present?(seen[:meta][:stream_tool_calls_by_id], id)
+    return seen[:apply_index].new_index_slot(id: id, name: attrs[:name], arguments: attrs[:arguments]) unless seen[:own_reserved]
 
-    patch.unique_provisional_slot(available_stream_slots(slots, seen, attrs[:name])) do |slot|
-      slot[:index].nil? && (id.blank? || slot[:id].blank?) &&
-        patch.continuable_for_new_index?(slot[:arguments], attrs[:arguments],
-                                         provisional: slot[:id].blank?, incoming_id: id, cursor: stream_slot_cursor(seen[:cursors], slot))
-    end
+    reserved_new_index_stream_slot(seen, id, attrs[:arguments])
+  end
+
+  def reserved_new_index_stream_slot(seen, id, arguments)
+    slot = patch.direct_reserved_slot(seen)
+    return nil unless slot && slot[:index].nil? && (id.blank? || slot[:id].blank?)
+
+    slot if patch.continuable_for_new_index?(slot[:arguments], arguments,
+                                             provisional: slot[:id].blank?, incoming_id: id, cursor: stream_slot_cursor(seen[:cursors], slot))
   end
 
   def unindexed_stream_tool_slot(slots, seen, attrs)
@@ -482,38 +488,28 @@ module Llm::OpenRouterServerToolsPatch
     existing = latest_stream_slot_for_id(seen[:meta][:stream_tool_calls_by_id], attrs[:id])
     return (patch.known_id_available?(existing.object_id, seen) ? existing : nil) if existing
 
-    provisional_id_stream_slot(slots, seen, attrs)
+    provisional_id_stream_slot(seen, attrs)
   end
 
-  def provisional_id_stream_slot(slots, seen, attrs)
+  def provisional_id_stream_slot(seen, attrs)
     return seen[:own_slot] if seen[:own_verified] && patch.reserved_slot_ready?(seen)
-    return nil if seen[:own_reserved] == :deferred
+    return seen[:apply_index].provisional_id_slot(name: attrs[:name], arguments: attrs[:arguments]) unless seen[:own_reserved]
 
-    cands = available_stream_slots(slots, seen, attrs[:name]).select do |slot|
-      slot[:id].blank? && patch.continuable_slot_args?(slot[:arguments], attrs[:arguments], stream_slot_cursor(seen[:cursors], slot))
-    end
-    patch.unique_continuation_slot(cands, attrs[:arguments], **stream_tail_opts(attrs[:name], seen)) { it[:arguments] }
+    slot = patch.direct_reserved_slot(seen)
+    slot if slot && slot[:id].blank? && patch.continuable_slot_args?(slot[:arguments], attrs[:arguments], stream_slot_cursor(seen[:cursors], slot))
   end
 
   def patch = Llm::OpenRouterServerToolsPatch
   def latest_stream_slot_for_id(by_id, id) = patch.latest_ordered_slot_for_id(by_id, id)
-  def stream_tail_opts(name, seen) = { name: name, slot_name: ->(s) { s[:name] }, slot_cursor: ->(s) { stream_slot_cursor(seen[:cursors], s) } }
 
   def blank_id_stream_tool_slot(slots, seen, name, arguments)
     return seen[:own_slot] if seen[:own_verified] && patch.reserved_slot_ready?(seen)
-    return nil if seen[:own_reserved] == :deferred
-
-    cands = available_stream_slots(slots, seen, name).select do |slot|
-      patch.continuable_slot_args?(slot[:arguments], arguments, stream_slot_cursor(seen[:cursors], slot))
+    unless seen[:own_reserved]
+      return seen[:apply_index].blank_id_slot(name: name, arguments: arguments, latest: slots.last, latest_ref: slots.last&.object_id)
     end
-    cands = patch.continuation_tail_candidates(cands, arguments, **stream_tail_opts(name, seen)) { it[:arguments] }
-    patch.pick_blank_id_slot(cands, latest: slots.last) { it[:id].blank? }
-  end
 
-  def available_stream_slots(slots, seen, name = nil)
-    return (slot = patch.direct_reserved_slot(seen)) ? [slot] : [] if seen[:own_reserved]
-
-    slots.select { patch.compatible_slot?(it.object_id, it[:name], seen, name) }
+    slot = patch.direct_reserved_slot(seen)
+    slot if slot && patch.continuable_slot_args?(slot[:arguments], arguments, stream_slot_cursor(seen[:cursors], slot))
   end
 
   def reuse_stream_tool_slot?(current, attrs) = current && !attrs[:force_new] && !new_stream_tool_slot?(current, attrs)

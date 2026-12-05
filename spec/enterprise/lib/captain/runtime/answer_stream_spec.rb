@@ -1223,5 +1223,50 @@ RSpec.describe Captain::Runtime::AnswerStream do
         )
       end
     end
+
+    it 'keeps ToolTracker mixed batches O(K) for valid_continuation? and compatible_slot? in both orders (R25 M1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [8, 16, 32, 64].each do |k|
+        pairs = (0...k).map do |i|
+          prefix = +'{"k":'
+          close = +'}'
+          6.times do |bit|
+            prefix << ((i >> bit).allbits?(1) ? '[' : '{"a":')
+            close.prepend((i >> bit).allbits?(1) ? ']' : '}')
+          end
+          [prefix << %("v_#{i}), close.prepend('"')]
+        end
+        open_d = pairs.each_with_index.map { |(pre, _), i| { index: i, id: nil, name: 'create_task', arguments: pre } }
+        closings = pairs.reverse.map { |_, cl| { index: nil, id: nil, name: 'create_task', arguments: cl } }
+        solos = (0...k).map { |j| { index: nil, id: "solo_#{j}", name: nil, arguments: %({":ordinal":#{j}}) } }
+        final_d = (0...k).map { |i| { index: i, id: "open_#{i}", name: 'create_task', arguments: '' } } +
+                  (0...k).map { |j| { index: k + j, id: "solo_#{j}", name: 'create_task', arguments: '' } }
+
+        [closings + solos, closings.zip(solos).flatten(1)].each do |mixed_d|
+          tracker = described_class::ToolTracker.new
+          tracker.extract_piece(delta_chunk.call(open_d), on_suppress: -> {})
+          vc = 0
+          cs = 0
+          allow(Llm::OpenRouterStreamJsonPrefix).to(receive(:valid_continuation?).and_wrap_original { |o, *a| (vc += 1) && o.call(*a) })
+          allow(Llm::OpenRouterServerToolsPatch).to(receive(:compatible_slot?).and_wrap_original { |o, *a| (cs += 1) && o.call(*a) })
+
+          tracker.extract_piece(delta_chunk.call(mixed_d), on_suppress: -> {})
+          expect([vc, cs]).to eq([k, 0])
+
+          tracker.extract_piece(delta_chunk.call(final_d), on_suppress: -> {})
+          args_map = tracker.instance_variable_get(:@args_by_key)
+          by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(key, id), h| h[id] = args_map[key] }
+          expect(by_id.size).to eq(2 * k)
+          expect((0...k).map { |i| [by_id["open_#{i}"], by_id["solo_#{i}"]] }).to eq(
+            pairs.each_with_index.map { |(prefix, close), i| [prefix + close, %({":ordinal":#{i}})] }
+          )
+        end
+      end
+    end
   end
 end

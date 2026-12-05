@@ -115,7 +115,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     id = normalized_token(delta[:id])
     name = normalized_token(delta[:name])
     key, carried_name = resolve_delta_key(delta[:index], id, name, delta[:arguments], seen)
-    on_suppress.call if !key.nil? && !seen[:touched].add?(key)
+    on_suppress.call if !key.nil? && !patch.mark_slot_touched!(seen, key)
     (@events_by_key[key] ||= Set.new) << seen[:event_seq] if key && seen[:event_seq]
     apply_fragment(key, name: name || carried_name, id: id, args: delta[:arguments], on_suppress: on_suppress)
   end

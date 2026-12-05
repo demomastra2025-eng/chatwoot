@@ -1389,5 +1389,168 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect(msg.tool_calls['em_4'].arguments['v'].valid_encoding?).to be(true)
       expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(1)
     end
+
+    def build_r25_pairs(size)
+      (0...size).map do |i|
+        prefix = +'{"k":'
+        close = +'}'
+        6.times do |bit|
+          is_arr = (i >> bit).allbits?(1)
+          prefix << (is_arr ? '[' : '{"a":')
+          close.prepend(is_arr ? ']' : '}')
+        end
+        [prefix << %("v_#{i}), close.prepend('"')]
+      end
+    end
+
+    def build_r25_mixed_batch(size)
+      pairs = build_r25_pairs(size)
+      open_e = pairs.each_with_index.map { |(pre, _), i| { 'index' => i, 'function' => { 'name' => 'create_task', 'arguments' => pre } } }
+      closings = pairs.reverse.map { |_, cl| { 'function' => { 'name' => 'create_task', 'arguments' => cl } } }
+      solos = (0...size).map { |j| { 'id' => "solo_#{j}", 'function' => { 'arguments' => %({":ordinal":#{j}}) } } }
+      final_e = (0...size).map { |i| { 'index' => i, 'id' => "open_#{i}", 'function' => { 'name' => 'create_task', 'arguments' => '' } } } +
+                (0...size).map { |j| { 'index' => size + j, 'id' => "solo_#{j}", 'function' => { 'name' => 'create_task', 'arguments' => '' } } }
+      [pairs, open_e, [closings + solos, closings.zip(solos).flatten(1)], final_e]
+    end
+
+    def r25_delta_chunk(entries)
+      deltas = entries.map do |e|
+        { index: e['index'], id: e['id'], name: e.dig('function', 'name'), arguments: e.dig('function', 'arguments') }
+      end
+      chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+      chunk.instance_variable_set(described_class::STREAM_TOOL_DELTAS_IVAR, deltas)
+      chunk
+    end
+
+    def r25_bf_provisional(avail, inc, opts)
+      pool = avail.select { it[:provisional] && described_class.continuable_slot_args?(it[:arguments], inc, it[:cursor]) }
+      described_class.unique_continuation_slot(pool, inc, **opts) { it[:arguments] }&.dig(:slot)
+    end
+
+    def r25_bf_blank(avail, inc, opts, latest_slot)
+      pool = avail.select { described_class.continuable_slot_args?(it[:arguments], inc, it[:cursor]) }
+      bc = described_class.continuation_tail_candidates(pool, inc, **opts) { it[:arguments] }
+      described_class.pick_blank_id_slot(bc, latest: bc.find { it[:slot].equal?(latest_slot) }) { it[:provisional] }&.dig(:slot)
+    end
+
+    def r25_bf_new_index(avail, inc, id)
+      described_class.unique_provisional_slot(avail) do |s|
+        !s[:indexed] && (id.nil? || s[:provisional]) &&
+          described_class.continuable_for_new_index?(s[:arguments], inc, provisional: s[:provisional], incoming_id: id, cursor: s[:cursor])
+      end&.dig(:slot)
+    end
+
+    it 'keeps Metadata and StreamAccumulator mixed batches O(K) for valid_continuation?, compatible_slot?, and sort_by in both orders (R25 M1)' do
+      provider_klass = Class.new do
+        include Llm::OpenRouterServerToolsPatch
+
+        attr_reader :meta
+
+        def initialize = (@meta = fresh_stream_meta)
+        def feed(entries) = capture_stream_tool_calls!(@meta, entries)
+      end
+
+      [8, 16, 32, 64].each do |k|
+        pairs, open_e, mixed_orders, final_e = build_r25_mixed_batch(k)
+        mixed_orders.each do |mixed_e|
+          vc = 0
+          cs = 0
+          allow(Llm::OpenRouterStreamJsonPrefix).to(receive(:valid_continuation?).and_wrap_original { |o, *a| (vc += 1) && o.call(*a) })
+          allow(described_class).to(receive(:compatible_slot?).and_wrap_original { |o, *a| (cs += 1) && o.call(*a) })
+
+          provider = provider_klass.new
+          provider.feed(open_e)
+          vc = cs = 0
+          provider.feed(mixed_e)
+          meta_metrics = [vc, cs]
+          provider.feed(final_e)
+
+          acc = RubyLLM::StreamAccumulator.new
+          sort_vol = 0
+          acc.instance_variable_get(:@tool_calls).define_singleton_method(:sort_by) do |&blk|
+            sort_vol += size
+            super(&blk)
+          end
+          acc.add(r25_delta_chunk(open_e))
+          vc = cs = sort_vol = 0
+          acc.add(r25_delta_chunk(mixed_e))
+          acc_mixed_metrics = [vc, cs, sort_vol]
+          acc.add(r25_delta_chunk(final_e))
+          msg = acc.to_message(nil)
+
+          expected_keys = (0...k).map { "open_#{it}" } + (0...k).map { "solo_#{it}" }
+          expected_args = pairs.map { |pre, cl| JSON.parse(pre + cl) } + (0...k).map { { ':ordinal' => it } }
+          expect([meta_metrics, acc_mixed_metrics, sort_vol]).to eq([[k, 0], [k, 0, 0], 2 * k])
+          expect([msg.tool_calls.keys, msg.tool_calls.values.map(&:arguments)]).to eq([expected_keys, expected_args])
+          expect(provider.meta[:stream_tool_calls].size).to eq(2 * k)
+        end
+      end
+    end
+
+    it 'defers StreamAccumulator sort_by on reverse-ordered indices until tool_calls is read and caches sorted state (R25 M1)' do
+      [8, 16, 32, 64].each do |k|
+        acc = RubyLLM::StreamAccumulator.new
+        sort_vol = 0
+        acc.instance_variable_get(:@tool_calls).define_singleton_method(:sort_by) do |&blk|
+          sort_vol += size
+          super(&blk)
+        end
+        rev = (k - 1).downto(0).map { |i| { 'index' => i, 'id' => "id_#{i}", 'function' => { 'name' => 't', 'arguments' => %({"i":#{i}}) } } }
+        acc.add(r25_delta_chunk(rev))
+        ingest_sort = sort_vol
+        first_keys = acc.tool_calls.keys
+        read1_sort = sort_vol
+        second_keys = acc.tool_calls.keys
+        expect([ingest_sort, read1_sort, sort_vol]).to eq([0, k, k])
+        expect([first_keys, second_keys]).to eq([(0...k).map { "id_#{it}" }, (0...k).map { "id_#{it}" }])
+      end
+    end
+
+    it 'preserves exact brute-force compatible_slot? parity in ApplyIndex across eager, lazy, and incremental removals (R25 M1)' do
+      matcher = Llm::OpenRouterStreamToolMatcher
+      rng = Random.new(20_261_205)
+      args_pool = ['', ' ', '{"a":', '{"a":[', '{"a":"v', '{"a":["v', '{"ke', '{"a":1', '{"a":1}', 'not_json']
+      incoming_pool = [nil, '', ' ', '{"x":1}', '{":ordinal":0}', '"}', '"]}', '":1}', '2}', 'bad']
+      names = [nil, 'foo', 'bar']
+      mismatches = []
+
+      40.times do |trial|
+        raw = (0...rng.rand(1..10)).map do |i|
+          slot = { id: i }
+          prov = rng.rand < 0.6
+          { ref: slot.object_id, slot: slot, id: prov ? nil : "id_#{i}", name: names.sample(random: rng),
+            arguments: args_pool.sample(random: rng).dup, cursor: Llm::OpenRouterStreamJsonPrefix::Cursor.new,
+            indexed: rng.rand < 0.5, provisional: prov, events: nil }
+        end
+        touched = Set.new
+        ai = if trial.even?
+               matcher::ApplyIndex.new(index: matcher::TargetIndex.new(raw.map { matcher::SlotPrep.prepare_slot(it) }))
+             else
+               matcher::ApplyIndex.new(raw_slots: raw)
+             end
+        12.times do |step|
+          if (step % 4).zero?
+            rem = raw.sample(random: rng)
+            touched << rem[:ref]
+            ai.remove_ref!(rem[:ref])
+          end
+          name = names.sample(random: rng)
+          inc = incoming_pool.sample(random: rng)
+          id = rng.rand < 0.5 ? nil : 'new_id'
+          latest_e = rng.rand < 0.7 ? raw.sample(random: rng) : nil
+          avail = raw.select { touched.exclude?(it[:ref]) && described_class.compatible_tool_name?(it[:name], name) }
+          opts = { name: name, slot_name: ->(s) { s[:name] }, slot_cursor: ->(s) { s[:cursor] } }
+          bf_p = r25_bf_provisional(avail, inc, opts)
+          bf_b = r25_bf_blank(avail, inc, opts, latest_e&.dig(:slot))
+          bf_n = r25_bf_new_index(avail, inc, id)
+          got_b = ai.blank_id_slot(name: name, arguments: inc, latest: latest_e&.dig(:slot), latest_ref: latest_e&.dig(:ref))
+          mismatches << [:p, trial, step] unless bf_p.equal?(ai.provisional_id_slot(name: name, arguments: inc))
+          mismatches << [:b, trial, step] unless bf_b.equal?(got_b)
+          mismatches << [:n, trial, step] unless bf_n.equal?(ai.new_index_slot(id: id, name: name, arguments: inc))
+        end
+      end
+
+      expect(mismatches).to eq([])
+    end
   end
 end

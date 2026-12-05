@@ -4,6 +4,11 @@
 module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
   include Llm::OpenRouterStreamAccumulatorReconciler
 
+  def tool_calls
+    ensure_tool_calls_ordered!
+    super
+  end
+
   private
 
   def tool_calls_from_stream
@@ -40,15 +45,15 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
     @tool_call_order = {}
     @tool_call_events = {}
     @tool_call_cursors = {}
-    @tool_event_seq = 0
-    @next_tool_call_seq = 0
+    @tool_event_seq = @next_tool_call_seq = 0
+    @tool_calls_order_dirty = @last_tool_call_order = nil
   end
 
   def accumulate_indexed_tool_delta(delta, seen)
     existing = patch.duplicate_event_entry?(seen[:slots], delta) ? nil : resolve_indexed_tool_call(delta, seen)
     call = resolve_target_tool_call((existing unless seen[:touched].include?(existing&.object_id)), delta, seen)
     (@tool_call_events[call.id] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
-    seen[:touched] << call.object_id
+    patch.mark_slot_touched!(seen, call.object_id)
   end
 
   def resolve_target_tool_call(existing, delta, seen)
@@ -56,14 +61,13 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
     return reconcile_provisional_call!(existing, delta, seen) if seen[:own_reconcile] && reconcilable_target(seen)
 
     cont = patch.continuation_tool_delta?(existing, normalized_delta_id(delta), delta[:name], provisional: provisional?(existing))
-    cont ? append_indexed_tool_delta(existing, delta) : start_indexed_tool_call(delta)
+    cont ? append_reused_tool_call(existing, delta, seen) : start_indexed_tool_call(delta)
   end
 
   def normalized_delta_id(delta) = patch.normalized_tool_token(delta[:id])
   def provisional?(tool_call) = tool_call && @provisional_tool_call_ids&.include?(tool_call.id)
   def patch = Llm::OpenRouterServerToolsPatch
   def indexed_or_unindexed_call(idx, id) = @tool_calls_by_index[idx] || (id && @indexed_tool_call_ids.exclude?(id) ? @tool_calls[id] : nil)
-  def pick_provisional(delta, seen, &) = patch.unique_provisional_slot(available_calls(seen, delta[:name]), &)
 
   def call_info(call)
     patch.call_slot_info(call, @indexed_tool_call_ids, @provisional_tool_call_ids, @tool_call_events[call.id], cursor_for_call(call))
@@ -80,29 +84,26 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
 
   def provisional_id_call(delta, seen)
     return verified_reserved_call(seen) if verified_reserved_call(seen)
-    return nil if seen[:own_reserved] == :deferred
+    return seen[:apply_index].provisional_id_slot(name: delta[:name], arguments: delta[:arguments]) unless seen[:own_reserved]
 
-    cands = available_calls(seen, delta[:name]).select do |call|
-      provisional?(call) && patch.continuable_slot_args?(call.arguments, delta[:arguments], cursor_for_call(call))
-    end
-    patch.unique_continuation_slot(cands, delta[:arguments], **call_tail_opts(delta), &:arguments)
+    call = direct_reserved_call(seen)
+    call if call && provisional?(call) && patch.continuable_slot_args?(call.arguments, delta[:arguments], cursor_for_call(call))
   end
 
   def new_index_slot(delta, id, seen)
     return nil if @indexed_tool_call_ids.size == @tool_calls.size || (id && @tool_calls.key?(id))
+    return seen[:apply_index].new_index_slot(id: id, name: delta[:name], arguments: delta[:arguments]) unless seen[:own_reserved]
 
-    pick_provisional(delta, seen) { new_idx_ok?(it, id, delta) }
+    call = direct_reserved_call(seen)
+    call if call && patch.continuable_new_index_slot?(call_info(call), id, delta[:arguments])
   end
-
-  def new_idx_ok?(call, id, delta) = patch.continuable_new_index_slot?(call_info(call), id, delta[:arguments])
 
   def blank_id_call(delta, seen)
     return verified_reserved_call(seen) if verified_reserved_call(seen)
-    return nil if seen[:own_reserved] == :deferred
+    return indexed_blank_id_call(delta, seen) unless seen[:own_reserved]
 
-    cands = available_calls(seen, delta[:name]).select { patch.continuable_slot_args?(it.arguments, delta[:arguments], cursor_for_call(it)) }
-    cands = patch.continuation_tail_candidates(cands, delta[:arguments], **call_tail_opts(delta), &:arguments)
-    patch.pick_blank_id_slot(cands, latest: @tool_calls[@latest_tool_call_id]) { provisional?(it) }
+    call = direct_reserved_call(seen)
+    call if call && patch.continuable_slot_args?(call.arguments, delta[:arguments], cursor_for_call(call))
   end
 
   def append_indexed_tool_delta(existing, delta) = patch.append_tool_delta_fields!(update_existing_tool_call(existing, delta), delta)
@@ -116,8 +117,9 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
   end
 
   def store_tool_call!(id, tool_call, index)
+    existed = @tool_calls.key?(id)
     @tool_calls[id] = tool_call
-    @tool_calls.replace(@tool_calls.sort_by { |key, _| @tool_call_order[key] || [Float::INFINITY, Float::INFINITY] }.to_h)
+    mark_tool_calls_order!(id, existed)
     index.nil? ? tool_call : (@tool_calls_by_index[index] = tool_call)
   end
 end
