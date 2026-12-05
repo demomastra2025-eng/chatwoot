@@ -59,10 +59,10 @@ module Llm::OpenRouterStreamJsonPrefix::ByteHelpers
     (lead == 0xF0 && second >= 0x90) || lead.between?(0xF1, 0xF3) || (lead == 0xF4 && second <= 0x8F)
   end
 
-  def required_closes(incoming, in_string: false)
+  def required_closes(incoming, in_string: false, escaped: false)
     return '' unless incoming.is_a?(String) && !incoming.empty?
 
-    state = { in_str: in_string, escaped: false, local: [], closes: +'' }
+    state = { in_str: in_string, escaped: escaped, local: [], closes: +'' }
     incoming.bytesize.times do |idx|
       return :invalid unless step_close_byte!(state, incoming.getbyte(idx))
     end

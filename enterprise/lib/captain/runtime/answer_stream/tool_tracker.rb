@@ -7,6 +7,8 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def initialize
     @final_by_key = {}
     @id_by_key = {}
+    @keys_by_id = {}
+    @slot_order_by_key = {}
     @name_by_key = {}
     @args_by_key = {}
     @cursor_by_key = {}
@@ -16,11 +18,8 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @final_keys = Set.new
     @suppressed_final_keys = Set.new
     @last_key = nil
-    @slot_seq = 0
-    @event_seq = 0
-    @any_tool_seen = false
-    @non_final_seen = false
-    @id_conflict = false
+    @slot_seq = @slot_order_seq = @event_seq = 0
+    @any_tool_seen = @non_final_seen = @id_conflict = false
   end
 
   def any_tool_seen? = @any_tool_seen
@@ -49,10 +48,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def with_suppress_guard(on_suppress)
     @any_tool_seen = true
     suppressed = false
-    notify = lambda do
-      suppressed = true
-      on_suppress.call
-    end
+    notify = -> { (suppressed = true) && on_suppress.call }
     entries = yield(notify)
     blocked = suppressed || immediate_final_conflict?
     join_fragments(entries.filter_map { |entry| resolve_guarded_piece(entry, blocked) })
@@ -61,11 +57,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def resolve_guarded_piece(entry, blocked)
     key, piece = entry
     return nil unless non_empty_string?(piece)
-
-    if blocked
-      @suppressed_final_keys << key
-      return nil
-    end
+    return nil if blocked && @suppressed_final_keys.add?(key)
 
     piece unless @suppressed_final_keys.include?(key)
   end
@@ -73,8 +65,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
   def deltas_piece(deltas, on_suppress)
     with_suppress_guard(on_suppress) do |notify|
       reserved = reserved_delta_keys(deltas)
-      event_seq = deltas.size > 1 ? (@event_seq += 1) : nil
-      seen = patch.event_seen_state(reserved, event_seq: event_seq)
+      seen = patch.event_seen_state(reserved, event_seq: (deltas.size > 1 ? (@event_seq += 1) : nil))
       pieces = deltas.each_with_index.filter_map { |d, pos| delta_fragment(d, patch.item_seen_state(seen, reserved, pos), notify) }
       reconcile_deferred_slots!(notify)
       pieces
@@ -152,9 +143,13 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def immediate_final_conflict?
-    return true if @id_conflict && @final_keys.any?
+    return false if @final_keys.empty?
+    return true if @id_conflict || @non_final_seen
+    return false unless @id_by_key.size > 1 || @final_keys.size > 1
 
     unindexed_finals = @id_by_key.each_key.select { unindexed_final_candidate?(it) }
+    return true if unindexed_finals.empty?
+
     patch.immediate_final_conflict?(
       total_keys: @id_by_key.size, final_keys: @final_keys, non_final_seen: @non_final_seen,
       placeholders: @id_by_key.each_key.select { deferred_final_placeholder?(it, unindexed_finals) },
@@ -172,7 +167,8 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def empty_final_placeholder?(key)
-    @index_by_key.key?(key) && @id_by_key[key].nil? && !patch.non_blank_string?(@args_by_key[key]) && (@name_by_key[key].nil? || @final_by_key[key])
+    @index_by_key.key?(key) && @id_by_key[key].nil? &&
+      !patch.non_blank_string?(@args_by_key[key], cursor_for_key(key)) && (@name_by_key[key].nil? || @final_by_key[key])
   end
 
   def reconcilable_final_events?(placeholder_key, final_key)
@@ -183,6 +179,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     return if @id_by_key.key?(key)
 
     @id_by_key[key] = nil
+    @slot_order_by_key[key] = (@slot_order_seq += 1)
     @args_by_key[key] = +''
     @cursor_by_key[key] = Llm::OpenRouterStreamJsonPrefix::Cursor.new
     @last_key = key
@@ -202,6 +199,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
 
     prev = @id_by_key[key]
     @id_by_key[key] = norm_id
+    reindex_key_id!(key, prev, norm_id)
     return (@final_keys << [key, norm_id] if @final_keys.delete?([key, nil])) if prev.nil?
 
     @id_conflict = true

@@ -1067,5 +1067,106 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect(acc.instance_variable_get(:@tool_calls)['gc_1'].arguments).to start_with('{"nums":[1234567,')
       expect(provider.meta[:stream_tool_calls].first.keys).not_to include(:cursor)
     end
+
+    it 'keeps incompatible late-ID call in a separate slot instead of corrupting an open provisional slot (R21 HIGH 2)' do
+      msg = run_stream_events([
+                                sse_tool_event([{ 'index' => 0, 'function' => { 'name' => 'create_task', 'arguments' => '{"title":"alpha"' } }]),
+                                sse_tool_event([{ 'id' => 'b', 'function' => { 'arguments' => '{"title":"second"}' } }]),
+                                sse_tool_event([
+                                                 { 'index' => 0, 'id' => 'a', 'function' => { 'name' => 'create_task', 'arguments' => '}' } },
+                                                 { 'index' => 1, 'id' => 'b', 'function' => { 'name' => 'create_task', 'arguments' => '' } }
+                                               ], finish_reason: 'tool_calls')
+                              ])
+
+      expect(msg.tool_calls.keys).to eq(%w[a b])
+      expect(msg.tool_calls['a'].arguments).to eq('title' => 'alpha')
+      expect(msg.tool_calls['b'].arguments).to eq('title' => 'second')
+      expect(described_class.provider_stop_info(msg)[:tool_calls].map { it[:id] }).to eq(%w[a b])
+    end
+
+    it 'preserves O(K) pair checks for >16 shared closing brackets and backslash-cut string continuations (R21 MEDIUM 2)' do
+      modes = %i[deep16 backslash]
+      [8, 16, 32, 64].each do |k|
+        modes.each do |mode|
+          pairs = (0...k).map do |i|
+            prefix = +'{"k":'
+            close = +'}'
+            6.times do |bit|
+              if (i >> bit).allbits?(1)
+                prefix << '['
+                close.prepend(']')
+              else
+                prefix << '{"a":'
+                close.prepend('}')
+              end
+            end
+            if mode == :deep16
+              16.times do
+                prefix << '['
+                close.prepend(']')
+              end
+              prefix << '1'
+            else
+              prefix << '"hi\\'
+              close.prepend('n"')
+            end
+            [{ ref: "s_#{i}", id: "id_#{i}", name: 'create_task', indexed: true, provisional: false, arguments: prefix,
+               cursor: Llm::OpenRouterStreamJsonPrefix::Cursor.new, events: nil }, close]
+          end
+
+          checks = 0
+          allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+            checks += 1
+            orig.call(*args)
+          end
+
+          items = pairs.map { |_, close| { 'function' => { 'name' => 'create_task', 'arguments' => close } } }
+          res = Llm::OpenRouterStreamToolMatcher.reserve(items, slots: pairs.map(&:first), by_index: ->(*) {}, by_id: ->(*) {})
+          expect((0...k).map { |i| res[:by_pos][i] }).to eq((0...k).map { |i| "s_#{i}" })
+          expect(checks).to eq(k)
+        end
+      end
+    end
+
+    it 'looks up known IDs in O(1) while preserving latest-slot selection order on repeated IDs (R21 MEDIUM 1)' do
+      provider = Class.new do
+        include Llm::OpenRouterServerToolsPatch
+
+        attr_reader :meta
+
+        def initialize
+          @meta = fresh_stream_meta
+        end
+
+        def feed(entries)
+          capture_stream_tool_calls!(@meta, entries)
+        end
+      end.new
+
+      provider.feed([
+                      { 'index' => 0, 'function' => { 'name' => 't1', 'arguments' => '{"a":1' } },
+                      { 'index' => 1, 'id' => 'dup', 'function' => { 'name' => 't2', 'arguments' => '{"b":2' } }
+                    ])
+      provider.feed([{ 'index' => 0, 'id' => 'dup', 'function' => { 'arguments' => '}' } }])
+      provider.feed([{ 'id' => 'dup', 'function' => { 'arguments' => '}' } }])
+
+      expect(provider.meta[:stream_tool_calls].map { it[:arguments] }).to eq(['{"a":1}', '{"b":2}'])
+    end
+
+    it 'reconstructs a 3-chunk UTF-8 emoji split in a single slot across metadata and accumulator (R21 LOW 1)' do
+      p1 = "{\"v\":\"\xF0".dup.force_encoding(Encoding::UTF_8)
+      p2 = "\x9F".dup.force_encoding(Encoding::UTF_8)
+      p3 = "\x98\x80\"}".dup.force_encoding(Encoding::UTF_8)
+
+      msg = run_stream_events([
+                                sse_tool_event([{ 'index' => 0, 'id' => 'em_3', 'function' => { 'name' => 'create_task', 'arguments' => p1 } }]),
+                                sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => p2 } }]),
+                                sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => p3 } }], finish_reason: 'tool_calls')
+                              ])
+
+      expect(msg.tool_calls.keys).to eq(['em_3'])
+      expect(msg.tool_calls['em_3'].arguments).to eq('v' => '😀')
+      expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(1)
+    end
   end
 end

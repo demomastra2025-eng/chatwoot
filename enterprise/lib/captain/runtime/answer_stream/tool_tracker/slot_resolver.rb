@@ -37,14 +37,24 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
   end
 
   def retire_placeholder_key!(placeholder, target)
-    [@id_by_key, @name_by_key, @args_by_key, @cursor_by_key, @final_by_key, @index_by_key, @events_by_key].each { it.delete(placeholder) }
+    patch.unindex_ordered_slot_id!(@keys_by_id, @slot_order_by_key, @id_by_key[placeholder], placeholder)
+    [@id_by_key, @slot_order_by_key, @name_by_key, @args_by_key, @cursor_by_key, @final_by_key, @index_by_key, @events_by_key].each do |map|
+      map.delete(placeholder)
+    end
     @key_by_index.delete_if { |_, value| value == placeholder }
     @final_keys.delete_if { |slot_key, _| slot_key == placeholder }
     @last_key = target if @last_key == placeholder
   end
 
+  def reindex_key_id!(key, prev_id, new_id)
+    patch.unindex_ordered_slot_id!(@keys_by_id, @slot_order_by_key, prev_id, key) if prev_id
+    patch.index_ordered_slot_id!(@keys_by_id, @slot_order_by_key, new_id, key)
+  end
+
+  def known_id_present?(id) = !id.nil? && @keys_by_id[id]&.any?
+
   def unindexed_key_for_new_index(id, name, args, seen)
-    return nil if @index_by_key.size == @id_by_key.size || (id && @id_by_key.value?(id))
+    return nil if @index_by_key.size == @id_by_key.size || known_id_present?(id)
 
     patch.unique_provisional_slot(available_keys(seen, name)) do |key|
       !@index_by_key.key?(key) && (id.nil? || @id_by_key[key].nil?) &&
@@ -83,11 +93,11 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
   def unindexed_key_for_id(id)
     return nil unless id && @index_by_key.size < @id_by_key.size
 
-    patch.unique_provisional_slot(@id_by_key.keys) { @id_by_key[it] == id && !@index_by_key.key?(it) }
+    patch.unique_provisional_slot(@keys_by_id[id] || []) { !@index_by_key.key?(it) }
   end
 
   def bind_index_to_key!(index, key) = ((@key_by_index[index] = key).tap { @index_by_key[it] ||= index })
-  def latest_key_for_id(id) = @id_by_key.keys.reverse_each.find { |slot_key| @id_by_key[slot_key] == id }
+  def latest_key_for_id(id) = @keys_by_id[id]&.last
 
   def available_keys(seen, name = nil)
     if seen[:own_reserved]

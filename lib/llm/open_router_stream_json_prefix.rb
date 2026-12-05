@@ -8,7 +8,7 @@ module Llm::OpenRouterStreamJsonPrefix
 
   def complete?(raw, cursor = nil)
     return false unless raw.is_a?(String) && !raw.empty?
-    return false if cursor.nil? && first_non_ws_byte(raw) != 123
+    return false if first_non_ws_byte(raw, cursor) != 123
 
     cursor_for(raw, cursor).done?
   end
@@ -16,10 +16,14 @@ module Llm::OpenRouterStreamJsonPrefix
   def accepts_value?(raw, cursor = nil) = cursor_for(raw, cursor).accepts_value?
   def phase_group(raw, cursor = nil) = cursor_for(raw, cursor).phase_group
   def closing_signature(raw, cursor = nil) = cursor_for(raw, cursor).closing_signature
-  def first_non_ws_byte(raw) = ByteHelpers.first_non_ws_byte(raw)
-  def non_blank_bytes?(raw) = ByteHelpers.non_blank_bytes?(raw)
+  def first_non_ws_byte(raw, cursor = nil) = cursor ? cursor.first_non_ws_byte!(raw) : ByteHelpers.first_non_ws_byte(raw)
+  def non_blank_bytes?(raw, cursor = nil) = cursor ? cursor.non_blank_bytes?(raw) : ByteHelpers.non_blank_bytes?(raw)
   def leading_bytes(incoming) = ByteHelpers.leading_bytes(incoming)
-  def required_closes(incoming, in_string: false) = ByteHelpers.required_closes(incoming, in_string: in_string)
+
+  def required_closes(incoming, in_string: false, escaped: false)
+    ByteHelpers.required_closes(incoming, in_string: in_string, escaped: escaped)
+  end
+
   def phase_group_accepts?(group, first_byte, non_ws_byte) = Cursor.phase_group_accepts?(group, first_byte, non_ws_byte)
 
   def valid_continuation?(existing, incoming, cursor = nil)
@@ -30,7 +34,7 @@ module Llm::OpenRouterStreamJsonPrefix
     return false if base.invalid?
     return true if incoming.empty?
 
-    !base.dup.advance!(incoming).invalid?
+    !base.dup.advance_stream_chunk!(incoming).permanently_invalid?
   end
 
   def cursor_for(raw, cursor = nil)
@@ -44,7 +48,7 @@ module Llm::OpenRouterStreamJsonPrefix
 
     pending = existing.byteslice(base.synced_len..)
     combined = (+'' << pending.b << incoming.b).force_encoding(Encoding::UTF_8)
-    !base.dup.clear_utf8_invalid!.advance!(combined).invalid?
+    !base.dup.clear_utf8_invalid!.advance_stream_chunk!(combined).permanently_invalid?
   end
 end
 

@@ -2414,5 +2414,58 @@ RSpec.describe Captain::Runtime::Runner do
         end
       end
     end
+
+    it 'keeps incompatible late-ID calls separate with both results and pending Redis card on DeepSeek and Luna (R21 HIGH 2)' do
+      account.enable_features!('crm', 'crm_tasks')
+      assistant = create(:captain_assistant, account: account, name: 'Координатор', active: true,
+                                             config: { 'tool_access' => { 'agent' => { 'enabled' => true, 'tool_ids' => ['create_task'] } } })
+      fixtures = { inbox: create(:inbox, account: account),
+                   contact: create(:contact, account: account, name: 'Иван Петров', phone_number: '+77011234567'),
+                   assistant: assistant }
+      real_tool = Captain::Tools::CreateTaskTool.new(assistant)
+      ds_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: deepseek_model, temperature: 0.2,
+                                             tools: [real_tool], response_schema: Captain::ResponseSchema)
+      luna_agent = Captain::Runtime::Agent.new(name: 'clinic_agent', instructions: 'Clinic', model: luna_model, temperature: 0.2,
+                                               tools: [real_tool], response_schema: Captain::SuggestionResponseSchema)
+      luna_final_sse = sse_stream(sse_chunk({ role: 'assistant', content: valid_reply_hash.merge('operator_note' => '').to_json }),
+                                  sse_chunk({}, finish_reason: 'stop'))
+
+      tool_sse = sse_stream(
+        sse_chunk({ role: 'assistant',
+                    tool_calls: [{ index: 0, type: 'function', function: { name: 'create_task', arguments: '{"title":"alpha"' } }] }),
+        sse_chunk({ tool_calls: [{ id: 'b', type: 'function', function: { arguments: '{"title":"second"}' } }] }),
+        sse_chunk({ tool_calls: [
+                    { index: 0, id: 'a', type: 'function', function: { name: 'create_task', arguments: '}' } },
+                    { index: 1, id: 'b', type: 'function', function: { name: 'create_task', arguments: '' } }
+                  ] }, finish_reason: 'tool_calls')
+      )
+
+      [[ds_agent, sse_tool_submit_stream(valid_reply_hash)], [luna_agent, luna_final_sse]].each do |target_agent, final_sse|
+        conversation = create(:conversation, account: account, inbox: fixtures[:inbox], contact: fixtures[:contact])
+        responses = [tool_sse, final_sse].map { |sse| openrouter_response(sse, type: 'text/event-stream') }
+        request_bodies = []
+        stub_request(:post, 'https://openrouter.example/api/v1/chat/completions').to_return do |req|
+          request_bodies << JSON.parse(req.body)
+          responses.shift
+        end
+
+        result = described_class.new.run(target_agent, 'Создай задачи', context: reply_suggestion_task_context(conversation, fixtures),
+                                                                        callbacks: { answer_delta: [->(_a, _t, _c) {}] },
+                                                                        llm_context: llm_context, account: account, max_turns: 1)
+        expect([result.error, responses]).to eq([nil, []])
+
+        follow_up_msgs = request_bodies.last['messages']
+        assistant_calls = follow_up_msgs.find { |m| m['role'] == 'assistant' && m['tool_calls'].present? }['tool_calls']
+        parsed_calls = assistant_calls.map { |tc| [tc['id'], JSON.parse(tc.dig('function', 'arguments'))] }
+        expect(parsed_calls).to eq([['a', { 'title' => 'alpha' }], ['b', { 'title' => 'second' }]])
+        expect(follow_up_msgs.select { |m| m['role'] == 'tool' }.map { |m| m['tool_call_id'] }).to eq(%w[a b])
+
+        cards = Captain::ReplySuggestion::ActionApprovalService.pending_for(account_id: account.id, conversation_id: conversation.id)
+        expect(cards.map { it['status'] }).to eq(['pending'])
+        expect(cards.map { it['description'] }).to eq(['Задача: alpha'])
+        expect(Captain::ReplySuggestion::ActionApprovalService.fetch_record(cards.first['action_id'])['arguments']).to eq('title' => 'alpha')
+        expect(Crm::Task.count).to eq(0)
+      end
+    end
   end
 end

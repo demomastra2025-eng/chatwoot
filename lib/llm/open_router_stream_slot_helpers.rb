@@ -15,8 +15,8 @@ module Llm::OpenRouterStreamSlotHelpers
   end
 
   def non_empty_string?(value) = value.is_a?(String) && !value.empty?
-  def non_blank_string?(value) = Llm::OpenRouterStreamJsonPrefix.non_blank_bytes?(value)
-  def open_partial_json?(raw, cursor = nil) = non_blank_string?(raw) && !complete_json_object?(raw, cursor)
+  def non_blank_string?(value, cursor = nil) = Llm::OpenRouterStreamJsonPrefix.non_blank_bytes?(value, cursor)
+  def open_partial_json?(raw, cursor = nil) = non_blank_string?(raw, cursor) && !complete_json_object?(raw, cursor)
   def complete_json_object?(raw, cursor = nil) = Llm::OpenRouterStreamJsonPrefix.complete?(raw, cursor)
 
   def valid_open_continuation?(slot_args, incoming_args, cursor = nil)
@@ -50,7 +50,7 @@ module Llm::OpenRouterStreamSlotHelpers
   end
 
   def known_id_available?(ref, seen) = seen[:reserved_indexed].exclude?(ref) && seen[:touched].exclude?(ref)
-  def empty_provisional_slot?(slot_info) = slot_info[:provisional] && !non_blank_string?(slot_info[:arguments])
+  def empty_provisional_slot?(slot_info) = slot_info[:provisional] && !non_blank_string?(slot_info[:arguments], slot_info[:cursor])
 
   def reconcilable_indexed_slot?(current_info, delta_info)
     !delta_info[:id].nil? && empty_provisional_slot?(current_info) && compatible_tool_name?(current_info[:name], delta_info[:name])
@@ -72,4 +72,40 @@ module Llm::OpenRouterStreamSlotHelpers
 
   def reserved_slot_ready?(seen) = !seen[:own_reserved].nil? && seen[:own_reserved] != :deferred && seen[:touched].exclude?(seen[:own_reserved])
   def direct_reserved_slot(seen) = reserved_slot_ready?(seen) ? seen[:own_slot] : nil
+
+  def index_ordered_slot_id!(by_id, order_map, id, slot)
+    return if id.blank?
+
+    list = (by_id[id] ||= [])
+    slot_rank = order_map[slot]
+    return if list.any? { |entry| order_map[entry] == slot_rank }
+
+    insert_ordered_slot!(list, order_map, slot, slot_rank)
+  end
+
+  def insert_ordered_slot!(list, order_map, slot, slot_rank)
+    return (list << slot) if list.empty? || order_map[list.last] < slot_rank
+
+    idx = list.bsearch_index { |entry| order_map[entry] > slot_rank } || list.size
+    list.insert(idx, slot)
+  end
+
+  def register_ordered_slot!(meta, slot)
+    order = meta[:stream_tool_order]
+    order[slot] ||= (meta[:stream_tool_seq] += 1)
+    index_ordered_slot_id!(meta[:stream_tool_calls_by_id], order, slot[:id], slot)
+  end
+
+  def retire_ordered_slot!(meta, slot)
+    unindex_ordered_slot_id!(meta[:stream_tool_calls_by_id], meta[:stream_tool_order], slot[:id], slot)
+    meta[:stream_tool_order].delete(slot)
+  end
+
+  def unindex_ordered_slot_id!(by_id, order_map, id, slot)
+    return unless id && (list = by_id[id])
+
+    slot_rank = order_map[slot]
+    list.delete_if { |entry| order_map[entry] == slot_rank }
+    by_id.delete(id) if list.empty?
+  end
 end

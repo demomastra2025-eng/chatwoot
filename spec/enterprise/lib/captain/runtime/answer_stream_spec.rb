@@ -937,5 +937,83 @@ RSpec.describe Captain::Runtime::AnswerStream do
         )
       end.not_to raise_error
     end
+
+    it 'opens a separate slot for an incompatible late-ID call in ToolTracker (R21 HIGH 2)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      tracker = described_class::ToolTracker.new
+      tracker.extract_piece(delta_chunk.call([{ index: 0, id: nil, name: 'create_task', arguments: '{"title":"alpha"' }]), on_suppress: -> {})
+      tracker.extract_piece(delta_chunk.call([{ index: nil, id: 'b', name: nil, arguments: '{"title":"second"}' }]), on_suppress: -> {})
+      expect(tracker.instance_variable_get(:@id_by_key).size).to eq(2)
+
+      tracker.extract_piece(delta_chunk.call([
+                                               { index: 0, id: 'a', name: 'create_task', arguments: '}' },
+                                               { index: 1, id: 'b', name: 'create_task', arguments: '' }
+                                             ]), on_suppress: -> {})
+      args = tracker.instance_variable_get(:@args_by_key)
+      by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(k, v), h| h[v] = args[k] }
+      expect(by_id).to eq('a' => '{"title":"alpha"}', 'b' => '{"title":"second"}')
+    end
+
+    it 'skips finalized-conflict scans on normal tools and preserves repeated-ID order in O(1) in ToolTracker (R21 MEDIUM 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      k = 32
+      tracker = described_class::ToolTracker.new
+      open_deltas = (0...(2 * k)).map { |i| { index: i, id: "id_#{i}", name: "tool_#{i}", arguments: %({"a":"v_#{i}) } }
+      tracker.extract_piece(delta_chunk.call(open_deltas), on_suppress: -> {})
+
+      scan_calls = 0
+      allow(tracker).to receive(:unindexed_final_candidate?).and_wrap_original do |orig, *args|
+        scan_calls += 1
+        orig.call(*args)
+      end
+      allow(tracker).to receive(:deferred_final_placeholder?).and_wrap_original do |orig, *args|
+        scan_calls += 1
+        orig.call(*args)
+      end
+
+      cont_deltas = (0...k).map { |i| { index: nil, id: nil, name: "tool_#{i}", arguments: '"}' } }
+      tracker.extract_piece(delta_chunk.call(cont_deltas), on_suppress: -> {})
+      expect(scan_calls).to eq(0)
+
+      dup_tracker = described_class::ToolTracker.new
+      dup_tracker.extract_piece(delta_chunk.call([
+                                                   { index: 0, id: nil, name: 't1', arguments: '{"a":1' },
+                                                   { index: 1, id: 'dup', name: 't2', arguments: '{"b":2' }
+                                                 ]), on_suppress: -> {})
+      dup_tracker.extract_piece(delta_chunk.call([{ index: 0, id: 'dup', name: nil, arguments: '}' }]), on_suppress: -> {})
+      dup_tracker.extract_piece(delta_chunk.call([{ index: nil, id: 'dup', name: nil, arguments: '}' }]), on_suppress: -> {})
+      args = dup_tracker.instance_variable_get(:@args_by_key)
+      by_idx = dup_tracker.instance_variable_get(:@key_by_index)
+      expect([args[by_idx[0]], args[by_idx[1]]]).to eq(['{"a":1}', '{"b":2}'])
+    end
+
+    it 'keeps a 3-chunk UTF-8 emoji split in a single slot in ToolTracker (R21 LOW 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      p1 = "{\"v\":\"\xF0".dup.force_encoding(Encoding::UTF_8)
+      p2 = "\x9F".dup.force_encoding(Encoding::UTF_8)
+      p3 = "\x98\x80\"}".dup.force_encoding(Encoding::UTF_8)
+      tracker = described_class::ToolTracker.new
+      tracker.extract_piece(delta_chunk.call([{ index: 0, id: 'em_3', name: 'create_task', arguments: p1 }]), on_suppress: -> {})
+      tracker.extract_piece(delta_chunk.call([{ index: nil, id: nil, name: 'create_task', arguments: p2 }]), on_suppress: -> {})
+      tracker.extract_piece(delta_chunk.call([{ index: nil, id: nil, name: 'create_task', arguments: p3 }]), on_suppress: -> {})
+
+      expect(tracker.instance_variable_get(:@id_by_key).size).to eq(1)
+      expect(tracker.instance_variable_get(:@args_by_key).values.first).to eq('{"v":"😀"}')
+    end
   end
 end

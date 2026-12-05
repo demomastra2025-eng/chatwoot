@@ -54,7 +54,9 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
   end
 
   def invalid? = @phase == :invalid || @utf8_invalid
+  def permanently_invalid? = @phase == :invalid
   def utf8_invalid? = @utf8_invalid
+  def can_hold_incomplete_utf8? = @phase == :str && @str_mode == :normal
   def done? = @phase == :done && !@utf8_invalid
   def accepts_value? = !@utf8_invalid && (@phase == :val || @phase == :arr_val)
   def clear_utf8_invalid! = ((@utf8_invalid = false) || self)
@@ -87,9 +89,23 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     self
   end
 
+  def advance_stream_chunk!(chunk)
+    return self if invalid?
+
+    if (str = normalize_utf8(chunk))
+      scan_from!(str, 0)
+      return self
+    end
+
+    advance_incomplete_utf8!(chunk)
+  end
+
   private
 
-  def string_phase_group = @str_mode == :normal ? :str : :str_esc
+  def string_phase_group
+    (@str_mode == :escape && @esc_len == 1) || (@str_mode == :need_low && @low_pos == 1) ? :str_esc : :str
+  end
+
   def container_phase_group(obj_group, arr_group) = @stack.last == :obj ? obj_group : arr_group
 
   def number_phase_group
@@ -106,6 +122,7 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     @esc_len = @esc_code = @low_pos = @kw_pos = @synced_len = @last_checked_len = 0
     @kw_target = @closing_signature = nil
     @utf8_invalid = false
+    reset_ws_state!
     self
   end
 

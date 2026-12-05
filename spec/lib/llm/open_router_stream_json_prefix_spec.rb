@@ -127,5 +127,59 @@ RSpec.describe Llm::OpenRouterStreamJsonPrefix do
         expect(buf_bytes).to eq(9 + ((count - 1) * 32))
       end
     end
+
+    it 'scans leading whitespace incrementally in O(N) bytes across 128/256/512 chunks (R21 MEDIUM 3)' do
+      sp32 = ' ' * 32
+      counts = [128, 256, 512].map do |n|
+        buf = +' '
+        cursor = described_class::Cursor.new
+        scanned = 0
+        allow(cursor).to receive(:scan_leading_ws!).and_wrap_original do |orig, raw, len|
+          scanned += (len - cursor.instance_variable_get(:@ws_checked_len))
+          orig.call(raw, len)
+        end
+        expect(described_class.non_blank_bytes?(buf, cursor)).to be(false)
+        n.times do
+          buf << sp32
+          expect(described_class.non_blank_bytes?(buf, cursor)).to be(false)
+        end
+        buf << '{}'
+        expect(described_class.non_blank_bytes?(buf, cursor)).to be(true)
+        expect(described_class.complete?(buf, cursor)).to be(true)
+        scanned
+      end
+
+      expect(counts).to eq([1 + (128 * 32) + 2, 1 + (256 * 32) + 2, 1 + (512 * 32) + 2])
+    end
+
+    it 'accepts 3-chunk and 4-chunk UTF-8 emoji splits inside strings while rejecting invalid UTF-8 sequences (R21 LOW 1)' do
+      p1 = "{\"v\":\"\xF0".dup.force_encoding(Encoding::UTF_8)
+      p2 = "\x9F".dup.force_encoding(Encoding::UTF_8)
+      p3 = "\x98".dup.force_encoding(Encoding::UTF_8)
+      p4 = "\x80\"}".dup.force_encoding(Encoding::UTF_8)
+
+      cursor = described_class::Cursor.new
+      buf = p1.dup
+      steps = [p2, p3, p4].map do |part|
+        step = [described_class.state(buf, cursor), described_class.valid_continuation?(buf, part, cursor)]
+        buf << part
+        step
+      end
+      expect(steps).to eq([[:invalid, true], [:invalid, true], [:invalid, true]])
+      expect(described_class.state(buf, cursor)).to eq(:done)
+      expect(described_class.complete?(buf, cursor)).to be(true)
+
+      [
+        ["{\"v\":\"\xF0", "\x80"],
+        ["{\"v\":\"\xED", "\xA0"],
+        ["{\"v\":\"\xF4", "\x90"],
+        ['{"v":"', "\xFF"],
+        ['{"v":', "\xF0"],
+        ['{"v":"\\', "\xF0"]
+      ].each do |head, incoming|
+        expect(described_class.valid_continuation?(head.dup.force_encoding(Encoding::UTF_8),
+                                                   incoming.dup.force_encoding(Encoding::UTF_8))).to be(false)
+      end
+    end
   end
 end

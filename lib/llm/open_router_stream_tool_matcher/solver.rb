@@ -67,7 +67,8 @@ class Llm::OpenRouterStreamToolMatcher::Solver
       next unless pool.size == 1
 
       only = pool.each_key.first
-      add_unnamed_forced!(list, only, forced)
+      next unless add_unnamed_forced!(list, only, forced)
+
       check_named_bucket!(only[:name], forced) if only[:name] && @named.key?(only[:name])
     end
     collect_event_unnamed_forced!(forced)
@@ -84,12 +85,22 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   end
 
   def add_unnamed_forced!(list, only, forced)
+    added = false
     list.each do |claimant|
       next if claimant[:done] || claimant[:cur_ref] == only[:ref]
       next if Llm::OpenRouterStreamToolMatcher.disjoint_events?(claimant[:events], only[:events])
+      next unless compatible_unnamed_target?(claimant, only)
 
       add_forced!(forced, only, claimant)
+      added = true
     end
+    added
+  end
+
+  def compatible_unnamed_target?(claimant, target)
+    return true unless target[:open] && claimant[:has_args]
+
+    Llm::OpenRouterStreamJsonPrefix.valid_continuation?(target[:arguments], claimant[:arguments], target[:cursor])
   end
 
   def add_forced!(forced, target, claimant)
@@ -140,12 +151,15 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   end
 
   def any_unnamed_compatible?(bkey, target, claimant)
-    return true if target[:events].nil?
+    return true if target[:events].nil? && !target[:open]
 
-    @unnamed[bkey].any? do |u|
-      !u[:done] && !u.equal?(claimant) && u[:cur_ref] != target[:ref] &&
-        !Llm::OpenRouterStreamToolMatcher.disjoint_events?(u[:events], target[:events])
-    end
+    @unnamed[bkey].any? { |u| unnamed_claimant_matches?(u, target, claimant) }
+  end
+
+  def unnamed_claimant_matches?(other, target, claimant)
+    !other[:done] && !other.equal?(claimant) && other[:cur_ref] != target[:ref] &&
+      !Llm::OpenRouterStreamToolMatcher.disjoint_events?(other[:events], target[:events]) &&
+      compatible_unnamed_target?(other, target)
   end
 
   def mark_contended!(target, list)

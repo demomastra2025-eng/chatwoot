@@ -33,10 +33,9 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   def unique_candidate(claimant)
     open = unique_open_candidate(claimant)
     return (open.is_a?(Symbol) ? nil : open) unless open == :none
-    return unique_from_bucket(claimant) if claimant[:name].nil?
-    return unique_named_blank(claimant) if claimant[:kind] == :named_blank_id
 
-    unique_named_pool(named_pool_bucket_key(claimant), claimant[:name], claimant[:events])
+    candidate = fallback_unique_candidate(claimant)
+    candidate unless candidate && unverified_open_fallback?(claimant, candidate)
   end
 
   def unnamed_bucket_key(claimant)
@@ -148,6 +147,15 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
 
     unnamed_bucket_key(claimant)
   end
+
+  def fallback_unique_candidate(claimant)
+    return unique_from_bucket(claimant) if claimant[:name].nil?
+    return unique_named_blank(claimant) if claimant[:kind] == :named_blank_id
+
+    unique_named_pool(named_pool_bucket_key(claimant), claimant[:name], claimant[:events])
+  end
+
+  def unverified_open_fallback?(claimant, target) = claimant[:index].nil? && claimant[:has_args] && target[:open]
 
   def unique_named_blank(claimant)
     pool = named_pool(named_blank_bucket_key(claimant), claimant[:name])

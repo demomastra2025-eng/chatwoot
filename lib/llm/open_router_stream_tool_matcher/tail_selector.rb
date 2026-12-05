@@ -11,7 +11,7 @@ module Llm::OpenRouterStreamToolMatcher::TailSelector
 
     norm_name = patch.normalized_tool_token(name)
     prefer_exact_empty = !norm_name.nil? && patch.complete_json_object?(incoming_args) &&
-                         exact_named_empty_slot?(candidates, norm_name, slot_name, &)
+                         exact_named_empty_slot?(candidates, norm_name, slot_name, slot_cursor, &)
     opts = { norm_name: norm_name, prefer_exact_empty: prefer_exact_empty, slot_name: slot_name, slot_cursor: slot_cursor }
     open_slots = candidates.select { |slot| open_tail_candidate?(slot, incoming_args, opts, &) }
     open_slots.empty? ? candidates : open_slots
@@ -22,10 +22,13 @@ module Llm::OpenRouterStreamToolMatcher::TailSelector
     narrowed.first if narrowed.size == 1
   end
 
-  def exact_named_empty_slot?(candidates, norm_name, slot_name)
+  def exact_named_empty_slot?(candidates, norm_name, slot_name, slot_cursor)
     return false unless slot_name
 
-    candidates.any? { |slot| !patch.non_blank_string?(yield(slot)) && patch.exact_tool_name?(read_slot_name(slot, slot_name), norm_name) }
+    candidates.any? do |slot|
+      !patch.non_blank_string?(yield(slot), read_slot_cursor(slot, slot_cursor)) &&
+        patch.exact_tool_name?(read_slot_name(slot, slot_name), norm_name)
+    end
   end
 
   def open_tail_candidate?(slot, incoming_args, opts)

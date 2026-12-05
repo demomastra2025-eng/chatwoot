@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
+require_relative 'close_prefix_trie'
+
 # Open partial-JSON continuation matching helpers for TargetIndex.
 module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   EMPTY_BUCKET_FOR_OPEN = { all_open: :all_empty, prov_open: :prov_empty }.freeze
-  MAX_CLOSE_PREFIX = 16
-  UNINDEXED_CLOSE_GROUPS = %i[str_esc utf8_split].freeze
+  CLOSE_SCAN_MODES = { str: [:str, true, false], utf8_split: [:str, true, false], str_esc: [:str_esc, true, true] }.freeze
 
   private
 
@@ -54,25 +55,20 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
 
   def scan_indexed_group(group, entry, ctx, found)
     return found if entry[:targets].empty? || !Llm::OpenRouterStreamJsonPrefix.phase_group_accepts?(group, *ctx[:lead])
+    return scan_valid_open_targets(entry[:targets], ctx[:incoming], found) if entry[:targets].size <= 1
 
-    targets = narrowed_group_targets(group, entry, ctx[:incoming], ctx[:closes])
-    targets.present? ? scan_valid_open_targets(targets, ctx[:incoming], found) : found
+    closes = cached_required_closes(group, ctx[:incoming], ctx[:closes])
+    return found if closes == :invalid
+    return scan_valid_open_targets(entry[:targets], ctx[:incoming], found) if closes.empty?
+
+    scan_trie_targets(close_trie_for(entry), closes, ctx[:incoming], found)
   end
 
-  def narrowed_group_targets(group, entry, incoming_args, closes_cache)
-    return entry[:targets] if entry[:targets].size <= 1 || UNINDEXED_CLOSE_GROUPS.include?(group)
-
-    closes = cached_required_closes(group == :str, incoming_args, closes_cache)
-    return nil if closes == :invalid
-    return entry[:targets] if closes.empty?
-
-    prefix = closes.bytesize > MAX_CLOSE_PREFIX ? closes.byteslice(0, MAX_CLOSE_PREFIX) : closes
-    close_prefix_index_for(entry)[prefix]
-  end
-
-  def cached_required_closes(in_str, incoming_args, closes_cache)
-    key = in_str ? :str : :out
-    closes_cache.fetch(key) { closes_cache[key] = Llm::OpenRouterStreamJsonPrefix.required_closes(incoming_args, in_string: in_str) }
+  def cached_required_closes(group, incoming_args, closes_cache)
+    key, in_str, escaped = CLOSE_SCAN_MODES.fetch(group, [:out, false, false])
+    closes_cache.fetch(key) do
+      closes_cache[key] = Llm::OpenRouterStreamJsonPrefix.required_closes(incoming_args, in_string: in_str, escaped: escaped)
+    end
   end
 
   def phase_index_for(bkey, scope, pool)
@@ -82,10 +78,9 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
     end
   end
 
-  def close_prefix_index_for(entry)
-    entry[:by_prefix] ||= entry[:targets].each_key.with_object({}) do |target, map|
-      sig = Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor])
-      1.upto([sig.bytesize, MAX_CLOSE_PREFIX].min) { |len| (map[sig.byteslice(0, len)] ||= {}.compare_by_identity)[target] = true }
+  def close_trie_for(entry)
+    entry[:by_prefix] ||= entry[:targets].each_key.with_object(Llm::OpenRouterStreamToolMatcher::ClosePrefixTrie.new) do |target, trie|
+      trie.insert(Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor]), target)
     end
   end
 
@@ -100,18 +95,25 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
     return unless groups && (entry = groups[Llm::OpenRouterStreamJsonPrefix.phase_group(target[:arguments], target[:cursor])])
 
     entry[:targets].delete(target)
-    delete_close_prefixes!(entry[:by_prefix], target) if entry[:by_prefix]
-  end
+    return unless entry[:by_prefix]
 
-  def delete_close_prefixes!(by_prefix, target)
-    sig = Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor])
-    1.upto([sig.bytesize, MAX_CLOSE_PREFIX].min) { |len| by_prefix[sig.byteslice(0, len)]&.delete(target) }
+    entry[:by_prefix].delete(Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor]), target)
   end
 
   def unique_valid_open_in_pool(pool, incoming_args) = pool.empty? ? :none : (scan_valid_open_targets(pool, incoming_args, nil) || :none)
 
   def scan_valid_open_targets(targets, incoming_args, found)
     targets.each_key do |target|
+      next unless Llm::OpenRouterStreamJsonPrefix.valid_continuation?(target[:arguments], incoming_args, target[:cursor])
+      return :many if found
+
+      found = target
+    end
+    found
+  end
+
+  def scan_trie_targets(trie, closes, incoming_args, found)
+    trie.each_matching(closes) do |target|
       next unless Llm::OpenRouterStreamJsonPrefix.valid_continuation?(target[:arguments], incoming_args, target[:cursor])
       return :many if found
 

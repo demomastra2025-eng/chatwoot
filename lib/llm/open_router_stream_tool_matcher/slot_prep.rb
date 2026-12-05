@@ -5,11 +5,11 @@ module Llm::OpenRouterStreamToolMatcher::SlotPrep
   module_function
 
   def patch = Llm::OpenRouterServerToolsPatch
-  def raw_donor_slot?(slot) = slot[:provisional] && !slot[:indexed] && patch.non_blank_string?(slot[:arguments])
-  def raw_empty_claimant_slot?(slot) = (!slot[:provisional] || slot[:indexed]) && !patch.non_blank_string?(slot[:arguments])
+  def raw_donor_slot?(slot) = slot[:provisional] && !slot[:indexed] && patch.non_blank_string?(slot[:arguments], slot[:cursor])
+  def raw_empty_claimant_slot?(slot) = (!slot[:provisional] || slot[:indexed]) && !patch.non_blank_string?(slot[:arguments], slot[:cursor])
 
   def deferred_reconciliation_possible?(slot_infos)
-    slot_infos.any? { raw_donor_slot?(it) } && slot_infos.any? { !it[:provisional] && !patch.non_blank_string?(it[:arguments]) }
+    slot_infos.any? { raw_donor_slot?(it) } && slot_infos.any? { !it[:provisional] && !patch.non_blank_string?(it[:arguments], it[:cursor]) }
   end
 
   def known_id_reconcile_possible?(state)
@@ -34,12 +34,13 @@ module Llm::OpenRouterStreamToolMatcher::SlotPrep
   end
 
   def reconcilable_provisional_present?(state)
-    state[:active_index] && state[:indexed_pos].any? && state[:raw_slots].any? { |s| s[:provisional] && !patch.non_blank_string?(s[:arguments]) }
+    state[:active_index] && state[:indexed_pos].any? &&
+      state[:raw_slots].any? { |s| s[:provisional] && !patch.non_blank_string?(s[:arguments], s[:cursor]) }
   end
 
   def prepare_slot(slot)
     args = slot[:arguments]
-    nb = patch.non_blank_string?(args)
+    nb = patch.non_blank_string?(args, slot[:cursor])
     cursor = resolve_slot_cursor(slot, args, nb)
     complete = nb && patch.complete_json_object?(args, cursor)
     { ref: slot[:ref], slot: slot.fetch(:slot, slot[:ref]), id: slot[:id], name: patch.normalized_tool_token(slot[:name]),
@@ -58,7 +59,7 @@ module Llm::OpenRouterStreamToolMatcher::SlotPrep
   end
 
   def eligible_deferred_donors(prepared)
-    has_orphan_tail = prepared.any? { it[:non_blank] && Llm::OpenRouterStreamJsonPrefix.first_non_ws_byte(it[:arguments]) != 123 }
+    has_orphan_tail = prepared.any? { it[:non_blank] && Llm::OpenRouterStreamJsonPrefix.first_non_ws_byte(it[:arguments], it[:cursor]) != 123 }
     prepared.select { it[:provisional] && !it[:indexed] && it[:non_blank] && (!has_orphan_tail || it[:complete]) }
   end
 
