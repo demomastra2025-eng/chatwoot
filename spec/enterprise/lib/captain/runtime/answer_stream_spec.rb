@@ -1268,5 +1268,35 @@ RSpec.describe Captain::Runtime::AnswerStream do
         end
       end
     end
+
+    it 'resolves two anonymous deltas in one SSE event cleanly in ToolTracker without contention (R26 M1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      tracker = described_class::ToolTracker.new
+      tracker.extract_piece(delta_chunk.call([
+                                               { index: 0, id: 'a', name: 'writer', arguments: '{"msg":"one' },
+                                               { index: 1, id: 'b', name: 'counter', arguments: '{"count"' },
+                                               { index: 2, id: 'c', name: 'flag', arguments: '{"state":tru' },
+                                               { index: 3, id: 'd', name: 'fourth', arguments: '' }
+                                             ]), on_suppress: -> {})
+      tracker.extract_piece(delta_chunk.call([
+                                               { index: nil, id: nil, name: nil, arguments: '", "next"' },
+                                               { index: nil, id: nil, name: nil, arguments: ':1}' }
+                                             ]), on_suppress: -> {})
+      tracker.extract_piece(delta_chunk.call([
+                                               { index: 0, id: 'a', name: 'writer', arguments: ':2}' },
+                                               { index: 2, id: 'c', name: 'flag', arguments: 'e}' }
+                                             ]), on_suppress: -> {})
+
+      args_map = tracker.instance_variable_get(:@args_by_key)
+      by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(key, id), h| h[id] = args_map[key] }
+      expect(by_id).to eq('a' => '{"msg":"one", "next":2}', 'b' => '{"count":1}', 'c' => '{"state":true}', 'd' => '')
+      expect(tracker.unresolved_contention?).to be(false)
+      expect(tracker.final_conflict?).to be(false)
+    end
   end
 end

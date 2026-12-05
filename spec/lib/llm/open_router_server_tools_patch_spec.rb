@@ -1552,5 +1552,158 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
 
       expect(mismatches).to eq([])
     end
+
+    it 'unindexes Metadata slots before mutating arguments across two anonymous deltas in one SSE event (R26 M1)' do
+      events = [
+        sse_tool_event([
+                         { 'index' => 0, 'id' => 'a', 'function' => { 'name' => 'writer', 'arguments' => '{"msg":"one' } },
+                         { 'index' => 1, 'id' => 'b', 'function' => { 'name' => 'counter', 'arguments' => '{"count"' } },
+                         { 'index' => 2, 'id' => 'c', 'function' => { 'name' => 'flag', 'arguments' => '{"state":tru' } },
+                         { 'index' => 3, 'id' => 'd', 'function' => { 'name' => 'fourth', 'arguments' => '' } }
+                       ]),
+        sse_tool_event([
+                         { 'function' => { 'arguments' => '", "next"' } },
+                         { 'function' => { 'arguments' => ':1}' } }
+                       ]),
+        sse_tool_event([
+                         { 'index' => 0, 'id' => 'a', 'function' => { 'name' => 'writer', 'arguments' => ':2}' } },
+                         { 'index' => 2, 'id' => 'c', 'function' => { 'name' => 'flag', 'arguments' => 'e}' } }
+                       ], finish_reason: 'tool_calls')
+      ]
+
+      msg = run_stream_events(events)
+      stop_info = described_class.provider_stop_info(msg)
+      expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+        'a' => { 'msg' => 'one', 'next' => 2 }, 'b' => { 'count' => 1 }, 'c' => { 'state' => true }, 'd' => {}
+      )
+      expect(stop_info[:tool_calls]).to eq([
+                                             { id: 'a', name: 'writer' }, { id: 'b', name: 'counter' },
+                                             { id: 'c', name: 'flag' }, { id: 'd', name: 'fourth' }
+                                           ])
+      expect(stop_info[:ambiguous_tool_calls]).to be_nil
+      expect(Llm::StructuredOutputTool.batch_violation_error(msg)).to be_nil
+    end
+
+    it 'removes mutated open targets from OpenCandidateLookup phase buckets and close trie by identity (R26 M1)' do
+      matcher = Llm::OpenRouterStreamToolMatcher
+      slots = [
+        { id: :a1, args: +'{"a":[{"msg":"one' }, { id: :a2, args: +'{"b":{"c":{"x":"two' },
+        { id: :b1, args: +'{"count"' }, { id: :c1, args: +'{"state":tru' }
+      ].map do |item|
+        { ref: item.object_id, slot: item, id: item[:id].to_s, name: 'fn', arguments: item[:args],
+          cursor: Llm::OpenRouterStreamJsonPrefix::Cursor.new, indexed: true, provisional: false, events: nil }
+      end
+      ai = matcher::ApplyIndex.new(index: matcher::TargetIndex.new(slots.map { matcher::SlotPrep.prepare_slot(it) }))
+
+      # Populate both phase_index_for and ClosePrefixTrie for :str_val_obj (a1 & a2) before mutating a1.
+      expect(ai.blank_id_slot(name: nil, arguments: '"}}}', latest: nil, latest_ref: nil)).to equal(slots[1][:slot])
+      slots[0][:arguments] << '", "next"'
+      ai.remove_ref!(slots[0][:ref])
+      expect(ai.blank_id_slot(name: nil, arguments: '"}]}', latest: nil, latest_ref: nil)).to be_nil
+
+      ai.remove_ref!(slots[1][:ref])
+      expect(ai.blank_id_slot(name: nil, arguments: ':1}', latest: nil, latest_ref: nil)).to equal(slots[2][:slot])
+    end
+
+    it 'evicts replaced tool call from ApplyIndex and reverse index on key overwrite in StreamAccumulator (R26 M2)' do
+      acc = RubyLLM::StreamAccumulator.new
+      acc.add(r25_delta_chunk([
+                                { 'index' => 0, 'id' => 'same', 'function' => { 'name' => 'old', 'arguments' => '{"outer":' } },
+                                { 'index' => 1, 'id' => 'other', 'function' => { 'name' => 'counter', 'arguments' => '{"count":tru' } }
+                              ]))
+      evicted_call = acc.tool_calls['same']
+      acc.add(r25_delta_chunk([
+                                { 'index' => 2, 'id' => 'same', 'function' => { 'name' => 'replacement', 'arguments' => '{"outcome":2}' } },
+                                { 'function' => { 'arguments' => '{"tag":1}' } }
+                              ]))
+      acc.add(r25_delta_chunk([
+                                { 'index' => 1, 'id' => 'other', 'function' => { 'name' => 'counter', 'arguments' => 'e}' } },
+                                { 'index' => 3, 'id' => 'standalone', 'function' => { 'name' => 'third', 'arguments' => '' } }
+                              ]))
+
+      msg = acc.to_message(nil)
+      expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+        'other' => { 'count' => true }, 'same' => { 'outcome' => 2 }, 'standalone' => { 'tag' => 1 }
+      )
+      expect(evicted_call.arguments).to eq('{"outer":')
+      expect(acc.instance_variable_get(:@tool_calls_by_index).key?(0)).to be(false)
+      expect(acc.instance_variable_get(:@indices_by_tool_call).key?(evicted_call)).to be(false)
+    end
+
+    it 'evicts displaced tool call from ApplyIndex and reverse index on ID reassignment onto an occupied key (R26 M2)' do
+      acc = RubyLLM::StreamAccumulator.new
+      acc.add(r25_delta_chunk([
+                                { 'index' => 0, 'id' => 'same', 'function' => { 'name' => 'old', 'arguments' => '{"outer":' } },
+                                { 'index' => 1, 'function' => { 'name' => 'promoted', 'arguments' => '{"p":' } },
+                                { 'index' => 2, 'id' => 'other', 'function' => { 'name' => 'counter', 'arguments' => '{"count":tru' } }
+                              ]))
+      evicted_call = acc.tool_calls['same']
+      acc.add(r25_delta_chunk([
+                                { 'index' => 1, 'id' => 'same', 'function' => { 'name' => 'promoted', 'arguments' => '2}' } },
+                                { 'function' => { 'arguments' => '{"tag":1}' } }
+                              ]))
+      acc.add(r25_delta_chunk([
+                                { 'index' => 2, 'id' => 'other', 'function' => { 'name' => 'counter', 'arguments' => 'e}' } },
+                                { 'index' => 3, 'id' => 'standalone', 'function' => { 'name' => 'third', 'arguments' => '' } }
+                              ]))
+
+      msg = acc.to_message(nil)
+      expect(msg.tool_calls.transform_values(&:arguments)).to eq(
+        'same' => { 'p' => 2 }, 'other' => { 'count' => true }, 'standalone' => { 'tag' => 1 }
+      )
+      expect(evicted_call.arguments).to eq('{"outer":')
+      expect(acc.instance_variable_get(:@tool_calls_by_index).key?(0)).to be(false)
+      expect(acc.instance_variable_get(:@indices_by_tool_call).key?(evicted_call)).to be(false)
+    end
+
+    it 'keeps StreamAccumulator late-name mixed batches O(K) for numeric index updates in both orders (R26 M3)' do
+      [8, 16, 32, 64].each do |k|
+        pairs, _named_open, mixed_orders, final_e = build_r25_mixed_batch(k)
+        unnamed_open = pairs.each_with_index.map { |(pre, _), i| { 'index' => i, 'function' => { 'arguments' => pre } } }
+
+        mixed_orders.each do |mixed_e|
+          acc = RubyLLM::StreamAccumulator.new
+          vc = cs = sort_vol = tv_visits = idx_writes = 0
+          allow(Llm::OpenRouterStreamJsonPrefix).to(receive(:valid_continuation?).and_wrap_original { |o, *a| (vc += 1) && o.call(*a) })
+          allow(described_class).to(receive(:compatible_slot?).and_wrap_original { |o, *a| (cs += 1) && o.call(*a) })
+          acc.instance_variable_get(:@tool_calls).define_singleton_method(:sort_by) { |&blk| (sort_vol += size) && super(&blk) }
+
+          acc.add(r25_delta_chunk(unnamed_open))
+          by_idx = acc.instance_variable_get(:@tool_calls_by_index)
+          by_idx.define_singleton_method(:transform_values!) { |&blk| (tv_visits += size) && super(&blk) }
+          by_idx.define_singleton_method(:[]=) { |key, val| (idx_writes += 1) && super(key, val) }
+
+          vc = cs = sort_vol = tv_visits = idx_writes = 0
+          acc.add(r25_delta_chunk(mixed_e))
+          mixed_metrics = [vc, cs, sort_vol, tv_visits, idx_writes]
+
+          acc.add(r25_delta_chunk(final_e))
+          msg = acc.to_message(nil)
+          expected_keys = (0...k).map { "open_#{it}" } + (0...k).map { "solo_#{it}" }
+          expected_args = pairs.map { |pre, cl| JSON.parse(pre + cl) } + (0...k).map { { ':ordinal' => it } }
+
+          expect(mixed_metrics).to eq([k, 0, 0, 0, k])
+          expect([msg.tool_calls.keys, msg.tool_calls.values.map(&:arguments)]).to eq([expected_keys, expected_args])
+        end
+      end
+    end
+
+    it 'preserves multiple numeric index bindings on late-name replacement without scanning unrelated indices (R26 M3)' do
+      acc = RubyLLM::StreamAccumulator.new
+      acc.add(r25_delta_chunk([
+                                { 'index' => 0, 'id' => 'a', 'function' => { 'arguments' => '{"x":' } },
+                                { 'index' => 1, 'id' => 'b', 'function' => { 'name' => 'other', 'arguments' => '{"y":2}' } }
+                              ]))
+      acc.send(:bind_tool_call_index!, 4, acc.tool_calls['a'])
+      idx_writes = 0
+      acc.instance_variable_get(:@tool_calls_by_index).define_singleton_method(:[]=) { |key, val| (idx_writes += 1) && super(key, val) }
+
+      acc.add(r25_delta_chunk([{ 'function' => { 'name' => 'late_fn', 'arguments' => '1}' } }]))
+      by_idx = acc.instance_variable_get(:@tool_calls_by_index)
+      expect(idx_writes).to eq(2)
+      expect([by_idx[0], by_idx[4]]).to all(equal(acc.tool_calls['a']))
+      expect(by_idx[1]).to equal(acc.tool_calls['b'])
+      expect(acc.to_message(nil).tool_calls['a'].arguments).to eq('x' => 1)
+    end
   end
 end

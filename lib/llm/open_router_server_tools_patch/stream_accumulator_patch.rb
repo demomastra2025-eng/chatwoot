@@ -40,6 +40,7 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
 
   def init_indexed_tool_state!
     @tool_calls_by_index = {}
+    @indices_by_tool_call = {}.compare_by_identity
     @provisional_tool_call_ids = Set.new
     @indexed_tool_call_ids = Set.new
     @tool_call_order = {}
@@ -52,16 +53,16 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
   def accumulate_indexed_tool_delta(delta, seen)
     existing = patch.duplicate_event_entry?(seen[:slots], delta) ? nil : resolve_indexed_tool_call(delta, seen)
     call = resolve_target_tool_call((existing unless seen[:touched].include?(existing&.object_id)), delta, seen)
-    (@tool_call_events[call.id] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
     patch.mark_slot_touched!(seen, call.object_id)
+    (@tool_call_events[call.id] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
   end
 
   def resolve_target_tool_call(existing, delta, seen)
-    return start_indexed_tool_call(delta) unless existing
+    return start_indexed_tool_call(delta, seen) unless existing
     return reconcile_provisional_call!(existing, delta, seen) if seen[:own_reconcile] && reconcilable_target(seen)
 
     cont = patch.continuation_tool_delta?(existing, normalized_delta_id(delta), delta[:name], provisional: provisional?(existing))
-    cont ? append_reused_tool_call(existing, delta, seen) : start_indexed_tool_call(delta)
+    cont ? append_reused_tool_call(existing, delta, seen) : start_indexed_tool_call(delta, seen)
   end
 
   def normalized_delta_id(delta) = patch.normalized_tool_token(delta[:id])
@@ -106,20 +107,22 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
     call if call && patch.continuable_slot_args?(call.arguments, delta[:arguments], cursor_for_call(call))
   end
 
-  def append_indexed_tool_delta(existing, delta) = patch.append_tool_delta_fields!(update_existing_tool_call(existing, delta), delta)
+  def append_indexed_tool_delta(call, delta, seen = nil) = patch.append_tool_delta_fields!(update_existing_tool_call(call, delta, seen), delta)
 
-  def start_indexed_tool_call(delta)
+  def start_indexed_tool_call(delta, seen = nil)
     id = (provider_id = normalized_delta_id(delta)) || SecureRandom.uuid
+    reset_replaced_call_state!(id, seen) if @tool_calls.key?(id)
     @provisional_tool_call_ids << id if provider_id.nil?
     @indexed_tool_call_ids << id unless delta[:index].nil?
     @tool_call_order[id] = [patch.tool_call_index_rank(delta[:index]), (@next_tool_call_seq += 1)]
-    store_tool_call!(@latest_tool_call_id = id, patch.build_stream_tool_call(id, delta), delta[:index])
+    store_tool_call!(@latest_tool_call_id = id, patch.build_stream_tool_call(id, delta), delta[:index], seen)
   end
 
-  def store_tool_call!(id, tool_call, index)
-    existed = @tool_calls.key?(id)
+  def store_tool_call!(id, tool_call, index, seen = nil)
+    prev = @tool_calls[id]
+    evict_replaced_tool_call!(prev, seen) if prev && !prev.equal?(tool_call)
     @tool_calls[id] = tool_call
-    mark_tool_calls_order!(id, existed)
-    index.nil? ? tool_call : (@tool_calls_by_index[index] = tool_call)
+    mark_tool_calls_order!(id, !prev.nil?)
+    bind_tool_call_index!(index, tool_call)
   end
 end

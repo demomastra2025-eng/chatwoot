@@ -397,11 +397,11 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   def apply_stream_tool_attrs!(slot, attrs, seen)
+    patch.mark_slot_touched!(seen, slot.object_id)
     bind_stream_slot_id!(seen[:meta], slot, attrs[:id])
     slot[:name] ||= attrs[:name]
     slot[:arguments] << attrs[:arguments] if patch.non_empty_string?(attrs[:arguments])
     (slot[:events] ||= Set.new) << seen[:event_seq] if seen[:event_seq]
-    patch.mark_slot_touched!(seen, slot.object_id)
   end
 
   def duplicate_raw_event_entry?(seen_in_event, index, id) = (key = raw_event_entry_key(index, id)) ? !seen_in_event.add?(key) : false
@@ -432,7 +432,7 @@ module Llm::OpenRouterServerToolsPatch
     return nil unless target && seen[:touched].exclude?(target.object_id)
 
     seen[:cursors]&.delete(placeholder)
-    patch.unindex_apply_ref!(seen, placeholder.object_id)
+    [placeholder, target].each { patch.unindex_apply_ref!(seen, it.object_id) }
     retire_stream_slot_id!(seen[:meta], placeholder)
     slots.delete_if { it.equal?(placeholder) }
     active_by_index.delete_if { |_, slot| slot.equal?(placeholder) }

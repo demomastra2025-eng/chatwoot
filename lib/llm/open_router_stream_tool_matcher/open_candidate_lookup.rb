@@ -5,15 +5,11 @@ require_relative 'close_prefix_trie'
 # Open partial-JSON continuation matching helpers for TargetIndex.
 module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   EMPTY_BUCKET_FOR_OPEN = { all_open: :all_empty, prov_open: :prov_empty }.freeze
-  CLOSE_SCAN_MODES = {
-    str_key: [:str, true, false], str_val_obj: [:str, true, false], str_val_arr: [:str, true, false],
-    utf8_split: [:str, true, false], str_esc: [:str_esc, true, true],
-    str_hex: [:str, true, false], str_low_bs: [:str, true, false]
-  }.freeze
+  STR_MODE = [:str, true, false].freeze
+  CLOSE_SCAN_MODES = { str_key: STR_MODE, str_val_obj: STR_MODE, str_val_arr: STR_MODE, utf8_split: STR_MODE,
+                       str_esc: [:str_esc, true, true], str_hex: STR_MODE, str_low_bs: STR_MODE }.freeze
 
-  def open_lookup_ctx(incoming_args)
-    { lead: Llm::OpenRouterStreamJsonPrefix.leading_bytes(incoming_args), closes: {}, incoming: incoming_args, str_mask: nil }
-  end
+  def open_lookup_ctx(args) = { lead: Llm::OpenRouterStreamJsonPrefix.leading_bytes(args), closes: {}, incoming: args, str_mask: nil }
 
   def unique_valid_in_indexed_pool(bkey, scope, pool, incoming_args)
     return :none if pool.empty?
@@ -34,9 +30,13 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   end
 
   def phase_index_for(bkey, scope, pool)
-    @open_phase_cache[[bkey, scope]] ||= pool.each_key.with_object({}) do |target, map|
+    return @open_phase_cache[[bkey, scope]] if @open_phase_cache.key?([bkey, scope])
+
+    by_target = (@open_phase_targets[[bkey, scope]] = {}.compare_by_identity)
+    @open_phase_cache[[bkey, scope]] = pool.each_key.with_object({}) do |target, map|
       group = Llm::OpenRouterStreamJsonPrefix.phase_group(target[:arguments], target[:cursor])
-      (map[group] ||= { targets: {}.compare_by_identity, by_prefix: nil })[:targets][target] = true
+      entry = (map[group] ||= { targets: {}.compare_by_identity, by_prefix: nil, sigs: nil })
+      (by_target[target] = entry)[:targets][target] = true
     end
   end
 
@@ -94,8 +94,11 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   end
 
   def close_trie_for(entry)
-    entry[:by_prefix] ||= entry[:targets].each_key.with_object(Llm::OpenRouterStreamToolMatcher::ClosePrefixTrie.new) do |target, trie|
-      trie.insert(Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor]), target)
+    return entry[:by_prefix] if entry[:by_prefix]
+
+    sigs = (entry[:sigs] = {}.compare_by_identity)
+    entry[:by_prefix] = entry[:targets].each_key.with_object(Llm::OpenRouterStreamToolMatcher::ClosePrefixTrie.new) do |target, trie|
+      trie.insert(sigs[target] = Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor]), target)
     end
   end
 
@@ -106,11 +109,10 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   end
 
   def remove_from_scope_index!(bkey, scope, target)
-    groups = @open_phase_cache[[bkey, scope]]
-    return unless groups && (entry = groups[Llm::OpenRouterStreamJsonPrefix.phase_group(target[:arguments], target[:cursor])])
+    return unless (entry = @open_phase_targets[[bkey, scope]]&.delete(target))
 
     entry[:targets].delete(target)
-    entry[:by_prefix]&.delete(Llm::OpenRouterStreamJsonPrefix.closing_signature(target[:arguments], target[:cursor]), target)
+    entry[:by_prefix]&.delete(entry[:sigs].delete(target), target) if entry[:sigs]&.key?(target)
   end
 
   def scan_valid_open_targets(targets, incoming_args, found)

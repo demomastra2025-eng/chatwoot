@@ -18,7 +18,9 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
   EMPTY_POOL = {}.compare_by_identity.freeze
 
   def initialize(targets)
-    @buckets, @named_buckets, @unnamed_buckets, @bucket_events, @named_events, @unnamed_events, @open_phase_cache, @by_ref = Array.new(8) { {} }
+    @buckets, @named_buckets, @unnamed_buckets, @bucket_events, @named_events, @unnamed_events, @by_ref = Array.new(7) { {} }
+    @open_phase_cache = {}
+    @open_phase_targets = {}
     @event_cache = {}.compare_by_identity
     targets.each { |target| add!(target) }
   end
@@ -100,7 +102,7 @@ class Llm::OpenRouterStreamToolMatcher::TargetIndex
     (@buckets[bkey] ||= new_pool)[target] = true
     pool[target] = true
     invalidate_event_cache!(bkey, pool)
-    @open_phase_cache.clear if OPEN_BUCKET_KEYS.include?(bkey) && !@open_phase_cache.empty?
+    (@open_phase_cache.clear && @open_phase_targets.clear) if OPEN_BUCKET_KEYS.include?(bkey) && !@open_phase_cache.empty?
     index_target_events!(bkey, target) if target[:events] && DONOR_BUCKET_KEYS.include?(bkey)
   end
 

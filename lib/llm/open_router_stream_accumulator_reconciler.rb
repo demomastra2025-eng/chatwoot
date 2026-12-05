@@ -47,13 +47,15 @@ module Llm::OpenRouterStreamAccumulatorReconciler
     seen[:apply_index]&.remove_ref!(target.object_id)
     merge_call_events!(placeholder.id, target.id)
     retire_call_id!(placeholder.id, nil)
-    @tool_calls_by_index.delete_if { |_, tc| tc.equal?(placeholder) }
+    clear_tool_call_indices!(placeholder)
     merged = patch.merge_reconciled_delta(delta, name: placeholder.name, thought_signature: placeholder.thought_signature)
-    append_indexed_tool_delta(target, merged).tap { @latest_tool_call_id ||= it.id }
+    append_indexed_tool_delta(target, merged, seen).tap { @latest_tool_call_id ||= it.id }
   end
 
   def retire_call_id!(old_id, fallback_id)
-    [@tool_calls, @provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order, @tool_call_events, @tool_call_cursors].each do |map|
+    old_call = @tool_calls.delete(old_id)
+    clear_tool_call_indices!(old_call) if old_call
+    [@provisional_tool_call_ids, @indexed_tool_call_ids, @tool_call_order, @tool_call_events, @tool_call_cursors].each do |map|
       map.delete(old_id)
     end
     @latest_tool_call_id = fallback_id if @latest_tool_call_id == old_id
@@ -62,30 +64,33 @@ module Llm::OpenRouterStreamAccumulatorReconciler
 
   def merge_call_events!(from_id, to_id) = patch.merge_event_map!(@tool_call_events, from_id, to_id)
 
-  def update_existing_tool_call(existing, delta)
+  def update_existing_tool_call(existing, delta, seen = nil)
     new_id = (provisional?(existing) && normalized_delta_id(delta)) || existing.id
     new_name = existing.name.presence || patch.normalized_tool_token(delta[:name])
-    return bind_existing_index!(existing, delta[:index]) if new_id == existing.id && new_name == existing.name
+    return bind_existing_index!(existing, delta[:index], seen) if new_id == existing.id && new_name == existing.name
 
     updated = RubyLLM::ToolCall.new(id: new_id, name: new_name, arguments: existing.arguments, thought_signature: existing.thought_signature)
-    promote_key!(existing, updated, new_id, delta[:index])
+    promote_key!(existing, updated, new_id, delta[:index], seen)
   end
 
-  def bind_existing_index!(call, index) = index.nil? || @tool_calls_by_index[index].equal?(call) ? call : promote_key!(call, call, call.id, index)
+  def bind_existing_index!(call, index, seen = nil)
+    index.nil? || @tool_calls_by_index[index].equal?(call) ? call : promote_key!(call, call, call.id, index, seen)
+  end
 
-  def promote_key!(existing, updated, new_id, index)
+  def promote_key!(existing, updated, new_id, index, seen = nil)
+    reset_replaced_call_state!(new_id, seen) if existing.id != new_id && @tool_calls.key?(new_id)
     patch.rekey_tool_call_state!(existing.id, new_id, index, [@provisional_tool_call_ids, @tool_calls], @indexed_tool_call_ids)
     @tool_call_cursors[new_id] = @tool_call_cursors.delete(existing.id) if existing.id != new_id && @tool_call_cursors.key?(existing.id)
     merge_call_events!(existing.id, new_id)
     @tool_call_order[new_id] = patch.next_tool_call_order(@tool_call_order.delete(existing.id), index) { @next_tool_call_seq += 1 }
-    @tool_calls_by_index.transform_values! { |tc| tc.equal?(existing) ? updated : tc }
+    rebind_tool_call_indices!(existing, updated)
     @latest_tool_call_id = new_id if @latest_tool_call_id == existing.id
-    store_tool_call!(new_id, updated, index)
+    store_tool_call!(new_id, updated, index, seen)
   end
 
   def append_reused_tool_call(existing, delta, seen)
     patch.unindex_apply_ref!(seen, existing.object_id)
-    append_indexed_tool_delta(existing, delta)
+    append_indexed_tool_delta(existing, delta, seen)
   end
 
   def indexed_blank_id_call(delta, seen)
@@ -115,3 +120,6 @@ module Llm::OpenRouterStreamAccumulatorReconciler
     @tool_calls_order_dirty = false
   end
 end
+
+require_relative 'open_router_stream_accumulator_reconciler/index_bindings'
+Llm::OpenRouterStreamAccumulatorReconciler.include(Llm::OpenRouterStreamAccumulatorReconciler::IndexBindings)

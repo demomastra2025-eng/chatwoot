@@ -25,7 +25,7 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
     return nil unless placeholder && target && @id_by_key.key?(target) && [placeholder, target].none? { seen[:touched].include?(it) }
 
     carried_name = @name_by_key[placeholder]
-    patch.unindex_apply_ref!(seen, placeholder)
+    [placeholder, target].each { patch.unindex_apply_ref!(seen, it) }
     merge_slot_events!(placeholder, target)
     retire_placeholder_key!(placeholder, target)
     [bind_index_to_key!(index, target), carried_name]
