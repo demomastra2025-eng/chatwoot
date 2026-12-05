@@ -302,7 +302,7 @@ module Llm::OpenRouterServerToolsPatch
 
   def fresh_stream_meta
     { finish_reasons: [], refusal: +'', content: +'', stream_tool_calls: [], stream_tool_calls_by_index: {},
-      stream_tool_calls_by_id: {}, stream_tool_order: {}.compare_by_identity, stream_tool_seq: 0,
+      stream_tool_calls_by_id: {}, stream_unindexed_by_id: {}, stream_tool_order: {}.compare_by_identity, stream_tool_seq: 0,
       stream_tool_cursors: {}.compare_by_identity, on_stream_end: [], tool_event_seq: 0 }
   end
 
@@ -366,10 +366,11 @@ module Llm::OpenRouterServerToolsPatch
   def reserved_stream_tool_oids(entries, meta)
     active_by_index = meta[:stream_tool_calls_by_index]
     by_id = meta[:stream_tool_calls_by_id]
+    unindexed_by_id = meta[:stream_unindexed_by_id]
     patch.reserve_event_tool_slots(
       entries,
       slots: meta[:stream_tool_calls].map { stream_slot_info(it, meta[:stream_tool_cursors]) },
-      by_index: ->(idx, id) { (active_by_index[idx] || unindexed_stream_slot_for_id(by_id, id))&.object_id },
+      by_index: ->(idx, id) { (active_by_index[idx] || unindexed_stream_slot_for_id(unindexed_by_id, id))&.object_id },
       by_id: ->(id) { latest_stream_slot_for_id(by_id, id)&.object_id },
       active_index: ->(idx) { active_by_index[idx]&.object_id }
     )
@@ -412,7 +413,7 @@ module Llm::OpenRouterServerToolsPatch
     if current && seen[:touched].exclude?(current.object_id)
       reconciled = reconcile_stream_tool_slot!(slots, active_by_index, current, seen, attrs)
       return reconciled if reconciled
-      return current.tap { bind_stream_tool_index!(it, active_by_index, index) } if reuse_stream_tool_slot?(current, attrs)
+      return current.tap { bind_stream_tool_index!(seen[:meta], it, active_by_index, index) } if reuse_stream_tool_slot?(current, attrs)
     end
 
     slot = { index: index, id: carried_stream_tool_id(current, attrs), name: carried_stream_tool_name(current, attrs), arguments: +'' }
@@ -436,14 +437,17 @@ module Llm::OpenRouterServerToolsPatch
     active_by_index.delete_if { |_, slot| slot.equal?(placeholder) }
     target[:name] ||= placeholder[:name]
     merge_stream_slot_events!(target, placeholder)
-    bind_stream_tool_index!(target, active_by_index, attrs[:index])
+    bind_stream_tool_index!(seen[:meta], target, active_by_index, attrs[:index])
     target
   end
 
-  def bind_stream_tool_index!(slot, active_by_index, index)
+  def bind_stream_tool_index!(meta, slot, active_by_index, index)
     return if index.nil?
 
-    slot[:index] = index if slot[:index].nil?
+    if slot[:index].nil?
+      slot[:index] = index
+      patch.unindex_unindexed_slot_id!(meta[:stream_unindexed_by_id], slot[:id], slot)
+    end
     active_by_index[index] = slot
   end
 
@@ -456,14 +460,14 @@ module Llm::OpenRouterServerToolsPatch
   def unindexed_fallback_slot(slots, seen, attrs)
     return nil unless seen[:unindexed][0]
 
-    unindexed_stream_slot_for_id(seen[:meta][:stream_tool_calls_by_id], attrs[:id]) || unindexed_stream_slot_for_new_index(slots, seen, attrs)
+    unindexed_stream_slot_for_id(seen[:meta][:stream_unindexed_by_id], attrs[:id]) || unindexed_stream_slot_for_new_index(slots, seen, attrs)
   end
 
-  def unindexed_stream_slot_for_id(by_id, id) = id.blank? ? nil : patch.unique_provisional_slot(by_id[id] || []) { it[:index].nil? }
+  def unindexed_stream_slot_for_id(unindexed_by_id, id) = patch.unique_unindexed_slot_for_id(unindexed_by_id, id)
 
   def unindexed_stream_slot_for_new_index(slots, seen, attrs)
     id = attrs[:id]
-    return nil if id.present? && seen[:meta][:stream_tool_calls_by_id][id]&.any?
+    return nil if patch.ordered_slot_id_present?(seen[:meta][:stream_tool_calls_by_id], id)
 
     patch.unique_provisional_slot(available_stream_slots(slots, seen, attrs[:name])) do |slot|
       slot[:index].nil? && (id.blank? || slot[:id].blank?) &&
@@ -492,7 +496,7 @@ module Llm::OpenRouterServerToolsPatch
   end
 
   def patch = Llm::OpenRouterServerToolsPatch
-  def latest_stream_slot_for_id(by_id, id) = by_id[id]&.last
+  def latest_stream_slot_for_id(by_id, id) = patch.latest_ordered_slot_for_id(by_id, id)
   def stream_tail_opts(name, seen) = { name: name, slot_name: ->(s) { s[:name] }, slot_cursor: ->(s) { stream_slot_cursor(seen[:cursors], s) } }
 
   def blank_id_stream_tool_slot(slots, seen, name, arguments)

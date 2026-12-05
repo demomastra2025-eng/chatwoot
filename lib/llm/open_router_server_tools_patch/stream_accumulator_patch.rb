@@ -6,6 +6,16 @@ module Llm::OpenRouterServerToolsPatch::StreamAccumulatorPatch
 
   private
 
+  def tool_calls_from_stream
+    tool_calls.each_value do |tc|
+      next unless tc.arguments.is_a?(String) && !tc.arguments.empty?
+      raise JSON::ParserError, 'invalid UTF-8 in tool call arguments' unless Llm::OpenRouterStreamJsonPrefix.valid_utf8_string?(tc.arguments)
+    end
+    super.each_value do |tc|
+      raise JSON::ParserError, 'invalid UTF-8 in parsed tool call arguments' unless Llm::OpenRouterStreamJsonPrefix.valid_utf8_value?(tc.arguments)
+    end
+  end
+
   def handle_chunk_content(chunk) = (d = patch.stream_tool_deltas(chunk)).is_a?(Array) && d.any? ? accumulate_indexed_tool_deltas(d) : super
 
   def accumulate_indexed_tool_deltas(deltas)

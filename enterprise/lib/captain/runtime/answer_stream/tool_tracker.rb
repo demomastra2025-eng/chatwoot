@@ -8,6 +8,7 @@ class Captain::Runtime::AnswerStream::ToolTracker
     @final_by_key = {}
     @id_by_key = {}
     @keys_by_id = {}
+    @unindexed_keys_by_id = {}
     @slot_order_by_key = {}
     @name_by_key = {}
     @args_by_key = {}
@@ -31,8 +32,11 @@ class Captain::Runtime::AnswerStream::ToolTracker
   end
 
   def resolved_final_arguments
-    key = !final_conflict? && @id_by_key.size == 1 ? @id_by_key.each_key.first : nil
-    key && @final_by_key[key] && non_empty_string?(@args_by_key[key]) ? @args_by_key[key].dup : nil
+    return nil if final_conflict? || @id_by_key.size != 1
+
+    key = @id_by_key.each_key.first
+    args = @final_by_key[key] ? @args_by_key[key] : nil
+    args.dup if non_empty_string?(args) && Llm::OpenRouterStreamJsonPrefix.valid_utf8_string?(args)
   end
 
   def extract_piece(chunk, on_suppress:)
@@ -147,14 +151,19 @@ class Captain::Runtime::AnswerStream::ToolTracker
     return true if @id_conflict || @non_final_seen
     return false unless @id_by_key.size > 1 || @final_keys.size > 1
 
-    unindexed_finals = @id_by_key.each_key.select { unindexed_final_candidate?(it) }
-    return true if unindexed_finals.empty?
+    single_placeholder_final_conflict?
+  end
 
-    patch.immediate_final_conflict?(
-      total_keys: @id_by_key.size, final_keys: @final_keys, non_final_seen: @non_final_seen,
-      placeholders: @id_by_key.each_key.select { deferred_final_placeholder?(it, unindexed_finals) },
-      unindexed_finals: unindexed_finals.size
-    )
+  def single_placeholder_final_conflict?
+    return true unless @id_by_key.size == 2 && @index_by_key.size == 1
+
+    idx_key = @index_by_key.each_key.first
+    unidx_key = @id_by_key.each_key.find { |key| key != idx_key }
+    return true unless unindexed_final_candidate?(unidx_key)
+
+    placeholders = deferred_final_placeholder?(idx_key, [unidx_key]) ? [idx_key] : []
+    patch.immediate_final_conflict?(total_keys: 2, final_keys: @final_keys, non_final_seen: @non_final_seen,
+                                    placeholders: placeholders, unindexed_finals: 1)
   end
 
   def unindexed_final_candidate?(key)
@@ -162,18 +171,14 @@ class Captain::Runtime::AnswerStream::ToolTracker
       patch.complete_json_object?(@args_by_key[key], cursor_for_key(key))
   end
 
-  def deferred_final_placeholder?(key, unindexed_finals)
-    empty_final_placeholder?(key) && unindexed_finals.any? { reconcilable_final_events?(key, it) }
-  end
+  def deferred_final_placeholder?(key, finals) = empty_final_placeholder?(key) && finals.any? { reconcilable_final_events?(key, it) }
 
   def empty_final_placeholder?(key)
     @index_by_key.key?(key) && @id_by_key[key].nil? &&
       !patch.non_blank_string?(@args_by_key[key], cursor_for_key(key)) && (@name_by_key[key].nil? || @final_by_key[key])
   end
 
-  def reconcilable_final_events?(placeholder_key, final_key)
-    !Llm::OpenRouterStreamToolMatcher.disjoint_events?(@events_by_key[placeholder_key], @events_by_key[final_key])
-  end
+  def reconcilable_final_events?(p_key, f_key) = !Llm::OpenRouterStreamToolMatcher.disjoint_events?(@events_by_key[p_key], @events_by_key[f_key])
 
   def init_slot_key!(key)
     return if @id_by_key.key?(key)

@@ -1168,5 +1168,128 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
       expect(msg.tool_calls['em_3'].arguments).to eq('v' => '😀')
       expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(1)
     end
+
+    it 'avoids quadratic scans on shared-ID unindexed lookups in metadata (R22 MEDIUM 1)' do
+      [8, 32, 64].each do |k|
+        provider = Class.new do
+          include Llm::OpenRouterServerToolsPatch
+
+          attr_reader :meta
+
+          def initialize = (@meta = fresh_stream_meta)
+          def feed(entries) = capture_stream_tool_calls!(@meta, entries)
+        end.new
+
+        initial = (0...k).map { |i| { 'index' => i, 'id' => 'shared', 'function' => { 'name' => 't', 'arguments' => %({"i":#{i}}) } } }
+        initial << { 'id' => 'other', 'function' => { 'name' => 't', 'arguments' => '{"o":1}' } }
+        provider.feed(initial)
+
+        bucket_visits = 0
+        allow(described_class).to receive(:unique_provisional_slot).and_wrap_original do |orig, avail, &blk|
+          orig.call(avail) do |item|
+            bucket_visits += 1
+            blk.call(item)
+          end
+        end
+
+        more = (k...(2 * k)).map { |i| { 'index' => i, 'id' => 'shared', 'function' => { 'name' => 't', 'arguments' => %({"i":#{i}}) } } }
+        provider.feed(more)
+        expect(bucket_visits).to eq(0)
+        expect(provider.meta[:stream_tool_calls].map { it[:arguments] }).to eq(
+          (0...k).map { %({"i":#{it}}) } + ['{"o":1}'] + (k...(2 * k)).map { %({"i":#{it}}) }
+        )
+      end
+    end
+
+    it 'checks duplicate shared-ID bucket registration in O(1) by identity without calling hash (R22 MEDIUM 1)' do
+      [8, 32, 64].each do |k|
+        by_id = {}
+        order = {}.compare_by_identity
+        hash_calls = 0
+        slots = (0...k).map do |i|
+          slot = { index: i, id: nil, arguments: +'' }
+          allow(slot).to receive(:hash) { hash_calls += 1 }
+          order[slot] = i + 1
+          slot
+        end
+        lookups = 0
+        order.define_singleton_method(:[]) do |key|
+          lookups += 1
+          super(key)
+        end
+        2.times { slots.each { |s| described_class.index_ordered_slot_id!(by_id, order, 'shared', s) } }
+        expect(lookups).to eq((2 * k) - 1)
+        expect(hash_calls).to eq(0)
+        expect(by_id['shared'][:list]).to eq(slots)
+      end
+    end
+
+    it 'keeps mixed named-tail and unnamed standalone-object batches strictly O(K) across metadata and accumulator (R22 MEDIUM 2)' do
+      [[:num, 8], [:num, 32], [:str, 32], [:num, 64]].each do |mode, k|
+        pairs = (0...k).map do |i|
+          prefix = +'{"k":'
+          close = +'}'
+          6.times do |bit|
+            prefix << ((i >> bit).allbits?(1) ? '[' : '{"a":')
+            close.prepend((i >> bit).allbits?(1) ? ']' : '}')
+          end
+          prefix << (mode == :num ? '1' : %("v_#{i}))
+          close.prepend('"') if mode == :str
+          [prefix, close]
+        end
+
+        open_entries = pairs.each_with_index.map do |(prefix, _), i|
+          { 'index' => i, 'function' => { 'name' => 'create_task', 'arguments' => prefix } }
+        end
+        mixed_entries = pairs.reverse.map { |_, close| { 'function' => { 'name' => 'create_task', 'arguments' => close } } } +
+                        (0...k).map { |j| { 'id' => "solo_#{j}", 'function' => { 'arguments' => %({"solo":#{j}}) } } }
+        final_entries = (0...k).map { |i| { 'index' => i, 'id' => "open_#{i}", 'function' => { 'name' => 'create_task', 'arguments' => '' } } } +
+                        (0...k).map { |j| { 'index' => k + j, 'id' => "solo_#{j}", 'function' => { 'name' => 'create_task', 'arguments' => '' } } }
+
+        checks = 0
+        allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+          checks += 1
+          orig.call(*args)
+        end
+
+        msg = run_stream_events([sse_tool_event(open_entries), sse_tool_event(mixed_entries),
+                                 sse_tool_event(final_entries, finish_reason: 'tool_calls')])
+
+        expect(checks).to eq(2 * k)
+        expect(msg.tool_calls.size).to eq(2 * k)
+        pairs.each_with_index do |(prefix, close), i|
+          expect(msg.tool_calls["open_#{i}"].arguments).to eq(JSON.parse(prefix + close))
+          expect(msg.tool_calls["solo_#{i}"].arguments).to eq('solo' => i)
+        end
+        expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(2 * k)
+      end
+    end
+
+    it 'rejects invalid UTF-8 sequences in StreamAccumulatorPatch with JSON::ParserError while preserving 4-chunk emoji (R22 LOW 1)' do
+      ["\xFF", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80"].each do |bad|
+        tail = (+'' << bad.b << '"}'.b).force_encoding(Encoding::UTF_8)
+        expect do
+          run_stream_events([
+                              sse_tool_event([{ 'index' => 0, 'id' => 'c1', 'function' => { 'name' => 'create_task', 'arguments' => '{"v":"' } }]),
+                              sse_tool_event([{ 'index' => 0, 'id' => 'c1', 'function' => { 'arguments' => tail } }], finish_reason: 'tool_calls')
+                            ])
+        end.to raise_error(JSON::ParserError)
+      end
+
+      p1 = "{\"v\":\"\xF0".dup.force_encoding(Encoding::UTF_8)
+      p2 = "\x9F".dup.force_encoding(Encoding::UTF_8)
+      p3 = "\x98".dup.force_encoding(Encoding::UTF_8)
+      p4 = "\x80\"}".dup.force_encoding(Encoding::UTF_8)
+      msg = run_stream_events([
+                                sse_tool_event([{ 'index' => 0, 'id' => 'em_4', 'function' => { 'name' => 'create_task', 'arguments' => p1 } }]),
+                                sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => p2 } }]),
+                                sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => p3 } }]),
+                                sse_tool_event([{ 'function' => { 'name' => 'create_task', 'arguments' => p4 } }], finish_reason: 'tool_calls')
+                              ])
+      expect(msg.tool_calls.keys).to eq(['em_4'])
+      expect(msg.tool_calls['em_4'].arguments).to eq('v' => '😀')
+      expect(msg.tool_calls['em_4'].arguments['v'].valid_encoding?).to be(true)
+      expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(1)
+    end
   end
 end

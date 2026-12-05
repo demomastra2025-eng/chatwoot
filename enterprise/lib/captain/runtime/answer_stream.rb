@@ -93,16 +93,21 @@ module Captain::Runtime::AnswerStream
       pieces = resolved_final_pieces(state)
       return [] if pieces.empty?
 
-      Llm::StructuredOutputPolicy.valid_payload?(state[:schema], JSON.parse(pieces.join)) ? pieces : []
+      valid_final_payload?(state[:schema], pieces.join) ? pieces : []
     rescue JSON::ParserError
       []
+    end
+
+    def valid_final_payload?(schema, raw)
+      parsed = JSON.parse(raw)
+      Llm::OpenRouterStreamJsonPrefix.valid_utf8_value?(parsed) && Llm::StructuredOutputPolicy.valid_payload?(schema, parsed)
     end
 
     def resolved_final_pieces(state)
       resolved = state[:tracker].resolved_final_arguments
       return [] unless resolved
 
-      state[:buffered].join == resolved ? state[:buffered] : [resolved]
+      state[:buffered].all?(&:valid_encoding?) && state[:buffered].join == resolved ? state[:buffered] : [resolved]
     end
 
     def suppress_buffered_final!(state)

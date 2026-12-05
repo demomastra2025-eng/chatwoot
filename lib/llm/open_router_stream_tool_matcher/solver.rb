@@ -8,6 +8,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
     @index = index
     @named = Hash.new { |h, k| h[k] = [] }
     @unnamed = Hash.new { |h, k| h[k] = [] }
+    @unnamed_compat = {}
     @event_unnamed = []
     partition_claimants!(claimants)
     @dirty = Set.new(@named.keys)
@@ -62,12 +63,12 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   end
 
   def collect_unnamed_forced!(forced)
-    @unnamed.each do |bkey, list|
+    @unnamed.each_key do |bkey|
       pool = @index.bucket(bkey)
       next unless pool.size == 1
 
       only = pool.each_key.first
-      next unless add_unnamed_forced!(list, only, forced)
+      next unless add_unnamed_forced!(bkey, only, forced)
 
       check_named_bucket!(only[:name], forced) if only[:name] && @named.key?(only[:name])
     end
@@ -84,9 +85,9 @@ class Llm::OpenRouterStreamToolMatcher::Solver
     end
   end
 
-  def add_unnamed_forced!(list, only, forced)
+  def add_unnamed_forced!(bkey, only, forced)
     added = false
-    list.each do |claimant|
+    unnamed_candidates_for_target(bkey, only).each do |claimant|
       next if claimant[:done] || claimant[:cur_ref] == only[:ref]
       next if Llm::OpenRouterStreamToolMatcher.disjoint_events?(claimant[:events], only[:events])
       next unless compatible_unnamed_target?(claimant, only)
@@ -153,7 +154,36 @@ class Llm::OpenRouterStreamToolMatcher::Solver
   def any_unnamed_compatible?(bkey, target, claimant)
     return true if target[:events].nil? && !target[:open]
 
-    @unnamed[bkey].any? { |u| unnamed_claimant_matches?(u, target, claimant) }
+    unnamed_candidates_for_target(bkey, target).any? { |u| unnamed_claimant_matches?(u, target, claimant) }
+  end
+
+  def unnamed_candidates_for_target(bkey, target)
+    return @unnamed[bkey] unless target[:open]
+
+    index = (@unnamed_compat[bkey] ||= build_unnamed_compat(@unnamed[bkey]))
+    no_args = trim_done_prefix!(index[:no_args])
+    by_group = trim_done_prefix!(index[:by_group][Llm::OpenRouterStreamJsonPrefix.phase_group(target[:arguments], target[:cursor])])
+    return no_args if by_group.blank?
+
+    no_args.empty? ? by_group : no_args + by_group
+  end
+
+  def trim_done_prefix!(list) = list&.tap { it.shift while it.first&.[](:done) }
+
+  def build_unnamed_compat(list)
+    idx = { no_args: [], by_group: {} }
+    list.each { |c| c[:has_args] ? index_unnamed_claimant_groups!(idx[:by_group], c) : (idx[:no_args] << c) }
+    idx
+  end
+
+  def index_unnamed_claimant_groups!(by_group, claimant)
+    lead = Llm::OpenRouterStreamJsonPrefix.leading_bytes(claimant[:arguments])
+    str_ok = Llm::OpenRouterStreamJsonPrefix.str_continuation_possible?(claimant[:arguments])
+    Llm::OpenRouterStreamJsonPrefix.phase_groups.each do |group|
+      next unless Llm::OpenRouterStreamJsonPrefix.phase_group_accepts?(group, *lead, str_ok: str_ok)
+
+      (by_group[group] ||= []) << claimant
+    end
   end
 
   def unnamed_claimant_matches?(other, target, claimant)

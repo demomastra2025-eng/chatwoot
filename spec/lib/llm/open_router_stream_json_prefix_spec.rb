@@ -181,5 +181,26 @@ RSpec.describe Llm::OpenRouterStreamJsonPrefix do
                                                    incoming.dup.force_encoding(Encoding::UTF_8))).to be(false)
       end
     end
+
+    it 'rejects incompatible standalone JSON objects for string/escape/utf8 phase groups (R22 MEDIUM 2)' do
+      lead = described_class.leading_bytes('{"title":"x"}')
+      str_ok = described_class.str_continuation_possible?('{"title":"x"}')
+      rejected = %i[str str_esc str_hex str_low_bs utf8_split num_done_obj num_done_arr after_val_obj after_val_arr]
+      expect(str_ok).to be(false)
+      expect(rejected.map { |group| described_class.phase_group_accepts?(group, *lead, str_ok: str_ok) }).to all(be(false))
+      expect(described_class.phase_group_accepts?(:val, *lead, str_ok: str_ok)).to be(true)
+      expect(['{}', '"}', 'n"}'].map { |frag| described_class.str_continuation_possible?(frag) }).to all(be(true))
+    end
+
+    it 'validates UTF-8 buffers and parsed values across all four malformed UTF-8 sequences (R22 LOW 1)' do
+      results = ["\xFF", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80"].map do |bad|
+        raw = (+'' << '{"v":"'.b << bad.b << '"}'.b).force_encoding(Encoding::UTF_8)
+        [described_class.valid_utf8_string?(raw), described_class.valid_utf8_string?(raw.b),
+         described_class.valid_utf8_value?('v' => bad.dup.force_encoding(Encoding::UTF_8))]
+      end
+      expect(results.flatten).to all(be(false))
+      expect(described_class.valid_utf8_string?('{"v":"😀"}')).to be(true)
+      expect(described_class.valid_utf8_value?('v' => '😀')).to be(true)
+    end
   end
 end

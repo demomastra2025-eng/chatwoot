@@ -27,7 +27,13 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     num_done_arr: "0123456789.eE+-,] \t\r\n".bytes.to_set.freeze
   }.freeze
   WS_OK_GROUPS = %i[root obj_key_or_end obj_key obj_colon val arr_val after_val_obj after_val_arr num_done_obj num_done_arr done].freeze
-  STR_GROUPS = %i[str str_esc utf8_split].freeze
+  STR_GROUPS = %i[str str_esc str_hex str_low_bs utf8_split].freeze
+  STR_ESC_BYTES = '"\\/bfnrtu'.bytes.to_set.freeze
+  HEX_BYTES = '0123456789abcdefABCDEF'.bytes.to_set.freeze
+  ALL_PHASE_GROUPS = %i[
+    root obj_key_or_end obj_key obj_colon val arr_val after_val_obj after_val_arr
+    num num_done_obj num_done_arr keyword str str_esc str_hex str_low_bs utf8_split
+  ].freeze
   NUM_COMPLETE_PHASES = %i[num_zero num_int num_frac num_exp_digits].freeze
   OPEN_PHASES = %i[str num_sign num_dot num_exp num_exp_sign keyword].freeze
   NUM_PHASES = (NUM_COMPLETE_PHASES + %i[num_sign num_dot num_exp num_exp_sign]).freeze
@@ -37,21 +43,35 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
 
   def self.invalid = (@invalid ||= new(phase: :invalid))
 
-  def self.phase_group_accepts?(group, first_byte, non_ws_byte)
-    return true if STR_GROUPS.include?(group)
+  def self.phase_group_accepts?(group, first_byte, non_ws_byte, str_ok: true)
+    return %i[utf8_split invalid].exclude?(group) if first_byte.nil?
+    return string_group_accepts?(group, first_byte, str_ok) if STR_GROUPS.include?(group)
     return WS_OK_GROUPS.include?(group) if non_ws_byte.nil?
+
+    non_str_group_accepts?(group, first_byte, non_ws_byte)
+  end
+
+  def self.non_str_group_accepts?(group, first_byte, non_ws_byte)
     return NUM_CONT_BYTES[group].include?(first_byte) if NUM_CONT_BYTES.key?(group)
     return first_byte.between?(97, 122) if group == :keyword
 
     NON_WS_ALLOWED[group]&.include?(non_ws_byte) || false
   end
 
+  def self.string_group_accepts?(group, first_byte, str_ok)
+    case group
+    when :str then str_ok
+    when :str_esc then STR_ESC_BYTES.include?(first_byte)
+    when :str_hex then HEX_BYTES.include?(first_byte)
+    when :str_low_bs then first_byte == 92
+    when :utf8_split then (first_byte & 0xC0) == 0x80
+    else false
+    end
+  end
+
   def initialize(phase: :root) = reset!(phase: phase)
 
-  def initialize_copy(source)
-    super
-    @stack = source.instance_variable_get(:@stack).dup
-  end
+  def initialize_copy(source) = super.tap { @stack = source.instance_variable_get(:@stack).dup }
 
   def invalid? = @phase == :invalid || @utf8_invalid
   def permanently_invalid? = @phase == :invalid
@@ -77,9 +97,7 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     number_phase_group || @phase
   end
 
-  def closing_signature
-    @closing_signature ||= @stack.reverse_each.map { |kind| kind == :obj ? '}' : ']' }.join.freeze
-  end
+  def closing_signature = (@closing_signature ||= @stack.reverse_each.map { |kind| kind == :obj ? '}' : ']' }.join.freeze)
 
   def advance!(chunk)
     return self if invalid?
@@ -103,8 +121,13 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
   private
 
   def string_phase_group
-    (@str_mode == :escape && @esc_len == 1) || (@str_mode == :need_low && @low_pos == 1) ? :str_esc : :str
+    return :str if @str_mode == :normal
+    return :str_low_bs if @str_mode == :need_low && @low_pos.zero?
+
+    escape_first_byte? ? :str_esc : :str_hex
   end
+
+  def escape_first_byte? = (@str_mode == :escape && @esc_len == 1) || (@str_mode == :need_low && @low_pos == 1)
 
   def container_phase_group(obj_group, arr_group) = @stack.last == :obj ? obj_group : arr_group
 
@@ -157,10 +180,7 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     end
   end
 
-  def step_object!(scanner, byte)
-    handler = OBJECT_STEP_DISPATCH[@phase]
-    handler ? send(handler, scanner, byte) : fail!
-  end
+  def step_object!(scanner, byte) = ((h = OBJECT_STEP_DISPATCH[@phase]) ? send(h, scanner, byte) : fail!)
 
   def step_root!(scanner, byte) = byte == 123 ? open_container!(scanner, :obj, :obj_key_or_end) : fail!
   def step_obj_key!(scanner, byte) = byte == 34 ? enter_string!(scanner, :obj_colon) : fail!
@@ -197,10 +217,7 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     @phase = @stack.empty? ? :done : :after_val
   end
 
-  def advance_phase!(scanner, next_phase)
-    scanner.pos += 1
-    @phase = next_phase
-  end
+  def advance_phase!(scanner, next_phase) = ((scanner.pos += 1) && (@phase = next_phase))
 
   def start_value!(scanner, byte)
     return open_container!(scanner, :obj, :obj_key_or_end) if byte == 123

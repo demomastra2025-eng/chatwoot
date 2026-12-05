@@ -1015,5 +1015,134 @@ RSpec.describe Captain::Runtime::AnswerStream do
       expect(tracker.instance_variable_get(:@id_by_key).size).to eq(1)
       expect(tracker.instance_variable_get(:@args_by_key).values.first).to eq('{"v":"😀"}')
     end
+
+    it 'keeps final-response placeholder conflict checks O(1) after conflict in ToolTracker (R22 MEDIUM 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [8, 32, 64].each do |k|
+        tracker = described_class::ToolTracker.new
+        tracker.extract_piece(
+          delta_chunk.call([{ index: nil, id: nil, name: 'submit_final_response', arguments: '{"response":"ok"}' }]),
+          on_suppress: -> {}
+        )
+        visits = 0
+        tp = TracePoint.new(:call) do |t|
+          next unless t.defined_class == described_class::ToolTracker
+
+          visits += 1 if %i[unindexed_final_candidate? deferred_final_placeholder?].include?(t.method_id)
+        end
+        tp.enable do
+          k.times { |i| tracker.extract_piece(delta_chunk.call([{ index: i, id: nil, name: nil, arguments: '' }]), on_suppress: -> {}) }
+        end
+        expect(visits).to eq(4)
+        expect(tracker.final_conflict?).to be(true)
+      end
+    end
+
+    it 'avoids quadratic scans on shared-ID unindexed lookups in ToolTracker (R22 MEDIUM 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [8, 32, 64].each do |k|
+        tracker = described_class::ToolTracker.new
+        open_d = (0...k).map { |i| { index: i, id: 'shared', name: 't', arguments: %({"i":#{i}}) } } +
+                 [{ index: nil, id: 'other', name: 't', arguments: '{"o":1}' }]
+        tracker.extract_piece(delta_chunk.call(open_d), on_suppress: -> {})
+
+        visits = 0
+        allow(Llm::OpenRouterServerToolsPatch).to receive(:unique_provisional_slot).and_wrap_original do |orig, avail, &blk|
+          orig.call(avail) do |item|
+            visits += 1
+            blk.call(item)
+          end
+        end
+
+        more_d = (k...(2 * k)).map { |i| { index: i, id: 'shared', name: 't', arguments: %({"i":#{i}}) } }
+        tracker.extract_piece(delta_chunk.call(more_d), on_suppress: -> {})
+        expect(visits).to eq(0)
+        expect(tracker.instance_variable_get(:@id_by_key).size).to eq((2 * k) + 1)
+      end
+    end
+
+    it 'keeps ToolTracker mixed-batch matching O(K) with exact 2K args (R22 MEDIUM 2)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [[:num, 32], [:str, 32]].each do |mode, k|
+        pairs = (0...k).map do |i|
+          prefix = +'{"k":'
+          close = +'}'
+          6.times do |bit|
+            prefix << ((i >> bit).allbits?(1) ? '[' : '{"a":')
+            close.prepend((i >> bit).allbits?(1) ? ']' : '}')
+          end
+          prefix << (mode == :num ? '1' : %("v_#{i}))
+          close.prepend('"') if mode == :str
+          [prefix, close]
+        end
+
+        tracker = described_class::ToolTracker.new
+        tracker.extract_piece(
+          delta_chunk.call(pairs.each_with_index.map { |(prefix, _), i| { index: i, id: nil, name: 'create_task', arguments: prefix } }),
+          on_suppress: -> {}
+        )
+        checks = 0
+        allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+          checks += 1
+          orig.call(*args)
+        end
+        mixed_d = pairs.reverse.map { |_, close| { index: nil, id: nil, name: 'create_task', arguments: close } } +
+                  (0...k).map { |j| { index: nil, id: "solo_#{j}", name: nil, arguments: %({"solo":#{j}}) } }
+        tracker.extract_piece(delta_chunk.call(mixed_d), on_suppress: -> {})
+        expect(checks).to eq(k)
+
+        final_d = (0...k).map { |i| { index: i, id: "open_#{i}", name: 'create_task', arguments: '' } } +
+                  (0...k).map { |j| { index: k + j, id: "solo_#{j}", name: 'create_task', arguments: '' } }
+        tracker.extract_piece(delta_chunk.call(final_d), on_suppress: -> {})
+        args_map = tracker.instance_variable_get(:@args_by_key)
+        by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(key, id), h| h[id] = args_map[key] }
+        expect(by_id.size).to eq(2 * k)
+        expect((0...k).map { |i| [by_id["open_#{i}"], by_id["solo_#{i}"]] }).to eq(
+          pairs.each_with_index.map { |(prefix, close), i| [prefix + close, %({"solo":#{i}})] }
+        )
+      end
+    end
+
+    it 'rejects invalid UTF-8 final payloads in ToolTracker and keeps 4-chunk emoji intact (R22 LOW 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      ["\xFF", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80"].each do |bad|
+        bad_tracker = described_class::ToolTracker.new
+        bad_tail = (+'' << bad.b << '"}'.b).force_encoding(Encoding::UTF_8)
+        bad_tracker.extract_piece(
+          delta_chunk.call([{ index: 0, id: 'f1', name: 'submit_final_response', arguments: '{"response":"' }]),
+          on_suppress: -> {}
+        )
+        bad_tracker.extract_piece(delta_chunk.call([{ index: 0, id: 'f1', name: nil, arguments: bad_tail }]), on_suppress: -> {})
+        expect(bad_tracker.resolved_final_arguments).to be_nil
+      end
+
+      em_tracker = described_class::ToolTracker.new
+      ["{\"response\":\"\xF0", "\x9F", "\x98", "\x80\"}"].each_with_index do |part, idx|
+        args = part.dup.force_encoding(Encoding::UTF_8)
+        delta = { index: (0 if idx.zero?), id: ('em4' if idx.zero?), name: 'submit_final_response', arguments: args }
+        em_tracker.extract_piece(delta_chunk.call([delta]), on_suppress: -> {})
+      end
+      expect(em_tracker.resolved_final_arguments).to eq('{"response":"😀"}')
+    end
   end
 end

@@ -37,7 +37,9 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
   end
 
   def retire_placeholder_key!(placeholder, target)
-    patch.unindex_ordered_slot_id!(@keys_by_id, @slot_order_by_key, @id_by_key[placeholder], placeholder)
+    prev_id = @id_by_key[placeholder]
+    patch.unindex_ordered_slot_id!(@keys_by_id, @slot_order_by_key, prev_id, placeholder)
+    patch.unindex_unindexed_slot_id!(@unindexed_keys_by_id, prev_id, placeholder)
     [@id_by_key, @slot_order_by_key, @name_by_key, @args_by_key, @cursor_by_key, @final_by_key, @index_by_key, @events_by_key].each do |map|
       map.delete(placeholder)
     end
@@ -47,11 +49,15 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
   end
 
   def reindex_key_id!(key, prev_id, new_id)
-    patch.unindex_ordered_slot_id!(@keys_by_id, @slot_order_by_key, prev_id, key) if prev_id
+    if prev_id
+      patch.unindex_ordered_slot_id!(@keys_by_id, @slot_order_by_key, prev_id, key)
+      patch.unindex_unindexed_slot_id!(@unindexed_keys_by_id, prev_id, key)
+    end
     patch.index_ordered_slot_id!(@keys_by_id, @slot_order_by_key, new_id, key)
+    patch.index_unindexed_slot_id!(@unindexed_keys_by_id, @slot_order_by_key, new_id, key) unless @index_by_key.key?(key)
   end
 
-  def known_id_present?(id) = !id.nil? && @keys_by_id[id]&.any?
+  def known_id_present?(id) = patch.ordered_slot_id_present?(@keys_by_id, id)
 
   def unindexed_key_for_new_index(id, name, args, seen)
     return nil if @index_by_key.size == @id_by_key.size || known_id_present?(id)
@@ -93,11 +99,19 @@ module Captain::Runtime::AnswerStream::ToolTracker::SlotResolver
   def unindexed_key_for_id(id)
     return nil unless id && @index_by_key.size < @id_by_key.size
 
-    patch.unique_provisional_slot(@keys_by_id[id] || []) { !@index_by_key.key?(it) }
+    patch.unique_unindexed_slot_for_id(@unindexed_keys_by_id, id)
   end
 
-  def bind_index_to_key!(index, key) = ((@key_by_index[index] = key).tap { @index_by_key[it] ||= index })
-  def latest_key_for_id(id) = @keys_by_id[id]&.last
+  def bind_index_to_key!(index, key)
+    @key_by_index[index] = key
+    unless @index_by_key.key?(key)
+      @index_by_key[key] = index
+      patch.unindex_unindexed_slot_id!(@unindexed_keys_by_id, @id_by_key[key], key)
+    end
+    key
+  end
+
+  def latest_key_for_id(id) = patch.latest_ordered_slot_for_id(@keys_by_id, id)
 
   def available_keys(seen, name = nil)
     if seen[:own_reserved]
