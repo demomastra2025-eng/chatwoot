@@ -6,8 +6,9 @@ require_relative 'close_prefix_trie'
 module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   EMPTY_BUCKET_FOR_OPEN = { all_open: :all_empty, prov_open: :prov_empty }.freeze
   CLOSE_SCAN_MODES = {
-    str: [:str, true, false], utf8_split: [:str, true, false],
-    str_esc: [:str_esc, true, true], str_hex: [:str, true, false], str_low_bs: [:str, true, false]
+    str_key: [:str, true, false], str_val_obj: [:str, true, false], str_val_arr: [:str, true, false],
+    utf8_split: [:str, true, false], str_esc: [:str_esc, true, true],
+    str_hex: [:str, true, false], str_low_bs: [:str, true, false]
   }.freeze
 
   private
@@ -47,7 +48,7 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
     return :none if pool.empty?
     return unique_valid_open_in_pool(pool, incoming_args) if pool.size == 1
 
-    ctx = { lead: Llm::OpenRouterStreamJsonPrefix.leading_bytes(incoming_args), closes: {}, incoming: incoming_args, str_ok: nil }
+    ctx = { lead: Llm::OpenRouterStreamJsonPrefix.leading_bytes(incoming_args), closes: {}, incoming: incoming_args, str_mask: nil }
     found = nil
     phase_index_for(bkey, scope, pool).each do |group, entry|
       found = scan_indexed_group(group, entry, ctx, found)
@@ -68,15 +69,11 @@ module Llm::OpenRouterStreamToolMatcher::OpenCandidateLookup
   end
 
   def group_accepts_incoming?(group, ctx)
-    str_ok = group == :str ? cached_str_continuation_ok?(ctx) : true
+    str_ok = Llm::OpenRouterStreamJsonPrefix.normal_str_group?(group) ? cached_str_continuation_mask(ctx) : true
     Llm::OpenRouterStreamJsonPrefix.phase_group_accepts?(group, *ctx[:lead], str_ok: str_ok)
   end
 
-  def cached_str_continuation_ok?(ctx)
-    return ctx[:str_ok] unless ctx[:str_ok].nil?
-
-    ctx[:str_ok] = Llm::OpenRouterStreamJsonPrefix.str_continuation_possible?(ctx[:incoming])
-  end
+  def cached_str_continuation_mask(ctx) = (ctx[:str_mask] ||= Llm::OpenRouterStreamJsonPrefix.str_continuation_mask(ctx[:incoming]))
 
   def cached_required_closes(group, incoming_args, closes_cache)
     key, in_str, escaped = CLOSE_SCAN_MODES.fetch(group, [:out, false, false])

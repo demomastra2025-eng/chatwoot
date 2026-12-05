@@ -1144,5 +1144,84 @@ RSpec.describe Captain::Runtime::AnswerStream do
       end
       expect(em_tracker.resolved_final_arguments).to eq('{"response":"😀"}')
     end
+
+    it 'registers reverse-ordered late shared IDs in O(1) in ToolTracker and routes next delta to original late slot (R24 MEDIUM 1)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [8, 32, 64].each do |k|
+        tracker = described_class::ToolTracker.new
+        open_d = (0...k).map { |i| { index: i, id: nil, name: 't', arguments: %({"i":#{i}) } }
+        tracker.extract_piece(delta_chunk.call(open_d), on_suppress: -> {})
+
+        order_map = tracker.instance_variable_get(:@slot_order_by_key)
+        rank_reads = 0
+        order_map.define_singleton_method(:[]) do |key|
+          rank_reads += 1
+          super(key)
+        end
+
+        reverse_bind = (k - 1).downto(0).map { |i| { index: i, id: 'shared', name: nil, arguments: '' } }
+        tracker.extract_piece(delta_chunk.call(reverse_bind), on_suppress: -> {})
+        expect(rank_reads).to eq(k)
+
+        tracker.extract_piece(delta_chunk.call([{ index: nil, id: 'shared', name: nil, arguments: ',"late":true}' }]), on_suppress: -> {})
+        args_by_key = tracker.instance_variable_get(:@args_by_key)
+        key_by_index = tracker.instance_variable_get(:@key_by_index)
+        actual_args = (0...k).map { |i| args_by_key[key_by_index[i]] }
+        expected_args = (0...(k - 1)).map { %({"i":#{it}) } + [%({"i":#{k - 1},"late":true})]
+        expect(actual_args).to eq(expected_args)
+      end
+    end
+
+    it 'keeps ToolTracker mixed value-string and :ordinal standalone-object batches strictly O(K) (R24 MEDIUM 2)' do
+      delta_chunk = lambda do |deltas|
+        chunk = RubyLLM::Chunk.new(role: :assistant, content: nil)
+        chunk.instance_variable_set(Llm::OpenRouterServerToolsPatch::STREAM_TOOL_DELTAS_IVAR, deltas)
+        chunk
+      end
+
+      [8, 32, 64].each do |k|
+        pairs = (0...k).map do |i|
+          prefix = +'{"k":'
+          close = +'}'
+          6.times do |bit|
+            prefix << ((i >> bit).allbits?(1) ? '[' : '{"a":')
+            close.prepend((i >> bit).allbits?(1) ? ']' : '}')
+          end
+          prefix << %("v_#{i})
+          close.prepend('"')
+          [prefix, close]
+        end
+
+        tracker = described_class::ToolTracker.new
+        tracker.extract_piece(
+          delta_chunk.call(pairs.each_with_index.map { |(prefix, _), i| { index: i, id: nil, name: 'create_task', arguments: prefix } }),
+          on_suppress: -> {}
+        )
+        checks = 0
+        allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+          checks += 1
+          orig.call(*args)
+        end
+        mixed_d = pairs.reverse.map { |_, close| { index: nil, id: nil, name: 'create_task', arguments: close } } +
+                  (0...k).map { |j| { index: nil, id: "solo_#{j}", name: nil, arguments: %({":ordinal":#{j}}) } }
+        tracker.extract_piece(delta_chunk.call(mixed_d), on_suppress: -> {})
+        expect(checks).to eq(k)
+
+        final_d = (0...k).map { |i| { index: i, id: "open_#{i}", name: 'create_task', arguments: '' } } +
+                  (0...k).map { |j| { index: k + j, id: "solo_#{j}", name: 'create_task', arguments: '' } }
+        tracker.extract_piece(delta_chunk.call(final_d), on_suppress: -> {})
+        args_map = tracker.instance_variable_get(:@args_by_key)
+        by_id = tracker.instance_variable_get(:@id_by_key).each_with_object({}) { |(key, id), h| h[id] = args_map[key] }
+        expect(by_id.size).to eq(2 * k)
+        expect((0...k).map { |i| [by_id["open_#{i}"], by_id["solo_#{i}"]] }).to eq(
+          pairs.each_with_index.map { |(prefix, close), i| [prefix + close, %({":ordinal":#{i}})] }
+        )
+      end
+    end
   end
 end

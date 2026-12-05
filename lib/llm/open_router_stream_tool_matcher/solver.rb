@@ -178,7 +178,7 @@ class Llm::OpenRouterStreamToolMatcher::Solver
 
   def index_unnamed_claimant_groups!(by_group, claimant)
     lead = Llm::OpenRouterStreamJsonPrefix.leading_bytes(claimant[:arguments])
-    str_ok = Llm::OpenRouterStreamJsonPrefix.str_continuation_possible?(claimant[:arguments])
+    str_ok = Llm::OpenRouterStreamJsonPrefix.str_continuation_mask(claimant[:arguments])
     Llm::OpenRouterStreamJsonPrefix.phase_groups.each do |group|
       next unless Llm::OpenRouterStreamJsonPrefix.phase_group_accepts?(group, *lead, str_ok: str_ok)
 

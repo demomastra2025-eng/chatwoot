@@ -1218,9 +1218,107 @@ RSpec.describe Llm::OpenRouterServerToolsPatch do
           super(key)
         end
         2.times { slots.each { |s| described_class.index_ordered_slot_id!(by_id, order, 'shared', s) } }
-        expect(lookups).to eq((2 * k) - 1)
+        expect(lookups).to eq(k)
         expect(hash_calls).to eq(0)
-        expect(by_id['shared'][:list]).to eq(slots)
+        expect(by_id['shared'][:members].size).to eq(k)
+        expect(described_class.latest_ordered_slot_for_id(by_id, 'shared')).to equal(slots.last)
+      end
+    end
+
+    it 'registers reverse-ordered late shared IDs in O(1) without bsearch/shift and routes next delta to original late slot (R24 MEDIUM 1)' do
+      [8, 32, 64].each do |k|
+        by_id = {}
+        order = {}.compare_by_identity
+        hash_calls = 0
+        slots = (0...k).map do |i|
+          slot = { index: i, id: nil, arguments: +'' }
+          allow(slot).to receive(:hash) { hash_calls += 1 }
+          order[slot] = i + 1
+          slot
+        end
+        lookups = 0
+        order.define_singleton_method(:[]) do |key|
+          lookups += 1
+          super(key)
+        end
+
+        slots.reverse_each { |s| described_class.index_ordered_slot_id!(by_id, order, 'shared', s) }
+        expect([lookups, hash_calls]).to eq([k, 0])
+        expect(described_class.latest_ordered_slot_for_id(by_id, 'shared')).to equal(slots.last)
+
+        described_class.unindex_ordered_slot_id!(by_id, order, 'shared', slots.last)
+        after_delete = described_class.latest_ordered_slot_for_id(by_id, 'shared')
+        slots.last[:arguments] << '{"mut":1}'
+        described_class.index_ordered_slot_id!(by_id, order, 'shared', slots.last)
+        after_reinsert = described_class.latest_ordered_slot_for_id(by_id, 'shared')
+        expect([after_delete.equal?(slots[-2]), after_reinsert.equal?(slots.last), hash_calls]).to eq([true, true, 0])
+
+        provider = Class.new do
+          include Llm::OpenRouterServerToolsPatch
+
+          attr_reader :meta
+
+          def initialize = (@meta = fresh_stream_meta)
+          def feed(entries) = capture_stream_tool_calls!(@meta, entries)
+        end.new
+
+        open_entries = (0...k).map { |i| { 'index' => i, 'function' => { 'name' => 't', 'arguments' => %({"i":#{i}) } } }
+        provider.feed(open_entries)
+
+        order_map = provider.meta[:stream_tool_order]
+        rank_reads = 0
+        order_map.define_singleton_method(:[]) do |key|
+          rank_reads += 1
+          super(key)
+        end
+        reverse_bind = (k - 1).downto(0).map { |i| { 'index' => i, 'id' => 'shared', 'function' => { 'arguments' => '' } } }
+        provider.feed(reverse_bind)
+        expect(rank_reads).to eq(k)
+
+        provider.feed([{ 'id' => 'shared', 'function' => { 'arguments' => ',"late":true}' } }])
+        expected_args = (0...(k - 1)).map { %({"i":#{it}) } + [%({"i":#{k - 1},"late":true})]
+        expect(provider.meta[:stream_tool_calls].map { it[:arguments] }).to eq(expected_args)
+      end
+    end
+
+    it 'keeps mixed value-string and :ordinal standalone-object batches strictly O(K) across metadata and accumulator (R24 MEDIUM 2)' do
+      [8, 32, 64].each do |k|
+        pairs = (0...k).map do |i|
+          prefix = +'{"k":'
+          close = +'}'
+          6.times do |bit|
+            prefix << ((i >> bit).allbits?(1) ? '[' : '{"a":')
+            close.prepend((i >> bit).allbits?(1) ? ']' : '}')
+          end
+          prefix << %("v_#{i})
+          close.prepend('"')
+          [prefix, close]
+        end
+
+        open_entries = pairs.each_with_index.map do |(prefix, _), i|
+          { 'index' => i, 'function' => { 'name' => 'create_task', 'arguments' => prefix } }
+        end
+        mixed_entries = pairs.reverse.map { |_, close| { 'function' => { 'name' => 'create_task', 'arguments' => close } } } +
+                        (0...k).map { |j| { 'id' => "solo_#{j}", 'function' => { 'arguments' => %({":ordinal":#{j}}) } } }
+        final_entries = (0...k).map { |i| { 'index' => i, 'id' => "open_#{i}", 'function' => { 'name' => 'create_task', 'arguments' => '' } } } +
+                        (0...k).map { |j| { 'index' => k + j, 'id' => "solo_#{j}", 'function' => { 'name' => 'create_task', 'arguments' => '' } } }
+
+        checks = 0
+        allow(Llm::OpenRouterStreamJsonPrefix).to receive(:valid_continuation?).and_wrap_original do |orig, *args|
+          checks += 1
+          orig.call(*args)
+        end
+
+        msg = run_stream_events([sse_tool_event(open_entries), sse_tool_event(mixed_entries),
+                                 sse_tool_event(final_entries, finish_reason: 'tool_calls')])
+
+        expect(checks).to eq(2 * k)
+        expect(msg.tool_calls.size).to eq(2 * k)
+        pairs.each_with_index do |(prefix, close), i|
+          expect(msg.tool_calls["open_#{i}"].arguments).to eq(JSON.parse(prefix + close))
+          expect(msg.tool_calls["solo_#{i}"].arguments).to eq(':ordinal' => i)
+        end
+        expect(described_class.provider_stop_info(msg)[:tool_calls].size).to eq(2 * k)
       end
     end
 

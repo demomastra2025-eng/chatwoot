@@ -75,23 +75,24 @@ module Llm::OpenRouterStreamSlotHelpers
 
   def new_slot_set(order_map) = order_map.compare_by_identity? ? {}.compare_by_identity : {}
   def ordered_slot_id_present?(by_id, id) = !id.nil? && id != '' && by_id.key?(id)
-  def latest_ordered_slot_for_id(by_id, id) = ordered_slot_id_present?(by_id, id) ? by_id[id][:list].last : nil
+  def latest_ordered_slot_for_id(by_id, id) = ordered_slot_id_present?(by_id, id) ? by_id[id][:latest] : nil
 
-  def index_ordered_slot_id!(by_id, order_map, id, slot)
+  def index_ordered_slot_id!(by_id, order_map, id, slot, rank = nil)
     return if id.nil? || id == ''
 
-    bucket = (by_id[id] ||= { list: [], members: new_slot_set(order_map) })
+    bucket = (by_id[id] ||= { members: new_slot_set(order_map), latest: nil, latest_rank: nil })
     return if bucket[:members].key?(slot)
 
-    bucket[:members][slot] = true
-    insert_ordered_slot!(bucket[:list], order_map, slot, order_map[slot])
+    rank ||= order_map[slot]
+    bucket[:members][slot] = rank
+    promote_latest_ordered_slot!(bucket, slot, rank)
   end
 
-  def insert_ordered_slot!(list, order_map, slot, slot_rank)
-    return (list << slot) if list.empty? || order_map[list.last] < slot_rank
+  def promote_latest_ordered_slot!(bucket, slot, rank)
+    return unless bucket[:latest_rank].nil? || rank > bucket[:latest_rank]
 
-    idx = list.bsearch_index { |entry| order_map[entry] > slot_rank } || list.size
-    list.insert(idx, slot)
+    bucket[:latest] = slot
+    bucket[:latest_rank] = rank
   end
 
   def index_unindexed_slot_id!(unindexed_by_id, order_map, id, slot)
@@ -108,8 +109,8 @@ module Llm::OpenRouterStreamSlotHelpers
 
   def register_ordered_slot!(meta, slot)
     order = meta[:stream_tool_order]
-    order[slot] ||= (meta[:stream_tool_seq] += 1)
-    index_ordered_slot_id!(meta[:stream_tool_calls_by_id], order, slot[:id], slot)
+    rank = (order[slot] ||= (meta[:stream_tool_seq] += 1))
+    index_ordered_slot_id!(meta[:stream_tool_calls_by_id], order, slot[:id], slot, rank)
     index_unindexed_slot_id!((meta[:stream_unindexed_by_id] ||= {}), order, slot[:id], slot) if slot[:index].nil?
   end
 
@@ -121,13 +122,11 @@ module Llm::OpenRouterStreamSlotHelpers
 
   def unindex_ordered_slot_id!(by_id, order_map, id, slot)
     return unless (bucket = by_id[id]) && bucket[:members].delete(slot)
+    return by_id.delete(id) if bucket[:members].empty?
+    return unless same_ordered_slot?(order_map, bucket[:latest], slot)
 
-    delete_ordered_slot!(bucket[:list], order_map, order_map[slot])
-    by_id.delete(id) if bucket[:list].empty?
+    bucket[:latest], bucket[:latest_rank] = bucket[:members].max_by { |_, rank| rank }
   end
 
-  def delete_ordered_slot!(list, order_map, slot_rank)
-    idx = list.bsearch_index { |entry| order_map[entry] >= slot_rank }
-    list.delete_at(idx) if idx && order_map[list[idx]] == slot_rank
-  end
+  def same_ordered_slot?(order_map, left, right) = order_map.compare_by_identity? ? left.equal?(right) : left == right
 end

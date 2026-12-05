@@ -184,12 +184,51 @@ RSpec.describe Llm::OpenRouterStreamJsonPrefix do
 
     it 'rejects incompatible standalone JSON objects for string/escape/utf8 phase groups (R22 MEDIUM 2)' do
       lead = described_class.leading_bytes('{"title":"x"}')
-      str_ok = described_class.str_continuation_possible?('{"title":"x"}')
-      rejected = %i[str str_esc str_hex str_low_bs utf8_split num_done_obj num_done_arr after_val_obj after_val_arr]
-      expect(str_ok).to be(false)
+      str_ok = described_class.str_continuation_mask('{"title":"x"}')
+      rejected = %i[str_key str_val_obj str_val_arr str_esc str_hex str_low_bs utf8_split num_done_obj num_done_arr after_val_obj after_val_arr]
+      expect(str_ok).to eq(0)
       expect(rejected.map { |group| described_class.phase_group_accepts?(group, *lead, str_ok: str_ok) }).to all(be(false))
       expect(described_class.phase_group_accepts?(:val, *lead, str_ok: str_ok)).to be(true)
       expect(['{}', '"}', 'n"}'].map { |frag| described_class.str_continuation_possible?(frag) }).to all(be(true))
+    end
+
+    it 'distinguishes key-string vs object/array value-string closes with zero false negatives (R24 MEDIUM 2)' do
+      groups = ['{"ke', '{"k":"v', '{"k":["v'].map { |prefix| described_class.phase_group(prefix) }
+      expect(groups).to eq(%i[str_key str_val_obj str_val_arr])
+
+      rejected_masks = ['{":ordinal":0}', '{"}":0}', '{"]":0}', '{",x":0}'].map { |raw| described_class.str_continuation_mask(raw) }
+      expect(rejected_masks).to eq([0, 0, 0, 0])
+
+      matrix = [
+        ['{":1":0}', [true, false, false]],
+        ['": 1}', [true, false, false]],
+        ['"}', [false, true, false]],
+        ['"]}', [false, false, true]],
+        ['", 2]}', [false, false, true]],
+        ['", "b":1}', [false, true, true]]
+      ]
+      str_groups = %i[str_key str_val_obj str_val_arr]
+      actual = matrix.map { |frag, _| str_groups.map { |g| described_class.str_continuation_possible?(frag, g) } }
+      expect(actual).to eq(matrix.map(&:last))
+
+      samples = [
+        '{"k":"v","a":[1,"x",true,false,null,{"n":-0.5e+2}],"u":"\uD83D\uDE00","e":"a\nb\t\"c\\\\","utf":"привет😀"}',
+        '{":ordinal":42,"arr":["a","b",{"nested":"val"}],"empty":{},"list":[]}'
+      ]
+      mismatches = []
+      samples.each do |json|
+        (1...json.bytesize).each do |cut|
+          head = json.byteslice(0, cut)
+          tail = json.byteslice(cut..)
+          next unless described_class.valid_continuation?(head, tail)
+
+          group = described_class.phase_group(head)
+          lead = described_class.leading_bytes(tail)
+          mask = described_class.str_continuation_mask(tail)
+          mismatches << [group, head, tail] unless described_class.phase_group_accepts?(group, *lead, str_ok: mask)
+        end
+      end
+      expect(mismatches).to eq([])
     end
 
     it 'validates UTF-8 buffers and parsed values across all four malformed UTF-8 sequences (R22 LOW 1)' do

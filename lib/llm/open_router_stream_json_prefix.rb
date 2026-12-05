@@ -29,49 +29,9 @@ module Llm::OpenRouterStreamJsonPrefix
   end
 
   def phase_groups = Cursor::ALL_PHASE_GROUPS
-  AFTER_STR_BYTES = [44, 58, 93, 125].freeze
-  SIMPLE_ESCAPE_BYTES = '"\\/bfnrt'.bytes.to_set.freeze
-
-  def str_continuation_possible?(incoming)
-    return true unless incoming.is_a?(String) && !incoming.empty?
-
-    scan_str_continuation(incoming, incoming.bytesize)
-  end
-
-  def scan_str_continuation(raw, len)
-    idx = 0
-    while idx < len
-      byte = raw.getbyte(idx)
-      return after_str_close_ok?(raw, idx + 1, len) if byte == 34
-      return false unless (idx = next_str_byte_idx(raw, byte, idx, len))
-    end
-    true
-  end
-
-  def next_str_byte_idx(raw, byte, idx, len)
-    return nil if byte < 0x20
-    return idx + 1 unless byte == 92
-
-    advance_str_escape_idx(raw, idx, len)
-  end
-
-  def after_str_close_ok?(raw, idx, len)
-    idx += 1 while idx < len && ByteHelpers::WS_BYTES.include?(raw.getbyte(idx))
-    idx >= len || AFTER_STR_BYTES.include?(raw.getbyte(idx))
-  end
-
-  def advance_str_escape_idx(raw, idx, len)
-    return len if idx + 1 >= len
-
-    esc = raw.getbyte(idx + 1)
-    return idx + 2 if SIMPLE_ESCAPE_BYTES.include?(esc)
-    return nil unless esc == 117
-
-    stop = [idx + 6, len].min
-    pos = idx + 2
-    pos += 1 while pos < stop && Cursor::HEX_BYTES.include?(raw.getbyte(pos))
-    pos == stop ? pos : nil
-  end
+  def normal_str_group?(group) = Cursor::STR_GROUP_BITS.key?(group)
+  def str_continuation_mask(incoming) = StrContinuation.mask(incoming)
+  def str_continuation_possible?(incoming, group = nil) = StrContinuation.possible?(incoming, group)
 
   def valid_utf8_string?(value)
     return false unless value.is_a?(String) && value.valid_encoding?
@@ -119,3 +79,4 @@ module Llm::OpenRouterStreamJsonPrefix
 end
 
 require_relative 'open_router_stream_json_prefix/cursor'
+require_relative 'open_router_stream_json_prefix/str_continuation'

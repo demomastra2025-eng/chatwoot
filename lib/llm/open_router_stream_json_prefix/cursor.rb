@@ -27,12 +27,13 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
     num_done_arr: "0123456789.eE+-,] \t\r\n".bytes.to_set.freeze
   }.freeze
   WS_OK_GROUPS = %i[root obj_key_or_end obj_key obj_colon val arr_val after_val_obj after_val_arr num_done_obj num_done_arr done].freeze
-  STR_GROUPS = %i[str str_esc str_hex str_low_bs utf8_split].freeze
-  STR_ESC_BYTES = '"\\/bfnrtu'.bytes.to_set.freeze
+  STR_GROUP_BITS = { str_key: 1, str_val_obj: 2, str_val_arr: 4 }.freeze
+  STR_GROUPS = %i[str_key str_val_obj str_val_arr str_esc str_hex str_low_bs utf8_split].freeze
+  STR_ESC_BYTES = '"\/bfnrtu'.bytes.to_set.freeze
   HEX_BYTES = '0123456789abcdefABCDEF'.bytes.to_set.freeze
   ALL_PHASE_GROUPS = %i[
     root obj_key_or_end obj_key obj_colon val arr_val after_val_obj after_val_arr
-    num num_done_obj num_done_arr keyword str str_esc str_hex str_low_bs utf8_split
+    num num_done_obj num_done_arr keyword str_key str_val_obj str_val_arr str_esc str_hex str_low_bs utf8_split
   ].freeze
   NUM_COMPLETE_PHASES = %i[num_zero num_int num_frac num_exp_digits].freeze
   OPEN_PHASES = %i[str num_sign num_dot num_exp num_exp_sign keyword].freeze
@@ -59,8 +60,10 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
   end
 
   def self.string_group_accepts?(group, first_byte, str_ok)
+    bit = STR_GROUP_BITS[group]
+    return (str_ok.is_a?(Integer) ? str_ok.anybits?(bit) : str_ok == true) if bit
+
     case group
-    when :str then str_ok
     when :str_esc then STR_ESC_BYTES.include?(first_byte)
     when :str_hex then HEX_BYTES.include?(first_byte)
     when :str_low_bs then first_byte == 92
@@ -121,7 +124,7 @@ class Llm::OpenRouterStreamJsonPrefix::Cursor
   private
 
   def string_phase_group
-    return :str if @str_mode == :normal
+    return (@str_after == :obj_colon ? :str_key : container_phase_group(:str_val_obj, :str_val_arr)) if @str_mode == :normal
     return :str_low_bs if @str_mode == :need_low && @low_pos.zero?
 
     escape_first_byte? ? :str_esc : :str_hex
