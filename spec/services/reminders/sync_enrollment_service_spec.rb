@@ -131,4 +131,74 @@ RSpec.describe Reminders::SyncEnrollmentService do
       expect(enrollment.reload).to be_cancelled
     end
   end
+
+  describe 'corrupted enrollment isolation' do
+    it 'isolates corrupted open enrollments while syncing valid sibling enrollments without logging PII', :aggregate_failures do
+      corrupted_enrollment = enrollment
+      other_group = create(:reminder_group, account: account)
+      valid_enrollment = Reminders::EnrollGroupService.new(
+        account: account,
+        reminder_group: other_group,
+        remindable: appointment,
+        actor: nil
+      ).perform
+      original_corrupted_due_at = corrupted_enrollment.next_due_at
+      original_valid_due_at = valid_enrollment.next_due_at
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy enrollment with blank plan_digest.
+      corrupted_enrollment.update_columns(plan_digest: '')
+      # rubocop:enable Rails/SkipsModelValidations
+      warnings = []
+      allow(Rails.logger).to receive(:warn) { |message| warnings << message.to_s }
+
+      expect do
+        appointment.update!(starts_at: appointment.starts_at + 2.hours, ends_at: appointment.ends_at + 2.hours)
+      end.not_to raise_error
+
+      expect(valid_enrollment.reload.next_due_at).to be_within(2.seconds).of(original_valid_due_at + 2.hours)
+      expect(corrupted_enrollment.reload.next_due_at).to be_within(2.seconds).of(original_corrupted_due_at)
+      expect(warnings).to include(
+        "[Reminders::SyncEnrollmentService] Skipped invalid TouchPlanEnrollment id=#{corrupted_enrollment.id} " \
+        "enrollment_id=#{corrupted_enrollment.id} remindable=Scheduling::Appointment##{appointment.id} " \
+        "account_id=#{account.id}: plan_digest"
+      )
+      expect(warnings.join("\n")).not_to include(appointment.client_name, "can't be blank")
+    end
+
+    it 'isolates corrupted enrollments during terminal cancellation and destroy while cancelling valid siblings', :aggregate_failures do
+      corrupted_enrollment = enrollment
+      other_group = create(:reminder_group, account: account)
+      valid_enrollment = Reminders::EnrollGroupService.new(
+        account: account,
+        reminder_group: other_group,
+        remindable: appointment,
+        actor: nil
+      ).perform
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy enrollment with blank plan_digest.
+      corrupted_enrollment.update_columns(plan_digest: '')
+      # rubocop:enable Rails/SkipsModelValidations
+      warnings = []
+      allow(Rails.logger).to receive(:warn) { |message| warnings << message.to_s }
+
+      expect { appointment.update!(status: 'cancelled') }.not_to raise_error
+      expect(valid_enrollment.reload).to be_cancelled
+      expect(corrupted_enrollment.reload).to be_active
+      expect(warnings).to include(
+        "[Reminders::SyncEnrollmentService] Skipped invalid TouchPlanEnrollment id=#{corrupted_enrollment.id} " \
+        "enrollment_id=#{corrupted_enrollment.id} remindable=Scheduling::Appointment##{appointment.id} " \
+        "account_id=#{account.id}: plan_digest"
+      )
+
+      expect { appointment.destroy! }.not_to raise_error
+      expect(Scheduling::Appointment.exists?(appointment.id)).to be(false)
+    end
+
+    it 'does not swallow ActiveRecord::RecordNotUnique errors' do
+      enrollment
+      schedule_double = instance_double(Reminders::EnrollmentScheduleService)
+      allow(Reminders::EnrollmentScheduleService).to receive(:new).and_return(schedule_double)
+      allow(schedule_double).to receive(:refresh_next_due!).and_raise(ActiveRecord::RecordNotUnique, 'duplicate key')
+
+      expect { described_class.new(remindable: appointment).perform }.to raise_error(ActiveRecord::RecordNotUnique)
+    end
+  end
 end

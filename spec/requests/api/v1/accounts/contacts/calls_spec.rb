@@ -237,6 +237,167 @@ RSpec.describe 'Contact call API', type: :request do
           "contact_id=#{contact.id} account_id=#{account.id}: custom_attributes"
         )
       end
+
+      def build_sip_voice_inbox
+        account.enable_features!('channel_voice', 'deferred_touch_materialization')
+        sip_channel = create(:channel_voice, :sipuni, account: account, phone_number: '+15551230001')
+        create(:inbox_member, user: agent, inbox: sip_channel.inbox)
+        sip_channel.inbox.inbox_members.where.not(user: agent).destroy_all
+        sip_channel.inbox
+      end
+
+      def build_deal_reminder_group
+        create(
+          :reminder_group,
+          account: account,
+          entity_kinds: ['deal'],
+          touches: [
+            {
+              action_type: 'send_message',
+              content_kind: 'free_text',
+              text_mode: 'static',
+              timing_mode: 'relative',
+              relative_anchor: 'deal.expected_close_on',
+              relative_offset_seconds: 0,
+              timezone: 'UTC',
+              body: 'Deal reminder'
+            }
+          ]
+        )
+      end
+
+      def enroll_plan(reminder_group, remindable)
+        Reminders::EnrollGroupService.new(
+          account: account,
+          reminder_group: reminder_group,
+          remindable: remindable,
+          actor: nil
+        ).perform
+      end
+
+      it 'starts a SIP outbound call when a scheduling appointment has a corrupted touch plan enrollment and syncs valid siblings',
+         :aggregate_failures do
+        contact.update!(name: 'Sensitive Patient Name', owner: prior_agent)
+        sip_inbox = build_sip_voice_inbox
+        appointment = create(
+          :scheduling_appointment,
+          account: account,
+          contact: contact,
+          owner: prior_agent,
+          starts_at: 2.days.from_now,
+          ends_at: 2.days.from_now + 30.minutes
+        )
+        corrupted_enrollment = enroll_plan(create(:reminder_group, account: account), appointment)
+        valid_enrollment = enroll_plan(create(:reminder_group, account: account), appointment)
+        expected_due_at = valid_enrollment.next_due_at
+        # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy enrollment and stale sibling schedule.
+        corrupted_enrollment.update_columns(plan_digest: '')
+        valid_enrollment.update_columns(next_due_at: 10.days.from_now)
+        # rubocop:enable Rails/SkipsModelValidations
+        warnings = []
+        allow(Rails.logger).to receive(:warn) { |message| warnings << message.to_s }
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+             params: { inbox_id: sip_inbox.id },
+             headers: headers,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['call_sid']).to be_present
+        call_session = Telephony::CallSession.find_by(external_call_ref: response.parsed_body['call_sid'])
+        expect(call_session).to be_present
+        expect(Telephony::CallSession.where(account: account).count).to eq(1)
+        expect(contact.reload.owner).to eq(agent)
+        expect(appointment.reload.owner).to eq(agent)
+        expect(valid_enrollment.reload.next_due_at).to be_within(2.seconds).of(expected_due_at)
+        expect(corrupted_enrollment.reload.plan_digest).to eq('')
+        expect(warnings).to include(
+          "[Reminders::SyncEnrollmentService] Skipped invalid TouchPlanEnrollment id=#{corrupted_enrollment.id} " \
+          "enrollment_id=#{corrupted_enrollment.id} remindable=Scheduling::Appointment##{appointment.id} " \
+          "account_id=#{account.id}: plan_digest"
+        )
+        expect(warnings.join("\n")).not_to include('Sensitive Patient Name', contact.phone_number, "can't be blank")
+      end
+
+      it 'starts a SIP outbound call when a primary contact deal has a corrupted touch plan enrollment and syncs valid siblings',
+         :aggregate_failures do
+        contact.update!(name: 'Sensitive Deal Client', owner: prior_agent)
+        sip_inbox = build_sip_voice_inbox
+        deal = create(:crm_deal, account: account, owner: prior_agent, expected_close_on: 2.days.from_now.to_date)
+        create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+        corrupted_enrollment = enroll_plan(build_deal_reminder_group, deal)
+        valid_enrollment = enroll_plan(build_deal_reminder_group, deal)
+        expected_due_at = valid_enrollment.next_due_at
+        # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy enrollment and stale sibling schedule.
+        corrupted_enrollment.update_columns(plan_digest: '')
+        valid_enrollment.update_columns(next_due_at: 10.days.from_now)
+        # rubocop:enable Rails/SkipsModelValidations
+        warnings = []
+        allow(Rails.logger).to receive(:warn) { |message| warnings << message.to_s }
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+             params: { inbox_id: sip_inbox.id },
+             headers: headers,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['call_sid']).to be_present
+        call_session = Telephony::CallSession.find_by(external_call_ref: response.parsed_body['call_sid'])
+        expect(call_session).to be_present
+        expect(Telephony::CallSession.where(account: account).count).to eq(1)
+        expect(contact.reload.owner).to eq(agent)
+        expect(deal.reload.owner).to eq(agent)
+        expect(valid_enrollment.reload.next_due_at).to be_within(2.seconds).of(expected_due_at)
+        expect(corrupted_enrollment.reload.plan_digest).to eq('')
+        expect(warnings).to include(
+          "[Reminders::SyncEnrollmentService] Skipped invalid TouchPlanEnrollment id=#{corrupted_enrollment.id} " \
+          "enrollment_id=#{corrupted_enrollment.id} remindable=Crm::Deal##{deal.id} " \
+          "account_id=#{account.id}: plan_digest"
+        )
+        expect(warnings.join("\n")).not_to include('Sensitive Deal Client', contact.phone_number, "can't be blank")
+      end
+
+      it 'starts a SIP outbound call cleanly when appointments and deals have healthy touch plan enrollments', :aggregate_failures do
+        contact.update!(owner: prior_agent)
+        sip_inbox = build_sip_voice_inbox
+        appointment = create(
+          :scheduling_appointment,
+          account: account,
+          contact: contact,
+          owner: prior_agent,
+          starts_at: 2.days.from_now,
+          ends_at: 2.days.from_now + 30.minutes
+        )
+        deal = create(:crm_deal, account: account, owner: prior_agent, expected_close_on: 2.days.from_now.to_date)
+        create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+        appointment_enrollment = enroll_plan(create(:reminder_group, account: account), appointment)
+        deal_enrollment = enroll_plan(build_deal_reminder_group, deal)
+        expected_appointment_due_at = appointment_enrollment.next_due_at
+        expected_deal_due_at = deal_enrollment.next_due_at
+        # rubocop:disable Rails/SkipsModelValidations -- Marks schedules stale to confirm healthy enrollments still refresh.
+        appointment_enrollment.update_columns(next_due_at: 10.days.from_now)
+        deal_enrollment.update_columns(next_due_at: 10.days.from_now)
+        # rubocop:enable Rails/SkipsModelValidations
+        warnings = []
+        allow(Rails.logger).to receive(:warn) { |message| warnings << message.to_s }
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+             params: { inbox_id: sip_inbox.id },
+             headers: headers,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['call_sid']).to be_present
+        call_session = Telephony::CallSession.find_by(external_call_ref: response.parsed_body['call_sid'])
+        expect(call_session).to be_present
+        expect(Telephony::CallSession.where(account: account).count).to eq(1)
+        expect(contact.reload.owner).to eq(agent)
+        expect(appointment.reload.owner).to eq(agent)
+        expect(deal.reload.owner).to eq(agent)
+        expect(appointment_enrollment.reload.next_due_at).to be_within(2.seconds).of(expected_appointment_due_at)
+        expect(deal_enrollment.reload.next_due_at).to be_within(2.seconds).of(expected_deal_due_at)
+        expect(warnings.grep(/SyncEnrollmentService/)).to be_empty
+      end
     end
   end
 end

@@ -37,6 +37,15 @@ class Reminders::SyncEnrollmentService
 
   def cancel_terminal_enrollments!(reason: 'remindable_terminal')
     enrollment_scope.where(status: %w[active paused completed]).find_each do |enrollment|
+      cancel_terminal_enrollment(enrollment, reason: reason)
+    end
+  end
+
+  def cancel_terminal_enrollment(enrollment, reason:)
+    return if enrollment.metadata['allow_terminal_at_activation']
+
+    enrollment.with_lock(requires_new: true) do
+      enrollment.reload
       next if enrollment.metadata['allow_terminal_at_activation']
 
       cancelled_reminder = cancel_open_materialized_reminders(enrollment)
@@ -44,6 +53,8 @@ class Reminders::SyncEnrollmentService
 
       enrollment.cancel!(reason: reason, metadata: { synced_at: Time.current.iso8601 })
     end
+  rescue ActiveRecord::RecordInvalid => e
+    log_invalid_enrollment(enrollment, e)
   end
 
   def cancel_open_materialized_reminders(enrollment)
@@ -64,7 +75,7 @@ class Reminders::SyncEnrollmentService
   end
 
   def sync_open_enrollment(enrollment)
-    enrollment.with_lock do
+    enrollment.with_lock(requires_new: true) do
       enrollment.reload
       next unless enrollment.active? || enrollment.paused?
 
@@ -74,6 +85,18 @@ class Reminders::SyncEnrollmentService
       rescheduled = appointment_rescheduled?(previous_due_at, enrollment.next_due_at)
       Reminders::AppointmentShortLeadCancellation.cancel_enrollment_if_short!(enrollment, rescheduled: rescheduled)
     end
+  rescue ActiveRecord::RecordInvalid => e
+    log_invalid_enrollment(enrollment, e)
+  end
+
+  def log_invalid_enrollment(enrollment, error)
+    invalid_record = error.record || enrollment
+    attributes = invalid_record.errors.attribute_names.join(',')
+    Rails.logger.warn(
+      "[Reminders::SyncEnrollmentService] Skipped invalid #{invalid_record.class.name} " \
+      "id=#{invalid_record.id} enrollment_id=#{enrollment.id} " \
+      "remindable=#{remindable.class.name}##{remindable.id} account_id=#{enrollment.account_id}: #{attributes}"
+    )
   end
 
   def appointment_rescheduled?(previous_due_at, current_due_at)
