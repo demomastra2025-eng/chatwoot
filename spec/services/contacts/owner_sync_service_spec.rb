@@ -238,5 +238,40 @@ RSpec.describe Contacts::OwnerSyncService do
       expect(corrupted_appointment.reload.owner).to eq(other_agent)
       expect(reminder.reload.owner).to eq(owner)
     end
+
+    it 'isolates corrupted historical conversations via savepoint without aborting sync or suppressing sibling activity', :aggregate_failures do
+      corrupted_conversation = create(:conversation, account: account, contact: contact, assignee: other_agent)
+      valid_conversation = create(:conversation, account: account, contact: contact, assignee: other_agent)
+      create(:inbox_member, inbox: corrupted_conversation.inbox, user: owner)
+      create(:inbox_member, inbox: valid_conversation.inbox, user: owner)
+      ownership = create(:assignment_client_ownership, account: account, contact: contact, user: other_agent)
+      thread = create(:communication_thread, account: account, contact: contact, assignee: other_agent)
+      reminder = create(:reminder, account: account, touch_conversation: valid_conversation, owner: other_agent)
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted historical conversation exceeding custom_attributes limit.
+      corrupted_conversation.update_columns(custom_attributes: { 'legacy_note' => 'a' * 1501 })
+      # rubocop:enable Rails/SkipsModelValidations
+      allow(Rails.logger).to receive(:warn)
+
+      skip_flags = {}
+      # rubocop:disable RSpec/AnyInstance -- Captures per-conversation skip_activity_messages flag across savepoint retries.
+      allow_any_instance_of(Conversation).to receive(:save!).and_wrap_original do |method, *args, **kwargs|
+        skip_flags[method.receiver.id] = method.receiver.skip_activity_messages
+        method.call(*args, **kwargs)
+      end
+      # rubocop:enable RSpec/AnyInstance
+
+      expect { contact.update!(owner: owner) }.not_to raise_error
+      expect(contact.reload.owner).to eq(owner)
+      expect(ownership.reload.user).to eq(owner)
+      expect(corrupted_conversation.reload.assignee).to eq(other_agent)
+      expect(valid_conversation.reload.assignee).to eq(owner)
+      expect(skip_flags[valid_conversation.id]).to be(false)
+      expect(thread.reload.assignee).to eq(owner)
+      expect(reminder.reload.owner).to eq(owner)
+      expect(Rails.logger).to have_received(:warn).with(
+        "[Contacts::OwnerSyncService] Skipped invalid Conversation id=#{corrupted_conversation.id} " \
+        "contact_id=#{contact.id} account_id=#{account.id}: custom_attributes"
+      )
+    end
   end
 end

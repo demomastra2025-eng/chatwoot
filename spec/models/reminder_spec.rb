@@ -1164,7 +1164,7 @@ RSpec.describe Reminder do
     end
   end
 
-  describe 'owner-only updates' do
+  describe '#sync_owner!' do
     let(:account) { create(:account) }
     let(:prior_owner) { create(:user, account: account, role: :agent) }
     let(:new_owner) { create(:user, account: account, role: :agent) }
@@ -1201,23 +1201,37 @@ RSpec.describe Reminder do
       )
     end
 
-    it 'allows owner-only updates when the WhatsApp template later becomes PENDING' do
-      reminder = create(
+    it 'syncs owner on pending and draft reminders when the WhatsApp template later becomes PENDING' do
+      pending_reminder = create(
         :reminder,
         account: account,
         touch_conversation: conversation,
         owner: prior_owner,
         content_kind: :channel_template,
         body: nil,
-        template_params: template_params
+        template_params: template_params,
+        scheduled_at: 2.hours.from_now
+      )
+      draft_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params,
+        scheduled_at: 4.hours.from_now,
+        status: :draft
       )
       mark_template_pending!
 
-      expect(reminder.reload.update(owner: new_owner)).to be(true)
-      expect(reminder.reload.owner).to eq(new_owner)
+      expect(pending_reminder.reload.sync_owner!(new_owner.id)).to be(true)
+      expect(draft_reminder.reload.sync_owner!(new_owner.id)).to be(true)
+      expect(pending_reminder.reload.owner).to eq(new_owner)
+      expect(draft_reminder.reload.owner).to eq(new_owner)
     end
 
-    it 'allows owner-only updates on appointment confirmation reminders when the template becomes PENDING' do
+    it 'syncs owner on appointment confirmation reminders when the template becomes PENDING' do
       appointment = create(:scheduling_appointment, account: account, contact: contact, conversation: conversation)
       reminder = create(
         :reminder,
@@ -1237,11 +1251,11 @@ RSpec.describe Reminder do
       )
       mark_template_pending!
 
-      expect(reminder.reload.update(owner: new_owner)).to be(true)
+      expect(reminder.reload.sync_owner!(new_owner.id)).to be(true)
       expect(reminder.reload.owner).to eq(new_owner)
     end
 
-    it 'still rejects an owner from another account during owner-only updates' do
+    it 'still rejects an owner from another account and resets the opt-in flag on failure' do
       other_account = create(:account)
       foreign_owner = create(:user, account: other_account, role: :agent)
       reminder = create(
@@ -1255,11 +1269,32 @@ RSpec.describe Reminder do
       )
       mark_template_pending!
 
-      expect(reminder.reload.update(owner: foreign_owner)).to be(false)
+      expect { reminder.reload.sync_owner!(foreign_owner.id) }.to raise_error(ActiveRecord::RecordInvalid)
       expect(reminder.errors[:owner]).to include('must belong to the current account')
+      expect(reminder.reload.update(owner: new_owner)).to be(false)
+      expect(reminder.errors[:base]).to include('Approved channel template was not found for the selected inbox/name/language')
     end
 
-    it 'still enforces delivery policy when delivery fields change alongside owner' do
+    it 'still enforces delivery policy when another attribute was dirtied before sync_owner!' do
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params
+      )
+      mark_template_pending!
+      reminder.reload
+      reminder.scheduled_at = 3.hours.from_now
+
+      expect { reminder.sync_owner!(new_owner.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(reminder.errors[:base]).to include('Approved channel template was not found for the selected inbox/name/language')
+      expect(reminder.reload.owner).to eq(prior_owner)
+    end
+
+    it 'keeps regular owner updates and virtual flag writes under full delivery policy validation' do
       reminder = create(
         :reminder,
         account: account,
@@ -1271,8 +1306,12 @@ RSpec.describe Reminder do
       )
       mark_template_pending!
 
-      expect(reminder.reload.update(owner: new_owner, scheduled_at: 3.hours.from_now)).to be(false)
+      expect { reminder.reload.update!(owner: new_owner) }.to raise_error(ActiveRecord::RecordInvalid)
       expect(reminder.errors[:base]).to include('Approved channel template was not found for the selected inbox/name/language')
+      expect do
+        reminder.reload.update!(owner_id: new_owner.id, internal_captain_follow_up_write: true)
+      end.to raise_error(ActiveRecord::RecordInvalid)
+      expect(reminder.reload.owner).to eq(prior_owner)
     end
   end
 end

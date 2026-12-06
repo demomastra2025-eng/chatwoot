@@ -498,4 +498,64 @@ RSpec.describe 'Touches API', type: :request do
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig('meta', 'count')).to eq(1)
   end
+
+  describe 'PATCH /api/v1/accounts/:account_id/touches/:id delivery policy validation' do
+    let(:prior_owner) { create(:user, account: account, role: :agent) }
+    let(:new_owner) { create(:user, account: account, role: :agent) }
+    let(:whatsapp_channel) do
+      create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false).tap do |channel|
+        channel.update!(
+          message_templates: [
+            {
+              'name' => 'visit_followup',
+              'status' => 'APPROVED',
+              'category' => 'UTILITY',
+              'language' => 'en',
+              'components' => [{ 'type' => 'BODY', 'text' => 'Reminder for your visit' }]
+            }
+          ]
+        )
+      end
+    end
+    let(:contact) { create(:contact, account: account, phone_number: '+15550002222') }
+    let(:contact_inbox) { create(:contact_inbox, contact: contact, inbox: whatsapp_channel.inbox, source_id: '15550002222') }
+    let(:whatsapp_conversation) do
+      create(:conversation, account: account, inbox: whatsapp_channel.inbox, contact: contact, contact_inbox: contact_inbox)
+    end
+    let(:pending_template_touch) do
+      touch = create(
+        :reminder,
+        account: account,
+        touch_conversation: whatsapp_conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: { 'name' => 'visit_followup', 'language' => 'en', 'processed_params' => {} }
+      )
+      whatsapp_channel.update!(
+        message_templates: [whatsapp_channel.message_templates.first.merge('status' => 'PENDING')]
+      )
+      touch
+    end
+
+    it 'rejects manual owner-only edits when the bound WhatsApp template is PENDING' do
+      patch "#{path}/#{pending_template_touch.id}",
+            params: { owner_id: new_owner.id },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(pending_template_touch.reload.owner).to eq(prior_owner)
+    end
+
+    it 'rejects manual edits combining owner_id with blank post_delivery_action on a PENDING template' do
+      patch "#{path}/#{pending_template_touch.id}",
+            params: { owner_id: new_owner.id, post_delivery_action: '' },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(pending_template_touch.reload.owner).to eq(prior_owner)
+    end
+  end
 end

@@ -235,26 +235,26 @@ class Reminder < ApplicationRecord
   validate :validate_json_field_shapes
   validate :validate_content_requirements
   validate :validate_captain_follow_up_requirements
-  validate :validate_delivery_policy, unless: :owner_only_update?
+  validate :validate_delivery_policy, unless: :owner_sync_update?
   validate :validate_repeat_requirements
   validate :validate_post_delivery_action
-  validate :validate_response_action, unless: :owner_only_update?
+  validate :validate_response_action, unless: :owner_sync_update?
   validate :validate_relative_time_of_day
-  validate :validate_open_duplicate_absence, unless: :owner_only_update?
+  validate :validate_open_duplicate_absence, unless: :owner_sync_update?
 
-  before_validation :normalize_json_fields, unless: :owner_only_update?
-  before_validation :preserve_internal_metadata, unless: :owner_only_update?
+  before_validation :normalize_json_fields, unless: :owner_sync_update?
+  before_validation :preserve_internal_metadata, unless: :owner_sync_update?
   before_validation :stamp_playground_delivery_policy, on: :create
-  before_validation :normalize_text_mode, unless: :owner_only_update?
-  before_validation :sync_account_from_associations, unless: :owner_only_update?
-  before_validation :hydrate_target_defaults, unless: :owner_only_update?
+  before_validation :normalize_text_mode, unless: :owner_sync_update?
+  before_validation :sync_account_from_associations, unless: :owner_sync_update?
+  before_validation :hydrate_target_defaults, unless: :owner_sync_update?
   before_validation :assign_owner_default, on: :create
   before_validation :pick_captain_writer, on: :create
-  before_validation :normalize_repeat_fields, unless: :owner_only_update?
-  before_validation :normalize_relative_time_fields, unless: :owner_only_update?
-  before_validation :materialize_schedule, unless: :owner_only_update?
-  before_validation :assign_default_status, unless: :owner_only_update?
-  before_validation :refresh_fingerprint, unless: :owner_only_update?
+  before_validation :normalize_repeat_fields, unless: :owner_sync_update?
+  before_validation :normalize_relative_time_fields, unless: :owner_sync_update?
+  before_validation :materialize_schedule, unless: :owner_sync_update?
+  before_validation :assign_default_status, unless: :owner_sync_update?
+  before_validation :refresh_fingerprint, unless: :owner_sync_update?
   before_save :increment_schedule_revision, if: :will_save_change_to_scheduled_at?
   after_create :retain_attachment_blobs
   after_save :reset_route_metadata_write
@@ -563,6 +563,12 @@ class Reminder < ApplicationRecord
     return false if current_stage == 'delivered' && candidate_stage.in?(%w[failed template_rejected])
 
     DELIVERY_STAGE_RANKS.fetch(candidate_stage) > DELIVERY_STAGE_RANKS.fetch(current_stage)
+  end
+
+  def sync_owner!(new_owner_id)
+    with_owner_sync_write do
+      update!(owner_id: new_owner_id)
+    end
   end
 
   def update_if_editable!
@@ -905,6 +911,14 @@ class Reminder < ApplicationRecord
     yield
   ensure
     @internal_metadata_write = previous_value
+  end
+
+  def with_owner_sync_write
+    previous_value = @owner_sync_write
+    @owner_sync_write = true
+    yield
+  ensure
+    @owner_sync_write = previous_value
   end
 
   def retain_attachment_blobs
@@ -1375,8 +1389,15 @@ class Reminder < ApplicationRecord
     cancelled? || completed? || failed? || route_reassignment_required?
   end
 
+  def owner_sync_update?
+    @owner_sync_write == true && owner_only_update?
+  end
+
   def owner_only_update?
-    persisted? && changed_attribute_names_to_save == ['owner_id'] && attachment_changes.blank?
+    persisted? &&
+      changed_attribute_names_to_save == ['owner_id'] &&
+      attachment_changes.blank? &&
+      !internal_captain_follow_up_write
   end
 
   def delivery_policy_content_kind

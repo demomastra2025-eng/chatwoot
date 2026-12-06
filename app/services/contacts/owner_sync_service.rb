@@ -34,7 +34,7 @@ class Contacts::OwnerSyncService
     end
 
     scope.where.not(user_id: owner_id).find_each do |ownership|
-      ownership.update!(user_id: owner_id, last_assigned_at: Time.current)
+      update_record_owner_isolated!(ownership, user_id: owner_id, last_assigned_at: Time.current)
     end
   end
 
@@ -50,7 +50,9 @@ class Contacts::OwnerSyncService
       conversation.skip_activity_messages = already_assigned || emitted_activity
       conversation.communication_thread_event_id ||= event_id
       conversation.assignee_id = owner_id
-      if conversation.changed?
+      next unless conversation.changed?
+
+      run_isolated_owner_update!(conversation) do
         conversation.save!
         emitted_activity = true
       end
@@ -72,7 +74,7 @@ class Contacts::OwnerSyncService
 
   def sync_communication_threads!
     threads_requiring_owner_sync.find_each do |thread|
-      thread.update!(assignee_id: owner_id)
+      update_record_owner_isolated!(thread, assignee_id: owner_id)
     end
   end
 
@@ -137,7 +139,7 @@ class Contacts::OwnerSyncService
 
   def sync_open_reminders!
     open_reminders_requiring_owner_sync.find_each do |reminder|
-      update_record_owner_isolated!(reminder, owner_id: owner_id)
+      run_isolated_owner_update!(reminder) { reminder.sync_owner!(owner_id) }
     end
   end
 
@@ -158,14 +160,18 @@ class Contacts::OwnerSyncService
   end
 
   def update_record_owner_isolated!(record, attributes)
-    ApplicationRecord.transaction(requires_new: true) do
-      record.update!(attributes)
-    end
+    run_isolated_owner_update!(record) { record.update!(attributes) }
+  end
+
+  def run_isolated_owner_update!(record, &)
+    ApplicationRecord.transaction(requires_new: true, &)
+    true
   rescue ActiveRecord::RecordInvalid => e
     Rails.logger.warn(
       "[Contacts::OwnerSyncService] Skipped invalid #{record.class.name} id=#{record.id} " \
       "contact_id=#{contact.id} account_id=#{contact.account_id}: #{e.record.errors.attribute_names.join(',')}"
     )
+    false
   end
 
   def records_with_owner_mismatch(scope, column)
