@@ -85,7 +85,7 @@ class Whatsapp::IncomingMessageBaseService
     @message = find_message_by_source_id(message[:id])
     raise if @message.blank?
     return if unsupported_whatsapp_message?(message)
-    return if hydrate_recoverable_placeholder(@message, message)
+    return if hydrate_recoverable_placeholder(@message, message) || @message.whatsapp_recoverable_placeholder?
 
     upgrade_history_media_placeholder if history_media_placeholder?(@message) && media_follow_up?
     @message_persisted_for_downstream = false
@@ -142,20 +142,31 @@ class Whatsapp::IncomingMessageBaseService
 
   def create_contact_messages(message)
     existing = lookup_message_by_source_id(message[:id])
-    return if existing && hydrate_recoverable_placeholder(existing, message)
+    return hydrate_recoverable_placeholder(existing, message) if existing&.whatsapp_recoverable_placeholder?
+    return unless incoming_contact_admitted?
 
-    contacts = Array(message['contacts'])
-    contacts.each_with_index do |contact, index|
-      card_source_id = contact_message_source_id(message, index, contacts.size)
-      next if index.zero? ? existing.present? : inbox.messages.exists?(source_id: card_source_id)
+    Array(message['contacts']).each_with_index do |contact, index|
+      card_source_id = contact_message_source_id(message, index)
+      next if contact_card_exists?(existing, index, card_source_id)
 
-      contact_message = contact.to_h.with_indifferent_access.merge(timestamp: message[:timestamp])
-      create_message(contact_message, source_id: card_source_id)
-      attach_contact(contact)
-      @message.save!
-      @message_persisted_for_downstream = true
-      after_message_persisted(@message)
+      persist_contact_card(message, contact, card_source_id)
     end
+  end
+
+  def contact_card_exists?(existing, index, card_source_id)
+    index.zero? ? existing.present? : inbox.messages.exists?(source_id: card_source_id)
+  end
+
+  def incoming_contact_admitted?
+    outgoing_echo || locked_contacts_admitted?
+  end
+
+  def persist_contact_card(message, contact, card_source_id)
+    create_message(contact.to_h.with_indifferent_access.merge(timestamp: message[:timestamp]), source_id: card_source_id)
+    attach_contact(contact)
+    @message.save!
+    @message_persisted_for_downstream = true
+    after_message_persisted(@message)
   end
 
   def create_regular_message(message)
@@ -163,6 +174,7 @@ class Whatsapp::IncomingMessageBaseService
     attach_files
     attach_location if message_type == 'location'
     return if process_concurrently_created_message?
+    return unless incoming_contact_admitted?
 
     @message.save!
     @message_persisted_for_downstream = true

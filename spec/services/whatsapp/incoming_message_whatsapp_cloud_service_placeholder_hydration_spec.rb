@@ -489,6 +489,8 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
     self.use_transactional_tests = false
 
     after do
+      ConversationStatusTransition.where(account_id: account.id).delete_all
+      Reminder.where(account_id: account.id).delete_all
       ContactChannelProfile.where(account_id: account.id).delete_all
       account.destroy!
     end
@@ -690,6 +692,240 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
 
       expect(inbox.messages.where(source_id: 'wamid.pg-m5-photo').count).to eq(1)
       expect(confirm_calls).to eq(1)
+    end
+
+    it 'hydrates the 1st of two 131060 placeholders concurrently without PG json errors (R2-H1)' do
+      async_conv_created = []
+      allow(Rails.configuration.dispatcher.async_dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, ts, data|
+        async_conv_created << data[:conversation].id if event_name == Events::Types::CONVERSATION_CREATED
+        orig.call(event_name, ts, data)
+      end
+
+      ingest(unsupported_payload(source_id: 'wamid.r2-h1-a', timestamp: '1700000001'))
+      ingest(unsupported_payload(source_id: 'wamid.r2-h1-b', timestamp: '1700000002'))
+      first_msg = inbox.messages.find_by!(source_id: 'wamid.r2-h1-a')
+      second_msg = inbox.messages.find_by!(source_id: 'wamid.r2-h1-b')
+      conv = first_msg.conversation
+      expect(conv.whatsapp_recoverable_placeholder_only?).to be(true)
+      expect(async_conv_created).to be_empty
+
+      allow(Whatsapp::MessageDedupLock).to receive(:new).and_return(
+        instance_double(Whatsapp::MessageDedupLock, acquire!: true, release!: true)
+      )
+      payload = webhook_params(id: 'wamid.r2-h1-a', type: 'text', timestamp: '1700000005', text: { body: 'Hydrated 1st' })
+      barrier = Queue.new
+      threads = Array.new(2) do
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            barrier.pop
+            described_class.new(inbox: inbox, params: payload.deep_dup).perform
+          end
+        end
+      end
+      2.times { barrier << :go }
+      threads.each(&:join)
+
+      expect(first_msg.reload.content).to eq('Hydrated 1st')
+      expect(first_msg.whatsapp_recoverable_placeholder?).to be(false)
+      expect(second_msg.reload.whatsapp_recoverable_placeholder?).to be(true)
+      expect(conv.reload.whatsapp_recoverable_placeholder_only?).to be(false)
+      expect(async_conv_created).to eq([conv.id])
+    end
+
+    it 'aborts all cards in a 2-card contacts race when sender is blocked mid-race (R2-H2)' do
+      contacts = [
+        { name: { formatted_name: 'Blocked Alice' }, phones: [{ phone: '+77010000401' }] },
+        { name: { formatted_name: 'Blocked Bob' }, phones: [{ phone: '+77010000402' }] }
+      ]
+      contacts_payload = webhook_params(id: 'wamid.r2-h2-mc', type: 'contacts', timestamp: '1700000005', contacts: contacts)
+      placeholder_payload = unsupported_payload(source_id: 'wamid.r2-h2-mc', timestamp: '1700000001')
+
+      paused = Queue.new
+      resume = Queue.new
+      contacts_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          svc = described_class.new(inbox: inbox, params: contacts_payload)
+          allow(svc).to receive(:set_conversation).and_wrap_original do |orig, *args|
+            paused << :paused
+            resume.pop
+            orig.call(*args)
+          end
+          svc.perform
+        end
+      end
+
+      paused.pop
+      described_class.new(inbox: inbox, params: placeholder_payload).perform
+      inbox.messages.find_by!(source_id: 'wamid.r2-h2-mc').sender.update!(blocked: true)
+      resume << :go
+      contacts_thread.join
+
+      rows = inbox.messages.where("source_id LIKE 'wamid.r2-h2-mc%'").order(:id)
+      expect(rows.pluck(:source_id)).to eq(['wamid.r2-h2-mc'])
+      expect(rows.first.whatsapp_recoverable_placeholder?).to be(true)
+    end
+
+    it 'handles deferred conversation_created across all 4 lifecycle scenarios on PostgreSQL (R2-M1)' do
+      async_conv_created = []
+      allow(Rails.configuration.dispatcher.async_dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, ts, data|
+        async_conv_created << data[:conversation].id if event_name == Events::Types::CONVERSATION_CREATED
+        orig.call(event_name, ts, data)
+      end
+
+      # 1. Normal conversation (real message) -> fires once
+      ingest(webhook_params(id: 'wamid.m1-norm', type: 'text', timestamp: '1700000001', text: { body: 'Normal' }))
+      c1 = inbox.messages.find_by!(source_id: 'wamid.m1-norm').conversation
+      expect(async_conv_created.count(c1.id)).to eq(1)
+
+      # 2. Pre-existing empty conversation + 131060 + hydration -> fires once (at creation), NOT on hydration
+      wa_id2 = '77015551235'
+      contact2 = create(:contact, account: account, phone_number: "+#{wa_id2}")
+      ci2 = create(:contact_inbox, inbox: inbox, contact: contact2, source_id: wa_id2)
+      c2 = create(:conversation, account: account, inbox: inbox, contact: contact2, contact_inbox: ci2)
+      expect(async_conv_created.count(c2.id)).to eq(1)
+      p2_base = { phone_number: whatsapp_channel.phone_number, object: 'whatsapp_business_account', entry: [{ changes: [{ value: {
+        contacts: [{ profile: { name: 'Empty' }, wa_id: wa_id2 }],
+        messages: [{ id: 'wamid.m1-empty', from: wa_id2, type: 'unsupported', timestamp: '1700000001', errors: [{ code: 131_060, title: 'U' }] }]
+      } }] }] }.with_indifferent_access
+      ingest(p2_base)
+      p2_real = p2_base.deep_dup
+      p2_real[:entry][0][:changes][0][:value][:messages] = [
+        { id: 'wamid.m1-empty', from: wa_id2, type: 'text', timestamp: '1700000002', text: { body: 'Hi' } }
+      ]
+      ingest(p2_real)
+      expect(async_conv_created.count(c2.id)).to eq(1)
+
+      # 3. New conv from 131060 + DIFFERENT real message + later hydration of 131060 -> fires once (on real message)
+      wa_id3 = '77015551236'
+      p3 = lambda do |msg|
+        { phone_number: whatsapp_channel.phone_number, object: 'whatsapp_business_account', entry: [{ changes: [{ value: {
+          contacts: [{ profile: { name: 'Diff' }, wa_id: wa_id3 }], messages: [msg.merge(from: wa_id3)]
+        } }] }] }.with_indifferent_access
+      end
+      ingest(p3.call(id: 'wamid.m1-d1', type: 'unsupported', timestamp: '1700000001', errors: [{ code: 131_060, title: 'U' }]))
+      c3 = inbox.messages.find_by!(source_id: 'wamid.m1-d1').conversation
+      expect(async_conv_created.count(c3.id)).to eq(0)
+      ingest(p3.call(id: 'wamid.m1-d2', type: 'text', timestamp: '1700000002', text: { body: 'Different real' }))
+      expect(async_conv_created.count(c3.id)).to eq(1)
+      ingest(p3.call(id: 'wamid.m1-d1', type: 'text', timestamp: '1700000003', text: { body: 'Old hydrated' }))
+      expect(async_conv_created.count(c3.id)).to eq(1)
+    end
+
+    it 'deletes uploaded DiskService file when outer PostgreSQL transaction rolls back after photo hydration (R2-M2)' do
+      ingest(unsupported_payload(source_id: 'wamid.r2-m2', timestamp: '1700000001'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.r2-m2')
+      payload = webhook_params(id: 'wamid.r2-m2', type: 'image', timestamp: '1700000003',
+                               image: { id: 'img-r2-m2', mime_type: 'image/jpeg', caption: 'Outer rollback' })
+      uploaded_keys = []
+      allow(ActiveStorage::Blob.service).to receive(:upload).and_wrap_original do |orig, key, io, **kwargs|
+        uploaded_keys << key
+        orig.call(key, io, **kwargs)
+      end
+
+      ActiveRecord::Base.transaction do
+        prepared = prepared_media_double(media_id: 'img-r2-m2', content: "\x00\xFFphoto".b, filename: 'p.jpg', content_type: 'image/jpeg')
+        ingest(payload, prepared_attachment: prepared)
+        raise ActiveRecord::Rollback
+      end
+
+      expect(uploaded_keys.size).to eq(1)
+      expect(ActiveStorage::Blob.service.exist?(uploaded_keys.first)).to be(false)
+      expect(ActiveStorage::Blob.find_by(key: uploaded_keys.first)).to be_nil
+      expect(placeholder.reload.whatsapp_recoverable_placeholder?).to be(true)
+      expect(placeholder.attachments.count).to eq(0)
+
+      prepared_ok = prepared_media_double(media_id: 'img-r2-m2', content: "\x00\xFFphoto".b, filename: 'p.jpg', content_type: 'image/jpeg')
+      ingest(payload, prepared_attachment: prepared_ok)
+      committed_key = placeholder.reload.attachments.first.file.blob.key
+      expect(ActiveStorage::Blob.service.exist?(committed_key)).to be(true)
+    end
+
+    it 'emits one final Flow message.updated both standalone and inside an outer PostgreSQL transaction (R2-M3)' do
+      updates = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, ts, data|
+        updates << [data[:message].id, data[:message].content_attributes['whatsapp_flow_intake']] if event_name == Events::Types::MESSAGE_UPDATED
+        orig.call(event_name, ts, data)
+      end
+
+      flow_payload = lambda do |sid, name|
+        webhook_params(
+          id: sid, type: 'interactive', timestamp: '1700000006',
+          interactive: {
+            type: 'nfm_reply',
+            nfm_reply: {
+              name: 'flow', body: 'Sent',
+              response_json: { onelink_flow_kind: 'clinic_intake', request_type: 'appointment', client_full_name: name, details: 'AM' }.to_json
+            }
+          }
+        )
+      end
+
+      ingest(unsupported_payload(source_id: 'wamid.r2-m3-a', timestamp: '1700000001'))
+      msg_a = inbox.messages.find_by!(source_id: 'wamid.r2-m3-a')
+      ingest(flow_payload.call('wamid.r2-m3-a', 'Standalone'))
+      a_events = updates.select { |id, _| id == msg_a.id }
+      expect(a_events.size).to eq(1)
+      expect(a_events.first[1]).to include('status' => 'received')
+
+      ingest(unsupported_payload(source_id: 'wamid.r2-m3-b', timestamp: '1700000002'))
+      msg_b = inbox.messages.find_by!(source_id: 'wamid.r2-m3-b')
+      ActiveRecord::Base.transaction { ingest(flow_payload.call('wamid.r2-m3-b', 'OuterTxn')) }
+      b_events = updates.select { |id, _| id == msg_b.id }
+      expect(b_events.size).to eq(1)
+      expect(b_events.first[1]).to include('status' => 'received')
+    end
+
+    it 'does not reopen a resolved conversation on 131060 and reopens once on hydration (R2-M4a)' do
+      inbox.update!(lock_to_single_conversation: true)
+      create(
+        :automation_rule,
+        account: account, event_name: 'conversation_opened',
+        conditions: [{ attribute_key: 'inbox_id', filter_operator: 'equal_to', values: [inbox.id], query_operator: nil }],
+        actions: [{ action_name: 'add_private_note', action_params: ['Opened by automation'] }]
+      )
+      opened_events = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, ts, data|
+        opened_events << data[:conversation].id if event_name == Events::Types::CONVERSATION_OPENED
+        orig.call(event_name, ts, data)
+      end
+
+      ingest(webhook_params(id: 'wamid.r2-m4a-seed', type: 'text', timestamp: 3.minutes.ago.to_i.to_s, text: { body: 'Initial' }))
+      conv = inbox.messages.find_by!(source_id: 'wamid.r2-m4a-seed').conversation
+      conv.resolved!
+      opened_events.clear
+
+      ingest(unsupported_payload(source_id: 'wamid.r2-m4a-ph', timestamp: 30.seconds.ago.to_i.to_s))
+      expect(conv.reload.status).to eq('resolved')
+      expect(opened_events).to be_empty
+
+      ingest(webhook_params(id: 'wamid.r2-m4a-ph', type: 'text', timestamp: Time.current.to_i.to_s, text: { body: 'Real reopen' }))
+      expect(conv.reload.status).to eq('open')
+      expect(opened_events).to eq([conv.id])
+      AutomationRuleListener.instance.conversation_opened(Events::Base.new('conversation.opened', Time.zone.now, conversation: conv))
+      expect(conv.messages.where(private: true, content: 'Opened by automation').count).to eq(1)
+    end
+
+    it 'does not shift a pending from_last_inbound reminder on 131060 and reschedules on hydration (R2-M4b)' do
+      ingest(webhook_params(id: 'wamid.r2-m4b-seed', type: 'text', timestamp: 3.minutes.ago.to_i.to_s, text: { body: 'Initial' }))
+      conv = inbox.messages.find_by!(source_id: 'wamid.r2-m4b-seed').conversation
+      reminder = create(
+        :reminder, :relative,
+        account: account, conversation: conv, remindable: conv, target_conversation: conv,
+        target_inbox: inbox, target_contact: conv.contact, target_contact_inbox: conv.contact_inbox,
+        relative_anchor: 'conversation.last_incoming_message_at', relative_offset_seconds: 3600,
+        auto_cancel_on_incoming: false
+      )
+      original_scheduled_at = reminder.reload.scheduled_at
+
+      ingest(unsupported_payload(source_id: 'wamid.r2-m4b-ph', timestamp: 30.seconds.ago.to_i.to_s))
+      expect(reminder.reload.scheduled_at.to_i).to eq(original_scheduled_at.to_i)
+      Reminders::SyncConversationTimingService.new(conversation: conv).perform
+      expect(reminder.reload.scheduled_at.to_i).to eq(original_scheduled_at.to_i)
+
+      ingest(webhook_params(id: 'wamid.r2-m4b-ph', type: 'text', timestamp: Time.current.to_i.to_s, text: { body: 'Hydrated reply' }))
+      hydrated = inbox.messages.find_by!(source_id: 'wamid.r2-m4b-ph')
+      expect(reminder.reload.scheduled_at.to_i).to eq((hydrated.created_at + 3600).to_i)
+      expect(reminder.scheduled_at.to_i).to be > original_scheduled_at.to_i
     end
   end
 end

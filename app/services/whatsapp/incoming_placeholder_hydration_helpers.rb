@@ -26,11 +26,20 @@ module Whatsapp::IncomingPlaceholderHydrationHelpers
     @contact.present? && !@contact.blocked? && !placeholder_sender_blocked?(placeholder)
   end
 
-  def locked_contacts_admitted?(placeholder)
-    ids = [@contact&.id, (placeholder.sender_id if placeholder.sender_type == 'Contact'),
-           Conversation.where(id: placeholder.conversation_id).pick(:contact_id)].compact.uniq.sort
-    contacts = ids.present? ? Contact.where(id: ids).order(:id).lock('FOR SHARE').to_a : []
-    contacts.size == ids.size && contacts.present? && contacts.none?(&:blocked?)
+  def locked_contacts_admitted?(placeholder = nil)
+    ids = admission_contact_ids(placeholder)
+    return false if ids.empty?
+
+    contacts = Contact.where(id: ids).order(:id).lock('FOR SHARE').to_a
+    contacts.size == ids.size && contacts.none?(&:blocked?)
+  end
+
+  def admission_contact_ids(msg)
+    ([@contact&.id, @conversation&.contact_id] + (msg ? placeholder_contact_ids(msg) : [])).compact.uniq.sort
+  end
+
+  def placeholder_contact_ids(msg)
+    [(msg.sender_id if msg.sender_type == 'Contact'), Conversation.where(id: msg.conversation_id).pick(:contact_id)]
   end
 
   def with_locked_placeholder(placeholder) = placeholder.with_lock { locked_ready?(placeholder) ? yield : nil }
@@ -43,24 +52,23 @@ module Whatsapp::IncomingPlaceholderHydrationHelpers
   end
 
   def apply_single_placeholder_hydration!(placeholder, message, media)
-    blob = upload_hydration_blob!(media) if media
+    blob = upload_hydration_blob!(placeholder, media) if media
     assign_hydrated_attributes(placeholder, message, media_caption: media&.fetch(:caption, nil))
     attach_hydration_media(placeholder, blob)
     defer_hydration_update_if_needed(placeholder, message)
     placeholder.save!
-    @hydration_uploaded_key = nil
     []
   rescue StandardError
-    purge_uploaded_blob_key(blob, @hydration_uploaded_key)
-    @hydration_uploaded_key = @deferred_hydration_update_message = nil
+    placeholder.purge_pending_hydration_blob!
+    @deferred_hydration_update_message = nil
     raise
   end
 
-  def upload_hydration_blob!(media)
+  def upload_hydration_blob!(placeholder, media)
     rewind_io(media[:file])
     blob = ActiveStorage::Blob.build_after_unfurling(io: media[:file], filename: attachment_filename(media[:payload], media[:file]),
                                                      content_type: attachment_content_type(media[:payload], media[:file]))
-    @hydration_uploaded_key = blob.key
+    placeholder.register_pending_hydration_blob(blob)
     rewind_io(media[:file])
     blob.upload_without_unfurling(media[:file])
     blob.save! && blob
@@ -117,10 +125,4 @@ module Whatsapp::IncomingPlaceholderHydrationHelpers
   def contact_payload(message, contact) = contact.to_h.with_indifferent_access.merge(timestamp: message[:timestamp], type: 'contacts')
   def defer_hydration_update_if_needed(_placeholder, _message) = nil
   def rewind_io(io) = (io.rewind if io.respond_to?(:rewind) && (!io.respond_to?(:closed?) || !io.closed?))
-
-  def purge_uploaded_blob_key(blob, key)
-    (blob&.service || ActiveStorage::Blob.service)&.delete(key) if key.present?
-  rescue StandardError
-    nil
-  end
 end

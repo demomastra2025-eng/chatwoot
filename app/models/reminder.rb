@@ -1048,11 +1048,15 @@ class Reminder < ApplicationRecord
   def last_conversation_message_at(message_type)
     return if anchor_conversation.blank?
 
-    anchor_conversation.messages
-                       .where(account_id: account_id, message_type: Message.message_types.fetch(message_type.to_s), private: false)
-                       .reorder(created_at: :desc)
-                       .limit(1)
-                       .pick(:created_at)
+    scope = anchor_conversation.messages
+                               .where(account_id: account_id, message_type: Message.message_types.fetch(message_type.to_s), private: false)
+                               .reorder(created_at: :desc, id: :desc)
+    return scope.limit(1).pick(:created_at) unless message_type.to_s == 'incoming'
+
+    latest = scope.limit(5).to_a.find { |msg| !msg.whatsapp_recoverable_placeholder? }
+    return latest.created_at if latest
+
+    scope.where(Message.non_placeholder_message_sql).limit(1).pick(:created_at)
   end
 
   # Existing route resolution behavior predates Captain follow-ups and is retained unchanged.

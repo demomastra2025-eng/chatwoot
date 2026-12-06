@@ -347,14 +347,23 @@ class Conversation < ApplicationRecord
     Conversations::LastReactionSyncService.active_payload(raw, last_message: last_message)
   end
 
+  DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY = 'whatsapp_deferred_conversation_created'.freeze
+
   def whatsapp_recoverable_placeholder_only?
     sample = messages.limit(2).to_a
     return false if sample.empty?
     return sample.first.whatsapp_recoverable_placeholder? if sample.size == 1
 
     sample.all?(&:whatsapp_recoverable_placeholder?) &&
-      messages.where("NOT (content_attributes ? 'whatsapp_unavailable_message' OR content_attributes ? 'is_unsupported')").none? &&
+      messages.where(Message.non_placeholder_message_sql).none? &&
       messages.all?(&:whatsapp_recoverable_placeholder?)
+  end
+
+  def dispatch_deferred_conversation_created!
+    return unless claim_deferred_whatsapp_conversation_created!
+
+    Rails.configuration.dispatcher.async_dispatcher.dispatch(CONVERSATION_CREATED, Time.zone.now, conversation: self,
+                                                                                                  performed_by: Current.executed_by)
   end
 
   private
@@ -487,12 +496,38 @@ class Conversation < ApplicationRecord
   def notify_conversation_creation
     return if runtime_events_suppressed?
 
-    if whatsapp_recoverable_placeholder_only?
+    if defer_whatsapp_conversation_creation?
       return Rails.configuration.dispatcher.sync_dispatcher.dispatch(CONVERSATION_CREATED, Time.zone.now, conversation: self,
                                                                                                           performed_by: Current.executed_by)
     end
 
     dispatcher_dispatch(CONVERSATION_CREATED)
+  end
+
+  def defer_whatsapp_conversation_creation?
+    return false unless whatsapp_recoverable_placeholder_only?
+
+    self.class.transaction do
+      locked = self.class.lock.find(id)
+      next false unless locked.whatsapp_recoverable_placeholder_only?
+
+      attrs = (locked.additional_attributes || {}).merge(DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY => true)
+      locked.update_column(:additional_attributes, attrs) # rubocop:disable Rails/SkipsModelValidations
+      self[:additional_attributes] = attrs
+      clear_attribute_changes(%w[additional_attributes])
+      true
+    end
+  end
+
+  def claim_deferred_whatsapp_conversation_created!
+    updated = self.class.where(id: id)
+                  .where("additional_attributes->>'#{DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY}' = 'true'")
+                  .update_all("additional_attributes = additional_attributes - '#{DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY}'") # rubocop:disable Rails/SkipsModelValidations
+    return false unless updated.positive?
+
+    self[:additional_attributes] = (additional_attributes || {}).except(DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY)
+    clear_attribute_changes(%w[additional_attributes])
+    true
   end
 
   def notify_conversation_updation

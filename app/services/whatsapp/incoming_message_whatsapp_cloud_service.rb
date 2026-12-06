@@ -114,10 +114,18 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
   def flush_deferred_hydration_update_event
     msg = @deferred_hydration_update_message
     @deferred_hydration_update_message = nil
-    return if msg.blank? || msg.update_event_dispatched? || Current.suppress_runtime_events || msg.skip_runtime_events
+    return if msg.blank?
+    return msg.defer_update_event = false if msg.defer_update_event
+    return unless deferred_hydration_update_needed?(msg)
+
+    msg.send_update_event
+  end
+
+  def deferred_hydration_update_needed?(msg)
+    return false if msg.update_event_dispatched? || Current.suppress_runtime_events || msg.skip_runtime_events
 
     attrs = Message.attributes_hash(Message.where(id: msg.id).pick(:content_attributes))
-    msg.send_update_event unless attrs['whatsapp_flow_booking'].present? || attrs['whatsapp_flow_intake'].present?
+    attrs['whatsapp_flow_booking'].blank? && attrs['whatsapp_flow_intake'].blank?
   end
 
   def processed_params

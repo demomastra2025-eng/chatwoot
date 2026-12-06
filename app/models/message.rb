@@ -473,6 +473,13 @@ class Message < ApplicationRecord
   STALE_WHATSAPP_PLACEHOLDER_KEYS = %w[
     whatsapp_unavailable_message is_unsupported whatsapp_error_code whatsapp_error_title whatsapp_error_message
   ].freeze
+  def self.non_placeholder_message_sql(table_alias = table_name)
+    content = attributes_json_object_sql('content_attributes', table_alias)
+    <<~SQL.squish
+      COALESCE(LOWER(#{content} ->> 'whatsapp_unavailable_message'), '') <> 'true'
+      AND COALESCE(LOWER(#{content} ->> 'is_unsupported'), '') <> 'true'
+    SQL
+  end
 
   before_save :stamp_reaction_actor_watermarks, if: :will_save_change_to_content_attributes?
   before_create :activate_captain_human_control_for_human_response
@@ -519,9 +526,20 @@ class Message < ApplicationRecord
       'whatsapp_recovered_at' => Time.current.iso8601(6),
       'whatsapp_recovered_error_code' => existing['whatsapp_error_code']
     }.compact
-    @deferred_whatsapp_conversation_created = conversation&.whatsapp_recoverable_placeholder_only?
     @whatsapp_hydrated_from_placeholder = true
     assign_attributes(content: content, content_attributes: merged.merge(recovery))
+  end
+
+  def register_pending_hydration_blob(blob)
+    @pending_hydration_blob = blob ? [blob.service, blob.key] : nil
+  end
+
+  def purge_pending_hydration_blob!
+    service, key = @pending_hydration_blob
+    @pending_hydration_blob = nil
+    (service || ActiveStorage::Blob.service)&.delete(key) if key.present?
+  rescue StandardError
+    nil
   end
 
   def defer_next_update_event!
@@ -1211,10 +1229,10 @@ class Message < ApplicationRecord
 
   def dispatch_create_events
     if whatsapp_recoverable_placeholder?
-      Rails.configuration.dispatcher.sync_dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
-      return update_waiting_since
+      return Rails.configuration.dispatcher.sync_dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
     end
 
+    conversation&.dispatch_deferred_conversation_created!
     Rails.configuration.dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
 
     if claim_first_reply!
@@ -1351,33 +1369,33 @@ class Message < ApplicationRecord
     return if runtime_events_suppressed?
     # ref: https://github.com/rails/rails/issues/44500
     # we want to skip the update event if the message is not updated
-    return if previous_changes.blank?
+    return if previous_changes.blank? && !@whatsapp_hydrated_from_placeholder
 
     @update_event_dispatched = true
     send_update_event
   end
 
   def execute_whatsapp_hydration_callbacks
+    @pending_hydration_blob = nil
     return unless @whatsapp_hydrated_from_placeholder
 
-    trigger_conversation_created = @deferred_whatsapp_conversation_created
     @whatsapp_hydrated_from_placeholder = false
-    @deferred_whatsapp_conversation_created = false
     refresh_contact_language_stats
     return if runtime_events_suppressed?
 
-    if trigger_conversation_created
-      Rails.configuration.dispatcher.async_dispatcher.dispatch(CONVERSATION_CREATED, Time.zone.now, conversation: conversation,
-                                                                                                    performed_by: Current.executed_by)
-    end
+    conversation&.reload
+    reopen_conversation
+    conversation&.dispatch_deferred_conversation_created!
     Rails.configuration.dispatcher.async_dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
+    update_waiting_since
+    sync_related_touches
     execute_message_template_hooks
     enqueue_smart_auto_tagging
   end
 
   def clear_whatsapp_hydration_flag
+    purge_pending_hydration_blob!
     @whatsapp_hydrated_from_placeholder = false
-    @deferred_whatsapp_conversation_created = false
     self.defer_update_event = false
   end
 
@@ -1462,7 +1480,7 @@ class Message < ApplicationRecord
   end
 
   def reopen_conversation
-    return if conversation.muted?
+    return if conversation.muted? || whatsapp_recoverable_placeholder?
     return reopen_for_incoming_message if incoming?
 
     reopen_for_manual_human_outgoing if manual_human_outgoing_reopen_candidate?
@@ -1757,7 +1775,7 @@ class Message < ApplicationRecord
   end
 
   def sync_related_touches
-    return if private? || activity?
+    return if private? || activity? || whatsapp_recoverable_placeholder?
 
     Reminders::SyncConversationTimingService.new(
       conversation: conversation,
