@@ -5,6 +5,7 @@ class MessageTemplates::HookExecutionService
     return if conversation.group_conversation?
     return if conversation.last_incoming_message.blank?
     return if message.auto_reply_email?
+    return if message.whatsapp_recoverable_placeholder?
 
     trigger_templates
   end

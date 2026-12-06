@@ -20,11 +20,23 @@ class Whatsapp::Flows::InboundResponseProcessor # rubocop:disable Metrics/ClassL
   end
 
   def perform
-    return if skip_processing?
+    return unless valid_whatsapp_message_context?
 
-    response_data = extract_response_data
-    return if response_data.nil?
+    message.with_lock do
+      next if skip_processing?
 
+      response_data = extract_response_data
+      next if response_data.nil?
+
+      process_locked_submission(response_data)
+    end
+  end
+
+  private
+
+  attr_reader :inbox, :message, :account, :conversation
+
+  def process_locked_submission(response_data)
     if clinic_intake_submission?(response_data)
       process_clinic_intake_submission(response_data)
     else
@@ -37,10 +49,6 @@ class Whatsapp::Flows::InboundResponseProcessor # rubocop:disable Metrics/ClassL
   rescue StandardError => e
     handle_processing_exception(e, response_data, 'BOOKING_PROCESSING_FAILED', 'Could not finalize booking automatically')
   end
-
-  private
-
-  attr_reader :inbox, :message, :account, :conversation
 
   def resolver
     @resolver ||= Whatsapp::Flows::BookingSlotResolver.new(account: account)

@@ -11,6 +11,8 @@ class CaptainListener < BaseListener
   # manager wrote by hand ends the lead of the sticky agent of «Предложить ответ» (see ReplySuggestion::StickyAgent::ManualReply).
   def message_created(event)
     message = event.data[:message]
+    return if message.whatsapp_recoverable_placeholder?
+
     Captain::ReplySuggestion::StickyAgent::ManualReply.mark!(message)
     track_dismissal(message)
     capture_shadow_training(message)

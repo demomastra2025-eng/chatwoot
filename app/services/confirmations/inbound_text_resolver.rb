@@ -17,6 +17,7 @@ class Confirmations::InboundTextResolver
   end
 
   def perform
+    return result(false, reason: 'unavailable_placeholder') if message.whatsapp_recoverable_placeholder?
     return result(false, reason: 'no_pending_request') if expired_reply_context?
 
     @effective_text = Confirmations::AttachmentTextExtractor.extract(message).to_s

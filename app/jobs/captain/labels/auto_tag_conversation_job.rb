@@ -7,6 +7,8 @@ class Captain::Labels::AutoTagConversationJob < ApplicationJob
     return unless Captain::Labels::SmartTaggingService.enabled_for_account?(conversation.account)
 
     if trigger_message_id.present?
+      return if conversation.messages.find_by(id: trigger_message_id)&.whatsapp_recoverable_placeholder?
+
       newer_incoming_exists = conversation.messages
                                           .incoming
                                           .where(private: false)

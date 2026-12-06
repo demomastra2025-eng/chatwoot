@@ -67,7 +67,7 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
 
   def after_message_persisted(message)
     super
-    return if Current.suppress_runtime_events || outgoing_echo || message.blank? || !message.incoming?
+    return if Current.suppress_runtime_events || outgoing_echo || message.blank? || !message.incoming? || message.whatsapp_recoverable_placeholder?
 
     Confirmations::WhatsappReplyResolver.new(
       account: inbox.account,
@@ -129,10 +129,11 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
   end
 
   def download_attachment_file(attachment_payload)
-    download = prepared_attachment || prepare_fallback_attachment!
+    download = prepared_attachment || @fallback_prepared_attachment || prepare_fallback_attachment!
     raise PreparedAttachmentError, 'Prepared WhatsApp media did not match the attachment' unless download.matches?(attachment_payload)
     raise PreparedAttachmentError, 'Prepared WhatsApp media file is unavailable' if download.file.blank?
 
+    rewind_io(download.file)
     download.file
   end
 

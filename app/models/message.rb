@@ -468,6 +468,11 @@ class Message < ApplicationRecord
   REACTION_CONTENT_ATTRIBUTE_KEYS = %w[
     reaction_actors whatsapp_reactions whatsapp_reaction_events agent_reactions telegram_reactions meta_reactions
   ].freeze
+  RECOVERABLE_WHATSAPP_ERROR_CODES = %w[131060].freeze
+  PERMANENT_WHATSAPP_UNSUPPORTED_PATTERN = /\b131051\b|message type is not (?:currently )?supported/i
+  STALE_WHATSAPP_PLACEHOLDER_KEYS = %w[
+    whatsapp_unavailable_message is_unsupported whatsapp_error_code whatsapp_error_title whatsapp_error_message
+  ].freeze
 
   before_save :stamp_reaction_actor_watermarks, if: :will_save_change_to_content_attributes?
   before_create :activate_captain_human_control_for_human_response
@@ -482,11 +487,40 @@ class Message < ApplicationRecord
   after_create_commit :execute_after_create_commit_callbacks
 
   after_update_commit :dispatch_update_event
+  after_update_commit :execute_whatsapp_hydration_callbacks
   after_commit :refresh_communication_thread, on: [:update, :destroy], if: :communication_thread_refresh_required?
   after_commit :reindex_for_search, if: :should_index?, on: [:create, :update]
+  after_rollback :clear_whatsapp_hydration_flag
 
   def channel_token
     @token ||= inbox.channel.try(:page_access_token)
+  end
+
+  def whatsapp_recoverable_placeholder?
+    return false unless incoming? && !private?
+
+    attrs = self.class.attributes_hash(content_attributes)
+    return false unless whatsapp_unavailable_placeholder_attributes?(attrs)
+    return false if whatsapp_placeholder_blocked_by_state?(attrs)
+
+    error_code = attrs['whatsapp_error_code'].to_s.strip
+    return RECOVERABLE_WHATSAPP_ERROR_CODES.include?(error_code) if error_code.present?
+
+    !permanent_whatsapp_unsupported_text?(attrs)
+  end
+
+  def apply_whatsapp_placeholder_hydration(content:, attributes:, provider_time: nil)
+    existing = self.class.attributes_hash(content_attributes).deep_stringify_keys
+    merged = existing.except(*STALE_WHATSAPP_PLACEHOLDER_KEYS).merge(attributes.deep_stringify_keys)
+    existing_time = parse_whatsapp_external_time(merged['external_created_at'])
+    merged['external_created_at'] = provider_time.iso8601 if provider_time.present? && (existing_time.blank? || provider_time > existing_time)
+    recovery = {
+      'whatsapp_recovered_from_unavailable' => true,
+      'whatsapp_recovered_at' => Time.current.iso8601(6),
+      'whatsapp_recovered_error_code' => existing['whatsapp_error_code']
+    }.compact
+    @whatsapp_hydrated_from_placeholder = true
+    assign_attributes(content: content, content_attributes: merged.merge(recovery))
   end
 
   def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET)
@@ -1029,6 +1063,7 @@ class Message < ApplicationRecord
   end
 
   def enqueue_smart_auto_tagging
+    return if whatsapp_recoverable_placeholder?
     return unless defined?(Captain::Labels::SmartTaggingService)
     return unless Captain::Labels::SmartTaggingService.meaningful_message?(self)
     return unless Captain::Labels::SmartTaggingService.enabled_for_account?(account)
@@ -1041,13 +1076,17 @@ class Message < ApplicationRecord
   end
 
   def refresh_contact_language_stats
-    return if private? || (!incoming? && !voice_call?)
+    return unless language_stats_eligible?
 
     target = language_stats_target_contact
     return unless target
 
     Contacts::LanguageStatsService.refresh!(target)
     sender.reload if sender.is_a?(Contact) && sender.id == target.id
+  end
+
+  def language_stats_eligible?
+    !private? && (incoming? || voice_call?) && !whatsapp_recoverable_placeholder?
   end
 
   def language_stats_target_contact
@@ -1161,6 +1200,11 @@ class Message < ApplicationRecord
   end
 
   def dispatch_create_events
+    if whatsapp_recoverable_placeholder?
+      Rails.configuration.dispatcher.sync_dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
+      return update_waiting_since
+    end
+
     Rails.configuration.dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
 
     if claim_first_reply!
@@ -1296,6 +1340,53 @@ class Message < ApplicationRecord
     return if previous_changes.blank?
 
     send_update_event
+  end
+
+  def execute_whatsapp_hydration_callbacks
+    return unless @whatsapp_hydrated_from_placeholder
+
+    @whatsapp_hydrated_from_placeholder = false
+    refresh_contact_language_stats
+    return if runtime_events_suppressed?
+
+    Rails.configuration.dispatcher.async_dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
+    execute_message_template_hooks
+    enqueue_smart_auto_tagging
+  end
+
+  def clear_whatsapp_hydration_flag
+    @whatsapp_hydrated_from_placeholder = false
+  end
+
+  def whatsapp_unavailable_placeholder_attributes?(attrs)
+    truthy_content_attribute?(attrs['whatsapp_unavailable_message']) ||
+      (truthy_content_attribute?(attrs['is_unsupported']) && attrs['whatsapp_message_type'].to_s == 'unsupported')
+  end
+
+  def whatsapp_placeholder_blocked_by_state?(attrs)
+    truthy_content_attribute?(attrs['deleted']) ||
+      truthy_content_attribute?(attrs['external_echo']) ||
+      truthy_content_attribute?(attrs['edited']) ||
+      attrs['whatsapp_history_original_type'].to_s == 'media_placeholder' ||
+      %w[edited_at whatsapp_edited_at whatsapp_edit_event_id whatsapp_revoked_at whatsapp_revoke_event_id whatsapp_recovered_at].any? do |key|
+        attrs[key].present?
+      end
+  end
+
+  def permanent_whatsapp_unsupported_text?(attrs)
+    [attrs['whatsapp_error_title'], attrs['whatsapp_error_message'], content].any? do |value|
+      value.to_s.match?(PERMANENT_WHATSAPP_UNSUPPORTED_PATTERN)
+    end
+  end
+
+  def truthy_content_attribute?(value)
+    value == true || value.to_s.casecmp?('true')
+  end
+
+  def parse_whatsapp_external_time(value)
+    Time.zone.parse(value.to_s) if value.present?
+  rescue ArgumentError
+    nil
   end
 
   def send_reply

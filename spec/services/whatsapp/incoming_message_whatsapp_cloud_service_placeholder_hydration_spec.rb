@@ -1,0 +1,430 @@
+require 'rails_helper'
+
+RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
+  let!(:whatsapp_channel) { create(:channel_whatsapp, provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false) }
+  let(:inbox) { whatsapp_channel.inbox }
+  let(:account) { inbox.account }
+  let(:wa_id) { '77015551234' }
+
+  after do
+    Redis::Alfred.scan_each(match: 'MESSAGE_SOURCE_KEY::*') { |key| Redis::Alfred.delete(key) }
+  end
+
+  def webhook_params(contact_name: 'Aigerim', **message_payload)
+    {
+      phone_number: whatsapp_channel.phone_number,
+      object: 'whatsapp_business_account',
+      entry: [{
+        changes: [{
+          value: {
+            contacts: [{ profile: { name: contact_name }, wa_id: wa_id }],
+            messages: [message_payload.merge(from: wa_id)]
+          }
+        }]
+      }]
+    }.with_indifferent_access
+  end
+
+  def unsupported_payload(source_id:, code: 131_060, title: 'Message unavailable', timestamp: '1700000000')
+    error = { title: title }
+    error[:code] = code if code
+    webhook_params(id: source_id, type: 'unsupported', timestamp: timestamp, errors: [error])
+  end
+
+  def prepared_media_double(media_id:, content: 'binary-payload', filename: 'sample.bin', content_type: 'application/octet-stream')
+    io = StringIO.new(content)
+    io.define_singleton_method(:original_filename) { filename }
+    io.define_singleton_method(:content_type) { content_type }
+    instance_double(Whatsapp::CloudMediaDownload, matches?: true, file: io, close: nil).tap do |dbl|
+      allow(dbl).to receive(:matches?) { |payload| payload.to_h.with_indifferent_access[:id].to_s == media_id }
+    end
+  end
+
+  def ingest(params, prepared_attachment: nil, require_prepared_attachment: false)
+    described_class.new(
+      inbox: inbox,
+      params: params,
+      prepared_attachment: prepared_attachment,
+      require_prepared_attachment: require_prepared_attachment
+    ).perform
+  end
+
+  describe 'Message#whatsapp_recoverable_placeholder? and guard boundaries' do
+    let(:conversation) { create(:conversation, account: account, inbox: inbox) }
+
+    it 'accepts 131060 and safe legacy placeholders while rejecting 131051, deleted, edited, history, and echo rows' do
+      recoverable_int = build(:message, conversation: conversation, inbox: inbox, account: account, message_type: :incoming,
+                                        content_attributes: { whatsapp_unavailable_message: true, whatsapp_error_code: 131_060 })
+      recoverable_legacy = build(:message, conversation: conversation, inbox: inbox, account: account, message_type: :incoming,
+                                           content_attributes: { whatsapp_unavailable_message: true, whatsapp_error_title: 'Unavailable' })
+      permanent_code = build(:message, conversation: conversation, inbox: inbox, account: account, message_type: :incoming,
+                                       content_attributes: { whatsapp_unavailable_message: true, whatsapp_error_code: 131_051 })
+      permanent_legacy = build(:message, conversation: conversation, inbox: inbox, account: account, message_type: :incoming,
+                                         content_attributes: { whatsapp_unavailable_message: true,
+                                                               whatsapp_error_title: 'Message type is not currently supported' })
+      history_placeholder = build(:message, conversation: conversation, inbox: inbox, account: account, message_type: :incoming,
+                                            content_attributes: { whatsapp_unavailable_message: true, whatsapp_error_code: 131_060,
+                                                                  whatsapp_history_original_type: 'media_placeholder' })
+      echo_placeholder = build(:message, conversation: conversation, inbox: inbox, account: account, message_type: :outgoing,
+                                         content_attributes: { whatsapp_unavailable_message: true, whatsapp_error_code: 131_060,
+                                                               external_echo: true })
+
+      expect(recoverable_int.whatsapp_recoverable_placeholder?).to be(true)
+      expect(recoverable_legacy.whatsapp_recoverable_placeholder?).to be(true)
+      expect(permanent_code.whatsapp_recoverable_placeholder?).to be(false)
+      expect(permanent_legacy.whatsapp_recoverable_placeholder?).to be(false)
+      expect(history_placeholder.whatsapp_recoverable_placeholder?).to be(false)
+      expect(echo_placeholder.whatsapp_recoverable_placeholder?).to be(false)
+    end
+
+    it 'never hydrates permanent 131051, deleted (boolean/string), or edited placeholders' do
+      ingest(unsupported_payload(source_id: 'wamid.perm', code: 131_051, title: 'Message type is not currently supported'))
+      ingest(webhook_params(id: 'wamid.perm', type: 'text', timestamp: '1700000005', text: { body: 'Should not hydrate' }))
+      expect(inbox.messages.find_by!(source_id: 'wamid.perm').content).not_to eq('Should not hydrate')
+
+      [true, 'true'].each_with_index do |deleted_value, idx|
+        sid = "wamid.del.#{idx}"
+        ingest(unsupported_payload(source_id: sid))
+        msg = inbox.messages.find_by!(source_id: sid)
+        msg.update!(content_attributes: msg.content_attributes.merge('deleted' => deleted_value))
+        ingest(webhook_params(id: sid, type: 'text', timestamp: '1700000005', text: { body: 'Overwritten?' }))
+        expect(msg.reload.content).not_to eq('Overwritten?')
+      end
+
+      ingest(unsupported_payload(source_id: 'wamid.edited'))
+      edited = inbox.messages.find_by!(source_id: 'wamid.edited')
+      edited.update!(content: 'Edited body', content_attributes: edited.content_attributes.merge('edited_at' => '1700000010'))
+      ingest(webhook_params(id: 'wamid.edited', type: 'text', timestamp: '1700000005', text: { body: 'Stale real' }))
+      expect(edited.reload.content).to eq('Edited body')
+    end
+
+    it 'enforces blocked-contact admission before hydrating and leaves late 131060 on real messages untouched' do
+      ingest(unsupported_payload(source_id: 'wamid.blocked'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.blocked')
+      placeholder.sender.update!(blocked: true)
+      ingest(webhook_params(id: 'wamid.blocked', type: 'text', timestamp: '1700000005', text: { body: 'Blocked reply' }))
+      expect(placeholder.reload.whatsapp_recoverable_placeholder?).to be(true)
+
+      placeholder.sender.update!(blocked: false)
+      ingest(webhook_params(id: 'wamid.real', type: 'text', timestamp: '1700000010', text: { body: 'Already real' }))
+      real_msg = inbox.messages.find_by!(source_id: 'wamid.real')
+      ingest(unsupported_payload(source_id: 'wamid.real', timestamp: '1700000012'))
+      expect(real_msg.reload.content).to eq('Already real')
+      expect(real_msg.content_attributes['whatsapp_unavailable_message']).to be_nil
+    end
+  end
+
+  describe 'in-place hydration across payload types' do
+    it 'hydrates text in place preserving id/created_at/last_activity_at, advancing newer external_created_at, and emitting message.updated' do
+      ingest(unsupported_payload(source_id: 'wamid.text', timestamp: '1700000000'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.text')
+      original_created_at = placeholder.created_at
+      original_activity = placeholder.conversation.reload.last_activity_at
+
+      dispatched = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, *rest|
+        dispatched << event_name
+        orig.call(event_name, *rest)
+      end
+
+      ingest(webhook_params(id: 'wamid.text', type: 'text', timestamp: '1700000003', text: { body: 'Hello hydrated' }))
+      hydrated = inbox.messages.find_by!(source_id: 'wamid.text')
+
+      expect(inbox.messages.where(source_id: 'wamid.text').count).to eq(1)
+      expect(hydrated).to have_attributes(id: placeholder.id, content: 'Hello hydrated', created_at: original_created_at)
+      expect(hydrated.conversation.reload.last_activity_at).to eq(original_activity)
+      expect(hydrated.content_attributes).to include(
+        'whatsapp_message_type' => 'text',
+        'whatsapp_recovered_from_unavailable' => true,
+        'whatsapp_recovered_error_code' => 131_060,
+        'external_created_at' => Time.zone.at(1_700_000_003).iso8601
+      )
+      expect(hydrated.content_attributes.keys).not_to include('whatsapp_unavailable_message', 'is_unsupported', 'whatsapp_error_code')
+      expect(dispatched).to include(Events::Types::MESSAGE_UPDATED)
+    end
+
+    it 'hydrates media types (image, audio, video, document, sticker) cleanly with verified blobs' do
+      cases = [
+        { type: 'image', media_id: 'img-1', mime: 'image/jpeg', filename: 'pic.jpg', caption: 'Photo caption', file_type: :image },
+        { type: 'audio', media_id: 'aud-1', mime: 'audio/ogg', filename: 'voice.ogg', caption: nil, file_type: :audio },
+        { type: 'video', media_id: 'vid-1', mime: 'video/mp4', filename: 'clip.mp4', caption: 'Video caption', file_type: :video },
+        { type: 'document', media_id: 'doc-1', mime: 'application/pdf', filename: 'invoice.pdf', caption: 'Doc caption', file_type: :file },
+        { type: 'sticker', media_id: 'stk-1', mime: 'image/webp', filename: 'sticker.webp', caption: nil, file_type: :image }
+      ]
+
+      cases.each do |spec_case|
+        sid = "wamid.#{spec_case[:type]}"
+        ingest(unsupported_payload(source_id: sid))
+        media_obj = { id: spec_case[:media_id], mime_type: spec_case[:mime] }
+        media_obj[:filename] = spec_case[:filename] if spec_case[:type] == 'document'
+        media_obj[:caption] = spec_case[:caption] if spec_case[:caption]
+        prepared = prepared_media_double(
+          media_id: spec_case[:media_id], content: "data-#{spec_case[:type]}",
+          filename: spec_case[:filename], content_type: spec_case[:mime]
+        )
+
+        payload = webhook_params(id: sid, type: spec_case[:type], timestamp: '1700000004', **{ spec_case[:type].to_sym => media_obj })
+        ingest(payload, prepared_attachment: prepared)
+        hydrated = inbox.messages.find_by!(source_id: sid)
+
+        expect(hydrated.whatsapp_recoverable_placeholder?).to be(false)
+        expect(hydrated.content).to eq(spec_case[:caption])
+        expect(hydrated.attachments.count).to eq(1)
+        expect(hydrated.attachments.first.file_type.to_sym).to eq(spec_case[:file_type])
+        expect(hydrated.attachments.first.file.blob.download).to eq("data-#{spec_case[:type]}")
+      end
+    end
+
+    it 'hydrates location, button, interactive, and order payloads' do
+      ingest(unsupported_payload(source_id: 'wamid.loc'))
+      ingest(webhook_params(id: 'wamid.loc', type: 'location', timestamp: '1700000002',
+                            location: { latitude: 43.2389, longitude: 76.8897, name: 'Clinic', address: 'Almaty' }))
+      loc = inbox.messages.find_by!(source_id: 'wamid.loc')
+      expect(loc.attachments.first).to have_attributes(file_type: 'location', coordinates_lat: 43.2389)
+
+      ingest(unsupported_payload(source_id: 'wamid.btn'))
+      ingest(webhook_params(id: 'wamid.btn', type: 'button', timestamp: '1700000002', button: { text: 'Confirm', payload: 'yes_payload' }))
+      expect(inbox.messages.find_by!(source_id: 'wamid.btn').content).to eq('Confirm')
+
+      ingest(unsupported_payload(source_id: 'wamid.int'))
+      ingest(webhook_params(id: 'wamid.int', type: 'interactive', timestamp: '1700000002',
+                            interactive: { type: 'button_reply', button_reply: { id: 'btn_1', title: 'Yes' } }))
+      expect(inbox.messages.find_by!(source_id: 'wamid.int').content_attributes['interactive_reply_id']).to eq('btn_1')
+
+      ingest(unsupported_payload(source_id: 'wamid.order'))
+      ingest(webhook_params(id: 'wamid.order', type: 'order', timestamp: '1700000002',
+                            order: { catalog_id: 'cat-1', text: 'Order #99', product_items: [{ product_retailer_id: 'sku-1', quantity: 1 }] }))
+      order_msg = inbox.messages.find_by!(source_id: 'wamid.order')
+      expect(order_msg.content).to eq('Order #99')
+      expect(order_msg.content_attributes.dig('whatsapp_order', 'catalog_id')).to eq('cat-1')
+    end
+
+    it 'handles multi-contact arrays cleanly in both orderings without duplicating card 0 or creating extra placeholders' do
+      contacts_list = [
+        { name: { formatted_name: 'Alice', first_name: 'Alice' }, phones: [{ phone: '+77010000001' }] },
+        { name: { formatted_name: 'Bob', first_name: 'Bob' }, phones: [{ phone: '+77010000002' }] }
+      ]
+
+      ingest(unsupported_payload(source_id: 'wamid.mc1'))
+      ingest(webhook_params(id: 'wamid.mc1', type: 'contacts', timestamp: '1700000003', contacts: contacts_list))
+      ingest(webhook_params(id: 'wamid.mc1', type: 'contacts', timestamp: '1700000003', contacts: contacts_list))
+      ingest(unsupported_payload(source_id: 'wamid.mc1', timestamp: '1700000005'))
+      mc1_msgs = inbox.messages.where("source_id LIKE 'wamid.mc1%'").order(:id)
+      expect(mc1_msgs.pluck(:source_id, :content)).to eq([['wamid.mc1', 'Alice'], ['wamid.mc1:contact:1', 'Bob']])
+
+      ingest(webhook_params(id: 'wamid.mc2', type: 'contacts', timestamp: '1700000003', contacts: contacts_list))
+      ingest(unsupported_payload(source_id: 'wamid.mc2', timestamp: '1700000005'))
+      ingest(webhook_params(id: 'wamid.mc2', type: 'contacts', timestamp: '1700000003', contacts: contacts_list))
+      mc2_msgs = inbox.messages.where("source_id LIKE 'wamid.mc2%'").order(:id)
+      expect(mc2_msgs.pluck(:source_id, :content)).to eq([['wamid.mc2:contact:0', 'Alice'], ['wamid.mc2:contact:1', 'Bob']])
+    end
+  end
+
+  describe 'media safety, dedup scoping, and conflict recovery' do
+    it 'keeps placeholder recoverable with 0 orphan attachments when media payload is missing' do
+      ingest(unsupported_payload(source_id: 'wamid.missing-media'))
+      ingest(webhook_params(id: 'wamid.missing-media', type: 'image', timestamp: '1700000003'))
+      missing = inbox.messages.find_by!(source_id: 'wamid.missing-media')
+      expect(missing.whatsapp_recoverable_placeholder?).to be(true)
+      expect(missing.attachments.count).to eq(0)
+    end
+
+    it 'rolls back with 0 orphan attachments/blobs on upload IOError and hydrates cleanly on retry' do
+      ingest(unsupported_payload(source_id: 'wamid.io-fail'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.io-fail')
+      payload = webhook_params(id: 'wamid.io-fail', type: 'image', timestamp: '1700000004',
+                               image: { id: 'img-fail', mime_type: 'image/jpeg', caption: 'Retry me' })
+      prepared = prepared_media_double(media_id: 'img-fail', content: 'jpeg-bytes', filename: 'a.jpg', content_type: 'image/jpeg')
+      blob_count_before = ActiveStorage::Blob.count
+
+      allow(ActiveStorage::Blob.service).to receive(:upload).and_raise(IOError, 'storage failure')
+      expect { ingest(payload, prepared_attachment: prepared) }.to raise_error(IOError, 'storage failure')
+      expect(placeholder.reload.whatsapp_recoverable_placeholder?).to be(true)
+      expect(placeholder.attachments.count).to eq(0)
+      expect(ActiveStorage::Blob.count).to eq(blob_count_before)
+
+      allow(ActiveStorage::Blob.service).to receive(:upload).and_call_original
+      ingest(payload, prepared_attachment: prepared)
+      expect(placeholder.reload).to have_attributes(whatsapp_recoverable_placeholder?: false, content: 'Retry me')
+      expect(placeholder.attachments.count).to eq(1)
+    end
+
+    it 'scopes unsupported dedup key so follow-up is not blocked, and rewinds prepared IO on RecordNotUnique conflict' do
+      ingest(unsupported_payload(source_id: 'wamid.dedup'))
+      unsupported_lock = Whatsapp::MessageDedupLock.new(inbox_id: inbox.id, source_id: 'wamid.dedup:unsupported')
+      expect(unsupported_lock.acquire!).to be(true)
+
+      ingest(webhook_params(id: 'wamid.dedup', type: 'text', timestamp: '1700000003', text: { body: 'Not blocked' }))
+      expect(inbox.messages.find_by!(source_id: 'wamid.dedup').content).to eq('Not blocked')
+
+      ingest(unsupported_payload(source_id: 'wamid.race-io'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.race-io')
+      prepared = prepared_media_double(media_id: 'img-race', content: 'rewound-bytes', filename: 'r.jpg', content_type: 'image/jpeg')
+      payload = webhook_params(id: 'wamid.race-io', type: 'image', timestamp: '1700000004',
+                               image: { id: 'img-race', mime_type: 'image/jpeg', caption: 'After conflict' })
+
+      race_lookups = 0
+      service = described_class.new(inbox: inbox, params: payload, prepared_attachment: prepared)
+      allow(service).to receive(:find_message_by_source_id).and_wrap_original do |orig, sid|
+        race_lookups += 1
+        race_lookups == 1 ? nil : orig.call(sid)
+      end
+      allow(service).to receive(:process_concurrently_created_message?).and_return(false)
+
+      service.perform
+      expect(placeholder.reload.content).to eq('After conflict')
+      expect(placeholder.attachments.count).to eq(1)
+      expect(placeholder.attachments.first.file.blob.download).to eq('rewound-bytes')
+    end
+  end
+
+  describe 'downstream hooks suppressed on 131060 and fired strictly once after hydration' do
+    it 'suppresses listeners and jobs on 131060 placeholder' do
+      ingest(unsupported_payload(source_id: 'wamid.suppress'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.suppress')
+      event = Events::Base.new('message.created', Time.zone.now, message: placeholder)
+
+      resolver_result = Confirmations::InboundTextResolver.new(
+        account: account, conversation: placeholder.conversation, message: placeholder
+      ).perform
+      expect(resolver_result[:reason]).to eq('unavailable_placeholder')
+      expect(Reminders::IncomingReplyCancellationService.customer_incoming_message?(placeholder)).to be(false)
+      expect(AutomationRuleListener.instance.send(:ignore_message_created_event?, event)).to be(true)
+      expect(Captain::ReplySuggestion::DismissalTracker).not_to receive(:message_created)
+      CaptainListener.instance.message_created(event)
+      expect(Captain::Labels::SmartTaggingService).not_to receive(:new)
+      Captain::Labels::AutoTagConversationJob.new.perform(placeholder.conversation_id, trigger_message_id: placeholder.id)
+    end
+
+    it 'fires async message.created, confirmations, auto-tag, and audio transcription strictly once after hydration' do
+      account.enable_features!('audio_transcriptions')
+      confirm_calls = 0
+      allow(Confirmations::InboundTextResolver).to receive(:new).and_wrap_original do |orig, **kwargs|
+        resolver = orig.call(**kwargs)
+        allow(resolver).to receive(:perform).and_wrap_original do |perf|
+          result = perf.call
+          confirm_calls += 1 unless result[:reason] == 'unavailable_placeholder'
+          result
+        end
+        resolver
+      end
+      allow(Captain::Labels::SmartTaggingService).to receive(:enabled_for_account?).and_return(true)
+
+      enqueued_async_events = []
+      allow(Rails.configuration.dispatcher.async_dispatcher).to receive(:dispatch) do |event_name, _ts, data|
+        enqueued_async_events << [event_name, data[:message].id] if event_name == Events::Types::MESSAGE_CREATED
+      end
+
+      ingest(unsupported_payload(source_id: 'wamid.hooks'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.hooks')
+      expect(enqueued_async_events).to be_empty
+
+      audio = prepared_media_double(media_id: 'aud-once', content: 'ogg-audio', filename: 'voice.ogg', content_type: 'audio/ogg')
+      expect do
+        ingest(
+          webhook_params(id: 'wamid.hooks', type: 'audio', timestamp: '1700000005',
+                         audio: { id: 'aud-once', mime_type: 'audio/ogg', caption: 'Да, подтверждаю запись' }),
+          prepared_attachment: audio
+        )
+      end.to have_enqueued_job(Messages::AudioTranscriptionJob).once
+         .and have_enqueued_job(Captain::Labels::AutoTagConversationJob).once
+
+      expect(confirm_calls).to eq(1)
+      expect(enqueued_async_events).to eq([[Events::Types::MESSAGE_CREATED, placeholder.id]])
+      expect(Reminders::IncomingReplyCancellationService.customer_incoming_message?(placeholder.reload)).to be(true)
+    end
+  end
+
+  describe 'PostgreSQL multi-threaded concurrency' do
+    self.use_transactional_tests = false
+
+    after do
+      ContactChannelProfile.where(account_id: account.id).delete_all
+      account.destroy!
+    end
+
+    it 'hydrates a 131060 placeholder once under concurrent threads with single interactive/nfm_reply processing' do
+      ingest(unsupported_payload(source_id: 'wamid.pg-flow'))
+      flow_payload = webhook_params(
+        id: 'wamid.pg-flow',
+        type: 'interactive',
+        timestamp: '1700000006',
+        interactive: {
+          type: 'nfm_reply',
+          nfm_reply: {
+            name: 'flow',
+            body: 'Sent',
+            response_json: {
+              onelink_flow_kind: 'clinic_intake',
+              request_type: 'appointment',
+              client_full_name: 'Aigerim Test',
+              details: 'Morning slot'
+            }.to_json
+          }
+        }
+      )
+
+      allow(Whatsapp::MessageDedupLock).to receive(:new).and_return(
+        instance_double(Whatsapp::MessageDedupLock, acquire!: true, release!: true)
+      )
+
+      barrier = Queue.new
+      threads = Array.new(2) do
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            barrier.pop
+            described_class.new(inbox: inbox, params: flow_payload.deep_dup).perform
+          end
+        end
+      end
+      2.times { barrier << :go }
+      threads.each(&:join)
+
+      hydrated = inbox.messages.find_by!(source_id: 'wamid.pg-flow')
+      expect(inbox.messages.where(source_id: 'wamid.pg-flow').count).to eq(1)
+      expect(hydrated.content_attributes.dig('whatsapp_flow_intake', 'status')).to eq('received')
+      expect(hydrated.conversation.messages.where(message_type: :activity, private: true).count).to eq(1)
+    end
+
+    it 'guards concurrent direct InboundResponseProcessor runs atomically with a single note' do
+      ingest(webhook_params(id: 'wamid.pg-seed', type: 'text', timestamp: '1700000001', text: { body: 'Seed' }))
+      seed = inbox.messages.find_by!(source_id: 'wamid.pg-seed')
+      flow_msg = create(
+        :message,
+        account: account,
+        inbox: inbox,
+        conversation: seed.conversation,
+        message_type: :incoming,
+        sender: seed.sender,
+        source_id: 'wamid.pg-flow-direct',
+        content: 'Sent',
+        content_attributes: {
+          whatsapp_flow_response: {
+            name: 'flow',
+            body: 'Sent',
+            response: {
+              onelink_flow_kind: 'clinic_intake',
+              request_type: 'appointment',
+              client_full_name: 'Concurrent Patient',
+              details: 'Evening'
+            }
+          }
+        }
+      )
+
+      barrier = Queue.new
+      threads = Array.new(2) do
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            barrier.pop
+            Whatsapp::Flows::InboundResponseProcessor.new(inbox: inbox, message: Message.find(flow_msg.id)).perform
+          end
+        end
+      end
+      2.times { barrier << :go }
+      threads.each(&:join)
+
+      expect(seed.conversation.messages.where(message_type: :activity, private: true).count).to eq(1)
+    end
+  end
+end

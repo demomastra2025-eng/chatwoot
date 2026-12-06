@@ -9,7 +9,8 @@ class Reminders::IncomingReplyCancellationService
   attr_reader :message, :reminder
 
   def self.customer_incoming_message?(message)
-    message.present? && message.incoming? && !message.private? && !message.activity? && message.sender_type == 'Contact'
+    message.present? && message.incoming? && !message.private? && !message.activity? &&
+      message.sender_type == 'Contact' && !message.whatsapp_recoverable_placeholder?
   end
 
   def initialize(reminder:, message:)

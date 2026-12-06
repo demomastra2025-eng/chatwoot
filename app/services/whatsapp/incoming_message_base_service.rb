@@ -3,6 +3,7 @@
 # https://developers.facebook.com/docs/whatsapp/api/media/
 class Whatsapp::IncomingMessageBaseService
   include ::Whatsapp::IncomingMessageServiceHelpers
+  include ::Whatsapp::IncomingPlaceholderHydrationHelpers
 
   # Only the known wa.me/Instagram greeting has proven encoded spaces. Never
   # URL-decode the rest of the message: it can contain URLs or literal escapes.
@@ -37,8 +38,7 @@ class Whatsapp::IncomingMessageBaseService
     # We use an atomic Redis SET NX to prevent concurrent workers from both
     # processing the same message simultaneously.
     if find_message_by_source_id(message[:id])
-      process_history_media_follow_up
-      replay_pending_message_mutations(@message)
+      process_existing_message(message)
       return
     end
 
@@ -56,6 +56,17 @@ class Whatsapp::IncomingMessageBaseService
     true
   end
 
+  def process_existing_message(message)
+    if @message.whatsapp_recoverable_placeholder? && recoverable_follow_up?(message)
+      with_message_dedup_lock { hydrate_recoverable_placeholder(@message, message) }
+      return
+    end
+    return if unsupported_whatsapp_message?(message)
+
+    process_history_media_follow_up
+    replay_pending_message_mutations(@message)
+  end
+
   def with_message_dedup_lock
     dedup_lock = message_dedup_lock
     return unless dedup_lock&.acquire!
@@ -63,13 +74,21 @@ class Whatsapp::IncomingMessageBaseService
     begin
       yield
     rescue ActiveRecord::RecordNotUnique
-      @message = Message.find_by(source_id: messages_data.first[:id].to_s, inbox_id: inbox.id)
-      raise if @message.blank?
-
-      after_message_persisted(@message)
+      handle_duplicate_message_conflict
     ensure
       dedup_lock.release!
     end
+  end
+
+  def handle_duplicate_message_conflict
+    message = messages_data.first
+    @message = find_message_by_source_id(message[:id])
+    raise if @message.blank?
+    return if unsupported_whatsapp_message?(message)
+    return if hydrate_recoverable_placeholder(@message, message)
+
+    upgrade_history_media_placeholder if history_media_placeholder?(@message) && media_follow_up?
+    after_message_persisted(@message)
   end
 
   def process_new_message
@@ -123,8 +142,11 @@ class Whatsapp::IncomingMessageBaseService
   def create_contact_messages(message)
     contacts = Array(message['contacts'])
     contacts.each_with_index do |contact, index|
+      card_source_id = contact_message_source_id(message, index, contacts.size)
+      next if inbox.messages.exists?(source_id: card_source_id)
+
       contact_message = contact.to_h.with_indifferent_access.merge(timestamp: message[:timestamp])
-      create_message(contact_message, source_id: contact_message_source_id(message, index, contacts.size))
+      create_message(contact_message, source_id: card_source_id)
       attach_contact(contact)
       @message.save!
       after_message_persisted(@message)
@@ -234,13 +256,17 @@ class Whatsapp::IncomingMessageBaseService
   end
 
   def process_concurrently_created_message?
-    source_id = messages_data.first[:id].to_s
+    message = messages_data.first
+    source_id = message[:id].to_s
     return false if source_id.blank?
 
-    existing = inbox.messages.find_by(source_id: source_id)
+    existing = lookup_message_by_source_id(source_id)
     return false if existing.blank?
 
     @message = existing
+    return true if unsupported_whatsapp_message?(message)
+    return true if hydrate_recoverable_placeholder(@message, message)
+
     upgrade_history_media_placeholder if history_media_placeholder?(@message) && media_follow_up?
     after_message_persisted(@message)
     true
@@ -284,11 +310,13 @@ class Whatsapp::IncomingMessageBaseService
     attachment_payload[key] || attachment_payload[key.to_s]
   end
 
-  def attach_location
+  def attach_location(target = @message)
     location = messages_data.first['location']
+    return if location.blank?
+
     location_name = location['name'] ? "#{location['name']}, #{location['address']}" : ''
-    @message.attachments.new(
-      account_id: @message.account_id,
+    target.attachments.new(
+      account_id: target.account_id,
       file_type: file_content_type(message_type),
       coordinates_lat: location['latitude'],
       coordinates_long: location['longitude'],
@@ -336,7 +364,7 @@ class Whatsapp::IncomingMessageBaseService
     "#{base_source_id}:contact:#{index}"
   end
 
-  def attach_contact(contact)
+  def attach_contact(contact, target = @message)
     phones = contact[:phones]
     phones = [{ phone: 'Phone number is not available' }] if phones.blank?
 
@@ -347,8 +375,8 @@ class Whatsapp::IncomingMessageBaseService
     }.compact
 
     phones.each do |phone|
-      @message.attachments.new(
-        account_id: @message.account_id,
+      target.attachments.new(
+        account_id: target.account_id,
         file_type: file_content_type(message_type),
         fallback_title: phone[:phone].to_s,
         meta: contact_meta
