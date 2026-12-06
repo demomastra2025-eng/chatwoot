@@ -719,7 +719,7 @@ RSpec.describe Whatsapp::CoexistenceHistoryService do
       described_class.new(channel: channel, value: contacts_value).perform
     end.to change(Message, :count).by(2)
 
-    source_ids = %w[wamid.history-contacts-1:contact:0 wamid.history-contacts-1:contact:1]
+    source_ids = %w[wamid.history-contacts-1 wamid.history-contacts-1:contact:1]
     imported_messages = channel.inbox.messages.where(source_id: source_ids)
     expect(imported_messages.count).to eq(2)
     expect(imported_messages.map(&:content_attributes)).to all(include('whatsapp_history_import' => true))

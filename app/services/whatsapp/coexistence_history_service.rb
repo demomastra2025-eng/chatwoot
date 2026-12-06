@@ -198,6 +198,12 @@ class Whatsapp::CoexistenceHistoryService
     imported_messages = Message.where(inbox_id: @channel.inbox.id, source_id: source_ids).to_a
     return imported_messages if imported_messages.size == source_ids.size
 
+    if source_ids.size > 1
+      legacy_ids = ["#{message[:id]}:contact:0", *source_ids.drop(1)]
+      imported_messages = Message.where(inbox_id: @channel.inbox.id, source_id: legacy_ids).to_a
+      return imported_messages if imported_messages.size == legacy_ids.size
+    end
+
     raise ActiveRecord::RecordNotFound, "Couldn't find all imported WhatsApp history messages"
   end
 
@@ -205,7 +211,7 @@ class Whatsapp::CoexistenceHistoryService
     contacts_count = Array(message[:contacts]).size
     return [message[:id].to_s] unless message[:type].to_s == 'contacts' && contacts_count > 1
 
-    Array.new(contacts_count) { |index| "#{message[:id]}:contact:#{index}" }
+    Array.new(contacts_count) { |index| index.zero? ? message[:id].to_s : "#{message[:id]}:contact:#{index}" }
   end
 
   def business_phone_numbers = [@value.dig(:metadata, :display_phone_number), @channel.phone_number].compact_blank

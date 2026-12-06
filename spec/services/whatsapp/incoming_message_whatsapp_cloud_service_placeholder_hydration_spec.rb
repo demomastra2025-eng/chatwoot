@@ -216,7 +216,7 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
       ingest(unsupported_payload(source_id: 'wamid.mc2', timestamp: '1700000005'))
       ingest(webhook_params(id: 'wamid.mc2', type: 'contacts', timestamp: '1700000003', contacts: contacts_list))
       mc2_msgs = inbox.messages.where("source_id LIKE 'wamid.mc2%'").order(:id)
-      expect(mc2_msgs.pluck(:source_id, :content)).to eq([['wamid.mc2:contact:0', 'Alice'], ['wamid.mc2:contact:1', 'Bob']])
+      expect(mc2_msgs.pluck(:source_id, :content)).to eq([['wamid.mc2', 'Alice'], ['wamid.mc2:contact:1', 'Bob']])
     end
   end
 
@@ -333,6 +333,156 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
       expect(enqueued_async_events).to eq([[Events::Types::MESSAGE_CREATED, placeholder.id]])
       expect(Reminders::IncomingReplyCancellationService.customer_incoming_message?(placeholder.reload)).to be(true)
     end
+
+    it 'removes orphan file from DiskService when upload writes bytes and then raises IOError (M3)' do
+      ingest(unsupported_payload(source_id: 'wamid.disk-orphan'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.disk-orphan')
+      payload = webhook_params(id: 'wamid.disk-orphan', type: 'image', timestamp: '1700000004',
+                               image: { id: 'img-disk', mime_type: 'image/jpeg', caption: 'Disk retry' })
+      prepared = prepared_media_double(media_id: 'img-disk', content: 'real-disk-bytes', filename: 'd.jpg', content_type: 'image/jpeg')
+
+      written_key = nil
+      allow(ActiveStorage::Blob.service).to receive(:upload).and_wrap_original do |orig, key, io, **opts|
+        orig.call(key, io, **opts)
+        written_key = key
+        expect(ActiveStorage::Blob.service.exist?(key)).to be(true)
+        raise IOError, 'post-write disk failure'
+      end
+
+      expect { ingest(payload, prepared_attachment: prepared) }.to raise_error(IOError, 'post-write disk failure')
+      expect(written_key).to be_present
+      expect(ActiveStorage::Blob.service.exist?(written_key)).to be(false)
+      expect(placeholder.reload.whatsapp_recoverable_placeholder?).to be(true)
+      expect(placeholder.attachments.count).to eq(0)
+    end
+
+    it 'emits one Dashboard message.updated for Flow hydration and preserves last_activity_at for Flow note and extra contact cards (M4)' do
+      updates = []
+      allow(Rails.configuration.dispatcher).to receive(:dispatch).and_wrap_original do |orig, event_name, ts, data|
+        if event_name == Events::Types::MESSAGE_UPDATED
+          updates << [data[:message].id, data[:message].content, data[:message].content_attributes['whatsapp_flow_intake']]
+        end
+        orig.call(event_name, ts, data)
+      end
+
+      ingest(unsupported_payload(source_id: 'wamid.flow-m4', timestamp: '1700000000'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.flow-m4')
+      initial_activity = placeholder.conversation.reload.last_activity_at
+
+      ingest(
+        webhook_params(
+          id: 'wamid.flow-m4', type: 'interactive', timestamp: '1700000006',
+          interactive: {
+            type: 'nfm_reply',
+            nfm_reply: {
+              name: 'flow', body: 'Sent',
+              response_json: { onelink_flow_kind: 'clinic_intake', request_type: 'appointment', client_full_name: 'Dana', details: 'AM' }.to_json
+            }
+          }
+        )
+      )
+
+      flow_updates = updates.select { |msg_id, _, _| msg_id == placeholder.id }
+      expect(flow_updates.size).to eq(1)
+      expect(flow_updates.first[1]).to include('Dana')
+      expect(flow_updates.first[2]).to include('status' => 'received')
+      expect(placeholder.conversation.reload.last_activity_at.to_i).to eq(initial_activity.to_i)
+
+      ingest(unsupported_payload(source_id: 'wamid.mc-m4', timestamp: '1700000000'))
+      mc_conv = inbox.messages.find_by!(source_id: 'wamid.mc-m4').conversation
+      mc_activity = mc_conv.reload.last_activity_at
+      contacts = [
+        { name: { formatted_name: 'First' }, phones: [{ phone: '+77010000101' }] },
+        { name: { formatted_name: 'Second' }, phones: [{ phone: '+77010000102' }] }
+      ]
+      ingest(webhook_params(id: 'wamid.mc-m4', type: 'contacts', timestamp: '1700000010', contacts: contacts))
+      expect(mc_conv.reload.last_activity_at.to_i).to eq(mc_activity.to_i)
+    end
+
+    it 'skips InboundResponseProcessor on late 131060 against an unprocessed Flow message but allows real Flow retry (M6)' do
+      ingest(webhook_params(id: 'wamid.flow-seed', type: 'text', timestamp: '1700000001', text: { body: 'Seed' }))
+      seed = inbox.messages.find_by!(source_id: 'wamid.flow-seed')
+      flow_msg = create(
+        :message,
+        account: account, inbox: inbox, conversation: seed.conversation, message_type: :incoming, sender: seed.sender,
+        source_id: 'wamid.flow-m6', content: 'Sent',
+        content_attributes: {
+          whatsapp_flow_response: {
+            name: 'flow', body: 'Sent',
+            response: { onelink_flow_kind: 'clinic_intake', request_type: 'appointment', client_full_name: 'Unprocessed', details: 'Slot' }
+          }
+        }
+      )
+
+      ingest(unsupported_payload(source_id: 'wamid.flow-m6', timestamp: '1700000005'))
+      expect(flow_msg.reload.content).to eq('Sent')
+      expect(flow_msg.content_attributes['whatsapp_flow_intake']).to be_nil
+
+      ingest(
+        webhook_params(
+          id: 'wamid.flow-m6', type: 'interactive', timestamp: '1700000006',
+          interactive: {
+            type: 'nfm_reply',
+            nfm_reply: {
+              name: 'flow', body: 'Sent',
+              response_json: {
+                onelink_flow_kind: 'clinic_intake', request_type: 'appointment', client_full_name: 'Unprocessed', details: 'Slot'
+              }.to_json
+            }
+          }
+        )
+      )
+      expect(flow_msg.reload.content_attributes.dig('whatsapp_flow_intake', 'status')).to eq('received')
+    end
+
+    it 'suppresses conversation_created automation on placeholder-only conversation and fires once on hydration (M7)' do
+      create(
+        :automation_rule,
+        account: account,
+        event_name: 'conversation_created',
+        conditions: [{ attribute_key: 'inbox_id', filter_operator: 'equal_to', values: [inbox.id], query_operator: nil }],
+        actions: [{ action_name: 'add_private_note', action_params: ['Automated welcome note'] }]
+      )
+      async_conv_created = []
+      allow(Rails.configuration.dispatcher.async_dispatcher).to receive(:dispatch) do |event_name, _ts, data|
+        async_conv_created << data[:conversation].id if event_name == Events::Types::CONVERSATION_CREATED
+      end
+
+      ingest(unsupported_payload(source_id: 'wamid.m7-1', timestamp: '1700000000'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.m7-1')
+      conv = placeholder.conversation
+      expect(async_conv_created).to be_empty
+
+      AutomationRuleListener.instance.conversation_created(Events::Base.new('conversation.created', Time.zone.now, conversation: conv))
+      expect(conv.messages.where(private: true, content: 'Automated welcome note').count).to eq(0)
+
+      ingest(webhook_params(id: 'wamid.m7-1', type: 'text', timestamp: '1700000002', text: { body: 'Real hello' }))
+      expect(async_conv_created).to eq([conv.id])
+
+      AutomationRuleListener.instance.conversation_created(Events::Base.new('conversation.created', Time.zone.now, conversation: conv.reload))
+      expect(conv.messages.where(private: true, content: 'Automated welcome note').count).to eq(1)
+
+      ingest(unsupported_payload(source_id: 'wamid.m7-2', timestamp: '1700000005'))
+      ingest(webhook_params(id: 'wamid.m7-2', type: 'text', timestamp: '1700000006', text: { body: 'Second msg' }))
+      expect(async_conv_created).to eq([conv.id])
+    end
+
+    it 'preserves backwards-compatible dedup for legacy :contact:0 rows (M2)' do
+      ingest(webhook_params(id: 'wamid.leg-seed', type: 'text', timestamp: '1700000001', text: { body: 'Seed' }))
+      seed = inbox.messages.find_by!(source_id: 'wamid.leg-seed')
+      create(:message, account: account, inbox: inbox, conversation: seed.conversation, message_type: :incoming,
+                       sender: seed.sender, source_id: 'wamid.legacy-mc:contact:0', content: 'Legacy Alice')
+      create(:message, account: account, inbox: inbox, conversation: seed.conversation, message_type: :incoming,
+                       sender: seed.sender, source_id: 'wamid.legacy-mc:contact:1', content: 'Legacy Bob')
+
+      contacts = [
+        { name: { formatted_name: 'Legacy Alice' }, phones: [{ phone: '+77010000201' }] },
+        { name: { formatted_name: 'Legacy Bob' }, phones: [{ phone: '+77010000202' }] }
+      ]
+      ingest(unsupported_payload(source_id: 'wamid.legacy-mc', timestamp: '1700000005'))
+      ingest(webhook_params(id: 'wamid.legacy-mc', type: 'contacts', timestamp: '1700000006', contacts: contacts))
+      expect(inbox.messages.where("source_id LIKE 'wamid.legacy-mc%'").count).to eq(2)
+    end
   end
 
   describe 'PostgreSQL multi-threaded concurrency' do
@@ -425,6 +575,121 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
       threads.each(&:join)
 
       expect(seed.conversation.messages.where(message_type: :activity, private: true).count).to eq(1)
+    end
+
+    it 'aborts hydration when contact is blocked while waiting for placeholder row lock (H1)' do
+      ingest(unsupported_payload(source_id: 'wamid.pg-h1'))
+      placeholder = inbox.messages.find_by!(source_id: 'wamid.pg-h1')
+      contact = placeholder.sender
+      payload = webhook_params(id: 'wamid.pg-h1', type: 'text', timestamp: '1700000005', text: { body: 'Blocked while waiting' })
+
+      lock_held = Queue.new
+      t1_ready = Queue.new
+      blocker = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          Message.find(placeholder.id).with_lock do
+            lock_held << :locked
+            t1_ready.pop
+            sleep 0.15
+            Contact.find(contact.id).update!(blocked: true)
+          end
+        end
+      end
+
+      lock_held.pop
+      hydrator = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          svc = described_class.new(inbox: inbox, params: payload)
+          allow(svc).to receive(:placeholder_hydratable?).and_wrap_original do |orig, *args|
+            res = orig.call(*args)
+            t1_ready << :waiting
+            res
+          end
+          svc.perform
+        end
+      end
+
+      [blocker, hydrator].each(&:join)
+      expect(placeholder.reload.whatsapp_recoverable_placeholder?).to be(true)
+      expect(placeholder.content).not_to eq('Blocked while waiting')
+    end
+
+    it 'converges concurrent 2-card contacts and 131060 race to 2 cards with 0 stray placeholders (M2)' do
+      contacts = [
+        { name: { formatted_name: 'Race Alice' }, phones: [{ phone: '+77010000301' }] },
+        { name: { formatted_name: 'Race Bob' }, phones: [{ phone: '+77010000302' }] }
+      ]
+      contacts_payload = webhook_params(id: 'wamid.pg-mc-race', type: 'contacts', timestamp: '1700000003', contacts: contacts)
+      placeholder_payload = unsupported_payload(source_id: 'wamid.pg-mc-race', timestamp: '1700000001')
+
+      paused = Queue.new
+      resume = Queue.new
+      contacts_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          svc = described_class.new(inbox: inbox, params: contacts_payload)
+          allow(svc).to receive(:process_concurrently_created_message?) do
+            paused << :paused
+            resume.pop
+            false
+          end
+          svc.perform
+        end
+      end
+
+      paused.pop
+      described_class.new(inbox: inbox, params: placeholder_payload).perform
+      resume << :go
+      contacts_thread.join
+
+      rows = inbox.messages.where("source_id LIKE 'wamid.pg-mc-race%'").order(:id)
+      expect(rows.pluck(:source_id, :content)).to eq([['wamid.pg-mc-race', 'Race Alice'], ['wamid.pg-mc-race:contact:1', 'Race Bob']])
+      expect(rows.any?(&:whatsapp_recoverable_placeholder?)).to be(false)
+    end
+
+    it 'invokes Confirmations::InboundTextResolver strictly once on PostgreSQL RecordNotUnique photo race (M5)' do
+      ingest(webhook_params(id: 'wamid.pg-m5-seed', type: 'text', timestamp: '1700000001', text: { body: 'Seed' }))
+      allow(Whatsapp::MessageDedupLock).to receive(:new).and_return(
+        instance_double(Whatsapp::MessageDedupLock, acquire!: true, release!: true)
+      )
+      confirm_calls = 0
+      mutex = Mutex.new
+      allow(Confirmations::InboundTextResolver).to receive(:new).and_wrap_original do |orig, **kwargs|
+        resolver = orig.call(**kwargs)
+        allow(resolver).to receive(:perform).and_wrap_original do |perf|
+          mutex.synchronize { confirm_calls += 1 }
+          perf.call
+        end
+        resolver
+      end
+
+      payload = webhook_params(id: 'wamid.pg-m5-photo', type: 'image', timestamp: '1700000004',
+                               image: { id: 'img-m5', mime_type: 'image/jpeg', caption: 'Да' })
+      barrier = Queue.new
+      threads = Array.new(2) do
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            prepared = prepared_media_double(media_id: 'img-m5', content: 'photo-bytes', filename: 'p.jpg', content_type: 'image/jpeg')
+            svc = described_class.new(inbox: inbox, params: payload.deep_dup, prepared_attachment: prepared)
+            first_lookup_skipped = false
+            allow(svc).to receive(:find_message_by_source_id).and_wrap_original do |orig, sid|
+              if first_lookup_skipped
+                orig.call(sid)
+              else
+                first_lookup_skipped = true
+                nil
+              end
+            end
+            allow(svc).to receive(:process_concurrently_created_message?).and_return(false)
+            barrier.pop
+            svc.perform
+          end
+        end
+      end
+      2.times { barrier << :go }
+      threads.each(&:join)
+
+      expect(inbox.messages.where(source_id: 'wamid.pg-m5-photo').count).to eq(1)
+      expect(confirm_calls).to eq(1)
     end
   end
 end

@@ -87,14 +87,18 @@ class Whatsapp::CoexistenceDeadHistoryRecoveryJob < MutexApplicationJob
     return true if %w[edit reaction revoke].include?(message[:type].to_s)
 
     source_ids = expected_source_ids(message)
-    Message.where(inbox_id: channel.inbox.id, source_id: source_ids).count == source_ids.size
+    return true if Message.where(inbox_id: channel.inbox.id, source_id: source_ids).count == source_ids.size
+    return false unless source_ids.size > 1
+
+    legacy_ids = ["#{message_id}:contact:0", *source_ids.drop(1)]
+    Message.where(inbox_id: channel.inbox.id, source_id: legacy_ids).count == legacy_ids.size
   end
 
   def expected_source_ids(message)
     contacts_count = Array(message[:contacts]).size
     return [message[:id].to_s] unless message[:type].to_s == 'contacts' && contacts_count > 1
 
-    Array.new(contacts_count) { |index| "#{message[:id]}:contact:#{index}" }
+    Array.new(contacts_count) { |index| index.zero? ? message[:id].to_s : "#{message[:id]}:contact:#{index}" }
   end
 
   def matching_dead_job(channel)

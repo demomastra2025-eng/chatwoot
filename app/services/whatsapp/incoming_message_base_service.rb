@@ -88,6 +88,7 @@ class Whatsapp::IncomingMessageBaseService
     return if hydrate_recoverable_placeholder(@message, message)
 
     upgrade_history_media_placeholder if history_media_placeholder?(@message) && media_follow_up?
+    @message_persisted_for_downstream = false
     after_message_persisted(@message)
   end
 
@@ -140,15 +141,19 @@ class Whatsapp::IncomingMessageBaseService
   end
 
   def create_contact_messages(message)
+    existing = lookup_message_by_source_id(message[:id])
+    return if existing && hydrate_recoverable_placeholder(existing, message)
+
     contacts = Array(message['contacts'])
     contacts.each_with_index do |contact, index|
       card_source_id = contact_message_source_id(message, index, contacts.size)
-      next if inbox.messages.exists?(source_id: card_source_id)
+      next if index.zero? ? existing.present? : inbox.messages.exists?(source_id: card_source_id)
 
       contact_message = contact.to_h.with_indifferent_access.merge(timestamp: message[:timestamp])
       create_message(contact_message, source_id: card_source_id)
       attach_contact(contact)
       @message.save!
+      @message_persisted_for_downstream = true
       after_message_persisted(@message)
     end
   end
@@ -160,6 +165,7 @@ class Whatsapp::IncomingMessageBaseService
     return if process_concurrently_created_message?
 
     @message.save!
+    @message_persisted_for_downstream = true
     after_message_persisted(@message)
   end
 
@@ -268,6 +274,7 @@ class Whatsapp::IncomingMessageBaseService
     return true if hydrate_recoverable_placeholder(@message, message)
 
     upgrade_history_media_placeholder if history_media_placeholder?(@message) && media_follow_up?
+    @message_persisted_for_downstream = false
     after_message_persisted(@message)
     true
   end
@@ -357,9 +364,9 @@ class Whatsapp::IncomingMessageBaseService
     normalized
   end
 
-  def contact_message_source_id(message, index, contacts_count)
+  def contact_message_source_id(message, index, _contacts_count = nil)
     base_source_id = message[:id].to_s
-    return base_source_id if contacts_count <= 1
+    return base_source_id if index.zero?
 
     "#{base_source_id}:contact:#{index}"
   end

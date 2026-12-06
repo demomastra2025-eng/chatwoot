@@ -153,6 +153,7 @@ class Whatsapp::Flows::InboundResponseProcessor # rubocop:disable Metrics/ClassL
       inbox: inbox,
       message_type: :activity,
       private: true,
+      preserve_conversation_activity: message.content_attributes.to_h['whatsapp_recovered_from_unavailable'] == true,
       content: "📋 Заполнена форма пациента (WhatsApp Flow):\n#{summary_parts.join("\n")}"
     )
   rescue StandardError => e

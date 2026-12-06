@@ -4,6 +4,8 @@ class AutomationRuleListener < BaseListener
   end
 
   def conversation_created(event)
+    return if event.data[:conversation]&.whatsapp_recoverable_placeholder_only?
+
     process_conversation_event(event, 'conversation_created')
   end
 

@@ -361,7 +361,7 @@ class Message < ApplicationRecord
   attr_accessor :skip_runtime_events, :skip_send_reply, :preserve_initial_pending_status, :track_reply_enqueue
   # Transient flag for an activity message about something that is not a change of the conversation (a label of the
   # person): it moves the last activity of the conversation but not its updated_at, see set_conversation_activity.
-  attr_accessor :preserve_conversation_updated_at
+  attr_accessor :preserve_conversation_updated_at, :preserve_conversation_activity, :defer_update_event
 
   enum message_type: { incoming: 0, outgoing: 1, activity: 2, template: 3 }
   enum content_type: {
@@ -519,8 +519,18 @@ class Message < ApplicationRecord
       'whatsapp_recovered_at' => Time.current.iso8601(6),
       'whatsapp_recovered_error_code' => existing['whatsapp_error_code']
     }.compact
+    @deferred_whatsapp_conversation_created = conversation&.whatsapp_recoverable_placeholder_only?
     @whatsapp_hydrated_from_placeholder = true
     assign_attributes(content: content, content_attributes: merged.merge(recovery))
+  end
+
+  def defer_next_update_event!
+    self.defer_update_event = true
+    @update_event_dispatched = false
+  end
+
+  def update_event_dispatched?
+    @update_event_dispatched == true
   end
 
   def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET)
@@ -1334,21 +1344,32 @@ class Message < ApplicationRecord
   end
 
   def dispatch_update_event
+    if defer_update_event
+      self.defer_update_event = false
+      return
+    end
     return if runtime_events_suppressed?
     # ref: https://github.com/rails/rails/issues/44500
     # we want to skip the update event if the message is not updated
     return if previous_changes.blank?
 
+    @update_event_dispatched = true
     send_update_event
   end
 
   def execute_whatsapp_hydration_callbacks
     return unless @whatsapp_hydrated_from_placeholder
 
+    trigger_conversation_created = @deferred_whatsapp_conversation_created
     @whatsapp_hydrated_from_placeholder = false
+    @deferred_whatsapp_conversation_created = false
     refresh_contact_language_stats
     return if runtime_events_suppressed?
 
+    if trigger_conversation_created
+      Rails.configuration.dispatcher.async_dispatcher.dispatch(CONVERSATION_CREATED, Time.zone.now, conversation: conversation,
+                                                                                                    performed_by: Current.executed_by)
+    end
     Rails.configuration.dispatcher.async_dispatcher.dispatch(MESSAGE_CREATED, Time.zone.now, message: self, performed_by: Current.executed_by)
     execute_message_template_hooks
     enqueue_smart_auto_tagging
@@ -1356,6 +1377,8 @@ class Message < ApplicationRecord
 
   def clear_whatsapp_hydration_flag
     @whatsapp_hydrated_from_placeholder = false
+    @deferred_whatsapp_conversation_created = false
+    self.defer_update_event = false
   end
 
   def whatsapp_unavailable_placeholder_attributes?(attrs)
@@ -1747,7 +1770,7 @@ class Message < ApplicationRecord
   end
 
   def set_conversation_activity
-    return if undated_imported_history_message?
+    return if undated_imported_history_message? || preserve_conversation_activity
 
     activity_time = created_at || Time.current
     current_activity = conversation[:last_activity_at]

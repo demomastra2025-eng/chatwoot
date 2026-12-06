@@ -26,6 +26,7 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     super
     process_inbound_flow_response
   ensure
+    flush_deferred_hydration_update_event
     @fallback_prepared_attachment&.close
   end
 
@@ -67,7 +68,7 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
 
   def after_message_persisted(message)
     super
-    return if Current.suppress_runtime_events || outgoing_echo || message.blank? || !message.incoming? || message.whatsapp_recoverable_placeholder?
+    return unless resolve_confirmation_reply?(message)
 
     Confirmations::WhatsappReplyResolver.new(
       account: inbox.account,
@@ -76,6 +77,11 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     ).perform
   rescue StandardError => e
     Rails.logger.warn("[WhatsApp Cloud] Confirmation reply resolution failed: #{e.class}: #{e.message}")
+  end
+
+  def resolve_confirmation_reply?(message)
+    @message_persisted_for_downstream && !Current.suppress_runtime_events && !outgoing_echo &&
+      message&.incoming? && !message.whatsapp_recoverable_placeholder?
   end
 
   def process_inbound_flow_response
@@ -88,8 +94,30 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
 
   def skip_inbound_flow_processing?
     return true if @history_import || Current.suppress_runtime_events || outgoing_echo
+    return true unless incoming_flow_response_payload?
 
     @message.blank? || !@message.incoming? || Message.attributes_hash(@message.content_attributes)['whatsapp_flow_response'].blank?
+  end
+
+  def incoming_flow_response_payload?(message = messages_data&.first)
+    message.is_a?(Hash) && message[:type].to_s == 'interactive' &&
+      (message.dig(:interactive, :type).to_s == 'nfm_reply' || message.dig(:interactive, :nfm_reply).present?)
+  end
+
+  def defer_hydration_update_if_needed(placeholder, message)
+    return if @history_import || Current.suppress_runtime_events || outgoing_echo || !incoming_flow_response_payload?(message)
+    return if Message.attributes_hash(placeholder.content_attributes)['whatsapp_flow_response'].blank?
+
+    (@deferred_hydration_update_message = placeholder).defer_next_update_event!
+  end
+
+  def flush_deferred_hydration_update_event
+    msg = @deferred_hydration_update_message
+    @deferred_hydration_update_message = nil
+    return if msg.blank? || msg.update_event_dispatched? || Current.suppress_runtime_events || msg.skip_runtime_events
+
+    attrs = Message.attributes_hash(Message.where(id: msg.id).pick(:content_attributes))
+    msg.send_update_event unless attrs['whatsapp_flow_booking'].present? || attrs['whatsapp_flow_intake'].present?
   end
 
   def processed_params
