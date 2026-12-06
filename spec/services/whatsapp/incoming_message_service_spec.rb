@@ -488,7 +488,7 @@ describe Whatsapp::IncomingMessageService do
         expect(Contact.all.first.name).to eq('Kedar')
         expect(whatsapp_channel.inbox.conversations.count).not_to eq(0)
 
-        m1 = whatsapp_channel.inbox.messages.find_by!(source_id: 'wamid.SDFADSf23sfasdafasdfa')
+        m1 = whatsapp_channel.inbox.messages.find_by!(source_id: 'wamid.SDFADSf23sfasdafasdfa:contact:0')
         expect(m1.content).to eq('Apple Inc.')
         expect(m1.created_at.to_i).to eq(1_675_823_265)
         expect(m1.content_attributes['external_created_at']).to eq(Time.zone.at(1_675_823_265).iso8601)

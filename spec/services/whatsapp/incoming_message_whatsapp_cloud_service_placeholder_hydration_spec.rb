@@ -927,5 +927,83 @@ RSpec.describe Whatsapp::IncomingMessageWhatsappCloudService do
       expect(reminder.reload.scheduled_at.to_i).to eq((hydrated.created_at + 3600).to_i)
       expect(reminder.scheduled_at.to_i).to be > original_scheduled_at.to_i
     end
+
+    it 'uses base source_id for card 0 only on Cloud while base service keeps :contact:0 (R3-L1)' do
+      msg = { id: 'wamid.r3-l1' }.with_indifferent_access
+      cloud_service = described_class.new(inbox: inbox, params: {})
+      base_service = Whatsapp::IncomingMessageBaseService.new(inbox: inbox, params: {})
+
+      expect(cloud_service.send(:contact_message_source_id, msg, 0, 2)).to eq('wamid.r3-l1')
+      expect(cloud_service.send(:contact_message_source_id, msg, 1, 2)).to eq('wamid.r3-l1:contact:1')
+      expect(base_service.send(:contact_message_source_id, msg, 0, 2)).to eq('wamid.r3-l1:contact:0')
+      expect(base_service.send(:contact_message_source_id, msg, 1, 2)).to eq('wamid.r3-l1:contact:1')
+    end
+
+    it 'runs queued conversation_created automation for an earlier empty conversation even after 131060 arrives (R3-M1)' do
+      create(
+        :automation_rule,
+        account: account,
+        event_name: 'conversation_created',
+        conditions: [{ attribute_key: 'inbox_id', filter_operator: 'equal_to', values: [inbox.id], query_operator: nil }],
+        actions: [{ action_name: 'add_private_note', action_params: ['Empty conv welcome'] }]
+      )
+      wa_id = '77015559901'
+      contact = create(:contact, account: account, phone_number: "+#{wa_id}")
+      ci = create(:contact_inbox, inbox: inbox, contact: contact, source_id: wa_id)
+      conv = create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: ci)
+      expect(conv.reload.whatsapp_deferred_conversation_created?).to be(false)
+
+      ph_params = {
+        phone_number: whatsapp_channel.phone_number,
+        object: 'whatsapp_business_account',
+        entry: [{ changes: [{ value: {
+          contacts: [{ profile: { name: 'Queued' }, wa_id: wa_id }],
+          messages: [{ id: 'wamid.r3-m1', from: wa_id, type: 'unsupported', timestamp: '1700000001',
+                       errors: [{ code: 131_060, title: 'Unavailable' }] }]
+        } }] }]
+      }.with_indifferent_access
+      ingest(ph_params)
+      expect(conv.reload.whatsapp_recoverable_placeholder_only?).to be(true)
+      expect(conv.whatsapp_deferred_conversation_created?).to be(false)
+
+      AutomationRuleListener.instance.conversation_created(Events::Base.new('conversation.created', Time.zone.now, conversation: conv.reload))
+      expect(conv.messages.where(private: true, content: 'Empty conv welcome').count).to eq(1)
+
+      real_params = ph_params.deep_dup
+      real_params[:entry][0][:changes][0][:value][:messages] = [
+        { id: 'wamid.r3-m1', from: wa_id, type: 'text', timestamp: '1700000002', text: { body: 'Hydrated' } }
+      ]
+      async_conv_created = []
+      allow(Rails.configuration.dispatcher.async_dispatcher).to receive(:dispatch) do |event_name, _ts, data|
+        async_conv_created << data[:conversation].id if event_name == Events::Types::CONVERSATION_CREATED
+      end
+      ingest(real_params)
+      expect(async_conv_created).to be_empty
+    end
+
+    it 'keeps a pending reminder anchored to 131051 even after 5 consecutive 131060 placeholders (R3-M3)' do
+      base_time = Time.current.change(usec: 0)
+      ingest(webhook_params(id: 'wamid.r3-m3-seed', type: 'text', timestamp: (base_time - 60).to_i.to_s, text: { body: 'Earlier text' }))
+      conv = inbox.messages.find_by!(source_id: 'wamid.r3-m3-seed').conversation
+      ingest(unsupported_payload(source_id: 'wamid.r3-m3-131051', timestamp: base_time.to_i.to_s, code: 131_051,
+                                 title: 'Unsupported message type'))
+      msg_131051 = inbox.messages.find_by!(source_id: 'wamid.r3-m3-131051')
+
+      reminder = create(
+        :reminder, :relative,
+        account: account, conversation: conv, remindable: conv, target_conversation: conv,
+        target_inbox: inbox, target_contact: conv.contact, target_contact_inbox: conv.contact_inbox,
+        relative_anchor: 'conversation.last_incoming_message_at', relative_offset_seconds: 3600,
+        auto_cancel_on_incoming: false
+      )
+      expected_at = (msg_131051.created_at + 3600).to_i
+      expect(reminder.reload.scheduled_at.to_i).to eq(expected_at)
+
+      5.times do |idx|
+        ingest(unsupported_payload(source_id: "wamid.r3-m3-131060-#{idx}", timestamp: (base_time + ((idx + 1) * 15)).to_i.to_s))
+        Reminders::SyncConversationTimingService.new(conversation: conv).perform
+        expect(reminder.reload.scheduled_at.to_i).to eq(expected_at)
+      end
+    end
   end
 end

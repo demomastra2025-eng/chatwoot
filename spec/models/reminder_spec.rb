@@ -1394,5 +1394,32 @@ RSpec.describe Reminder do
       expect { reminder.reload.update!(status: :cancelled, owner: foreign_user) }.to raise_error(ActiveRecord::RecordInvalid)
       expect(reminder.errors[:owner]).to include('must belong to the current account')
     end
+
+    it 'keeps relative last_incoming_message_at anchored on 131051 after 5 consecutive 131060 placeholders' do
+      base_time = Time.current.change(usec: 0)
+      create(:message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming,
+                       content: 'Earlier text', created_at: base_time - 60)
+      msg_131051 = create(
+        :message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming,
+                  content: 'Unsupported', created_at: base_time,
+                  content_attributes: { whatsapp_unavailable_message: true, is_unsupported: true, whatsapp_error_code: '131051' }
+      )
+      5.times do |idx|
+        create(
+          :message, account: account, inbox: inbox, conversation: conversation, message_type: :incoming,
+                    content: 'Unavailable', created_at: base_time + ((idx + 1) * 15),
+                    content_attributes: { whatsapp_unavailable_message: true, is_unsupported: true, whatsapp_error_code: '131060' }
+        )
+      end
+
+      reminder = create(
+        :reminder, :relative,
+        account: account, conversation: conversation, remindable: conversation, target_conversation: conversation,
+        target_inbox: inbox, target_contact: contact, target_contact_inbox: contact_inbox,
+        relative_anchor: 'conversation.last_incoming_message_at', relative_offset_seconds: 1800,
+        auto_cancel_on_incoming: false
+      )
+      expect(reminder.reload.scheduled_at.to_i).to eq((msg_131051.created_at + 1800).to_i)
+    end
   end
 end

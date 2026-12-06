@@ -470,14 +470,35 @@ class Message < ApplicationRecord
   ].freeze
   RECOVERABLE_WHATSAPP_ERROR_CODES = %w[131060].freeze
   PERMANENT_WHATSAPP_UNSUPPORTED_PATTERN = /\b131051\b|message type is not (?:currently )?supported/i
+  PERMANENT_WHATSAPP_UNSUPPORTED_SQL_PATTERN = '\y131051\y|message type is not (?:currently )?supported'.freeze
   STALE_WHATSAPP_PLACEHOLDER_KEYS = %w[
     whatsapp_unavailable_message is_unsupported whatsapp_error_code whatsapp_error_title whatsapp_error_message
   ].freeze
+  WHATSAPP_PLACEHOLDER_STATE_KEYS = %w[
+    edited_at whatsapp_edited_at whatsapp_edit_event_id whatsapp_revoked_at whatsapp_revoke_event_id whatsapp_recovered_at
+  ].freeze
+
   def self.non_placeholder_message_sql(table_alias = table_name)
     content = attributes_json_object_sql('content_attributes', table_alias)
+    quoted_table = connection.quote_table_name(table_alias)
+    "NOT (#{recoverable_whatsapp_placeholder_sql(quoted_table, content)})"
+  end
+
+  def self.recoverable_whatsapp_placeholder_sql(quoted_table, content)
+    codes = RECOVERABLE_WHATSAPP_ERROR_CODES.map { |code| connection.quote(code) }.join(', ')
+    pattern = connection.quote(PERMANENT_WHATSAPP_UNSUPPORTED_SQL_PATTERN)
+    state_clear = WHATSAPP_PLACEHOLDER_STATE_KEYS.map { |key| "COALESCE(BTRIM(#{content} ->> '#{key}'), '') IN ('', 'false')" }.join(' AND ')
     <<~SQL.squish
-      COALESCE(LOWER(#{content} ->> 'whatsapp_unavailable_message'), '') <> 'true'
-      AND COALESCE(LOWER(#{content} ->> 'is_unsupported'), '') <> 'true'
+      #{quoted_table}.message_type = #{message_types.fetch('incoming')} AND COALESCE(#{quoted_table}.private, FALSE) = FALSE
+      AND (COALESCE(LOWER(#{content} ->> 'whatsapp_unavailable_message'), '') = 'true'
+           OR (COALESCE(LOWER(#{content} ->> 'is_unsupported'), '') = 'true' AND COALESCE(#{content} ->> 'whatsapp_message_type', '') = 'unsupported'))
+      AND COALESCE(LOWER(#{content} ->> 'deleted'), '') <> 'true' AND COALESCE(LOWER(#{content} ->> 'external_echo'), '') <> 'true'
+      AND COALESCE(LOWER(#{content} ->> 'edited'), '') <> 'true' AND COALESCE(#{content} ->> 'whatsapp_history_original_type', '') <> 'media_placeholder'
+      AND #{state_clear}
+      AND (CASE WHEN BTRIM(COALESCE(#{content} ->> 'whatsapp_error_code', '')) <> '' THEN BTRIM(#{content} ->> 'whatsapp_error_code') IN (#{codes})
+           ELSE COALESCE(#{content} ->> 'whatsapp_error_title', '') !~* #{pattern}
+                AND COALESCE(#{content} ->> 'whatsapp_error_message', '') !~* #{pattern}
+                AND COALESCE(#{quoted_table}.content, '') !~* #{pattern} END)
     SQL
   end
 
@@ -1409,9 +1430,7 @@ class Message < ApplicationRecord
       truthy_content_attribute?(attrs['external_echo']) ||
       truthy_content_attribute?(attrs['edited']) ||
       attrs['whatsapp_history_original_type'].to_s == 'media_placeholder' ||
-      %w[edited_at whatsapp_edited_at whatsapp_edit_event_id whatsapp_revoked_at whatsapp_revoke_event_id whatsapp_recovered_at].any? do |key|
-        attrs[key].present?
-      end
+      WHATSAPP_PLACEHOLDER_STATE_KEYS.any? { |key| attrs[key].present? }
   end
 
   def permanent_whatsapp_unsupported_text?(attrs)

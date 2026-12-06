@@ -65,6 +65,27 @@ describe AutomationRuleListener do
         listener.conversation_created(event)
         expect(AutomationRules::ActionService).not_to have_received(:new).with(automation_rule, account, conversation)
       end
+
+      it 'does not call AutomationRules::ActionService if conversation has deferred whatsapp_deferred_conversation_created flag' do
+        conversation.additional_attributes = { 'whatsapp_deferred_conversation_created' => true }
+        allow(condition_match).to receive(:present?).and_return(true)
+        listener.conversation_created(event)
+        expect(AutomationRules::ActionService).not_to have_received(:new).with(automation_rule, account, conversation)
+      end
+
+      it 'calls AutomationRules::ActionService for an earlier empty conversation even after a 131060 placeholder arrives' do
+        create(
+          :message,
+          account: account,
+          inbox: conversation.inbox,
+          conversation: conversation,
+          message_type: :incoming,
+          content_attributes: { whatsapp_unavailable_message: true, is_unsupported: true, whatsapp_error_code: '131060' }
+        )
+        allow(condition_match).to receive(:present?).and_return(true)
+        listener.conversation_created(event)
+        expect(AutomationRules::ActionService).to have_received(:new).with(automation_rule, account, conversation)
+      end
     end
   end
 

@@ -349,6 +349,14 @@ class Conversation < ApplicationRecord
 
   DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY = 'whatsapp_deferred_conversation_created'.freeze
 
+  def whatsapp_deferred_conversation_created?
+    additional_attributes.is_a?(Hash) &&
+      ActiveModel::Type::Boolean.new.cast(
+        additional_attributes[DEFERRED_WHATSAPP_CONVERSATION_CREATED_KEY] ||
+          additional_attributes[:whatsapp_deferred_conversation_created]
+      ) == true
+  end
+
   def whatsapp_recoverable_placeholder_only?
     sample = messages.limit(2).to_a
     return false if sample.empty?

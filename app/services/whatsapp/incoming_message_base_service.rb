@@ -145,8 +145,9 @@ class Whatsapp::IncomingMessageBaseService
     return hydrate_recoverable_placeholder(existing, message) if existing&.whatsapp_recoverable_placeholder?
     return unless incoming_contact_admitted?
 
-    Array(message['contacts']).each_with_index do |contact, index|
-      card_source_id = contact_message_source_id(message, index)
+    contacts = Array(message['contacts'])
+    contacts.each_with_index do |contact, index|
+      card_source_id = contact_message_source_id(message, index, contacts.size)
       next if contact_card_exists?(existing, index, card_source_id)
 
       persist_contact_card(message, contact, card_source_id)
@@ -376,9 +377,9 @@ class Whatsapp::IncomingMessageBaseService
     normalized
   end
 
-  def contact_message_source_id(message, index, _contacts_count = nil)
+  def contact_message_source_id(message, index, contacts_count)
     base_source_id = message[:id].to_s
-    return base_source_id if index.zero?
+    return base_source_id if contacts_count <= 1
 
     "#{base_source_id}:contact:#{index}"
   end

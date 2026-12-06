@@ -128,6 +128,10 @@ class Whatsapp::IncomingMessageWhatsappCloudService < Whatsapp::IncomingMessageB
     attrs['whatsapp_flow_booking'].blank? && attrs['whatsapp_flow_intake'].blank?
   end
 
+  def contact_message_source_id(message, index, _contacts_count = nil)
+    index.zero? ? message[:id].to_s : "#{message[:id]}:contact:#{index}"
+  end
+
   def processed_params
     @processed_params ||= params[:entry].try(:first).try(:[], 'changes').try(:first).try(:[], 'value')
   end
