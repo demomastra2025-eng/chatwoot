@@ -82,5 +82,88 @@ RSpec.describe 'Contact call API', type: :request do
       expect(contact.reload.owner).to eq(agent)
       expect(historical_task.reload.assignee).to eq(agent)
     end
+
+    it 'starts an outbound call cleanly when the contact has an open reminder with a PENDING WhatsApp template', :aggregate_failures do
+      prior_agent = create(:user, account: account, role: :agent)
+      whatsapp_channel = create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false)
+      whatsapp_channel.update!(
+        message_templates: [
+          {
+            'name' => 'visit_reminder',
+            'status' => 'APPROVED',
+            'category' => 'UTILITY',
+            'language' => 'en',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Your visit is scheduled soon' }]
+          }
+        ]
+      )
+      contact_inbox = create(:contact_inbox, contact: contact, inbox: whatsapp_channel.inbox)
+      whatsapp_conversation = create(
+        :conversation,
+        account: account,
+        inbox: whatsapp_channel.inbox,
+        contact: contact,
+        contact_inbox: contact_inbox,
+        assignee: prior_agent
+      )
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: whatsapp_conversation,
+        owner: prior_agent,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: { 'name' => 'visit_reminder', 'language' => 'en', 'processed_params' => {} }
+      )
+      whatsapp_channel.update!(
+        message_templates: [whatsapp_channel.message_templates.first.merge('status' => 'PENDING')]
+      )
+      voice_inbox.inbox_members.where(user: prior_agent).destroy_all
+
+      post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+           params: { inbox_id: voice_inbox.id },
+           headers: headers,
+           as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(response.parsed_body['call_sid']).to eq(call_sid)
+      expect(contact.reload.owner).to eq(agent)
+      expect(reminder.reload.owner).to eq(agent)
+    end
+
+    it 'starts an outbound call cleanly and isolates corrupted open reminders while syncing valid siblings', :aggregate_failures do
+      prior_agent = create(:user, account: account, role: :agent)
+      prior_conversation = create(:conversation, account: account, contact: contact, assignee: nil)
+      valid_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: prior_conversation,
+        owner: prior_agent,
+        body: 'Valid follow-up',
+        scheduled_at: 2.hours.from_now
+      )
+      corrupted_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: prior_conversation,
+        owner: prior_agent,
+        body: 'Will be corrupted',
+        scheduled_at: 3.hours.from_now
+      )
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted historical reminder failing unrelated validation.
+      corrupted_reminder.update_columns(body: nil)
+      # rubocop:enable Rails/SkipsModelValidations
+
+      post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+           params: { inbox_id: voice_inbox.id },
+           headers: headers,
+           as: :json
+
+      expect(response).to have_http_status(:success)
+      expect(response.parsed_body['call_sid']).to eq(call_sid)
+      expect(contact.reload.owner).to eq(agent)
+      expect(valid_reminder.reload.owner).to eq(agent)
+      expect(corrupted_reminder.reload.owner).to eq(prior_agent)
+    end
   end
 end

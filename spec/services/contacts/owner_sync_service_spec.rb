@@ -137,5 +137,106 @@ RSpec.describe Contacts::OwnerSyncService do
       expect(valid_task.reload.assignee).to eq(owner)
       expect(corrupted_task.reload.assignee).to eq(other_agent)
     end
+
+    it 'syncs open reminders bound to a WhatsApp template that became PENDING' do
+      whatsapp_channel = create(:channel_whatsapp, account: account, sync_templates: false, validate_provider_config: false)
+      whatsapp_channel.update!(
+        message_templates: [
+          {
+            'name' => 'appointment_checkin',
+            'status' => 'APPROVED',
+            'category' => 'UTILITY',
+            'language' => 'en',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Checking in before your visit' }]
+          }
+        ]
+      )
+      contact_inbox = create(:contact_inbox, contact: contact, inbox: whatsapp_channel.inbox)
+      conversation = create(
+        :conversation,
+        account: account,
+        inbox: whatsapp_channel.inbox,
+        contact: contact,
+        contact_inbox: contact_inbox,
+        assignee: other_agent
+      )
+      template_params = { 'name' => 'appointment_checkin', 'language' => 'en', 'processed_params' => {} }
+      pending_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: other_agent,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params,
+        scheduled_at: 2.hours.from_now
+      )
+      draft_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: other_agent,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params,
+        scheduled_at: 4.hours.from_now,
+        status: :draft
+      )
+      whatsapp_channel.update!(
+        message_templates: [whatsapp_channel.message_templates.first.merge('status' => 'PENDING')]
+      )
+
+      expect { contact.update!(owner: owner) }.not_to raise_error
+      expect(pending_reminder.reload.owner).to eq(owner)
+      expect(draft_reminder.reload.owner).to eq(owner)
+    end
+
+    it 'isolates corrupted open reminders via savepoint without aborting owner sync or logging PII' do
+      conversation = create(:conversation, account: account, contact: contact, assignee: other_agent)
+      valid_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: other_agent,
+        body: 'Valid follow-up',
+        scheduled_at: 2.hours.from_now
+      )
+      corrupted_reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: other_agent,
+        body: 'Sensitive message content',
+        scheduled_at: 3.hours.from_now
+      )
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted historical row failing content validation.
+      corrupted_reminder.update_columns(body: nil)
+      # rubocop:enable Rails/SkipsModelValidations
+      allow(Rails.logger).to receive(:warn)
+
+      expect { contact.update!(owner: owner) }.not_to raise_error
+      expect(contact.reload.owner).to eq(owner)
+      expect(valid_reminder.reload.owner).to eq(owner)
+      expect(corrupted_reminder.reload.owner).to eq(other_agent)
+      expect(Rails.logger).to have_received(:warn).with(
+        "[Contacts::OwnerSyncService] Skipped invalid Reminder id=#{corrupted_reminder.id} " \
+        "contact_id=#{contact.id} account_id=#{account.id}: body"
+      )
+    end
+
+    it 'isolates corrupted historical appointments via savepoint so sibling records and reminders still sync' do
+      conversation = create(:conversation, account: account, contact: contact, assignee: other_agent)
+      valid_appointment = create(:scheduling_appointment, account: account, contact: contact, owner: other_agent)
+      corrupted_appointment = create(:scheduling_appointment, account: account, contact: contact, owner: other_agent)
+      reminder = create(:reminder, account: account, touch_conversation: conversation, owner: other_agent)
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted historical appointment failing presence validation.
+      corrupted_appointment.update_columns(client_name: '')
+      # rubocop:enable Rails/SkipsModelValidations
+
+      expect { contact.update!(owner: owner) }.not_to raise_error
+      expect(valid_appointment.reload.owner).to eq(owner)
+      expect(corrupted_appointment.reload.owner).to eq(other_agent)
+      expect(reminder.reload.owner).to eq(owner)
+    end
   end
 end

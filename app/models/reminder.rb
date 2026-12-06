@@ -235,26 +235,26 @@ class Reminder < ApplicationRecord
   validate :validate_json_field_shapes
   validate :validate_content_requirements
   validate :validate_captain_follow_up_requirements
-  validate :validate_delivery_policy
+  validate :validate_delivery_policy, unless: :owner_only_update?
   validate :validate_repeat_requirements
   validate :validate_post_delivery_action
-  validate :validate_response_action
+  validate :validate_response_action, unless: :owner_only_update?
   validate :validate_relative_time_of_day
-  validate :validate_open_duplicate_absence
+  validate :validate_open_duplicate_absence, unless: :owner_only_update?
 
-  before_validation :normalize_json_fields
-  before_validation :preserve_internal_metadata
+  before_validation :normalize_json_fields, unless: :owner_only_update?
+  before_validation :preserve_internal_metadata, unless: :owner_only_update?
   before_validation :stamp_playground_delivery_policy, on: :create
-  before_validation :normalize_text_mode
-  before_validation :sync_account_from_associations
-  before_validation :hydrate_target_defaults
+  before_validation :normalize_text_mode, unless: :owner_only_update?
+  before_validation :sync_account_from_associations, unless: :owner_only_update?
+  before_validation :hydrate_target_defaults, unless: :owner_only_update?
   before_validation :assign_owner_default, on: :create
   before_validation :pick_captain_writer, on: :create
-  before_validation :normalize_repeat_fields
-  before_validation :normalize_relative_time_fields
-  before_validation :materialize_schedule
-  before_validation :assign_default_status
-  before_validation :refresh_fingerprint
+  before_validation :normalize_repeat_fields, unless: :owner_only_update?
+  before_validation :normalize_relative_time_fields, unless: :owner_only_update?
+  before_validation :materialize_schedule, unless: :owner_only_update?
+  before_validation :assign_default_status, unless: :owner_only_update?
+  before_validation :refresh_fingerprint, unless: :owner_only_update?
   before_save :increment_schedule_revision, if: :will_save_change_to_scheduled_at?
   after_create :retain_attachment_blobs
   after_save :reset_route_metadata_write
@@ -1373,6 +1373,10 @@ class Reminder < ApplicationRecord
 
   def delivery_policy_validation_blocked?
     cancelled? || completed? || failed? || route_reassignment_required?
+  end
+
+  def owner_only_update?
+    persisted? && changed_attribute_names_to_save == ['owner_id'] && attachment_changes.blank?
   end
 
   def delivery_policy_content_kind

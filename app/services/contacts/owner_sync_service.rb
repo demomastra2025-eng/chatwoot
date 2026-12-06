@@ -83,7 +83,7 @@ class Contacts::OwnerSyncService
 
   def sync_primary_contact_deals!
     primary_contact_deals_requiring_owner_sync.find_each do |deal|
-      deal.update!(owner_id: owner_id)
+      update_record_owner_isolated!(deal, owner_id: owner_id)
     end
   end
 
@@ -105,14 +105,7 @@ class Contacts::OwnerSyncService
 
   def sync_crm_tasks!
     crm_tasks_requiring_owner_sync.find_each do |task|
-      ApplicationRecord.transaction(requires_new: true) do
-        task.update!(assignee_id: owner_id)
-      end
-    rescue ActiveRecord::RecordInvalid => e
-      Rails.logger.warn(
-        "[Contacts::OwnerSyncService] Skipped invalid historical Crm::Task id=#{task.id} " \
-        "contact_id=#{contact.id} account_id=#{contact.account_id}: #{e.record.errors.attribute_names.join(',')}"
-      )
+      update_record_owner_isolated!(task, assignee_id: owner_id)
     end
   end
 
@@ -133,7 +126,7 @@ class Contacts::OwnerSyncService
 
   def sync_scheduling_appointments!
     scheduling_appointments_requiring_owner_sync.find_each do |appointment|
-      appointment.update!(owner_id: owner_id)
+      update_record_owner_isolated!(appointment, owner_id: owner_id)
     end
   end
 
@@ -144,7 +137,7 @@ class Contacts::OwnerSyncService
 
   def sync_open_reminders!
     open_reminders_requiring_owner_sync.find_each do |reminder|
-      reminder.update!(owner_id: owner_id)
+      update_record_owner_isolated!(reminder, owner_id: owner_id)
     end
   end
 
@@ -161,6 +154,17 @@ class Contacts::OwnerSyncService
     records_with_owner_mismatch(
       contact_reminders.or(target_conversation_reminders).or(conversation_reminders),
       :owner_id
+    )
+  end
+
+  def update_record_owner_isolated!(record, attributes)
+    ApplicationRecord.transaction(requires_new: true) do
+      record.update!(attributes)
+    end
+  rescue ActiveRecord::RecordInvalid => e
+    Rails.logger.warn(
+      "[Contacts::OwnerSyncService] Skipped invalid #{record.class.name} id=#{record.id} " \
+      "contact_id=#{contact.id} account_id=#{contact.account_id}: #{e.record.errors.attribute_names.join(',')}"
     )
   end
 

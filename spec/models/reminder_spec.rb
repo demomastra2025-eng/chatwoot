@@ -1163,4 +1163,116 @@ RSpec.describe Reminder do
       ai_touch(text_mode: :static).send(:pick_captain_writer)
     end
   end
+
+  describe 'owner-only updates' do
+    let(:account) { create(:account) }
+    let(:prior_owner) { create(:user, account: account, role: :agent) }
+    let(:new_owner) { create(:user, account: account, role: :agent) }
+    let(:whatsapp_channel) do
+      create(:channel_whatsapp, account: account, provider: 'whatsapp_cloud', sync_templates: false, validate_provider_config: false).tap do |channel|
+        channel.update!(
+          message_templates: [
+            {
+              'name' => 'visit_followup',
+              'status' => 'APPROVED',
+              'category' => 'UTILITY',
+              'language' => 'en',
+              'components' => [
+                { 'type' => 'BODY', 'text' => 'Reminder for your visit' },
+                { 'type' => 'BUTTONS', 'buttons' => [{ 'type' => 'QUICK_REPLY', 'text' => 'Confirm' }] }
+              ]
+            }
+          ]
+        )
+      end
+    end
+    let(:contact) { create(:contact, account: account) }
+    let(:contact_inbox) { create(:contact_inbox, contact: contact, inbox: whatsapp_channel.inbox) }
+    let(:conversation) do
+      create(:conversation, account: account, inbox: whatsapp_channel.inbox, contact: contact, contact_inbox: contact_inbox)
+    end
+    let(:template_params) { { 'name' => 'visit_followup', 'language' => 'en', 'processed_params' => {} } }
+
+    def mark_template_pending!
+      whatsapp_channel.update!(
+        message_templates: [
+          whatsapp_channel.message_templates.first.merge('status' => 'PENDING')
+        ]
+      )
+    end
+
+    it 'allows owner-only updates when the WhatsApp template later becomes PENDING' do
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params
+      )
+      mark_template_pending!
+
+      expect(reminder.reload.update(owner: new_owner)).to be(true)
+      expect(reminder.reload.owner).to eq(new_owner)
+    end
+
+    it 'allows owner-only updates on appointment confirmation reminders when the template becomes PENDING' do
+      appointment = create(:scheduling_appointment, account: account, contact: contact, conversation: conversation)
+      reminder = create(
+        :reminder,
+        account: account,
+        remindable: appointment,
+        conversation: conversation,
+        target_inbox: whatsapp_channel.inbox,
+        target_contact: contact,
+        target_contact_inbox: contact_inbox,
+        target_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params,
+        response_action: Reminder::RESPONSE_ACTION_CONFIRM_APPOINTMENT,
+        response_button_index: 0
+      )
+      mark_template_pending!
+
+      expect(reminder.reload.update(owner: new_owner)).to be(true)
+      expect(reminder.reload.owner).to eq(new_owner)
+    end
+
+    it 'still rejects an owner from another account during owner-only updates' do
+      other_account = create(:account)
+      foreign_owner = create(:user, account: other_account, role: :agent)
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params
+      )
+      mark_template_pending!
+
+      expect(reminder.reload.update(owner: foreign_owner)).to be(false)
+      expect(reminder.errors[:owner]).to include('must belong to the current account')
+    end
+
+    it 'still enforces delivery policy when delivery fields change alongside owner' do
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params
+      )
+      mark_template_pending!
+
+      expect(reminder.reload.update(owner: new_owner, scheduled_at: 3.hours.from_now)).to be(false)
+      expect(reminder.errors[:base]).to include('Approved channel template was not found for the selected inbox/name/language')
+    end
+  end
 end
