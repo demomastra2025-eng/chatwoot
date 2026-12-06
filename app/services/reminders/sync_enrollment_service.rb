@@ -51,23 +51,45 @@ class Reminders::SyncEnrollmentService
       cancelled_reminder = cancel_open_materialized_reminders(enrollment)
       next unless enrollment.active? || enrollment.paused? || cancelled_reminder
 
-      enrollment.cancel!(reason: reason, metadata: { synced_at: Time.current.iso8601 })
+      cancel_enrollment_record(enrollment, reason: reason)
     end
-  rescue ActiveRecord::RecordInvalid => e
-    log_invalid_enrollment(enrollment, e)
   end
 
   def cancel_open_materialized_reminders(enrollment)
     cancelled = false
     enrollment.touch_occurrence_claims.includes(:reminder).find_each do |claim|
-      reminder = claim.reminder
-      next if reminder.blank? || Reminder::OPEN_STATUSES.exclude?(reminder.status)
-
-      reminder.cancel!(reason_for_cancelled_reminder)
-      cancelled ||= reminder.reload.cancelled?
-      claim.update!(status: 'skipped', last_error: reason_for_cancelled_reminder) if reminder.cancelled?
+      cancelled = true if cancel_materialized_claim(enrollment, claim)
     end
     cancelled
+  end
+
+  def cancel_materialized_claim(enrollment, claim)
+    reminder = claim.reminder
+    return false if reminder.blank? || Reminder::OPEN_STATUSES.exclude?(reminder.status)
+
+    cancelled = run_isolated_enrollment_update(enrollment) do
+      reminder.cancel!(reason_for_cancelled_reminder)
+      reminder.reload.cancelled?
+    end
+    return false unless cancelled
+
+    run_isolated_enrollment_update(enrollment) do
+      claim.update!(status: 'skipped', last_error: reason_for_cancelled_reminder)
+    end
+    true
+  end
+
+  def cancel_enrollment_record(enrollment, reason:)
+    run_isolated_enrollment_update(enrollment) do
+      enrollment.cancel!(reason: reason, metadata: { synced_at: Time.current.iso8601 })
+    end
+  end
+
+  def run_isolated_enrollment_update(enrollment, &)
+    ApplicationRecord.transaction(requires_new: true, &)
+  rescue ActiveRecord::RecordInvalid => e
+    log_invalid_enrollment(enrollment, e)
+    false
   end
 
   def reason_for_cancelled_reminder

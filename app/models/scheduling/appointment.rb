@@ -363,7 +363,7 @@ class Scheduling::Appointment < ApplicationRecord
     return if contact.blank? || contact.owner_id == owner_id
     return if owner_id.present? && !account.users.exists?(id: owner_id)
 
-    contact.update!(owner_id: owner_id)
+    contact.sync_owner!(owner_id)
   end
 
   def stamp_crm_appointment_delivery_policy

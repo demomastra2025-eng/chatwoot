@@ -423,7 +423,7 @@ class Conversation < ApplicationRecord
     return if contact_owner_synced?
     return unless contact_owner_sync_allowed?
 
-    contact.update!(owner_id: assignee_id)
+    contact.sync_owner!(assignee_id)
   end
 
   def contact_owner_synced?

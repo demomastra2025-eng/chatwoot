@@ -80,12 +80,14 @@ class Contact < ApplicationRecord
 
   validates :account_id, presence: true
   validates :email, allow_blank: true, uniqueness: { scope: [:account_id], case_sensitive: false },
-                    format: { with: Devise.email_regexp, message: I18n.t('errors.contacts.email.invalid') }
-  validates :identifier, allow_blank: true, uniqueness: { scope: [:account_id] }
+                    format: { with: Devise.email_regexp, message: I18n.t('errors.contacts.email.invalid') },
+                    unless: :owner_sync_update?
+  validates :identifier, allow_blank: true, uniqueness: { scope: [:account_id] }, unless: :owner_sync_update?
   validates :phone_number,
             allow_blank: true, uniqueness: { scope: [:account_id] },
-            format: { with: /\+[1-9]\d{1,14}\z/, message: I18n.t('errors.contacts.phone_number.invalid') }
-  validate :phone_number_not_owned_by_other_contact_phone
+            format: { with: /\+[1-9]\d{1,14}\z/, message: I18n.t('errors.contacts.phone_number.invalid') },
+            unless: :owner_sync_update?
+  validate :phone_number_not_owned_by_other_contact_phone, unless: :owner_sync_update?
   validate :owner_belongs_to_account
 
   belongs_to :account
@@ -111,10 +113,10 @@ class Contact < ApplicationRecord
   has_many :scheduling_appointments, dependent: :nullify, class_name: 'Scheduling::Appointment'
   has_many :patient_scheduling_appointments, dependent: :nullify, class_name: 'Scheduling::Appointment',
                                              foreign_key: :patient_contact_id, inverse_of: :patient_contact
-  before_validation :prepare_contact_attributes, :normalize_phone_number, :lock_phone_identity
-  before_save -> { Contacts::PatientSharedPhonePolicy.apply!(self) }
-  before_save :sync_contact_attributes
-  after_save :sync_contact_phones_from_contact!
+  before_validation :prepare_contact_attributes, :normalize_phone_number, :lock_phone_identity, unless: :owner_sync_update?
+  before_save -> { Contacts::PatientSharedPhonePolicy.apply!(self) }, unless: :owner_sync_update?
+  before_save :sync_contact_attributes, unless: :owner_sync_update?
+  after_save :sync_contact_phones_from_contact!, unless: :owner_sync_saved?
   after_commit :sync_unified_owner, if: :saved_change_to_owner_id?
   after_commit :enqueue_shared_phone_release, on: [:update, :destroy]
   after_create_commit :dispatch_create_event, :ip_lookup
@@ -196,6 +198,12 @@ class Contact < ApplicationRecord
       .where('contacts.created_at < ?', time_period)
       .where.missing(:conversations)
   }
+
+  def sync_owner!(new_owner_id)
+    with_owner_sync_write do
+      update!(owner_id: new_owner_id)
+    end
+  end
 
   def get_source_id(inbox_id)
     contact_inboxes.find_by!(inbox_id: inbox_id).source_id
@@ -813,6 +821,30 @@ class Contact < ApplicationRecord
     return if account&.users&.exists?(id: owner_id)
 
     errors.add(:owner_id, 'must belong to the current account')
+  end
+
+  def with_owner_sync_write
+    previous_value = @owner_sync_write
+    @owner_sync_write = true
+    yield
+  ensure
+    @owner_sync_write = previous_value
+  end
+
+  def owner_sync_update?
+    @owner_sync_write == true && owner_only_update?
+  end
+
+  def owner_only_update?
+    persisted? &&
+      (changed_attribute_names_to_save - ['owner_id']).empty? &&
+      attachment_changes.blank?
+  end
+
+  def owner_sync_saved?
+    @owner_sync_write == true &&
+      (saved_changes.keys - %w[owner_id updated_at]).empty? &&
+      attachment_changes.blank?
   end
 
   def dispatch_create_event

@@ -53,7 +53,7 @@ class Crm::Deals::ContactOwnerSync
   # The deal is already committed here, so a contact that cannot be saved must
   # not turn the deal update into an error response.
   def hand_over(contact, owner_id)
-    contact.update!(owner_id: owner_id)
+    contact.sync_owner!(owner_id)
     1
   rescue ActiveRecord::RecordInvalid, ActiveRecord::StaleObjectError => e
     ChatwootExceptionTracker.new(e, account: contact.account).capture_exception

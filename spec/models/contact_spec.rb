@@ -572,4 +572,45 @@ RSpec.describe Contact do
       end
     end
   end
+
+  describe '#sync_owner!' do
+    let(:account) { create(:account) }
+    let(:prior_agent) { create(:user, account: account, role: :agent) }
+    let(:next_agent) { create(:user, account: account, role: :agent) }
+    let(:foreign_user) { create(:user, account: create(:account), role: :agent) }
+    let(:contact) { create(:contact, account: account, owner: prior_agent, phone_number: '+15550001234') }
+
+    before do
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy contact data in DB.
+      contact.update_columns(email: 'BROKEN-EMAIL', phone_number: 'invalid-phone')
+      # rubocop:enable Rails/SkipsModelValidations
+      contact.reload
+    end
+
+    it 'updates owner_id without triggering unrelated legacy field validations and keeps normal update! strict', :aggregate_failures do
+      expect { contact.update!(owner_id: next_agent.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      contact.reload
+
+      expect { contact.sync_owner!(next_agent.id) }.not_to raise_error
+      expect(contact.reload.owner).to eq(next_agent)
+      expect(contact.email).to eq('BROKEN-EMAIL')
+      expect(contact.phone_number).to eq('invalid-phone')
+    end
+
+    it 'still rejects cross-account owner_id and multi-attribute dirty writes', :aggregate_failures do
+      expect { contact.sync_owner!(foreign_user.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(contact.reload.owner).to eq(prior_agent)
+
+      contact.name = 'Dirty Name'
+      expect { contact.sync_owner!(next_agent.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(contact.reload.owner).to eq(prior_agent)
+    end
+
+    it 'syncs contact owner from scheduling appointment owner change even with legacy invalid email' do
+      appointment = create(:scheduling_appointment, account: account, contact: contact, owner: prior_agent)
+
+      expect { appointment.update!(owner: next_agent) }.not_to raise_error
+      expect(contact.reload.owner).to eq(next_agent)
+    end
+  end
 end

@@ -38,6 +38,17 @@ RSpec.describe Crm::Deals::ContactOwnerSync do
     expect(contact.reload.owner).to eq(new_owner)
   end
 
+  it 'hands over a primary contact even when the contact has a legacy invalid email' do
+    deal, contact = deal_with_contact(contact_owner: owner, deal_owner: owner)
+    # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy contact email without @.
+    contact.update_columns(email: 'invalid-legacy-email')
+    # rubocop:enable Rails/SkipsModelValidations
+    change_owner_silently(deal, new_owner)
+
+    expect(described_class.call([deal])).to eq(1)
+    expect(contact.reload.owner).to eq(new_owner)
+  end
+
   it 'leaves the primary contact without owner when the deal has none' do
     deal, contact = deal_with_contact(contact_owner: owner, deal_owner: owner)
     change_owner_silently(deal, nil)

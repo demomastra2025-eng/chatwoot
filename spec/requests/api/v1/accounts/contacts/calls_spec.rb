@@ -398,6 +398,42 @@ RSpec.describe 'Contact call API', type: :request do
         expect(deal_enrollment.reload.next_due_at).to be_within(2.seconds).of(expected_deal_due_at)
         expect(warnings.grep(/SyncEnrollmentService/)).to be_empty
       end
+
+      it 'starts a SIP outbound call when the contact has a legacy invalid email while keeping normal edits validated',
+         :aggregate_failures do
+        contact.update!(owner: prior_agent)
+        # rubocop:disable Rails/SkipsModelValidations -- Simulates corrupted legacy contact email without @.
+        contact.update_columns(email: 'LEGACY-INVALID-EMAIL')
+        # rubocop:enable Rails/SkipsModelValidations
+        sip_inbox = build_sip_voice_inbox
+        deal = create(:crm_deal, account: account, owner: prior_agent)
+        create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+
+        post "/api/v1/accounts/#{account.id}/contacts/#{contact.id}/call",
+             params: { inbox_id: sip_inbox.id },
+             headers: headers,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['call_sid']).to be_present
+        call_session = Telephony::CallSession.find_by(external_call_ref: response.parsed_body['call_sid'])
+        expect(call_session).to be_present
+        expect(Telephony::CallSession.where(account: account).count).to eq(1)
+        voice_conversation = Conversation.find_by!(account: account, display_id: response.parsed_body['conversation_id'])
+        expect(voice_conversation.messages.where(content_type: :voice_call).count).to eq(1)
+        expect(voice_conversation.assignee).to eq(agent)
+        expect(contact.reload.owner).to eq(agent)
+        expect(contact.email).to eq('LEGACY-INVALID-EMAIL')
+        expect(deal.reload.owner).to eq(agent)
+
+        patch "/api/v1/accounts/#{account.id}/contacts/#{contact.id}",
+              params: { name: 'Updated Name', owner_id: prior_agent.id },
+              headers: headers,
+              as: :json
+
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(contact.reload.owner).to eq(agent)
+      end
     end
   end
 end

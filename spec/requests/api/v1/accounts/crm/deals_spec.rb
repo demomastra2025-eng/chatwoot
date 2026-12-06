@@ -1411,4 +1411,125 @@ RSpec.describe 'CRM Deals API', type: :request do
     expect(deal.reload.amount_minor).to eq(3_500_000)
     expect(deal.currency).to eq('KZT')
   end
+
+  context 'with deferred touch enrollments on real commits' do
+    self.use_transactional_tests = false
+
+    def build_deal_touch_group(inbox_id:, body:)
+      create(
+        :reminder_group,
+        account: account,
+        entity_kinds: ['deal'],
+        touches: [
+          {
+            action_type: 'send_message',
+            content_kind: 'free_text',
+            text_mode: 'static',
+            timing_mode: 'relative',
+            relative_anchor: 'deal.expected_close_on',
+            relative_offset_seconds: 0,
+            target_inbox_id: inbox_id,
+            timezone: 'UTC',
+            body: body
+          }
+        ]
+      )
+    end
+
+    def enroll_and_materialize_deal_touch(deal:, inbox_id:, body:)
+      enrollment = Reminders::EnrollGroupService.new(
+        account: account,
+        reminder_group: build_deal_touch_group(inbox_id: inbox_id, body: body),
+        remindable: deal,
+        actor: administrator
+      ).perform
+      claim = Reminders::MaterializeEnrollmentStepService.new(
+        enrollment: enrollment,
+        now: enrollment.next_due_at + 1.minute
+      ).perform
+      [enrollment, claim, claim.reminder]
+    end
+
+    it 'keeps materialized reminders cancelled across archive and unarchive when an enrollment has blank plan_digest',
+       :aggregate_failures do
+      account.enable_features!('deferred_touch_materialization')
+      inbox = create(:inbox, account: account)
+      contact = create(:contact, account: account, name: 'Sensitive Archive Patient', phone_number: '+15559990001')
+      create(:contact_inbox, contact: contact, inbox: inbox)
+      deal = create(:crm_deal, account: account, expected_close_on: 1.day.from_now.to_date)
+      create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+
+      corrupted_enrollment, corrupted_claim, corrupted_reminder = enroll_and_materialize_deal_touch(
+        deal: deal, inbox_id: inbox.id, body: 'Corrupted enrollment touch'
+      )
+      healthy_enrollment, healthy_claim, healthy_reminder = enroll_and_materialize_deal_touch(
+        deal: deal, inbox_id: inbox.id, body: 'Healthy enrollment touch'
+      )
+
+      expect(corrupted_enrollment.reload).to be_completed
+      expect(healthy_enrollment.reload).to be_completed
+      expect(corrupted_reminder.reload).to be_pending
+      expect(healthy_reminder.reload).to be_pending
+
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates legacy enrollment missing plan_digest.
+      corrupted_enrollment.update_columns(plan_digest: '')
+      # rubocop:enable Rails/SkipsModelValidations
+      warnings = []
+      allow(Rails.logger).to receive(:warn) { |message| warnings << message.to_s }
+
+      post "#{path}/#{deal.id}/archive", params: { lock_version: deal.reload.lock_version }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(healthy_enrollment.reload).to be_cancelled
+      expect(healthy_reminder.reload).to be_cancelled
+      expect(healthy_claim.reload).to be_skipped
+      expect(corrupted_reminder.reload).to be_cancelled
+      expect(corrupted_claim.reload).to be_skipped
+      expect(warnings).to include(
+        "[Reminders::SyncEnrollmentService] Skipped invalid TouchPlanEnrollment id=#{corrupted_enrollment.id} " \
+        "enrollment_id=#{corrupted_enrollment.id} remindable=Crm::Deal##{deal.id} " \
+        "account_id=#{account.id}: plan_digest"
+      )
+      expect(warnings.join("\n")).not_to include('Sensitive Archive Patient', contact.phone_number, "can't be blank")
+
+      post "#{path}/#{deal.id}/unarchive", params: { lock_version: deal.reload.lock_version }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+
+      expect do
+        Reminders::ProcessPendingRemindersJob.perform_now
+        Reminders::ExecuteReminderJob.perform_now(corrupted_reminder.id)
+      end.not_to change(Message.where(account: account, message_type: :outgoing), :count)
+    end
+
+    it 'deletes a deal with a primary contact and cancels its active enrollment and reminder', :aggregate_failures do
+      account.enable_features!('deferred_touch_materialization')
+      inbox = create(:inbox, account: account)
+      contact = create(:contact, account: account, phone_number: '+15559990002')
+      create(:contact_inbox, contact: contact, inbox: inbox)
+      deal = create(:crm_deal, account: account, expected_close_on: 1.day.from_now.to_date)
+      create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+
+      active_enrollment = Reminders::EnrollGroupService.new(
+        account: account,
+        reminder_group: build_deal_touch_group(inbox_id: inbox.id, body: 'Pending future touch'),
+        remindable: deal,
+        actor: administrator
+      ).perform
+      materialized_enrollment, claim, reminder = enroll_and_materialize_deal_touch(
+        deal: deal, inbox_id: inbox.id, body: 'Materialized deal touch'
+      )
+
+      delete "#{path}/#{deal.id}", headers: headers, as: :json
+
+      expect(response).to have_http_status(:no_content)
+      expect(Crm::Deal.exists?(deal.id)).to be(false)
+      expect(Crm::DealContact.where(deal_id: deal.id)).to be_empty
+      expect(active_enrollment.reload).to be_cancelled
+      expect(active_enrollment.remindable).to be_nil
+      expect(materialized_enrollment.reload).to be_cancelled
+      expect(materialized_enrollment.remindable).to be_nil
+      expect(reminder.reload).to be_cancelled
+      expect(claim.reload).to be_skipped
+    end
+  end
 end

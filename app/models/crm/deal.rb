@@ -89,7 +89,7 @@ class Crm::Deal < ApplicationRecord
   has_many :deal_contacts,
            -> { ordered },
            class_name: '::Crm::DealContact',
-           dependent: :destroy_async,
+           dependent: :destroy,
            inverse_of: :deal
   has_many :contacts, through: :deal_contacts
   has_many :tasks, class_name: '::Crm::Task', dependent: :nullify, inverse_of: :deal

@@ -200,5 +200,14 @@ RSpec.describe Reminders::SyncEnrollmentService do
 
       expect { described_class.new(remindable: appointment).perform }.to raise_error(ActiveRecord::RecordNotUnique)
     end
+
+    it 'does not swallow ActiveRecord::RecordNotUnique errors during terminal cancellation' do
+      enrollment
+      allow_any_instance_of(TouchPlanEnrollment).to receive(:cancel!).and_raise(ActiveRecord::RecordNotUnique, 'duplicate key') # rubocop:disable RSpec/AnyInstance
+
+      expect do
+        described_class.new(remindable: appointment).cancel_before_destroy!
+      end.to raise_error(ActiveRecord::RecordNotUnique)
+    end
   end
 end
