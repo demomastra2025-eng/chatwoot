@@ -1313,5 +1313,86 @@ RSpec.describe Reminder do
       end.to raise_error(ActiveRecord::RecordInvalid)
       expect(reminder.reload.owner).to eq(prior_owner)
     end
+
+    it 'still enforces delivery policy when a pre-existing dirty attribute normalizes back before validation' do
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        owner: prior_owner,
+        content_kind: :channel_template,
+        body: nil,
+        template_params: template_params
+      )
+      mark_template_pending!
+      reminder.reload
+      reminder.attachments = nil
+
+      expect(reminder.changed).to include('attachments')
+      expect { reminder.sync_owner!(new_owner.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(reminder.errors[:base]).to include('Approved channel template was not found for the selected inbox/name/language')
+      expect(reminder.reload.owner).to eq(prior_owner)
+    end
+  end
+
+  describe 'cancelling touches with removed account users' do
+    let(:account) { create(:account) }
+    let(:removed_agent) { create(:user, account: account, role: :agent) }
+    let(:active_agent) { create(:user, account: account, role: :agent) }
+    let(:other_account) { create(:account) }
+    let(:foreign_user) { create(:user, account: other_account, role: :agent) }
+    let(:inbox) { create(:inbox, account: account) }
+    let(:contact) { create(:contact, account: account) }
+    let(:contact_inbox) { create(:contact_inbox, contact: contact, inbox: inbox) }
+    let(:conversation) do
+      create(:conversation, account: account, inbox: inbox, contact: contact, contact_inbox: contact_inbox)
+    end
+
+    it 'allows cancelling a pending touch whose unchanged owner or creator left the account', :aggregate_failures do
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        creator: removed_agent,
+        owner: removed_agent,
+        body: 'Touch owned by departing agent'
+      )
+      AccountUser.find_by!(account: account, user: removed_agent).destroy!
+
+      expect { reminder.cancel!('deal archived') }.not_to raise_error
+      expect(reminder.reload).to be_cancelled
+      expect(reminder.last_error).to eq('deal archived')
+    end
+
+    it 'still rejects assigning a removed or cross-account owner on create, sync_owner!, cancel, or reopen', :aggregate_failures do
+      reminder = create(
+        :reminder,
+        account: account,
+        touch_conversation: conversation,
+        creator: active_agent,
+        owner: active_agent,
+        body: 'Touch with active owner'
+      )
+      AccountUser.find_by!(account: account, user: removed_agent).destroy!
+
+      expect do
+        create(
+          :reminder,
+          account: account,
+          touch_conversation: conversation,
+          creator: active_agent,
+          owner: removed_agent,
+          status: :cancelled,
+          body: 'Cancelled touch on create'
+        )
+      end.to raise_error(ActiveRecord::RecordInvalid)
+
+      expect { reminder.reload.sync_owner!(removed_agent.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(reminder.errors[:owner]).to include('must belong to the current account')
+      expect { reminder.reload.update!(status: :cancelled, owner: removed_agent) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(reminder.errors[:owner]).to include('must belong to the current account')
+      expect { reminder.reload.update!(status: :cancelled, owner: foreign_user) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(reminder.errors[:owner]).to include('must belong to the current account')
+    end
   end
 end

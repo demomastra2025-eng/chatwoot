@@ -825,7 +825,7 @@ class Contact < ApplicationRecord
 
   def with_owner_sync_write
     previous_value = @owner_sync_write
-    @owner_sync_write = true
+    @owner_sync_write = owner_only_update?
     yield
   ensure
     @owner_sync_write = previous_value

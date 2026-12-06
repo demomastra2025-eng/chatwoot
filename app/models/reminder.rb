@@ -915,7 +915,10 @@ class Reminder < ApplicationRecord
 
   def with_owner_sync_write
     previous_value = @owner_sync_write
-    @owner_sync_write = true
+    @owner_sync_write = persisted? &&
+                        (changed_attribute_names_to_save - ['owner_id']).empty? &&
+                        attachment_changes.blank? &&
+                        !internal_captain_follow_up_write
     yield
   ensure
     @owner_sync_write = previous_value
@@ -1185,7 +1188,7 @@ class Reminder < ApplicationRecord
   # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def validate_account_match(attribute_name, record)
     return if record.blank? || account.blank?
-    return if record.is_a?(User) && account.users.exists?(id: record.id)
+    return if record.is_a?(User) && user_valid_for_account_match?(attribute_name, record)
     return if record.is_a?(ContactInbox) && record.inbox&.account_id == account_id
     return if record.respond_to?(:account_id) && record.account_id == account_id
     return if record.is_a?(ReminderGroup) && record.account_id == account_id
@@ -1193,6 +1196,20 @@ class Reminder < ApplicationRecord
     errors.add(attribute_name, 'must belong to the current account')
   end
   # rubocop:enable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+
+  def user_valid_for_account_match?(attribute_name, record)
+    historical_user_on_cancelled_touch?(attribute_name, record) || account.users.exists?(id: record.id)
+  end
+
+  def historical_user_on_cancelled_touch?(attribute_name, record)
+    foreign_key = "#{attribute_name}_id"
+    persisted? &&
+      cancelled? &&
+      !will_save_change_to_account_id? &&
+      !will_save_change_to_attribute?(foreign_key) &&
+      record.id.present? &&
+      record.id == attribute_in_database(foreign_key)
+  end
 
   # Existing TouchPlan content checks are retained unchanged.
   # rubocop:disable Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity

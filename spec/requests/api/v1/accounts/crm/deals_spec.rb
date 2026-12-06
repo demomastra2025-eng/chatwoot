@@ -1531,5 +1531,65 @@ RSpec.describe 'CRM Deals API', type: :request do
       expect(reminder.reload).to be_cancelled
       expect(claim.reload).to be_skipped
     end
+
+    it 'cancels materialized reminders owned by a removed agent before DestroyJob so unarchiving sends zero messages',
+       :aggregate_failures do
+      account.enable_features!('deferred_touch_materialization')
+      removed_agent = create(:user, account: account, role: :agent)
+      inbox = create(:inbox, account: account)
+      contact = create(:contact, account: account, phone_number: '+15559990003')
+      create(:contact_inbox, contact: contact, inbox: inbox)
+      deal = create(:crm_deal, account: account, expected_close_on: 1.day.from_now.to_date)
+      create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+
+      healthy_enrollment, healthy_claim, healthy_reminder = enroll_and_materialize_deal_touch(
+        deal: deal, inbox_id: inbox.id, body: 'Healthy plan touch for removed agent'
+      )
+      corrupted_enrollment, corrupted_claim, corrupted_reminder = enroll_and_materialize_deal_touch(
+        deal: deal, inbox_id: inbox.id, body: 'Blank digest plan touch for removed agent'
+      )
+
+      healthy_reminder.update!(owner: removed_agent)
+      corrupted_reminder.update!(owner: removed_agent)
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates legacy enrollment missing plan_digest.
+      corrupted_enrollment.update_columns(plan_digest: '')
+      # rubocop:enable Rails/SkipsModelValidations
+
+      expect(healthy_enrollment.reload).to be_completed
+      expect(corrupted_enrollment.reload).to be_completed
+      expect(healthy_reminder.reload).to be_pending
+      expect(corrupted_reminder.reload).to be_pending
+      expect(healthy_claim.reload).to be_materialized
+      expect(corrupted_claim.reload).to be_materialized
+
+      AccountUser.find_by!(account: account, user: removed_agent).destroy!
+
+      post "#{path}/#{deal.id}/archive", params: { lock_version: deal.reload.lock_version }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(healthy_enrollment.reload).to be_cancelled
+      expect(healthy_reminder.reload).to be_cancelled
+      expect(healthy_claim.reload).to be_skipped
+      expect(corrupted_reminder.reload).to be_cancelled
+      expect(corrupted_claim.reload).to be_skipped
+
+      Agents::DestroyJob.perform_now(account, removed_agent)
+      expect(healthy_reminder.reload.owner_id).to be_nil
+      expect(corrupted_reminder.reload.owner_id).to be_nil
+
+      post "#{path}/#{deal.id}/unarchive", params: { lock_version: deal.reload.lock_version }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+
+      due_at = [healthy_reminder.scheduled_at, corrupted_reminder.scheduled_at].max
+      expect do
+        [0, 30, 60].each do |offset_seconds|
+          travel_to(due_at + offset_seconds.seconds) do
+            perform_enqueued_jobs(only: Reminders::ExecuteReminderJob) do
+              Reminders::ProcessPendingRemindersJob.perform_now
+            end
+          end
+        end
+      end.not_to change(Message.where(account: account, message_type: :outgoing), :count)
+    end
   end
 end

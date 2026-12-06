@@ -612,5 +612,20 @@ RSpec.describe Contact do
       expect { appointment.update!(owner: next_agent) }.not_to raise_error
       expect(contact.reload.owner).to eq(next_agent)
     end
+
+    it 'forces full validation when a pre-existing dirty phone_number normalizes back to the persisted value', :aggregate_failures do
+      normalized_contact = create(:contact, account: account, owner: prior_agent, phone_number: '+15550009876')
+      # rubocop:disable Rails/SkipsModelValidations -- Simulates legacy contact with invalid email and valid normalized phone.
+      normalized_contact.update_columns(email: 'broken-email-without-at')
+      # rubocop:enable Rails/SkipsModelValidations
+      normalized_contact.reload
+      normalized_contact.phone_number = ' +15550009876 '
+
+      expect(normalized_contact.changed).to include('phone_number')
+      expect { normalized_contact.sync_owner!(next_agent.id) }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(normalized_contact.errors[:email]).to be_present
+      expect(normalized_contact.valid?).to be(false)
+      expect(normalized_contact.reload.owner).to eq(prior_agent)
+    end
   end
 end

@@ -558,4 +558,27 @@ RSpec.describe 'Touches API', type: :request do
       expect(pending_template_touch.reload.owner).to eq(prior_owner)
     end
   end
+
+  describe 'removed and cross-account owner boundaries' do
+    it 'allows cancelling a pending touch whose unchanged owner left the account while rejecting invalid owner reassignment',
+       :aggregate_failures do
+      removed_agent = create(:user, account: account, role: :agent)
+      foreign_user = create(:user, account: create(:account), role: :agent)
+      active_touch = create(:reminder, account: account, touch_conversation: conversation, owner: administrator, body: 'Active touch')
+      departed_touch = create(:reminder, account: account, touch_conversation: conversation, owner: removed_agent, body: 'Departed owner touch')
+      AccountUser.find_by!(account: account, user: removed_agent).destroy!
+
+      patch "#{path}/#{active_touch.id}", params: { owner_id: removed_agent.id }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(active_touch.reload.owner).to eq(administrator)
+
+      patch "#{path}/#{active_touch.id}", params: { owner_id: foreign_user.id }, headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(active_touch.reload.owner).to eq(administrator)
+
+      post "#{path}/#{departed_touch.id}/cancel", params: { reason: 'cleanup' }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(departed_touch.reload).to be_cancelled
+    end
+  end
 end
