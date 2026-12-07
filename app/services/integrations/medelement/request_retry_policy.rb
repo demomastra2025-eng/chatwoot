@@ -64,17 +64,17 @@ class Integrations::Medelement::RequestRetryPolicy
 
   def build_state(operation, write, retry_429, lane)
     near = lane.to_s == 'sync_near'
-    deadline = effective_call_deadline(near && retry_429)
+    deadline = effective_call_deadline(near && retry_429, operation)
     CallState.new(operation: operation, write: write, retry_429: retry_429, lane: lane,
                   limit: near ? [read_retry_limit, SYNC_NEAR_MAX_RETRIES].min : read_retry_limit,
                   wait_budget: (near && retry_429 ? { remaining: deadline.remaining } : nil), deadline: deadline)
   end
 
-  def effective_call_deadline(bounded_near)
-    return @deadline unless bounded_near
+  def effective_call_deadline(bounded_near, operation = nil)
+    return @deadline unless bounded_near || operation.to_s == 'specialists'
 
     chosen = [@deadline, self.class.current_near_deadline].compact.min_by(&:remaining)
-    return chosen if chosen && chosen.remaining <= SYNC_NEAR_MAX_WAIT_SECONDS
+    return chosen if !bounded_near || (chosen && chosen.remaining <= SYNC_NEAR_MAX_WAIT_SECONDS)
 
     Integrations::Medelement::RequestDeadline.new(seconds: SYNC_NEAR_MAX_WAIT_SECONDS)
   end

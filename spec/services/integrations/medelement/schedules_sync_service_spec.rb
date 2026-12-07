@@ -196,7 +196,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       raise Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429)
     end
 
-    expect(sync).to include(request_count: 1, unverified_count: 7, skipped_count: 83)
+    expect(sync).to include(request_count: 1, unverified_count: 7, skipped_count: 90)
     expect(requests).to eq([[date, date + 6]])
     expect(Integrations::Medelement::ScheduleDay.where(resource: resource).count).to eq(7)
     expect(sync).to include(request_count: 1)
@@ -657,5 +657,134 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     ok = described_class.new(hook: hook, client: client, configuration: configuration, now: later, near_deadline: deadline).perform
     expect(ok).to include(request_count: 1, updated_count: 2, skipped_count: 0)
     expect(conn.select_value('SHOW lock_timeout')).to eq('1900ms')
+  end
+
+  it 'recomputes remaining DB timeout between locked read and write while preserving outer timeouts' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    conn = Integrations::Medelement::ScheduleDay.connection
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    conn.execute("SET LOCAL statement_timeout = '2600ms'")
+
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    stub_timetable do |starts_on:, ends_on:, **|
+      elapsed = 10.4
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    timeouts_before_read = []
+    timeouts_before_write = []
+    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_wrap_original do |orig, *args|
+      relation = orig.call(*args)
+      allow(relation).to receive(:find_by).and_wrap_original do |find_orig, **kwargs|
+        timeouts_before_read << [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]
+        elapsed = 16.4
+        record = find_orig.call(**kwargs)
+        allow(record).to receive(:update!).and_wrap_original do |upd_orig, *uargs, **ukwargs|
+          timeouts_before_write << [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]
+          upd_orig.call(*uargs, **ukwargs)
+        end
+        record
+      end
+      relation
+    end
+
+    ok = described_class.new(hook: hook, client: client, configuration: configuration, now: later, near_deadline: deadline).perform
+    expect(ok).to include(request_count: 1, updated_count: 2, skipped_count: 0)
+    expect(timeouts_before_read.first).to eq(%w[8600ms 8600ms])
+    expect(timeouts_before_write.first).to eq(%w[2600ms 2600ms])
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+  end
+
+  it 'aborts before the second SQL write when <= 100ms remain after locked read and preserves outer timeouts' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    conn = Integrations::Medelement::ScheduleDay.connection
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    conn.execute("SET LOCAL statement_timeout = '2600ms'")
+
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    stub_timetable do |starts_on:, ends_on:, **|
+      elapsed = 10.4
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    write_called = false
+    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_wrap_original do |orig, *args|
+      relation = orig.call(*args)
+      allow(relation).to receive(:find_by).and_wrap_original do |find_orig, **kwargs|
+        elapsed = 18.95
+        record = find_orig.call(**kwargs)
+        allow(record).to receive(:update!).and_wrap_original do |upd_orig, *uargs, **ukwargs|
+          write_called = true
+          upd_orig.call(*uargs, **ukwargs)
+        end
+        record
+      end
+      relation
+    end
+
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    aborted = described_class.new(hook: hook, client: client, configuration: configuration, now: later, near_deadline: deadline).perform
+    expect(aborted).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    expect(write_called).to be(false)
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+  end
+
+  it 'counts skipped unconfirmed near days on 429 Retry-After 930s and refreshes both on the +935s retry' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).find_each do |day|
+      day.update!(status: 'unverified', consecutive_empty_count: 1, source_checked_at: nil, last_attempted_at: later - 20.minutes)
+    end
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    limiter = instance_double(Integrations::Medelement::RequestRateLimiter, active_pause_ms: 930_000)
+    allow(Integrations::Medelement::RequestRateLimiter).to receive(:new).and_return(limiter)
+    stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429) }
+
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    rate_limited = sync(at: later)
+    expect(rate_limited).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+    expect(retry_jobs.size).to eq(1)
+
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    recovered = sync(at: later + 935.seconds)
+    expect(recovered).to include(request_count: 1, updated_count: 2, skipped_count: 0)
+    expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:status)).to eq(%w[confirmed confirmed])
+  end
+
+  it 'refreshes missed near days on the +3605s retry after a 429 Retry-After 3600s pause' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    limiter = instance_double(Integrations::Medelement::RequestRateLimiter, active_pause_ms: 3_600_000)
+    allow(Integrations::Medelement::RequestRateLimiter).to receive(:new).and_return(limiter)
+    stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429) }
+
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    rate_limited = sync(at: later)
+    expect(rate_limited).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+    expect(retry_jobs.size).to eq(1)
+    expect(retry_jobs.first[:at]).to be >= Time.current.to_f + 3600
+
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    recovered = sync(at: later + 3605.seconds)
+    expect(recovered).to include(request_count: 1, updated_count: 2, skipped_count: 0)
+    expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:source_checked_at))
+      .to all(eq(later + 3605.seconds))
   end
 end

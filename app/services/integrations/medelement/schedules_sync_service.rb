@@ -14,7 +14,7 @@ class Integrations::Medelement::SchedulesSyncService
   DB_DEADLINE_MIN_MS = 100
   INTERRUPTED_RETRY_DELAY = 5.minutes
   DB_TIMEOUT_ERRORS = [ActiveRecord::LockWaitTimeout, ActiveRecord::QueryCanceled, PG::LockNotAvailable, PG::QueryCanceled].freeze
-  LAST_SEEN_MAX_AGE = 1.hour
+  LAST_SEEN_MAX_AGE = 90.minutes
   SPECIALIST_CODE_KEY = Integrations::Medelement::SpecialistsSyncService::SPECIALIST_CODE_KEY
   LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
 
@@ -184,19 +184,15 @@ class Integrations::Medelement::SchedulesSyncService
     rescue NearDeadlineExceededError => e
       return [first_error, e, near_remaining?(selected, index)]
     rescue Integrations::Medelement::Client::ApiError => e
-      return [first_error, e, near_remaining?(selected, index)] if stop_on_error?(e, days, near, deadline)
+      return [first_error, e, near_remaining?(selected, index)] if stop_on_error?(e, near, deadline)
 
       first_error ||= e
     end
     [first_error, nil, false]
   end
 
-  def stop_on_error?(error, days, near, deadline)
-    return true if error.status == 429 || error.is_a?(Integrations::Medelement::Client::RateLimitedError)
-    return false unless deadline_expired?(near, deadline)
-
-    @counters[:skipped_count] += days.size
-    true
+  def stop_on_error?(error, near, deadline)
+    error.status == 429 || error.is_a?(Integrations::Medelement::Client::RateLimitedError) || deadline_expired?(near, deadline)
   end
 
   def deadline_expired?(near, deadline) = near && deadline.present? && deadline.remaining <= DB_DEADLINE_MIN_MS / 1000.0
@@ -245,7 +241,7 @@ class Integrations::Medelement::SchedulesSyncService
                                ends_on: dates.max, allow_partial: true, retry_429: near, lane: near ? :sync_near : :sync_far)
     apply_timetable_payload(days, resource, payload)
   rescue Integrations::Medelement::Client::ApiError => e
-    record_api_failure(days, resource, e) unless deadline_expired?(near, deadline)
+    deadline_expired?(near, deadline) ? @counters[:skipped_count] += days.size : record_api_failure(days, resource, e)
     raise
   ensure
     @db_deadline = nil
@@ -262,13 +258,15 @@ class Integrations::Medelement::SchedulesSyncService
   def record_api_failure(days, resource, error = nil)
     return @counters[:skipped_count] += days.size if error.is_a?(Integrations::Medelement::Client::RateLimitedError)
 
+    rate_limited = error&.status == 429
     each_day_within_deadline(days) do |date, stored|
       with_locked_schedule_day(resource, date) do |current|
         next if newer_confirmation?(current, stored)
-        next mark_unverified_record(current, resource, date) unless current&.status.in?(%w[confirmed empty_confirmed])
 
-        current.update!(last_attempted_at: now)
-        @counters[:skipped_count] += 1 if error&.status == 429
+        @counters[:skipped_count] += 1 if rate_limited
+        next current.update!(last_attempted_at: now) if current&.status.in?(%w[confirmed empty_confirmed])
+
+        mark_unverified_record(current, resource, date, escalate: !rate_limited)
       end
     end
   end
@@ -352,9 +350,13 @@ class Integrations::Medelement::SchedulesSyncService
   def with_locked_schedule_day(resource, date)
     retried = false
     begin
-      remaining_ms = remaining_db_ms!
+      remaining_db_ms!
       Integrations::Medelement::ScheduleDay.transaction(requires_new: true) do
-        with_local_db_timeouts(remaining_ms) { yield locked_schedule_day(resource, date) }
+        with_local_db_timeouts do |conn|
+          current = locked_schedule_day(resource, date)
+          apply_remaining_db_timeouts!(conn)
+          yield current
+        end
       end
     rescue *DB_TIMEOUT_ERRORS
       raise unless @db_deadline
@@ -379,13 +381,20 @@ class Integrations::Medelement::SchedulesSyncService
     (@db_deadline.remaining * 1000).floor.tap { |ms| raise NearDeadlineExceededError if ms <= DB_DEADLINE_MIN_MS }
   end
 
-  def with_local_db_timeouts(remaining_ms)
-    return yield unless remaining_ms
+  def with_local_db_timeouts
+    return yield(nil) unless @db_deadline
 
     conn = Integrations::Medelement::ScheduleDay.connection
     prev = conn.open_transactions > 1 ? [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')] : nil
-    set_local_db_timeouts(conn, ["#{remaining_ms}ms", "#{remaining_ms}ms"])
-    yield.tap { set_local_db_timeouts(conn, prev) if prev }
+    apply_remaining_db_timeouts!(conn)
+    yield(conn).tap { set_local_db_timeouts(conn, prev) if prev }
+  end
+
+  def apply_remaining_db_timeouts!(conn)
+    return unless conn
+
+    ms = remaining_db_ms!
+    set_local_db_timeouts(conn, ["#{ms}ms", "#{ms}ms"])
   end
 
   def set_local_db_timeouts(conn, values)
@@ -450,9 +459,9 @@ class Integrations::Medelement::SchedulesSyncService
     end
   end
 
-  def mark_unverified_record(current, resource, date)
+  def mark_unverified_record(current, resource, date, escalate: true)
     record = current || new_day(resource, date)
-    failures = record.status == 'unverified' ? record.consecutive_empty_count + 1 : 1
+    failures = escalate && record.status == 'unverified' ? record.consecutive_empty_count + 1 : 1
     record.update!(status: 'unverified', consecutive_empty_count: failures, last_attempted_at: now)
     @counters[:unverified_count] += 1
     Rails.logger.warn(

@@ -85,7 +85,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def with_schedules_near_deadline(phases, &)
-    return yield unless phases.first == 'schedules'
+    return yield unless phases.include?('schedules')
 
     elapsed = @lock_started_at ? Process.clock_gettime(Process::CLOCK_MONOTONIC) - @lock_started_at : 0.0
     remaining = [Integrations::Medelement::RequestRetryPolicy::SYNC_NEAR_MAX_WAIT_SECONDS - elapsed, 0.0].max
