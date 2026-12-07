@@ -517,7 +517,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     end
 
     sync
-    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules]).once
+    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules], near_only: true).once
 
     allow(job_proxy).to receive(:perform_later)
     stub_timetable do |starts_on:, ends_on:, **|
@@ -530,7 +530,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(job_proxy).to have_received(:perform_later).once
   end
 
-  it 'refreshes specific resource days via live lane without 429 retries' do
+  it 'refreshes specific resource days via live_refresh lane without 429 retries' do
     resource
     received = nil
     stub_timetable do |**params|
@@ -541,7 +541,108 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     described_class.new(hook: hook, client: client, configuration: configuration, now: now)
                    .refresh_resource_days(resource, [date, date + 1])
 
-    expect(received).to eq(specialist_code: 'doctor-1', starts_on: date, ends_on: date + 1, lane: :live, retry_429: false)
+    expect(received).to eq(specialist_code: 'doctor-1', starts_on: date, ends_on: date + 1, lane: :live_refresh, retry_429: false)
     expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:status)).to eq(%w[confirmed confirmed])
+  end
+
+  it 'deduplicates 5-minute near retries across 8 partial runs and caps the retry chain until near progress occurs' do
+    resource
+    job_proxy = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
+    allow(Integrations::Medelement::ScheduledSyncJob).to receive(:set).with(wait: 5.minutes).and_return(job_proxy)
+    stub_timetable { raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) }
+
+    8.times { sync }
+    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules], near_only: true).once
+
+    # Executing follow-ups with zero near progress stops after NEAR_RETRY_MAX_CHAIN (3).
+    (Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN - 1).times do
+      described_class.clear_near_retry_dedupe!(hook: hook)
+      sync
+    end
+    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
+
+    described_class.clear_near_retry_dedupe!(hook: hook)
+    sync
+    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
+
+    # Progress on near days resets the retry chain.
+    other = specialist(account, 'doctor-2', now)
+    stub_timetable do |specialist_code:, starts_on:, ends_on:, **|
+      raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if specialist_code == 'doctor-2'
+
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+    described_class.clear_near_retry_dedupe!(hook: hook)
+    described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
+
+    expect(other).to be_present
+    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN + 1).times
+  end
+
+  it 'scans only days 0..1 when near_only is enabled' do
+    resource
+    requested = []
+    stub_timetable do |starts_on:, ends_on:, **|
+      requested << [starts_on, ends_on]
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    result = described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
+
+    expect(requested).to eq([[date, date + 1]])
+    expect(result).to include(created_count: 2, request_count: 1)
+    expect(Integrations::Medelement::ScheduleDay.where(resource: resource).pluck(:date).sort).to eq([date, date + 1])
+  end
+
+  it 'does not let a late partial HTTP 200 or late empty response overwrite a freshly confirmed row saved concurrently' do
+    day_row = Integrations::Medelement::ScheduleDay.create!(
+      account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
+      status: 'confirmed', source_checked_at: now - 6.hours, windows: [{ 'start_minute' => 540, 'end_minute' => 600 }]
+    )
+    concurrent_windows = [{ 'start_minute' => 600, 'end_minute' => 720 }]
+
+    stub_timetable do |**_params|
+      # Simulate another request concurrently refreshing and confirming this day while our request is in-flight.
+      day_row.update!(status: 'confirmed', source_checked_at: now + 1.second, windows: concurrent_windows)
+      {}
+    end
+
+    described_class.new(hook: hook, client: client, configuration: configuration, now: now).refresh_resource_days(resource, [date])
+
+    expect(day_row.reload).to have_attributes(status: 'confirmed', windows: concurrent_windows, source_checked_at: now + 1.second)
+  end
+
+  it 'does not persist schedule rows when the lookup deadline expires during the timetable request' do
+    day_row = Integrations::Medelement::ScheduleDay.create!(
+      account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
+      status: 'confirmed', source_checked_at: now - 6.hours, windows: [{ 'start_minute' => 540, 'end_minute' => 600 }]
+    )
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 1.0, clock: -> { elapsed })
+    stub_timetable do |starts_on:, ends_on:, **|
+      elapsed = 2.0
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    expect do
+      described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+                     .refresh_resource_days(resource, [date], deadline: deadline)
+    end.to raise_error(Timeout::Error)
+    expect(day_row.reload.source_checked_at).to eq(now - 6.hours)
+  end
+
+  it 'skips duplicate HTTP calls and cooldown writes when another container holds the single-flight live refresh lock' do
+    resource
+    guard = described_class.refresh_guard
+    expect(Integrations::Medelement::Client).not_to receive(:new)
+
+    result = guard.with_live_refresh_lock(hook: hook, resource: resource, dates: [date]) do
+      described_class.refresh_near_days(
+        hook: hook, resource: resource, dates: [date], deadline: Integrations::Medelement::RequestDeadline.new(seconds: 2)
+      )
+    end
+
+    expect(result).to be(false)
+    expect(described_class.live_refresh_cooling_down?(hook: hook, resource: resource)).to be(false)
   end
 end

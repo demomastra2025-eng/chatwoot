@@ -27,4 +27,18 @@ RSpec.describe Integrations::Medelement::ScheduledSyncJob do
 
     expect(Integrations::Medelement::ScheduledSyncLauncher).not_to have_received(:new)
   end
+
+  it 'clears the near-retry dedupe guard and launches near-only schedules when near_only is true' do
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:clear_near_retry_dedupe!)
+
+    described_class.perform_now(hook.id, %w[schedules], near_only: true)
+
+    expect(Integrations::Medelement::SchedulesSyncService).to have_received(:clear_near_retry_dedupe!).with(hook: hook)
+    expect(Integrations::Medelement::ScheduledSyncLauncher).to have_received(:new).with(
+      hook: hook,
+      phases: %w[schedules],
+      schedules_near_only: true
+    )
+    expect(launcher).to have_received(:perform)
+  end
 end

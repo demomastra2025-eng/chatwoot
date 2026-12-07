@@ -41,7 +41,16 @@ class Scheduling::AvailableSlotSearchService
   # `to` is the latest start of a visit. The schedule is read up to the end of a visit that starts just before `to` (and, for a
   # window shorter than one visit, of a visit that starts at `from`), so a one-minute window (11:00-11:01) finds the visit at 11:00
   # when it is free, and a start at 11:30 is found for the window 11:00-12:00.
-  def initialize(account:, from:, to:, resource_ids: nil, service_id: nil, duration_min: nil, limit: nil, snapshots: nil)
+  def self.build_live_refresh_budget(remaining: MAX_LIVE_NEAR_REFRESHES)
+    { remaining: remaining }
+  end
+
+  def self.build_live_refresh_deadline(seconds: LIVE_NEAR_REFRESH_DEADLINE_SECONDS)
+    Integrations::Medelement::RequestDeadline.new(seconds: seconds)
+  end
+
+  def initialize(account:, from:, to:, resource_ids: nil, service_id: nil, duration_min: nil, limit: nil, snapshots: nil,
+                 **options)
     @account = account
     @from = from
     @to = to
@@ -50,6 +59,8 @@ class Scheduling::AvailableSlotSearchService
     @requested_duration_min = duration_min.presence&.to_i
     @limit = normalize_limit(limit)
     @snapshots = snapshots
+    @live_near_refresh_budget = options[:live_refresh_budget]
+    @live_near_refresh_deadline = options[:live_deadline]
   end
 
   def perform
@@ -258,7 +269,8 @@ class Scheduling::AvailableSlotSearchService
     result = Scheduling::ScheduleDayAvailabilityService.new(**schedule_day_service_options(resource, range)).perform
     record_availability(
       resource_id: resource.id, provider: 'medelement',
-      status: result.state == 'ok' ? 'fresh' : result.state, checked_at: result.checked_at&.iso8601(6)
+      status: result.state == 'ok' ? 'fresh' : result.state, checked_at: result.checked_at&.iso8601(6),
+      verification_scope: result.verification_scope
     )
     slots = starting_in_window(result.slots).first(@limit).map { |slot| format_integrated_slot(slot, resource) }
     label_service_eligibility(slots, 'price_link_unverified')
@@ -274,11 +286,11 @@ class Scheduling::AvailableSlotSearchService
   end
 
   def live_near_refresh_budget
-    @live_near_refresh_budget ||= { remaining: @snapshots ? 0 : MAX_LIVE_NEAR_REFRESHES }
+    @live_near_refresh_budget ||= self.class.build_live_refresh_budget(remaining: @snapshots ? 0 : MAX_LIVE_NEAR_REFRESHES)
   end
 
   def live_near_refresh_deadline
-    @live_near_refresh_deadline ||= Integrations::Medelement::RequestDeadline.new(seconds: LIVE_NEAR_REFRESH_DEADLINE_SECONDS)
+    @live_near_refresh_deadline ||= self.class.build_live_refresh_deadline
   end
 
   def format_integrated_slot(slot, resource)

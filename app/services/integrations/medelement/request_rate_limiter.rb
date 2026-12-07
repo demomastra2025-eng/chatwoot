@@ -74,11 +74,15 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     local total_key = KEYS[1] .. ':' .. minute .. ':total'
     local background_key = KEYS[1] .. ':' .. minute .. ':background'
     local far_key = KEYS[1] .. ':' .. minute .. ':far'
+    local refresh_key = KEYS[1] .. ':' .. minute .. ':live_refresh'
     if tonumber(redis.call('GET', total_key) or 0) >= tonumber(ARGV[2]) then return -remaining end
     if ARGV[1] ~= 'live' and tonumber(redis.call('GET', background_key) or 0) >= tonumber(ARGV[2]) - tonumber(ARGV[3]) then
       return -remaining
     end
-    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and tonumber(redis.call('GET', far_key) or 0) >=
+    if ARGV[1] == 'live_refresh' and tonumber(redis.call('GET', refresh_key) or 0) >= tonumber(ARGV[4]) then
+      return -remaining
+    end
+    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and ARGV[1] ~= 'live_refresh' and tonumber(redis.call('GET', far_key) or 0) >=
        tonumber(ARGV[2]) - tonumber(ARGV[3]) - tonumber(ARGV[4]) then return -remaining end
     redis.call('INCR', total_key)
     redis.call('EXPIRE', total_key, 120)
@@ -86,7 +90,11 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
       redis.call('INCR', background_key)
       redis.call('EXPIRE', background_key, 120)
     end
-    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' then
+    if ARGV[1] == 'live_refresh' then
+      redis.call('INCR', refresh_key)
+      redis.call('EXPIRE', refresh_key, 120)
+    end
+    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and ARGV[1] ~= 'live_refresh' then
       redis.call('INCR', far_key)
       redis.call('EXPIRE', far_key, 120)
     end
@@ -100,7 +108,11 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
       local background_key = KEYS[1] .. ':' .. minute .. ':background'
       if tonumber(redis.call('GET', background_key) or 0) > 0 then redis.call('DECR', background_key) end
     end
-    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' then
+    if ARGV[1] == 'live_refresh' then
+      local refresh_key = KEYS[1] .. ':' .. minute .. ':live_refresh'
+      if tonumber(redis.call('GET', refresh_key) or 0) > 0 then redis.call('DECR', refresh_key) end
+    end
+    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and ARGV[1] ~= 'live_refresh' then
       local far_key = KEYS[1] .. ':' .. minute .. ':far'
       if tonumber(redis.call('GET', far_key) or 0) > 0 then redis.call('DECR', far_key) end
     end
@@ -188,8 +200,12 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     lane.to_s == 'live'
   end
 
+  def live_refresh_lane?(lane)
+    lane.to_s == 'live_refresh'
+  end
+
   def far_lane?(lane)
-    %w[live sync_near].exclude?(lane.to_s)
+    %w[live sync_near live_refresh].exclude?(lane.to_s)
   end
 
   def reserve_budget_or_raise!(operation, lane, write)
@@ -261,6 +277,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def mock_budget_exhausted?(connection, prefix, lane)
     return true if connection.get("#{prefix}:total").to_i >= budget_per_minute
     return true if !live_lane?(lane) && connection.get("#{prefix}:background").to_i >= background_budget_limit
+    return true if live_refresh_lane?(lane) && connection.get("#{prefix}:live_refresh").to_i >= near_reserve_per_minute
 
     far_lane?(lane) && connection.get("#{prefix}:far").to_i >= far_budget_limit
   end
@@ -268,6 +285,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def increment_mock_budget(connection, prefix, lane)
     increment_expiring_counter(connection, "#{prefix}:total")
     increment_expiring_counter(connection, "#{prefix}:background") unless live_lane?(lane)
+    increment_expiring_counter(connection, "#{prefix}:live_refresh") if live_refresh_lane?(lane)
     increment_expiring_counter(connection, "#{prefix}:far") if far_lane?(lane)
   end
 
@@ -299,6 +317,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def release_budget_with_mock(connection, prefix, lane)
     decrement_positive_counter(connection, "#{prefix}:total")
     decrement_positive_counter(connection, "#{prefix}:background") unless live_lane?(lane)
+    decrement_positive_counter(connection, "#{prefix}:live_refresh") if live_refresh_lane?(lane)
     decrement_positive_counter(connection, "#{prefix}:far") if far_lane?(lane)
   end
 

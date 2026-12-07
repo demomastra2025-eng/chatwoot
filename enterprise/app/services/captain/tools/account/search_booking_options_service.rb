@@ -40,9 +40,7 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   QUERY_REQUIRED_MESSAGE = 'Pass services (the service mentions of the request) or doctor (a specialist name or a specialty).'
   ERROR_PREFIX = Captain::ToolResult::ERROR_PREFIX
 
-  def self.name
-    'search_booking_options'
-  end
+  def self.name = 'search_booking_options'
 
   description 'Booking search in one call: for the services of the request, the matching catalog services with price and duration, ' \
               'the specialists who perform them and their nearest free times; or the free times of a named specialist or specialty'
@@ -66,6 +64,8 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
 
     @range = search_range(from, to)
     @slot_fields = {}
+    @live_refresh_budget = Scheduling::AvailableSlotSearchService.build_live_refresh_budget
+    @live_refresh_deadline = Scheduling::AvailableSlotSearchService.build_live_refresh_deadline
     @preferred_doctors = preferred_doctors
     @priority_resource_ids_input = priority_resource_ids
     answer = booking_options(services, doctor)
@@ -82,15 +82,11 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
     end
   end
 
-  def active?
-    @user.present? && assistant.account.feature_enabled?('scheduling')
-  end
+  def active? = @user.present? && assistant.account.feature_enabled?('scheduling')
 
   private
 
-  def tool_scope_name
-    Captain::ToolAccess::SCOPE_AGENT
-  end
+  def tool_scope_name = Captain::ToolAccess::SCOPE_AGENT
 
   # The answer, or the failure text of the first of the tools that failed.
   def booking_options(services, doctor)
@@ -105,9 +101,7 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
     arrange(catalog ? JSON.parse(catalog) : nil, parsed_specialists)
   end
 
-  def mentions_given?(services)
-    Array(services).any? { |mention| mention.to_s.squish.present? }
-  end
+  def mentions_given?(services) = Array(services).any? { |mention| mention.to_s.squish.present? }
 
   def query_required_failure
     scheduling_tool_failure(
@@ -137,7 +131,15 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
     tool.agent_scope = true if agent_scope? && tool.respond_to?(:agent_scope=)
     tool.response_fence = response_fence
     tool.priority_resource_ids = @priority_ids if @priority_ids.present? && tool.respond_to?(:priority_resource_ids=)
+    share_live_refresh_controls(tool)
     tool
+  end
+
+  def share_live_refresh_controls(tool)
+    return unless tool.respond_to?(:live_refresh_budget=)
+
+    tool.live_refresh_budget = @live_refresh_budget
+    tool.live_refresh_deadline = @live_refresh_deadline
   end
 
   def invoke_delegate_tool(tool, **arguments)
@@ -172,9 +174,7 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
       times_note: times_note, queries_not_searched: catalog&.fetch('queries_not_searched', nil) }.compact
   end
 
-  def failure_response?(value)
-    value.is_a?(String) || Captain::ToolResult.error?(value)
-  end
+  def failure_response?(value) = value.is_a?(String) || Captain::ToolResult.error?(value)
 
   # The free times of the best candidate of each found mention (the first MAX_SLOT_MENTIONS). nil, or the failure text of a search.
   def add_service_slots(results, specialist_ids, specialist_named:, total_matching: nil)
@@ -232,6 +232,8 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   def fields_of(answer, checked_count: nil, total_matching: nil)
     days, hidden = nearest_days(Array(answer['days']))
     fields = answer.slice(*SLOT_FIELDS).merge('days' => days)
+    fields.except!('requested_range_status', 'requested_range_note') if fields['availability'] == 'degraded' &&
+                                                                        fields['requested_range_status'] == 'no_reception_scheduled'
     more_days = answer['more_days'].to_i + hidden[:days]
     fields['more_days'] = more_days if more_days.positive?
     fields['doctors_not_shown'] = hidden[:doctors] if hidden[:doctors].positive?

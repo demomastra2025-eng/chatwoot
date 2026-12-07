@@ -378,5 +378,67 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
       )
       expect { same_minute_limiter.wait!(operation: 'timetable', lane: :sync_far) }.not_to raise_error
     end
+
+    it 'enforces active pause, global integrator pacing, live reserve protection, and per-minute cap on live_refresh' do
+      live_refresh_limiters = (1..11).map do |idx|
+        described_class.new(
+          integrator_key: 'shared-integrator', account_login: "clinic-#{idx}", interval_ms: 200,
+          global_interval_ms: 125, budget_per_minute: 30, live_reserve_per_minute: 10,
+          connection_pool: pool, clock: clock, sleeper: ->(seconds) { sleeps << [idx, seconds] }
+        )
+      end
+
+      live_refresh_limiters.each do |limiter|
+        limiter.record_429!(retry_after_seconds: 30)
+        expect { limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
+          .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
+      end
+
+      redis.flushdb
+      sleeps.clear
+      live_refresh_limiters.first(3).each { |limiter| limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
+      expect(sleeps).to eq([[2, 0.125], [3, 0.25]])
+
+      single = live_refresh_limiters.first
+      4.times { single.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
+      expect { single.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
+        .to raise_error(described_class::BusyError)
+      expect { single.wait!(operation: 'appointment', write: true, lane: :live) }.not_to raise_error
+    end
+
+    it 'enforces pause and shared global pacing across 11 clinics on real Redis for live_refresh' do
+      real_pool = ConnectionPool.new(size: 2, timeout: 1) do
+        Redis::Namespace.new('test_medelement_h2', redis: Redis.new(url: ENV.fetch('REDIS_URL', 'redis://127.0.0.1:6379/0')))
+      end
+      begin
+        real_pool.with(&:ping)
+      rescue Redis::BaseConnectionError
+        skip 'Real Redis server is not reachable'
+      end
+
+      real_pool.with { |conn| conn.redis.keys('*MEDELEMENT_*').each { |key| conn.redis.del(key) } }
+      real_sleeps = []
+      clinics = (1..11).map do |idx|
+        described_class.new(
+          integrator_key: 'shared-key-real', account_login: "clinic-real-#{idx}", interval_ms: 200,
+          global_interval_ms: 125, budget_per_minute: 30, live_reserve_per_minute: 10,
+          connection_pool: real_pool, sleeper: ->(seconds) { real_sleeps << seconds }
+        )
+      end
+
+      clinics.each do |limiter|
+        limiter.record_429!(retry_after_seconds: 15)
+        expect { limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
+          .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
+      end
+
+      real_pool.with { |conn| conn.redis.keys('*MEDELEMENT_*').each { |key| conn.redis.del(key) } }
+      clinics.first(3).each { |limiter| limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
+      global_keys = real_pool.with { |conn| conn.redis.keys('*MEDELEMENT_INTEGRATOR_RATE_LIMIT::*') }
+      expect(global_keys).not_to be_empty
+      expect(real_sleeps.size).to eq(2)
+    ensure
+      real_pool&.with { |conn| conn.redis.keys('*MEDELEMENT_*').each { |key| conn.redis.del(key) } }
+    end
   end
 end

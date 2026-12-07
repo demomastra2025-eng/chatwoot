@@ -216,9 +216,14 @@ RSpec.describe Scheduling::AvailableSlotSearchService do
         }
       )
 
-      multi_day_search(resource_ids: [resource.id, *extra_resources.map(&:id)])
+      allow(Integrations::Medelement::SchedulesSyncService).to receive(:live_refresh_cooling_down?).and_call_original
+
+      payload = multi_day_search(resource_ids: [resource.id, *extra_resources.map(&:id)])
 
       expect(client).to have_received(:timetable).exactly(described_class::MAX_LIVE_NEAR_REFRESHES).times
+      expect(Integrations::Medelement::SchedulesSyncService)
+        .to have_received(:live_refresh_cooling_down?).exactly(described_class::MAX_LIVE_NEAR_REFRESHES).times
+      expect(payload.dig(:availability, :resources).first[:verification_scope]).to eq('working_hours_only')
     end
   end
 end

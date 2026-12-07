@@ -103,4 +103,17 @@ RSpec.describe Integrations::Medelement::ScheduledSyncLauncher do
 
     expect(Integrations::Medelement::SyncRun.where(hook: hook).sole).to be_failed
   end
+
+  it 'marks near-only schedule follow-up runs and clears near-only when a full schedule sync merges in' do
+    run, enqueued = described_class.new(hook: hook, phases: %w[schedules], schedules_near_only: true).perform
+
+    expect(enqueued).to be(true)
+    expect(run.summary[described_class::SCHEDULES_NEAR_ONLY_KEY]).to be(true)
+
+    merged_run, merged_enqueued = described_class.new(hook: hook, phases: %w[schedules]).perform
+
+    expect(merged_run.id).to eq(run.id)
+    expect(merged_enqueued).to be(false)
+    expect(merged_run.reload.summary[described_class::SCHEDULES_NEAR_ONLY_KEY]).to be_nil
+  end
 end

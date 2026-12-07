@@ -1,6 +1,9 @@
 class Integrations::Medelement::RequestRetryPolicy
   Attempt = Struct.new(:response, :error, keyword_init: true)
+  CallState = Struct.new(:operation, :write, :retry_429, :lane, :limit, :wait_budget, keyword_init: true)
   READ_RETRY_LIMIT = 7
+  SYNC_NEAR_MAX_RETRIES = 1
+  SYNC_NEAR_MAX_WAIT_SECONDS = 20.0
   BASE_RETRY_DELAY_SECONDS = 5
   MAX_RETRY_DELAY_SECONDS = 5.minutes.to_i
   MAX_ROLLOVER_WAIT_MS = 60_000
@@ -27,13 +30,12 @@ class Integrations::Medelement::RequestRetryPolicy
   end
   # rubocop:enable Metrics/ParameterLists
 
-  def call(operation:, write: false, retry_429: true, lane: nil, &request)
+  def call(operation:, write: false, retry_429: true, lane: nil, &)
+    state = build_state(operation, write, retry_429, lane)
     retry_index = 0
-
     loop do
       @deadline&.check!
-      attempt = attempt_with_busy_wait(operation: operation, write: write, retry_429: retry_429, lane: lane, &request)
-      result = resolve_attempt(attempt, operation: operation, write: write, retry_429: retry_429, retry_index: retry_index)
+      result = resolve_attempt(attempt_with_busy_wait(state, &), state, retry_index)
       return result if result
 
       retry_index += 1
@@ -44,170 +46,171 @@ class Integrations::Medelement::RequestRetryPolicy
 
   attr_reader :base_delay_seconds, :clock, :max_delay_seconds, :randomizer, :rate_limiter, :read_retry_limit, :sleeper, :transport_errors
 
-  def attempt_with_busy_wait(operation:, write:, retry_429:, lane:, &request)
+  def build_state(operation, write, retry_429, lane)
+    near = lane.to_s == 'sync_near'
+    CallState.new(
+      operation: operation, write: write, retry_429: retry_429, lane: lane,
+      limit: near ? [read_retry_limit, SYNC_NEAR_MAX_RETRIES].min : read_retry_limit,
+      wait_budget: near && retry_429 ? { remaining: SYNC_NEAR_MAX_WAIT_SECONDS } : nil
+    )
+  end
+
+  def within_wait_budget?(state, delay) = state.wait_budget.nil? || delay <= state.wait_budget[:remaining]
+  def consume_wait_budget!(state, delay) = state.wait_budget && (state.wait_budget[:remaining] -= delay)
+  def interactive_or_write?(state) = state.write || @deadline.present? || %w[live live_refresh].include?(state.lane.to_s)
+  def rollover_wait_allowed?(error, busy_retries) = !error.paused? && busy_retries.zero? && error.retry_after_ms.to_f <= MAX_ROLLOVER_WAIT_MS
+  def elapsed_ms(started) = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
+  def retryable_response?(response, write) = !write && (response.code.to_i == 408 || response.code.to_i == 429 || response.code.to_i >= 500)
+
+  def attempt_with_busy_wait(state, &)
     busy_retries = 0
     loop do
-      return perform_attempt(operation, write, lane, &request)
+      return perform_attempt(state, &)
     rescue Integrations::Medelement::RequestRateLimiter::BusyError => e
-      raise unless wait_for_busy_slot?(error: e, write: write, retry_429: retry_429, lane: lane, busy_retries: busy_retries)
+      delay = busy_slot_delay(e, state.lane)
+      raise unless wait_for_busy_slot?(e, state, busy_retries, delay)
 
       busy_retries += 1
-      wait_for_busy_slot(operation, e, busy_retries, lane)
+      consume_wait_budget!(state, delay)
+      wait_for_busy_slot(state, delay, busy_retries)
       @deadline&.check!
     end
   end
 
-  def resolve_attempt(attempt, operation:, write:, retry_429:, retry_index:)
-    if attempt.error
-      raise attempt.error if write || retry_index >= read_retry_limit
+  def resolve_attempt(attempt, state, retry_index)
+    return resolve_error_attempt(attempt.error, state, retry_index) if attempt.error
+    return attempt.response if final_response?(attempt.response, state, retry_index)
 
-      wait_before_retry(operation, retry_index, error: attempt.error)
-      return nil
-    end
+    delay = retry_delay(retry_index, attempt.response)
+    return attempt.response unless within_wait_budget?(state, delay)
 
-    return attempt.response if final_response?(attempt.response, write: write, retry_429: retry_429, retry_index: retry_index)
-
-    wait_before_retry(operation, retry_index, response: attempt.response)
+    consume_wait_budget!(state, delay)
+    wait_before_retry(state, retry_index, delay, response: attempt.response)
     nil
   end
 
-  def final_response?(response, write:, retry_429:, retry_index:)
-    return true unless retryable_response?(response, write)
-    return true if !retry_429 && response.code.to_i == 429
+  def resolve_error_attempt(error, state, retry_index)
+    raise error if state.write || retry_index >= state.limit
 
-    retry_index >= read_retry_limit
+    delay = retry_delay(retry_index, nil)
+    raise error unless within_wait_budget?(state, delay)
+
+    consume_wait_budget!(state, delay)
+    wait_before_retry(state, retry_index, delay, error: error)
+    nil
   end
 
-  def wait_for_busy_slot?(error:, write:, retry_429:, lane:, busy_retries:)
-    return false if write || @deadline.present? || lane.to_s == 'live'
-    return false if !retry_429 && !rollover_wait_allowed?(error, busy_retries)
-    return false if error.retry_after_ms.to_f > max_delay_seconds.to_f * 1000
+  def final_response?(response, state, retry_index)
+    return true unless retryable_response?(response, state.write)
+    return true if !state.retry_429 && response.code.to_i == 429
 
-    busy_retries < read_retry_limit
+    retry_index >= state.limit
   end
 
-  def rollover_wait_allowed?(error, busy_retries)
-    !error.paused? && busy_retries.zero? && error.retry_after_ms.to_f <= MAX_ROLLOVER_WAIT_MS
+  def wait_for_busy_slot?(error, state, busy_retries, delay)
+    return false if interactive_or_write?(state) || error.retry_after_ms.to_f > max_delay_seconds.to_f * 1000
+    return false if !state.retry_429 && !rollover_wait_allowed?(error, busy_retries)
+
+    busy_retries < state.limit && within_wait_budget?(state, delay)
   end
 
-  def wait_for_busy_slot(operation, error, busy_retries, lane)
+  def busy_slot_delay(error, lane)
     base_wait = [error.retry_after_ms.to_f / 1000.0, 0.05].max
-    delay = [base_wait + busy_wait_jitter(error, lane), max_delay_seconds.to_f].min
+    jitter = error.paused? && lane.to_s != 'sync_near' ? randomizer.call(1.0, 3.0) : randomizer.call(0.05, 0.5)
+    [base_wait + jitter, max_delay_seconds.to_f].min
+  end
+
+  def wait_for_busy_slot(state, delay, busy_retries)
     Rails.logger.info(
-      "[MEDELEMENT::REQUEST] waiting_for_budget operation=#{operation} " \
-      "attempt=#{busy_retries}/#{read_retry_limit} wait_seconds=#{format('%.3f', delay)}"
+      "[MEDELEMENT::REQUEST] waiting_for_budget operation=#{state.operation} " \
+      "attempt=#{busy_retries}/#{state.limit} wait_seconds=#{format('%.3f', delay)}"
     )
     release_idle_db_connection
     sleeper.call(delay)
   end
 
-  def busy_wait_jitter(error, lane)
-    return randomizer.call(1.0, 3.0) if error.paused? && lane.to_s != 'sync_near'
-
-    randomizer.call(0.05, 0.5)
-  end
-
   def release_idle_db_connection
-    return unless defined?(ActiveRecord::Base)
-
-    ar_pool = ActiveRecord::Base.connection_pool
-    return unless ar_pool.active_connection?
+    return unless defined?(ActiveRecord::Base) && ActiveRecord::Base.connection_pool.active_connection?
     return unless ActiveRecord::Base.connection.open_transactions.zero?
 
-    ar_pool.release_connection
+    ActiveRecord::Base.connection_pool.release_connection
   rescue StandardError
     nil
   end
 
   # Every attempt, including a retry, takes its own slot for this request type before it goes out.
-  def perform_attempt(operation, write, lane, &)
-    perform_transport do
-      wait_for_slot(operation, write, lane)
-      @deadline&.check!
-      execute_and_observe(operation, lane, &)
-    end
-  end
-
-  def wait_for_slot(operation, write, lane)
-    wait_options = { operation: operation, write: write }
-    wait_options[:max_wait_ms] = @slot_wait_ms if @slot_wait_ms
-    wait_options[:lane] = lane if lane
-    rate_limiter.wait!(**wait_options)
-  end
-
-  def execute_and_observe(operation, lane)
-    effective_lane = lane || :other_jobs
-    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    response = yield
-    @observer&.record(operation: operation, lane: effective_lane, response: response, duration_ms: elapsed_ms(started))
-    record_rate_limit_pause(response) if response.code.to_i == 429
-    response
+  def perform_attempt(state, &)
+    wait_for_slot(state)
+    @deadline&.check!
+    Attempt.new(response: execute_and_observe(state, &))
   rescue *transport_errors => e
-    @observer&.record(operation: operation, lane: effective_lane, error: e, duration_ms: elapsed_ms(started))
+    Attempt.new(error: e)
+  end
+
+  def wait_for_slot(state)
+    rate_limiter.wait!(**{ operation: state.operation, write: state.write, max_wait_ms: effective_slot_wait_ms, lane: state.lane }.compact)
+  end
+
+  def effective_slot_wait_ms
+    return @slot_wait_ms unless @deadline
+
+    [@slot_wait_ms, (@deadline.remaining * 1000).floor].compact.min
+  end
+
+  def execute_and_observe(state, &)
+    effective_lane = state.lane || :other_jobs
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    response = with_deadline_timeout(state.write, &)
+    finalize_response(response, state, effective_lane, started)
+  rescue *transport_errors => e
+    @observer&.record(operation: state.operation, lane: effective_lane, error: e, duration_ms: elapsed_ms(started))
     raise
+  end
+
+  def finalize_response(response, state, effective_lane, started)
+    @observer&.record(operation: state.operation, lane: effective_lane, response: response, duration_ms: elapsed_ms(started))
+    record_rate_limit_pause(response) if response.code.to_i == 429
+    @deadline&.check! unless state.write
+    response
+  end
+
+  def with_deadline_timeout(write, &)
+    return yield if write || @deadline.nil?
+
+    @deadline.check!
+    Timeout.timeout(@deadline.remaining, &)
   end
 
   def record_rate_limit_pause(response)
     return unless rate_limiter.respond_to?(:record_429!)
 
-    pause_ms = rate_limiter.record_429!(retry_after_seconds: retry_after_seconds(response, maximum: 3600))
-    @observer&.record_pause(pause_ms)
+    @observer&.record_pause(rate_limiter.record_429!(retry_after_seconds: retry_after_seconds(response, maximum: 3600)))
   end
 
-  def elapsed_ms(started)
-    ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
-  end
-
-  def perform_transport
-    Attempt.new(response: yield)
-  rescue *transport_errors => e
-    Attempt.new(error: e)
-  end
-
-  def retryable_response?(response, write)
-    return false if write
-
-    status = response.code.to_i
-    status == 408 || status == 429 || status >= 500
-  end
-
-  def wait_before_retry(operation, retry_index, response: nil, error: nil)
-    delay = retry_delay(retry_index, response)
-    reason = response ? "status=#{response.code.to_i}" : "transport=#{error.class.name}"
-    Rails.logger.warn(
-      "[MEDELEMENT::REQUEST] retrying operation=#{operation} #{reason} " \
-      "attempt=#{retry_index + 1}/#{read_retry_limit} wait_seconds=#{format('%.3f', delay)}"
-    )
+  def wait_before_retry(state, retry_index, delay, response: nil, error: nil)
     @deadline&.check!
     delay = [delay, @deadline.remaining].min if @deadline
+    reason = response ? "status=#{response.code.to_i}" : "transport=#{error.class.name}"
+    Rails.logger.warn(
+      "[MEDELEMENT::REQUEST] retrying operation=#{state.operation} #{reason} " \
+      "attempt=#{retry_index + 1}/#{state.limit} wait_seconds=#{format('%.3f', delay)}"
+    )
     release_idle_db_connection unless @deadline
     sleeper.call(delay)
   end
 
   def retry_delay(retry_index, response)
-    provider_delay = retry_after_seconds(response)
-    return provider_delay if provider_delay
-
-    maximum = [base_delay_seconds * (2**retry_index), max_delay_seconds].min.to_f
-    randomizer.call(maximum / 2, maximum)
+    retry_after_seconds(response) || randomizer.call(([base_delay_seconds * (2**retry_index), max_delay_seconds].min / 2.0),
+                                                     [base_delay_seconds * (2**retry_index), max_delay_seconds].min.to_f)
   end
 
   def retry_after_seconds(response, maximum: max_delay_seconds)
-    return unless response
-
-    raw_value = retry_after_header(response)
+    raw_value = response && (response.respond_to?(:headers) ? response.headers['retry-after'] : response['Retry-After'])
     return if raw_value.blank?
 
-    numeric_value = Float(raw_value, exception: false)
-    delay = numeric_value || (Time.httpdate(raw_value.to_s) - clock.call)
+    delay = Float(raw_value, exception: false) || (Time.httpdate(raw_value.to_s) - clock.call)
     delay.clamp(0, maximum).to_f
   rescue ArgumentError
     nil
-  end
-
-  def retry_after_header(response)
-    return response.headers['retry-after'] if response.respond_to?(:headers)
-
-    response['Retry-After']
   end
 end

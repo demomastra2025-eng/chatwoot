@@ -566,5 +566,57 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       expect(result['days'].pluck('date')).to eq(%w[2026-04-23])
       expect(result['availability']).to eq('degraded')
     end
+
+    it 'never reports no_reception_scheduled alongside degraded for a stale empty_confirmed day, but reports it for a fresh closed day' do
+      day_row = Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 21))
+      day_row.update!(status: 'empty_confirmed', windows: [], source_checked_at: 6.hours.ago)
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
+
+      degraded = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-22')['results'].first
+
+      expect(degraded['availability']).to eq('degraded')
+      expect(degraded['requested_range_status']).to be_nil
+      expect(degraded['next_available'].pluck('date')).to include('2026-04-23')
+
+      day_row.update!(status: 'empty_confirmed', windows: [], source_checked_at: 10.minutes.ago)
+      Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 22))
+                                           .update!(source_checked_at: 10.minutes.ago)
+
+      closed = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-22')['results'].first
+
+      expect(closed['availability']).to be_nil
+      expect(closed['requested_range_status']).to eq('no_reception_scheduled')
+    end
+
+    it 'shares one live refresh budget and deadline across multiple services and next_available fallbacks' do
+      second_visit = service('УЗИ брюшной полости', 4, base_price: 12_000, duration_min: 30)
+      third_visit = service('ЭКГ', 6, base_price: 8_000, duration_min: 20)
+      extra_docs = (2..6).map do |idx|
+        doc = create(:scheduling_resource, account: account, name: "Врач #{idx}", timezone: 'Asia/Almaty',
+                                           custom_attributes: {
+                                             'medelement_specialist_code' => "specialist-#{idx}",
+                                             'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
+                                           })
+        Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(doc)
+        Integrations::Medelement::ScheduleDay.create!(
+          account: account, hook: hook, resource: doc, specialist_code: "specialist-#{idx}",
+          date: Date.new(2026, 4, 21), status: 'confirmed', source_checked_at: 6.hours.ago,
+          windows: [{ start_minute: 14 * 60, end_minute: 16 * 60 }]
+        )
+        doc
+      end
+      extra_docs.first(2).each { |doc| link(second_visit, doc) }
+      extra_docs.last(3).each { |doc| link(third_visit, doc) }
+
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
+
+      search(services: %w[терапевт узи ЭКГ], from: '2026-04-21', to: '2026-04-22')
+
+      expect(client).to have_received(:timetable).exactly(Scheduling::AvailableSlotSearchService::MAX_LIVE_NEAR_REFRESHES).times
+    end
   end
 end

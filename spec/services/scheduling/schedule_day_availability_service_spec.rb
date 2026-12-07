@@ -232,10 +232,10 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
       expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq)
         .to eq([date, date + 1, date + 2])
       expect(Integrations::Medelement::Client).to have_received(:new).with(
-        hash_including(retry_profile: :lookup, lane: :live)
+        hash_including(retry_profile: :lookup, lane: :live_refresh)
       )
       expect(client).to have_received(:timetable).with(
-        hash_including(starts_on: date, ends_on: date + 1, retry_429: false, lane: :live)
+        hash_including(starts_on: date, ends_on: date + 1, retry_429: false, lane: :live_refresh)
       )
       expect(Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date).source_checked_at).to eq(Time.current)
     end
@@ -262,6 +262,27 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
       ).perform
 
       expect(availability.state).to eq('schedule_not_confirmed')
+    end
+
+    it 'checks remaining budget and deadline before reading the Redis cooldown cache and exposes working_hours_only scope' do
+      allow(Integrations::Medelement::SchedulesSyncService).to receive(:live_refresh_cooling_down?).and_return(false)
+      expect(Integrations::Medelement::Client).not_to receive(:new)
+
+      availability = described_class.new(
+        resource: resource, from: range_from, to: range_to, duration_min: 30,
+        allow_live: true, live_refresh_budget: { remaining: 0 }
+      ).perform
+
+      expect(availability.state).to eq('schedule_not_confirmed')
+      expect(availability.verification_scope).to eq('working_hours_only')
+      expect(Integrations::Medelement::SchedulesSyncService).not_to have_received(:live_refresh_cooling_down?)
+
+      expired_deadline = Integrations::Medelement::RequestDeadline.new(seconds: 0)
+      described_class.new(
+        resource: resource, from: range_from, to: range_to, duration_min: 30,
+        allow_live: true, live_refresh_budget: { remaining: 3 }, live_deadline: expired_deadline
+      ).perform
+      expect(Integrations::Medelement::SchedulesSyncService).not_to have_received(:live_refresh_cooling_down?)
     end
   end
 end

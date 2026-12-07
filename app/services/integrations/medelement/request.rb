@@ -127,12 +127,14 @@ class Integrations::Medelement::Request
   end
 
   def perform_indexed_get(uri, request)
+    timeout = interactive_timeout
     Net::HTTP.start(
       uri.host,
       uri.port,
       use_ssl: true,
-      open_timeout: interactive_timeout,
-      read_timeout: interactive_timeout
+      open_timeout: timeout,
+      read_timeout: timeout,
+      write_timeout: timeout
     ) { |http| http.request(request) }
   end
 
@@ -147,13 +149,17 @@ class Integrations::Medelement::Request
   end
 
   def request_options(query, body)
+    timeout = interactive_timeout
     options = {
       basic_auth: {
         username: configuration.company_login,
         password: configuration.password
       },
       headers: headers(body.present?),
-      timeout: interactive_timeout
+      timeout: timeout,
+      open_timeout: timeout,
+      read_timeout: timeout,
+      write_timeout: timeout
     }
     options[:query] = query if query.present?
     options[:body] = body if body.present?
@@ -161,10 +167,16 @@ class Integrations::Medelement::Request
   end
 
   def interactive_timeout
-    return REQUEST_TIMEOUT unless @retry_profile.to_s == 'lookup'
+    return lookup_timeout if @retry_profile.to_s == 'lookup'
+    return REQUEST_TIMEOUT unless @deadline
 
+    @deadline.check!
+    [@deadline.remaining, REQUEST_TIMEOUT].min
+  end
+
+  def lookup_timeout
     @deadline&.check!
-    [@deadline&.remaining || 2, 2].min
+    [@deadline&.remaining || 2.0, 2.0].min
   end
 
   def validate_provider_scope!(payload)

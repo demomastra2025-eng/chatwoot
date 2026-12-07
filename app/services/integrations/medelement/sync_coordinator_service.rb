@@ -78,9 +78,10 @@ class Integrations::Medelement::SyncCoordinatorService
   def sync_schedules
     return :disabled unless configuration.sync_specialists?
 
-    Integrations::Medelement::SchedulesSyncService.new(
-      hook: hook, client: client, configuration: configuration
-    ).perform
+    near_only = sync_run&.summary&.dig(Integrations::Medelement::ScheduledSyncLauncher::SCHEDULES_NEAR_ONLY_KEY) == true
+    options = { hook: hook, client: client, configuration: configuration }
+    options[:near_only] = true if near_only
+    Integrations::Medelement::SchedulesSyncService.new(**options).perform
   end
 
   def sync_services

@@ -129,4 +129,25 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
 
     expect(tracker).not_to have_received(:resolve_absent!)
   end
+
+  it 'runs SchedulesSyncService with near_only: true when the sync run is marked schedules_near_only' do
+    sync_run = instance_double(
+      Integrations::Medelement::SyncRun,
+      summary: { Integrations::Medelement::ScheduledSyncLauncher::SCHEDULES_NEAR_ONLY_KEY => true },
+      start_phase!: true,
+      complete_phase!: true,
+      finish!: true
+    )
+    tracker = instance_double(Integrations::Medelement::ConflictTracker, resolve_absent!: true)
+    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1 })
+    allow(configuration).to receive(:sync_specialists?).and_return(true)
+    allow(Integrations::Medelement::ConflictTracker).to receive(:new).with(sync_run: sync_run).and_return(tracker)
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).and_return(schedules_sync)
+
+    described_class.new(hook: hook).perform(sync_run: sync_run, phases: ['schedules'])
+
+    expect(Integrations::Medelement::SchedulesSyncService).to have_received(:new).with(
+      hook: hook, client: client, configuration: configuration, near_only: true
+    )
+  end
 end
