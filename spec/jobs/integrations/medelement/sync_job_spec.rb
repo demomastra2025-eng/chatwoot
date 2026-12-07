@@ -310,4 +310,83 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
       expect(Integrations::Medelement::RequestRetryPolicy.current_near_deadline).to be_nil
     end
   end
+
+  it 'prefetches specialists snapshot outside the account lock and validates credentials on lock entry (R8 H2)' do
+    account.enable_features!('scheduling')
+    med_hook = create(:integrations_hook, :medelement, account: account)
+    events = []
+    cfg = Integrations::Medelement::Configuration.new(hook: med_hook)
+    prefetched_payload = {
+      rows: [{ 'specialistCode' => 'doc-1' }],
+      fingerprint: Integrations::Medelement::SpecialistsSnapshotService.credentials_fingerprint(med_hook, cfg)
+    }
+    allow(Integrations::Medelement::SpecialistsSnapshotService).to receive(:prefetch).with(hook: med_hook) do
+      events << :prefetch
+      prefetched_payload
+    end
+    allow(Integrations::Medelement::SyncCoordinatorService).to receive(:new).with(hook: med_hook).and_return(coordinator)
+    allow(job).to receive(:with_lock) do |_key, _timeout, &blk|
+      events << :lock_enter
+      blk.call(-> { true })
+    end
+    received_prefetch = nil
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:, prefetched_specialists: nil|
+      received_prefetch = prefetched_specialists
+      phases.each { |phase| sync_run.complete_phase!(phase, imported_count: 1, skipped_count: 0) }
+      sync_run.finish!
+    end
+
+    job.perform(med_hook.id, nil, %w[specialists schedules])
+
+    expect(events).to eq(%i[prefetch lock_enter])
+    expect(received_prefetch).to eq(prefetched_payload)
+  end
+
+  it 'discards prefetched specialists when hook credentials change before lock acquisition and skips prefetch on schedules-only (R8 H2)' do
+    account.enable_features!('scheduling')
+    med_hook = create(:integrations_hook, :medelement, account: account)
+    stale_payload = { rows: [{ 'specialistCode' => 'doc-1' }], fingerprint: %w[enabled clinic old-pw key org-1] }
+    allow(Integrations::Medelement::SpecialistsSnapshotService).to receive(:prefetch).and_return(stale_payload)
+    allow(Integrations::Medelement::SyncCoordinatorService).to receive(:new).with(hook: med_hook).and_return(coordinator)
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:, **|
+      phases.each { |phase| sync_run.complete_phase!(phase, imported_count: 1, skipped_count: 0) }
+      sync_run.finish!
+    end
+
+    job.perform(med_hook.id, nil, %w[specialists schedules])
+    expect(coordinator).to have_received(:perform).with(sync_run: anything, phases: %w[specialists schedules])
+
+    expect(Integrations::Medelement::SpecialistsSnapshotService).to have_received(:prefetch).once
+    job.perform(med_hook.id, nil, ['schedules'])
+    expect(Integrations::Medelement::SpecialistsSnapshotService).to have_received(:prefetch).once
+  end
+
+  it 'keeps near-deadline and prefetch active on specialists retry when schedules already succeeded (R8 M1)' do
+    account.enable_features!('scheduling')
+    med_hook = create(:integrations_hook, :medelement, account: account)
+    retrying_run = Integrations::Medelement::SyncRun.create!(
+      account: account,
+      hook: med_hook,
+      trigger: 'scheduled',
+      status: 'retrying',
+      requested_phases: %w[specialists schedules],
+      phase_results: {
+        'schedules' => { 'status' => 'succeeded', 'request_count' => 1 },
+        'specialists' => { 'status' => 'failed' }
+      }
+    )
+    observed_remaining = nil
+    allow(Integrations::Medelement::SpecialistsSnapshotService).to receive(:prefetch).with(hook: med_hook).and_return(nil)
+    allow(Integrations::Medelement::SyncCoordinatorService).to receive(:new).with(hook: med_hook).and_return(coordinator)
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:|
+      observed_remaining = Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.remaining
+      phases.each { |phase| sync_run.complete_phase!(phase, imported_count: 1, skipped_count: 0) }
+      sync_run.finish!
+    end
+
+    job.perform(med_hook.id, retrying_run.id)
+
+    expect(Integrations::Medelement::SpecialistsSnapshotService).to have_received(:prefetch).with(hook: med_hook).once
+    expect(observed_remaining).to be_between(0.0, 19.0)
+  end
 end

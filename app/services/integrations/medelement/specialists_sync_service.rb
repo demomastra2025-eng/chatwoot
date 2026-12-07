@@ -71,7 +71,7 @@ class Integrations::Medelement::SpecialistsSyncService
       refresh.call
       resource.save!
       refresh.call
-      work_rules_sync_service.perform(resource)
+      work_rules_sync_service.perform(resource, refresh: refresh)
     end
     specialist_code
   rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique, ArgumentError => e
@@ -91,9 +91,7 @@ class Integrations::Medelement::SpecialistsSyncService
     attributes
   end
 
-  def find_resource(specialist_code)
-    account.scheduling_resources.find_by("custom_attributes ->> '#{SPECIALIST_CODE_KEY}' = ?", specialist_code.to_s)
-  end
+  def find_resource(code) = account.scheduling_resources.find_by("custom_attributes ->> '#{SPECIALIST_CODE_KEY}' = ?", code.to_s)
 
   def resource_custom_attributes(resource, payload, specialist_code)
     {
@@ -131,45 +129,26 @@ class Integrations::Medelement::SpecialistsSyncService
   end
 
   def local_unlinked_count
-    account.scheduling_resources.available_for_scheduling
-           .where("NULLIF(custom_attributes ->> '#{SPECIALIST_CODE_KEY}', '') IS NULL").count
+    account.scheduling_resources.available_for_scheduling.where("NULLIF(custom_attributes ->> '#{SPECIALIST_CODE_KEY}', '') IS NULL").count
   end
 
   def not_returned_details(resource, specialist_code)
-    {
-      reason: 'Specialist linked in One Link was not returned by the Medelement timetable API',
-      resource_id: resource.id,
-      specialist_code: specialist_code,
-      specialist_name: resource.name,
-      last_seen_at: resource.custom_attributes[LAST_SEEN_AT_KEY]
-    }.compact
+    { reason: 'Specialist linked in One Link was not returned by the Medelement timetable API', resource_id: resource.id,
+      specialist_code: specialist_code, specialist_name: resource.name, last_seen_at: resource.custom_attributes[LAST_SEEN_AT_KEY] }.compact
   end
 
   def log_skipped_specialist(reason, specialist_code = nil, payload: {})
     entity_key = specialist_code.presence || "missing:#{reason}"
-    conflict_tracker&.record!(
-      phase: 'specialists',
-      entity_type: 'specialist',
-      conflict_type: 'invalid_specialist',
-      entity_key: entity_key,
-      severity: 'error',
-      details: {
-        reason: reason,
-        specialist_code: specialist_code,
-        specialist_name: payload['userName'].presence || payload['fullName'].presence,
-        specialty: payload['specialty'].presence
-      }.compact
-    )
-    Rails.logger.warn(
-      "[MEDELEMENT::SPECIALISTS_SYNC] Skipping specialist for account=#{account.id} " \
-      "entity_digest=#{Integrations::Medelement::ErrorSanitizer.digest(entity_key)} reason=#{reason}"
-    )
+    details = { reason: reason, specialist_code: specialist_code,
+                specialist_name: payload['userName'].presence || payload['fullName'].presence, specialty: payload['specialty'].presence }.compact
+    conflict_tracker&.record!(phase: 'specialists', entity_type: 'specialist', conflict_type: 'invalid_specialist',
+                              entity_key: entity_key, severity: 'error', details: details)
+    digest = Integrations::Medelement::ErrorSanitizer.digest(entity_key)
+    Rails.logger.warn("[MEDELEMENT::SPECIALISTS_SYNC] Skipping specialist for account=#{account.id} entity_digest=#{digest} reason=#{reason}")
     nil
   end
 
-  def medelement_resources
-    account.scheduling_resources.where("NULLIF(custom_attributes ->> '#{SPECIALIST_CODE_KEY}', '') IS NOT NULL")
-  end
+  def medelement_resources = account.scheduling_resources.where("NULLIF(custom_attributes ->> '#{SPECIALIST_CODE_KEY}', '') IS NOT NULL")
 
   def normalized_payload(payload)
     row = payload.to_h.with_indifferent_access
@@ -194,7 +173,5 @@ class Integrations::Medelement::SpecialistsSyncService
     ActiveModel::Type::Boolean.new.cast(value)
   end
 
-  def work_rules_sync_service
-    @work_rules_sync_service ||= Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account)
-  end
+  def work_rules_sync_service = @work_rules_sync_service ||= Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account)
 end

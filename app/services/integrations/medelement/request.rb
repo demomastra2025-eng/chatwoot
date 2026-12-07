@@ -135,28 +135,14 @@ class Integrations::Medelement::Request
   end
 
   def receptions_body(company_cabinet_code, specialist_code, begin_datetime, end_datetime, skip)
-    {
-      companyCabinetCode: company_cabinet_code,
-      specialistCode: specialist_code,
-      beginDatetime: begin_datetime,
-      endDatetime: end_datetime,
-      skip: skip
-    }
+    { companyCabinetCode: company_cabinet_code, specialistCode: specialist_code,
+      beginDatetime: begin_datetime, endDatetime: end_datetime, skip: skip }
   end
 
   def request_options(query, body)
-    timeout = interactive_timeout
-    options = {
-      basic_auth: {
-        username: configuration.company_login,
-        password: configuration.password
-      },
-      headers: headers(body.present?),
-      timeout: timeout,
-      open_timeout: timeout,
-      read_timeout: timeout,
-      write_timeout: timeout
-    }
+    t = interactive_timeout
+    options = { basic_auth: { username: configuration.company_login, password: configuration.password },
+                headers: headers(body.present?), timeout: t, open_timeout: t, read_timeout: t, write_timeout: t }
     options[:max_retries] = 0 if active_deadline
     options[:query] = query if query.present?
     options[:body] = body if body.present?
@@ -177,30 +163,18 @@ class Integrations::Medelement::Request
 
   def active_deadline = @deadline || retry_policy.active_deadline
 
-  def validate_provider_scope!(payload)
-    Integrations::Medelement::ProviderScope.validate!(
-      payload,
-      organization_id: configuration.organization_id
-    )
-  end
+  def validate_provider_scope!(payload) = Integrations::Medelement::ProviderScope.validate!(payload, organization_id: configuration.organization_id)
 
   def scoped_receptions(payload)
     validated = validate_provider_scope!(payload)
-    return Array(validated['receptions']) if validated.is_a?(Hash)
-
-    Array(validated)
+    validated.is_a?(Hash) ? Array(validated['receptions']) : Array(validated)
   end
 
-  def validate_configuration!
-    validate_provider_scope!({})
-  end
+  def validate_configuration! = validate_provider_scope!({})
 
   def headers(form_encoded)
     validate_configuration!
-    values = {
-      'Accept' => 'application/json',
-      'X-Integrator-Key' => configuration.integrator_key
-    }
+    values = { 'Accept' => 'application/json', 'X-Integrator-Key' => configuration.integrator_key }
     values['Content-Type'] = 'application/x-www-form-urlencoded' if form_encoded
     values
   end
@@ -212,23 +186,18 @@ class Integrations::Medelement::Request
   end
 
   def raise_api_error(operation, status, write: false, body: nil)
+    msg = Integrations::Medelement::ErrorSanitizer.sanitize(body.to_s.squish) if body.present?
     raise Integrations::Medelement::Client::ApiError.new(
       "Medelement #{operation} request failed",
-      status: status,
-      ambiguous: write && (status == 408 || status == 429 || status >= 500),
-      provider_message: (Integrations::Medelement::ErrorSanitizer.sanitize(body.to_s.squish) if body.present?)
+      status: status, ambiguous: write && (status == 408 || status == 429 || status >= 500), provider_message: msg
     )
   end
 
   def empty_receptions_response?(response, parsed_response)
     return false unless response.code.to_i == 404
 
-    messages = [
-      response.body.to_s,
-      parsed_response.is_a?(Hash) ? parsed_response['message'] : nil,
-      parsed_response
-    ]
-    messages.any? { |message| message.to_s.include?(EMPTY_RECEPTIONS_MESSAGE) }
+    [response.body.to_s, parsed_response.is_a?(Hash) ? parsed_response['message'] : nil, parsed_response]
+      .any? { |message| message.to_s.include?(EMPTY_RECEPTIONS_MESSAGE) }
   end
 
   def parse_body(body)

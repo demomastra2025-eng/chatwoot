@@ -40,7 +40,7 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
 
   it 'runs schedules after specialists and skips both when specialist sync is disabled' do
     specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService, perform: {}, returned_codes: [])
-    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 2 })
+    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 2 }, remaining_budget: {})
     allow(configuration).to receive(:sync_specialists?).and_return(true)
     allow(Integrations::Medelement::SpecialistsSyncService).to receive(:new).and_return(specialists_sync)
     allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).and_return(schedules_sync)
@@ -149,10 +149,16 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
       finish!: true
     )
     tracker = instance_double(Integrations::Medelement::ConflictTracker, resolve_absent!: true)
-    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1, updated_count: 2 })
+    schedules_sync = instance_double(
+      Integrations::Medelement::SchedulesSyncService,
+      perform: { request_count: 1, updated_count: 2 }, remaining_budget: {}, schedule_followup_retry!: true
+    )
     specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService)
     allow(configuration).to receive(:sync_specialists?).and_return(true)
     allow(Integrations::Medelement::ConflictTracker).to receive(:new).with(sync_run: sync_run).and_return(tracker)
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).with(
+      hook: hook, client: client, configuration: configuration
+    ).and_return(schedules_sync)
     allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).with(
       hook: hook,
       client: client,
@@ -190,7 +196,10 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
       finish!: true
     )
     tracker = instance_double(Integrations::Medelement::ConflictTracker, resolve_absent!: true)
-    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1, updated_count: 2 })
+    schedules_sync = instance_double(
+      Integrations::Medelement::SchedulesSyncService,
+      perform: { request_count: 1, updated_count: 2 }, remaining_budget: {}, schedule_followup_retry!: true
+    )
     specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService)
     elapsed = 0.0
     deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
@@ -272,7 +281,10 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
       start_phase!: true, complete_phase!: true, skip_phase!: true, finish!: true
     )
     tracker = instance_double(Integrations::Medelement::ConflictTracker, resolve_absent!: true)
-    first_schedules = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1, updated_count: 2 })
+    first_schedules = instance_double(
+      Integrations::Medelement::SchedulesSyncService,
+      perform: { request_count: 1, updated_count: 2 }, remaining_budget: { request_cap: 1, first_fill_cap: 1 }
+    )
     followup_schedules = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1, created_count: 7 })
     specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService, returned_codes: %w[doc-old doc-new])
     allow(configuration).to receive(:sync_specialists?).and_return(true)
@@ -292,7 +304,7 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
       last_seen_max_age: Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE
     ).and_return(first_schedules)
     allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).with(
-      hook: hook, client: client, configuration: configuration, specialist_codes: ['doc-new']
+      hook: hook, client: client, configuration: configuration, specialist_codes: ['doc-new'], request_cap: 1, first_fill_cap: 1
     ).and_return(followup_schedules)
 
     described_class.new(hook: hook).perform(sync_run: sync_run, phases: %w[specialists schedules])
@@ -311,7 +323,7 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
       active: true,
       custom_attributes: { 'medelement_specialist_code' => 'doc-1', 'medelement_last_seen_at' => 4.hours.ago.iso8601 }
     )
-    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1 })
+    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1 }, remaining_budget: {})
     specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService, perform: { imported_count: 1 }, returned_codes: ['doc-1'])
     receptions_sync = instance_double(Integrations::Medelement::ReceptionsSyncService, perform: { imported_count: 0 })
     window_selector = instance_double(Integrations::Medelement::ReceptionsWindowSelector, call: :full)
@@ -330,5 +342,103 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
     expect(Integrations::Medelement::ReceptionsSyncService).to have_received(:new).with(
       hash_including(authoritative_specialist_codes: ['doc-1'])
     )
+  end
+
+  it 'uses prefetched specialists without re-fetching and preserves schedules refresh when specialists succeed on a follow-up retry (R8 H2, M1)' do
+    account.enable_features!('scheduling')
+    create(:scheduling_resource, account: account, active: true,
+                                 custom_attributes: { 'medelement_specialist_code' => 'doc-old', 'medelement_last_seen_at' => 4.hours.ago.iso8601 })
+    allow(Integrations::Medelement::Configuration).to receive(:new).and_call_original
+    real_hook = create(:integrations_hook, :medelement, account: account)
+    sync_run = Integrations::Medelement::SyncRun.create!(
+      account: account, hook: real_hook, trigger: 'scheduled', requested_phases: %w[specialists schedules]
+    )
+    allow(Integrations::Medelement::Configuration).to receive(:new).with(hook: real_hook).and_return(configuration)
+    allow(configuration).to receive(:sync_specialists?).and_return(true)
+    first_schedules = instance_double(Integrations::Medelement::SchedulesSyncService,
+                                      perform: { request_count: 1, updated_count: 2 }, remaining_budget: { request_cap: 5, first_fill_cap: 5 })
+    followup_schedules = instance_double(Integrations::Medelement::SchedulesSyncService,
+                                         perform: { request_count: 1, created_count: 7 }, remaining_budget: { request_cap: 4, first_fill_cap: 4 })
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).with(
+      hook: real_hook, client: client, configuration: configuration,
+      last_seen_max_age: Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE
+    ).and_return(first_schedules)
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).with(
+      hook: real_hook, client: client, configuration: configuration, specialist_codes: ['doc-new']
+    ).and_return(followup_schedules)
+
+    failing = { error: Integrations::Medelement::Client::ApiError.new('Not found', status: 404), deadline_exceeded: false }
+    expect { described_class.new(hook: real_hook).perform(sync_run: sync_run, phases: sync_run.remaining_phases, prefetched_specialists: failing) }
+      .to raise_error(Integrations::Medelement::Client::ApiError)
+    expect(sync_run.reload.remaining_phases).to eq(['specialists'])
+
+    rows = [{ 'specialistCode' => 'doc-old' }, { 'specialistCode' => 'doc-new' }]
+    specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService, returned_codes: %w[doc-old doc-new])
+    allow(Integrations::Medelement::SpecialistsSyncService).to receive(:new).with(hash_including(source: { specialists: rows }))
+                                                                            .and_return(specialists_sync)
+    allow(specialists_sync).to receive(:perform) do
+      attrs = { 'medelement_specialist_code' => 'doc-new', 'medelement_last_seen_at' => Time.current.iso8601 }
+      create(:scheduling_resource, account: account, active: true, custom_attributes: attrs)
+      { imported_count: 2 }
+    end
+
+    described_class.new(hook: real_hook).perform(sync_run: sync_run, phases: sync_run.remaining_phases, prefetched_specialists: { rows: rows })
+    expect(followup_schedules).to have_received(:perform).once
+    expect(sync_run.reload).to be_succeeded
+    expect(sync_run.phase_results['schedules']).to include('request_count' => 2, 'updated_count' => 2, 'created_count' => 7)
+  end
+
+  it 'carries remaining request and first-fill caps into the new-specialist followup schedules pass (R8 M3)' do
+    account.enable_features!('scheduling')
+    allow(Integrations::Medelement::Configuration).to receive(:new).and_call_original
+    real_hook = create(:integrations_hook, :medelement, account: account)
+    create(
+      :scheduling_resource,
+      account: account,
+      active: true,
+      custom_attributes: { 'medelement_specialist_code' => 'doc-old', 'medelement_last_seen_at' => 4.hours.ago.iso8601 }
+    )
+    allow(Integrations::Medelement::Configuration).to receive(:new).with(hook: real_hook).and_return(configuration)
+    allow(configuration).to receive_messages(sync_specialists?: true, time_zone: 'Asia/Almaty')
+    sent_requests = []
+    allow(client).to receive(:timetable) do |specialist_code:, starts_on:, ends_on:, **|
+      sent_requests << specialist_code
+      (starts_on..ends_on).each_with_object({}) do |day, payload|
+        label = day.strftime('%d.%m.%Y')
+        payload[label] = {
+          'specialistWorkingHours' => { 'start' => "#{label} 09:00", 'end' => "#{label} 18:00" },
+          'timetable' => [{ 'start' => "#{label} 09:00", 'end' => "#{label} 10:00", 'working' => 1 }]
+        }
+      end
+    end
+    specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService, returned_codes: %w[doc-old doc-new])
+    allow(Integrations::Medelement::SpecialistsSyncService).to receive(:new).and_return(specialists_sync)
+    allow(specialists_sync).to receive(:perform) do
+      create(
+        :scheduling_resource,
+        account: account,
+        active: true,
+        custom_attributes: { 'medelement_specialist_code' => 'doc-new', 'medelement_last_seen_at' => Time.current.iso8601 }
+      )
+      { imported_count: 2 }
+    end
+
+    original_req_cap = ENV.fetch('MEDELEMENT_SCHEDULE_REQUEST_CAP', nil)
+    original_fill_cap = ENV.fetch('MEDELEMENT_SCHEDULE_FIRST_FILL_CAP', nil)
+    ENV['MEDELEMENT_SCHEDULE_REQUEST_CAP'] = '1'
+    ENV['MEDELEMENT_SCHEDULE_FIRST_FILL_CAP'] = '1'
+    described_class.new(hook: real_hook).perform(phases: %w[specialists schedules])
+    expect(sent_requests.size).to eq(1)
+
+    sent_requests.clear
+    Integrations::Medelement::ScheduleDay.delete_all
+    Scheduling::Resource.where("custom_attributes ->> 'medelement_specialist_code' = 'doc-new'").delete_all
+    ENV['MEDELEMENT_SCHEDULE_REQUEST_CAP'] = '2'
+    ENV['MEDELEMENT_SCHEDULE_FIRST_FILL_CAP'] = '2'
+    described_class.new(hook: real_hook).perform(phases: %w[specialists schedules])
+    expect(sent_requests.size).to eq(2)
+  ensure
+    original_req_cap.nil? ? ENV.delete('MEDELEMENT_SCHEDULE_REQUEST_CAP') : ENV['MEDELEMENT_SCHEDULE_REQUEST_CAP'] = original_req_cap
+    original_fill_cap.nil? ? ENV.delete('MEDELEMENT_SCHEDULE_FIRST_FILL_CAP') : ENV['MEDELEMENT_SCHEDULE_FIRST_FILL_CAP'] = original_fill_cap
   end
 end

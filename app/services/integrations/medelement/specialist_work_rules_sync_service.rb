@@ -6,19 +6,13 @@ class Integrations::Medelement::SpecialistWorkRulesSyncService
   DEFAULT_WEEKEND_END_MINUTE = 15 * 60
   RULE_ATTRIBUTES = %i[weekday start_minute end_minute active].freeze
 
-  def initialize(account:)
-    @account = account
-  end
+  def initialize(account:) = @account = account
 
-  def perform(resource)
-    if resource.work_rules.exists?
-      migrate_legacy_default_work_rules!(resource)
-      return
-    end
-
+  def perform(resource, refresh: nil)
+    return migrate_legacy_default_work_rules!(resource, refresh) if resource.work_rules.exists?
     return if resource.custom_attributes[DEFAULT_WORK_RULES_SEEDED_AT_KEY].present?
 
-    replace_default_work_rules!(resource)
+    replace_default_work_rules!(resource, refresh)
   end
 
   def default_template?(resource)
@@ -34,11 +28,7 @@ class Integrations::Medelement::SpecialistWorkRulesSyncService
   def desired_default_work_rules
     @desired_default_work_rules ||= [
       work_rule(0, DEFAULT_WEEKEND_END_MINUTE, active: false),
-      work_rule(1, DEFAULT_WEEKDAY_END_MINUTE),
-      work_rule(2, DEFAULT_WEEKDAY_END_MINUTE),
-      work_rule(3, DEFAULT_WEEKDAY_END_MINUTE),
-      work_rule(4, DEFAULT_WEEKDAY_END_MINUTE),
-      work_rule(5, DEFAULT_WEEKDAY_END_MINUTE),
+      *(1..5).map { |day| work_rule(day, DEFAULT_WEEKDAY_END_MINUTE) },
       work_rule(6, DEFAULT_WEEKEND_END_MINUTE)
     ].freeze
   end
@@ -47,11 +37,11 @@ class Integrations::Medelement::SpecialistWorkRulesSyncService
     { weekday: weekday, start_minute: DEFAULT_DAY_START_MINUTE, end_minute: end_minute, active: active }
   end
 
-  def migrate_legacy_default_work_rules!(resource)
+  def migrate_legacy_default_work_rules!(resource, refresh = nil)
     return if resource.custom_attributes[DEFAULT_WORK_RULES_SEEDED_AT_KEY].blank?
     return unless legacy_default_work_rules?(resource.work_rules.to_a)
 
-    replace_default_work_rules!(resource)
+    replace_default_work_rules!(resource, refresh)
   end
 
   def legacy_default_work_rules?(rules)
@@ -59,47 +49,37 @@ class Integrations::Medelement::SpecialistWorkRulesSyncService
   end
 
   def legacy_default_work_rules
-    (0..6).map do |weekday|
-      {
-        weekday: weekday,
-        start_minute: LEGACY_DEFAULT_WORK_RULE_RANGE.begin,
-        end_minute: LEGACY_DEFAULT_WORK_RULE_RANGE.end,
-        active: true
-      }
-    end
+    r = LEGACY_DEFAULT_WORK_RULE_RANGE
+    (0..6).map { |weekday| { weekday: weekday, start_minute: r.begin, end_minute: r.end, active: true } }
   end
 
   def normalized_rule_tuples(rules)
-    rules.map do |rule|
-      RULE_ATTRIBUTES.map { |attribute| extract_rule_attribute(rule, attribute) }
-    end.sort
+    rules.map { |rule| RULE_ATTRIBUTES.map { |attr| extract_rule_attribute(rule, attr) } }.sort
   end
 
-  def extract_rule_attribute(rule, attribute)
-    return rule.public_send(attribute) if rule.respond_to?(attribute)
+  def extract_rule_attribute(rule, attribute) = rule.respond_to?(attribute) ? rule.public_send(attribute) : rule.fetch(attribute)
 
-    rule.fetch(attribute)
-  end
-
-  def replace_default_work_rules!(resource)
+  def replace_default_work_rules!(resource, refresh = nil)
     existing_seeded_at = resource.custom_attributes[DEFAULT_WORK_RULES_SEEDED_AT_KEY]
-
     Scheduling::WorkRule.transaction do
-      resource.work_rules.destroy_all
-      desired_default_work_rules.each { |rule| create_work_rule(resource, rule) }
+      resource.work_rules.to_a.each do |rule|
+        refresh&.call
+        rule.destroy!
+      end
+      resource.work_rules.reset
+      desired_default_work_rules.each do |rule|
+        refresh&.call
+        create_work_rule(resource, rule)
+      end
+      refresh&.call
       mark_seeded(resource, existing_seeded_at)
     end
   end
 
-  def create_work_rule(resource, rule)
-    resource.work_rules.create!(account: account, **rule)
-  end
+  def create_work_rule(resource, rule) = resource.work_rules.create!(account: account, **rule)
 
   def mark_seeded(resource, existing_seeded_at)
-    resource.update!(
-      custom_attributes: resource.custom_attributes.merge(
-        DEFAULT_WORK_RULES_SEEDED_AT_KEY => existing_seeded_at.presence || Time.current.iso8601
-      )
-    )
+    seeded_at = existing_seeded_at.presence || Time.current.iso8601
+    resource.update!(custom_attributes: resource.custom_attributes.merge(DEFAULT_WORK_RULES_SEEDED_AT_KEY => seeded_at))
   end
 end

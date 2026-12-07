@@ -15,12 +15,23 @@ class Integrations::Medelement::SchedulesSyncService
   CACHED_LAST_SEEN_MAX_AGE = 24.hours
   SPECIALIST_CODE_KEY = Integrations::Medelement::SpecialistsSyncService::SPECIALIST_CODE_KEY
   LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
+  CLAIM_RETRY_LUA = <<~LUA.freeze
+    local cur, cur_ttl, req, ttl = redis.call('GET', KEYS[1]), redis.call('TTL', KEYS[1]), ARGV[1], tonumber(ARGV[2])
+    if not cur then redis.call('SET', KEYS[1], req, 'EX', ttl); return {'created', '', 0, req} end
+    local have, missing, merged = {}, false, {}
+    for p in string.gmatch(cur, '[^,]+') do have[p] = true end
+    for p in string.gmatch(req, '[^,]+') do if not have[p] then missing = true; have[p] = true end end
+    if not missing then return {'covered'} end
+    for p in string.gmatch(ARGV[3], '[^,]+') do if have[p] then merged[#merged + 1] = p end end
+    local val = table.concat(merged, ',')
+    redis.call('SET', KEYS[1], val, 'EX', math.max(cur_ttl, ttl))
+    return {'upgraded', cur, cur_ttl, val}
+  LUA
 
   def self.refresh_interval(offset)
     return NEAR_REFRESH if offset < 2
-    return FAR_REFRESH if offset < 15
 
-    LONG_REFRESH
+    offset < 15 ? FAR_REFRESH : LONG_REFRESH
   end
 
   def initialize(hook:, client:, configuration:, now: Time.current, **options)
@@ -30,14 +41,20 @@ class Integrations::Medelement::SchedulesSyncService
     @now = now
     @near_deadline = options[:near_deadline]
     @last_seen_max_age = options.fetch(:last_seen_max_age, LAST_SEEN_MAX_AGE)
-    @specialist_codes = options[:specialist_codes]
+    @specialist_codes, @request_cap, @first_fill_cap = options.values_at(:specialist_codes, :request_cap, :first_fill_cap)
   end
 
   def schedule_followup_retry!(phases: %w[schedules]) = schedule_interrupted_retry!(:deadline, phases: phases)
 
+  def remaining_budget
+    { request_cap: [effective_cap(@request_cap, 'MEDELEMENT_SCHEDULE_REQUEST_CAP', REQUEST_CAP) - @counters[:request_count].to_i, 0].max,
+      first_fill_cap: [effective_cap(@first_fill_cap, 'MEDELEMENT_SCHEDULE_FIRST_FILL_CAP', FIRST_FILL_CAP) - @first_fill_used.to_i, 0].max }
+  end
+
   def perform
     @today = now.in_time_zone(configuration.time_zone).to_date
     @counters = { created_count: 0, updated_count: 0, unverified_count: 0, skipped_count: 0, request_count: 0 }
+    @first_fill_used = 0
     deadline = effective_near_deadline
     Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
       due = due_days
@@ -65,10 +82,8 @@ class Integrations::Medelement::SchedulesSyncService
   end
 
   def due_days_for_batch(batch)
-    existing = Integrations::Medelement::ScheduleDay.where(
-      account_id: hook.account_id, hook_id: hook.id, resource_id: batch.map(&:id),
-      date: today...(today + SCHEDULE_HORIZON_DAYS)
-    ).index_by { |day| [day.resource_id, day.date] }
+    existing = Integrations::Medelement::ScheduleDay.where(account_id: hook.account_id, hook_id: hook.id, resource_id: batch.map(&:id),
+                                                           date: today...(today + SCHEDULE_HORIZON_DAYS)).index_by { |d| [d.resource_id, d.date] }
     batch.flat_map { |resource| due_days_for_resource(resource, existing) }
   end
 
@@ -78,8 +93,7 @@ class Integrations::Medelement::SchedulesSyncService
     changes = Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).changes_for(resource.id)
     SCHEDULE_HORIZON_DAYS.times.filter_map do |offset|
       date = today + offset
-      stored = existing[[resource.id, date]]
-      [resource, date, stored] if due?(stored, offset, changes[date.iso8601])
+      [resource, date, existing[[resource.id, date]]] if due?(existing[[resource.id, date]], offset, changes[date.iso8601])
     end
   end
 
@@ -129,8 +143,8 @@ class Integrations::Medelement::SchedulesSyncService
   end
 
   def select_windows(due)
-    total_cap = env_cap('MEDELEMENT_SCHEDULE_REQUEST_CAP', REQUEST_CAP)
-    fill_cap = env_cap('MEDELEMENT_SCHEDULE_FIRST_FILL_CAP', FIRST_FILL_CAP)
+    total_cap = effective_cap(@request_cap, 'MEDELEMENT_SCHEDULE_REQUEST_CAP', REQUEST_CAP)
+    fill_cap = effective_cap(@first_fill_cap, 'MEDELEMENT_SCHEDULE_FIRST_FILL_CAP', FIRST_FILL_CAP)
     selected = []
     fills = 0
     due_windows(due).each do |window|
@@ -143,6 +157,8 @@ class Integrations::Medelement::SchedulesSyncService
     selected
   end
 
+  def effective_cap(override, name, default) = override.nil? ? env_cap(name, default) : [override.to_i, 0].max
+
   def env_cap(name, default)
     value = Integer(ENV.fetch(name, default))
     value.positive? ? value : default
@@ -151,12 +167,11 @@ class Integrations::Medelement::SchedulesSyncService
   end
 
   def windows_for_resource(days)
-    days.sort_by { |_resource, date, _stored| date }.each_with_object([]) do |day, windows|
-      window = windows.last
-      if window && day[2].nil? == window.last[2].nil? &&
-         day[1] == window.last[1] + 1 &&
-         day[1] <= window.first[1] + Integrations::Medelement::Client::MAX_TIMETABLE_DAYS - 1
-        window << day
+    max_span = Integrations::Medelement::Client::MAX_TIMETABLE_DAYS - 1
+    days.sort_by { |_r, date, _s| date }.each_with_object([]) do |day, windows|
+      w = windows.last
+      if w && day[2].nil? == w.last[2].nil? && day[1] == w.last[1] + 1 && day[1] <= w.first[1] + max_span
+        w << day
       else
         windows << [day]
       end
@@ -164,8 +179,7 @@ class Integrations::Medelement::SchedulesSyncService
   end
 
   def prune_old_days
-    scope = Integrations::Medelement::ScheduleDay.where(account_id: hook.account_id, hook_id: hook.id)
-    scope.where('date < ?', today - 1).delete_all
+    Integrations::Medelement::ScheduleDay.where(account_id: hook.account_id, hook_id: hook.id).where('date < ?', today - 1).delete_all
   end
 
   def effective_near_deadline
@@ -206,14 +220,41 @@ class Integrations::Medelement::SchedulesSyncService
 
     delay = retry_delay_seconds(error)
     key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
-    return unless Redis::Alfred.set(key, '1', nx: true, ex: [delay, 1].max)
-
-    claimed = true
-    job = Integrations::Medelement::SyncJob.set(wait: delay.seconds).perform_later(hook.id, nil, phases)
-    Redis::Alfred.delete(key) unless job&.successfully_enqueued?
+    claim = claim_retry_phases(key, ordered_retry_phases(phases), [delay, 1].max)
+    enqueue_retry_job(key, delay, claim) unless claim.first == 'covered'
   rescue StandardError => e
-    Redis::Alfred.delete(key) if claimed
+    restore_retry_phases(key, *claim) if claim && claim.first != 'covered'
     Rails.logger.warn("[MEDELEMENT::SCHEDULES_SYNC] Failed to enqueue delayed retry hook=#{hook.id} error=#{e.class}")
+  end
+
+  def ordered_retry_phases(phases) = Integrations::Medelement::SyncRun::PHASES.select { |p| p.in?(Array(phases).map(&:to_s)) }
+
+  def enqueue_retry_job(key, delay, claim)
+    job = Integrations::Medelement::SyncJob.set(wait: delay.seconds).perform_later(hook.id, nil, claim.last.split(','))
+    restore_retry_phases(key, *claim) unless job&.successfully_enqueued?
+  end
+
+  def claim_retry_phases(key, ordered, ttl)
+    $alfred.with do |conn| # rubocop:disable Style/GlobalVars
+      next claim_retry_phases_mock(conn, key, ordered, ttl) if defined?(::MockRedis) && conn.redis.instance_of?(::MockRedis)
+
+      argv = [ordered.join(','), ttl, Integrations::Medelement::SyncRun::PHASES.join(',')]
+      conn.call_with_namespace(:eval, CLAIM_RETRY_LUA, keys: [key], argv: argv)
+    end
+  end
+
+  def claim_retry_phases_mock(conn, key, ordered, ttl)
+    cur = conn.get(key)
+    return conn.set(key, ordered.join(','), ex: ttl) && ['created', '', 0, ordered.join(',')] unless cur
+    return ['covered'] if (ordered - cur.split(',')).empty?
+
+    cur_ttl = conn.ttl(key).to_i
+    merged = ordered_retry_phases(cur.split(',') | ordered).join(',')
+    conn.set(key, merged, ex: [cur_ttl, ttl].max) && ['upgraded', cur, cur_ttl, merged]
+  end
+
+  def restore_retry_phases(key, status, prev, prev_ttl, _merged = nil)
+    status == 'upgraded' && prev_ttl.to_i.positive? ? Redis::Alfred.set(key, prev, ex: prev_ttl.to_i) : Redis::Alfred.delete(key)
   end
 
   def retry_delay_seconds(error)
@@ -239,6 +280,7 @@ class Integrations::Medelement::SchedulesSyncService
     dates = days.map { |_resource, date, _stored| date }
     @db_deadline = near ? deadline : nil
     @counters[:request_count] += 1
+    @first_fill_used += 1 if days.first.last.nil?
     payload = client.timetable(specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s, starts_on: dates.min,
                                ends_on: dates.max, allow_partial: true, retry_429: near, lane: near ? :sync_near : :sync_far)
     apply_timetable_payload(days, resource, payload)
@@ -300,9 +342,7 @@ class Integrations::Medelement::SchedulesSyncService
     [:working, windows]
   end
 
-  def day_off_marker?(day)
-    day['specialistWorkingHours'] == 'day off' || day['clinicWorkingHours'] == 'day off'
-  end
+  def day_off_marker?(day) = day['specialistWorkingHours'] == 'day off' || day['clinicWorkingHours'] == 'day off'
 
   def valid_working_hours?(hours, date)
     return false unless hours.is_a?(Hash)
@@ -314,9 +354,7 @@ class Integrations::Medelement::SchedulesSyncService
 
   def normalized_windows(rows, date)
     windows = rows.filter_map { |row| normalized_window(row, date) }
-    return if windows.include?(:invalid)
-
-    windows.sort_by { |window| window[:start_minute] }
+    windows.sort_by { |window| window[:start_minute] } unless windows.include?(:invalid)
   end
 
   def timetable_rows(day)
@@ -336,11 +374,8 @@ class Integrations::Medelement::SchedulesSyncService
     end_minute = minute_of_day(row['end'], date, allow_next_midnight: true)
     return :invalid if start_minute.nil? || end_minute.nil? || end_minute <= start_minute
 
-    {
-      start_minute: start_minute, end_minute: end_minute,
-      cabinet_code: row['cabinetCode'] || row['cabinet_code'],
-      working: row['working'], type: row['type']
-    }.compact
+    { start_minute: start_minute, end_minute: end_minute,
+      cabinet_code: row['cabinetCode'] || row['cabinet_code'], working: row['working'], type: row['type'] }.compact
   end
 
   def minute_of_day(value, date, allow_next_midnight: false)
@@ -393,9 +428,8 @@ class Integrations::Medelement::SchedulesSyncService
 
   def next_empty_count(record, windows)
     return 0 if windows.any?
-    return 1 if record.status == 'unverified'
 
-    record.consecutive_empty_count + 1
+    record.status == 'unverified' ? 1 : record.consecutive_empty_count + 1
   end
 
   def persist_day(resource, date, stored, windows, day)
@@ -405,29 +439,21 @@ class Integrations::Medelement::SchedulesSyncService
       record = current || new_day(resource, date)
       empty_count = next_empty_count(record, windows)
       status = day_status(windows, empty_count)
-      record.update!(
-        windows: status == 'empty_confirmed' || windows.any? ? windows : record.windows,
-        status: status, consecutive_empty_count: empty_count,
-        source_checked_at: now, last_attempted_at: now,
-        raw_digest: Digest::SHA256.hexdigest(JSON.generate(day))
-      )
+      record.update!(windows: status == 'empty_confirmed' || windows.any? ? windows : record.windows,
+                     status: status, consecutive_empty_count: empty_count, source_checked_at: now,
+                     last_attempted_at: now, raw_digest: Digest::SHA256.hexdigest(JSON.generate(day)))
       @counters[current ? :updated_count : :created_count] += 1
     end
   end
 
   def day_status(windows, empty_count)
     return 'confirmed' if windows.any?
-    return 'empty_confirmed' if empty_count >= 2
 
-    'empty_unconfirmed'
+    empty_count >= 2 ? 'empty_confirmed' : 'empty_unconfirmed'
   end
 
   def mark_unverified(resource, date, stored)
-    with_locked_schedule_day(resource, date) do |current|
-      next if newer_confirmation?(current, stored)
-
-      mark_unverified_record(current, resource, date)
-    end
+    with_locked_schedule_day(resource, date) { |cur| mark_unverified_record(cur, resource, date) unless newer_confirmation?(cur, stored) }
   end
 
   def mark_unverified_record(current, resource, date, escalate: true)
@@ -435,16 +461,12 @@ class Integrations::Medelement::SchedulesSyncService
     failures = escalate && record.status == 'unverified' ? record.consecutive_empty_count + 1 : 1
     record.update!(status: 'unverified', consecutive_empty_count: failures, last_attempted_at: now)
     @counters[:unverified_count] += 1
-    Rails.logger.warn(
-      "[MEDELEMENT::SCHEDULES_SYNC] Unverified day account=#{hook.account_id} hook=#{hook.id} " \
-      "resource_id=#{resource.id} date=#{date}"
-    )
+    msg = "account=#{hook.account_id} hook=#{hook.id} resource_id=#{resource.id} date=#{date}"
+    Rails.logger.warn("[MEDELEMENT::SCHEDULES_SYNC] Unverified day #{msg}")
   end
 
   def new_day(resource, date)
-    Integrations::Medelement::ScheduleDay.new(
-      account: hook.account, hook: hook, resource: resource,
-      specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s, date: date
-    )
+    Integrations::Medelement::ScheduleDay.new(account: hook.account, hook: hook, resource: resource,
+                                              specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s, date: date)
   end
 end

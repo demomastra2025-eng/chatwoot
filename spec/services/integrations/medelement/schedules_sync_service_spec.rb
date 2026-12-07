@@ -862,4 +862,19 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:source_checked_at))
       .to all(eq(later + 905.seconds))
   end
+
+  it 'upgrades a schedules-only retry to specialists+schedules without blocking and deduplicates covered narrower retries (R8 M2)' do
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+
+    service.send(:schedule_interrupted_retry!, Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429), phases: ['schedules'])
+    service.schedule_followup_retry!(phases: %w[specialists schedules])
+    service.schedule_followup_retry!(phases: ['schedules'])
+    service.schedule_followup_retry!(phases: %w[specialists schedules])
+
+    retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+    expect(retry_jobs.map { |job| job[:args] }).to eq(
+      [[hook.id, nil, ['schedules']], [hook.id, nil, %w[specialists schedules]]]
+    )
+  end
 end

@@ -1,6 +1,7 @@
 class Integrations::Medelement::SyncCoordinatorService
   SyncUnavailableError = Class.new(StandardError)
   SkippedPhase = Data.define(:reason, :skipped_count)
+  PRE_SCHEDULE_CODES_TTL = 2.hours.to_i
 
   def initialize(hook:)
     @hook = hook
@@ -8,16 +9,14 @@ class Integrations::Medelement::SyncCoordinatorService
     @client = Integrations::Medelement::Client.new(configuration: configuration)
   end
 
-  def perform(sync_run: nil, phases: nil)
+  def perform(sync_run: nil, phases: nil, prefetched_specialists: nil)
     raise SyncUnavailableError, 'Medelement integration is disabled' if hook.disabled?
     raise SyncUnavailableError, 'Scheduling feature is disabled' unless hook.feature_allowed?
 
-    @sync_run = sync_run
-    @observed_specialist_codes = []
-    @specialists_deadline_exceeded = false
-    @schedules_result = @pre_schedule_codes = nil
-    @conflict_tracker = Integrations::Medelement::ConflictTracker.new(sync_run: sync_run) if sync_run
-    selected_phases(phases).each do |phase|
+    reset_run_state(sync_run, prefetched_specialists)
+    ordered = selected_phases(phases)
+    ordered.each_with_index do |phase, idx|
+      @schedules_pending_after = ordered[(idx + 1)..].include?('schedules')
       run_phase(phase)
       refresh_new_specialist_schedules! if phase == 'specialists'
     end
@@ -28,22 +27,37 @@ class Integrations::Medelement::SyncCoordinatorService
 
   attr_reader :client, :configuration, :conflict_tracker, :hook, :sync_run
 
+  def reset_run_state(sync_run, prefetched_specialists)
+    @sync_run = sync_run
+    @prefetched_specialists = prefetched_specialists
+    @observed_specialist_codes = []
+    @specialists_deadline_exceeded = false
+    @schedules_result = @pre_schedule_codes = @schedules_budget = nil
+    @conflict_tracker = Integrations::Medelement::ConflictTracker.new(sync_run: sync_run) if sync_run
+  end
+
   def selected_phases(phases)
     list = phases.nil? ? Integrations::Medelement::SyncRun::PHASES : Array(phases).map(&:to_s)
     s_idx = list.index('specialists')
+    return list unless s_idx
+
     t_idx = list.index('schedules')
-    return list unless s_idx && t_idx
+    return select_reordered_phases(list, s_idx, t_idx) if t_idx
 
+    @pre_schedule_codes = load_pre_schedule_codes || cached_specialist_codes if sync_run_completed_schedules?
+    list
+  end
+
+  def select_reordered_phases(list, s_idx, t_idx)
     @pre_schedule_codes = cached_specialist_codes
-    return list unless s_idx < t_idx && @pre_schedule_codes.any?
-
-    ['schedules'] + (list - ['schedules'])
+    reordered = s_idx < t_idx && @pre_schedule_codes.any?
+    store_pre_schedule_codes(@pre_schedule_codes) if reordered || t_idx < s_idx
+    reordered ? ['schedules'] + (list - ['schedules']) : list
   end
 
   def run_phase(phase)
     sync_run&.start_phase!(phase)
-    result = send("sync_#{phase}")
-    persist_phase_result(phase, result)
+    persist_phase_result(phase, send("sync_#{phase}"))
   rescue StandardError => e
     sync_run&.record_phase_failure!(phase, e)
     raise
@@ -67,16 +81,41 @@ class Integrations::Medelement::SyncCoordinatorService
   def sync_specialists
     return :disabled unless configuration.sync_specialists?
 
-    service = Integrations::Medelement::SpecialistsSyncService.new(
-      account: hook.account, client: client, configuration: configuration, **tracking_options
-    )
-    result = service.perform
-    @observed_specialist_codes = service.returned_codes
-    result
-  rescue Integrations::Medelement::RequestDeadline::ExceededError, Integrations::Medelement::Client::ApiError => e
-    raise if e.is_a?(Integrations::Medelement::Client::ApiError) && !Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.db_expired?
+    prefetched = consume_prefetched_specialists
+    return handle_specialists_deadline if prefetched == :deadline
 
+    run_specialists_sync(prefetched ? { source: { specialists: prefetched } } : {})
+  rescue Integrations::Medelement::RequestDeadline::ExceededError, Integrations::Medelement::Client::ApiError => e
+    raise unless specialists_deadline_error?(e)
+
+    handle_specialists_deadline
+  end
+
+  def specialists_deadline_error?(error)
+    error.is_a?(Integrations::Medelement::RequestDeadline::ExceededError) ||
+      Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.db_expired?
+  end
+
+  def consume_prefetched_specialists
+    prefetched = @prefetched_specialists
+    @prefetched_specialists = nil
+    return unless prefetched
+    return :deadline if prefetched[:deadline_exceeded]
+    raise prefetched[:error] if prefetched[:error]
+
+    prefetched[:rows]
+  end
+
+  def run_specialists_sync(source_opt)
+    service = Integrations::Medelement::SpecialistsSyncService.new(
+      account: hook.account, client: client, configuration: configuration, **source_opt, **tracking_options
+    )
+    service.perform.tap { @observed_specialist_codes = service.returned_codes }
+  end
+
+  def handle_specialists_deadline
     @specialists_deadline_exceeded = true
+    schedules_service.schedule_followup_retry!(phases: %w[specialists schedules]) if !@schedules_pending_after && schedules_completed?
     SkippedPhase.new('deadline_exceeded', 1)
   end
 
@@ -85,7 +124,10 @@ class Integrations::Medelement::SyncCoordinatorService
     return skip_schedules_on_deadline if @specialists_deadline_exceeded
 
     options = @observed_specialist_codes.empty? ? { last_seen_max_age: Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE } : {}
-    @schedules_result = schedules_service(**options).perform
+    service = schedules_service(**options)
+    @schedules_result = service.perform
+    @schedules_budget = service.remaining_budget
+    @schedules_result
   end
 
   def skip_schedules_on_deadline
@@ -94,20 +136,39 @@ class Integrations::Medelement::SyncCoordinatorService
   end
 
   def refresh_new_specialist_schedules!
-    return unless @schedules_result && @pre_schedule_codes
+    return if @specialists_deadline_exceeded || !@pre_schedule_codes || !schedules_completed?
 
     new_codes = cached_specialist_codes - @pre_schedule_codes
     run_schedules_followup(new_codes) if new_codes.any?
+    Redis::Alfred.delete(pre_schedule_codes_key) if pre_schedule_codes_key
   end
 
   def run_schedules_followup(new_codes)
     sync_run&.start_phase!('schedules')
-    extra = schedules_service(specialist_codes: new_codes).perform
-    @schedules_result = @schedules_result.merge(extra) { |_k, a, b| a + b }
+    extra = schedules_service(specialist_codes: new_codes, **(@schedules_budget || {})).perform
+    @schedules_result = merged_schedules_result(extra)
     sync_run&.complete_phase!('schedules', @schedules_result)
   rescue StandardError => e
     sync_run&.record_phase_failure!('schedules', e)
     raise
+  end
+
+  def merged_schedules_result(extra)
+    base = @schedules_result || sync_run.phase_results['schedules'].except('status', 'completed_at').symbolize_keys
+    base.merge(extra) { |_k, a, b| a.to_i + b.to_i }
+  end
+
+  def schedules_completed? = @schedules_result.present? || sync_run_completed_schedules?
+  def sync_run_record? = sync_run.is_a?(Integrations::Medelement::SyncRun)
+  def sync_run_completed_schedules? = sync_run_record? && sync_run.phase_results.dig('schedules', 'status') == 'succeeded'
+  def pre_schedule_codes_key = sync_run_record? ? "MEDELEMENT_PRE_SCHEDULE_CODES::#{sync_run.id}" : nil
+  def store_pre_schedule_codes(codes) = (k = pre_schedule_codes_key) && Redis::Alfred.set(k, JSON.generate(codes), ex: PRE_SCHEDULE_CODES_TTL)
+
+  def load_pre_schedule_codes
+    raw = pre_schedule_codes_key && Redis::Alfred.get(pre_schedule_codes_key)
+    JSON.parse(raw) if raw.present?
+  rescue JSON::ParserError
+    nil
   end
 
   def schedules_service(**) = Integrations::Medelement::SchedulesSyncService.new(hook: hook, client: client, configuration: configuration, **)
@@ -133,20 +194,12 @@ class Integrations::Medelement::SyncCoordinatorService
     return :disabled unless configuration.sync_receptions?
 
     Integrations::Medelement::ReceptionsSyncService.new(
-      account: hook.account,
-      client: client,
-      configuration: configuration,
-      hook: hook,
-      sync_run: sync_run,
-      window_mode: receptions_window_mode,
-      authoritative_specialist_codes: @observed_specialist_codes,
-      **tracking_options
+      account: hook.account, client: client, configuration: configuration, hook: hook, sync_run: sync_run,
+      window_mode: receptions_window_mode, authoritative_specialist_codes: @observed_specialist_codes, **tracking_options
     ).perform
   end
 
-  def receptions_window_mode
-    Integrations::Medelement::ReceptionsWindowSelector.new(hook: hook, sync_run: sync_run).call
-  end
+  def receptions_window_mode = Integrations::Medelement::ReceptionsWindowSelector.new(hook: hook, sync_run: sync_run).call
 
   def cached_specialist_codes
     cutoff = Time.current - Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE
@@ -163,7 +216,5 @@ class Integrations::Medelement::SyncCoordinatorService
     false
   end
 
-  def tracking_options
-    conflict_tracker ? { conflict_tracker: conflict_tracker } : {}
-  end
+  def tracking_options = conflict_tracker ? { conflict_tracker: conflict_tracker } : {}
 end

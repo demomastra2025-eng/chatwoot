@@ -35,9 +35,10 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     @sync_run = find_or_create_sync_run(hook, sync_run_id, scheduled_phases)
     return unless @sync_run
 
+    prefetched = prefetch_specialists(hook, @sync_run)
     with_lock(lock_key(hook.account_id), LOCK_TIMEOUT) do |renew_lock|
       @lock_started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      execute_sync(hook, @sync_run, renew_lock: renew_lock)
+      execute_sync(hook, @sync_run, renew_lock: renew_lock, prefetched_specialists: prefetched)
     end
     enqueue_pending_sync(hook, @sync_run)
     @sync_run
@@ -45,11 +46,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
 
   def handle_sync_error(hook, sync_run, error)
     return if sync_run_terminal?(sync_run)
-
-    if retry_will_be_enqueued?(error)
-      sync_run&.retry!(error)
-      return
-    end
+    return sync_run&.retry!(error) if retry_will_be_enqueued?(error)
 
     sync_run&.fail!(error) unless sync_run&.failed?
     enqueue_pending_sync(hook, sync_run) if hook && sync_run
@@ -62,30 +59,46 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     raise ActiveJob::EnqueueError, 'Failed to reroute legacy Medelement sync job'
   end
 
-  def execute_sync(hook, sync_run, renew_lock: nil)
+  def execute_sync(hook, sync_run, renew_lock: nil, prefetched_specialists: nil)
     hook.reload
     worker = sync_worker_identity
-    phases = Integrations::Medelement::HookRuntimeLock.with_hook(account_id: hook.account_id, hook_id: hook.id) do
+    phases = start_sync_run(hook, sync_run, worker)
+    return unless phases
+
+    options = prefetched_coordinator_options(hook, phases, prefetched_specialists)
+    with_schedules_near_deadline(sync_run, phases) do
+      Integrations::Medelement::SyncRunHeartbeat.new(sync_run, renew_lock: renew_lock, worker_token: worker[:token]).around do
+        Integrations::Medelement::SyncCoordinatorService.new(hook: hook).perform(sync_run: sync_run, phases: phases, **options)
+      end
+    end
+  end
+
+  def start_sync_run(hook, sync_run, worker)
+    Integrations::Medelement::HookRuntimeLock.with_hook(account_id: hook.account_id, hook_id: hook.id) do
       sync_run.reload
       next if sync_run.terminal?
 
       sync_run.start!(worker: worker)
       sync_run.remaining_phases
     end
-    return unless phases
-
-    with_schedules_near_deadline(phases) do
-      Integrations::Medelement::SyncRunHeartbeat.new(sync_run, renew_lock: renew_lock, worker_token: worker[:token]).around do
-        Integrations::Medelement::SyncCoordinatorService.new(hook: hook).perform(
-          sync_run: sync_run,
-          phases: phases
-        )
-      end
-    end
   end
 
-  def with_schedules_near_deadline(phases, &)
-    return yield unless phases.include?('schedules')
+  def prefetched_coordinator_options(hook, phases, prefetched_specialists)
+    return {} if phases.exclude?('specialists')
+
+    valid = Integrations::Medelement::SpecialistsSnapshotService.valid_prefetch(prefetched_specialists, hook: hook)
+    valid ? { prefetched_specialists: valid } : {}
+  end
+
+  def prefetch_specialists(hook, sync_run)
+    return if sync_run.terminal? || sync_run.phases.exclude?('schedules') || sync_run.remaining_phases.exclude?('specialists')
+    return if Redis::LockManager.new.locked?(lock_key(hook.account_id))
+
+    Integrations::Medelement::SpecialistsSnapshotService.prefetch(hook: hook)
+  end
+
+  def with_schedules_near_deadline(sync_run, phases, &)
+    return yield unless phases.include?('schedules') || (phases.include?('specialists') && sync_run.phases.include?('schedules'))
 
     elapsed = @lock_started_at ? Process.clock_gettime(Process::CLOCK_MONOTONIC) - @lock_started_at : 0.0
     remaining = [Integrations::Medelement::RequestRetryPolicy::SYNC_NEAR_MAX_WAIT_SECONDS - elapsed, 0.0].max
@@ -93,17 +106,10 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def sync_worker_identity
-    {
-      job_id: job_id,
-      provider_job_id: provider_job_id,
-      process_id: Thread.current[:sidekiq_capsule]&.identity,
-      token: SecureRandom.uuid
-    }.compact
+    { job_id: job_id, provider_job_id: provider_job_id, process_id: Thread.current[:sidekiq_capsule]&.identity, token: SecureRandom.uuid }.compact
   end
 
-  def enqueue_pending_sync(hook, sync_run)
-    Integrations::Medelement::ScheduledSyncLauncher.enqueue_pending!(hook: hook, completed_run: sync_run)
-  end
+  def enqueue_pending_sync(hook, sync_run) = Integrations::Medelement::ScheduledSyncLauncher.enqueue_pending!(hook: hook, completed_run: sync_run)
 
   def sync_run_terminal?(sync_run)
     sync_run&.reload&.terminal?
@@ -112,15 +118,9 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def find_or_create_sync_run(hook, sync_run_id, scheduled_phases)
-    if sync_run_id.present?
-      return Integrations::Medelement::SyncRun.find_by!(
-        id: sync_run_id,
-        account_id: hook.account_id,
-        hook_id: hook.id
-      )
-    end
+    return create_scheduled_sync_run(hook, scheduled_phases) if sync_run_id.blank?
 
-    create_scheduled_sync_run(hook, scheduled_phases)
+    Integrations::Medelement::SyncRun.find_by!(id: sync_run_id, account_id: hook.account_id, hook_id: hook.id)
   end
 
   def create_scheduled_sync_run(hook, scheduled_phases = nil)
@@ -132,10 +132,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
       raise ScheduledSyncBusyError, 'Medelement scheduled phases are waiting for the active sync run' if active_run
 
       Integrations::Medelement::SyncRun.create!(
-        account: locked_hook.account,
-        hook: locked_hook,
-        trigger: 'scheduled',
-        requested_phases: normalized_phases
+        account: locked_hook.account, hook: locked_hook, trigger: 'scheduled', requested_phases: normalized_phases
       )
     end
   rescue ActiveRecord::RecordNotUnique
@@ -151,25 +148,15 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def scheduled_phases_covered_by?(active_run, scheduled_phases)
-    return false unless active_run
-
-    effective_phases = scheduled_phases.presence || Integrations::Medelement::SyncRun::PHASES
-    (effective_phases - active_run.phases).empty?
+    active_run.present? && ((scheduled_phases.presence || Integrations::Medelement::SyncRun::PHASES) - active_run.phases).empty?
   end
 
   def resumable_scheduled_run?(active_run, scheduled_phases)
     active_run&.trigger == 'scheduled' && active_run.retrying? && scheduled_phases_covered_by?(active_run, scheduled_phases)
   end
 
-  def retryable_error?(error)
-    retry_error_classes.any? { |error_class| error.is_a?(error_class) }
-  end
-
-  def retry_will_be_enqueued?(error)
-    return false unless retryable_error?(error)
-
-    current_retry_execution(error) < retry_attempts_for(error)
-  end
+  def retryable_error?(error) = retry_error_classes.any? { |error_class| error.is_a?(error_class) }
+  def retry_will_be_enqueued?(error) = retryable_error?(error) && current_retry_execution(error) < retry_attempts_for(error)
 
   def current_retry_execution(error)
     return executions unless exception_executions
@@ -177,17 +164,12 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     exception_executions.fetch([retry_error_class(error)].to_s, 0) + 1
   end
 
-  def retry_error_class(error)
-    retry_error_classes.find { |error_class| error.is_a?(error_class) }
-  end
+  def retry_error_class(error) = retry_error_classes.find { |error_class| error.is_a?(error_class) }
 
   def retry_error_classes
     [
-      ScheduledSyncBusyError,
-      LockAcquisitionError,
-      Integrations::Medelement::SyncRunHeartbeat::LockLeaseLostError,
-      ActiveJob::EnqueueError,
-      Integrations::Medelement::Client::ApiError,
+      ScheduledSyncBusyError, LockAcquisitionError, Integrations::Medelement::SyncRunHeartbeat::LockLeaseLostError,
+      ActiveJob::EnqueueError, Integrations::Medelement::Client::ApiError,
       Integrations::Medelement::ReceptionsSyncService::IncompleteSnapshotError,
       Integrations::Medelement::ServicesSyncService::IncompleteSnapshotError,
       Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError
@@ -197,14 +179,10 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   def retry_attempts_for(error)
     return 24 if error.is_a?(ScheduledSyncBusyError)
     return 15 if error.is_a?(LockAcquisitionError)
-    return 6 if error.is_a?(Integrations::Medelement::SyncRunHeartbeat::LockLeaseLostError)
-    return 3 if error.is_a?(ActiveJob::EnqueueError)
-    return 6 if error.is_a?(Integrations::Medelement::Client::ApiError)
+    return 6 if error.is_a?(Integrations::Medelement::SyncRunHeartbeat::LockLeaseLostError) || error.is_a?(Integrations::Medelement::Client::ApiError)
 
     3
   end
 
-  def lock_key(account_id)
-    format(::Redis::Alfred::MEDELEMENT_SYNC_MUTEX, account_id: account_id)
-  end
+  def lock_key(account_id) = format(::Redis::Alfred::MEDELEMENT_SYNC_MUTEX, account_id: account_id)
 end

@@ -583,4 +583,56 @@ RSpec.describe Integrations::Medelement::SpecialistsSyncService do
     expect(missing_second.reload.active).to be(true)
     expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
   end
+
+  it 'recomputes remaining DB deadline before each legacy work-rule delete and preserves outer PG timeouts (R8 H1)' do
+    conn = Scheduling::Resource.connection
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    conn.execute("SET LOCAL statement_timeout = '2600ms'")
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    attrs = { 'medelement_specialist_code' => '27492901726817790', 'medelement_default_work_rules_seeded_at' => 1.day.ago.iso8601 }
+    existing = create(:scheduling_resource, account: account, active: true, custom_attributes: attrs)
+    (0..6).each { |w| existing.work_rules.create!(account: account, weekday: w, start_minute: 0, end_minute: 1440, active: true) }
+    allow(client).to receive(:specialists) do
+      elapsed += 5.0
+      [{ 'specialistCode' => '27492901726817790', 'userName' => 'Сералиева Гульшат', 'isSchedulePublished' => 1 }]
+    end
+    delete_timeouts = []
+    fail_second = true
+    allow(Integrations::Medelement::SpecialistWorkRulesSyncService).to receive(:new).and_wrap_original do |orig, **kwargs|
+      svc = orig.call(**kwargs)
+      allow(svc).to receive(:perform).and_wrap_original do |perf_orig, resource, **perf_kw|
+        resource.work_rules.to_a.each do |rule|
+          allow(rule).to receive(:destroy!).and_wrap_original do |destroy_orig, *args|
+            delete_timeouts << [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]
+            raise ActiveRecord::LockWaitTimeout, 'PG::LockNotAvailable: lock timeout' if fail_second && delete_timeouts.size == 2
+
+            elapsed += 3.54 if fail_second
+            destroy_orig.call(*args)
+          end
+        end
+        perf_orig.call(resource, **perf_kw)
+      end
+      svc
+    end
+
+    expect do
+      Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+        described_class.new(account: account, client: client, configuration: configuration).perform
+      end
+    end.to raise_error(Integrations::Medelement::RequestDeadline::ExceededError)
+
+    expect(delete_timeouts).to eq([%w[9s 9s], %w[5460ms 5460ms]])
+    expect(existing.work_rules.reload.count).to eq(7)
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+
+    fail_second = false
+    elapsed = 0.0
+    Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+      described_class.new(account: account, client: client, configuration: configuration).perform
+    end
+    expect(existing.work_rules.reload.count).to eq(7)
+    expect(existing.work_rules.where(start_minute: 540).count).to eq(7)
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+  end
 end
