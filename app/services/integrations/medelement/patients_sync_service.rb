@@ -9,16 +9,19 @@ class Integrations::Medelement::PatientsSyncService
     )
   end
 
-  def sync_patient_codes(patient_codes, prefetched_patients: {}, preloaded_contacts: nil, **options)
+  def sync_patient_codes(patient_codes, prefetched_patients: {}, prefetched_indexed_patients: {}, preloaded_contacts: nil, **options)
     codes = Array(patient_codes).filter_map { |code| code.to_s.presence }.uniq
     return {} if codes.empty?
 
     contacts_by_code = preloaded_contacts || preload_contacts_by_patient_code(codes)
     forced_codes = forced_refresh_codes(options[:force_refresh_codes])
+    resolver.prefetched_indexed_patients = prefetched_indexed_patients.presence
     codes.each_with_object({}) do |patient_code, result|
       sync_options = patient_sync_options(patient_code, contacts_by_code[patient_code], prefetched_patients, options, forced_codes)
       result[patient_code] = resolver.sync_patient!(patient_code, **sync_options)
     end
+  ensure
+    resolver.prefetched_indexed_patients = nil
   end
 
   def preload_contacts_by_patient_code(codes)

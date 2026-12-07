@@ -42,13 +42,15 @@ class Integrations::Medelement::ProviderCommands::PatientIdentityLock
 
   def synchronize
     self.class.synchronize_local(lock_key) do
-      ActiveRecord::Base.connection_pool.with_connection do |connection|
-        acquired = false
-        connection.execute("SELECT pg_advisory_lock(#{connection.quote(lock_key)})")
-        acquired = true
-        yield
-      ensure
-        connection.execute("SELECT pg_advisory_unlock(#{connection.quote(lock_key)})") if acquired
+      Integrations::Medelement::DbConnection.with_pinned_connection do
+        ActiveRecord::Base.connection_pool.with_connection do |connection|
+          acquired = false
+          connection.execute("SELECT pg_advisory_lock(#{connection.quote(lock_key)})")
+          acquired = true
+          yield
+        ensure
+          connection.execute("SELECT pg_advisory_unlock(#{connection.quote(lock_key)})") if acquired
+        end
       end
     end
   end

@@ -49,7 +49,7 @@ class Crm::Deals::TransitionService < Crm::BaseWriteService
   end
 
   def persist_transition!
-    deal.lock!
+    Crm::Deals::StageTransition.lock_deal_with_stages!(account, deal, @target_stage.id)
     idempotent_deal = find_idempotent_deal(@command_fingerprint)
     return idempotent_deal if idempotent_deal
 

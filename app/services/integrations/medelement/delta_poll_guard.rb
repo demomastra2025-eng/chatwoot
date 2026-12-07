@@ -11,8 +11,7 @@ class Integrations::Medelement::DeltaPollGuard
   end
 
   def verify!
-    current_hook = Integrations::Hook.find_by!(id: @hook_id, account_id: @account_id)
-    verify_hook!(current_hook)
+    verify_hook!(Integrations::Hook.find_by!(id: @hook_id, account_id: @account_id))
   end
 
   def synchronize
@@ -25,8 +24,7 @@ class Integrations::Medelement::DeltaPollGuard
   private
 
   def verify_hook!(current_hook)
-    current = current_hook.attributes.slice(*CONFIGURATION_KEYS)
-    return if current == @configuration && current_hook.enabled? && current_hook.feature_allowed?
+    return if current_hook.attributes.slice(*CONFIGURATION_KEYS) == @configuration && current_hook.enabled? && current_hook.feature_allowed?
 
     raise IntegrationChangedError, 'Medelement integration changed during delta poll'
   end

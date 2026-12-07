@@ -9,11 +9,24 @@ class Crm::Deals::StageTransition
     :target_stage
   )
 
+  def self.lock_stages!(account, *stage_ids)
+    ids = stage_ids.flatten.compact.uniq.sort
+    ids.empty? ? [] : account.crm_stages.where(id: ids).order(:id).lock.pluck(:id)
+  end
+
+  def self.lock_deal_with_stages!(account, deal, *extra_stage_ids)
+    current_stage_id = account.crm_deals.where(id: deal.id).pick(:stage_id) || deal.stage_id
+    locked = lock_stages!(account, current_stage_id, *extra_stage_ids)
+    deal.lock!
+    lock_stages!(account, deal.stage_id) unless locked.include?(deal.stage_id)
+  end
+
   def initialize(context)
     @context = context
   end
 
   def perform(closing_reasons)
+    self.class.lock_stages!(account, deal.stage_id, target_stage.id)
     previous = previous_stage_state
     assign_stage!(closing_reasons)
     update_stage_visit!(previous[:stage_id])
@@ -62,12 +75,8 @@ class Crm::Deals::StageTransition
   def reposition_deal!(from_stage_id)
     return place_in_target_stage! if from_stage_id == target_stage.id
 
-    if from_stage_id < target_stage.id
-      normalize_source_stage!(from_stage_id)
-      place_in_target_stage!
-    else
-      place_in_target_stage!
-      normalize_source_stage!(from_stage_id)
+    [from_stage_id, target_stage.id].sort.each do |stage_id|
+      stage_id == from_stage_id ? normalize_source_stage!(from_stage_id) : place_in_target_stage!
     end
   end
 

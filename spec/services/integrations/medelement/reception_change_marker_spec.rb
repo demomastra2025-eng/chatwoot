@@ -11,8 +11,8 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
       'ACTIVE' => '1',
       'REMOVED' => '0',
       'SERVICES' => [
-        { 'CODE' => 'svc-b', 'PRICE' => 7500.0, 'COMMENT' => '' },
-        { 'CODE' => 'svc-a', 'PRICE' => 5000, 'PAID' => true }
+        { 'CODE' => 'svc-a', 'PRICE' => 5000, 'PAID' => true },
+        { 'CODE' => 'svc-b', 'PRICE' => 7500.0, 'COMMENT' => '' }
       ]
     }
   end
@@ -41,13 +41,33 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
   end
 
   it 'computes the exact same marker for get_reception delta and full-sweep list+detail payloads' do
-    expect(described_class.call(delta_detail)).to eq(described_class.call(full_sweep_payload))
+    expect(described_class.call(delta_detail, time_zone: 'Asia/Almaty')).to eq(
+      described_class.call(full_sweep_payload, time_zone: 'Asia/Almaty')
+    )
+  end
+
+  it 'matches clinic local timestamps with equivalent UTC timestamps' do
+    utc_payload = full_sweep_payload.merge('STARTTIME' => '2026-10-07T05:00:00Z', 'ENDTIME' => '2026-10-07T05:30:00Z')
+    expect(described_class.call(delta_detail, time_zone: 'Asia/Almaty')).to eq(
+      described_class.call(utc_payload, time_zone: 'Asia/Almaty')
+    )
   end
 
   it 'returns removed for any truthy REMOVED representation' do
     [1, '1', true, 'true'].each do |flag|
       expect(described_class.call(delta_detail.merge('REMOVED' => flag))).to eq('removed')
     end
+  end
+
+  it 'produces a different marker when service order (primary service) changes' do
+    swapped = delta_detail.merge('SERVICES' => delta_detail['SERVICES'].reverse)
+    expect(described_class.call(swapped)).not_to eq(described_class.call(delta_detail))
+  end
+
+  it 'produces a different marker when an explicit provider outcome status is present' do
+    no_show = delta_detail.merge('VISIT_STATUS_NAME' => 'неявка')
+    expect(described_class.call(no_show)).not_to eq(described_class.call(delta_detail))
+    expect(described_class.call(no_show)).to eq(described_class.call(delta_detail.merge('STATUS' => 'no_show')))
   end
 
   it 'produces a different marker when a canonical reception field changes' do

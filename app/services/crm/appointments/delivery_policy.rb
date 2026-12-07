@@ -12,24 +12,16 @@ class Crm::Appointments::DeliveryPolicy
   end
 
   def self.stamp!(deal)
-    return if current.nil? && !persisted_policy_present?(deal)
+    return if current.nil? && !Crm::Deal.where(id: deal.id).exists?(['appointment_automation_state ? :key', { key: KEY }])
 
-    deal.with_lock { apply_stamped_policy!(deal) }
+    deal.with_lock do
+      state = deal.appointment_automation_state.to_h
+      next if state.fetch(KEY, :missing) == (current.nil? ? :missing : current)
+
+      stamp_in_memory!(deal)
+      deal.save! if deal.changed?
+    end
   end
-
-  def self.persisted_policy_present?(deal)
-    Crm::Deal.where(id: deal.id).exists?(['appointment_automation_state ? :key', { key: KEY }])
-  end
-
-  def self.apply_stamped_policy!(deal)
-    state = deal.appointment_automation_state.to_h
-    return if current.nil? && !state.key?(KEY)
-    return if !current.nil? && state[KEY] == current
-
-    stamp_in_memory!(deal)
-    deal.save! if deal.changed?
-  end
-  private_class_method :persisted_policy_present?, :apply_stamped_policy!
 
   def self.with(deal, &)
     return yield unless defined?(Outbound::PlaygroundDeliveryPolicy)

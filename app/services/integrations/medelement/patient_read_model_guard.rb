@@ -1,8 +1,9 @@
 class Integrations::Medelement::PatientReadModelGuard
-  def initialize(client:, conflict_tracker: nil, organization_id: nil)
+  def initialize(client:, conflict_tracker: nil, organization_id: nil, prefetched_indexed_patients: nil)
     @client = client
     @conflict_tracker = conflict_tracker
     @organization_id = organization_id
+    @prefetched_indexed_patients = prefetched_indexed_patients
   end
 
   def conflict?(patient_code:, direct_patient:, contact:)
@@ -23,9 +24,16 @@ class Integrations::Medelement::PatientReadModelGuard
   attr_reader :client, :conflict_tracker, :organization_id
 
   def indexed_patient(patient_code)
-    Array(client.search_patients_by_codes(patient_codes: [patient_code])).find do |patient|
-      provider_patient_code(patient) == patient_code.to_s
-    end
+    key = patient_code.to_s
+    rows = if @prefetched_indexed_patients&.key?(key)
+             cached = @prefetched_indexed_patients[key]
+             raise cached if cached.is_a?(Exception)
+
+             cached
+           else
+             client.search_patients_by_codes(patient_codes: [patient_code])
+           end
+    Array(rows).find { |patient| provider_patient_code(patient) == key }
   end
 
   def provider_identity(patient)

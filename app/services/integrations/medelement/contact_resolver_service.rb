@@ -7,6 +7,8 @@ class Integrations::Medelement::ContactResolverService
     '2' => 'male'
   }.freeze
 
+  attr_accessor :prefetched_indexed_patients
+
   def initialize(account:, client:, conflict_tracker: nil, organization_id: nil, hook: nil)
     @account = account
     @client = client
@@ -368,7 +370,8 @@ class Integrations::Medelement::ContactResolverService
     Integrations::Medelement::PatientReadModelGuard.new(
       client: client,
       conflict_tracker: conflict_tracker,
-      organization_id: organization_id
+      organization_id: organization_id,
+      prefetched_indexed_patients: @prefetched_indexed_patients
     ).conflict?(patient_code: patient_code, direct_patient: direct_patient, contact: contact)
   end
 

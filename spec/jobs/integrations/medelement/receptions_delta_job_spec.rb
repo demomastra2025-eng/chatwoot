@@ -100,4 +100,32 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
       expect { described_class.perform_now(hook.id) }.not_to have_enqueued_job(described_class)
     end
   end
+
+  it 'doubles backoff only once when DB reconnect retries record_poll_error! after a 503 failure (M3)' do
+    cursor = Integrations::Medelement::SyncCursor.create!(
+      hook: hook, name: 'receptions_delta', current_interval_seconds: 60, last_poll_at: 2.minutes.ago
+    )
+    allow(poller).to receive(:perform).and_raise(
+      Integrations::Medelement::Client::ApiError.new('service unavailable', status: 503)
+    )
+    allow(Integrations::Medelement::DbConnection).to receive(:open_transactions_zero?).and_return(true)
+    allow(Integrations::Medelement::DbConnection).to receive(:reset_connection!)
+    audit_calls = 0
+    allow(Integrations::Medelement::DeltaMissAudit).to receive(:new).and_wrap_original do |orig_new, **kwargs|
+      audit = orig_new.call(**kwargs)
+      allow(audit).to receive(:record_poll_error!).and_wrap_original do |orig, *args|
+        audit_calls += 1
+        raise ActiveRecord::ConnectionNotEstablished, 'connection lost' if audit_calls == 1
+
+        orig.call(*args)
+      end
+      audit
+    end
+
+    described_class.perform_now(hook.id)
+
+    expect(audit_calls).to eq(2)
+    expect(cursor.reload.current_interval_seconds).to eq(120)
+    expect(Integrations::Medelement::DeltaMiss.where(hook: hook, kind: 'poll_error').count).to eq(1)
+  end
 end

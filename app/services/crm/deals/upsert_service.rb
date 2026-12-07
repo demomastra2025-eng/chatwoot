@@ -61,6 +61,7 @@ class Crm::Deals::UpsertService < Crm::BaseWriteService
     @requested_position = resolve_requested_position
     @stage = resolve_stage!
     @stage_changing = @new_record || deal.stage_id != @stage.id
+    Crm::Deals::StageTransition.lock_stages!(account, deal.stage_id, @stage.id) if @stage_changing || @requested_position.present?
   end
 
   def resolve_source_context!

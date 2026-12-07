@@ -117,4 +117,81 @@ RSpec.describe Integrations::Medelement::DbConnection do
       expect(order).to eq(%i[release_idle http])
     end
   end
+
+  describe 'pinned connection ownership for session-level advisory locks (H3)' do
+    it 'does not release or reset a connection pinned by with_pinned_connection' do
+      pool = instance_double(ActiveRecord::ConnectionAdapters::ConnectionPool, active_connection?: true, release_connection: nil)
+      allow(ActiveRecord::Base).to receive(:connection_pool).and_return(pool)
+
+      described_class.with_pinned_connection do
+        expect(described_class.connection_pinned?).to be(true)
+        described_class.release_idle!
+      end
+
+      expect(described_class.connection_pinned?).to be(false)
+      expect(pool).not_to have_received(:release_connection)
+    end
+  end
+
+  describe 'pinned connection ownership on real PostgreSQL (H3)' do
+    self.use_transactional_tests = false
+
+    it 'keeps PatientIdentityLock advisory lock session pinned across RequestRetryPolicy HTTP calls under concurrent threads' do
+      lock = Integrations::Medelement::ProviderCommands::PatientIdentityLock.new(account_id: 999_001, iin: '940720300129')
+      lock_key = lock.send(:lock_key)
+      policy = Integrations::Medelement::RequestRetryPolicy.new(
+        rate_limiter: instance_double(Integrations::Medelement::RequestRateLimiter, wait!: nil),
+        transport_errors: [], sleeper: ->(_) {}, randomizer: -> { 0.5 }
+      )
+      http_response = Struct.new(:code).new(200)
+      t1_pid = nil
+      t2_pid = nil
+      t2_try_lock = nil
+      t1_ready = Queue.new
+      t2_done = Queue.new
+
+      t1 = Thread.new do
+        # Force a sticky lease first to ensure with_pinned_connection protects even sticky checkouts
+        ActiveRecord::Base.connection.select_value('SELECT 1')
+        lock.synchronize do
+          t1_pid = ActiveRecord::Base.connection.select_value('SELECT pg_backend_pid()')
+          policy.call(operation: 'get_patient') do
+            t1_ready << true
+            t2_done.pop
+            http_response
+          end
+        end
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+
+      t1_ready.pop
+      t2 = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          t2_pid = conn.select_value('SELECT pg_backend_pid()')
+          t2_try_lock = conn.select_value("SELECT pg_try_advisory_lock(#{conn.quote(lock_key)})")
+          begin
+            conn.transaction { conn.execute('SELECT 1 / 0') }
+          rescue ActiveRecord::StatementInvalid
+            nil
+          end
+        end
+      ensure
+        t2_done << true
+      end
+
+      t2.join
+      t1.join
+
+      expect(t2_pid).not_to eq(t1_pid)
+      expect(t2_try_lock).to be(false)
+
+      reacquired = ActiveRecord::Base.connection_pool.with_connection do |conn|
+        got = conn.select_value("SELECT pg_try_advisory_lock(#{conn.quote(lock_key)})")
+        conn.execute("SELECT pg_advisory_unlock(#{conn.quote(lock_key)})") if got
+        got
+      end
+      expect(reacquired).to be(true)
+    end
+  end
 end

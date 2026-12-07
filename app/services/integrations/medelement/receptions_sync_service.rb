@@ -26,7 +26,7 @@ class Integrations::Medelement::ReceptionsSyncService
   WINDOW_MODES = %i[full realtime].freeze
   LIST_FINGERPRINT_FIELDS = %w[
     RECEPTION_CODE PATIENT_CODE STARTTIME ENDTIME ACTIVE REMOVED PAID NOTIFY MARKER_CODE
-    SPECIALIST_CODE COMPANY_CABINET_CODE specialistCode
+    SPECIALIST_CODE COMPANY_CABINET_CODE specialistCode VISIT_STATUS_NAME RECEPTION_STATUS STATUS
   ].freeze
   PROVIDER_BINDING_GRACE_PERIOD = Integrations::Medelement::SpecialistsSyncService::MISSING_GRACE_PERIOD
   PROVIDER_LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
@@ -119,37 +119,44 @@ class Integrations::Medelement::ReceptionsSyncService
     with_delta_write_guard { with_reception_write { reconcile_reported_removal(appointment, snapshot_version: snapshot_version) } }
   end
 
-  def apply_delta_reception!(reception, resource, prefetched_patients)
+  def apply_delta_reception!(reception, resource, prefetched)
     with_delta_write_guard do
-      contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched_patients: prefetched_patients)
+      contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')],
+                                 prefetched_patients: prefetched[:patients] || {},
+                                 prefetched_indexed_patients: prefetched[:indexed_patients] || {})
       with_reception_write { sync_reception(reception, resource, contacts) }
     end
   end
 
-  def with_delta_write_guard(&)
-    @write_guard ? @write_guard.synchronize(&) : yield
-  end
+  def with_delta_write_guard(&) = @write_guard ? @write_guard.synchronize(&) : yield
 
   def prefetch_delta_patients(reception)
-    patient_code = delta_prefetch_patient_code(reception)
-    return {} unless patient_code
+    code = delta_prefetch_patient_code(reception)
+    return {} unless code
 
     Integrations::Medelement::DbConnection.release_idle!
-    patient = client.get_patient(patient_code: patient_code)
-    patient.present? ? { patient_code => patient } : {}
+    patient = client.get_patient(patient_code: code)
+    { patients: { code => patient }, indexed_patients: prefetch_indexed_patient(code, patient) }
+  end
+
+  def prefetch_indexed_patient(code, patient)
+    return {} if patient.blank?
+
+    Integrations::Medelement::DbConnection.release_idle!
+    { code => client.search_patients_by_codes(patient_codes: [code]) }
+  rescue Integrations::Medelement::Client::ApiError => e
+    { code => e }
   end
 
   def delta_prefetch_patient_code(reception)
     return unless @write_guard && configuration.sync_patients?
 
-    patient_code = reception['PATIENT_CODE'].to_s.presence
-    return unless patient_code && !Compliance::DeletedSubjectTombstone.blocked_medelement_patient?(account_id: account.id, patient_code: patient_code)
+    code = reception['PATIENT_CODE'].to_s.presence
+    return unless code && !Compliance::DeletedSubjectTombstone.blocked_medelement_patient?(account_id: account.id, patient_code: code)
 
     patients_sync = build_patients_sync_service
-    preloaded = patients_sync.preload_contacts_by_patient_code([patient_code])
-    return if patients_sync.stale_patient_codes([patient_code], preloaded).empty? && conflict_refresh_patient_codes([reception]).empty?
-
-    patient_code
+    preloaded = patients_sync.preload_contacts_by_patient_code([code])
+    code unless patients_sync.stale_patient_codes([code], preloaded).empty? && conflict_refresh_patient_codes([reception]).empty?
   end
 
   def with_reception_write(&)
@@ -194,18 +201,25 @@ class Integrations::Medelement::ReceptionsSyncService
     nil
   end
 
-  # A reception that is new to OneLink may arrive from delta without COMPANY_CABINET_CODE (MedElement v2 detail omits it).
-  # An explicitly reported cabinet must belong to the specialist. Without one, use the sole mapped cabinet when unique, or
-  # import with cabinet unset (nil) when the specialist has multiple mapped cabinets (full sweep backfills it later).
-  # A specialist with no mapped cabinets stays out of scope, matching full sweep.
+  # Explicit detail/entry cabinets must match the specialist; missing cabinet uses sole cabinet or nil (backfilled on full sweep).
   def new_reception_cabinet_code!(detail, resource, entry_cabinet_code)
     mapped = mapped_cabinet_codes(resource)
-    reported = detail['COMPANY_CABINET_CODE'].to_s.presence || entry_cabinet_code.to_s.presence
-    return reported_cabinet_code!(reported, mapped) if reported
+    detail_cabinet = detail['COMPANY_CABINET_CODE'].to_s.presence
+    return reported_cabinet_code!(detail_cabinet, mapped) if detail_cabinet
+
+    entry_cabinets = Array(entry_cabinet_code).filter_map { |code| code.to_s.presence }.uniq
+    return resolve_entry_cabinets!(entry_cabinets, mapped) if entry_cabinets.any?
     return mapped.first if mapped.one?
     return nil if mapped.many?
 
     raise OutOfScopeReception.new('Medelement delta cabinet is unknown', reason: :cabinet_unknown)
+  end
+
+  def resolve_entry_cabinets!(entry_cabinets, mapped)
+    return reported_cabinet_code!(entry_cabinets.first, mapped) if entry_cabinets.one?
+
+    reason = (entry_cabinets - mapped).any? ? :cabinet_mismatch : :cabinet_unknown
+    raise OutOfScopeReception.new('Medelement delta cabinet is ambiguous', reason: reason)
   end
 
   def reported_cabinet_code!(reported, mapped)
@@ -499,7 +513,7 @@ class Integrations::Medelement::ReceptionsSyncService
 
     Integrations::Medelement::DeltaMissAudit.new(hook: @hook).record_change!(
       reception_code: reception['RECEPTION_CODE'].to_s,
-      change_marker: Integrations::Medelement::ReceptionChangeMarker.call(reception),
+      change_marker: Integrations::Medelement::ReceptionChangeMarker.call(reception, time_zone: configuration.time_zone),
       kind: appointment.previous_changes.key?('id') ? 'created' : 'changed',
       changed_fields: changed_fields, full_sweep_run: @sync_run
     )
@@ -829,7 +843,7 @@ class Integrations::Medelement::ReceptionsSyncService
     )
   end
 
-  def synced_contacts(snapshot, prefetched_patients: {})
+  def synced_contacts(snapshot, prefetched_patients: {}, prefetched_indexed_patients: {})
     return {} unless configuration.sync_patients?
 
     patients_sync = build_patients_sync_service
@@ -840,6 +854,7 @@ class Integrations::Medelement::ReceptionsSyncService
 
     options = force_refresh_codes.any? ? { force_refresh_codes: force_refresh_codes } : {}
     options[:prefetched_patients] = prefetched_patients if prefetched_patients.present?
+    options[:prefetched_indexed_patients] = prefetched_indexed_patients if prefetched_indexed_patients.present?
     patients_sync.sync_patient_codes(codes, **options)
   end
 

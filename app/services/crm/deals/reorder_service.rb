@@ -22,7 +22,7 @@ class Crm::Deals::ReorderService < Crm::BaseWriteService
   end
 
   def persist_reorder!(target_position, fingerprint)
-    deal.lock!
+    Crm::Deals::StageTransition.lock_deal_with_stages!(account, deal)
     return [deal.reload, false] if replayed_command?(fingerprint)
 
     assert_lock_version!
