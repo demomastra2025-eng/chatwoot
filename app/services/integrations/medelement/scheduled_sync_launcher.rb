@@ -1,15 +1,12 @@
 class Integrations::Medelement::ScheduledSyncLauncher
   PENDING_PHASES_KEY = 'pending_phases'.freeze
-  SCHEDULES_NEAR_ONLY_KEY = 'schedules_near_only'.freeze
-  PENDING_NEAR_ONLY_KEY = 'pending_schedules_near_only'.freeze
 
   attr_reader :run
 
-  def initialize(hook:, phases:, preserve_run_on_enqueue_error: false, schedules_near_only: false)
+  def initialize(hook:, phases:, preserve_run_on_enqueue_error: false)
     @hook = hook
     @phases = normalize_phases(phases)
     @preserve_run_on_enqueue_error = preserve_run_on_enqueue_error
-    @schedules_near_only = schedules_near_only
   end
 
   def perform
@@ -30,19 +27,16 @@ class Integrations::Medelement::ScheduledSyncLauncher
   end
 
   def self.enqueue_pending!(hook:, completed_run:)
-    pending_phases, pending_near_only = completed_run.with_lock do
+    pending_phases = completed_run.with_lock do
       completed_run.reload
-      [Array(completed_run.summary[PENDING_PHASES_KEY]).map(&:to_s).uniq,
-       completed_run.summary[PENDING_NEAR_ONLY_KEY] == true]
+      Array(completed_run.summary[PENDING_PHASES_KEY]).map(&:to_s).uniq
     end
     return if pending_phases.empty?
 
-    options = { hook: hook, phases: pending_phases }
-    options[:schedules_near_only] = true if pending_near_only && pending_phases.include?('schedules')
-    new(**options).perform
+    new(hook: hook, phases: pending_phases).perform
     completed_run.with_lock do
       completed_run.reload
-      completed_run.update!(summary: completed_run.summary.except(PENDING_PHASES_KEY, PENDING_NEAR_ONLY_KEY))
+      completed_run.update!(summary: completed_run.summary.except(PENDING_PHASES_KEY))
     end
   end
 
@@ -61,13 +55,11 @@ class Integrations::Medelement::ScheduledSyncLauncher
     active_run = Integrations::Medelement::SyncRun.active.find_by(hook_id: locked_hook.id)
     return [active_run, false] if active_run && merge_into_active_run!(active_run)
 
-    summary = near_only_schedules? ? { SCHEDULES_NEAR_ONLY_KEY => true } : {}
     run = Integrations::Medelement::SyncRun.create!(
       account: locked_hook.account,
       hook: locked_hook,
       trigger: 'scheduled',
-      requested_phases: phases,
-      summary: summary
+      requested_phases: phases
     )
     [run, true]
   end
@@ -78,39 +70,15 @@ class Integrations::Medelement::ScheduledSyncLauncher
       next false if run.terminal?
 
       if run.queued? || run.retrying?
-        merge_queued_run(run)
+        run.assign_attributes(requested_phases: ordered_union(run.phases, phases))
       else
-        merge_running_run(run)
+        pending = Array(run.summary[PENDING_PHASES_KEY])
+        run.assign_attributes(summary: run.summary.merge(PENDING_PHASES_KEY => ordered_union(pending, phases)))
       end
       # A cron merge is demand for work, not evidence that the worker is alive.
       run.save!(touch: false)
       true
     end
-  end
-
-  def merge_queued_run(run)
-    summary = run.summary
-    if near_only_schedules? && run.phases.exclude?('schedules')
-      summary = summary.merge(SCHEDULES_NEAR_ONLY_KEY => true)
-    elsif phases.include?('schedules') && !@schedules_near_only
-      summary = summary.except(SCHEDULES_NEAR_ONLY_KEY)
-    end
-    run.assign_attributes(requested_phases: ordered_union(run.phases, phases), summary: summary)
-  end
-
-  def merge_running_run(run)
-    pending = Array(run.summary[PENDING_PHASES_KEY])
-    updated = run.summary.merge(PENDING_PHASES_KEY => ordered_union(pending, phases))
-    if near_only_schedules? && pending.exclude?('schedules')
-      updated[PENDING_NEAR_ONLY_KEY] = true
-    elsif phases.include?('schedules') && !@schedules_near_only
-      updated = updated.except(PENDING_NEAR_ONLY_KEY)
-    end
-    run.assign_attributes(summary: updated)
-  end
-
-  def near_only_schedules?
-    @schedules_near_only && phases.include?('schedules')
   end
 
   def normalize_phases(values)

@@ -291,4 +291,18 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
 
     expect(run.reload).to be_failed
   end
+
+  it 'anchors one <= 20s wall-clock near deadline at lock acquisition for schedules syncs' do
+    observed_remaining = nil
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:|
+      observed_remaining = Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.remaining
+      sync_run.finish!
+      { phases: phases }
+    end
+
+    described_class.new.perform(hook.id, nil, ['schedules'])
+
+    expect(observed_remaining).to be_between(0.0, 19.0)
+    expect(Integrations::Medelement::RequestRetryPolicy.current_near_deadline).to be_nil
+  end
 end

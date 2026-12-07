@@ -53,7 +53,7 @@ class Integrations::Medelement::DeltaMissAudit
       hook: hook, reception_code: "poll_error:#{code}", kind: 'poll_error', change_marker: now.utc.strftime('%Y-%m-%dT%H')
     )
     miss.update!(detected_at: now, classification: 'provider_error', changed_fields: poll_error_fields(error, code))
-    reset_full_sweep_backoff!(reason: code)
+    reset_full_sweep_backoff!(reason: code) unless rate_limited_poll_error?(error, code)
     miss
   end
 
@@ -155,18 +155,19 @@ class Integrations::Medelement::DeltaMissAudit
     Rails.logger.info("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} stepped_up_seconds=#{next_seconds}")
   end
 
-  def next_step_minutes(current_minutes)
-    STEPS_MINUTES.find { |step| step > current_minutes } || STEPS_MINUTES.last
-  end
+  def next_step_minutes(current_minutes) = STEPS_MINUTES.find { |step| step > current_minutes } || STEPS_MINUTES.last
 
-  def sync_cron_schedule!
-    Integrations::Medelement::CronScheduleService.new(hook: hook).sync!
-  end
+  def sync_cron_schedule! = Integrations::Medelement::CronScheduleService.new(hook: hook).sync!
 
   def poll_error_code(error)
     return "http_#{error.status}" if error.respond_to?(:status) && error.status.present?
 
     error.class.name.demodulize.underscore
+  end
+
+  def rate_limited_poll_error?(error, code)
+    code.in?(%w[http_429 rate_limited_error busy_error]) || error.is_a?(Integrations::Medelement::Client::RateLimitedError) ||
+      error.is_a?(Integrations::Medelement::RequestRateLimiter::BusyError) || (error.respond_to?(:status) && error.status.to_i == 429)
   end
 
   def poll_error_fields(error, code)

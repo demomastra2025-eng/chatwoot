@@ -129,13 +129,8 @@ class Integrations::Medelement::Request
   def perform_indexed_get(uri, request)
     timeout = interactive_timeout
     Net::HTTP.start(
-      uri.host,
-      uri.port,
-      use_ssl: true,
-      open_timeout: timeout,
-      read_timeout: timeout,
-      write_timeout: timeout,
-      max_retries: active_deadline ? 0 : 1
+      uri.host, uri.port, use_ssl: true, open_timeout: timeout, read_timeout: timeout,
+                          write_timeout: timeout, max_retries: active_deadline ? 0 : 1
     ) { |http| http.request(request) }
   end
 
@@ -168,24 +163,18 @@ class Integrations::Medelement::Request
   end
 
   def interactive_timeout
-    return lookup_timeout if @retry_profile.to_s == 'lookup'
-
     active = active_deadline
+    if @retry_profile.to_s == 'lookup'
+      active&.check!
+      return [active&.remaining || 2.0, 2.0].min
+    end
     return REQUEST_TIMEOUT unless active
 
     active.check!
     [active.remaining, REQUEST_TIMEOUT].min
   end
 
-  def lookup_timeout
-    active = active_deadline
-    active&.check!
-    [active&.remaining || 2.0, 2.0].min
-  end
-
-  def active_deadline
-    @deadline || retry_policy.active_deadline
-  end
+  def active_deadline = @deadline || retry_policy.active_deadline
 
   def validate_provider_scope!(payload)
     Integrations::Medelement::ProviderScope.validate!(

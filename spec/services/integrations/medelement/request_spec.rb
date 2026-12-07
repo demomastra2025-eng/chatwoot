@@ -354,155 +354,44 @@ RSpec.describe Integrations::Medelement::Request do
       expect(sleeps).to be_empty
     end
 
-    it 'waits through an active 429 pause for sync_near with priority jitter and yields longer for background lanes' do
-      calls = 0
-      allow(rate_limiter).to receive(:wait!) do
-        calls += 1
-        busy = Integrations::Medelement::RequestRateLimiter::BusyError.new(operation: 'timetable', retry_after_ms: 15_000, paused: true)
-        raise busy if calls == 1
+    it 'enforces a single shared wall-clock near deadline across slot wait, HTTP timeouts, and 429 retry sleeps' do
+      elapsed = 0.0
+      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+      captured_timeouts = []
+      allow(HTTParty).to receive(:get).and_wrap_original do |orig, url, options|
+        captured_timeouts << options.slice(:timeout, :open_timeout, :read_timeout, :write_timeout)
+        orig.call(url, options)
       end
-      provider_request = stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
-                         .to_return(status: 200, body: '{}', headers: { 'Content-Type' => 'application/json' })
+      stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
+        .to_return(status: 429, body: '{}', headers: { 'Content-Type' => 'application/json', 'Retry-After' => '18' })
+      allow(rate_limiter).to receive(:wait!) { elapsed += 0.5 }
 
-      result = request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
-
-      expect(result).to eq({})
-      expect(provider_request).to have_been_requested.once
-      expect(sleeps).to eq([15.5])
-
-      sleeps.clear
-      calls = 0
-      background_request = stub_request(:get, "#{base_url}/doctor/v1/patient/patient-1")
-                           .to_return(status: 200, body: '{}', headers: { 'Content-Type' => 'application/json' })
-
-      request.call(:get, '/doctor/v1/patient/patient-1', operation: 'patient', retry_429: true, lane: :other_jobs)
-
-      expect(background_request).to have_been_requested.once
-      expect(sleeps).to eq([18.0])
-    end
-
-    it 'fails fast on sync_near when an active pause exceeds the short inline wait cap instead of stalling for 7 minutes' do
-      allow(rate_limiter).to receive(:wait!).and_raise(
-        Integrations::Medelement::RequestRateLimiter::BusyError.new(operation: 'timetable', retry_after_ms: 60_000, paused: true)
-      )
-      provider_request = stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
-
-      expect do
-        request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
-      end.to raise_error(Integrations::Medelement::Client::RateLimitedError)
+      Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+        expect do
+          request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
+        end.to raise_error(Integrations::Medelement::Client::ApiError) { |err| expect(err.status).to eq(429) }
+      end
 
       expect(sleeps).to be_empty
-      expect(provider_request).not_to have_been_requested
+      expect(captured_timeouts.sole.values).to all(be <= 18.5)
     end
 
-    it 'caps sync_near to one short pause wait and fails fast if still paused on the next attempt' do
-      allow(rate_limiter).to receive(:wait!).and_raise(
-        Integrations::Medelement::RequestRateLimiter::BusyError.new(operation: 'timetable', retry_after_ms: 15_000, paused: true)
-      )
-      provider_request = stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
+    it 'retries once within the remaining near deadline for a short 429 pause' do
+      elapsed = 0.0
+      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+      stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
+        .to_return(
+          { status: 429, body: '{}', headers: { 'Content-Type' => 'application/json', 'Retry-After' => '5' } },
+          { status: 200, body: '{"ok":true}', headers: { 'Content-Type' => 'application/json' } }
+        )
+      allow(rate_limiter).to receive(:wait!)
 
-      expect do
+      result = Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
         request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
-      end.to raise_error(Integrations::Medelement::Client::RateLimitedError)
+      end
 
-      expect(sleeps).to eq([15.5])
-      expect(provider_request).not_to have_been_requested
-    end
-  end
-
-  describe 'sync_near HTTP 429 caps and lookup deadline enforcement' do
-    it 'fails fast on sync_near HTTP 429 with Retry-After 300 instead of sleeping 7x300s' do
-      long_retry = stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
-                   .to_return(status: 429, body: '{}', headers: { 'Content-Type' => 'application/json', 'Retry-After' => '300' })
-
-      expect do
-        request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
-      end.to raise_error(Integrations::Medelement::Client::ApiError) { |error| expect(error.status).to eq(429) }
-
-      expect(sleeps).to be_empty
-      expect(long_retry).to have_been_requested.once
-    end
-
-    it 'retries sync_near HTTP 429 with a short Retry-After at most once' do
-      short_retry = stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
-                    .to_return(status: 429, body: '{}', headers: { 'Content-Type' => 'application/json', 'Retry-After' => '5' })
-
-      expect do
-        request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
-      end.to raise_error(Integrations::Medelement::Client::ApiError) { |error| expect(error.status).to eq(429) }
-
+      expect(result).to eq('ok' => true)
       expect(sleeps).to eq([5.0])
-      expect(short_retry).to have_been_requested.twice
-    end
-
-    it 'clamps HTTP timeouts and slot waits to remaining lookup deadline and rejects responses that finish past deadline' do
-      elapsed = 0.0
-      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 1.0, clock: -> { elapsed })
-      lookup = described_class.new(
-        configuration: configuration, sleeper: ->(seconds) { sleeps << seconds },
-        randomizer: ->(_minimum, maximum) { maximum }, rate_limiter: rate_limiter,
-        retry_profile: :lookup, deadline: deadline, lane: :live_refresh
-      )
-      elapsed = 0.6
-      captured_options = nil
-      allow(HTTParty).to receive(:get) do |_url, options|
-        captured_options = options
-        elapsed = 1.2
-        instance_double(HTTParty::Response, code: 200, success?: true, parsed_response: {}, body: '{}', headers: {})
-      end
-
-      expect do
-        lookup.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: false, lane: :live_refresh)
-      end.to raise_error(Integrations::Medelement::Client::ApiError, /Timeout::Error/)
-
-      expect(captured_options[:timeout]).to be_within(0.01).of(0.4)
-      expect(captured_options[:open_timeout]).to be_within(0.01).of(0.4)
-      expect(captured_options[:read_timeout]).to be_within(0.01).of(0.4)
-      expect(rate_limiter).to have_received(:wait!).with(
-        operation: 'timetable', write: false, max_wait_ms: 400, lane: :live_refresh
-      )
-    end
-
-    it 'interrupts an in-flight slow HTTP response when the lookup deadline expires mid-request' do
-      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 0.15)
-      lookup = described_class.new(
-        configuration: configuration, sleeper: ->(seconds) { sleeps << seconds },
-        randomizer: ->(_minimum, maximum) { maximum }, rate_limiter: rate_limiter,
-        retry_profile: :lookup, deadline: deadline, lane: :live_refresh
-      )
-      allow(HTTParty).to receive(:get) { sleep 0.6 }
-
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      expect do
-        lookup.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: false, lane: :live_refresh)
-      end.to raise_error(Integrations::Medelement::Client::ApiError, /Timeout::Error/)
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.45
-    end
-
-    it 'enforces one total wall-clock 20s deadline for sync_near across slot wait, HTTP, and Retry-After' do
-      elapsed = 0.0
-      near_deadline = Integrations::Medelement::RequestDeadline.new(seconds: 20.0, clock: -> { elapsed })
-      allow(Integrations::Medelement::RequestDeadline).to receive(:new).with(seconds: 20.0).and_return(near_deadline)
-      near_request = described_class.new(
-        configuration: configuration,
-        sleeper: lambda { |seconds|
-          sleeps << seconds
-          elapsed += seconds
-        },
-        randomizer: ->(_minimum, maximum) { maximum },
-        rate_limiter: rate_limiter
-      )
-      allow(rate_limiter).to receive(:wait!) { elapsed += 3.0 }
-      allow(HTTParty).to receive(:get) do
-        elapsed += 2.0
-        instance_double(HTTParty::Response, code: 429, success?: false, parsed_response: {}, body: '{}', headers: { 'retry-after' => '18' })
-      end
-
-      expect do
-        near_request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
-      end.to raise_error(Integrations::Medelement::Client::ApiError)
-      expect(sleeps).to be_empty
-      expect(elapsed).to be <= 20.0
     end
   end
 end

@@ -75,12 +75,8 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     local total_key = KEYS[1] .. ':' .. minute .. ':total'
     local background_key = KEYS[1] .. ':' .. minute .. ':background'
     local far_key = KEYS[1] .. ':' .. minute .. ':far'
-    local refresh_key = KEYS[1] .. ':' .. minute .. ':live_refresh'
     if tonumber(redis.call('GET', total_key) or 0) >= tonumber(ARGV[2]) then return -remaining end
     if ARGV[1] ~= 'live' and tonumber(redis.call('GET', background_key) or 0) >= tonumber(ARGV[2]) - tonumber(ARGV[3]) then
-      return -remaining
-    end
-    if ARGV[1] == 'live_refresh' and tonumber(redis.call('GET', refresh_key) or 0) >= tonumber(ARGV[4]) then
       return -remaining
     end
     if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and tonumber(redis.call('GET', far_key) or 0) >=
@@ -90,10 +86,6 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     if ARGV[1] ~= 'live' then
       redis.call('INCR', background_key)
       redis.call('EXPIRE', background_key, 120)
-    end
-    if ARGV[1] == 'live_refresh' then
-      redis.call('INCR', refresh_key)
-      redis.call('EXPIRE', refresh_key, 120)
     end
     if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' then
       redis.call('INCR', far_key)
@@ -108,10 +100,6 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     if ARGV[1] ~= 'live' then
       local background_key = KEYS[1] .. ':' .. minute .. ':background'
       if tonumber(redis.call('GET', background_key) or 0) > 0 then redis.call('DECR', background_key) end
-    end
-    if ARGV[1] == 'live_refresh' then
-      local refresh_key = KEYS[1] .. ':' .. minute .. ':live_refresh'
-      if tonumber(redis.call('GET', refresh_key) or 0) > 0 then redis.call('DECR', refresh_key) end
     end
     if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' then
       local far_key = KEYS[1] .. ':' .. minute .. ':far'
@@ -164,11 +152,11 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     effective_lane = write ? :live : lane
     reserved_minute = reserve_budget_or_raise!(operation, effective_lane, write) if budget_per_minute
     delay_ms = reserve_slot_or_refund!(operation, write, max_wait_ms, effective_lane, reserved_minute)
-    return unless delay_ms.positive?
-
-    release_idle_db_connection
-    sleeper.call(delay_ms.to_f / 1000)
-    recheck_pause_after_sleep!(operation, write, effective_lane, reserved_minute)
+    if delay_ms.positive?
+      release_idle_db_connection
+      sleeper.call(delay_ms.to_f / 1000)
+    end
+    recheck_pause_or_refund!(operation, write, effective_lane, reserved_minute)
   end
 
   def record_429!(retry_after_seconds: nil)
@@ -210,10 +198,6 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     lane.to_s == 'live'
   end
 
-  def live_refresh_lane?(lane)
-    lane.to_s == 'live_refresh'
-  end
-
   def far_lane?(lane)
     %w[live sync_near].exclude?(lane.to_s)
   end
@@ -222,7 +206,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     integrator_key.present? ? [budget_key, global_key] : [budget_key]
   end
 
-  def recheck_pause_after_sleep!(operation, write, lane, reserved_minute)
+  def recheck_pause_or_refund!(operation, write, lane, reserved_minute)
     return unless budget_per_minute && !live_lane?(lane)
 
     pause_ms = active_pause_ms
@@ -302,7 +286,6 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def mock_budget_exhausted?(connection, prefix, lane)
     return true if connection.get("#{prefix}:total").to_i >= budget_per_minute
     return true if !live_lane?(lane) && connection.get("#{prefix}:background").to_i >= background_budget_limit
-    return true if live_refresh_lane?(lane) && connection.get("#{prefix}:live_refresh").to_i >= near_reserve_per_minute
 
     far_lane?(lane) && connection.get("#{prefix}:far").to_i >= far_budget_limit
   end
@@ -310,7 +293,6 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def increment_mock_budget(connection, prefix, lane)
     increment_expiring_counter(connection, "#{prefix}:total")
     increment_expiring_counter(connection, "#{prefix}:background") unless live_lane?(lane)
-    increment_expiring_counter(connection, "#{prefix}:live_refresh") if live_refresh_lane?(lane)
     increment_expiring_counter(connection, "#{prefix}:far") if far_lane?(lane)
   end
 
@@ -342,7 +324,6 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def release_budget_with_mock(connection, prefix, lane)
     decrement_positive_counter(connection, "#{prefix}:total")
     decrement_positive_counter(connection, "#{prefix}:background") unless live_lane?(lane)
-    decrement_positive_counter(connection, "#{prefix}:live_refresh") if live_refresh_lane?(lane)
     decrement_positive_counter(connection, "#{prefix}:far") if far_lane?(lane)
   end
 

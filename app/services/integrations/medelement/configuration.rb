@@ -8,7 +8,7 @@ class Integrations::Medelement::Configuration # rubocop:disable Metrics/ClassLen
   DEFAULT_REQUEST_BUDGET_PER_MINUTE = 30
   DEFAULT_LIVE_RESERVE_PER_MINUTE = 10
   DEFAULT_RATE_ALERT_THRESHOLD_PER_HOUR = 3
-  DEFAULT_SYNC_INTERVAL_HOURS = 0.25
+  DEFAULT_SYNC_INTERVAL_HOURS = 4
   CATALOG_SYNC_INTERVAL_HOURS = 6
   RECEPTIONS_SYNC_INTERVAL_MINUTES = 2
   DELTA_INTERVAL_SECONDS = 60
@@ -152,7 +152,8 @@ class Integrations::Medelement::Configuration # rubocop:disable Metrics/ClassLen
   end
 
   def sync_cron_expression
-    offset = default_sync_anchor? ? hook_stagger_offset(60, multiplier: 11) : 0
+    window = sync_interval_hours >= 1 ? (sync_interval_hours * 60).to_i : 60
+    offset = default_sync_anchor? ? hook_stagger_offset(window, multiplier: 11) : 0
     cron_expression(interval_hours: sync_interval_hours, minute_offset: offset)
   end
 

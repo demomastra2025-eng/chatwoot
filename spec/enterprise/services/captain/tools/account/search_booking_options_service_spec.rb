@@ -505,104 +505,35 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
     end
   end
 
-  describe 'MedElement stale near-horizon days' do
+  describe 'MedElement no_reception_scheduled guard' do
     let!(:hook) { create(:integrations_hook, :medelement, account: account) }
     let!(:medelement_doctor) do
-      create(:scheduling_resource, account: account, name: 'Иванов Иван', timezone: 'Asia/Almaty',
+      create(:scheduling_resource, account: account, name: 'МедЭлемент Терапевт', specialty: 'Терапевт', timezone: 'Asia/Almaty',
                                    custom_attributes: {
                                      'medelement_specialist_code' => 'specialist-1',
                                      'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
                                    })
     end
-    let!(:visit) { service('Консультация терапевта', 0, base_price: 15_000, duration_min: 30) }
 
     before do
       Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(medelement_doctor)
-      link(visit, medelement_doctor)
-      [Date.new(2026, 4, 21), Date.new(2026, 4, 22)].each do |stale_date|
-        Integrations::Medelement::ScheduleDay.create!(
-          account: account, hook: hook, resource: medelement_doctor, specialist_code: 'specialist-1',
-          date: stale_date, status: 'confirmed', source_checked_at: 6.hours.ago,
-          windows: [{ start_minute: 14 * 60, end_minute: 16 * 60 }]
-        )
-      end
-      [Date.new(2026, 4, 23), Date.new(2026, 4, 24)].each do |fresh_date|
-        Integrations::Medelement::ScheduleDay.create!(
-          account: account, hook: hook, resource: medelement_doctor, specialist_code: 'specialist-1',
-          date: fresh_date, status: 'confirmed', source_checked_at: 2.hours.ago,
-          windows: [{ start_minute: 14 * 60, end_minute: 16 * 60 }]
-        )
-      end
-    end
-
-    it 'recovers today and tomorrow slots via live refresh when MedElement responds' do
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_return(
-        '21.04.2026' => {
-          'specialistWorkingHours' => { 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 16:00' },
-          'timetable' => [{ 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 16:00', 'working' => true }]
-        },
-        '22.04.2026' => {
-          'specialistWorkingHours' => { 'start' => '22.04.2026 14:00', 'end' => '22.04.2026 16:00' },
-          'timetable' => [{ 'start' => '22.04.2026 14:00', 'end' => '22.04.2026 16:00', 'working' => true }]
-        }
+      Integrations::Medelement::ScheduleDay.create!(
+        account: account, hook: hook, resource: medelement_doctor, specialist_code: 'specialist-1',
+        date: Date.new(2026, 4, 21), status: 'empty_confirmed', source_checked_at: 10.minutes.ago, windows: []
       )
-
-      result = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-24')['results'].first
-
-      expect(result['days'].pluck('date')).to eq(%w[2026-04-21 2026-04-22])
-      expect(result['more_days']).to eq(1)
-      expect(result['availability']).to be_nil
-    end
-
-    it 'marks availability as degraded instead of silently presenting day +2 as fresh when live refresh fails' do
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
-
-      result = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-24')['results'].first
-
-      expect(result['days'].pluck('date')).to eq(%w[2026-04-23])
-      expect(result['availability']).to eq('degraded')
-    end
-
-    it 'never reports no_reception_scheduled alongside degraded for a stale empty_confirmed day, but reports it for a fresh closed day' do
-      day_row = Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 21))
-      day_row.update!(status: 'empty_confirmed', windows: [], source_checked_at: 6.hours.ago)
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
-
-      degraded = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-22')['results'].first
-
-      expect(degraded['availability']).to eq('degraded')
-      expect(degraded['requested_range_status']).to be_nil
-      expect(degraded['next_available'].pluck('date')).to include('2026-04-23')
-
-      day_row.update!(status: 'empty_confirmed', windows: [], source_checked_at: 10.minutes.ago)
-      Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 22))
-                                           .update!(source_checked_at: 10.minutes.ago)
-
-      closed = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-22')['results'].first
-
-      expect(closed['availability']).to be_nil
-      expect(closed['verification_scope']).to eq('working_hours_only')
-      expect(closed['requested_range_status']).to eq('no_reception_scheduled')
+      Integrations::Medelement::ScheduleDay.create!(
+        account: account, hook: hook, resource: medelement_doctor, specialist_code: 'specialist-1',
+        date: Date.new(2026, 4, 22), status: 'empty_confirmed', source_checked_at: 10.minutes.ago, windows: []
+      )
     end
 
     it 'suppresses no_reception_scheduled when specialists_not_checked is positive' do
-      medelement_doctor.update!(specialty: 'Терапевт')
       extra_doctor = create(:scheduling_resource, account: account, name: 'Яковлев Терапевт', specialty: 'Терапевт', timezone: 'Asia/Almaty',
                                                   custom_attributes: {
                                                     'medelement_specialist_code' => 'specialist-unchecked',
                                                     'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
                                                   })
       Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(extra_doctor)
-      Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 21))
-                                           .update!(status: 'empty_confirmed', windows: [], source_checked_at: 10.minutes.ago)
-      Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 22))
-                                           .update!(status: 'empty_confirmed', windows: [], source_checked_at: 10.minutes.ago)
       Integrations::Medelement::ScheduleDay.create!(
         account: account, hook: hook, resource: extra_doctor, specialist_code: 'specialist-unchecked',
         date: Date.new(2026, 4, 21), status: 'confirmed', source_checked_at: 10.minutes.ago,
@@ -615,35 +546,6 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       expect(specialists['specialists_not_checked']).to eq(1)
       expect(specialists['requested_range_status']).to be_nil
       expect(specialists['requested_range_note']).to be_nil
-    end
-
-    it 'shares one live refresh budget and deadline across multiple services and next_available fallbacks' do
-      second_visit = service('УЗИ брюшной полости', 4, base_price: 12_000, duration_min: 30)
-      third_visit = service('ЭКГ', 6, base_price: 8_000, duration_min: 20)
-      extra_docs = (2..6).map do |idx|
-        doc = create(:scheduling_resource, account: account, name: "Врач #{idx}", timezone: 'Asia/Almaty',
-                                           custom_attributes: {
-                                             'medelement_specialist_code' => "specialist-#{idx}",
-                                             'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
-                                           })
-        Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(doc)
-        Integrations::Medelement::ScheduleDay.create!(
-          account: account, hook: hook, resource: doc, specialist_code: "specialist-#{idx}",
-          date: Date.new(2026, 4, 21), status: 'confirmed', source_checked_at: 6.hours.ago,
-          windows: [{ start_minute: 14 * 60, end_minute: 16 * 60 }]
-        )
-        doc
-      end
-      extra_docs.first(2).each { |doc| link(second_visit, doc) }
-      extra_docs.last(3).each { |doc| link(third_visit, doc) }
-
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
-
-      search(services: %w[терапевт узи ЭКГ], from: '2026-04-21', to: '2026-04-22')
-
-      expect(client).to have_received(:timetable).exactly(Scheduling::AvailableSlotSearchService::MAX_LIVE_NEAR_REFRESHES).times
     end
   end
 end

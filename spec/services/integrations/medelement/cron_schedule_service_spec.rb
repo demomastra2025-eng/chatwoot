@@ -207,7 +207,7 @@ RSpec.describe Integrations::Medelement::CronScheduleService do
     )
   end
 
-  it 'falls back to the safe 15 minute operational interval for unsupported values' do
+  it 'falls back to the safe 4 hour operational interval for unsupported values' do
     hook = build_stubbed(
       :integrations_hook,
       :medelement,
@@ -223,7 +223,7 @@ RSpec.describe Integrations::Medelement::CronScheduleService do
     expect(Sidekiq::Cron::Job).to have_received(:create).with(
       hash_including(
         name: "integrations_medelement_hook_#{hook.id}_operational",
-        cron: '2,17,32,47 * * * * Asia/Almaty'
+        cron: '17 2,6,10,14,18,22 * * * Asia/Almaty'
       )
     )
   end

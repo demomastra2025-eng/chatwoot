@@ -187,7 +187,7 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
     end
   end
 
-  describe 'MedElement degraded day-off protection and shared refresh budget' do
+  describe 'MedElement no_reception_scheduled guard' do
     let!(:hook) { create(:integrations_hook, :medelement, account: account) }
     let!(:provider_doctor) do
       create(:scheduling_resource, account: account, name: 'Доктор МедЭлемент', timezone: 'Asia/Almaty',
@@ -202,52 +202,31 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
       create(:scheduling_service_price, account: account, service: consultation, resource: provider_doctor, price: 10_000)
     end
 
-    it 'does not report no_reception_scheduled when a stale closed day fails live refresh and degrades' do
-      Integrations::Medelement::ScheduleDay.create!(
+    it 'omits no_reception_scheduled when requested days are stale or unverified, and emits it when freshly closed' do
+      day_row = Integrations::Medelement::ScheduleDay.create!(
         account: account, hook: hook, resource: provider_doctor, specialist_code: 'specialist-m5',
-        date: Date.new(2026, 4, 20), status: 'empty_confirmed', source_checked_at: 6.hours.ago, windows: []
+        date: Date.new(2026, 4, 20), status: 'empty_confirmed', source_checked_at: 4.days.ago, windows: []
       )
       Integrations::Medelement::ScheduleDay.create!(
         account: account, hook: hook, resource: provider_doctor, specialist_code: 'specialist-m5',
         date: Date.new(2026, 4, 22), status: 'confirmed', source_checked_at: 1.hour.ago,
         windows: [{ start_minute: 10 * 60, end_minute: 12 * 60 }]
       )
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
 
-      answer = JSON.parse(
+      stale = JSON.parse(agent_tool.execute(from: '2026-04-20', to: '2026-04-20', resource_ids: [provider_doctor.id], service_id: consultation.id))
+      expect(stale['availability']).to eq('degraded')
+      expect(stale['requested_range_status']).to be_nil
+
+      day_row.update!(source_checked_at: 10.minutes.ago)
+      partial_unverified = JSON.parse(
         agent_tool.execute(from: '2026-04-20', to: '2026-04-21', resource_ids: [provider_doctor.id], service_id: consultation.id)
       )
+      expect(partial_unverified['availability']).to eq('degraded')
+      expect(partial_unverified['requested_range_status']).to be_nil
 
-      expect(answer['availability']).to eq('degraded')
-      expect(answer['requested_range_status']).to be_nil
-      expect(answer['next_available'].pluck('date')).to include('2026-04-22')
-    end
-
-    it 'shares one live refresh budget and deadline between the primary search and next_available lookahead' do
-      captured = []
-      allow(Scheduling::CompleteSlotSearchService).to receive(:new).and_wrap_original do |method, **kwargs|
-        captured << [kwargs[:live_refresh_budget].object_id, kwargs[:live_deadline].object_id]
-        method.call(**kwargs)
-      end
-      Integrations::Medelement::ScheduleDay.create!(
-        account: account, hook: hook, resource: provider_doctor, specialist_code: 'specialist-m5',
-        date: Date.new(2026, 4, 20), status: 'empty_confirmed', source_checked_at: 10.minutes.ago, windows: []
-      )
-      Integrations::Medelement::ScheduleDay.create!(
-        account: account, hook: hook, resource: provider_doctor, specialist_code: 'specialist-m5',
-        date: Date.new(2026, 4, 21), status: 'confirmed', source_checked_at: 10.minutes.ago,
-        windows: [{ start_minute: 10 * 60, end_minute: 12 * 60 }]
-      )
-
-      answer = JSON.parse(
-        agent_tool.execute(from: '2026-04-20', to: '2026-04-21', resource_ids: [provider_doctor.id], service_id: consultation.id)
-      )
-
-      expect(answer['requested_range_status']).to eq('no_reception_scheduled')
-      expect(captured.size).to eq(2)
-      expect(captured.uniq.size).to eq(1)
+      closed = JSON.parse(agent_tool.execute(from: '2026-04-20', to: '2026-04-20', resource_ids: [provider_doctor.id], service_id: consultation.id))
+      expect(closed['availability']).to be_nil
+      expect(closed['requested_range_status']).to eq('no_reception_scheduled')
     end
   end
 end

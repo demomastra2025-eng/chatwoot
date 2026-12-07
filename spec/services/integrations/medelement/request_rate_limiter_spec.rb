@@ -322,39 +322,6 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
       expect(sleeps).to be_empty
     end
 
-    it 'reserves dedicated background budget for sync_near even after sync_far and live_refresh exhaust their slice' do
-      current_time = now
-      limited = described_class.new(
-        integrator_key: 'provider-secret', account_login: 'clinic-budget', interval_ms: 200,
-        budget_per_minute: 30, live_reserve_per_minute: 10, connection_pool: pool,
-        clock: -> { current_time }, sleeper: ->(seconds) { current_time += seconds }
-      )
-
-      10.times { limited.wait!(operation: 'timetable', lane: :sync_far) }
-      5.times { limited.wait!(operation: 'timetable', lane: :live_refresh) }
-
-      expect { limited.wait!(operation: 'timetable', lane: :sync_far) }.to raise_error(described_class::BusyError)
-      expect { limited.wait!(operation: 'timetable', lane: :live_refresh) }.to raise_error(described_class::BusyError)
-      5.times { limited.wait!(operation: 'timetable', lane: :sync_near) }
-      10.times { limited.wait!(operation: 'patient', lane: :live) }
-    end
-
-    it 're-checks pause state after pacing sleep and aborts pre-allocated slots when a 429 pause starts mid-wait' do
-      trigger_pause = false
-      limited = described_class.new(
-        integrator_key: 'provider-secret', account_login: 'clinic-prealloc', interval_ms: 200,
-        budget_per_minute: 10, live_reserve_per_minute: 2, connection_pool: pool, clock: clock,
-        sleeper: lambda { |_seconds|
-          limited.record_429!(retry_after_seconds: 15) if trigger_pause
-        }
-      )
-
-      limited.wait!(operation: 'timetable', lane: :sync_near)
-      trigger_pause = true
-      expect { limited.wait!(operation: 'timetable', lane: :sync_near) }
-        .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
-    end
-
     it 'clamps sub-millisecond Retry-After pauses to at least 1 ms without raising a Redis error' do
       limited = described_class.new(
         integrator_key: 'provider-secret', account_login: 'clinic-1', interval_ms: 200,
@@ -414,66 +381,94 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
       expect { same_minute_limiter.wait!(operation: 'timetable', lane: :sync_far) }.not_to raise_error
     end
 
-    it 'enforces active pause, global integrator pacing, live reserve protection, and per-minute cap on live_refresh' do
-      live_refresh_limiters = (1..11).map do |idx|
-        described_class.new(
-          integrator_key: 'shared-integrator', account_login: "clinic-#{idx}", interval_ms: 200,
-          global_interval_ms: 125, budget_per_minute: 30, live_reserve_per_minute: 10,
-          connection_pool: pool, clock: clock, sleeper: ->(seconds) { sleeps << [idx, seconds] }
-        )
+    it 'rechecks active pause even on 0ms slot wait and refunds the reserved minute budget' do
+      clinic_a = described_class.new(
+        integrator_key: 'shared-key', account_login: 'clinic-a', interval_ms: 200,
+        budget_per_minute: 3, live_reserve_per_minute: 1, connection_pool: pool, clock: -> { now }
+      )
+      clinic_b = described_class.new(
+        integrator_key: 'shared-key', account_login: 'clinic-b', interval_ms: 200,
+        budget_per_minute: 3, live_reserve_per_minute: 1, connection_pool: pool, clock: -> { now }
+      )
+      allow(clinic_b).to receive(:reserve_delay_ms) do
+        clinic_a.record_429!(retry_after_seconds: 5)
+        0
       end
 
-      live_refresh_limiters.each do |limiter|
-        limiter.record_429!(retry_after_seconds: 30)
-        expect { limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
-          .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
+      expect { clinic_b.wait!(operation: 'timetable', lane: :sync_far) }.to raise_error(described_class::BusyError) do |error|
+        expect(error.paused?).to be(true)
+        expect(error.retry_after_ms).to be_positive
       end
 
-      redis.flushdb
-      sleeps.clear
-      live_refresh_limiters.first(3).each { |limiter| limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
-      expect(sleeps).to eq([[2, 0.125], [3, 0.25]])
-
-      single = live_refresh_limiters.first
-      4.times { single.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
-      expect { single.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
-        .to raise_error(described_class::BusyError)
-      expect { single.wait!(operation: 'appointment', write: true, lane: :live) }.not_to raise_error
+      # Clear the pause and verify clinic_b's single sync_far slot (3 - 1 live - 1 near = 1) was refunded.
+      pool.with { |conn| conn.del(*clinic_b.send(:pause_keys).map { |k| "#{k}:pause" }) }
+      allow(clinic_b).to receive(:reserve_delay_ms).and_return(0)
+      expect { clinic_b.wait!(operation: 'timetable', lane: :sync_far) }.not_to raise_error
     end
 
-    it 'enforces pause and shared global pacing across 11 clinics on real Redis for live_refresh' do
-      real_pool = ConnectionPool.new(size: 2, timeout: 1) do
-        Redis::Namespace.new('test_medelement_h2', redis: Redis.new(url: ENV.fetch('REDIS_URL', 'redis://127.0.0.1:6379/0')))
-      end
-      begin
-        real_pool.with(&:ping)
-      rescue Redis::BaseConnectionError
-        skip 'Real Redis server is not reachable'
-      end
+    it 'protects the dedicated sync_near and 10 live command slots from sync_far saturation' do
+      current_time = now
+      limiter = described_class.new(
+        integrator_key: 'budget-key', account_login: 'clinic-budget', interval_ms: 200,
+        budget_per_minute: 30, live_reserve_per_minute: 10, connection_pool: pool,
+        clock: -> { current_time }, sleeper: ->(seconds) { current_time += seconds }
+      )
+      15.times { limiter.wait!(operation: 'timetable', lane: :sync_far) }
+      expect { limiter.wait!(operation: 'timetable', lane: :sync_far) }.to raise_error(described_class::BusyError)
+      5.times { limiter.wait!(operation: 'timetable', lane: :sync_near) }
+      expect { limiter.wait!(operation: 'timetable', lane: :sync_near) }.to raise_error(described_class::BusyError)
+      10.times { limiter.wait!(operation: 'receptions', lane: :live) }
+      expect { limiter.wait!(operation: 'receptions', lane: :live) }.to raise_error(described_class::BusyError)
+    end
+  end
 
-      real_pool.with { |conn| conn.redis.keys('*MEDELEMENT_*').each { |key| conn.redis.del(key) } }
-      real_sleeps = []
+  describe 'real Redis shared integrator-key 429 pause across 11 sibling clinics' do
+    let(:real_redis) do
+      url = ENV['REDIS_URL'].presence
+      skip('REDIS_URL not configured') unless url
+      Redis.new(url: url)
+    end
+    let(:namespace) { "spec_medelement_rl_#{SecureRandom.hex(4)}" }
+    let(:real_pool) do
+      ns = Redis::Namespace.new(namespace, redis: real_redis)
+      ConnectionPool.new(size: 2, timeout: 2) { ns }
+    end
+
+    it 'blocks all 11 sibling clinics during an active shared pause and refunds 0ms-wait reservations' do
+      real_redis.ping
       clinics = (1..11).map do |idx|
         described_class.new(
-          integrator_key: 'shared-key-real', account_login: "clinic-real-#{idx}", interval_ms: 200,
+          integrator_key: 'shared-11-key', account_login: "clinic-#{idx}", interval_ms: 200,
           global_interval_ms: 125, budget_per_minute: 30, live_reserve_per_minute: 10,
-          connection_pool: real_pool, sleeper: ->(seconds) { real_sleeps << seconds }
+          connection_pool: real_pool, sleeper: ->(_seconds) {}
         )
       end
 
-      clinics.each do |limiter|
-        limiter.record_429!(retry_after_seconds: 15)
-        expect { limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
-          .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
+      # Interleave clinic 2 reserving budget before pause and getting 0ms pacing slot after clinic 1 records 429.
+      allow(clinics[1]).to receive(:reserve_delay_ms) do
+        clinics[0].record_429!(retry_after_seconds: 5)
+        0
+      end
+      expect { clinics[1].wait!(operation: 'timetable', lane: :sync_near) }.to raise_error(described_class::BusyError) do |error|
+        expect(error.paused?).to be(true)
       end
 
-      real_pool.with { |conn| conn.redis.keys('*MEDELEMENT_*').each { |key| conn.redis.del(key) } }
-      clinics.first(3).each { |limiter| limiter.wait!(operation: 'timetable', lane: :live_refresh, max_wait_ms: 1000) }
-      global_keys = real_pool.with { |conn| conn.redis.keys('*MEDELEMENT_INTEGRATOR_RATE_LIMIT::*') }
-      expect(global_keys).not_to be_empty
-      expect(real_sleeps.size).to eq(2)
+      # All 11 sibling clinics are blocked on background lanes while live commands stay allowed.
+      clinics.each do |clinic|
+        expect { clinic.wait!(operation: 'timetable', lane: :sync_near) }.to raise_error(described_class::BusyError) do |error|
+          expect(error.paused?).to be(true)
+        end
+      end
+      expect { clinics[5].wait!(operation: 'reception_create', write: true, lane: :live) }.not_to raise_error
+
+      # Verify clinic 2's pre-reserved budget was refunded (total counter is 0).
+      minute = real_redis.time.first / 60
+      budget_key = clinics[1].send(:budget_key)
+      expect(real_pool.with { |conn| conn.get("#{budget_key}:#{minute}:total").to_i }).to eq(0)
     ensure
-      real_pool&.with { |conn| conn.redis.keys('*MEDELEMENT_*').each { |key| conn.redis.del(key) } }
+      keys = real_redis.keys("#{namespace}:*")
+      real_redis.del(*keys) if keys.any?
+      real_redis.close
     end
   end
 end

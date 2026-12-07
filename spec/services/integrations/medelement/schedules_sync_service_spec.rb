@@ -103,10 +103,10 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       answer(starts_on, ends_on) { |day| working_day(day) }
     end
     sync
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 61.minutes).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 241.minutes).iso8601))
     requested_dates.clear
 
-    expect(sync(at: now + 61.minutes)).to include(request_count: 1, updated_count: 2)
+    expect(sync(at: now + 241.minutes)).to include(request_count: 1, updated_count: 2)
     expect(requested_dates).to eq([[date, date + 1]])
 
     resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 13.hours).iso8601))
@@ -129,13 +129,13 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       answer(starts_on, ends_on) { |day| working_day(day) }
     end
     sync
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
     tracker = instance_double(Integrations::Medelement::ScheduleChangeTracker,
                               changes_for: { (date + 30).iso8601 => (now + 30.minutes).iso8601 })
     allow(Integrations::Medelement::ScheduleChangeTracker).to receive(:new).and_return(tracker)
     requested.clear
 
-    expect(sync(at: now + 1.hour)).to include(request_count: 2, updated_count: 3)
+    expect(sync(at: now + 4.hours)).to include(request_count: 2, updated_count: 3)
     expect(requested).to eq([[date, date + 1], [date + 30, date + 30]])
   end
 
@@ -180,10 +180,10 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(requests.none? { |_code, starts_on, _ends_on| starts_on < date + 7 }).to be(true)
 
     doctors.each do |doctor|
-      doctor.update!(custom_attributes: doctor.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+      doctor.update!(custom_attributes: doctor.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
     end
     requests.clear
-    sync(at: now + 1.hour)
+    sync(at: now + 4.hours)
     expect(requests.first(32).pluck(1, 2)).to all(eq([date, date + 1]))
   end
 
@@ -207,7 +207,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     confirmed_day = Integrations::Medelement::ScheduleDay.create!(
       account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
       status: 'confirmed', windows: [{ 'start_minute' => 540, 'end_minute' => 600, 'working' => true }],
-      source_checked_at: now - 2.hours
+      source_checked_at: now - 5.hours
     )
     requests = []
     stub_timetable do |starts_on:, ends_on:, **|
@@ -311,15 +311,15 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
     sync
     stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { day_off } }
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
 
-    sync(at: now + 1.hour)
+    sync(at: now + 4.hours)
     stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
     expect(stored.reload).to have_attributes(status: 'empty_unconfirmed', consecutive_empty_count: 1)
     expect(stored.windows).not_to be_empty
 
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 2.hours).iso8601))
-    sync(at: now + 2.hours)
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 8.hours).iso8601))
+    sync(at: now + 8.hours)
     expect(stored.reload).to have_attributes(status: 'empty_confirmed', consecutive_empty_count: 2, windows: [])
   end
 
@@ -331,8 +331,8 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
     expect(stored).to have_attributes(status: 'empty_unconfirmed', consecutive_empty_count: 1)
 
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
-    sync(at: now + 1.hour)
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
+    sync(at: now + 4.hours)
     expect(stored.reload).to have_attributes(status: 'empty_confirmed', consecutive_empty_count: 2, windows: [])
   end
 
@@ -357,7 +357,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     records = Integrations::Medelement::ScheduleDay.where(resource: resource, date: date..(date + 3))
     records.update_all(source_checked_at: now - 12.hours)
     prior = records.index_by(&:date).transform_values { |record| [record.windows, record.source_checked_at, record.raw_digest] }
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
     stub_timetable do |starts_on:, ends_on:, **|
       answer(starts_on, ends_on) do |day|
         case (day - date).to_i
@@ -372,7 +372,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       end.except((date + 3).strftime('%d.%m.%Y'))
     end
 
-    expect(sync(at: now + 1.hour)).to include(request_count: 1, unverified_count: 3)
+    expect(sync(at: now + 4.hours)).to include(request_count: 1, unverified_count: 3)
     expect(records.find_by!(date: date).reload).to have_attributes(status: 'empty_unconfirmed', consecutive_empty_count: 1)
     [date + 1, date + 2, date + 3].each do |day|
       saved = records.find_by!(date: day).reload
@@ -389,20 +389,20 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
     original_windows = stored.windows
     original_checked_at = stored.source_checked_at
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
     stub_timetable { {} }
 
-    expect(sync(at: now + 1.hour)).to include(unverified_count: 2, request_count: 1)
+    expect(sync(at: now + 4.hours)).to include(unverified_count: 2, request_count: 1)
     expect(stored.reload).to have_attributes(status: 'unverified', windows: original_windows,
                                              source_checked_at: original_checked_at)
 
     stub_timetable { [] }
-    expect(sync(at: now + 1.hour)).to include(unverified_count: 0, request_count: 0)
+    expect(sync(at: now + 4.hours)).to include(unverified_count: 0, request_count: 0)
     expect(stored.reload).to have_attributes(status: 'unverified', windows: original_windows,
                                              source_checked_at: original_checked_at)
-    expect(sync(at: now + 1.hour + 15.minutes)).to include(unverified_count: 2, request_count: 1)
+    expect(sync(at: now + 4.hours + 15.minutes)).to include(unverified_count: 2, request_count: 1)
     expect(stored.reload).to have_attributes(consecutive_empty_count: 2)
-    expect(sync(at: now + 1.hour + 30.minutes)).to include(unverified_count: 0, request_count: 0)
+    expect(sync(at: now + 4.hours + 30.minutes)).to include(unverified_count: 0, request_count: 0)
   end
 
   it 'does not count a malformed working row as a day off' do
@@ -411,19 +411,19 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     sync
     stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
     old_windows = stored.windows
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
     stub_timetable do |starts_on:, ends_on:, **|
       answer(starts_on, ends_on) { |day| working_day(day, [{ 'working' => true }]) }
     end
 
-    sync(at: now + 1.hour)
+    sync(at: now + 4.hours)
 
     expect(stored.reload).to have_attributes(status: 'unverified', consecutive_empty_count: 1, windows: old_windows)
 
     stub_timetable do |starts_on:, ends_on:, **|
       answer(starts_on, ends_on) { |day| working_day(day, [working_row(day, value: false)]) }
     end
-    sync(at: now + 1.hour)
+    sync(at: now + 4.hours)
     expect(stored.reload).to have_attributes(status: 'unverified', consecutive_empty_count: 1, windows: old_windows)
   end
 
@@ -433,13 +433,13 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     sync
     stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
     old_windows = stored.windows
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
     error = Integrations::Medelement::Client::ApiError.new('Provider unavailable', status: 503)
     stub_timetable { raise error }
 
-    expect { sync(at: now + 1.hour) }.to raise_error(error)
+    expect { sync(at: now + 4.hours) }.to raise_error(error)
     expect(stored.reload).to have_attributes(status: 'confirmed', windows: old_windows,
-                                             source_checked_at: now, last_attempted_at: now + 1.hour)
+                                             source_checked_at: now, last_attempted_at: now + 4.hours)
   end
 
   [429, 500].each do |status|
@@ -449,17 +449,17 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       sync
       stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
       windows = stored.windows
-      resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
+      resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
       stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Unavailable', status: status) }
 
-      status == 429 ? sync(at: now + 1.hour) : (expect { sync(at: now + 1.hour) }.to raise_error(Integrations::Medelement::Client::ApiError))
+      status == 429 ? sync(at: now + 4.hours) : (expect { sync(at: now + 4.hours) }.to raise_error(Integrations::Medelement::Client::ApiError))
       expect(stored.reload).to have_attributes(status: 'confirmed', windows: windows, source_checked_at: now,
-                                               last_attempted_at: now + 1.hour)
-      expect(sync(at: now + 1.hour + 14.minutes)).to include(request_count: 0)
+                                               last_attempted_at: now + 4.hours)
+      expect(sync(at: now + 4.hours + 14.minutes)).to include(request_count: 0)
 
       stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
-      expect(sync(at: now + 1.hour + 15.minutes)).to include(request_count: 1)
-      expect(stored.reload).to have_attributes(status: 'confirmed', source_checked_at: now + 1.hour + 15.minutes)
+      expect(sync(at: now + 4.hours + 15.minutes)).to include(request_count: 1)
+      expect(stored.reload).to have_attributes(status: 'confirmed', source_checked_at: now + 4.hours + 15.minutes)
     end
   end
 
@@ -467,16 +467,16 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     resource
     stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { clinic_day_off } }
     sync
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 1.hour).iso8601))
-    sync(at: now + 1.hour)
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 4.hours).iso8601))
+    sync(at: now + 4.hours)
     stored = Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date)
-    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 2.hours).iso8601))
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => (now + 8.hours).iso8601))
     stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Unavailable', status: 500) }
 
-    expect { sync(at: now + 2.hours) }.to raise_error(Integrations::Medelement::Client::ApiError)
+    expect { sync(at: now + 8.hours) }.to raise_error(Integrations::Medelement::Client::ApiError)
     expect(stored.reload).to have_attributes(status: 'empty_confirmed', consecutive_empty_count: 2,
-                                             windows: [], source_checked_at: now + 1.hour,
-                                             last_attempted_at: now + 2.hours)
+                                             windows: [], source_checked_at: now + 4.hours,
+                                             last_attempted_at: now + 8.hours)
   end
 
   it 'skips inactive, stale and foreign-account doctors' do
@@ -506,187 +506,77 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(calls.drop(1)).to all(satisfy { |_s, _e, lane, retry_429| lane == :sync_far && retry_429 == false })
   end
 
-  it 'schedules a 5-minute retry when rate-limited with near-horizon days remaining, but not for far-only rate limits' do
+  it 'stops before starting another window once the shared near wall-clock deadline expires' do
     resource
-    job_proxy = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
-    allow(Integrations::Medelement::ScheduledSyncJob).to receive(:set).with(wait: 5.minutes).and_return(job_proxy)
-    stub_timetable do |starts_on:, ends_on:, **|
-      raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if starts_on < date + 2
-
-      answer(starts_on, ends_on) { |day| working_day(day) }
-    end
-
-    sync
-    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules], near_only: true).once
-
-    allow(job_proxy).to receive(:perform_later)
-    stub_timetable do |starts_on:, ends_on:, **|
-      raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if starts_on >= date + 7
-
-      answer(starts_on, ends_on) { |day| working_day(day) }
-    end
-
-    sync
-    expect(job_proxy).to have_received(:perform_later).once
-  end
-
-  it 'refreshes specific resource days via live_refresh lane without 429 retries' do
-    resource
-    received = nil
-    stub_timetable do |**params|
-      received = params.slice(:specialist_code, :starts_on, :ends_on, :lane, :retry_429)
-      answer(params[:starts_on], params[:ends_on]) { |day| working_day(day) }
-    end
-
-    described_class.new(hook: hook, client: client, configuration: configuration, now: now)
-                   .refresh_resource_days(resource, [date, date + 1])
-
-    expect(received).to eq(specialist_code: 'doctor-1', starts_on: date, ends_on: date + 1, lane: :live_refresh, retry_429: false)
-    expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:status)).to eq(%w[confirmed confirmed])
-  end
-
-  it 'deduplicates 5-minute near retries across 8 partial runs and caps the retry chain until near progress occurs' do
-    resource
-    job_proxy = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
-    allow(Integrations::Medelement::ScheduledSyncJob).to receive(:set).with(wait: 5.minutes).and_return(job_proxy)
-    stub_timetable { raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) }
-
-    8.times { sync }
-    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules], near_only: true).once
-
-    # Executing follow-ups with zero near progress stops after NEAR_RETRY_MAX_CHAIN (3).
-    (Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN - 1).times do
-      described_class.clear_near_retry_dedupe!(hook: hook)
-      sync
-    end
-    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
-
-    described_class.clear_near_retry_dedupe!(hook: hook)
-    sync
-    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
-
-    # Partial progress does NOT reset the retry chain until all target near days succeed.
-    other = specialist(account, 'doctor-2', now)
+    specialist(account, 'doctor-2', now)
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    calls = []
     stub_timetable do |specialist_code:, starts_on:, ends_on:, **|
-      raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if specialist_code == 'doctor-2'
-
-      answer(starts_on, ends_on) { |day| working_day(day) }
-    end
-    described_class.clear_near_retry_dedupe!(hook: hook)
-    described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
-
-    expect(other).to be_present
-    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
-
-    # Full completion of all target near days resets the retry chain.
-    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
-    described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
-    expect(described_class.refresh_guard.reserve_near_retry!(hook: hook)).to be(true)
-  end
-
-  it 'schedules HTTP 429 near follow-up after the 15-minute backoff clears instead of waking up mid-pause' do
-    resource
-    job_proxy = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
-    waits = []
-    allow(Integrations::Medelement::ScheduledSyncJob).to receive(:set) do |wait:|
-      waits << wait
-      job_proxy
-    end
-    stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Too many requests', status: 429) }
-
-    described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
-
-    expect(waits.sole).to be >= described_class::FAILURE_BACKOFF
-    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules], near_only: true).once
-  end
-
-  it 'recovers from ActiveRecord::RecordInvalid uniqueness conflicts on concurrent ScheduleDay inserts' do
-    fresh_windows = [{ 'start_minute' => 600, 'end_minute' => 720 }]
-    winning_row = Integrations::Medelement::ScheduleDay.create!(
-      account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
-      status: 'confirmed', source_checked_at: now + 1.second, windows: fresh_windows
-    )
-    first_lock_missed = false
-    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_wrap_original do |orig, *args|
-      relation = orig.call(*args)
-      if first_lock_missed
-        relation
-      else
-        first_lock_missed = true
-        instance_double(ActiveRecord::Relation, find_by: nil)
-      end
-    end
-    stub_timetable { {} }
-
-    described_class.new(hook: hook, client: client, configuration: configuration, now: now).refresh_resource_days(resource, [date])
-
-    expect(winning_row.reload).to have_attributes(status: 'confirmed', windows: fresh_windows, source_checked_at: now + 1.second)
-  end
-
-  it 'scans only days 0..1 when near_only is enabled' do
-    resource
-    requested = []
-    stub_timetable do |starts_on:, ends_on:, **|
-      requested << [starts_on, ends_on]
+      calls << [specialist_code, starts_on]
+      elapsed = 19.5
       answer(starts_on, ends_on) { |day| working_day(day) }
     end
 
-    result = described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
+    result = described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_deadline: deadline).perform
 
-    expect(requested).to eq([[date, date + 1]])
-    expect(result).to include(created_count: 2, request_count: 1)
-    expect(Integrations::Medelement::ScheduleDay.where(resource: resource).pluck(:date).sort).to eq([date, date + 1])
+    expect(calls.size).to eq(1)
+    expect(result[:request_count]).to eq(1)
+    expect(result[:skipped_count]).to be_positive
   end
 
-  it 'does not let a late partial HTTP 200 or late empty response overwrite a freshly confirmed row saved concurrently' do
+  it 'prevents stale or partial responses from overwriting a concurrently confirmed ScheduleDay' do
     day_row = Integrations::Medelement::ScheduleDay.create!(
       account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
       status: 'confirmed', source_checked_at: now - 6.hours, windows: [{ 'start_minute' => 540, 'end_minute' => 600 }]
     )
     concurrent_windows = [{ 'start_minute' => 600, 'end_minute' => 720 }]
-
-    stub_timetable do |**_params|
-      # Simulate another request concurrently refreshing and confirming this day while our request is in-flight.
-      day_row.update!(status: 'confirmed', source_checked_at: now + 1.second, windows: concurrent_windows)
-      {}
+    stub_timetable do |starts_on:, ends_on:, **|
+      if starts_on == date
+        day_row.update!(status: 'confirmed', source_checked_at: now + 1.second, windows: concurrent_windows)
+        {}
+      else
+        answer(starts_on, ends_on) { |day| working_day(day) }
+      end
     end
 
-    described_class.new(hook: hook, client: client, configuration: configuration, now: now).refresh_resource_days(resource, [date])
+    sync
 
     expect(day_row.reload).to have_attributes(status: 'confirmed', windows: concurrent_windows, source_checked_at: now + 1.second)
   end
 
-  it 'does not persist schedule rows when the lookup deadline expires during the timetable request' do
-    day_row = Integrations::Medelement::ScheduleDay.create!(
+  it 'recovers from both RecordNotUnique and uniqueness RecordInvalid on concurrent ScheduleDay inserts' do
+    fresh_windows = [{ 'start_minute' => 600, 'end_minute' => 720 }]
+    winning_row = Integrations::Medelement::ScheduleDay.create!(
       account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
-      status: 'confirmed', source_checked_at: now - 6.hours, windows: [{ 'start_minute' => 540, 'end_minute' => 600 }]
+      status: 'confirmed', source_checked_at: now + 1.second, windows: fresh_windows
     )
-    elapsed = 0.0
-    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 1.0, clock: -> { elapsed })
-    stub_timetable do |starts_on:, ends_on:, **|
-      elapsed = 2.0
-      answer(starts_on, ends_on) { |day| working_day(day) }
+    [ActiveRecord::RecordNotUnique.new('duplicate key'), :record_invalid].each do |conflict|
+      missed_once = false
+      allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_wrap_original do |orig, *args|
+        relation = orig.call(*args)
+        if missed_once
+          relation
+        else
+          missed_once = true
+          instance_double(ActiveRecord::Relation, find_by: nil)
+        end
+      end
+      if conflict.is_a?(ActiveRecord::RecordNotUnique)
+        raised_once = false
+        allow(Integrations::Medelement::ScheduleDay).to receive(:new).and_wrap_original do |orig, *args, **kwargs|
+          record = orig.call(*args, **kwargs)
+          unless raised_once
+            raised_once = true
+            allow(record).to receive(:update!).and_raise(conflict)
+          end
+          record
+        end
+      end
+      stub_timetable { {} }
+
+      expect { sync }.not_to raise_error
+      expect(winning_row.reload).to have_attributes(status: 'confirmed', windows: fresh_windows, source_checked_at: now + 1.second)
     end
-
-    expect do
-      described_class.new(hook: hook, client: client, configuration: configuration, now: now)
-                     .refresh_resource_days(resource, [date], deadline: deadline)
-    end.to raise_error(Timeout::Error)
-    expect(day_row.reload.source_checked_at).to eq(now - 6.hours)
-  end
-
-  it 'skips duplicate HTTP calls and cooldown writes when another container holds the single-flight live refresh lock' do
-    resource
-    guard = described_class.refresh_guard
-    expect(Integrations::Medelement::Client).not_to receive(:new)
-
-    result = guard.with_live_refresh_lock(hook: hook, resource: resource, dates: [date]) do
-      described_class.refresh_near_days(
-        hook: hook, resource: resource, dates: [date], deadline: Integrations::Medelement::RequestDeadline.new(seconds: 2)
-      )
-    end
-
-    expect(result).to be(false)
-    expect(described_class.live_refresh_cooling_down?(hook: hook, resource: resource)).to be(false)
   end
 end

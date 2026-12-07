@@ -36,6 +36,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     return unless @sync_run
 
     with_lock(lock_key(hook.account_id), LOCK_TIMEOUT) do |renew_lock|
+      @lock_started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       execute_sync(hook, @sync_run, renew_lock: renew_lock)
     end
     enqueue_pending_sync(hook, @sync_run)
@@ -73,12 +74,22 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     end
     return unless phases
 
-    Integrations::Medelement::SyncRunHeartbeat.new(sync_run, renew_lock: renew_lock, worker_token: worker[:token]).around do
-      Integrations::Medelement::SyncCoordinatorService.new(hook: hook).perform(
-        sync_run: sync_run,
-        phases: phases
-      )
+    with_schedules_near_deadline(phases) do
+      Integrations::Medelement::SyncRunHeartbeat.new(sync_run, renew_lock: renew_lock, worker_token: worker[:token]).around do
+        Integrations::Medelement::SyncCoordinatorService.new(hook: hook).perform(
+          sync_run: sync_run,
+          phases: phases
+        )
+      end
     end
+  end
+
+  def with_schedules_near_deadline(phases, &)
+    return yield unless phases.first == 'schedules'
+
+    elapsed = @lock_started_at ? Process.clock_gettime(Process::CLOCK_MONOTONIC) - @lock_started_at : 0.0
+    remaining = [Integrations::Medelement::RequestRetryPolicy::SYNC_NEAR_MAX_WAIT_SECONDS - elapsed, 0.0].max
+    Integrations::Medelement::RequestRetryPolicy.with_near_deadline(seconds: remaining, &)
   end
 
   def sync_worker_identity

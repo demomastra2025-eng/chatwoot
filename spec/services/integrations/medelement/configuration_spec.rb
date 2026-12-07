@@ -76,6 +76,20 @@ RSpec.describe Integrations::Medelement::Configuration do
     end
   end
 
+  describe '#sync_interval_hours and #sync_cron_expression' do
+    it 'defaults operational sync to 4 hours and staggers clinics deterministically by hook id' do
+      expect(configuration.sync_interval_hours).to eq(4)
+
+      crons = (1..11).map do |id|
+        clinic_hook = instance_double(Integrations::Hook, id: id, secret_settings: {}, settings: { 'timezone' => 'Asia/Almaty' })
+        described_class.new(hook: clinic_hook).sync_cron_expression
+      end
+
+      expect(crons.uniq.size).to eq(11)
+      expect(crons.map { |expr| expr.split.first.to_i }.uniq.size).to eq(11)
+    end
+  end
+
   describe '#sync_services?' do
     it 'is enabled by default for existing hooks' do
       expect(configuration.sync_services?).to be(true)

@@ -16,14 +16,14 @@ class Api::V1::Accounts::Scheduling::AvailabilityController < Api::V1::Accounts:
   private
 
   def availability_payload(result)
-    {
+    payload = {
       windows: result.slots.map do |slot|
         { starts_at: slot.fetch(:starts_at), ends_at: slot.fetch(:ends_at), cabinet_code: slot[:cabinet_code] }.compact
       end,
       checked_at: result.checked_at&.iso8601(6), source: result.source,
-      state: result.state, last_bookable_date: result.last_bookable_date&.iso8601,
-      verification_scope: result.verification_scope
+      state: result.state, last_bookable_date: result.last_bookable_date&.iso8601
     }
+    payload
   end
 
   def requested_range(resource)

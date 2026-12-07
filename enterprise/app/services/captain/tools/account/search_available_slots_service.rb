@@ -2,7 +2,7 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
   include Captain::Tools::Account::SchedulingQueryValidation
   include Captain::Tools::Account::AgentTimeRange
 
-  attr_accessor :priority_resource_ids, :live_refresh_budget, :live_refresh_deadline
+  attr_accessor :priority_resource_ids
   attr_reader :last_candidate_resource_ids
 
   NEXT_AVAILABLE_LOOKAHEAD_DAYS = 7
@@ -41,8 +41,6 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
   def execute(from:, to:, resource_ids: nil, service_id: nil, duration_min: nil, limit: nil, include_past: false) # rubocop:disable Metrics/ParameterLists
     @include_past = ActiveModel::Type::Boolean.new.cast(include_past) == true
     @filter_staff_past_slots = false
-    @active_live_refresh_budget = live_refresh_budget || Scheduling::AvailableSlotSearchService.build_live_refresh_budget
-    @active_live_refresh_deadline = live_refresh_deadline || Scheduling::AvailableSlotSearchService.build_live_refresh_deadline
     search_params = build_search_params(from, to, resource_ids, service_id, duration_min)
     return agent_answer(search_params, limit) if agent_scope?
     return staff_passed_range_answer(search_params) if staff_range_passed?(search_params)
@@ -71,8 +69,7 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
     service_id = scheduling_service_id(service_id)
     scheduling_service!(service_id)
     service_id ||= inferred_agent_service_id(resource_ids) if duration_min.blank?
-    { account: account, from: range_from, to: range_to, resource_ids: resource_ids, service_id: service_id,
-      duration_min: duration_min, live_refresh_budget: @active_live_refresh_budget, live_deadline: @active_live_refresh_deadline }
+    { account: account, from: range_from, to: range_to, resource_ids: resource_ids, service_id: service_id, duration_min: duration_min }
   end
 
   def search_range(from, to)
@@ -194,7 +191,7 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
 
   def no_reception_fields(payload, search_params)
     return {} if payload.dig(:availability, :status) == 'degraded'
-    return {} unless no_schedule_for_requested_range?(payload, search_params[:from], search_params[:to])
+    return {} unless no_schedule_for_requested_range?(payload[:candidate_resource_ids], search_params[:from], search_params[:to])
 
     { requested_range_status: 'no_reception_scheduled', requested_range_note: NO_RECEPTION_NOTE }
   end
@@ -213,13 +210,13 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
     {}
   end
 
-  def no_schedule_for_requested_range?(payload, range_from, range_to)
-    provider_resources, local_resources = partition_resources(payload[:candidate_resource_ids])
+  def no_schedule_for_requested_range?(resource_ids, range_from, range_to)
+    provider_resources, local_resources = partition_resources(resource_ids)
     return false if provider_resources.empty? && local_resources.empty?
 
     end_date = [(range_to - 1.second).to_date, range_from.to_date].max
     dates = (range_from.to_date..end_date).to_a
-    !any_provider_receives_on?(provider_resources, dates) && !any_local_receives_on?(local_resources.map(&:id), dates)
+    !any_provider_receives_on?(provider_resources, range_from, range_to) && !any_local_receives_on?(local_resources.map(&:id), dates)
   rescue StandardError
     false
   end
@@ -232,17 +229,23 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
            .partition { |resource| Scheduling::ResourceHoursPolicy.new(resource: resource).provider_hours? }
   end
 
-  def any_provider_receives_on?(provider_resources, dates)
+  def any_provider_receives_on?(provider_resources, range_from, range_to)
     return false if provider_resources.empty?
 
     hook = account.hooks.enabled.find_by(app_id: 'medelement')
     return true unless hook
 
     zone = ActiveSupport::TimeZone[Integrations::Medelement::Configuration.new(hook: hook).time_zone] || Time.zone
+    dates = provider_dates(range_from, range_to, zone)
     rows_by_resource = Integrations::Medelement::ScheduleDay.where(
       account_id: account.id, hook_id: hook.id, resource_id: provider_resources.map(&:id), date: dates
     ).group_by(&:resource_id)
     provider_resources.any? { |resource| !all_days_freshly_closed?(resource, rows_by_resource[resource.id], dates, zone) }
+  end
+
+  def provider_dates(range_from, range_to, zone)
+    from_date = range_from.in_time_zone(zone).to_date
+    (from_date..[(range_to - 1.second).in_time_zone(zone).to_date, from_date].max).to_a
   end
 
   def all_days_freshly_closed?(resource, rows, dates, zone)
@@ -250,9 +253,15 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
     matching = Array(rows).select { |day| day.specialist_code.to_s == code }
     return false unless matching.size == dates.size
 
-    matching.all? do |day|
-      day.status == 'empty_confirmed' && Scheduling::ScheduleDayAvailabilityService.fresh_day?(day, provider_zone: zone)
-    end
+    today = Time.current.in_time_zone(zone).to_date
+    margin = Scheduling::ScheduleDayAvailabilityService::FRESHNESS_MARGIN_MINUTES.minutes
+    matching.all? { |day| day.status == 'empty_confirmed' && fresh_schedule_day?(day, today, margin) }
+  end
+
+  def fresh_schedule_day?(day, today, margin)
+    return false unless day.source_checked_at
+
+    day.source_checked_at > Time.current - Integrations::Medelement::SchedulesSyncService.refresh_interval((day.date - today).to_i) - margin
   end
 
   def any_local_receives_on?(local_ids, dates)

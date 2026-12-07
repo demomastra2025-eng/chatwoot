@@ -125,6 +125,28 @@ RSpec.describe Integrations::Medelement::DeltaMissAudit do
     ).to exist
   end
 
+  it 'does not reset full-sweep backoff when the delta poll fails with HTTP 429 or RateLimitedError' do
+    schedule_service = instance_double(Integrations::Medelement::CronScheduleService, sync!: true)
+    allow(Integrations::Medelement::CronScheduleService).to receive(:new).with(hook: hook).and_return(schedule_service)
+    config = Integrations::Medelement::Configuration.new(hook: hook)
+
+    Integrations::Medelement::SyncCursor.find_by!(hook: hook, name: 'receptions_delta').update!(
+      last_poll_at: Time.current, last_success_at: Time.current
+    )
+    audit.record_full_sweep_result!
+    expect(config.receptions_full_sweep_interval_minutes).to eq(4)
+
+    audit.record_poll_error!(Integrations::Medelement::Client::ApiError.new('Too many requests', status: 429))
+    audit.record_poll_error!(Integrations::Medelement::Client::RateLimitedError.new(operation: 'receptions_delta', retry_after_ms: 5000))
+
+    expect(config.receptions_full_sweep_interval_minutes).to eq(4)
+    expect(
+      Integrations::Medelement::DeltaMiss.where(
+        hook: hook, kind: 'poll_error', classification: 'provider_error', reception_code: 'poll_error:http_429'
+      )
+    ).to exist
+  end
+
   it 'keeps a candidate pending while a full sync finishes ahead of a paused delta cursor' do
     cursor = Integrations::Medelement::SyncCursor.find_by!(hook: hook, name: 'receptions_delta')
     cursor.update!(value: 25.minutes.ago, last_success_at: 25.minutes.ago,

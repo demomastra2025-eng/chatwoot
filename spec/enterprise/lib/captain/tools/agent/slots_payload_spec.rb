@@ -166,15 +166,6 @@ RSpec.describe Captain::Tools::Agent::SlotsPayload do
       expect(answer[:availability_note]).to include('Listed times are confirmed and can be offered and booked')
       expect(answer[:availability_note]).to include('do not tell the patient that unlisted days or specialists have no free time')
     end
-
-    it 'forwards working_hours_only verification_scope from availability resources' do
-      answer = described_class.answer(
-        { slots: [slot(7, monday, 10)],
-          availability: { status: 'fresh', resources: [{ resource_id: 7, status: 'fresh', verification_scope: 'working_hours_only' }] } }
-      )
-
-      expect(answer[:verification_scope]).to eq('working_hours_only')
-    end
   end
 
   describe '.next_available' do

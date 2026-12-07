@@ -61,11 +61,13 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     expect(result.slots).to be_empty
   end
 
-  it 'does not offer a missing or stale day' do
-    expect(result(allow_live: false).state).to eq('schedule_not_confirmed')
-    stored_day(checked_at: 6.hours.ago)
-    expect(result(allow_live: false).state).to eq('schedule_not_confirmed')
-    expect(result(allow_live: false).slots).to be_empty
+  it 'keeps a confirmed day usable for 48h and rejects a missing or stale day' do
+    expect(result.state).to eq('schedule_not_confirmed')
+    day = stored_day(checked_at: 24.hours.ago)
+    expect(result.state).to eq('ok')
+    day.update!(source_checked_at: 3.days.ago)
+    expect(result.state).to eq('schedule_not_confirmed')
+    expect(result.slots).to be_empty
   end
 
   it 'restricts windows to the selected cabinet' do
@@ -94,7 +96,7 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     stored_day(on: first_date)
     stored_day(on: first_date + 1, status: 'empty_confirmed', windows: [])
     stored_day(on: first_date + 2, status: 'unverified')
-    stored_day(on: first_date + 3, checked_at: 6.hours.ago)
+    stored_day(on: first_date + 3, checked_at: 3.days.ago)
     (first_date...date).each do |day|
       create(:scheduling_work_rule, account: account, resource: resource, weekday: day.wday,
                                     start_minute: 9 * 60, end_minute: 12 * 60)
@@ -107,7 +109,7 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
       duration_min: 60, allow_live: false
     ).perform
 
-    expect(availability.state).to eq('schedule_not_confirmed')
+    expect(availability.state).to eq('ok')
     expect(availability.source).to eq('provider_schedule')
     expect(availability.checked_at).to eq(Time.current)
     expect(availability.last_bookable_date).to be_nil
@@ -187,149 +189,5 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     availability = described_class.new(resource: local, from: from, to: to, duration_min: 30).perform
     expect(availability.source).to eq('local_rules')
     expect(availability.slots.first[:starts_at]).to eq(from.iso8601)
-  end
-
-  describe 'stale near-horizon days mixed with fresh future days' do
-    let(:range_from) { zone.local(2026, 4, 20, 9) }
-    let(:range_to) { zone.local(2026, 4, 22, 18) }
-
-    before do
-      stored_day(on: date, checked_at: 6.hours.ago)
-      stored_day(on: date + 1, checked_at: 6.hours.ago)
-      stored_day(on: date + 2, checked_at: 2.hours.ago)
-    end
-
-    it 'never returns ok when live refresh is disabled and near days are stale' do
-      expect(Integrations::Medelement::Client).not_to receive(:new)
-
-      availability = described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30, allow_live: false
-      ).perform
-
-      expect(availability.state).to eq('schedule_not_confirmed')
-      expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq).to eq([date + 2])
-    end
-
-    it 'refreshes stale near days via live lookup and persists fresh rows when allow_live is true' do
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_return(
-        '20.04.2026' => {
-          'specialistWorkingHours' => { 'start' => '20.04.2026 10:00', 'end' => '20.04.2026 11:00' },
-          'timetable' => [{ 'start' => '20.04.2026 10:00', 'end' => '20.04.2026 11:00', 'working' => true }]
-        },
-        '21.04.2026' => {
-          'specialistWorkingHours' => { 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 15:00' },
-          'timetable' => [{ 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 15:00', 'working' => true }]
-        }
-      )
-
-      availability = described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30, allow_live: true
-      ).perform
-
-      expect(availability.state).to eq('ok')
-      expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq)
-        .to eq([date, date + 1, date + 2])
-      expect(Integrations::Medelement::Client).to have_received(:new).with(
-        hash_including(retry_profile: :lookup, lane: :live_refresh)
-      )
-      expect(client).to have_received(:timetable).with(
-        hash_including(starts_on: date, ends_on: date + 1, retry_429: false, lane: :live_refresh)
-      )
-      expect(Integrations::Medelement::ScheduleDay.find_by!(resource: resource, date: date).source_checked_at).to eq(Time.current)
-    end
-
-    it 'returns schedule_not_confirmed instead of silent ok when live near refresh fails' do
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
-
-      availability = described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30, allow_live: true
-      ).perform
-
-      expect(availability.state).to eq('schedule_not_confirmed')
-      expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq).to eq([date + 2])
-    end
-
-    it 'skips live refresh when the shared budget is exhausted' do
-      expect(Integrations::Medelement::Client).not_to receive(:new)
-
-      availability = described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30,
-        allow_live: true, live_refresh_budget: { remaining: 0 }
-      ).perform
-
-      expect(availability.state).to eq('schedule_not_confirmed')
-    end
-
-    it 'checks remaining budget and deadline before reading the Redis cooldown cache and exposes working_hours_only scope' do
-      allow(Integrations::Medelement::SchedulesSyncService).to receive(:live_refresh_cooling_down?).and_return(false)
-      expect(Integrations::Medelement::Client).not_to receive(:new)
-
-      availability = described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30,
-        allow_live: true, live_refresh_budget: { remaining: 0 }
-      ).perform
-
-      expect(availability.state).to eq('schedule_not_confirmed')
-      expect(availability.verification_scope).to eq('working_hours_only')
-      expect(Integrations::Medelement::SchedulesSyncService).not_to have_received(:live_refresh_cooling_down?)
-
-      expired_deadline = Integrations::Medelement::RequestDeadline.new(seconds: 0)
-      described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30,
-        allow_live: true, live_refresh_budget: { remaining: 3 }, live_deadline: expired_deadline
-      ).perform
-      expect(Integrations::Medelement::SchedulesSyncService).not_to have_received(:live_refresh_cooling_down?)
-    end
-
-    it 'propagates the shared deadline into the >90-day live provider path and short-circuits when exhausted' do
-      far_from = zone.local(2026, 7, 25, 9)
-      far_to = zone.local(2026, 7, 25, 18)
-      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 2.5)
-      live_result = Integrations::Medelement::ResourceAvailabilityService::Result.new(
-        status: 'fresh', checked_at: Time.current, slots: [], reason: nil, occupied_intervals: []
-      )
-      live_service = instance_double(Integrations::Medelement::ResourceAvailabilityService, perform: live_result)
-      expect(Integrations::Medelement::ResourceAvailabilityService).to receive(:new)
-        .with(hash_including(deadline: deadline)).and_return(live_service)
-
-      described_class.new(
-        resource: resource, from: far_from, to: far_to, duration_min: 30, allow_live: true, live_deadline: deadline
-      ).perform
-
-      expect(Integrations::Medelement::ResourceAvailabilityService).not_to receive(:new)
-      expired = described_class.new(
-        resource: resource, from: far_from, to: far_to, duration_min: 30,
-        allow_live: true, live_deadline: Integrations::Medelement::RequestDeadline.new(seconds: 0)
-      ).perform
-      expect(expired.state).to eq('provider_unavailable')
-    end
-
-    it 'returns fetched near-horizon slots in memory when row lock wait times out after HTTP' do
-      client = instance_double(Integrations::Medelement::Client)
-      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-      allow(client).to receive(:timetable).and_return(
-        '20.04.2026' => {
-          'specialistWorkingHours' => { 'start' => '20.04.2026 10:00', 'end' => '20.04.2026 11:00' },
-          'timetable' => [{ 'start' => '20.04.2026 10:00', 'end' => '20.04.2026 11:00', 'working' => true }]
-        },
-        '21.04.2026' => {
-          'specialistWorkingHours' => { 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 15:00' },
-          'timetable' => [{ 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 15:00', 'working' => true }]
-        }
-      )
-      allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_raise(ActiveRecord::LockWaitTimeout, 'lock timeout')
-
-      availability = described_class.new(
-        resource: resource, from: range_from, to: range_to, duration_min: 30, allow_live: true
-      ).perform
-
-      expect(availability.state).to eq('ok')
-      expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq)
-        .to eq([date, date + 1, date + 2])
-    end
   end
 end
