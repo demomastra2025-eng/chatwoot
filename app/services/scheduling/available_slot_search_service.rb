@@ -264,7 +264,7 @@ class Scheduling::AvailableSlotSearchService
 
   def schedule_day_service_options(resource, range)
     {
-      resource: resource, from: range.first, to: range.last,
+      resource: resource, from: range.first, to: range.last, requested_to: [@to, range.last].min,
       service: service, duration_min: visit_duration(resource),
       hook: preloaded_enabled_medelement_hook, schedule_days: preloaded_schedule_days_for(resource)
     }.merge(preloaded_availability_for(resource))

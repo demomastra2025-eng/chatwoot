@@ -10,6 +10,7 @@ class Scheduling::ScheduleDayAvailabilityService
     @resource = resource
     @from = from
     @to = to
+    @requested_to = options[:requested_to] || to
     @service = options[:service]
     @duration_min = options[:duration_min]
     @cabinet_code = options[:cabinet_code].to_s.presence
@@ -34,18 +35,24 @@ class Scheduling::ScheduleDayAvailabilityService
     return result([], 'provider_unavailable', nil) unless hook&.feature_allowed? && cabinets.present?
 
     days = schedule_days(range.first, range.last)
+    req_days = requested_days(days, range)
     cached = policy.cached_range?(from: range.first, to: range.last)
-    confirmed = days.all? { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
-    return provider_days_result(range, days) if !@allow_live || cached || confirmed
+    confirmed = req_days.all? { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
+    return provider_days_result(range, days, req_days) if !@allow_live || cached || confirmed
 
     live_provider_result(range)
   end
 
-  def provider_days_result(range, days)
+  def provider_days_result(range, days, req_days = days)
     usable = days.select { |day| fresh?(day) && day.status == 'confirmed' }
-    checked_at = days.select { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
-                     .filter_map(&:source_checked_at).min
-    result(slots_for(usable, range), state_for(days), checked_at)
+    checked_at = req_days.select { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
+                         .filter_map(&:source_checked_at).min
+    result(slots_for(usable, range), state_for(req_days), checked_at)
+  end
+
+  def requested_days(days, range)
+    last_date = [([@requested_to, range.last].min - 1.second).in_time_zone(provider_zone).to_date, days.first.date].max
+    days.select { |day| day.date <= last_date }
   end
 
   def state_for(days)

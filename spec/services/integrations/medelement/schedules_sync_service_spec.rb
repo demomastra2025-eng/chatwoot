@@ -11,6 +11,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
 
   before do
     account.enable_features!('scheduling')
+    Redis::Alfred.delete("MEDELEMENT_SCHEDULES_RETRY::#{hook.id}")
     allow(Integrations::Medelement::ScheduleChangeTracker).to receive(:new).and_return(instance_double(
                                                                                          Integrations::Medelement::ScheduleChangeTracker, changes_for: {}
                                                                                        ))
@@ -578,5 +579,83 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       expect { sync }.not_to raise_error
       expect(winning_row.reload).to have_attributes(status: 'confirmed', windows: fresh_windows, source_checked_at: now + 1.second)
     end
+  end
+
+  it 'refreshes both near days at 10:15:00 after a 06:15:30 check despite 30s drift while preserving 4h freshness interval' do
+    resource
+    checked_at = Time.zone.parse('2026-10-07 06:15:30 +0500')
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => checked_at.iso8601))
+    requested = []
+    stub_timetable do |starts_on:, ends_on:, **|
+      requested << [starts_on, ends_on]
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+    sync(at: checked_at)
+
+    early = Time.zone.parse('2026-10-07 09:00:00 +0500')
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => early.iso8601))
+    requested.clear
+    expect(sync(at: early)).to include(request_count: 0, updated_count: 0)
+
+    next_run = Time.zone.parse('2026-10-07 10:15:00 +0500')
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => next_run.iso8601))
+    expect(sync(at: next_run)).to include(request_count: 1, updated_count: 2)
+    expect(requested).to eq([[date, date + 1]])
+    expect(described_class.refresh_interval(0)).to eq(4.hours)
+  end
+
+  it 'counts skipped confirmed near days on 429 Retry-After and enqueues one deduplicated delayed retry' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    limiter = instance_double(Integrations::Medelement::RequestRateLimiter, active_pause_ms: 930_000)
+    allow(Integrations::Medelement::RequestRateLimiter).to receive(:new).and_return(limiter)
+    stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429) }
+
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    first = sync(at: later)
+    second = sync(at: later + 16.minutes)
+
+    expect(first).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    expect(second).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+    expect(retry_jobs.size).to eq(1)
+    expect(retry_jobs.first[:args]).to eq([hook.id, nil, ['schedules']])
+    expect(retry_jobs.first[:at]).to be >= Time.current.to_f + 930
+  end
+
+  it 'bounds DB persist by the shared near deadline, preserves outer lock_timeout, and enqueues one deduped retry' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    conn = Integrations::Medelement::ScheduleDay.connection
+
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    stub_timetable do |starts_on:, ends_on:, **|
+      elapsed = 10.4
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_raise(ActiveRecord::LockWaitTimeout, 'lock timeout')
+
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    result = described_class.new(hook: hook, client: client, configuration: configuration, now: later, near_deadline: deadline).perform
+
+    expect(result).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    expect(conn.select_value('SHOW lock_timeout')).to eq('1900ms')
+    retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+    expect(retry_jobs.size).to eq(1)
+    expect(retry_jobs.first[:args]).to eq([hook.id, nil, ['schedules']])
+
+    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_call_original
+    elapsed = 10.4
+    ok = described_class.new(hook: hook, client: client, configuration: configuration, now: later, near_deadline: deadline).perform
+    expect(ok).to include(request_count: 1, updated_count: 2, skipped_count: 0)
+    expect(conn.select_value('SHOW lock_timeout')).to eq('1900ms')
   end
 end

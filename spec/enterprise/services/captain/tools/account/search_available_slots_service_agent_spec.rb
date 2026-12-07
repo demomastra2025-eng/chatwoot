@@ -219,14 +219,28 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
 
       day_row.update!(source_checked_at: 10.minutes.ago)
       partial_unverified = JSON.parse(
-        agent_tool.execute(from: '2026-04-20', to: '2026-04-21', resource_ids: [provider_doctor.id], service_id: consultation.id)
+        agent_tool.execute(from: '2026-04-20', to: '2026-04-22', resource_ids: [provider_doctor.id], service_id: consultation.id)
       )
       expect(partial_unverified['availability']).to eq('degraded')
       expect(partial_unverified['requested_range_status']).to be_nil
 
-      closed = JSON.parse(agent_tool.execute(from: '2026-04-20', to: '2026-04-20', resource_ids: [provider_doctor.id], service_id: consultation.id))
+      closed = JSON.parse(agent_tool.execute(from: '2026-04-20', to: '2026-04-21', resource_ids: [provider_doctor.id], service_id: consultation.id))
       expect(closed['availability']).to be_nil
       expect(closed['requested_range_status']).to eq('no_reception_scheduled')
+    end
+
+    it 'keeps confirmed day-off when searching until 00:00 midnight and tomorrow is unconfirmed' do
+      Integrations::Medelement::ScheduleDay.create!(
+        account: account, hook: hook, resource: provider_doctor, specialist_code: 'specialist-m5',
+        date: Date.new(2026, 4, 20), status: 'empty_confirmed', source_checked_at: 10.minutes.ago, windows: []
+      )
+
+      midnight = JSON.parse(
+        agent_tool.execute(from: '2026-04-20T09:00:00+05:00', to: '2026-04-21T00:00:00+05:00',
+                           resource_ids: [provider_doctor.id], service_id: consultation.id)
+      )
+      expect(midnight['availability']).to be_nil
+      expect(midnight['requested_range_status']).to eq('no_reception_scheduled')
     end
   end
 end

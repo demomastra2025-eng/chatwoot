@@ -190,4 +190,16 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     expect(availability.source).to eq('local_rules')
     expect(availability.slots.first[:starts_at]).to eq(from.iso8601)
   end
+
+  it 'evaluates closed_day against requested_to without failing on an unconfirmed post-midnight spillover day' do
+    stored_day(status: 'empty_confirmed', windows: [])
+
+    availability = described_class.new(
+      resource: resource, from: zone.local(2026, 4, 20, 9), to: zone.local(2026, 4, 21, 0, 30),
+      requested_to: zone.local(2026, 4, 21, 0), duration_min: 30, allow_live: false
+    ).perform
+
+    expect(availability.state).to eq('closed_day')
+    expect(availability.slots).to be_empty
+  end
 end
