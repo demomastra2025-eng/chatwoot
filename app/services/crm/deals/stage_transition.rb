@@ -60,13 +60,26 @@ class Crm::Deals::StageTransition
   end
 
   def reposition_deal!(from_stage_id)
+    return place_in_target_stage! if from_stage_id == target_stage.id
+
+    if from_stage_id < target_stage.id
+      normalize_source_stage!(from_stage_id)
+      place_in_target_stage!
+    else
+      place_in_target_stage!
+      normalize_source_stage!(from_stage_id)
+    end
+  end
+
+  def place_in_target_stage!
     ::Crm::BoardPositioner.place!(
       scope: account.crm_deals.kept.where(stage_id: target_stage.id),
       record: deal,
       target_position: requested_position
     )
-    return if from_stage_id == target_stage.id
+  end
 
+  def normalize_source_stage!(from_stage_id)
     ::Crm::BoardPositioner.normalize!(scope: account.crm_deals.kept.where(stage_id: from_stage_id))
   end
 

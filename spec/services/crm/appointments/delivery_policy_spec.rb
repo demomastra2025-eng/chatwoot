@@ -71,4 +71,21 @@ RSpec.describe Crm::Appointments::DeliveryPolicy do
 
     expect(helper).to have_received(:with).with({})
   end
+
+  it 'skips locking crm_deals when no playground policy is active or persisted in the database' do
+    allow(deal).to receive(:with_lock).and_call_original
+
+    described_class.stamp!(deal)
+
+    expect(deal).not_to have_received(:with_lock)
+  end
+
+  it 'still acquires the lock and clears a persisted policy when the in-memory deal is stale' do
+    stale_deal = Crm::Deal.find(deal.id)
+    deal.update!(appointment_automation_state: { 'playground_run_policy' => { 'mode' => 'suppress' } })
+
+    described_class.stamp!(stale_deal)
+
+    expect(deal.reload.appointment_automation_state).not_to have_key('playground_run_policy')
+  end
 end

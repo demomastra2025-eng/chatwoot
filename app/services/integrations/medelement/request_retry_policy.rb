@@ -102,15 +102,7 @@ class Integrations::Medelement::RequestRetryPolicy
   end
 
   def release_idle_db_connection
-    return unless defined?(ActiveRecord::Base)
-
-    ar_pool = ActiveRecord::Base.connection_pool
-    return unless ar_pool.active_connection?
-    return unless ActiveRecord::Base.connection.open_transactions.zero?
-
-    ar_pool.release_connection
-  rescue StandardError
-    nil
+    Integrations::Medelement::DbConnection.release_idle!
   end
 
   # Every attempt, including a retry, takes its own slot for this request type before it goes out.
@@ -118,6 +110,7 @@ class Integrations::Medelement::RequestRetryPolicy
     perform_transport do
       wait_for_slot(operation, write, lane)
       @deadline&.check!
+      release_idle_db_connection unless @deadline
       execute_and_observe(operation, lane, &)
     end
   end

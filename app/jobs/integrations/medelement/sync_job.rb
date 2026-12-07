@@ -17,6 +17,8 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   retry_on Integrations::Medelement::ReceptionsSyncService::IncompleteSnapshotError, wait: 5.minutes, attempts: 3
   retry_on Integrations::Medelement::ServicesSyncService::IncompleteSnapshotError, wait: 5.minutes, attempts: 3
   retry_on Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError, wait: 5.minutes, attempts: 3
+  retry_on ActiveRecord::ConnectionNotEstablished, wait: 15.seconds, attempts: 3
+  retry_on ActiveRecord::Deadlocked, wait: 5.seconds, attempts: 3
   discard_on ActiveRecord::RecordNotFound
 
   def perform(hook_id, sync_run_id = nil, scheduled_phases = nil)
@@ -43,15 +45,17 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def handle_sync_error(hook, sync_run, error)
-    return if sync_run_terminal?(sync_run)
+    Integrations::Medelement::DbConnection.with_retry do
+      next if sync_run_terminal?(sync_run)
 
-    if retry_will_be_enqueued?(error)
-      sync_run&.retry!(error)
-      return
+      if retry_will_be_enqueued?(error)
+        sync_run&.retry!(error)
+        next
+      end
+
+      sync_run&.fail!(error) unless sync_run&.failed?
+      enqueue_pending_sync(hook, sync_run) if hook && sync_run
     end
-
-    sync_run&.fail!(error) unless sync_run&.failed?
-    enqueue_pending_sync(hook, sync_run) if hook && sync_run
   end
 
   def reroute_legacy_queue(hook_id, sync_run_id, scheduled_phases)
@@ -179,7 +183,9 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
       Integrations::Medelement::Client::ApiError,
       Integrations::Medelement::ReceptionsSyncService::IncompleteSnapshotError,
       Integrations::Medelement::ServicesSyncService::IncompleteSnapshotError,
-      Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError
+      Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError,
+      ActiveRecord::ConnectionNotEstablished,
+      ActiveRecord::Deadlocked
     ]
   end
 

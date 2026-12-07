@@ -61,11 +61,14 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
   end
 
   def record_error!(hook, configuration, error)
-    cursor = Integrations::Medelement::SyncCursor.find_or_create_by!(hook: hook, name: 'receptions_delta')
-    interval = cursor.current_interval_seconds || configuration.incremental_receptions_interval_seconds
-    interval = [interval * 2, MAX_BACKOFF_SECONDS].min if retryable?(error)
-    cursor.update!(current_interval_seconds: interval, last_poll_at: Time.current)
-    Integrations::Medelement::DeltaMissAudit.new(hook: hook).record_poll_error!(error)
+    interval = nil
+    Integrations::Medelement::DbConnection.with_retry do
+      cursor = Integrations::Medelement::SyncCursor.find_or_create_by!(hook: hook, name: 'receptions_delta')
+      interval = cursor.current_interval_seconds || configuration.incremental_receptions_interval_seconds
+      interval = [interval * 2, MAX_BACKOFF_SECONDS].min if retryable?(error)
+      cursor.update!(current_interval_seconds: interval, last_poll_at: Time.current)
+      Integrations::Medelement::DeltaMissAudit.new(hook: hook).record_poll_error!(error)
+    end
     Rails.logger.warn(
       "[MEDELEMENT::DELTA] hook=#{hook.id} error=#{error.class.name} " \
       "status=#{error.respond_to?(:status) ? error.status : 'none'} interval=#{interval}"

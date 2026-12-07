@@ -124,6 +124,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
     before do
       hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
       allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
       allow(full_client).to receive(:get_receptions).and_return([new_detail])
       allow(full_client).to receive(:get_reception).and_return(new_detail)
@@ -211,17 +212,20 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
     end
 
     it 'imports a reception of a multi-cabinet specialist with the cabinet of its entry, through the real import' do
-      create(:scheduling_resource, account: account, timezone: 'Asia/Almaty',
-                                   custom_attributes: { 'medelement_specialist_code' => 'doctor-1',
-                                                        'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-1' },
-                                                                                  { 'company_cabinet_code' => 'cabinet-2' }] })
+      doctor = create(:scheduling_resource, account: account, timezone: 'Asia/Almaty',
+                                            custom_attributes: { 'medelement_specialist_code' => 'doctor-1',
+                                                                 'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-1' },
+                                                                                           { 'company_cabinet_code' => 'cabinet-2' }] })
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
       hook.update!(settings: hook.settings.merge('sync_patients' => false))
       allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
       allow(client).to receive(:get_reception) { |reception_code:, **| detail_for(reception_code).except('COMPANY_CABINET_CODE') }
 
       import_with_entries([{ 'RECEPTION_CODE' => 'reception-1' }, { 'RECEPTION_CODE' => 'reception-2', 'COMPANY_CABINET_CODE' => 'cabinet-2' }])
 
-      expect(Scheduling::Appointment.find_by(external_ref: 'medelement:reception:reception-1')).to be_nil
+      first = Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:reception-1')
+      expect(first.resource_id).to eq(doctor.id)
+      expect(first.custom_attributes['medelement_cabinet_code']).to be_nil
       expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:reception-2').custom_attributes)
         .to include('medelement_cabinet_code' => 'cabinet-2')
     end
@@ -341,7 +345,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       end
     end
 
-    it 'is skipped, logged and marked as handled, and the poll goes on with the next reception' do
+    it 'is skipped, logged, and not masked with mark_seen!, while the poll continues with the next reception' do
       refusals.each_with_index do |(name, error), index|
         allow(client).to receive(:receptions_by_update_date).and_return(
           [{ 'RECEPTION_CODE' => "bad-#{index}" }, { 'RECEPTION_CODE' => "good-#{index}" }]
@@ -354,23 +358,24 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
         expect(result).to include(changed_codes: 2, applied: 1, skipped: 1, complete: true), name
         expect(lines.grep(/MEDELEMENT::DELTA/)).to contain_exactly(a_string_matching(/\[MEDELEMENT::DELTA\] Skipping reception.*reason=\S*#{name}\z/))
-        seen = Integrations::Medelement::DeltaSeenReception.where(hook: hook, reception_code: ["bad-#{index}", "good-#{index}"])
-        expect(seen.count).to eq(2)
+        seen_scope = Integrations::Medelement::DeltaSeenReception.where(hook: hook, reception_code: ["bad-#{index}", "good-#{index}"])
+        expect(seen_scope.pluck(:reception_code)).to eq(["good-#{index}"])
       end
     end
 
-    it 'does not stall the poll: the cursor advances, and the reception is not read again until MedElement changes it' do
+    it 'does not stall the poll: the cursor advances and a transiently skipped reception imports once the refusal clears' do
       allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => 'bad-1' }, { 'RECEPTION_CODE' => 'good-1' }])
       refuse('bad-1', Scheduling::Error.new(code: 'DUPLICATE_EXTERNAL_REF', message: 'external_ref is taken', status: :conflict))
 
       first = service.perform
+      allow(importer).to receive(:import_reported_reception!).and_return(true)
       second = service.perform
 
       cursor = Integrations::Medelement::SyncCursor.find_by!(hook: hook, name: 'receptions_delta')
       expect(first).to include(applied: 1, skipped: 1, complete: true)
-      expect(second).to include(applied: 0, skipped: 2, complete: true)
+      expect(second).to include(applied: 1, skipped: 1, complete: true)
       expect(cursor.last_success_at).to be_present
-      expect(importer).to have_received(:import_reported_reception!).twice
+      expect(importer).to have_received(:import_reported_reception!).exactly(3).times
     end
 
     it 'reads it again when MedElement changes the reception, which is a new change marker' do
@@ -419,6 +424,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
     end
 
     before do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
       hook.update!(settings: hook.settings.merge('sync_patients' => false))
       allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
       allow(client).to receive(:get_reception) do |reception_code:, **|
@@ -499,5 +505,72 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
     expect(service.perform).to eq(:disabled)
     expect(client).not_to have_received(:get_reception)
     expect(Integrations::Medelement::MissingAppointmentReconciler).not_to receive(:new)
+  end
+
+  describe 'end-to-end delta import followed by full sweep audit' do
+    let(:configuration) { Integrations::Medelement::Configuration.new(hook: hook) }
+    let!(:multi_cabinet_doctor) do
+      create(
+        :scheduling_resource,
+        account: account,
+        custom_attributes: {
+          'medelement_specialist_code' => 'doctor-2',
+          'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }, { 'company_cabinet_code' => 'cabinet-3' }]
+        }
+      )
+    end
+
+    it 'imports a multi-cabinet reception without COMPANY_CABINET_CODE and produces zero false DeltaMiss on full sweep' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+      allow(Integrations::Medelement::CronScheduleService).to receive(:new)
+        .and_return(instance_double(Integrations::Medelement::CronScheduleService, sync!: true))
+
+      delta_detail = {
+        'RECEPTION_CODE' => 'rx-parity-1',
+        'PROFILE_CODE' => 'patient-1',
+        'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-2',
+        'STARTTIME' => '07.10.2026 10:00',
+        'ENDTIME' => '07.10.2026 10:20',
+        'ACTIVE' => '1',
+        'REMOVED' => '0',
+        'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000.0 }]
+      }
+      list_row = {
+        'RECEPTION_CODE' => 'rx-parity-1',
+        'PATIENT_CODE' => 'patient-1',
+        'COMPANY_CABINET_CODE' => 'cabinet-2',
+        'specialistCode' => 'doctor-2',
+        'STARTTIME' => '2026-10-07 10:00:00',
+        'ENDTIME' => '2026-10-07 10:20:00',
+        'ACTIVE' => 1,
+        'REMOVED' => 0,
+        'PAID' => 0,
+        'NOTIFY' => 1,
+        'MARKER_CODE' => 'm-1',
+        'UPDATE_DATE' => '07.10.2026 09:55:00'
+      }
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => 'rx-parity-1' }])
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-parity-1', version: :v2).and_return(delta_detail)
+      allow(client).to receive(:get_receptions) do |company_cabinet_code:, **|
+        company_cabinet_code == 'cabinet-2' ? [list_row] : []
+      end
+
+      expect(service.perform).to include(applied: 1, skipped: 0, complete: true)
+      appointment = Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-parity-1')
+      expect(appointment.resource_id).to eq(multi_cabinet_doctor.id)
+
+      full_sync = Integrations::Medelement::ReceptionsSyncService.new(
+        account: account, client: client, configuration: configuration, hook: hook
+      )
+      full_sync.perform
+
+      expect(appointment.reload.custom_attributes['medelement_cabinet_code']).to eq('cabinet-2')
+      expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook)).to be_empty
+      expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
+      backoff = Integrations::Medelement::SyncCursor.find_by!(hook: hook, name: 'receptions_full_sweep_backoff')
+      expect(backoff.current_interval_seconds).to be > Integrations::Medelement::DeltaMissAudit::DEFAULT_SWEEP_SECONDS
+    end
   end
 end

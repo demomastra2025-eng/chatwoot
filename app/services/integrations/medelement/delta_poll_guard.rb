@@ -10,14 +10,24 @@ class Integrations::Medelement::DeltaPollGuard
     @configuration = hook.attributes.slice(*CONFIGURATION_KEYS).deep_dup
   end
 
+  def verify!
+    current_hook = Integrations::Hook.find_by!(id: @hook_id, account_id: @account_id)
+    verify_hook!(current_hook)
+  end
+
   def synchronize
     Integrations::Medelement::HookRuntimeLock.with_hook(account_id: @account_id, hook_id: @hook_id) do |current_hook|
-      current = current_hook.attributes.slice(*CONFIGURATION_KEYS)
-      unless current == @configuration && current_hook.enabled? && current_hook.feature_allowed?
-        raise IntegrationChangedError, 'Medelement integration changed during delta poll'
-      end
-
+      verify_hook!(current_hook)
       yield current_hook
     end
+  end
+
+  private
+
+  def verify_hook!(current_hook)
+    current = current_hook.attributes.slice(*CONFIGURATION_KEYS)
+    return if current == @configuration && current_hook.enabled? && current_hook.feature_allowed?
+
+    raise IntegrationChangedError, 'Medelement integration changed during delta poll'
   end
 end

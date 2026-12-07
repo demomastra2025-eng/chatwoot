@@ -12,17 +12,26 @@ class Crm::Appointments::DeliveryPolicy
   end
 
   def self.stamp!(deal)
-    deal.with_lock do
-      state = deal.appointment_automation_state.to_h
-      return if current.nil? && !state.key?(KEY)
-      return if !current.nil? && state[KEY] == current
+    return if current.nil? && !persisted_policy_present?(deal)
 
-      stamp_in_memory!(deal)
-      deal.save! if deal.changed?
-    end
+    deal.with_lock { apply_stamped_policy!(deal) }
   end
 
-  def self.with(deal)
+  def self.persisted_policy_present?(deal)
+    Crm::Deal.where(id: deal.id).exists?(['appointment_automation_state ? :key', { key: KEY }])
+  end
+
+  def self.apply_stamped_policy!(deal)
+    state = deal.appointment_automation_state.to_h
+    return if current.nil? && !state.key?(KEY)
+    return if !current.nil? && state[KEY] == current
+
+    stamp_in_memory!(deal)
+    deal.save! if deal.changed?
+  end
+  private_class_method :persisted_policy_present?, :apply_stamped_policy!
+
+  def self.with(deal, &)
     return yield unless defined?(Outbound::PlaygroundDeliveryPolicy)
 
     # A causal queued job keeps its original taint. A newly scheduled clock check reads the latest native state.
@@ -33,6 +42,6 @@ class Crm::Appointments::DeliveryPolicy
              else
                cause
              end
-    Outbound::PlaygroundDeliveryPolicy.with(policy) { yield }
+    Outbound::PlaygroundDeliveryPolicy.with(policy, &)
   end
 end

@@ -291,4 +291,19 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
 
     expect(run.reload).to be_failed
   end
+
+  it 'retries transient ActiveRecord::ConnectionNotEstablished and ActiveRecord::Deadlocked errors' do
+    [
+      ActiveRecord::ConnectionNotEstablished.new("PQsocket() can't get socket descriptor"),
+      ActiveRecord::Deadlocked.new('PG::TRDeadlockDetected: deadlock detected')
+    ].each do |error|
+      retry_job = described_class.new(hook.id, run.id)
+      allow(retry_job).to receive(:with_lock).and_yield(-> { true })
+      allow(coordinator).to receive(:perform).and_raise(error)
+
+      expect { retry_job.perform_now }.to have_enqueued_job(described_class).with(hook.id, run.id)
+      expect(run.reload).to have_attributes(status: 'retrying', completed_at: nil)
+      run.update!(status: 'queued')
+    end
+  end
 end
