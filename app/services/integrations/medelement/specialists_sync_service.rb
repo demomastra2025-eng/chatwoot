@@ -46,9 +46,9 @@ class Integrations::Medelement::SpecialistsSyncService
     imported_codes = normalized_rows.filter_map { |payload| sync_specialist!(payload) }
     @returned_codes = imported_codes
     not_returned_count, unlinked_count = Integrations::Medelement::RequestDeadline.with_db_transaction(Scheduling::Resource, @deadline) do |refresh|
-      missing = record_not_returned_specialists!(provider_codes)
+      missing = record_not_returned_specialists!(provider_codes, refresh)
+      deactivate_missing_specialists!(provider_codes, refresh)
       refresh.call
-      deactivate_missing_specialists!(provider_codes)
       [missing, local_unlinked_count]
     end
 
@@ -105,28 +105,28 @@ class Integrations::Medelement::SpecialistsSyncService
     }
   end
 
-  def deactivate_missing_specialists!(seen_codes)
+  def deactivate_missing_specialists!(seen_codes, refresh = nil)
+    refresh&.call
     medelement_resources.active.find_each do |resource|
       next if seen_codes.include?(resource.custom_attributes[SPECIALIST_CODE_KEY].to_s)
 
+      refresh&.call
       resource.update!(active: false)
     end
   end
 
-  def record_not_returned_specialists!(seen_codes)
+  def record_not_returned_specialists!(seen_codes, refresh = nil)
     not_returned = medelement_resources.available_for_scheduling
     not_returned = not_returned.where("custom_attributes ->> '#{SPECIALIST_CODE_KEY}' NOT IN (?)", seen_codes) if seen_codes.present?
     not_returned.find_each do |resource|
+      refresh&.call if conflict_tracker
       specialist_code = resource.custom_attributes[SPECIALIST_CODE_KEY]
       conflict_tracker&.record!(
-        phase: 'specialists',
-        entity_type: 'specialist',
-        conflict_type: 'specialist_not_returned',
-        entity_key: specialist_code,
-        severity: 'warning',
-        details: not_returned_details(resource, specialist_code)
+        phase: 'specialists', entity_type: 'specialist', conflict_type: 'specialist_not_returned',
+        entity_key: specialist_code, severity: 'warning', details: not_returned_details(resource, specialist_code)
       )
     end
+    refresh&.call
     not_returned.count
   end
 

@@ -533,4 +533,54 @@ RSpec.describe Integrations::Medelement::SpecialistsSyncService do
     expect(result).to include(imported_count: 1)
     expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
   end
+
+  it 'recomputes remaining DB deadline before each missing-specialist deactivation write (H1)' do
+    conn = Scheduling::Resource.connection
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    conn.execute("SET LOCAL statement_timeout = '2600ms'")
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    allow(client).to receive(:specialists) do
+      elapsed += 6.0
+      [{ 'specialistCode' => '27492901726817790', 'userName' => 'Сералиева Гульшат', 'isSchedulePublished' => 1 }]
+    end
+    missing_first = create(:scheduling_resource, account: account, active: true,
+                                                 custom_attributes: { 'medelement_specialist_code' => 'MISSING-1' })
+    missing_second = create(:scheduling_resource, account: account, active: true,
+                                                  custom_attributes: { 'medelement_specialist_code' => 'MISSING-2' })
+    deactivation_timeouts = []
+    allow(account.scheduling_resources).to receive(:where).and_wrap_original do |where_orig, *wargs, **wkwargs|
+      rel = where_orig.call(*wargs, **wkwargs)
+      allow(rel).to receive(:active).and_wrap_original do |act_orig|
+        active_rel = act_orig.call
+        allow(active_rel).to receive(:find_each).and_wrap_original do |each_orig, &blk|
+          each_orig.call do |record|
+            if [missing_first.id, missing_second.id].include?(record.id)
+              allow(record).to receive(:update!).and_wrap_original do |orig, *args, **kwargs|
+                deactivation_timeouts << [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]
+                raise ActiveRecord::LockWaitTimeout, 'PG::LockNotAvailable: lock timeout' unless record.id == missing_first.id
+
+                elapsed += 4.02
+                orig.call(*args, **kwargs)
+              end
+            end
+            blk.call(record)
+          end
+        end
+        active_rel
+      end
+      rel
+    end
+
+    expect do
+      Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+        described_class.new(account: account, client: client, configuration: configuration).perform
+      end
+    end.to raise_error(Integrations::Medelement::RequestDeadline::ExceededError)
+
+    expect(deactivation_timeouts).to eq([%w[7s 7s], %w[2980ms 2980ms]])
+    expect(missing_first.reload.active).to be(true)
+    expect(missing_second.reload.active).to be(true)
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+  end
 end

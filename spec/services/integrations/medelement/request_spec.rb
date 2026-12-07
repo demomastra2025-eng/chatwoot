@@ -416,5 +416,25 @@ RSpec.describe Integrations::Medelement::Request do
 
       expect(captured_timeouts).to eq([19.0, 13.0, 7.0])
     end
+
+    it 'sets HTTParty max_retries to 0 under a bounded RequestDeadline and leaves unbounded calls alone (L1)' do
+      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { 0.0 })
+      captured_options = []
+      allow(HTTParty).to receive(:get).and_wrap_original do |orig, url, options|
+        captured_options << options.slice(:max_retries, :read_timeout)
+        orig.call(url, options)
+      end
+      stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
+        .to_return(status: 200, body: '{}', headers: { 'Content-Type' => 'application/json' })
+      allow(rate_limiter).to receive(:wait!)
+
+      Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+        request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
+        request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: false, lane: :sync_far)
+      end
+
+      expect(captured_options.first[:max_retries]).to eq(0)
+      expect(captured_options.second).not_to have_key(:max_retries)
+    end
   end
 end

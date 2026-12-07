@@ -30,7 +30,10 @@ class Integrations::Medelement::SchedulesSyncService
     @now = now
     @near_deadline = options[:near_deadline]
     @last_seen_max_age = options.fetch(:last_seen_max_age, LAST_SEEN_MAX_AGE)
+    @specialist_codes = options[:specialist_codes]
   end
+
+  def schedule_followup_retry!(phases: %w[schedules]) = schedule_interrupted_retry!(:deadline, phases: phases)
 
   def perform
     @today = now.in_time_zone(configuration.time_zone).to_date
@@ -81,8 +84,8 @@ class Integrations::Medelement::SchedulesSyncService
   end
 
   def resources
-    hook.account.scheduling_resources.available_for_scheduling
-        .where("NULLIF(custom_attributes ->> '#{SPECIALIST_CODE_KEY}', '') IS NOT NULL")
+    scope = hook.account.scheduling_resources.available_for_scheduling.where("NULLIF(custom_attributes ->> '#{SPECIALIST_CODE_KEY}', '') IS NOT NULL")
+    @specialist_codes ? scope.where("custom_attributes ->> '#{SPECIALIST_CODE_KEY}' IN (?)", @specialist_codes) : scope
   end
 
   def recently_polled?(resource)
@@ -198,15 +201,15 @@ class Integrations::Medelement::SchedulesSyncService
   def near_window?(days) = days.any? { |_resource, date, _stored| date < today + 2 }
   def near_remaining?(selected, index) = selected[index..].any? { |window| near_window?(window) }
 
-  def schedule_interrupted_retry!(error)
-    return unless hook.enabled?
+  def schedule_interrupted_retry!(error, phases: %w[schedules])
+    return if hook.disabled?
 
     delay = retry_delay_seconds(error)
     key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
     return unless Redis::Alfred.set(key, '1', nx: true, ex: [delay, 1].max)
 
     claimed = true
-    job = Integrations::Medelement::SyncJob.set(wait: delay.seconds).perform_later(hook.id, nil, %w[schedules])
+    job = Integrations::Medelement::SyncJob.set(wait: delay.seconds).perform_later(hook.id, nil, phases)
     Redis::Alfred.delete(key) unless job&.successfully_enqueued?
   rescue StandardError => e
     Redis::Alfred.delete(key) if claimed
@@ -258,7 +261,7 @@ class Integrations::Medelement::SchedulesSyncService
     return @counters[:skipped_count] += days.size if error.is_a?(Integrations::Medelement::Client::RateLimitedError)
 
     rate_limited = error&.status == 429
-    each_day_within_deadline(days) do |date, stored|
+    each_day_within_deadline(days, preserve_429: error) do |date, stored|
       with_locked_schedule_day(resource, date) do |current|
         next if newer_confirmation?(current, stored)
 
@@ -272,16 +275,16 @@ class Integrations::Medelement::SchedulesSyncService
     end
   end
 
-  def each_day_within_deadline(days)
+  def each_day_within_deadline(days, preserve_429: nil)
     done = 0
     days.each do |_day_resource, date, stored|
       @db_deadline&.remaining_db_ms!
       yield date, stored
       done += 1
     end
-  rescue Integrations::Medelement::RequestDeadline::ExceededError
+  rescue Integrations::Medelement::RequestDeadline::ExceededError => e
     @counters[:skipped_count] += days.size - done
-    raise
+    raise preserve_429&.status == 429 ? preserve_429 : e
   end
 
   def classify_day(day, date)

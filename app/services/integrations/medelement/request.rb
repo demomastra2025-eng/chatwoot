@@ -157,6 +157,7 @@ class Integrations::Medelement::Request
       read_timeout: timeout,
       write_timeout: timeout
     }
+    options[:max_retries] = 0 if active_deadline
     options[:query] = query if query.present?
     options[:body] = body if body.present?
     options
