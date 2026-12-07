@@ -84,11 +84,15 @@ class Whatsapp::Flows::BookingSlotResolver # rubocop:disable Metrics/ClassLength
     parsed > (today + 60.days) ? today : parsed
   end
 
+  attr_reader :last_verification_scope
+
   def slots_for_date(resources:, date:, service: nil)
+    @last_verification_scopes = []
     now_cutoff = Time.current + MIN_LEAD_MINUTES.minutes
     entries = Array(resources).flat_map do |resource|
       resource_slots_on_date(resource: resource, date: date, service: service, now_cutoff: now_cutoff)
     end
+    @last_verification_scope = resolved_verification_scope(@last_verification_scopes)
 
     entries.sort_by! { |entry| [entry[:starts_at], entry[:resource].name.to_s, entry[:resource].id] }
     entries.first(MAX_DROPDOWN_SLOTS)
@@ -178,7 +182,15 @@ class Whatsapp::Flows::BookingSlotResolver # rubocop:disable Metrics/ClassLength
       duration_min: resolved_duration_min(resource: resource, service: service),
       allow_live: false
     ).perform
+    @last_verification_scopes << availability.verification_scope if defined?(@last_verification_scopes) && availability.verification_scope.present?
     Array(availability.slots)
+  end
+
+  def resolved_verification_scope(scopes)
+    unique = Array(scopes).compact.uniq
+    return nil if unique.empty?
+
+    unique.include?('working_hours_only') ? 'working_hours_only' : unique.first
   end
 
   def build_slot_entry(resource:, slot:, res_zone:, date:, now_cutoff:)

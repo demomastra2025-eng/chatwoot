@@ -70,6 +70,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     local minute = math.floor(second / 60)
     local remaining = (60 - (second % 60)) * 1000
     local pause = redis.call('PTTL', KEYS[1] .. ':pause')
+    if KEYS[2] then pause = math.max(pause, redis.call('PTTL', KEYS[2] .. ':pause')) end
     if ARGV[1] ~= 'live' and pause > 0 then return {-pause, 1} end
     local total_key = KEYS[1] .. ':' .. minute .. ':total'
     local background_key = KEYS[1] .. ':' .. minute .. ':background'
@@ -82,7 +83,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     if ARGV[1] == 'live_refresh' and tonumber(redis.call('GET', refresh_key) or 0) >= tonumber(ARGV[4]) then
       return -remaining
     end
-    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and ARGV[1] ~= 'live_refresh' and tonumber(redis.call('GET', far_key) or 0) >=
+    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and tonumber(redis.call('GET', far_key) or 0) >=
        tonumber(ARGV[2]) - tonumber(ARGV[3]) - tonumber(ARGV[4]) then return -remaining end
     redis.call('INCR', total_key)
     redis.call('EXPIRE', total_key, 120)
@@ -94,7 +95,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
       redis.call('INCR', refresh_key)
       redis.call('EXPIRE', refresh_key, 120)
     end
-    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and ARGV[1] ~= 'live_refresh' then
+    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' then
       redis.call('INCR', far_key)
       redis.call('EXPIRE', far_key, 120)
     end
@@ -112,7 +113,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
       local refresh_key = KEYS[1] .. ':' .. minute .. ':live_refresh'
       if tonumber(redis.call('GET', refresh_key) or 0) > 0 then redis.call('DECR', refresh_key) end
     end
-    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' and ARGV[1] ~= 'live_refresh' then
+    if ARGV[1] ~= 'live' and ARGV[1] ~= 'sync_near' then
       local far_key = KEYS[1] .. ':' .. minute .. ':far'
       if tonumber(redis.call('GET', far_key) or 0) > 0 then redis.call('DECR', far_key) end
     end
@@ -120,14 +121,16 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   LUA
   PAUSE_SCRIPT = <<~LUA.freeze
     local active_pause = redis.call('PTTL', KEYS[1] .. ':pause')
+    if KEYS[2] then active_pause = math.max(active_pause, redis.call('PTTL', KEYS[2] .. ':pause')) end
     local seconds = tonumber(ARGV[1])
     if active_pause > 0 and seconds <= 0 then
       return active_pause
     end
-    local strikes = tonumber(redis.call('GET', KEYS[1] .. ':strikes') or 0)
+    local strikes_key = (KEYS[2] or KEYS[1]) .. ':strikes'
+    local strikes = tonumber(redis.call('GET', strikes_key) or 0)
     if active_pause <= 0 then
-      strikes = redis.call('INCR', KEYS[1] .. ':strikes')
-      redis.call('EXPIRE', KEYS[1] .. ':strikes', 300)
+      strikes = redis.call('INCR', strikes_key)
+      redis.call('EXPIRE', strikes_key, 300)
     end
     if seconds <= 0 then
       local exponent = math.min(math.max(strikes - 1, 0), 4)
@@ -135,6 +138,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     end
     local milliseconds = math.max(1, math.floor(math.min(seconds, 3600) * 1000), active_pause)
     redis.call('SET', KEYS[1] .. ':pause', milliseconds, 'PX', milliseconds)
+    if KEYS[2] then redis.call('SET', KEYS[2] .. ':pause', milliseconds, 'PX', milliseconds) end
     return milliseconds
   LUA
 
@@ -164,6 +168,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
 
     release_idle_db_connection
     sleeper.call(delay_ms.to_f / 1000)
+    recheck_pause_after_sleep!(operation, write, effective_lane, reserved_minute)
   end
 
   def record_429!(retry_after_seconds: nil)
@@ -173,9 +178,15 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
       if mock_redis?(connection)
         record_429_with_mock(connection, retry_after_seconds.to_f)
       else
-        connection.call_with_namespace(:eval, PAUSE_SCRIPT, keys: [budget_key], argv: [retry_after_seconds.to_f])
+        connection.call_with_namespace(:eval, PAUSE_SCRIPT, keys: pause_keys, argv: [retry_after_seconds.to_f])
       end
     end
+  rescue Redis::BaseConnectionError, ConnectionPool::TimeoutError => e
+    raise UnavailableError, "Medelement request pause is unavailable (#{e.class})"
+  end
+
+  def active_pause_ms
+    pool.with { |connection| [pause_keys.map { |key| connection.pttl("#{key}:pause").to_i }.max, 0].max }
   rescue Redis::BaseConnectionError, ConnectionPool::TimeoutError => e
     raise UnavailableError, "Medelement request pause is unavailable (#{e.class})"
   end
@@ -187,9 +198,8 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
 
   def effective_max_wait_ms(write, max_wait_ms, lane)
     default_wait = write ? MAX_INLINE_WRITE_WAIT_MS : MAX_INLINE_WAIT_MS
-    return [max_wait_ms, default_wait].min if max_wait_ms
-
-    global_pacing?(lane) ? [default_wait, MAX_GLOBAL_WAIT_MS].max : default_wait
+    cap = global_pacing?(lane) ? [default_wait, MAX_GLOBAL_WAIT_MS].max : default_wait
+    max_wait_ms ? [max_wait_ms, cap].min : cap
   end
 
   def global_pacing?(lane)
@@ -205,7 +215,21 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   end
 
   def far_lane?(lane)
-    %w[live sync_near live_refresh].exclude?(lane.to_s)
+    %w[live sync_near].exclude?(lane.to_s)
+  end
+
+  def pause_keys
+    integrator_key.present? ? [budget_key, global_key] : [budget_key]
+  end
+
+  def recheck_pause_after_sleep!(operation, write, lane, reserved_minute)
+    return unless budget_per_minute && !live_lane?(lane)
+
+    pause_ms = active_pause_ms
+    return unless pause_ms.positive?
+
+    release_budget(lane, reserved_minute) unless reserved_minute.nil?
+    raise BusyError.new(operation: lane_name(operation), retry_after_ms: pause_ms, write: write, paused: true)
   end
 
   def reserve_budget_or_raise!(operation, lane, write)
@@ -224,21 +248,22 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   end
 
   def record_429_with_mock(connection, requested_seconds)
-    active_pause = connection.pttl("#{budget_key}:pause")
+    active_pause = pause_keys.map { |key| connection.pttl("#{key}:pause").to_i }.max
     return active_pause if active_pause.positive? && !requested_seconds.positive?
 
     strikes = next_mock_strikes(connection, active_pause)
     seconds = pause_duration_seconds(requested_seconds, strikes)
     milliseconds = [1, (seconds * 1000).to_i, active_pause].max
-    connection.set("#{budget_key}:pause", milliseconds, px: milliseconds)
+    pause_keys.each { |key| connection.set("#{key}:pause", milliseconds, px: milliseconds) }
     milliseconds
   end
 
   def next_mock_strikes(connection, active_pause)
-    return connection.get("#{budget_key}:strikes").to_i if active_pause.positive?
+    strikes_key = "#{pause_keys.last}:strikes"
+    return connection.get(strikes_key).to_i if active_pause.positive?
 
-    strikes = connection.incr("#{budget_key}:strikes")
-    connection.expire("#{budget_key}:strikes", STRIKES_TTL_SECONDS)
+    strikes = connection.incr(strikes_key)
+    connection.expire(strikes_key, STRIKES_TTL_SECONDS)
     strikes
   end
 
@@ -254,7 +279,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     raw = pool.with do |connection|
       next reserve_budget_with_mock(connection, lane) if mock_redis?(connection)
 
-      connection.call_with_namespace(:eval, BUDGET_SCRIPT, keys: [budget_key], argv: argv)
+      connection.call_with_namespace(:eval, BUDGET_SCRIPT, keys: pause_keys, argv: argv)
     end
     raw.is_a?(Array) ? [raw.first.to_i, raw.second.to_i == 1] : [raw.to_i, false]
   rescue Redis::BaseConnectionError, ConnectionPool::TimeoutError => e
@@ -263,7 +288,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
 
   def reserve_budget_with_mock(connection, lane)
     now = clock.call.to_i
-    pause = connection.pttl("#{budget_key}:pause")
+    pause = pause_keys.map { |key| connection.pttl("#{key}:pause").to_i }.max
     return [-pause, 1] if !live_lane?(lane) && pause.positive?
 
     minute = now / 60

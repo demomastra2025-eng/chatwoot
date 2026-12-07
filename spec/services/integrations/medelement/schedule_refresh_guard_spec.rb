@@ -62,6 +62,19 @@ RSpec.describe Integrations::Medelement::ScheduleRefreshGuard do
       expect(pool.with { |redis| redis.get(guard_a.lock_key(hook.id, resource.id, dates)) }).to be_nil
     end
 
+    it 'coalesces overlapping date ranges for the same doctor under one lock key' do
+      overlap_outcome = nil
+      guard_a.with_live_refresh_lock(hook: hook, resource: resource, dates: [dates.first]) do
+        overlap_outcome = guard_b.with_live_refresh_lock(hook: hook, resource: resource, dates: dates) { :duplicate }
+      end
+
+      expect(overlap_outcome).to eq(:locked)
+      expect(guard_a.lock_key(hook.id, resource.id, [dates.first])).to eq(guard_b.lock_key(hook.id, resource.id, dates))
+      expect(guard_b.wait_for_live_refresh_release(
+               hook: hook, resource: resource, deadline: Integrations::Medelement::RequestDeadline.new(seconds: 1)
+             )).to be(true)
+    end
+
     it 'deduplicates near-horizon retries across 8 partial runs and enforces the retry-chain cap until reset' do
       results = Array.new(8) { guard_a.reserve_near_retry!(hook: hook) }
       expect(results.count(true)).to eq(1)

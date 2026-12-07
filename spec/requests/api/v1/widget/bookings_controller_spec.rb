@@ -87,4 +87,33 @@ RSpec.describe '/api/v1/widget/booking', type: :request do
     expect(apt.resource_id).to eq(resource.id)
     expect(apt.client_comment).to include('[Скрининг / УЗИ бер.] Срок 12 недель')
   end
+
+  it 'exposes verification_scope on widget slots for local and cached MedElement schedules' do
+    get '/api/v1/widget/booking/slots',
+        params: { website_token: web_widget.website_token, resource_id: resource.id.to_s, booking_date: target_date.iso8601 },
+        headers: headers
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body['verification_scope']).to eq('local_rules')
+
+    hook = create(:integrations_hook, :medelement, account: account)
+    medelement_resource = create(
+      :scheduling_resource, account: account, name: 'Врач MedElement', timezone: 'Asia/Almaty', slot_duration_min: 30, active: true,
+                            custom_attributes: {
+                              'medelement_specialist_code' => 'doc-widget-1',
+                              'medelement_cabinets' => [{ 'companyCabinetCode' => 'cab-1' }]
+                            }
+    )
+    Integrations::Medelement::ScheduleDay.create!(
+      account: account, hook: hook, resource: medelement_resource, specialist_code: 'doc-widget-1', date: target_date,
+      status: 'confirmed', source_checked_at: Time.current, windows: [{ 'start_minute' => 600, 'end_minute' => 660 }]
+    )
+
+    get '/api/v1/widget/booking/slots',
+        params: { website_token: web_widget.website_token, resource_id: medelement_resource.id.to_s, booking_date: target_date.iso8601 },
+        headers: headers
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body['verification_scope']).to eq('working_hours_only')
+  end
 end

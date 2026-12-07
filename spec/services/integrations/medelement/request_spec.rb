@@ -478,5 +478,31 @@ RSpec.describe Integrations::Medelement::Request do
       end.to raise_error(Integrations::Medelement::Client::ApiError, /Timeout::Error/)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.45
     end
+
+    it 'enforces one total wall-clock 20s deadline for sync_near across slot wait, HTTP, and Retry-After' do
+      elapsed = 0.0
+      near_deadline = Integrations::Medelement::RequestDeadline.new(seconds: 20.0, clock: -> { elapsed })
+      allow(Integrations::Medelement::RequestDeadline).to receive(:new).with(seconds: 20.0).and_return(near_deadline)
+      near_request = described_class.new(
+        configuration: configuration,
+        sleeper: lambda { |seconds|
+          sleeps << seconds
+          elapsed += seconds
+        },
+        randomizer: ->(_minimum, maximum) { maximum },
+        rate_limiter: rate_limiter
+      )
+      allow(rate_limiter).to receive(:wait!) { elapsed += 3.0 }
+      allow(HTTParty).to receive(:get) do
+        elapsed += 2.0
+        instance_double(HTTParty::Response, code: 429, success?: false, parsed_response: {}, body: '{}', headers: { 'retry-after' => '18' })
+      end
+
+      expect do
+        near_request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
+      end.to raise_error(Integrations::Medelement::Client::ApiError)
+      expect(sleeps).to be_empty
+      expect(elapsed).to be <= 20.0
+    end
   end
 end

@@ -36,7 +36,7 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   SPECIALIST_NOT_FOUND = 'specialist_not_found'
   SERVICE_RESOURCE_MISMATCH = 'service_resource_mismatch'
   # What the answer keeps of an answer of search_available_slots besides its days.
-  SLOT_FIELDS = %w[duration_min total times_note availability availability_note requested_range_status requested_range_note].freeze
+  SLOT_FIELDS = %w[duration_min total times_note availability availability_note verification_scope requested_range_status requested_range_note].freeze
   QUERY_REQUIRED_MESSAGE = 'Pass services (the service mentions of the request) or doctor (a specialist name or a specialty).'
   ERROR_PREFIX = Captain::ToolResult::ERROR_PREFIX
 
@@ -104,11 +104,9 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   def mentions_given?(services) = Array(services).any? { |mention| mention.to_s.squish.present? }
 
   def query_required_failure
-    scheduling_tool_failure(
-      Scheduling::Error.new(code: 'QUERY_REQUIRED', message: QUERY_REQUIRED_MESSAGE, status: :unprocessable_content,
-                            details: { reason: 'validation_error', field: 'services' }),
-      retryable: true
-    )
+    error = Scheduling::Error.new(code: 'QUERY_REQUIRED', message: QUERY_REQUIRED_MESSAGE, status: :unprocessable_content,
+                                  details: { reason: 'validation_error', field: 'services' })
+    scheduling_tool_failure(error, retryable: true)
   end
 
   # [from, to] as clinic-time strings that search_available_slots reads (it never searches before now, whatever from says).
@@ -232,14 +230,16 @@ class Captain::Tools::Account::SearchBookingOptionsService < Captain::Tools::Acc
   def fields_of(answer, checked_count: nil, total_matching: nil)
     days, hidden = nearest_days(Array(answer['days']))
     fields = answer.slice(*SLOT_FIELDS).merge('days' => days)
-    fields.except!('requested_range_status', 'requested_range_note') if fields['availability'] == 'degraded' &&
-                                                                        fields['requested_range_status'] == 'no_reception_scheduled'
-    more_days = answer['more_days'].to_i + hidden[:days]
-    fields['more_days'] = more_days if more_days.positive?
-    fields['doctors_not_shown'] = hidden[:doctors] if hidden[:doctors].positive?
-    fields['next_available'] = answer['next_available'] if answer['next_available'].present?
     append_specialist_counts!(fields, checked_count, total_matching)
-    fields.compact
+    fields.except!('requested_range_status', 'requested_range_note') if unverified_no_reception?(fields)
+    more_days = answer['more_days'].to_i + hidden[:days]
+    fields.merge!('more_days' => (more_days if more_days.positive?), 'doctors_not_shown' => (hidden[:doctors] if hidden[:doctors].positive?),
+                  'next_available' => answer['next_available'].presence).compact
+  end
+
+  def unverified_no_reception?(fields)
+    fields['requested_range_status'] == 'no_reception_scheduled' &&
+      (fields['availability'] == 'degraded' || fields['specialists_not_checked'].to_i.positive?)
   end
 
   # The specialist-days of the doctors with the earliest free time, DAYS_PER_DOCTOR days of each, in the order of the answer (by

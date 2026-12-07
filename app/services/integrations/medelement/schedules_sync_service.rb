@@ -10,6 +10,9 @@ class Integrations::Medelement::SchedulesSyncService
   NEAR_REFRESH = 1.hour
   FAR_REFRESH = 12.hours
   NEAR_RETRY_DELAY = 5.minutes
+  NEAR_RETRY_PAUSE_BUFFER_SECONDS = 5
+  MAX_INTERACTIVE_LOCK_TIMEOUT_MS = 500
+  MIN_INTERACTIVE_LOCK_TIMEOUT_MS = 50
   LIVE_NEAR_REFRESH_COOLDOWN = 2.minutes
   LONG_REFRESH = 48.hours
   LAST_SEEN_MAX_AGE = 1.hour
@@ -39,9 +42,15 @@ class Integrations::Medelement::SchedulesSyncService
     refresh_guard(pool: pool).clear_near_retry_dedupe!(hook: hook)
   end
 
+  attr_reader :lock_fallback_days
+
+  def self.deadline_expired?(deadline)
+    deadline.present? && !deadline.remaining.positive?
+  end
+
   def self.refresh_near_days(hook:, resource:, dates:, deadline:, pool: nil)
     sorted_dates = Array(dates).map(&:to_date).uniq.sort
-    return false if sorted_dates.empty? || (deadline && deadline.remaining <= 0)
+    return false if sorted_dates.empty? || deadline_expired?(deadline)
 
     guard = refresh_guard(pool: pool)
     outcome = guard.with_live_refresh_lock(hook: hook, resource: resource, dates: sorted_dates) do
@@ -49,11 +58,13 @@ class Integrations::Medelement::SchedulesSyncService
       client = Integrations::Medelement::Client.new(
         configuration: configuration, retry_profile: :lookup, deadline: deadline, lane: :live_refresh
       )
-      new(hook: hook, client: client, configuration: configuration, pool: pool)
-        .refresh_resource_days(resource, sorted_dates, deadline: deadline)
-      true
+      service = new(hook: hook, client: client, configuration: configuration, pool: pool)
+      service.refresh_resource_days(resource, sorted_dates, deadline: deadline)
+      service.lock_fallback_days.presence || true
     end
-    outcome == true
+    return outcome unless outcome == :locked
+
+    guard.wait_for_live_refresh_release(hook: hook, resource: resource, deadline: deadline)
   rescue StandardError => e
     guard.mark_cooldown!(hook: hook, resource: resource)
     Rails.logger.warn("[MEDELEMENT::SCHEDULE_LIVE_REFRESH] account=#{resource.account_id} resource=#{resource.id} error=#{e.class}")
@@ -66,22 +77,25 @@ class Integrations::Medelement::SchedulesSyncService
     @configuration = configuration
     @now = now
     @near_only = options.fetch(:near_only, false)
-    @refresh_guard = self.class.refresh_guard(pool: options[:pool])
+    @pool = options[:pool]
+    @refresh_guard = self.class.refresh_guard(pool: @pool)
+    @lock_fallback_days = {}
   end
 
   def perform
     @today = now.in_time_zone(configuration.time_zone).to_date
     @counters = { created_count: 0, updated_count: 0, unverified_count: 0, skipped_count: 0, request_count: 0 }
     @near_refreshed_count = 0
+    @lock_fallback_days = {}
     due = due_days
     selected = select_windows(due)
     @counters[:skipped_count] = due.size
-    first_error, rate_limited, near_days_remaining = refresh_selected(selected)
+    first_error, rate_limit_error, near_days_remaining = refresh_selected(selected)
     raise first_error if first_error
 
-    @refresh_guard.reset_near_retry_chain!(hook: hook) if @near_refreshed_count.positive? || !near_days_remaining
-    if rate_limited
-      schedule_near_retry! if near_days_remaining
+    @refresh_guard.reset_near_retry_chain!(hook: hook) unless near_days_remaining
+    if rate_limit_error
+      schedule_near_retry!(rate_limit_error) if near_days_remaining
       return @counters
     end
 
@@ -96,6 +110,7 @@ class Integrations::Medelement::SchedulesSyncService
     @today = now.in_time_zone(configuration.time_zone).to_date
     @counters = { created_count: 0, updated_count: 0, unverified_count: 0, skipped_count: 0, request_count: 0 }
     @near_refreshed_count = 0
+    @lock_fallback_days = {}
     stored = Integrations::Medelement::ScheduleDay.where(
       account_id: hook.account_id, hook_id: hook.id, resource_id: resource.id, date: sorted_dates
     ).index_by(&:date)
@@ -230,11 +245,11 @@ class Integrations::Medelement::SchedulesSyncService
       @counters[:skipped_count] -= days.size
       refresh(days)
     rescue Integrations::Medelement::Client::ApiError => e
-      return [first_error, true, selected[index..].any? { |window| near_window?(window) }] if rate_limit_error?(e)
+      return [first_error, e, selected[index..].any? { |window| near_window?(window) }] if rate_limit_error?(e)
 
       first_error ||= e
     end
-    [first_error, false, false]
+    [first_error, nil, false]
   end
 
   def rate_limit_error?(error)
@@ -245,29 +260,74 @@ class Integrations::Medelement::SchedulesSyncService
     days.any? { |_resource, date, _stored| date < today + 2 }
   end
 
-  def schedule_near_retry!
+  def schedule_near_retry!(rate_limit_error = nil)
     return unless hook.enabled?
-    return unless @refresh_guard.reserve_near_retry!(hook: hook)
 
-    job = Integrations::Medelement::ScheduledSyncJob.set(wait: NEAR_RETRY_DELAY).perform_later(hook.id, %w[schedules], near_only: true)
+    delay_seconds = near_retry_delay_seconds(rate_limit_error)
+    return unless @refresh_guard.reserve_near_retry!(hook: hook, dedupe_ttl: near_retry_dedupe_ttl(delay_seconds))
+
+    job = Integrations::Medelement::ScheduledSyncJob.set(wait: delay_seconds.seconds).perform_later(hook.id, %w[schedules], near_only: true)
     @refresh_guard.rollback_near_retry!(hook: hook) if job.respond_to?(:successfully_enqueued?) && !job.successfully_enqueued?
   rescue StandardError => e
     @refresh_guard.rollback_near_retry!(hook: hook)
     Rails.logger.warn("[MEDELEMENT::SCHEDULES_SYNC] Failed to schedule near retry hook=#{hook.id} error=#{e.class}")
   end
 
+  def near_retry_dedupe_ttl(delay_seconds)
+    [Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_DEDUPE_TTL_SECONDS, delay_seconds + 2.minutes.to_i].max
+  end
+
+  def near_retry_delay_seconds(rate_limit_error)
+    min_delay = rate_limit_error&.status == 429 ? FAILURE_BACKOFF.to_i + NEAR_RETRY_PAUSE_BUFFER_SECONDS : NEAR_RETRY_DELAY.to_i
+    pause_seconds = active_pause_seconds(rate_limit_error)
+    pause_delay = pause_seconds.positive? ? (pause_seconds + NEAR_RETRY_PAUSE_BUFFER_SECONDS).ceil : 0
+    [min_delay, pause_delay].max
+  end
+
+  def active_pause_seconds(rate_limit_error)
+    error_pause = rate_limit_error.respond_to?(:retry_after_ms) ? rate_limit_error.retry_after_ms.to_f / 1000.0 : 0.0
+    [error_pause, current_rate_limiter_pause_seconds].max
+  end
+
+  def current_rate_limiter_pause_seconds
+    return 0.0 unless configuration.respond_to?(:integrator_key)
+
+    Integrations::Medelement::RequestRateLimiter.new(
+      integrator_key: configuration.integrator_key,
+      account_login: configuration.company_login,
+      interval_ms: configuration.throttle_ms,
+      budget_per_minute: configuration.request_budget_per_minute,
+      live_reserve_per_minute: configuration.live_reserve_per_minute,
+      connection_pool: @pool
+    ).active_pause_ms.to_f / 1000.0
+  rescue StandardError
+    0.0
+  end
+
   def refresh(days, lane: nil, retry_429: nil, deadline: nil)
+    @active_deadline = deadline
     resource = days.first.first
     dates = days.map { |_resource, date, _stored| date }
     @counters[:request_count] += 1
-    payload = client.timetable(specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s,
-                               starts_on: dates.min, ends_on: dates.max,
-                               **timetable_options(days, lane, retry_429))
+    payload = fetch_timetable(resource, dates, timetable_options(days, lane, retry_429), deadline)
     deadline&.check!
     apply_timetable_payload(days, resource, payload)
   rescue Integrations::Medelement::Client::ApiError => e
     record_api_failure(days, resource, e) unless %w[live live_refresh].include?(lane.to_s)
     raise
+  ensure
+    @active_deadline = nil
+  end
+
+  def fetch_timetable(resource, dates, options, deadline)
+    request = lambda do
+      client.timetable(specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s,
+                       starts_on: dates.min, ends_on: dates.max, **options)
+    end
+    return request.call unless deadline
+
+    deadline.check!
+    Timeout.timeout(deadline.remaining) { request.call }
   end
 
   def apply_timetable_payload(days, resource, payload)
@@ -370,18 +430,31 @@ class Integrations::Medelement::SchedulesSyncService
     retried = false
     begin
       Integrations::Medelement::ScheduleDay.transaction(requires_new: true) do
+        apply_interactive_lock_timeout!(@active_deadline) if @active_deadline
         current = Integrations::Medelement::ScheduleDay.lock.find_by(
           account_id: hook.account_id, hook_id: hook.id,
           specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s, date: date
         )
         yield current
       end
-    rescue ActiveRecord::RecordNotUnique
-      raise if retried
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
+      raise if retried || (e.is_a?(ActiveRecord::RecordInvalid) && !uniqueness_conflict?(e))
 
       retried = true
       retry
     end
+  end
+
+  def apply_interactive_lock_timeout!(deadline)
+    remaining_ms = (deadline.remaining * 1000).floor
+    raise ActiveRecord::LockWaitTimeout, 'Interactive deadline exhausted before row lock' if remaining_ms < MIN_INTERACTIVE_LOCK_TIMEOUT_MS
+
+    lock_ms = (remaining_ms - 25).clamp(1, MAX_INTERACTIVE_LOCK_TIMEOUT_MS)
+    Integrations::Medelement::ScheduleDay.connection.execute("SET LOCAL lock_timeout = '#{lock_ms}ms'")
+  end
+
+  def uniqueness_conflict?(error)
+    error.record.is_a?(Integrations::Medelement::ScheduleDay) && error.record.errors.of_kind?(:specialist_code, :taken)
   end
 
   def confirmed_row?(record)
@@ -415,6 +488,23 @@ class Integrations::Medelement::SchedulesSyncService
 
       save_day_record(current, resource, date, windows, day)
     end
+  rescue ActiveRecord::LockWaitTimeout
+    raise unless @active_deadline
+
+    @lock_fallback_days[date] = build_fallback_day(resource, date, stored, windows)
+  end
+
+  def build_fallback_day(resource, date, stored, windows)
+    record = stored ? stored.dup : new_day(resource, date)
+    empty_count = next_empty_count(record, windows)
+    status = day_status(windows, empty_count)
+    stringified = windows.map(&:stringify_keys)
+    record.assign_attributes(
+      windows: status == 'empty_confirmed' || stringified.any? ? stringified : record.windows,
+      status: status, consecutive_empty_count: empty_count,
+      source_checked_at: now, last_attempted_at: now
+    )
+    record
   end
 
   def save_day_record(current, resource, date, windows, day)
@@ -444,6 +534,8 @@ class Integrations::Medelement::SchedulesSyncService
 
       mark_unverified_record(current, resource, date)
     end
+  rescue ActiveRecord::LockWaitTimeout
+    raise unless @active_deadline
   end
 
   def mark_unverified_record(current, resource, date)

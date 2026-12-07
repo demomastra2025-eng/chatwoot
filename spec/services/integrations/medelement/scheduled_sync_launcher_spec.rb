@@ -116,4 +116,18 @@ RSpec.describe Integrations::Medelement::ScheduledSyncLauncher do
     expect(merged_enqueued).to be(false)
     expect(merged_run.reload.summary[described_class::SCHEDULES_NEAR_ONLY_KEY]).to be_nil
   end
+
+  it 'preserves near-only schedule scoping when merged with a non-schedule phase such as receptions' do
+    run, = described_class.new(hook: hook, phases: %w[receptions]).perform
+    merged_run, = described_class.new(hook: hook, phases: %w[schedules], schedules_near_only: true).perform
+
+    expect(merged_run.id).to eq(run.id)
+    expect(merged_run.reload.requested_phases).to match_array(%w[receptions schedules])
+    expect(merged_run.summary[described_class::SCHEDULES_NEAR_ONLY_KEY]).to be(true)
+
+    merged_run.start!(worker: { job_id: 'j1', process_id: 'p1', token: 't1' })
+    described_class.new(hook: hook, phases: %w[receptions]).perform
+    described_class.new(hook: hook, phases: %w[schedules], schedules_near_only: true).perform
+    expect(merged_run.reload.summary[described_class::PENDING_NEAR_ONLY_KEY]).to be(true)
+  end
 end

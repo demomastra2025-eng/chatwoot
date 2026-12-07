@@ -19,6 +19,7 @@ class Integrations::Medelement::ResourceAvailabilityService
     @client = options[:client]
     @cabinet_code = options[:cabinet_code].to_s.presence
     @exclude_reception_code = options[:exclude_reception_code].to_s.presence
+    @deadline = options[:deadline]
   end
 
   def perform
@@ -87,7 +88,7 @@ class Integrations::Medelement::ResourceAvailabilityService
              else
                :timetable
              end
-    payload = client.public_send(method, specialist_code: specialist_code, starts_on: starts_on, ends_on: ends_on)
+    payload = with_deadline { client.public_send(method, specialist_code: specialist_code, starts_on: starts_on, ends_on: ends_on) }
 
     Integrations::Medelement::ScheduleWindowReader.new(
       payload: payload, starts_on: starts_on, ends_on: ends_on, time_zone: provider_time_zone
@@ -100,13 +101,15 @@ class Integrations::Medelement::ResourceAvailabilityService
 
     MAX_PAGES.times do |page|
       batch = Array(
-        client.get_receptions(
-          company_cabinet_code: cabinet_code,
-          specialist_code: specialist_code,
-          begin_datetime: provider_time(range.begin),
-          end_datetime: provider_time(range.end),
-          skip: page * PAGE_SIZE
-        )
+        with_deadline do
+          client.get_receptions(
+            company_cabinet_code: cabinet_code,
+            specialist_code: specialist_code,
+            begin_datetime: provider_time(range.begin),
+            end_datetime: provider_time(range.end),
+            skip: page * PAGE_SIZE
+          )
+        end
       )
       rows.concat(batch)
       return occupied_intervals(rows) if batch.length < PAGE_SIZE
@@ -189,7 +192,21 @@ class Integrations::Medelement::ResourceAvailabilityService
   end
 
   def client
-    @client ||= Integrations::Medelement::Client.new(configuration: @configuration, lane: :live)
+    @client ||= begin
+      client_options = { configuration: @configuration, lane: :live }
+      if @deadline
+        client_options[:retry_profile] = :lookup
+        client_options[:deadline] = @deadline
+      end
+      Integrations::Medelement::Client.new(**client_options)
+    end
+  end
+
+  def with_deadline
+    return yield unless @deadline
+
+    @deadline.check!
+    Timeout.timeout(@deadline.remaining) { |_sec| yield }
   end
 
   def unavailable(checked_at, reason)
@@ -198,7 +215,7 @@ class Integrations::Medelement::ResourceAvailabilityService
 
   def unavailable_reason(error)
     return 'provider_response_invalid' if error.is_a?(Integrations::Medelement::Client::InvalidTimetableError)
-    return 'provider_unavailable' if error.is_a?(Integrations::Medelement::Client::ApiError)
+    return 'provider_unavailable' if error.is_a?(Integrations::Medelement::Client::ApiError) || error.is_a?(Timeout::Error)
     return 'provider_response_invalid' if error.is_a?(ArgumentError) || error.is_a?(KeyError) || error.is_a?(TypeError)
 
     'internal_failure'

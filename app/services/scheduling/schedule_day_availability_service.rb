@@ -80,16 +80,36 @@ class Scheduling::ScheduleDayAvailabilityService
     return days if stale.empty? || !can_live_refresh? || live_refresh_cooling_down?
 
     @live_refresh_budget[:remaining] -= 1 if @live_refresh_budget
-    return days unless run_live_refresh(stale)
+    outcome = run_live_refresh(stale)
+    outcome ? overlay_refreshed_days(range, outcome) : days
+  end
 
-    schedule_days(range.first, range.last, reload: true)
+  def overlay_refreshed_days(range, outcome)
+    reloaded = schedule_days(range.first, range.last, reload: true)
+    return reloaded unless outcome.is_a?(Hash) && outcome.any?
+
+    reloaded.map { |day| outcome[day.date] || day }
   end
 
   def live_refresh_cooling_down? = Integrations::Medelement::SchedulesSyncService.live_refresh_cooling_down?(hook: hook, resource: @resource)
 
   def run_live_refresh(stale)
     deadline = @live_deadline || Integrations::Medelement::RequestDeadline.new(seconds: LIVE_NEAR_REFRESH_TIMEOUT_SECONDS)
-    Integrations::Medelement::SchedulesSyncService.refresh_near_days(hook: hook, resource: @resource, dates: stale.map(&:date), deadline: deadline)
+    near_dates = stale_near_refresh_dates(stale)
+    Integrations::Medelement::SchedulesSyncService.refresh_near_days(hook: hook, resource: @resource, dates: near_dates, deadline: deadline)
+  end
+
+  def stale_near_refresh_dates(stale)
+    today = Time.current.in_time_zone(provider_zone).to_date
+    extra_dates = [today, today + 1] - stale.map(&:date)
+    return stale.map(&:date) if extra_dates.empty?
+
+    extra_rows = Integrations::Medelement::ScheduleDay.where(
+      account_id: @resource.account_id, hook_id: hook.id, resource_id: @resource.id,
+      specialist_code: @resource.custom_attributes.to_h['medelement_specialist_code'].to_s,
+      date: extra_dates
+    ).to_a
+    (stale.map(&:date) | stale_near_days(extra_rows).map(&:date)).sort
   end
 
   def stale_near_days(days)
@@ -114,28 +134,31 @@ class Scheduling::ScheduleDayAvailabilityService
   end
 
   def live_provider_result(range)
+    deadline = @live_deadline || Scheduling::AvailableSlotSearchService.build_live_refresh_deadline
+    return result([], 'provider_unavailable', Time.current) unless deadline.remaining.positive?
+
+    windows, availability = fetch_live_availability(range, deadline)
+    return result([], live_unavailable_state(availability.reason), availability.checked_at) unless availability.status == 'fresh'
+
+    slots = availability.slots.map { |slot| slot.merge(cabinet_code: slot[:medelement_cabinet_code]) }
+    slots.uniq! { |slot| [slot[:starts_at], slot[:ends_at]] } unless @cabinet_code
+    result(slots, windows.blank? ? 'closed_day' : 'ok', availability.checked_at, verification_scope: 'working_hours_and_receptions')
+  end
+
+  def fetch_live_availability(range, deadline)
     windows = nil
     availability = Integrations::Medelement::ResourceAvailabilityService.new(
-      resource: @resource, from: range.first, to: range.last, slots: [], cabinet_code: @cabinet_code,
+      resource: @resource, from: range.first, to: range.last, slots: [], cabinet_code: @cabinet_code, deadline: deadline,
       candidate_slots: lambda do |provider_windows|
         windows = provider_windows
         cabinets.flat_map { |code| slots_for_cabinet(code, provider_windows, range) }
       end
     ).perform
-    unless availability.status == 'fresh'
-      state = case availability.reason
-              when 'provider_response_invalid' then 'schedule_not_confirmed'
-              when 'internal_failure' then 'internal_failure'
-              else 'provider_unavailable'
-              end
-      return result([], state, availability.checked_at)
-    end
+    [windows, availability]
+  end
 
-    slots = availability.slots.map do |slot|
-      slot.merge(cabinet_code: slot[:medelement_cabinet_code])
-    end
-    slots.uniq! { |slot| [slot[:starts_at], slot[:ends_at]] } unless @cabinet_code
-    result(slots, windows.blank? ? 'closed_day' : 'ok', availability.checked_at, verification_scope: 'working_hours_and_receptions')
+  def live_unavailable_state(reason)
+    { 'provider_response_invalid' => 'schedule_not_confirmed', 'internal_failure' => 'internal_failure' }.fetch(reason, 'provider_unavailable')
   end
 
   def windows_for_day(day)

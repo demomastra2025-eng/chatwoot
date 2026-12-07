@@ -38,7 +38,7 @@ class Integrations::Medelement::ScheduledSyncLauncher
     return if pending_phases.empty?
 
     options = { hook: hook, phases: pending_phases }
-    options[:schedules_near_only] = true if pending_near_only && pending_phases == %w[schedules]
+    options[:schedules_near_only] = true if pending_near_only && pending_phases.include?('schedules')
     new(**options).perform
     completed_run.with_lock do
       completed_run.reload
@@ -90,14 +90,18 @@ class Integrations::Medelement::ScheduledSyncLauncher
 
   def merge_queued_run(run)
     summary = run.summary
-    summary = summary.except(SCHEDULES_NEAR_ONLY_KEY) if phases.include?('schedules') && !@schedules_near_only
+    if near_only_schedules? && run.phases.exclude?('schedules')
+      summary = summary.merge(SCHEDULES_NEAR_ONLY_KEY => true)
+    elsif phases.include?('schedules') && !@schedules_near_only
+      summary = summary.except(SCHEDULES_NEAR_ONLY_KEY)
+    end
     run.assign_attributes(requested_phases: ordered_union(run.phases, phases), summary: summary)
   end
 
   def merge_running_run(run)
     pending = Array(run.summary[PENDING_PHASES_KEY])
     updated = run.summary.merge(PENDING_PHASES_KEY => ordered_union(pending, phases))
-    if near_only_schedules? && pending.empty?
+    if near_only_schedules? && pending.exclude?('schedules')
       updated[PENDING_NEAR_ONLY_KEY] = true
     elsif phases.include?('schedules') && !@schedules_near_only
       updated = updated.except(PENDING_NEAR_ONLY_KEY)
@@ -106,7 +110,7 @@ class Integrations::Medelement::ScheduledSyncLauncher
   end
 
   def near_only_schedules?
-    @schedules_near_only && phases == %w[schedules]
+    @schedules_near_only && phases.include?('schedules')
   end
 
   def normalize_phases(values)

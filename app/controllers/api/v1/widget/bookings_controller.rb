@@ -34,14 +34,17 @@ class Api::V1::Widget::BookingsController < Api::V1::Widget::BaseController
 
     date = resolver.parse_booking_date(params[:booking_date])
     available_slots = resolver.slots_for_date(resources: resources, date: date, service: service)
+    verification_scope = resolver.last_verification_scope
     nearest_date = available_slots.empty? ? resolver.nearest_available_date(resources: resources, after_date: date, service: service) : nil
 
-    render json: {
+    payload = {
       booking_date: date.iso8601,
       slots: available_slots.map { |entry| serialize_slot(entry, service) },
       nearest_date: nearest_date&.iso8601,
       nearest_date_label: nearest_date ? Whatsapp::Flows::BookingFlowCopy.format_date(nearest_date, locale: resolved_locale) : nil
-    }, status: :ok
+    }
+    payload[:verification_scope] = verification_scope if verification_scope.present?
+    render json: payload, status: :ok
   end
 
   def create

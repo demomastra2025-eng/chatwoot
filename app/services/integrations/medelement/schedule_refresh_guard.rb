@@ -1,6 +1,7 @@
 class Integrations::Medelement::ScheduleRefreshGuard
   LIVE_REFRESH_COOLDOWN_SECONDS = 2.minutes.to_i
   LIVE_REFRESH_LOCK_TTL_SECONDS = 15
+  LIVE_REFRESH_POLL_SECONDS = 0.05
   NEAR_RETRY_DEDUPE_TTL_SECONDS = 7.minutes.to_i
   NEAR_RETRY_CHAIN_TTL_SECONDS = 1.hour.to_i
   NEAR_RETRY_MAX_CHAIN = 3
@@ -27,9 +28,8 @@ class Integrations::Medelement::ScheduleRefreshGuard
     "medelement:schedule_live_refresh:#{hook_id}:#{resource_id}"
   end
 
-  def lock_key(hook_id, resource_id, dates)
-    date_part = Array(dates).map(&:to_date).uniq.sort.map(&:iso8601).join(',')
-    "medelement:schedule_live_refresh:inflight:#{hook_id}:#{resource_id}:#{date_part}"
+  def lock_key(hook_id, resource_id, _dates = nil)
+    "medelement:schedule_live_refresh:inflight:#{hook_id}:#{resource_id}"
   end
 
   def near_retry_dedupe_key(hook_id)
@@ -48,7 +48,7 @@ class Integrations::Medelement::ScheduleRefreshGuard
     with_redis(nil) { |redis| redis.set(cooldown_key(hook.id, resource.id), '1', ex: LIVE_REFRESH_COOLDOWN_SECONDS) }
   end
 
-  def with_live_refresh_lock(hook:, resource:, dates:)
+  def with_live_refresh_lock(hook:, resource:, dates: nil)
     key = lock_key(hook.id, resource.id, dates)
     token = acquire_lock(key)
     return :locked if token == :locked
@@ -60,17 +60,31 @@ class Integrations::Medelement::ScheduleRefreshGuard
     end
   end
 
-  def reserve_near_retry!(hook:)
+  def wait_for_live_refresh_release(hook:, resource:, deadline:, poll_interval: LIVE_REFRESH_POLL_SECONDS)
+    return false unless deadline
+
+    key = lock_key(hook.id, resource.id)
+    loop do
+      return true if with_redis(nil) { |redis| redis.get(key) }.blank?
+
+      remaining = deadline.remaining
+      return false if remaining <= 0
+
+      Kernel.sleep([poll_interval, remaining].min)
+    end
+  end
+
+  def reserve_near_retry!(hook:, dedupe_ttl: NEAR_RETRY_DEDUPE_TTL_SECONDS)
     dedupe_key = near_retry_dedupe_key(hook.id)
     chain_key = near_retry_chain_key(hook.id)
     with_redis(false) do |redis|
       if mock_redis?(redis)
-        reserve_near_retry_with_mock(redis, dedupe_key, chain_key)
+        reserve_near_retry_with_mock(redis, dedupe_key, chain_key, dedupe_ttl)
       else
         eval_script(
           redis, RESERVE_NEAR_RETRY_SCRIPT,
           keys: [dedupe_key, chain_key],
-          argv: [NEAR_RETRY_DEDUPE_TTL_SECONDS, NEAR_RETRY_CHAIN_TTL_SECONDS, NEAR_RETRY_MAX_CHAIN]
+          argv: [dedupe_ttl, NEAR_RETRY_CHAIN_TTL_SECONDS, NEAR_RETRY_MAX_CHAIN]
         ).to_i == 1
       end
     end
@@ -115,9 +129,9 @@ class Integrations::Medelement::ScheduleRefreshGuard
     end
   end
 
-  def reserve_near_retry_with_mock(redis, dedupe_key, chain_key)
+  def reserve_near_retry_with_mock(redis, dedupe_key, chain_key, dedupe_ttl = NEAR_RETRY_DEDUPE_TTL_SECONDS)
     return false if redis.get(chain_key).to_i >= NEAR_RETRY_MAX_CHAIN
-    return false unless redis.set(dedupe_key, '1', nx: true, ex: NEAR_RETRY_DEDUPE_TTL_SECONDS)
+    return false unless redis.set(dedupe_key, '1', nx: true, ex: dedupe_ttl)
 
     redis.incr(chain_key)
     redis.expire(chain_key, NEAR_RETRY_CHAIN_TTL_SECONDS)

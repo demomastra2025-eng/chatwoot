@@ -134,7 +134,8 @@ class Integrations::Medelement::Request
       use_ssl: true,
       open_timeout: timeout,
       read_timeout: timeout,
-      write_timeout: timeout
+      write_timeout: timeout,
+      max_retries: active_deadline ? 0 : 1
     ) { |http| http.request(request) }
   end
 
@@ -168,15 +169,22 @@ class Integrations::Medelement::Request
 
   def interactive_timeout
     return lookup_timeout if @retry_profile.to_s == 'lookup'
-    return REQUEST_TIMEOUT unless @deadline
 
-    @deadline.check!
-    [@deadline.remaining, REQUEST_TIMEOUT].min
+    active = active_deadline
+    return REQUEST_TIMEOUT unless active
+
+    active.check!
+    [active.remaining, REQUEST_TIMEOUT].min
   end
 
   def lookup_timeout
-    @deadline&.check!
-    [@deadline&.remaining || 2.0, 2.0].min
+    active = active_deadline
+    active&.check!
+    [active&.remaining || 2.0, 2.0].min
+  end
+
+  def active_deadline
+    @deadline || retry_policy.active_deadline
   end
 
   def validate_provider_scope!(payload)

@@ -1,9 +1,10 @@
 class Integrations::Medelement::RequestRetryPolicy
   Attempt = Struct.new(:response, :error, keyword_init: true)
-  CallState = Struct.new(:operation, :write, :retry_429, :lane, :limit, :wait_budget, keyword_init: true)
+  CallState = Struct.new(:operation, :write, :retry_429, :lane, :limit, :wait_budget, :deadline, keyword_init: true)
   READ_RETRY_LIMIT = 7
   SYNC_NEAR_MAX_RETRIES = 1
   SYNC_NEAR_MAX_WAIT_SECONDS = 20.0
+  SYNC_NEAR_MIN_ATTEMPT_SECONDS = 1.0
   BASE_RETRY_DELAY_SECONDS = 5
   MAX_RETRY_DELAY_SECONDS = 5.minutes.to_i
   MAX_ROLLOVER_WAIT_MS = 60_000
@@ -30,15 +31,19 @@ class Integrations::Medelement::RequestRetryPolicy
   end
   # rubocop:enable Metrics/ParameterLists
 
+  attr_reader :active_deadline
+
   def call(operation:, write: false, retry_429: true, lane: nil, &)
     state = build_state(operation, write, retry_429, lane)
-    retry_index = 0
-    loop do
-      @deadline&.check!
-      result = resolve_attempt(attempt_with_busy_wait(state, &), state, retry_index)
-      return result if result
+    with_active_deadline(state.deadline) do
+      retry_index = 0
+      loop do
+        @deadline&.check!
+        result = resolve_attempt(attempt_with_busy_wait(state, &), state, retry_index)
+        return result if result
 
-      retry_index += 1
+        retry_index += 1
+      end
     end
   end
 
@@ -46,16 +51,42 @@ class Integrations::Medelement::RequestRetryPolicy
 
   attr_reader :base_delay_seconds, :clock, :max_delay_seconds, :randomizer, :rate_limiter, :read_retry_limit, :sleeper, :transport_errors
 
+  def with_active_deadline(deadline)
+    previous = @active_deadline
+    @active_deadline = deadline
+    yield
+  ensure
+    @active_deadline = previous
+  end
+
   def build_state(operation, write, retry_429, lane)
     near = lane.to_s == 'sync_near'
+    bounded_near = near && retry_429
     CallState.new(
       operation: operation, write: write, retry_429: retry_429, lane: lane,
       limit: near ? [read_retry_limit, SYNC_NEAR_MAX_RETRIES].min : read_retry_limit,
-      wait_budget: near && retry_429 ? { remaining: SYNC_NEAR_MAX_WAIT_SECONDS } : nil
+      wait_budget: bounded_near ? { remaining: SYNC_NEAR_MAX_WAIT_SECONDS } : nil,
+      deadline: effective_call_deadline(bounded_near)
     )
   end
 
-  def within_wait_budget?(state, delay) = state.wait_budget.nil? || delay <= state.wait_budget[:remaining]
+  def effective_call_deadline(bounded_near)
+    return @deadline unless bounded_near
+    return Integrations::Medelement::RequestDeadline.new(seconds: SYNC_NEAR_MAX_WAIT_SECONDS) unless @deadline
+
+    @deadline.remaining <= SYNC_NEAR_MAX_WAIT_SECONDS ? @deadline : Integrations::Medelement::RequestDeadline.new(seconds: SYNC_NEAR_MAX_WAIT_SECONDS)
+  end
+
+  def within_wait_budget?(state, delay)
+    if state.wait_budget
+      remaining = [state.wait_budget[:remaining], state.deadline&.remaining].compact.min
+      return delay + SYNC_NEAR_MIN_ATTEMPT_SECONDS <= remaining
+    end
+    return true unless state.deadline
+
+    delay < state.deadline.remaining
+  end
+
   def consume_wait_budget!(state, delay) = state.wait_budget && (state.wait_budget[:remaining] -= delay)
   def interactive_or_write?(state) = state.write || @deadline.present? || %w[live live_refresh].include?(state.lane.to_s)
   def rollover_wait_allowed?(error, busy_retries) = !error.paused? && busy_retries.zero? && error.retry_after_ms.to_f <= MAX_ROLLOVER_WAIT_MS
@@ -148,19 +179,20 @@ class Integrations::Medelement::RequestRetryPolicy
   end
 
   def wait_for_slot(state)
-    rate_limiter.wait!(**{ operation: state.operation, write: state.write, max_wait_ms: effective_slot_wait_ms, lane: state.lane }.compact)
+    state.deadline&.check! if @deadline || state.wait_budget
+    rate_limiter.wait!(**{ operation: state.operation, write: state.write, max_wait_ms: effective_slot_wait_ms(state), lane: state.lane }.compact)
   end
 
-  def effective_slot_wait_ms
-    return @slot_wait_ms unless @deadline
+  def effective_slot_wait_ms(state)
+    return @slot_wait_ms unless state.deadline
 
-    [@slot_wait_ms, (@deadline.remaining * 1000).floor].compact.min
+    [@slot_wait_ms, (state.deadline.remaining * 1000).floor].compact.min
   end
 
   def execute_and_observe(state, &)
     effective_lane = state.lane || :other_jobs
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    response = with_deadline_timeout(state.write, &)
+    response = with_deadline_timeout(state, &)
     finalize_response(response, state, effective_lane, started)
   rescue *transport_errors => e
     @observer&.record(operation: state.operation, lane: effective_lane, error: e, duration_ms: elapsed_ms(started))
@@ -174,11 +206,11 @@ class Integrations::Medelement::RequestRetryPolicy
     response
   end
 
-  def with_deadline_timeout(write, &)
-    return yield if write || @deadline.nil?
+  def with_deadline_timeout(state)
+    return yield if state.write || state.deadline.nil?
 
-    @deadline.check!
-    Timeout.timeout(@deadline.remaining, &)
+    state.deadline.check!
+    Timeout.timeout(state.deadline.remaining) { |_sec| yield }
   end
 
   def record_rate_limit_pause(response)

@@ -565,7 +565,7 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     sync
     expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
 
-    # Progress on near days resets the retry chain.
+    # Partial progress does NOT reset the retry chain until all target near days succeed.
     other = specialist(account, 'doctor-2', now)
     stub_timetable do |specialist_code:, starts_on:, ends_on:, **|
       raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if specialist_code == 'doctor-2'
@@ -576,7 +576,51 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
 
     expect(other).to be_present
-    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN + 1).times
+    expect(job_proxy).to have_received(:perform_later).exactly(Integrations::Medelement::ScheduleRefreshGuard::NEAR_RETRY_MAX_CHAIN).times
+
+    # Full completion of all target near days resets the retry chain.
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
+    expect(described_class.refresh_guard.reserve_near_retry!(hook: hook)).to be(true)
+  end
+
+  it 'schedules HTTP 429 near follow-up after the 15-minute backoff clears instead of waking up mid-pause' do
+    resource
+    job_proxy = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
+    waits = []
+    allow(Integrations::Medelement::ScheduledSyncJob).to receive(:set) do |wait:|
+      waits << wait
+      job_proxy
+    end
+    stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Too many requests', status: 429) }
+
+    described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_only: true).perform
+
+    expect(waits.sole).to be >= described_class::FAILURE_BACKOFF
+    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules], near_only: true).once
+  end
+
+  it 'recovers from ActiveRecord::RecordInvalid uniqueness conflicts on concurrent ScheduleDay inserts' do
+    fresh_windows = [{ 'start_minute' => 600, 'end_minute' => 720 }]
+    winning_row = Integrations::Medelement::ScheduleDay.create!(
+      account: account, hook: hook, resource: resource, specialist_code: 'doctor-1', date: date,
+      status: 'confirmed', source_checked_at: now + 1.second, windows: fresh_windows
+    )
+    first_lock_missed = false
+    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_wrap_original do |orig, *args|
+      relation = orig.call(*args)
+      if first_lock_missed
+        relation
+      else
+        first_lock_missed = true
+        instance_double(ActiveRecord::Relation, find_by: nil)
+      end
+    end
+    stub_timetable { {} }
+
+    described_class.new(hook: hook, client: client, configuration: configuration, now: now).refresh_resource_days(resource, [date])
+
+    expect(winning_row.reload).to have_attributes(status: 'confirmed', windows: fresh_windows, source_checked_at: now + 1.second)
   end
 
   it 'scans only days 0..1 when near_only is enabled' do

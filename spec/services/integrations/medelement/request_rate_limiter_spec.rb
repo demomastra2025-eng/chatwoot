@@ -113,7 +113,7 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
     )
 
     expect(connection).to receive(:call_with_namespace).with(
-      :eval, described_class::BUDGET_SCRIPT, keys: [expected_budget_key], argv: ['sync_near', 30, 10, 5]
+      :eval, described_class::BUDGET_SCRIPT, keys: [expected_budget_key, expected_global_key], argv: ['sync_near', 30, 10, 5]
     ).ordered.and_return(29_889_000)
     expect(connection).to receive(:call_with_namespace).with(
       :eval, described_class::RESERVE_SCRIPT,
@@ -128,7 +128,7 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
       .to raise_error(described_class::BusyError) { |err| expect(err.retry_after_ms).to eq(12_000) }
 
     expect(connection).to receive(:call_with_namespace).with(
-      :eval, described_class::PAUSE_SCRIPT, keys: [expected_budget_key], argv: [0.0005]
+      :eval, described_class::PAUSE_SCRIPT, keys: [expected_budget_key, expected_global_key], argv: [0.0005]
     ).ordered.and_return(1)
 
     expect(limiter.record_429!(retry_after_seconds: 0.0005)).to eq(1)
@@ -301,23 +301,58 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
       expect(sleeps).to eq([[:b, 0.125]])
     end
 
-    it 'does not consume a global integrator slot when the calling clinic is paused' do
+    it 'pauses sibling clinics sharing the same integrator key on 429 while keeping live commands exempt' do
       paused_clinic = described_class.new(
         integrator_key: 'shared-integrator', account_login: 'clinic-paused', interval_ms: 200,
         global_interval_ms: 125, budget_per_minute: 10, live_reserve_per_minute: 2,
         connection_pool: pool, clock: clock, sleeper: ->(seconds) { sleeps << [:paused, seconds] }
       )
-      healthy_clinic = described_class.new(
-        integrator_key: 'shared-integrator', account_login: 'clinic-healthy', interval_ms: 200,
+      sibling_clinic = described_class.new(
+        integrator_key: 'shared-integrator', account_login: 'clinic-sibling', interval_ms: 200,
         global_interval_ms: 125, budget_per_minute: 10, live_reserve_per_minute: 2,
-        connection_pool: pool, clock: clock, sleeper: ->(seconds) { sleeps << [:healthy, seconds] }
+        connection_pool: pool, clock: clock, sleeper: ->(seconds) { sleeps << [:sibling, seconds] }
       )
       paused_clinic.record_429!(retry_after_seconds: 15)
 
       expect { paused_clinic.wait!(operation: 'receptions', lane: :sync_far) }.to raise_error(described_class::BusyError)
-      healthy_clinic.wait!(operation: 'receptions', lane: :sync_far)
+      expect { sibling_clinic.wait!(operation: 'receptions', lane: :sync_far) }
+        .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
+      sibling_clinic.wait!(operation: 'patient', lane: :live)
 
       expect(sleeps).to be_empty
+    end
+
+    it 'reserves dedicated background budget for sync_near even after sync_far and live_refresh exhaust their slice' do
+      current_time = now
+      limited = described_class.new(
+        integrator_key: 'provider-secret', account_login: 'clinic-budget', interval_ms: 200,
+        budget_per_minute: 30, live_reserve_per_minute: 10, connection_pool: pool,
+        clock: -> { current_time }, sleeper: ->(seconds) { current_time += seconds }
+      )
+
+      10.times { limited.wait!(operation: 'timetable', lane: :sync_far) }
+      5.times { limited.wait!(operation: 'timetable', lane: :live_refresh) }
+
+      expect { limited.wait!(operation: 'timetable', lane: :sync_far) }.to raise_error(described_class::BusyError)
+      expect { limited.wait!(operation: 'timetable', lane: :live_refresh) }.to raise_error(described_class::BusyError)
+      5.times { limited.wait!(operation: 'timetable', lane: :sync_near) }
+      10.times { limited.wait!(operation: 'patient', lane: :live) }
+    end
+
+    it 're-checks pause state after pacing sleep and aborts pre-allocated slots when a 429 pause starts mid-wait' do
+      trigger_pause = false
+      limited = described_class.new(
+        integrator_key: 'provider-secret', account_login: 'clinic-prealloc', interval_ms: 200,
+        budget_per_minute: 10, live_reserve_per_minute: 2, connection_pool: pool, clock: clock,
+        sleeper: lambda { |_seconds|
+          limited.record_429!(retry_after_seconds: 15) if trigger_pause
+        }
+      )
+
+      limited.wait!(operation: 'timetable', lane: :sync_near)
+      trigger_pause = true
+      expect { limited.wait!(operation: 'timetable', lane: :sync_near) }
+        .to raise_error(described_class::BusyError) { |error| expect(error).to be_paused }
     end
 
     it 'clamps sub-millisecond Retry-After pauses to at least 1 ms without raising a Redis error' do

@@ -284,5 +284,52 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
       ).perform
       expect(Integrations::Medelement::SchedulesSyncService).not_to have_received(:live_refresh_cooling_down?)
     end
+
+    it 'propagates the shared deadline into the >90-day live provider path and short-circuits when exhausted' do
+      far_from = zone.local(2026, 7, 25, 9)
+      far_to = zone.local(2026, 7, 25, 18)
+      deadline = Integrations::Medelement::RequestDeadline.new(seconds: 2.5)
+      live_result = Integrations::Medelement::ResourceAvailabilityService::Result.new(
+        status: 'fresh', checked_at: Time.current, slots: [], reason: nil, occupied_intervals: []
+      )
+      live_service = instance_double(Integrations::Medelement::ResourceAvailabilityService, perform: live_result)
+      expect(Integrations::Medelement::ResourceAvailabilityService).to receive(:new)
+        .with(hash_including(deadline: deadline)).and_return(live_service)
+
+      described_class.new(
+        resource: resource, from: far_from, to: far_to, duration_min: 30, allow_live: true, live_deadline: deadline
+      ).perform
+
+      expect(Integrations::Medelement::ResourceAvailabilityService).not_to receive(:new)
+      expired = described_class.new(
+        resource: resource, from: far_from, to: far_to, duration_min: 30,
+        allow_live: true, live_deadline: Integrations::Medelement::RequestDeadline.new(seconds: 0)
+      ).perform
+      expect(expired.state).to eq('provider_unavailable')
+    end
+
+    it 'returns fetched near-horizon slots in memory when row lock wait times out after HTTP' do
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_return(
+        '20.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '20.04.2026 10:00', 'end' => '20.04.2026 11:00' },
+          'timetable' => [{ 'start' => '20.04.2026 10:00', 'end' => '20.04.2026 11:00', 'working' => true }]
+        },
+        '21.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 15:00' },
+          'timetable' => [{ 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 15:00', 'working' => true }]
+        }
+      )
+      allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_raise(ActiveRecord::LockWaitTimeout, 'lock timeout')
+
+      availability = described_class.new(
+        resource: resource, from: range_from, to: range_to, duration_min: 30, allow_live: true
+      ).perform
+
+      expect(availability.state).to eq('ok')
+      expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq)
+        .to eq([date, date + 1, date + 2])
+    end
   end
 end

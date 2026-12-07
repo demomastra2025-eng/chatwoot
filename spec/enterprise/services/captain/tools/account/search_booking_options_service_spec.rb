@@ -587,7 +587,34 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       closed = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-22')['results'].first
 
       expect(closed['availability']).to be_nil
+      expect(closed['verification_scope']).to eq('working_hours_only')
       expect(closed['requested_range_status']).to eq('no_reception_scheduled')
+    end
+
+    it 'suppresses no_reception_scheduled when specialists_not_checked is positive' do
+      medelement_doctor.update!(specialty: 'Терапевт')
+      extra_doctor = create(:scheduling_resource, account: account, name: 'Яковлев Терапевт', specialty: 'Терапевт', timezone: 'Asia/Almaty',
+                                                  custom_attributes: {
+                                                    'medelement_specialist_code' => 'specialist-unchecked',
+                                                    'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
+                                                  })
+      Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(extra_doctor)
+      Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 21))
+                                           .update!(status: 'empty_confirmed', windows: [], source_checked_at: 10.minutes.ago)
+      Integrations::Medelement::ScheduleDay.find_by!(resource: medelement_doctor, date: Date.new(2026, 4, 22))
+                                           .update!(status: 'empty_confirmed', windows: [], source_checked_at: 10.minutes.ago)
+      Integrations::Medelement::ScheduleDay.create!(
+        account: account, hook: hook, resource: extra_doctor, specialist_code: 'specialist-unchecked',
+        date: Date.new(2026, 4, 21), status: 'confirmed', source_checked_at: 10.minutes.ago,
+        windows: [{ start_minute: 10 * 60, end_minute: 11 * 60 }]
+      )
+      stub_const("#{described_class}::SPECIALIST_LOOKUP_LIMIT", 1)
+
+      specialists = search(doctor: 'терапевт', from: '2026-04-21', to: '2026-04-22')['specialists']
+
+      expect(specialists['specialists_not_checked']).to eq(1)
+      expect(specialists['requested_range_status']).to be_nil
+      expect(specialists['requested_range_note']).to be_nil
     end
 
     it 'shares one live refresh budget and deadline across multiple services and next_available fallbacks' do

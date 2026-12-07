@@ -43,7 +43,7 @@ module Captain::Tools::Agent::SlotsPayload
       days: listed.map { |day| duration ? day.except(:duration_min) : day },
       more_days: (days.size - listed.size if days.size > listed.size),
       times_note: (TIMES_NOTE if listed.any? { |day| day[:more].to_i.positive? })
-    }.merge(degraded(payload)).compact
+    }.merge(degraded(payload)).merge(verification_scope(payload)).compact
   end
 
   # One entry per specialist and local day, in the order of the days: { resource_id, name, date, times, more }. The times are the
@@ -119,8 +119,14 @@ module Captain::Tools::Agent::SlotsPayload
   def degraded(payload)
     return {} unless payload.dig(:availability, :status) == 'degraded'
 
-    note = Array(payload[:slots]).empty? ? DEGRADED_NOTE : PARTIAL_DEGRADED_NOTE
-    { availability: 'degraded', availability_note: note }
+    { availability: 'degraded', availability_note: Array(payload[:slots]).empty? ? DEGRADED_NOTE : PARTIAL_DEGRADED_NOTE }
+  end
+
+  def verification_scope(payload)
+    scopes = Array(payload.dig(:availability, :resources)).filter_map { |item| item[:verification_scope] || item['verification_scope'] }.uniq
+    return {} if scopes.empty?
+
+    { verification_scope: scopes.include?('working_hours_only') ? 'working_hours_only' : scopes.first }
   end
 
   # The start as the clock of the specialist: the slot carries its timezone next to the ISO time.
@@ -130,14 +136,9 @@ module Captain::Tools::Agent::SlotsPayload
     zone ? time.in_time_zone(zone) : time
   end
 
-  def minute_of_day(time)
-    (time.hour * 60) + time.min
-  end
-
-  def clock(minute)
-    format('%<hour>02d:%<minute>02d', hour: minute / 60, minute: minute % 60)
-  end
+  def minute_of_day(time) = (time.hour * 60) + time.min
+  def clock(minute) = format('%<hour>02d:%<minute>02d', hour: minute / 60, minute: minute % 60)
 
   private_class_method :sort_day_entries, :normalized_priority_index, :days_count, :row, :entry,
-                       :shared_duration, :degraded, :local_time, :minute_of_day, :clock
+                       :shared_duration, :degraded, :verification_scope, :local_time, :minute_of_day, :clock
 end
