@@ -1,7 +1,8 @@
 class Integrations::Medelement::ReceptionChangeMarker
-  FIELDS = %w[RECEPTION_CODE STARTTIME ENDTIME ACTIVE REMOVED SPECIALIST_CODE SERVICES].freeze
+  FIELDS = %w[RECEPTION_CODE STARTTIME ENDTIME ACTIVE REMOVED SPECIALIST_CODE SERVICES VISIT_STATUS_NAME].freeze
   STATUS_KEYS = %w[VISIT_STATUS_NAME RECEPTION_STATUS STATUS].freeze
-  DOT_TIME_PATTERN = /\A(\d{2})\.(\d{2})\.(\d{4})[ T](\d{2}):(\d{2})(?::(\d{2}))?\z/
+  UPDATE_VERSION_KEYS = %w[UPDATED_AT UPDATE_DATE LAST_UPDATE_DATE UPDATED MODIFIED_AT CHANGE_DATE].freeze
+  DOT_TIME_PATTERN = /\A(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\z/
 
   class << self
     def call(reception, time_zone: nil)
@@ -11,30 +12,30 @@ class Integrations::Medelement::ReceptionChangeMarker
       Digest::SHA256.hexdigest(canonical_payload(raw, resolve_time_zone(time_zone)).to_json)
     end
 
+    def provider_version(reception) = raw_code(reception.to_h.stringify_keys, *UPDATE_VERSION_KEYS)
+    def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
+
     private
 
     def canonical_payload(raw, zone)
-      {
-        'ACTIVE' => normalize_flag(raw['ACTIVE']), 'ENDTIME' => normalize_time(raw['ENDTIME'], zone),
-        'PATIENT_CODE' => raw_code(raw, 'PATIENT_CODE', 'PROFILE_CODE'),
-        'PROVIDER_STATUS' => normalize_provider_status(raw), 'RECEPTION_CODE' => raw_code(raw, 'RECEPTION_CODE'),
-        'REMOVED' => '0', 'SERVICES' => Array(raw['SERVICES']).filter_map { |row| canonicalize(row) },
-        'SPECIALIST_CODE' => raw_code(raw, 'SPECIALIST_CODE', 'specialistCode'),
-        'STARTTIME' => normalize_time(raw['STARTTIME'], zone)
-      }
+      { 'ACTIVE' => normalize_flag(raw['ACTIVE']), 'ENDTIME' => normalize_time(raw['ENDTIME'], zone),
+        'PATIENT_CODE' => raw_code(raw, 'PATIENT_CODE', 'PROFILE_CODE'), 'PROVIDER_STATUS' => normalize_provider_status(raw),
+        'RECEPTION_CODE' => raw_code(raw, 'RECEPTION_CODE'), 'REMOVED' => '0',
+        'SERVICES' => Array(raw['SERVICES']).filter_map { |row| canonicalize(row) },
+        'SPECIALIST_CODE' => raw_code(raw, 'SPECIALIST_CODE', 'specialistCode'), 'STARTTIME' => normalize_time(raw['STARTTIME'], zone) }
     end
 
     def raw_code(raw, *keys) = keys.filter_map { |key| raw[key].to_s.strip.presence }.first
     def removed?(value) = value == true || value.to_s.strip.casecmp('true').zero? || value.to_i == 1
+    def normalize_time(value, zone) = (parsed = parse_time(value, zone)) ? parsed.utc.iso8601 : value.to_s.strip.presence
 
-    def resolve_time_zone(time_zone)
-      ActiveSupport::TimeZone[time_zone.presence || Scheduling::Constants::DEFAULT_TIMEZONE] ||
+    def resolve_time_zone(zone)
+      ActiveSupport::TimeZone[zone.presence || Scheduling::Constants::DEFAULT_TIMEZONE] ||
         ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
     end
 
     def normalize_flag(value)
-      text = value.to_s.strip
-      return nil if text.empty?
+      return nil if (text = value.to_s.strip).empty?
       return '1' if value == true || text.casecmp('true').zero?
 
       value == false || text.casecmp('false').zero? ? '0' : text
@@ -42,24 +43,21 @@ class Integrations::Medelement::ReceptionChangeMarker
 
     def normalize_provider_status(raw)
       status = STATUS_KEYS.filter_map { |key| raw[key].to_s.downcase.squish.presence }.first
-      importer = Integrations::Medelement::AppointmentImporterService
-      return 'no_show' if status.in?(importer::NO_SHOW_PROVIDER_STATUSES)
-      return 'cancelled' if status.in?(importer::CANCELLED_PROVIDER_STATUSES)
+      imp = Integrations::Medelement::AppointmentImporterService
+      return 'no_show' if status.in?(imp::NO_SHOW_PROVIDER_STATUSES)
+      return 'cancelled' if status.in?(imp::CANCELLED_PROVIDER_STATUSES)
 
-      'completed' if status.in?(importer::COMPLETED_PROVIDER_STATUSES)
+      'completed' if status.in?(imp::COMPLETED_PROVIDER_STATUSES)
     end
 
-    def normalize_time(value, zone)
-      return value.utc.iso8601 if value.respond_to?(:utc)
+    def parse_time(value, zone)
+      return value if value.respond_to?(:utc)
+      return nil if (text = value.to_s.strip).empty?
 
-      text = value.to_s.strip
-      return nil if text.empty?
-
-      match = text.match(DOT_TIME_PATTERN)
-      parsed = match ? zone.local(match[3].to_i, match[2].to_i, match[1].to_i, match[4].to_i, match[5].to_i, match[6].to_i) : zone.parse(text)
-      parsed ? parsed.utc.iso8601 : text
+      m = text.match(DOT_TIME_PATTERN)
+      m ? zone.local(m[3].to_i, m[2].to_i, m[1].to_i, m[4].to_i, m[5].to_i, m[6].to_i) : zone.parse(text)
     rescue ArgumentError
-      text
+      nil
     end
 
     def canonicalize(value)

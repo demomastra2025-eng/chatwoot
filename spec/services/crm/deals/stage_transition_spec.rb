@@ -84,5 +84,97 @@ RSpec.describe Crm::Deals::StageTransition do
       expect(deal_a.reload.stage_id).to eq(stage_b.id)
       expect(deal_b.reload.stage_id).to eq(stage_a.id)
     end
+
+    it 'completes concurrent UndoTransitionService and ReorderService/TransitionService without deadlocks (QA R2 H2a)' do
+      acc = create(:account)
+      pipe = create(:crm_pipeline, account: acc)
+      stage_a = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open')
+      stage_b = create(:crm_stage, account: acc, pipeline: pipe, position: 2, outcome: 'open')
+      deal_a = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: 1)
+      deal_b = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_b, position: 1)
+      Crm::StageVisits::Tracker.ensure_initial!(deal: deal_a, correlation_id: SecureRandom.uuid)
+      Crm::StageVisits::Tracker.ensure_initial!(deal: deal_b, correlation_id: SecureRandom.uuid)
+
+      deadlocks = []
+      5.times do
+        d_a = deal_a.reload
+        Crm::Deals::TransitionService.new(account: acc, deal: d_a, params: { stage_id: stage_b.id, lock_version: d_a.lock_version }).perform
+        ready = Queue.new
+        go = Queue.new
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(deal_a.id)
+          Crm::Deals::UndoTransitionService.new(account: acc, deal: fresh, actor: nil, params: { lock_version: fresh.lock_version }).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        rescue Crm::Error, ActiveRecord::StaleObjectError
+          nil
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(deal_b.id)
+          Crm::Deals::ReorderService.new(account: acc, deal: fresh, params: { position: 2, lock_version: fresh.lock_version }).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        rescue Crm::Error, ActiveRecord::StaleObjectError
+          nil
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+        if deal_a.reload.stage_id != stage_a.id
+          d_a = deal_a.reload
+          Crm::Deals::TransitionService.new(account: acc, deal: d_a, params: { stage_id: stage_a.id, lock_version: d_a.lock_version }).perform
+        end
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'aborts and retries in a fresh tx with updated ascending stage locks when deal stage changes mid-flight (QA R2 H2b)' do
+      acc = create(:account)
+      pipe = create(:crm_pipeline, account: acc)
+      stage_a = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open')
+      stage_b = create(:crm_stage, account: acc, pipeline: pipe, position: 2, outcome: 'open')
+      stage_c = create(:crm_stage, account: acc, pipeline: pipe, position: 3, outcome: 'open')
+      deal_x = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: 1)
+      Crm::StageVisits::Tracker.ensure_initial!(deal: deal_x, correlation_id: SecureRandom.uuid)
+
+      lock_calls = []
+      original_lock_stages = described_class.method(:lock_stages!)
+      injected = false
+
+      allow(described_class).to receive(:lock_stages!) do |a, *ids|
+        sorted = ids.flatten.compact.uniq.sort
+        lock_calls << sorted
+        result = original_lock_stages.call(a, *ids)
+        if !injected && sorted == [stage_a.id, stage_c.id].sort
+          injected = true
+          # Simulate another connection moving deal_x from stage_a -> stage_b before deal_x.lock!
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do
+              Crm::Deal.find(deal_x.id).update!(stage_id: stage_b.id)
+            end
+          end.join
+        end
+        result
+      end
+
+      locked_in_block = nil
+      described_class.with_locked_deal(acc, Crm::Deal.find(deal_x.id), stage_c.id) do |locked|
+        locked_in_block = locked
+      end
+
+      expect(lock_calls).to eq([[stage_a.id, stage_c.id].sort, [stage_b.id, stage_c.id].sort])
+      expect(locked_in_block).to eq([stage_b.id, stage_c.id].sort)
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
   end
 end

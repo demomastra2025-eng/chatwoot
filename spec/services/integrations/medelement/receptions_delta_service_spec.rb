@@ -707,5 +707,167 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-h2cd').count).to eq(1)
       expect(backoff.reload.current_interval_seconds).to eq(Integrations::Medelement::DeltaMissAudit::DEFAULT_SWEEP_SECONDS)
     end
+
+    it 'refreshes reception card when list row has SERVICES, unchanged base fields, and newer UPDATED_AT (QA R2 H3)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+
+      list_v1 = {
+        'RECEPTION_CODE' => 'rx-h3', 'PATIENT_CODE' => 'patient-1', 'SPECIALIST_CODE' => 'doctor-2',
+        'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'ACTIVE' => '1', 'REMOVED' => '0',
+        'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000 }], 'UPDATED_AT' => '07.10.2026 10:05:00'
+      }
+      detail_v1 = list_v1.merge('PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id, 'VISIT_STATUS_NAME' => 'пришел')
+      detail_v2 = detail_v1.merge('VISIT_STATUS_NAME' => 'неявка', 'UPDATED_AT' => '07.10.2026 10:15:00')
+
+      allow(client).to receive(:receptions_by_update_date).and_return([list_v1], [list_v1.merge('UPDATED_AT' => '07.10.2026 10:15:00')])
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-h3', version: :v2).and_return(detail_v1, detail_v2)
+
+      expect(service.perform).to include(applied: 1)
+      expect(service.perform).to include(applied: 1)
+      expect(client).to have_received(:get_reception).with(reception_code: 'rx-h3', version: :v2).twice
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-h3').status).to eq('no_show')
+    end
+
+    it 're-imports a previously out_of_scope reception once the specialist gains that cabinet even with identical MedElement payload (QA R2 M1)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+
+      row = { 'RECEPTION_CODE' => 'rx-m1', 'SPECIALIST_CODE' => 'doctor-2', 'COMPANY_CABINET_CODE' => 'cabinet-new' }
+      detail = {
+        'RECEPTION_CODE' => 'rx-m1', 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-2', 'COMPANY_CABINET_CODE' => 'cabinet-new',
+        'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20',
+        'ACTIVE' => '1', 'REMOVED' => '0', 'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000 }]
+      }
+      allow(client).to receive(:receptions_by_update_date).and_return([row])
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-m1', version: :v2).and_return(detail)
+
+      expect(service.perform).to include(applied: 0, skipped: 1)
+      expect(Scheduling::Appointment.find_by(external_ref: 'medelement:reception:rx-m1')).to be_nil
+
+      doctor = account.scheduling_resources.find_by!("custom_attributes ->> 'medelement_specialist_code' = 'doctor-2'")
+      doctor.update!(custom_attributes: doctor.custom_attributes.merge(
+        'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }, { 'company_cabinet_code' => 'cabinet-new' }]
+      ))
+
+      expect(service.perform).to include(applied: 1, skipped: 0)
+      expect(Scheduling::Appointment.find_by(external_ref: 'medelement:reception:rx-m1')).to be_present
+    end
+
+    it 'records a miss candidate when full sweep returns A -> B -> A with newer UPDATED_AT (QA R2 M2)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+      allow(Integrations::Medelement::CronScheduleService).to receive(:new)
+        .and_return(instance_double(Integrations::Medelement::CronScheduleService, sync!: true))
+
+      state_a = {
+        'RECEPTION_CODE' => 'rx-m2', 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20',
+        'ACTIVE' => '1', 'REMOVED' => '0', 'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000 }]
+      }
+      state_b = state_a.merge('STARTTIME' => '07.10.2026 11:00', 'ENDTIME' => '07.10.2026 11:20')
+
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => 'rx-m2' }])
+      newer_updated_at = 1.minute.from_now.in_time_zone('Asia/Almaty').strftime('%d.%m.%Y %H:%M:%S')
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-m2', version: :v2)
+                                              .and_return(state_a, state_b, state_a.merge('UPDATED_AT' => newer_updated_at))
+      expect(service.perform).to include(applied: 1, complete: true)
+      expect(service.perform).to include(applied: 1, complete: true)
+
+      newer_a_row = {
+        'RECEPTION_CODE' => 'rx-m2', 'PATIENT_CODE' => 'patient-1', 'COMPANY_CABINET_CODE' => 'cabinet-2',
+        'specialistCode' => 'doctor-2', 'STARTTIME' => '2026-10-07T05:00:00Z', 'ENDTIME' => '2026-10-07T05:20:00Z',
+        'ACTIVE' => 1, 'REMOVED' => 0, 'UPDATED_AT' => newer_updated_at
+      }
+      allow(client).to receive(:get_receptions) { |company_cabinet_code:, **| company_cabinet_code == 'cabinet-2' ? [newer_a_row] : [] }
+      Integrations::Medelement::ReceptionsSyncService.new(account: account, client: client, configuration: configuration, hook: hook).perform
+
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-m2').starts_at)
+        .to eq(ActiveSupport::TimeZone['Asia/Almaty'].parse('2026-10-07 10:00:00'))
+      expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-m2').count).to eq(1)
+    end
+
+    it 'preserves existing Redis retry queue and holds cursor on Redis read timeout (QA R2 M3a)' do
+      cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+      )
+      original_value = cursor.value
+      original_success = cursor.last_success_at
+      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
+      existing_payload = { 'rx-old' => { 'entries' => [{ 'RECEPTION_CODE' => 'rx-old' }], 'at' => Time.current.to_i } }.to_json
+      Redis::Alfred.set(retry_key, existing_payload, ex: 3600)
+
+      allow(Redis::Alfred).to receive(:get).with(retry_key).and_raise(Redis::TimeoutError, 'read timeout')
+      allow(client).to receive(:receptions_by_update_date).and_return([])
+
+      result = service.perform
+
+      expect(result[:complete]).to be(false)
+      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
+      expect(cursor.last_success_at.to_i).to eq(original_success.to_i)
+      allow(Redis::Alfred).to receive(:get).and_call_original
+      expect(JSON.parse(Redis::Alfred.get(retry_key))).to have_key('rx-old')
+    ensure
+      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
+    end
+
+    it 'does not evict existing retries at 200 capacity and holds cursor on overflow (QA R2 M3b)' do
+      cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+      )
+      original_value = cursor.value
+      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
+      now_i = Time.current.to_i
+      full_queue = (1..200).to_h { |i| [format('rx-%03d', i), { 'entries' => [{ 'RECEPTION_CODE' => format('rx-%03d', i) }], 'at' => now_i }] }
+      Redis::Alfred.set(retry_key, full_queue.to_json, ex: 3600)
+
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => 'rx-201' }])
+      allow(client).to receive(:get_reception) do |reception_code:, **|
+        {
+          'RECEPTION_CODE' => reception_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+          'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+        }
+      end
+      failing_sync = instance_double(Integrations::Medelement::ReceptionsSyncService)
+      allow(failing_sync).to receive(:import_reported_reception!)
+        .and_raise(Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError, 'transient')
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_return(failing_sync)
+
+      result = service.perform
+
+      expect(result[:complete]).to be(false)
+      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
+      stored = JSON.parse(Redis::Alfred.get(retry_key))
+      expect(stored.size).to eq(200)
+      expect(stored).to include('rx-001', 'rx-200')
+      expect(stored).not_to have_key('rx-201')
+    ensure
+      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
+    end
+
+    it 'deduplicates cabinets and enforces a strict per-entry Redis byte bound for 5000 duplicate rows (QA R2 L1)' do
+      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
+      rows = Array.new(5000) { |i| { 'RECEPTION_CODE' => 'rx-bloat', 'COMPANY_CABINET_CODE' => "cabinet-#{i % 3}", 'EXTRA' => 'x' * 50 } }
+      allow(client).to receive(:receptions_by_update_date).and_return(rows)
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-bloat', version: :v2).and_return(
+        'RECEPTION_CODE' => 'rx-bloat', 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+      )
+      failing_sync = instance_double(Integrations::Medelement::ReceptionsSyncService)
+      allow(failing_sync).to receive(:import_reported_reception!)
+        .and_raise(Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError, 'transient')
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_return(failing_sync)
+
+      service.perform
+
+      raw = Redis::Alfred.get(retry_key)
+      parsed = JSON.parse(raw)
+      item = parsed.fetch('rx-bloat')
+      expect(item.to_json.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
+      expect(item['entries'].map { |e| e['COMPANY_CABINET_CODE'] }.sort).to eq(%w[cabinet-0 cabinet-1 cabinet-2])
+    ensure
+      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
+    end
   end
 end

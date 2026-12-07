@@ -7,7 +7,13 @@ class Integrations::Medelement::ContactResolverService
     '2' => 'male'
   }.freeze
 
-  attr_accessor :prefetched_indexed_patients
+  PrefetchMissError = Class.new(StandardError)
+
+  def set_prefetch_state(patients: nil, indexed: nil, forbid_http: false)
+    @prefetched_patients = patients
+    @prefetched_indexed_patients = indexed
+    @forbid_http = forbid_http
+  end
 
   def initialize(account:, client:, conflict_tracker: nil, organization_id: nil, hook: nil)
     @account = account
@@ -37,6 +43,16 @@ class Integrations::Medelement::ContactResolverService
 
   def fresh_contact?(contact)
     fresh?(contact)
+  end
+
+  def prefetch_patient_bundle(patient_code, force_fetch: false)
+    return {} if (code = patient_code.to_s.presence).blank? || tombstoned_patient?(patient_code: code)
+    return {} if !force_fetch && fresh?(existing = find_by_patient_code(code))
+
+    patients = { code => prefetch_remote_patient(code) }
+    indexed = {}
+    patients[code].present? ? indexed[code] = prefetch_indexed_patient(code) : prefetch_deleted_fallbacks(existing, code, patients, indexed)
+    { patients: patients, indexed_patients: indexed }
   end
 
   def sync_patient_payload!(patient, preferred_contact:)
@@ -275,12 +291,51 @@ class Integrations::Medelement::ContactResolverService
   end
 
   def fetch_or_resolve_patient(patient_code, existing_contact, prefetched_patient)
-    return [prefetched_patient, patient_code, existing_contact] unless prefetched_patient == :not_prefetched
-
-    patient = client.get_patient(patient_code: patient_code)
+    patient = prefetched_patient == :not_prefetched ? fetch_patient_card(patient_code) : prefetched_patient
     return [patient, patient_code, existing_contact] if patient.present? || existing_contact.blank?
 
     resolve_deleted_provider_patient(existing_contact, patient_code)
+  end
+
+  def fetch_patient_card(patient_code)
+    key = patient_code.to_s
+    return @prefetched_patients[key] if @prefetched_patients&.key?(key)
+    raise PrefetchMissError if @forbid_http
+
+    client.get_patient(patient_code: patient_code)
+  end
+
+  def prefetch_indexed_patient(code)
+    Integrations::Medelement::DbConnection.release_idle!
+    client.search_patients_by_codes(patient_codes: [code])
+  rescue Integrations::Medelement::Client::ApiError => e
+    e
+  end
+
+  def prefetch_deleted_fallbacks(contact, dead_code, patients, indexed)
+    return unless contact
+
+    live = (Array(contact.custom_attributes.to_h['medelement_merged_patient_codes']).map(&:to_s) - [dead_code]).find do |code|
+      (patients[code] = prefetch_remote_patient(code)).present?
+    end
+    return indexed[live] = prefetch_indexed_patient(live) if live
+
+    prefetch_duplicate_survivors(contact, dead_code, patients)
+  end
+
+  def prefetch_duplicate_survivors(contact, dead_code, patients)
+    return unless contact.custom_attributes.to_h['medelement_patient_code'].to_s == dead_code
+
+    account.contacts.where(id: duplicate_candidate_ids_for(contact)).find_each do |cand|
+      code = cand.custom_attributes.to_h['medelement_patient_code'].to_s.presence
+      next if code.blank? || code == dead_code || !Contacts::PatientIdentityMergeGuard.same_person_cards?(cand, contact)
+      break if (patients[code] = prefetch_remote_patient(code)).present?
+    end
+  end
+
+  def prefetch_remote_patient(code)
+    Integrations::Medelement::DbConnection.release_idle!
+    client.get_patient(patient_code: code)
   end
 
   def resolve_deleted_provider_patient(contact, dead_code)
@@ -294,7 +349,7 @@ class Integrations::Medelement::ContactResolverService
   def fetch_fallback_merged_patient(contact, dead_code)
     merged_codes = Array(contact.custom_attributes.to_h['medelement_merged_patient_codes']).map(&:to_s) - [dead_code.to_s]
     merged_codes.each do |candidate_code|
-      patient = client.get_patient(patient_code: candidate_code)
+      patient = fetch_patient_card(candidate_code)
       next if patient.blank?
 
       promote_merged_patient_code!(contact, alive_code: candidate_code, dead_code: dead_code)
@@ -335,7 +390,7 @@ class Integrations::Medelement::ContactResolverService
       next false if code.blank? || code == contact.custom_attributes.to_h['medelement_patient_code'].to_s
       next false unless Contacts::PatientIdentityMergeGuard.same_person_cards?(candidate, contact)
 
-      client.get_patient(patient_code: code).present?
+      fetch_patient_card(code).present?
     end
   end
 
@@ -371,7 +426,8 @@ class Integrations::Medelement::ContactResolverService
       client: client,
       conflict_tracker: conflict_tracker,
       organization_id: organization_id,
-      prefetched_indexed_patients: @prefetched_indexed_patients
+      prefetched_indexed_patients: @prefetched_indexed_patients,
+      forbid_http: @forbid_http
     ).conflict?(patient_code: patient_code, direct_patient: direct_patient, contact: contact)
   end
 

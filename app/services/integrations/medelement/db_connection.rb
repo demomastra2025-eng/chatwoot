@@ -23,11 +23,20 @@ class Integrations::Medelement::DbConnection
       nil
     end
 
+    def discard_connection!(connection)
+      return unless connection
+
+      connection.disconnect!
+      pool = ActiveRecord::Base.connection_pool
+      pool.remove(connection) if pool.respond_to?(:remove) && open_transactions_zero?(pool)
+    rescue StandardError
+      nil
+    end
+
     def with_retry(connection_attempts: 2, deadlock_attempts: 3, sleeper: nil)
       return yield unless retryable_state?
 
-      conn_tries = 0
-      deadlock_tries = 0
+      conn_tries = deadlock_tries = 0
       begin
         yield
       rescue ActiveRecord::Deadlocked
@@ -59,6 +68,7 @@ class Integrations::Medelement::DbConnection
     def pinned_depth = Thread.current[PINNED_DEPTH_KEY].to_i
     def retryable_state? = !connection_pinned? && open_transactions_zero?
     def scoped_lease?(pool) = pool.respond_to?(:connection_lease, true) && pool.send(:connection_lease).sticky == false
+    def sleep_jitter(sleeper) = (sleeper || Kernel.method(:sleep)).call(Kernel.rand(DEADLOCK_JITTER_RANGE))
 
     def open_transactions_zero?(pool = ActiveRecord::Base.connection_pool)
       !defined?(ActiveRecord::Base) || !pool.active_connection? || pool.active_connection.open_transactions.zero?
@@ -67,14 +77,8 @@ class Integrations::Medelement::DbConnection
     end
 
     def connection_lost?(error)
-      error.is_a?(ActiveRecord::ConnectionNotEstablished) ||
-        (defined?(PG::ConnectionBad) && error.cause.is_a?(PG::ConnectionBad)) ||
+      error.is_a?(ActiveRecord::ConnectionNotEstablished) || (defined?(PG::ConnectionBad) && error.cause.is_a?(PG::ConnectionBad)) ||
         CONNECTION_ERROR_PATTERN.match?(error.message.to_s)
-    end
-
-    def sleep_jitter(sleeper)
-      delay = Kernel.rand(DEADLOCK_JITTER_RANGE)
-      sleeper ? sleeper.call(delay) : Kernel.sleep(delay)
     end
   end
 end

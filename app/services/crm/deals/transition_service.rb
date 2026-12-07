@@ -23,7 +23,7 @@ class Crm::Deals::TransitionService < Crm::BaseWriteService
   def perform
     provision_task_catalogs! if closing_command? && !@catalogs_provisioned
     prepare_transition!
-    saved_deal = ApplicationRecord.transaction { persist_transition! }
+    saved_deal = Crm::Deals::StageTransition.with_locked_deal(account, deal, @target_stage.id) { persist_transition! }
     publish_transition(saved_deal) if @realtime_event_name.present?
     saved_deal
   end
@@ -49,7 +49,6 @@ class Crm::Deals::TransitionService < Crm::BaseWriteService
   end
 
   def persist_transition!
-    Crm::Deals::StageTransition.lock_deal_with_stages!(account, deal, @target_stage.id)
     idempotent_deal = find_idempotent_deal(@command_fingerprint)
     return idempotent_deal if idempotent_deal
 

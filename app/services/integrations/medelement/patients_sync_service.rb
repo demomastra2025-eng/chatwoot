@@ -9,19 +9,20 @@ class Integrations::Medelement::PatientsSyncService
     )
   end
 
+  delegate :prefetch_patient_bundle, to: :resolver
+
   def sync_patient_codes(patient_codes, prefetched_patients: {}, prefetched_indexed_patients: {}, preloaded_contacts: nil, **options)
     codes = Array(patient_codes).filter_map { |code| code.to_s.presence }.uniq
     return {} if codes.empty?
 
     contacts_by_code = preloaded_contacts || preload_contacts_by_patient_code(codes)
     forced_codes = forced_refresh_codes(options[:force_refresh_codes])
-    resolver.prefetched_indexed_patients = prefetched_indexed_patients.presence
-    codes.each_with_object({}) do |patient_code, result|
-      sync_options = patient_sync_options(patient_code, contacts_by_code[patient_code], prefetched_patients, options, forced_codes)
-      result[patient_code] = resolver.sync_patient!(patient_code, **sync_options)
+    with_resolver_prefetch(prefetched_patients, prefetched_indexed_patients, options[:forbid_http] == true) do
+      codes.each_with_object({}) do |patient_code, result|
+        sync_options = patient_sync_options(patient_code, contacts_by_code[patient_code], prefetched_patients, options, forced_codes)
+        result[patient_code] = resolver.sync_patient!(patient_code, **sync_options)
+      end
     end
-  ensure
-    resolver.prefetched_indexed_patients = nil
   end
 
   def preload_contacts_by_patient_code(codes)
@@ -39,6 +40,13 @@ class Integrations::Medelement::PatientsSyncService
   private
 
   attr_reader :account, :resolver
+
+  def with_resolver_prefetch(patients, indexed, forbid_http)
+    resolver.set_prefetch_state(patients: patients.presence, indexed: indexed.presence, forbid_http: forbid_http)
+    yield
+  ensure
+    resolver.set_prefetch_state
+  end
 
   def forced_refresh_codes(codes)
     Array(codes).filter_map { |code| code.to_s.presence }.to_set

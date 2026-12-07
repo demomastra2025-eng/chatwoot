@@ -33,6 +33,24 @@ class Integrations::Medelement::ReceptionsSyncService
   CONFLICT_PATIENT_REFRESH_WINDOW = 15.minutes
   MAX_CONFLICT_PATIENT_REFRESHES_PER_RUN = 20
 
+  def self.allowed_cabinets_map(account)
+    cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD
+    account.scheduling_resources.available_for_scheduling.where("custom_attributes ->> 'medelement_specialist_code' IS NOT NULL")
+           .each_with_object({}) do |res, map|
+      attrs = res.custom_attributes.to_h
+      next if stale_binding_time?(attrs[PROVIDER_LAST_SEEN_AT_KEY], cutoff)
+
+      map[attrs['medelement_specialist_code'].to_s] =
+        Array(attrs['medelement_cabinets']).filter_map { |c| Integrations::Medelement::CabinetAttributes.code(c)&.to_s }.uniq.sort.join(',')
+    end
+  end
+
+  def self.stale_binding_time?(value, cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD)
+    value.present? && Time.iso8601(value.to_s) < cutoff
+  rescue ArgumentError
+    true
+  end
+
   def initialize(account:, client:, configuration:, **options)
     @account = account
     @client = client
@@ -112,51 +130,32 @@ class Integrations::Medelement::ReceptionsSyncService
     resource, cabinet_code = delta_scope!(detail, appointment, entry_cabinet_code)
     reception = delta_reception(detail, cabinet_code)
     @appointment_snapshot_versions = snapshot_version[:exists] ? { external_ref => snapshot_version[:updated_at] } : {}
-    apply_delta_reception!(reception, resource, prefetch_delta_patients(reception))
+    apply_delta_reception!(reception, resource)
   end
 
   def apply_delta_removal!(appointment, snapshot_version)
     with_delta_write_guard { with_reception_write { reconcile_reported_removal(appointment, snapshot_version: snapshot_version) } }
   end
 
-  def apply_delta_reception!(reception, resource, prefetched)
-    with_delta_write_guard do
-      contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')],
-                                 prefetched_patients: prefetched[:patients] || {},
-                                 prefetched_indexed_patients: prefetched[:indexed_patients] || {})
-      with_reception_write { sync_reception(reception, resource, contacts) }
+  def apply_delta_reception!(reception, resource)
+    attempts = 0
+    loop do
+      prefetched = prefetch_delta_patients(reception, force_fetch: attempts.positive?)
+      return with_delta_write_guard do
+        contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched: prefetched, forbid_http: @write_guard.present?)
+        with_reception_write { sync_reception(reception, resource, contacts) }
+      end
+    rescue Integrations::Medelement::ContactResolverService::PrefetchMissError
+      raise if (attempts += 1) >= 2
     end
   end
 
   def with_delta_write_guard(&) = @write_guard ? @write_guard.synchronize(&) : yield
 
-  def prefetch_delta_patients(reception)
-    code = delta_prefetch_patient_code(reception)
-    return {} unless code
+  def prefetch_delta_patients(reception, force_fetch: false)
+    return {} unless @write_guard && configuration.sync_patients? && (code = reception['PATIENT_CODE'].to_s.presence)
 
-    Integrations::Medelement::DbConnection.release_idle!
-    patient = client.get_patient(patient_code: code)
-    { patients: { code => patient }, indexed_patients: prefetch_indexed_patient(code, patient) }
-  end
-
-  def prefetch_indexed_patient(code, patient)
-    return {} if patient.blank?
-
-    Integrations::Medelement::DbConnection.release_idle!
-    { code => client.search_patients_by_codes(patient_codes: [code]) }
-  rescue Integrations::Medelement::Client::ApiError => e
-    { code => e }
-  end
-
-  def delta_prefetch_patient_code(reception)
-    return unless @write_guard && configuration.sync_patients?
-
-    code = reception['PATIENT_CODE'].to_s.presence
-    return unless code && !Compliance::DeletedSubjectTombstone.blocked_medelement_patient?(account_id: account.id, patient_code: code)
-
-    patients_sync = build_patients_sync_service
-    preloaded = patients_sync.preload_contacts_by_patient_code([code])
-    code unless patients_sync.stale_patient_codes([code], preloaded).empty? && conflict_refresh_patient_codes([reception]).empty?
+    build_patients_sync_service.prefetch_patient_bundle(code, force_fetch: force_fetch || conflict_refresh_patient_codes([reception]).include?(code))
   end
 
   def with_reception_write(&)
@@ -498,9 +497,8 @@ class Integrations::Medelement::ReceptionsSyncService
   def audit_full_sweep_result!
     return unless @hook
 
-    Integrations::Medelement::DbConnection.with_retry do
-      Integrations::Medelement::DeltaMissAudit.new(hook: @hook).record_full_sweep_result!
-    end
+    audit = Integrations::Medelement::DeltaMissAudit.new(hook: @hook)
+    Integrations::Medelement::DbConnection.with_retry { audit.record_full_sweep_result! }
   rescue ActiveRecord::ActiveRecordError => e
     raise Integrations::Medelement::DeltaMissAudit::AuditUnavailableError, 'Medelement delta miss audit failed', cause: e
   end
@@ -515,7 +513,8 @@ class Integrations::Medelement::ReceptionsSyncService
       reception_code: reception['RECEPTION_CODE'].to_s,
       change_marker: Integrations::Medelement::ReceptionChangeMarker.call(reception, time_zone: configuration.time_zone),
       kind: appointment.previous_changes.key?('id') ? 'created' : 'changed',
-      changed_fields: changed_fields, full_sweep_run: @sync_run
+      changed_fields: changed_fields, full_sweep_run: @sync_run,
+      provider_updated_at: Integrations::Medelement::ReceptionChangeMarker.provider_updated_at(reception, time_zone: configuration.time_zone)
     )
     Integrations::Medelement::ScheduleChangeTracker.new(hook: @hook).mark_reception!(reception)
   rescue ActiveRecord::ActiveRecordError => e
@@ -580,15 +579,7 @@ class Integrations::Medelement::ReceptionsSyncService
     end
   end
 
-  def stale_provider_binding?(resource)
-    value = resource.custom_attributes[PROVIDER_LAST_SEEN_AT_KEY].to_s
-    return false if value.blank?
-
-    last_seen_at = Time.iso8601(value)
-    last_seen_at < Time.current - PROVIDER_BINDING_GRACE_PERIOD
-  rescue ArgumentError
-    true
-  end
+  def stale_provider_binding?(resource) = self.class.stale_binding_time?(resource.custom_attributes[PROVIDER_LAST_SEEN_AT_KEY])
 
   def skip_stale_provider_bindings!(resource)
     specialist_code = resource.custom_attributes['medelement_specialist_code']
@@ -843,18 +834,16 @@ class Integrations::Medelement::ReceptionsSyncService
     )
   end
 
-  def synced_contacts(snapshot, prefetched_patients: {}, prefetched_indexed_patients: {})
+  def synced_contacts(snapshot, prefetched: {}, forbid_http: false)
     return {} unless configuration.sync_patients?
 
     patients_sync = build_patients_sync_service
-    fetched_codes = reception_patient_codes(snapshot)
     force_refresh_codes = conflict_refresh_patient_codes(snapshot)
-    codes = (fetched_codes + force_refresh_codes).uniq
+    codes = (reception_patient_codes(snapshot) + force_refresh_codes).uniq
     return {} if codes.empty?
 
-    options = force_refresh_codes.any? ? { force_refresh_codes: force_refresh_codes } : {}
-    options[:prefetched_patients] = prefetched_patients if prefetched_patients.present?
-    options[:prefetched_indexed_patients] = prefetched_indexed_patients if prefetched_indexed_patients.present?
+    options = { force_refresh_codes: force_refresh_codes.presence, prefetched_patients: prefetched[:patients].presence,
+                prefetched_indexed_patients: prefetched[:indexed_patients].presence, forbid_http: (true if forbid_http) }.compact
     patients_sync.sync_patient_codes(codes, **options)
   end
 

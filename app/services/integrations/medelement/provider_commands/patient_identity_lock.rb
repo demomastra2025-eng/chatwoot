@@ -17,21 +17,12 @@ class Integrations::Medelement::ProviderCommands::PatientIdentityLock
     def release_local(key)
       local_locks_guard.synchronize do
         current = local_locks.fetch(key)
-        if current.users == 1
-          local_locks.delete(key)
-        else
-          local_locks[key] = current.with(users: current.users - 1)
-        end
+        current.users == 1 ? local_locks.delete(key) : local_locks[key] = current.with(users: current.users - 1)
       end
     end
 
-    def local_locks
-      @local_locks ||= {}
-    end
-
-    def local_locks_guard
-      @local_locks_guard ||= Mutex.new
-    end
+    def local_locks = @local_locks ||= {}
+    def local_locks_guard = @local_locks_guard ||= Mutex.new
   end
 
   def initialize(account_id:, iin:)
@@ -40,17 +31,10 @@ class Integrations::Medelement::ProviderCommands::PatientIdentityLock
     raise ArgumentError, 'valid IIN is required for patient identity lock' unless Scheduling::IinValidator.valid?(@iin)
   end
 
-  def synchronize
+  def synchronize(&)
     self.class.synchronize_local(lock_key) do
       Integrations::Medelement::DbConnection.with_pinned_connection do
-        ActiveRecord::Base.connection_pool.with_connection do |connection|
-          acquired = false
-          connection.execute("SELECT pg_advisory_lock(#{connection.quote(lock_key)})")
-          acquired = true
-          yield
-        ensure
-          connection.execute("SELECT pg_advisory_unlock(#{connection.quote(lock_key)})") if acquired
-        end
+        ActiveRecord::Base.connection_pool.with_connection { |conn| with_advisory_lock(conn, &) }
       end
     end
   end
@@ -59,7 +43,23 @@ class Integrations::Medelement::ProviderCommands::PatientIdentityLock
 
   attr_reader :account_id, :iin
 
-  def lock_key
-    @lock_key ||= Digest::SHA256.digest("medelement-patient-identity:#{account_id}:#{iin}").unpack1('q>')
+  def with_advisory_lock(connection)
+    acquired = yielded = false
+    connection.execute("SELECT pg_advisory_lock(#{connection.quote(lock_key)})")
+    acquired = true
+    result = yield
+    yielded = true
+    result
+  ensure
+    release_advisory_lock(connection, raise_on_error: yielded) if acquired
   end
+
+  def release_advisory_lock(connection, raise_on_error:)
+    connection.execute("SELECT pg_advisory_unlock(#{connection.quote(lock_key)})")
+  rescue StandardError
+    Integrations::Medelement::DbConnection.discard_connection!(connection)
+    raise if raise_on_error
+  end
+
+  def lock_key = @lock_key ||= Digest::SHA256.digest("medelement-patient-identity:#{account_id}:#{iin}").unpack1('q>')
 end

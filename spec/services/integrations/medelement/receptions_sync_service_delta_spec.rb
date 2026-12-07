@@ -238,4 +238,135 @@ RSpec.describe Integrations::Medelement::ReceptionsSyncService do
 
     expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook)).to be_empty
   end
+
+  describe 'delta patient prefetch isolation and merged fallback (QA R2 M4)' do
+    it 'never fires patient HTTP inside write_guard when a contact goes stale after prefetch (QA R2 M4a)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => true))
+      allow(Integrations::Medelement::AppointmentImporterService).to receive(:new).and_call_original
+      contact = create(:contact, account: account, name: 'Test Patient',
+                                 custom_attributes: {
+                                   'medelement_patient_code' => 'patient-1',
+                                   'medelement_last_synced_at' => 1.hour.ago.iso8601
+                                 })
+      detail = {
+        'RECEPTION_CODE' => 'rx-m4a', 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-1', 'COMPANY_CABINET_CODE' => 'cabinet-1',
+        'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'ACTIVE' => '1', 'REMOVED' => '0', 'SERVICES' => []
+      }
+      base_tx = ActiveRecord::Base.connection.open_transactions
+      http_tx_depths = []
+      guard_calls = 0
+
+      allow(client).to receive(:get_patient).with(patient_code: 'patient-1') do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        { 'PROFILE_CODE' => 'patient-1', 'SURNAME' => 'Test', 'NAME' => 'Patient', 'COMPANY_CODE' => configuration.organization_id }
+      end
+      allow(client).to receive(:search_patients_by_codes).with(patient_codes: ['patient-1']) do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        [{ 'PROFILE_CODE' => 'patient-1', 'SURNAME' => 'Test', 'NAME' => 'Patient' }]
+      end
+
+      guard = instance_double(Integrations::Medelement::DeltaPollGuard)
+      allow(guard).to receive(:synchronize) do |&blk|
+        guard_calls += 1
+        ActiveRecord::Base.transaction(requires_new: true) do
+          stale_attrs = contact.custom_attributes.merge('medelement_last_synced_at' => 48.hours.ago.iso8601)
+          contact.update!(custom_attributes: stale_attrs) if guard_calls == 1
+          blk.call(hook)
+        end
+      end
+
+      service = described_class.new(account: account, client: client, configuration: configuration, write_guard: guard)
+      service.import_reported_reception!(detail)
+
+      expect(guard_calls).to eq(2)
+      expect(http_tx_depths).to all(eq(base_tx))
+      expect(http_tx_depths.size).to eq(2)
+    end
+
+    it 'resolves surviving merged patient code when deleted code returns blank card, with zero HTTP under lock (QA R2 M4b)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => true))
+      allow(Integrations::Medelement::AppointmentImporterService).to receive(:new).and_call_original
+      contact = create(:contact, account: account, name: 'Merged Patient',
+                                 custom_attributes: {
+                                   'medelement_patient_code' => 'dead-1',
+                                   'medelement_merged_patient_codes' => %w[dead-1 alive-2],
+                                   'medelement_last_synced_at' => 48.hours.ago.iso8601
+                                 })
+      detail = {
+        'RECEPTION_CODE' => 'rx-m4b', 'PROFILE_CODE' => 'dead-1', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-1', 'COMPANY_CABINET_CODE' => 'cabinet-1',
+        'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'ACTIVE' => '1', 'REMOVED' => '0', 'SERVICES' => []
+      }
+      base_tx = ActiveRecord::Base.connection.open_transactions
+      http_tx_depths = []
+
+      allow(client).to receive(:get_patient).with(patient_code: 'dead-1') do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        {}
+      end
+      allow(client).to receive(:get_patient).with(patient_code: 'alive-2') do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        { 'PROFILE_CODE' => 'alive-2', 'SURNAME' => 'Merged', 'NAME' => 'Patient', 'COMPANY_CODE' => configuration.organization_id }
+      end
+      allow(client).to receive(:search_patients_by_codes).with(patient_codes: ['alive-2']) do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        [{ 'PROFILE_CODE' => 'alive-2', 'SURNAME' => 'Merged', 'NAME' => 'Patient' }]
+      end
+
+      guard = instance_double(Integrations::Medelement::DeltaPollGuard)
+      allow(guard).to receive(:synchronize) do |&blk|
+        ActiveRecord::Base.transaction(requires_new: true) { blk.call(hook) }
+      end
+
+      service = described_class.new(account: account, client: client, configuration: configuration, write_guard: guard)
+      service.import_reported_reception!(detail)
+
+      expect(http_tx_depths).to all(eq(base_tx))
+      expect(contact.reload.custom_attributes['medelement_patient_code']).to eq('alive-2')
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-m4b').contact_id).to eq(contact.id)
+    end
+  end
+
+  describe 'full-sweep backoff retry idempotency on PG disconnect (QA R2 M5)' do
+    self.use_transactional_tests = false
+
+    it 'reuses the computed 240s interval instead of doubling to 480s when PG disconnects during schedule sync' do
+      acc = create(:account).tap { |record| record.enable_features!('scheduling') }
+      hk = create(:integrations_hook, :medelement, account: acc)
+      hk.update!(settings: hk.settings.merge('incremental_receptions_enabled' => true))
+      Integrations::Medelement::SyncCursor.create!(
+        hook: hk, name: 'receptions_delta', value: 1.minute.ago, last_poll_at: 1.minute.ago, last_success_at: 1.minute.ago
+      )
+      backoff = Integrations::Medelement::SyncCursor.create!(
+        hook: hk, name: Integrations::Medelement::Configuration::FULL_SWEEP_BACKOFF_CURSOR_NAME, current_interval_seconds: 120
+      )
+
+      sync_calls = 0
+      cron_service = instance_double(Integrations::Medelement::CronScheduleService)
+      allow(Integrations::Medelement::CronScheduleService).to receive(:new).with(hook: hk).and_return(cron_service)
+      allow(cron_service).to receive(:sync!) do
+        sync_calls += 1
+        if sync_calls == 1
+          pid = ActiveRecord::Base.connection.select_value('SELECT pg_backend_pid()').to_i
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection { |c| c.execute("SELECT pg_terminate_backend(#{pid})") }
+          end.join
+          ActiveRecord::Base.connection.select_value('SELECT 1')
+        end
+        true
+      end
+
+      service = described_class.new(
+        account: acc, client: instance_double(Integrations::Medelement::Client),
+        configuration: Integrations::Medelement::Configuration.new(hook: hk), hook: hk
+      )
+      service.send(:audit_full_sweep_result!)
+
+      expect(sync_calls).to eq(2)
+      expect(backoff.reload.current_interval_seconds).to eq(240)
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+  end
 end

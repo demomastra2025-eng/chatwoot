@@ -12,7 +12,7 @@ class Integrations::Medelement::DeltaMissAudit
     @configuration = Integrations::Medelement::Configuration.new(hook: hook)
   end
 
-  def record_change!(reception_code:, change_marker:, kind:, changed_fields:, full_sweep_run: nil)
+  def record_change!(reception_code:, change_marker:, kind:, changed_fields:, **meta)
     return unless configuration.incremental_receptions_enabled?
 
     changed_fields -= TECHNICAL_CHANGE_FIELDS
@@ -20,14 +20,14 @@ class Integrations::Medelement::DeltaMissAudit
 
     cursor = cursor_scope.first
     return unless cursor&.last_success_at
-    return if seen_scope.exists?(reception_code: reception_code, change_marker: change_marker)
+    return if seen_latest?(reception_code, change_marker, since: meta[:provider_updated_at])
 
     now = Time.current
     Integrations::Medelement::DeltaMissCandidate.create_or_find_by!(
       hook: hook, reception_code: reception_code, kind: kind, change_marker: change_marker
     ) do |candidate|
       candidate.detected_at = now
-      candidate.full_sweep_run = full_sweep_run
+      candidate.full_sweep_run = meta[:full_sweep_run]
       candidate.changed_fields = changed_fields.sort
       candidate.delta_cursor_age_seconds = (now - cursor.value).to_i if cursor.value
     end
@@ -72,9 +72,11 @@ class Integrations::Medelement::DeltaMissAudit
 
     previous = cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS
     cursor.update!(current_interval_seconds: DEFAULT_SWEEP_SECONDS, last_poll_at: Time.current)
-    return if previous == DEFAULT_SWEEP_SECONDS
+    return if previous == DEFAULT_SWEEP_SECONDS && !@pending_schedule_sync
 
+    @pending_schedule_sync = true
     sync_cron_schedule!
+    @pending_schedule_sync = false
     Rails.logger.warn(
       "[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} reset_to_seconds=#{DEFAULT_SWEEP_SECONDS} reason=#{reason}"
     )
@@ -88,20 +90,14 @@ class Integrations::Medelement::DeltaMissAudit
 
   attr_reader :hook, :configuration
 
-  def cursor_scope
-    Integrations::Medelement::SyncCursor.where(hook_id: hook.id, name: 'receptions_delta')
-  end
+  def cursor_scope = Integrations::Medelement::SyncCursor.where(hook_id: hook.id, name: 'receptions_delta')
+  def candidates = Integrations::Medelement::DeltaMissCandidate.where(hook_id: hook.id)
+  def seen_scope = Integrations::Medelement::DeltaSeenReception.where(hook_id: hook.id)
+  def candidate_missed?(candidate) = !seen_latest?(candidate.reception_code, candidate.change_marker, since: candidate.detected_at)
 
-  def candidates
-    Integrations::Medelement::DeltaMissCandidate.where(hook_id: hook.id)
-  end
-
-  def seen_scope
-    Integrations::Medelement::DeltaSeenReception.where(hook_id: hook.id)
-  end
-
-  def candidate_missed?(candidate)
-    !seen_scope.exists?(reception_code: candidate.reception_code, change_marker: candidate.change_marker)
+  def seen_latest?(reception_code, change_marker, since: nil)
+    latest = Integrations::Medelement::DeltaSeenReception.latest_for(hook.id, reception_code)
+    latest&.change_marker == change_marker && (since.nil? || latest.processed_at >= since)
   end
 
   def candidates_after_delta_opportunity(poll_completed_at)
@@ -115,13 +111,8 @@ class Integrations::Medelement::DeltaMissAudit
     candidates.where('detected_at <= ?', covered_at)
   end
 
-  def technical_only_change?(candidate)
-    technical_only_change_fields?(candidate.kind, candidate.changed_fields - TECHNICAL_CHANGE_FIELDS)
-  end
-
-  def technical_only_change_fields?(kind, fields)
-    kind == 'changed' && fields.empty?
-  end
+  def technical_only_change?(candidate) = technical_only_change_fields?(candidate.kind, candidate.changed_fields - TECHNICAL_CHANGE_FIELDS)
+  def technical_only_change_fields?(kind, fields) = kind == 'changed' && fields.empty?
 
   def delta_cursor_healthy?(now = Time.current)
     cursor = cursor_scope.first
@@ -139,28 +130,23 @@ class Integrations::Medelement::DeltaMissAudit
     DELTA_HEALTH_MAX_AGE
   end
 
-  def delta_healthy_for_step_up?
-    delta_cursor_healthy? && candidates.none?
-  end
+  def delta_healthy_for_step_up? = delta_cursor_healthy? && candidates.none?
+  def next_step_minutes(current_minutes) = STEPS_MINUTES.find { |step| step > current_minutes } || STEPS_MINUTES.last
+  def sync_cron_schedule! = Integrations::Medelement::CronScheduleService.new(hook: hook).sync!
 
   def step_up_full_sweep_backoff!
     now = Time.current
     cursor = Integrations::Medelement::SyncCursor.find_or_initialize_by(hook: hook, name: BACKOFF_CURSOR_NAME)
     previous = cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS
-    next_seconds = next_step_minutes(previous / 60) * 60
-    cursor.update!(current_interval_seconds: next_seconds, value: now, last_poll_at: now, last_success_at: now)
-    return if previous == next_seconds
+    @stepped_up_seconds ||= next_step_minutes(previous / 60) * 60
+    cursor.update!(current_interval_seconds: @stepped_up_seconds, value: now, last_poll_at: now, last_success_at: now)
+    return (@stepped_up_seconds = nil) if previous == @stepped_up_seconds && !@pending_schedule_sync
 
+    @pending_schedule_sync = true
     sync_cron_schedule!
-    Rails.logger.info("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} stepped_up_seconds=#{next_seconds}")
-  end
-
-  def next_step_minutes(current_minutes)
-    STEPS_MINUTES.find { |step| step > current_minutes } || STEPS_MINUTES.last
-  end
-
-  def sync_cron_schedule!
-    Integrations::Medelement::CronScheduleService.new(hook: hook).sync!
+    stepped = @stepped_up_seconds
+    @stepped_up_seconds = @pending_schedule_sync = nil
+    Rails.logger.info("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} stepped_up_seconds=#{stepped}")
   end
 
   def poll_error_code(error)
