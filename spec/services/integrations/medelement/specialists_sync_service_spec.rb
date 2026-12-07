@@ -486,4 +486,51 @@ RSpec.describe Integrations::Medelement::SpecialistsSyncService do
       )
     )
   end
+
+  it 'bounds specialist DB writes by the shared near deadline and preserves outer timeouts on abort and success' do
+    conn = Scheduling::Resource.connection
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    conn.execute("SET LOCAL statement_timeout = '2600ms'")
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    allow(client).to receive(:specialists) do
+      elapsed += 6.0
+      [{ 'specialistCode' => '27492901726817790', 'userName' => 'Сералиева Гульшат', 'isSchedulePublished' => 1 }]
+    end
+
+    existing = create(
+      :scheduling_resource,
+      account: account,
+      name: 'Сералиева Гульшат',
+      custom_attributes: { 'medelement_specialist_code' => '27492901726817790', 'medelement_last_seen_at' => 4.hours.ago.iso8601 }
+    )
+    observed_timeouts = nil
+    allow(account.scheduling_resources).to receive(:find_by).and_wrap_original do |orig, *args, **kwargs|
+      record = orig.call(*args, **kwargs)
+      if record&.id == existing.id
+        allow(record).to receive(:save!) do
+          observed_timeouts = [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]
+          raise ActiveRecord::LockWaitTimeout, 'PG::LockNotAvailable: ERROR: canceling statement due to lock timeout'
+        end
+      end
+      record
+    end
+
+    expect do
+      Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+        described_class.new(account: account, client: client, configuration: configuration).perform
+      end
+    end.to raise_error(Integrations::Medelement::RequestDeadline::ExceededError)
+
+    expect(observed_timeouts).to eq(%w[7s 7s])
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+
+    allow(account.scheduling_resources).to receive(:find_by).and_call_original
+    elapsed = 0.0
+    result = Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+      described_class.new(account: account, client: client, configuration: configuration).perform
+    end
+    expect(result).to include(imported_count: 1)
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+  end
 end

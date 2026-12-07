@@ -24,9 +24,12 @@ class Integrations::Medelement::SyncCoordinatorService
   attr_reader :client, :configuration, :conflict_tracker, :hook, :sync_run
 
   def selected_phases(phases)
-    return Integrations::Medelement::SyncRun::PHASES if phases.nil?
+    list = phases.nil? ? Integrations::Medelement::SyncRun::PHASES : Array(phases)
+    s_idx = list.index('specialists')
+    t_idx = list.index('schedules')
+    return list unless s_idx && t_idx && s_idx < t_idx && cached_medelement_specialists?
 
-    Array(phases)
+    list.dup.tap { |ordered| ordered[s_idx], ordered[t_idx] = ordered[t_idx], ordered[s_idx] }
   end
 
   def run_phase(phase)
@@ -65,21 +68,23 @@ class Integrations::Medelement::SyncCoordinatorService
     return :disabled unless configuration.sync_specialists?
 
     service = Integrations::Medelement::SpecialistsSyncService.new(
-      account: hook.account,
-      client: client,
-      configuration: configuration,
-      **tracking_options
+      account: hook.account, client: client, configuration: configuration, **tracking_options
     )
     result = service.perform
     @observed_specialist_codes = service.returned_codes
     result
+  rescue Integrations::Medelement::RequestDeadline::ExceededError, Integrations::Medelement::Client::ApiError => e
+    raise if e.is_a?(Integrations::Medelement::Client::ApiError) && !Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.db_expired?
+
+    SkippedPhase.new('deadline_exceeded', 1)
   end
 
   def sync_schedules
     return :disabled unless configuration.sync_specialists?
 
+    options = @observed_specialist_codes.empty? ? { last_seen_max_age: Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE } : {}
     Integrations::Medelement::SchedulesSyncService.new(
-      hook: hook, client: client, configuration: configuration
+      hook: hook, client: client, configuration: configuration, **options
     ).perform
   end
 
@@ -126,6 +131,20 @@ class Integrations::Medelement::SyncCoordinatorService
 
   def receptions_window_mode
     Integrations::Medelement::ReceptionsWindowSelector.new(hook: hook, sync_run: sync_run).call
+  end
+
+  def cached_medelement_specialists?
+    cutoff = Time.current - Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE
+    hook.account.scheduling_resources.available_for_scheduling
+        .where("NULLIF(custom_attributes ->> ?, '') IS NOT NULL", Integrations::Medelement::SpecialistsSyncService::SPECIALIST_CODE_KEY)
+        .pluck(Arel.sql("custom_attributes ->> '#{Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY}'"))
+        .any? { |value| recent_specialist_timestamp?(value, cutoff) }
+  end
+
+  def recent_specialist_timestamp?(value, cutoff)
+    value.present? && Time.iso8601(value) >= cutoff
+  rescue ArgumentError, TypeError
+    false
   end
 
   def tracking_options

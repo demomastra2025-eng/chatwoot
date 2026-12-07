@@ -17,6 +17,8 @@ class Integrations::Medelement::SpecialistsSyncService
   end
 
   def perform
+    @deadline = Integrations::Medelement::RequestRetryPolicy.current_near_deadline
+    @deadline&.remaining_db_ms!
     rows = specialists || Integrations::Medelement::SpecialistsSnapshotService.new(client: client).perform
     normalized_rows = Array(rows).map { |payload| normalized_payload(payload) }
     if normalized_rows.empty?
@@ -24,13 +26,14 @@ class Integrations::Medelement::SpecialistsSyncService
             'Medelement specialists snapshot is empty'
     end
 
-    @cabinet_resolver = Integrations::Medelement::CabinetSnapshotResolver.new(
-      account: account,
-      source_cabinets: source_cabinets,
-      specialist_rows: normalized_rows,
-      conflict_tracker: conflict_tracker
-    )
+    @cabinet_resolver = Integrations::Medelement::RequestDeadline.with_db_transaction(Scheduling::Resource, @deadline) do
+      Integrations::Medelement::CabinetSnapshotResolver.new(
+        account: account, source_cabinets: source_cabinets, specialist_rows: normalized_rows, conflict_tracker: conflict_tracker
+      )
+    end
     sync_inventory(normalized_rows)
+  ensure
+    @deadline = nil
   end
 
   private
@@ -42,15 +45,17 @@ class Integrations::Medelement::SpecialistsSyncService
     provider_codes = normalized_rows.filter_map { |payload| payload['specialistCode'].to_s.presence }.uniq
     imported_codes = normalized_rows.filter_map { |payload| sync_specialist!(payload) }
     @returned_codes = imported_codes
-    not_returned_count = record_not_returned_specialists!(provider_codes)
-    deactivate_missing_specialists!(provider_codes)
+    not_returned_count, unlinked_count = Integrations::Medelement::RequestDeadline.with_db_transaction(Scheduling::Resource, @deadline) do |refresh|
+      missing = record_not_returned_specialists!(provider_codes)
+      refresh.call
+      deactivate_missing_specialists!(provider_codes)
+      [missing, local_unlinked_count]
+    end
 
     {
-      provider_count: normalized_rows.size,
-      imported_count: imported_codes.size,
+      provider_count: normalized_rows.size, imported_count: imported_codes.size,
       skipped_count: normalized_rows.size - imported_codes.size,
-      not_returned_count: not_returned_count,
-      local_unlinked_count: local_unlinked_count
+      not_returned_count: not_returned_count, local_unlinked_count: unlinked_count
     }
   end
 
@@ -60,10 +65,12 @@ class Integrations::Medelement::SpecialistsSyncService
     return log_skipped_specialist('missing_specialist_code', payload: payload) if specialist_code.blank?
     return log_skipped_specialist('missing_name', specialist_code, payload: payload) if specialist_name.blank?
 
-    Scheduling::Resource.transaction(requires_new: true) do
+    Integrations::Medelement::RequestDeadline.with_db_transaction(Scheduling::Resource, @deadline, always_tx: true) do |refresh|
       resource = find_resource(specialist_code) || account.scheduling_resources.new(inherit_working_hours_from_account: false)
       resource.assign_attributes(specialist_attributes(resource, payload, specialist_code, specialist_name))
+      refresh.call
       resource.save!
+      refresh.call
       work_rules_sync_service.perform(resource)
     end
     specialist_code

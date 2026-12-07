@@ -6,15 +6,13 @@ class Integrations::Medelement::SchedulesSyncService
   FIRST_FILL_CAP = 40
   FAILURE_BACKOFF = 15.minutes
   MAX_FAILURE_BACKOFF = 6.hours
-  NearDeadlineExceededError = Class.new(StandardError)
   NEAR_REFRESH = 4.hours
   FAR_REFRESH = 12.hours
   LONG_REFRESH = 48.hours
   REFRESH_LEEWAY = 10.minutes
-  DB_DEADLINE_MIN_MS = 100
   INTERRUPTED_RETRY_DELAY = 5.minutes
-  DB_TIMEOUT_ERRORS = [ActiveRecord::LockWaitTimeout, ActiveRecord::QueryCanceled, PG::LockNotAvailable, PG::QueryCanceled].freeze
   LAST_SEEN_MAX_AGE = 90.minutes
+  CACHED_LAST_SEEN_MAX_AGE = 24.hours
   SPECIALIST_CODE_KEY = Integrations::Medelement::SpecialistsSyncService::SPECIALIST_CODE_KEY
   LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
 
@@ -25,12 +23,13 @@ class Integrations::Medelement::SchedulesSyncService
     LONG_REFRESH
   end
 
-  def initialize(hook:, client:, configuration:, now: Time.current, near_deadline: nil)
+  def initialize(hook:, client:, configuration:, now: Time.current, **options)
     @hook = hook
     @client = client
     @configuration = configuration
     @now = now
-    @near_deadline = near_deadline
+    @near_deadline = options[:near_deadline]
+    @last_seen_max_age = options.fetch(:last_seen_max_age, LAST_SEEN_MAX_AGE)
   end
 
   def perform
@@ -88,7 +87,7 @@ class Integrations::Medelement::SchedulesSyncService
 
   def recently_polled?(resource)
     value = resource.custom_attributes[LAST_SEEN_AT_KEY]
-    value.present? && Time.iso8601(value) >= now - LAST_SEEN_MAX_AGE
+    value.present? && Time.iso8601(value) >= now - @last_seen_max_age
   rescue ArgumentError, TypeError
     false
   end
@@ -181,7 +180,7 @@ class Integrations::Medelement::SchedulesSyncService
 
       @counters[:skipped_count] -= days.size
       refresh(days, near: near, deadline: deadline)
-    rescue NearDeadlineExceededError => e
+    rescue Integrations::Medelement::RequestDeadline::ExceededError => e
       return [first_error, e, near_remaining?(selected, index)]
     rescue Integrations::Medelement::Client::ApiError => e
       return [first_error, e, near_remaining?(selected, index)] if stop_on_error?(e, near, deadline)
@@ -195,7 +194,7 @@ class Integrations::Medelement::SchedulesSyncService
     error.status == 429 || error.is_a?(Integrations::Medelement::Client::RateLimitedError) || deadline_expired?(near, deadline)
   end
 
-  def deadline_expired?(near, deadline) = near && deadline.present? && deadline.remaining <= DB_DEADLINE_MIN_MS / 1000.0
+  def deadline_expired?(near, deadline) = near && deadline&.db_expired?
   def near_window?(days) = days.any? { |_resource, date, _stored| date < today + 2 }
   def near_remaining?(selected, index) = selected[index..].any? { |window| near_window?(window) }
 
@@ -263,10 +262,12 @@ class Integrations::Medelement::SchedulesSyncService
       with_locked_schedule_day(resource, date) do |current|
         next if newer_confirmation?(current, stored)
 
+        if current&.status.in?(%w[confirmed empty_confirmed])
+          current.update!(last_attempted_at: now)
+        else
+          mark_unverified_record(current, resource, date, escalate: !rate_limited)
+        end
         @counters[:skipped_count] += 1 if rate_limited
-        next current.update!(last_attempted_at: now) if current&.status.in?(%w[confirmed empty_confirmed])
-
-        mark_unverified_record(current, resource, date, escalate: !rate_limited)
       end
     end
   end
@@ -274,11 +275,11 @@ class Integrations::Medelement::SchedulesSyncService
   def each_day_within_deadline(days)
     done = 0
     days.each do |_day_resource, date, stored|
-      remaining_db_ms!
+      @db_deadline&.remaining_db_ms!
       yield date, stored
       done += 1
     end
-  rescue NearDeadlineExceededError
+  rescue Integrations::Medelement::RequestDeadline::ExceededError
     @counters[:skipped_count] += days.size - done
     raise
   end
@@ -350,18 +351,11 @@ class Integrations::Medelement::SchedulesSyncService
   def with_locked_schedule_day(resource, date)
     retried = false
     begin
-      remaining_db_ms!
-      Integrations::Medelement::ScheduleDay.transaction(requires_new: true) do
-        with_local_db_timeouts do |conn|
-          current = locked_schedule_day(resource, date)
-          apply_remaining_db_timeouts!(conn)
-          yield current
-        end
+      Integrations::Medelement::RequestDeadline.with_db_transaction(Integrations::Medelement::ScheduleDay, @db_deadline, always_tx: true) do |refresh|
+        current = locked_schedule_day(resource, date)
+        refresh.call
+        yield current
       end
-    rescue *DB_TIMEOUT_ERRORS
-      raise unless @db_deadline
-
-      raise NearDeadlineExceededError
     rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => e
       raise if retried || (e.is_a?(ActiveRecord::RecordInvalid) && !uniqueness_conflict?(e))
 
@@ -373,32 +367,6 @@ class Integrations::Medelement::SchedulesSyncService
   def locked_schedule_day(resource, date)
     Integrations::Medelement::ScheduleDay.lock.find_by(account_id: hook.account_id, hook_id: hook.id,
                                                        specialist_code: resource.custom_attributes[SPECIALIST_CODE_KEY].to_s, date: date)
-  end
-
-  def remaining_db_ms!
-    return unless @db_deadline
-
-    (@db_deadline.remaining * 1000).floor.tap { |ms| raise NearDeadlineExceededError if ms <= DB_DEADLINE_MIN_MS }
-  end
-
-  def with_local_db_timeouts
-    return yield(nil) unless @db_deadline
-
-    conn = Integrations::Medelement::ScheduleDay.connection
-    prev = conn.open_transactions > 1 ? [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')] : nil
-    apply_remaining_db_timeouts!(conn)
-    yield(conn).tap { set_local_db_timeouts(conn, prev) if prev }
-  end
-
-  def apply_remaining_db_timeouts!(conn)
-    return unless conn
-
-    ms = remaining_db_ms!
-    set_local_db_timeouts(conn, ["#{ms}ms", "#{ms}ms"])
-  end
-
-  def set_local_db_timeouts(conn, values)
-    %w[lock_timeout statement_timeout].zip(values).each { |name, val| conn.execute("SET LOCAL #{name} = #{conn.quote(val)}") }
   end
 
   def uniqueness_conflict?(error)

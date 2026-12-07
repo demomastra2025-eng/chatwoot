@@ -129,4 +129,94 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
 
     expect(tracker).not_to have_received(:resolve_absent!)
   end
+
+  it 'runs schedules before specialists on warm cache and skips specialists on DB deadline without starving schedules' do
+    account.enable_features!('scheduling')
+    create(
+      :scheduling_resource,
+      account: account,
+      active: true,
+      custom_attributes: {
+        'medelement_specialist_code' => 'doc-1',
+        'medelement_last_seen_at' => 4.hours.ago.iso8601
+      }
+    )
+    sync_run = instance_double(
+      Integrations::Medelement::SyncRun,
+      start_phase!: true,
+      complete_phase!: true,
+      skip_phase!: true,
+      finish!: true
+    )
+    tracker = instance_double(Integrations::Medelement::ConflictTracker, resolve_absent!: true)
+    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1, updated_count: 2 })
+    specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService)
+    allow(configuration).to receive(:sync_specialists?).and_return(true)
+    allow(Integrations::Medelement::ConflictTracker).to receive(:new).with(sync_run: sync_run).and_return(tracker)
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).with(
+      hook: hook,
+      client: client,
+      configuration: configuration,
+      last_seen_max_age: Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE
+    ).and_return(schedules_sync)
+    allow(Integrations::Medelement::SpecialistsSyncService).to receive(:new).and_return(specialists_sync)
+    allow(specialists_sync).to receive(:perform).and_raise(Integrations::Medelement::RequestDeadline::ExceededError)
+
+    expect(schedules_sync).to receive(:perform).ordered
+    expect(specialists_sync).to receive(:perform).ordered
+    described_class.new(hook: hook).perform(sync_run: sync_run, phases: %w[specialists schedules])
+
+    expect(sync_run).to have_received(:complete_phase!).with('schedules', { request_count: 1, updated_count: 2 })
+    expect(sync_run).to have_received(:skip_phase!).with('specialists', 'deadline_exceeded', skipped_count: 1)
+    expect(sync_run).to have_received(:finish!)
+  end
+
+  it 'does not starve near schedules when two 10.4s specialist snapshot reads exhaust the shared near deadline' do
+    account.enable_features!('scheduling')
+    create(
+      :scheduling_resource,
+      account: account,
+      active: true,
+      custom_attributes: {
+        'medelement_specialist_code' => 'doc-1',
+        'medelement_last_seen_at' => 4.hours.ago.iso8601
+      }
+    )
+    sync_run = instance_double(
+      Integrations::Medelement::SyncRun,
+      start_phase!: true,
+      complete_phase!: true,
+      skip_phase!: true,
+      finish!: true
+    )
+    tracker = instance_double(Integrations::Medelement::ConflictTracker, resolve_absent!: true)
+    schedules_sync = instance_double(Integrations::Medelement::SchedulesSyncService, perform: { request_count: 1, updated_count: 2 })
+    specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService)
+    elapsed = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { elapsed })
+    allow(configuration).to receive(:sync_specialists?).and_return(true)
+    allow(Integrations::Medelement::ConflictTracker).to receive(:new).with(sync_run: sync_run).and_return(tracker)
+    allow(Integrations::Medelement::SchedulesSyncService).to receive(:new).and_return(schedules_sync)
+    allow(Integrations::Medelement::SpecialistsSyncService).to receive(:new).and_return(specialists_sync)
+    allow(specialists_sync).to receive(:perform) do
+      elapsed = 19.0
+      raise Integrations::Medelement::Client::ApiError, 'Medelement specialists transport failed: Timeout::Error'
+    end
+
+    Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+      described_class.new(hook: hook).perform(sync_run: sync_run, phases: %w[specialists schedules])
+    end
+
+    expect(sync_run).to have_received(:complete_phase!).with('schedules', { request_count: 1, updated_count: 2 })
+    expect(sync_run).to have_received(:skip_phase!).with('specialists', 'deadline_exceeded', skipped_count: 1)
+    expect(sync_run).to have_received(:finish!)
+
+    elapsed = 1.0
+    allow(specialists_sync).to receive(:perform).and_raise(Integrations::Medelement::Client::ApiError.new('Server error', status: 500))
+    expect do
+      Integrations::Medelement::RequestRetryPolicy.with_near_deadline(deadline) do
+        described_class.new(hook: hook).perform(phases: ['specialists'])
+      end
+    end.to raise_error(Integrations::Medelement::Client::ApiError, 'Server error')
+  end
 end

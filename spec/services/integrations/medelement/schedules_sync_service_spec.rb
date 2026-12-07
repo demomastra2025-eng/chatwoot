@@ -787,4 +787,38 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:source_checked_at))
       .to all(eq(later + 3605.seconds))
   end
+
+  it 'counts each skipped day once when 429 is followed by PG write cancellation on two near days' do
+    resource
+    stub_timetable { |starts_on:, ends_on:, **| answer(starts_on, ends_on) { |day| working_day(day) } }
+    sync
+    later = now + 4.hours
+    resource.update!(custom_attributes: resource.custom_attributes.merge('medelement_last_seen_at' => later.iso8601))
+    conn = Integrations::Medelement::ScheduleDay.connection
+    conn.execute("SET LOCAL lock_timeout = '1900ms'")
+    conn.execute("SET LOCAL statement_timeout = '2600ms'")
+    stub_timetable { raise Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429) }
+
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { 12.0 })
+    allow(Integrations::Medelement::ScheduleDay).to receive(:lock).and_wrap_original do |orig, *args|
+      relation = orig.call(*args)
+      allow(relation).to receive(:find_by).and_wrap_original do |find_orig, **kwargs|
+        record = find_orig.call(**kwargs)
+        allow(record).to receive(:update!).and_raise(
+          ActiveRecord::QueryCanceled, 'PG::QueryCanceled: ERROR: canceling statement due to statement timeout'
+        )
+        record
+      end
+      relation
+    end
+
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    result = described_class.new(hook: hook, client: client, configuration: configuration, now: later, near_deadline: deadline).perform
+
+    expect(result).to include(request_count: 1, updated_count: 0, skipped_count: 2)
+    retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+    expect(retry_jobs.size).to eq(1)
+    expect(retry_jobs.first[:args]).to eq([hook.id, nil, ['schedules']])
+    expect([conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')]).to eq(%w[1900ms 2600ms])
+  end
 end
