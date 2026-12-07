@@ -1,5 +1,5 @@
 class Crm::Deals::UndoTransitionService
-  WINDOW = 30.minutes
+  WINDOW = 15.minutes
 
   def initialize(account:, deal:, actor:, params: {})
     @account = account

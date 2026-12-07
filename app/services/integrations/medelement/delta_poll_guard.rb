@@ -1,6 +1,6 @@
 class Integrations::Medelement::DeltaPollGuard
   IntegrationChangedError = Class.new(StandardError)
-  CONFIGURATION_KEYS = %w[settings status].freeze
+  CONFIGURATION_KEYS = %w[app_id access_token reference_id settings status].freeze
 
   def initialize(hook:)
     @hook_id = hook.id

@@ -86,17 +86,10 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def sync_worker_identity
-    {
-      job_id: job_id,
-      provider_job_id: provider_job_id,
-      process_id: Thread.current[:sidekiq_capsule]&.identity,
-      token: SecureRandom.uuid
-    }.compact
+    { job_id: job_id, provider_job_id: provider_job_id, process_id: Thread.current[:sidekiq_capsule]&.identity, token: SecureRandom.uuid }.compact
   end
 
-  def enqueue_pending_sync(hook, sync_run)
-    Integrations::Medelement::ScheduledSyncLauncher.enqueue_pending!(hook: hook, completed_run: sync_run)
-  end
+  def enqueue_pending_sync(hook, sync_run) = Integrations::Medelement::ScheduledSyncLauncher.enqueue_pending!(hook: hook, completed_run: sync_run)
 
   def sync_run_terminal?(sync_run)
     sync_run&.reload&.terminal?

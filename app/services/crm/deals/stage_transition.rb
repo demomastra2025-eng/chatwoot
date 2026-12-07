@@ -111,24 +111,7 @@ class Crm::Deals::StageTransition
     }.compact
   end
 
-  def current_stage_state
-    {
-      stage_id: target_stage.id,
-      pipeline_id: target_stage.pipeline_id,
-      closing_reasons: deal.closing_reasons
-    }
-  end
-
-  def command_fingerprint
-    params.fetch(:command_fingerprint)
-  end
-
-  def clear_waiting_state
-    deal.assign_attributes(
-      waiting_until: nil,
-      waiting_reason: nil,
-      waiting_started_at: nil,
-      waiting_set_by: nil
-    )
-  end
+  def current_stage_state = { stage_id: target_stage.id, pipeline_id: target_stage.pipeline_id, closing_reasons: deal.closing_reasons }
+  def command_fingerprint = params.fetch(:command_fingerprint)
+  def clear_waiting_state = deal.assign_attributes(waiting_until: nil, waiting_reason: nil, waiting_started_at: nil, waiting_set_by: nil)
 end

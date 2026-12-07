@@ -68,12 +68,13 @@ class Integrations::Medelement::ReceptionsDeltaService
   end
 
   def finish_poll!(cursor, started_at, complete)
+    audit = Integrations::Medelement::DeltaMissAudit.new(hook: hook) if complete
     with_db_retry do
       @poll_guard.synchronize do
         cursor.update!(value: complete ? started_at : cursor.value, last_poll_at: started_at,
                        last_success_at: complete ? Time.current : cursor.last_success_at,
                        current_interval_seconds: configuration.incremental_receptions_interval_seconds)
-        Integrations::Medelement::DeltaMissAudit.new(hook: hook).resolve_candidates!(poll_completed_at: Time.current) if complete
+        audit&.resolve_candidates!(poll_completed_at: Time.current)
       end
     end
   end
@@ -86,7 +87,9 @@ class Integrations::Medelement::ReceptionsDeltaService
   def appt_updated_at(code) = with_db_retry { hook.account.scheduling_appointments.where(external_ref: "#{REF_PREFIX}#{code}").pick(:updated_at) }
   def clear_seen(code) = (@pending_retries.delete(code) && :seen) || :seen
 
-  def entries_seen?(code, rows) = (lat = latest_seen(code)).present? && rows.all? { |e| (m = update_marker(e)) && seen_marker?(lat, code, m, rows) }
+  def entries_seen?(code, rows)
+    rows.any? && (lat = latest_seen(code)).present? && rows.all? { |e| (m = update_marker(e)) && seen_marker?(lat, code, m, rows) }
+  end
 
   def save_retries!(cursor)
     !@retries_loaded.nil? && ((!@had_retries && @pending_retries.empty?) || cursor.save_pending_retries!(@pending_retries, limit: MAX_CHANGED))
@@ -138,10 +141,11 @@ class Integrations::Medelement::ReceptionsDeltaService
   end
 
   def queue_retry(code, entries)
-    return @retry_queue_overflow = true unless @pending_retries.key?(code) || @pending_retries.size < MAX_CHANGED
-
     at = @pending_retries.dig(code, 'at') || Time.current.to_i
-    @pending_retries[code] = Integrations::Medelement::SyncCursor.compact_retry_item(code, 'entries' => entries, 'at' => at)
+    item = Integrations::Medelement::SyncCursor.compact_retry_item(code, 'entries' => entries, 'at' => at)
+    return @retry_queue_overflow = true if item.nil? || (!@pending_retries.key?(code) && @pending_retries.size >= MAX_CHANGED)
+
+    @pending_retries[code] = item
   end
 
   def apply_or_skip(code, detail, entries, snapshot_version)
@@ -169,9 +173,8 @@ class Integrations::Medelement::ReceptionsDeltaService
 
   def log_poll(cursor, codes, counts)
     age = cursor.value ? (Time.current - cursor.value).to_i : 'pending'
-    msg = "[MEDELEMENT::DELTA] hook=#{hook.id} changed_codes=#{codes.size} applied=#{counts[:applied]} skipped=#{counts[:skipped]} " \
-          "complete=#{counts[:complete]} interval=#{cursor.current_interval_seconds} cursor_age_seconds=#{age}"
-    Rails.logger.info(msg)
+    Rails.logger.info("[MEDELEMENT::DELTA] hook=#{hook.id} changed_codes=#{codes.size} applied=#{counts[:applied]} skipped=#{counts[:skipped]} " \
+                      "complete=#{counts[:complete]} interval=#{cursor.current_interval_seconds} cursor_age_seconds=#{age}")
   end
 
   def fetch_detail(code)

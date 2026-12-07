@@ -11,15 +11,18 @@ class Integrations::Medelement::SyncCursor < ApplicationRecord
     code_str = code.to_s
     at = item['at'].to_i
     cabinets = Array(item['entries']).filter_map { |e| Integrations::Medelement::CabinetAttributes.code(e)&.to_s&.slice(0, 128) }.uniq
-    entries = cabinets.first(MAX_RETRY_CABINETS).map { |c| { 'RECEPTION_CODE' => code_str, 'COMPANY_CABINET_CODE' => c } }
-    fit_retry_entries(entries.presence || [{ 'RECEPTION_CODE' => code_str }], code_str, at)
+    entries = cabinets.first(MAX_RETRY_CABINETS).map { |c| { 'COMPANY_CABINET_CODE' => c } }
+    fit_retry_entries(entries, code_str, at)
   end
 
   def self.fit_retry_entries(entries, code_str, at)
-    entries.pop while entries.length > 1 && { 'entries' => entries, 'at' => at }.to_json.bytesize > MAX_RETRY_ENTRY_BYTES
-    payload = { 'entries' => entries, 'at' => at }
-    payload.to_json.bytesize > MAX_RETRY_ENTRY_BYTES ? { 'entries' => [{ 'RECEPTION_CODE' => code_str.slice(0, 256) }], 'at' => at } : payload
+    entries.pop while entries.any? && !retry_entry_fits?(code_str, entries, at)
+    return { 'entries' => entries, 'at' => at } if entries.any?
+
+    { 'entries' => [{}], 'at' => at } if retry_entry_fits?(code_str, [{}], at)
   end
+
+  def self.retry_entry_fits?(code_str, entries, at) = { code_str => { 'entries' => entries, 'at' => at } }.to_json.bytesize <= MAX_RETRY_ENTRY_BYTES
 
   def load_pending_retries
     return {} if (raw = Redis::Alfred.get(pending_retries_key)).blank?
@@ -35,12 +38,11 @@ class Integrations::Medelement::SyncCursor < ApplicationRecord
 
   def save_pending_retries!(pending, limit:)
     key = pending_retries_key
-    if pending.empty?
-      Redis::Alfred.delete(key)
-    else
-      bounded = pending.first(limit).to_h { |code, item| [code.to_s, self.class.compact_retry_item(code, item)] }
-      Redis::Alfred.set(key, bounded.to_json, ex: PENDING_RETRY_TTL.to_i)
+    bounded = pending.first(limit).each_with_object({}) do |(code, item), acc|
+      compacted = self.class.compact_retry_item(code, item)
+      acc[code.to_s] = compacted if compacted
     end
+    bounded.empty? ? Redis::Alfred.delete(key) : Redis::Alfred.set(key, bounded.to_json, ex: PENDING_RETRY_TTL.to_i)
     true
   rescue StandardError
     false

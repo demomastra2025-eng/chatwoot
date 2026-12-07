@@ -70,16 +70,13 @@ class Integrations::Medelement::DeltaMissAudit
     cursor = Integrations::Medelement::SyncCursor.find_by(hook_id: hook.id, name: BACKOFF_CURSOR_NAME)
     return unless cursor
 
-    previous = cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS
+    @pending_schedule_sync ||= (cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS) != DEFAULT_SWEEP_SECONDS
     cursor.update!(current_interval_seconds: DEFAULT_SWEEP_SECONDS, last_poll_at: Time.current)
-    return if previous == DEFAULT_SWEEP_SECONDS && !@pending_schedule_sync
+    return unless @pending_schedule_sync || schedule_out_of_sync?
 
-    @pending_schedule_sync = true
     sync_cron_schedule!
     @pending_schedule_sync = false
-    Rails.logger.warn(
-      "[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} reset_to_seconds=#{DEFAULT_SWEEP_SECONDS} reason=#{reason}"
-    )
+    Rails.logger.warn("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} reset_to_seconds=#{DEFAULT_SWEEP_SECONDS} reason=#{reason}")
   end
 
   def prune_seen!
@@ -93,7 +90,10 @@ class Integrations::Medelement::DeltaMissAudit
   def cursor_scope = Integrations::Medelement::SyncCursor.where(hook_id: hook.id, name: 'receptions_delta')
   def candidates = Integrations::Medelement::DeltaMissCandidate.where(hook_id: hook.id)
   def seen_scope = Integrations::Medelement::DeltaSeenReception.where(hook_id: hook.id)
-  def candidate_missed?(candidate) = !seen_latest?(candidate.reception_code, candidate.change_marker, since: candidate.detected_at)
+
+  def candidate_missed?(candidate)
+    !seen_scope.exists?(reception_code: candidate.reception_code, change_marker: candidate.change_marker, processed_at: candidate.detected_at..)
+  end
 
   def seen_latest?(reception_code, change_marker, since: nil)
     latest = Integrations::Medelement::DeltaSeenReception.latest_for(hook.id, reception_code)
@@ -134,15 +134,23 @@ class Integrations::Medelement::DeltaMissAudit
   def next_step_minutes(current_minutes) = STEPS_MINUTES.find { |step| step > current_minutes } || STEPS_MINUTES.last
   def sync_cron_schedule! = Integrations::Medelement::CronScheduleService.new(hook: hook).sync!
 
+  def schedule_out_of_sync?
+    return false unless (svc = Integrations::Medelement::CronScheduleService).cron_enabled?
+
+    Sidekiq::Cron::Job.find("#{svc.job_name_for(hook.id)}_realtime")&.cron != configuration.receptions_sync_cron_expression
+  rescue StandardError
+    false
+  end
+
   def step_up_full_sweep_backoff!
     now = Time.current
     cursor = Integrations::Medelement::SyncCursor.find_or_initialize_by(hook: hook, name: BACKOFF_CURSOR_NAME)
     previous = cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS
     @stepped_up_seconds ||= next_step_minutes(previous / 60) * 60
+    @pending_schedule_sync ||= previous != @stepped_up_seconds
     cursor.update!(current_interval_seconds: @stepped_up_seconds, value: now, last_poll_at: now, last_success_at: now)
-    return (@stepped_up_seconds = nil) if previous == @stepped_up_seconds && !@pending_schedule_sync
+    return (@stepped_up_seconds = nil) unless @pending_schedule_sync || schedule_out_of_sync?
 
-    @pending_schedule_sync = true
     sync_cron_schedule!
     stepped = @stepped_up_seconds
     @stepped_up_seconds = @pending_schedule_sync = nil
@@ -150,18 +158,12 @@ class Integrations::Medelement::DeltaMissAudit
   end
 
   def poll_error_code(error)
-    return "http_#{error.status}" if error.respond_to?(:status) && error.status.present?
-
-    error.class.name.demodulize.underscore
+    error.respond_to?(:status) && error.status.present? ? "http_#{error.status}" : error.class.name.demodulize.underscore
   end
 
   def poll_error_fields(error, code)
-    provider_msg = error.provider_message if error.respond_to?(:provider_message)
-    [
-      code,
-      error.class.name,
-      Integrations::Medelement::ErrorSanitizer.sanitize(provider_msg.presence || error.message.to_s.squish)
-    ].compact_blank
+    msg = (error.provider_message if error.respond_to?(:provider_message)).presence || error.message.to_s.squish
+    [code, error.class.name, Integrations::Medelement::ErrorSanitizer.sanitize(msg)].compact_blank
   end
 
   def record_miss!(candidate)
@@ -194,12 +196,9 @@ class Integrations::Medelement::DeltaMissAudit
   end
 
   def log_unexplained_miss(miss)
-    key = "medelement-delta-miss-log:#{hook.id}"
-    return unless Rails.cache.write(key, true, expires_in: 1.hour, unless_exist: true)
+    return unless Rails.cache.write("medelement-delta-miss-log:#{hook.id}", true, expires_in: 1.hour, unless_exist: true)
 
-    Rails.logger.error(
-      "[MEDELEMENT::DELTA_MISS] hook=#{hook.id} kind=#{miss.kind} " \
-      "code_digest=#{Integrations::Medelement::ErrorSanitizer.digest(miss.reception_code)}"
-    )
+    digest = Integrations::Medelement::ErrorSanitizer.digest(miss.reception_code)
+    Rails.logger.error("[MEDELEMENT::DELTA_MISS] hook=#{hook.id} kind=#{miss.kind} code_digest=#{digest}")
   end
 end

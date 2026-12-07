@@ -869,5 +869,95 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
     ensure
       Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
     end
+
+    it 're-fetches reception detail and applies no_show when list row advances UPDATE_DATETIME with empty status (QA R3 H2)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+
+      base_row = {
+        'RECEPTION_CODE' => 'rx-h2', 'PATIENT_CODE' => 'patient-1', 'SPECIALIST_CODE' => 'doctor-2',
+        'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'ACTIVE' => '1', 'REMOVED' => '0',
+        'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000 }], 'VISIT_STATUS_NAME' => ''
+      }
+      base_detail = base_row.merge('PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id)
+      allow(client).to receive(:receptions_by_update_date).and_return(
+        [base_row.merge('UPDATE_DATETIME' => '2026-10-07T10:00:00')],
+        [base_row.merge('UPDATE_DATETIME' => '2026-10-07T10:05:00')]
+      )
+      detail_calls = 0
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-h2', version: :v2) do
+        detail_calls += 1
+        detail_calls == 1 ? base_detail : base_detail.merge('VISIT_STATUS_NAME' => 'Неявка')
+      end
+
+      expect(service.perform).to include(applied: 1, skipped: 0)
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-h2').status).to eq('scheduled')
+
+      expect(service.perform).to include(applied: 1, skipped: 0)
+      expect(detail_calls).to eq(2)
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-h2').status).to eq('no_show')
+    end
+
+    it 'aborts delta poll without writing or advancing cursor when hook access_token changes mid-poll (QA R3 M2)' do
+      cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+      )
+      original_value = cursor.value
+      original_success = cursor.last_success_at
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+
+      allow(client).to receive(:receptions_by_update_date) do
+        hook.update!(access_token: hook.secret_settings.merge('company_password' => 'rotated-secret').to_json)
+        [{ 'RECEPTION_CODE' => 'rx-m2-cred' }]
+      end
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-m2-cred', version: :v2).and_return(
+        'RECEPTION_CODE' => 'rx-m2-cred', 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+      )
+
+      expect { service.perform }.to raise_error(Integrations::Medelement::ReceptionsDeltaService::IntegrationChangedError)
+      expect(Scheduling::Appointment.find_by(external_ref: 'medelement:reception:rx-m2-cred')).to be_nil
+      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
+      expect(cursor.last_success_at.to_i).to eq(original_success.to_i)
+    end
+
+    it 'enforces UTF-8 JSON bytesize <= 1024 including entry key for multi-byte reception IDs (QA R3 L1)' do
+      cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+      )
+      original_value = cursor.value
+      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
+      oversized_code = '🧪' * 300 # 1,200 UTF-8 bytes
+      fitting_code = 'я' * 250 # 500 UTF-8 bytes
+      failing_sync = instance_double(Integrations::Medelement::ReceptionsSyncService)
+      allow(failing_sync).to receive(:import_reported_reception!)
+        .and_raise(Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError, 'transient')
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_return(failing_sync)
+      allow(client).to receive(:get_reception) do |reception_code:, **|
+        {
+          'RECEPTION_CODE' => reception_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+          'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+        }
+      end
+
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => oversized_code }])
+      result_oversized = service.perform
+      expect(result_oversized[:complete]).to be(false)
+      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
+      expect(Redis::Alfred.get(retry_key)).to be_nil
+
+      allow(client).to receive(:receptions_by_update_date).and_return(
+        [{ 'RECEPTION_CODE' => fitting_code, 'COMPANY_CABINET_CODE' => 'каб-1' }]
+      )
+      result_fitting = service.perform
+      expect(result_fitting[:complete]).to be(true)
+      raw = Redis::Alfred.get(retry_key)
+      expect(raw.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
+      parsed = JSON.parse(raw)
+      expect(parsed).to have_key(fitting_code)
+      expect({ fitting_code => parsed[fitting_code] }.to_json.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
+    ensure
+      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
+    end
   end
 end

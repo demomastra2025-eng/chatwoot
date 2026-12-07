@@ -176,5 +176,93 @@ RSpec.describe Crm::Deals::StageTransition do
     ensure
       ActiveRecord::Base.connection_pool.release_connection
     end
+
+    it 'does not deadlock when LinkService splits a second appointment deal concurrently with ReorderService (QA R3 H1)' do
+      acc = create(:account)
+      acc.enable_features!('crm_deals', 'scheduling')
+      pipe = create(:crm_pipeline, account: acc, appointment_automation: { auto_create_deals: true, cardinality: 'appointment' })
+      stage_a = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open', default: true)
+      stage_b = create(:crm_stage, account: acc, pipeline: pipe, position: 2, outcome: 'open')
+      contact = create(:contact, account: acc)
+      source_deal = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_b, position: 1)
+      create(:crm_deal, account: acc, pipeline: pipe, stage: stage_b, position: 2)
+      create(:crm_deal_contact, deal: source_deal, contact: contact, primary: true)
+      create(:scheduling_appointment, account: acc, contact: contact, crm_deal: source_deal)
+      deadlocks = []
+
+      6.times do |idx|
+        second_appt = build(:scheduling_appointment, account: acc, contact: contact, idempotency_key: "h1-split-#{idx}")
+        ready = Queue.new
+        go = Queue.new
+        linked_deal = nil
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          linked_deal = Crm::Appointments::LinkService.new(
+            appointment: second_appt, params: { crm_deal_id: source_deal.id }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(source_deal.id)
+          Crm::Deals::ReorderService.new(
+            account: acc, deal: fresh, params: { position: fresh.position == 1 ? 2 : 1, lock_version: fresh.lock_version }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        rescue Crm::Error, ActiveRecord::StaleObjectError
+          nil
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+        expect(linked_deal).to be_present
+        expect(linked_deal.id).not_to eq(source_deal.id)
+        expect(linked_deal.stage_id).to eq(stage_a.id)
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'enforces the 15-minute undo window by rejecting 20-minute-old transitions and allowing 14-minute ones (QA R3 M5)' do
+      acc = create(:account)
+      pipe = create(:crm_pipeline, account: acc)
+      stage_a = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open')
+      stage_b = create(:crm_stage, account: acc, pipeline: pipe, position: 2, outcome: 'open')
+      d_ok = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: 1)
+      d_expired = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: 2)
+      [d_ok, d_expired].each { |d| Crm::StageVisits::Tracker.ensure_initial!(deal: d, correlation_id: SecureRandom.uuid) }
+
+      Crm::Deals::TransitionService.new(account: acc, deal: d_ok, params: { stage_id: stage_b.id, lock_version: d_ok.lock_version }).perform
+      Crm::Deals::TransitionService.new(account: acc, deal: d_expired, params: { stage_id: stage_b.id, lock_version: d_expired.lock_version }).perform
+
+      travel 14.minutes do
+        reloaded = d_ok.reload
+        undone = Crm::Deals::UndoTransitionService.new(
+          account: acc, deal: reloaded, actor: nil, params: { lock_version: reloaded.lock_version }
+        ).perform
+        expect(undone.stage_id).to eq(stage_a.id)
+      end
+
+      travel 20.minutes do
+        reloaded = d_expired.reload
+        expect do
+          Crm::Deals::UndoTransitionService.new(
+            account: acc, deal: reloaded, actor: nil, params: { lock_version: reloaded.lock_version }
+          ).perform
+        end.to raise_error(Crm::Error) { |err| expect(err.code).to eq('DEAL_TRANSITION_NOT_UNDOABLE') }
+        expect(d_expired.reload.stage_id).to eq(stage_b.id)
+      end
+    end
   end
 end

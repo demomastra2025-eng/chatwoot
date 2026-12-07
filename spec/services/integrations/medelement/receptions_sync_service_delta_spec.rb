@@ -326,6 +326,52 @@ RSpec.describe Integrations::Medelement::ReceptionsSyncService do
       expect(contact.reload.custom_attributes['medelement_patient_code']).to eq('alive-2')
       expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-m4b').contact_id).to eq(contact.id)
     end
+
+    it 'preserves merged codes during forced prefetch when a fresh contact turns stale before lock and old card is empty (QA R3 M1)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => true))
+      allow(Integrations::Medelement::AppointmentImporterService).to receive(:new).and_call_original
+      contact = create(:contact, account: account, custom_attributes: {
+                         'medelement_patient_code' => 'dead-stale',
+                         'medelement_merged_patient_codes' => %w[dead-stale alive-survivor],
+                         'medelement_last_synced_at' => 5.minutes.ago.iso8601
+                       })
+      detail = {
+        'RECEPTION_CODE' => 'rx-r3-m1', 'PROFILE_CODE' => 'dead-stale', 'COMPANY_CODE' => configuration.organization_id,
+        'SPECIALIST_CODE' => 'doctor-1', 'COMPANY_CABINET_CODE' => 'cabinet-1',
+        'STARTTIME' => '07.10.2026 11:00', 'ENDTIME' => '07.10.2026 11:20', 'ACTIVE' => '1', 'REMOVED' => '0', 'SERVICES' => []
+      }
+      base_tx = ActiveRecord::Base.connection.open_transactions
+      http_tx_depths = []
+
+      allow(client).to receive(:get_patient).with(patient_code: 'dead-stale') do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        {}
+      end
+      allow(client).to receive(:get_patient).with(patient_code: 'alive-survivor') do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        { 'PROFILE_CODE' => 'alive-survivor', 'SURNAME' => 'Survivor', 'NAME' => 'Merged', 'COMPANY_CODE' => configuration.organization_id }
+      end
+      allow(client).to receive(:search_patients_by_codes).with(patient_codes: ['alive-survivor']) do
+        http_tx_depths << ActiveRecord::Base.connection.open_transactions
+        [{ 'PROFILE_CODE' => 'alive-survivor', 'SURNAME' => 'Survivor', 'NAME' => 'Merged' }]
+      end
+
+      guard_calls = 0
+      guard = instance_double(Integrations::Medelement::DeltaPollGuard)
+      allow(guard).to receive(:synchronize) do |&blk|
+        guard_calls += 1
+        contact.update!(custom_attributes: contact.custom_attributes.merge('medelement_last_synced_at' => 48.hours.ago.iso8601)) if guard_calls == 1
+        ActiveRecord::Base.transaction(requires_new: true) { blk.call(hook) }
+      end
+
+      service = described_class.new(account: account, client: client, configuration: configuration, write_guard: guard)
+      service.import_reported_reception!(detail)
+
+      expect(guard_calls).to eq(2)
+      expect(http_tx_depths).to eq([base_tx, base_tx, base_tx])
+      expect(contact.reload.custom_attributes['medelement_patient_code']).to eq('alive-survivor')
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-r3-m1').contact_id).to eq(contact.id)
+    end
   end
 
   describe 'full-sweep backoff retry idempotency on PG disconnect (QA R2 M5)' do

@@ -47,7 +47,9 @@ class Integrations::Medelement::ContactResolverService
 
   def prefetch_patient_bundle(patient_code, force_fetch: false)
     return {} if (code = patient_code.to_s.presence).blank? || tombstoned_patient?(patient_code: code)
-    return {} if !force_fetch && fresh?(existing = find_by_patient_code(code))
+
+    existing = find_by_patient_code(code)
+    return {} if !force_fetch && fresh?(existing)
 
     patients = { code => prefetch_remote_patient(code) }
     indexed = {}

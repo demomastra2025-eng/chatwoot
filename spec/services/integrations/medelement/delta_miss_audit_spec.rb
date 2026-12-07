@@ -219,4 +219,24 @@ RSpec.describe Integrations::Medelement::DeltaMissAudit do
       expect(backoff.current_interval_seconds).to eq(120)
     end
   end
+
+  it 'closes candidate A with 0 misses when delta saw A after detection and later saw B (QA R3 M3)' do
+    audit.record_change!(reception_code: 'rx-m3', change_marker: 'marker-a', kind: 'changed', changed_fields: ['status'])
+    expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-m3').count).to eq(1)
+
+    travel 5.seconds do
+      Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: 'rx-m3', change_marker: 'marker-a')
+    end
+    travel 20.seconds do
+      Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: 'rx-m3', change_marker: 'marker-b')
+    end
+
+    travel 3.minutes do
+      complete_delta_poll!
+      expect(audit.resolve_candidates!(poll_completed_at: Time.current)).to eq(0)
+    end
+
+    expect(Integrations::Medelement::DeltaMiss.where(hook: hook, reception_code: 'rx-m3')).to be_empty
+    expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-m3')).to be_empty
+  end
 end

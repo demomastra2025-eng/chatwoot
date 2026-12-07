@@ -128,4 +128,55 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
     expect(cursor.reload.current_interval_seconds).to eq(120)
     expect(Integrations::Medelement::DeltaMiss.where(hook: hook, kind: 'poll_error').count).to eq(1)
   end
+
+  describe 'Redis cron schedule sync after PG disconnect during 503 backoff reset (QA R3 M4)' do
+    self.use_transactional_tests = false
+
+    it 're-runs CronScheduleService#sync! on retry and reconciles stale Redis cron schedules' do
+      acc = create(:account).tap { |record| record.enable_features!('scheduling') }
+      hk = create(:integrations_hook, :medelement, account: acc)
+      hk.update!(settings: hk.settings.merge('incremental_receptions_enabled' => true))
+      delta_cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hk, name: 'receptions_delta', current_interval_seconds: 60, last_poll_at: 2.minutes.ago
+      )
+      backoff_cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hk, name: Integrations::Medelement::Configuration::FULL_SWEEP_BACKOFF_CURSOR_NAME, current_interval_seconds: 240
+      )
+      failing_poller = instance_double(Integrations::Medelement::ReceptionsDeltaService)
+      allow(Integrations::Medelement::ReceptionsDeltaService).to receive(:new).and_return(failing_poller)
+      allow(failing_poller).to receive(:perform).and_raise(
+        Integrations::Medelement::Client::ApiError.new('service unavailable', status: 503)
+      )
+
+      sync_calls = 0
+      cron_service = instance_double(Integrations::Medelement::CronScheduleService)
+      allow(Integrations::Medelement::CronScheduleService).to receive(:new).with(hook: hk).and_return(cron_service)
+      allow(cron_service).to receive(:sync!) do
+        sync_calls += 1
+        if sync_calls == 1
+          pid = ActiveRecord::Base.connection.select_value('SELECT pg_backend_pid()').to_i
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection { |c| c.execute("SELECT pg_terminate_backend(#{pid})") }
+          end.join
+          ActiveRecord::Base.connection.select_value('SELECT 1')
+        end
+        true
+      end
+
+      described_class.perform_now(hk.id)
+
+      expect(delta_cursor.reload.current_interval_seconds).to eq(120)
+      expect(backoff_cursor.reload.current_interval_seconds).to eq(120)
+      expect(sync_calls).to eq(2)
+
+      # Also verify a brand-new DeltaMissAudit instance reconciles Redis cron if Redis still holds */4 while DB is 120s.
+      allow(Integrations::Medelement::CronScheduleService).to receive(:cron_enabled?).and_return(true)
+      stale_job = instance_double(Sidekiq::Cron::Job, cron: '*/4 * * * *')
+      allow(Sidekiq::Cron::Job).to receive(:find).with("integrations_medelement_hook_#{hk.id}_realtime").and_return(stale_job)
+      Integrations::Medelement::DeltaMissAudit.new(hook: hk).reset_full_sweep_backoff!(reason: 'retry')
+      expect(sync_calls).to eq(3)
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+  end
 end

@@ -1,7 +1,7 @@
 class Integrations::Medelement::ReceptionChangeMarker
   FIELDS = %w[RECEPTION_CODE STARTTIME ENDTIME ACTIVE REMOVED SPECIALIST_CODE SERVICES VISIT_STATUS_NAME].freeze
   STATUS_KEYS = %w[VISIT_STATUS_NAME RECEPTION_STATUS STATUS].freeze
-  UPDATE_VERSION_KEYS = %w[UPDATED_AT UPDATE_DATE LAST_UPDATE_DATE UPDATED MODIFIED_AT CHANGE_DATE].freeze
+  UPDATE_VERSION_KEYS = %w[UPDATED_AT UPDATE_DATETIME UPDATE_DATE LAST_UPDATE_DATE UPDATED MODIFIED_AT CHANGE_DATE].freeze
   DOT_TIME_PATTERN = /\A(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\z/
 
   class << self
@@ -30,8 +30,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     def normalize_time(value, zone) = (parsed = parse_time(value, zone)) ? parsed.utc.iso8601 : value.to_s.strip.presence
 
     def resolve_time_zone(zone)
-      ActiveSupport::TimeZone[zone.presence || Scheduling::Constants::DEFAULT_TIMEZONE] ||
-        ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
+      (zone.present? && ActiveSupport::TimeZone[zone]) || ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
     end
 
     def normalize_flag(value)
