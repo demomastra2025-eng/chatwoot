@@ -504,4 +504,67 @@ RSpec.describe Captain::Tools::Account::SearchBookingOptionsService do
       expect(Captain::ToolResult.error?(output)).to be(true)
     end
   end
+
+  describe 'MedElement stale near-horizon days' do
+    let!(:hook) { create(:integrations_hook, :medelement, account: account) }
+    let!(:medelement_doctor) do
+      create(:scheduling_resource, account: account, name: 'Иванов Иван', timezone: 'Asia/Almaty',
+                                   custom_attributes: {
+                                     'medelement_specialist_code' => 'specialist-1',
+                                     'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
+                                   })
+    end
+    let!(:visit) { service('Консультация терапевта', 0, base_price: 15_000, duration_min: 30) }
+
+    before do
+      Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(medelement_doctor)
+      link(visit, medelement_doctor)
+      [Date.new(2026, 4, 21), Date.new(2026, 4, 22)].each do |stale_date|
+        Integrations::Medelement::ScheduleDay.create!(
+          account: account, hook: hook, resource: medelement_doctor, specialist_code: 'specialist-1',
+          date: stale_date, status: 'confirmed', source_checked_at: 6.hours.ago,
+          windows: [{ start_minute: 14 * 60, end_minute: 16 * 60 }]
+        )
+      end
+      [Date.new(2026, 4, 23), Date.new(2026, 4, 24)].each do |fresh_date|
+        Integrations::Medelement::ScheduleDay.create!(
+          account: account, hook: hook, resource: medelement_doctor, specialist_code: 'specialist-1',
+          date: fresh_date, status: 'confirmed', source_checked_at: 2.hours.ago,
+          windows: [{ start_minute: 14 * 60, end_minute: 16 * 60 }]
+        )
+      end
+    end
+
+    it 'recovers today and tomorrow slots via live refresh when MedElement responds' do
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_return(
+        '21.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 16:00' },
+          'timetable' => [{ 'start' => '21.04.2026 14:00', 'end' => '21.04.2026 16:00', 'working' => true }]
+        },
+        '22.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '22.04.2026 14:00', 'end' => '22.04.2026 16:00' },
+          'timetable' => [{ 'start' => '22.04.2026 14:00', 'end' => '22.04.2026 16:00', 'working' => true }]
+        }
+      )
+
+      result = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-24')['results'].first
+
+      expect(result['days'].pluck('date')).to eq(%w[2026-04-21 2026-04-22])
+      expect(result['more_days']).to eq(1)
+      expect(result['availability']).to be_nil
+    end
+
+    it 'marks availability as degraded instead of silently presenting day +2 as fresh when live refresh fails' do
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
+
+      result = search(services: ['терапевт'], from: '2026-04-21', to: '2026-04-24')['results'].first
+
+      expect(result['days'].pluck('date')).to eq(%w[2026-04-23])
+      expect(result['availability']).to eq('degraded')
+    end
+  end
 end

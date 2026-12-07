@@ -52,7 +52,7 @@ class Integrations::Medelement::RequestRetryPolicy
       raise unless wait_for_busy_slot?(error: e, write: write, retry_429: retry_429, lane: lane, busy_retries: busy_retries)
 
       busy_retries += 1
-      wait_for_busy_slot(operation, e, busy_retries)
+      wait_for_busy_slot(operation, e, busy_retries, lane)
       @deadline&.check!
     end
   end
@@ -90,15 +90,21 @@ class Integrations::Medelement::RequestRetryPolicy
     !error.paused? && busy_retries.zero? && error.retry_after_ms.to_f <= MAX_ROLLOVER_WAIT_MS
   end
 
-  def wait_for_busy_slot(operation, error, busy_retries)
+  def wait_for_busy_slot(operation, error, busy_retries, lane)
     base_wait = [error.retry_after_ms.to_f / 1000.0, 0.05].max
-    delay = [base_wait + randomizer.call(0.05, 0.5), max_delay_seconds.to_f].min
+    delay = [base_wait + busy_wait_jitter(error, lane), max_delay_seconds.to_f].min
     Rails.logger.info(
       "[MEDELEMENT::REQUEST] waiting_for_budget operation=#{operation} " \
       "attempt=#{busy_retries}/#{read_retry_limit} wait_seconds=#{format('%.3f', delay)}"
     )
     release_idle_db_connection
     sleeper.call(delay)
+  end
+
+  def busy_wait_jitter(error, lane)
+    return randomizer.call(1.0, 3.0) if error.paused? && lane.to_s != 'sync_near'
+
+    randomizer.call(0.05, 0.5)
   end
 
   def release_idle_db_connection

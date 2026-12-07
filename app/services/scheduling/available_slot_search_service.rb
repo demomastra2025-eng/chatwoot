@@ -4,6 +4,8 @@ class Scheduling::AvailableSlotSearchService
   WEEKDAY_KEYS = %w[sun mon tue wed thu fri sat].freeze
   LAST_BOOKING_PATTERN = /\A([01]\d|2[0-3]):[0-5]\d\z/
   MAX_RANGE_DAYS = Scheduling::RangeValidator::MAX_RANGE_DAYS
+  MAX_LIVE_NEAR_REFRESHES = 3
+  LIVE_NEAR_REFRESH_DEADLINE_SECONDS = 3.0
   # A search for a service with no specialist named, when no available specialist is recorded for that service (neither a price
   # link nor a pair of the visit history, see Scheduling::ResourceServiceStat). Searching every specialist instead would offer the
   # slot of a doctor who does not perform the service, so the caller must choose the specialist first (search_scheduling_resources)
@@ -266,8 +268,17 @@ class Scheduling::AvailableSlotSearchService
     {
       resource: resource, from: range.first, to: range.last,
       service: service, duration_min: visit_duration(resource),
-      hook: preloaded_enabled_medelement_hook, schedule_days: preloaded_schedule_days_for(resource)
+      hook: preloaded_enabled_medelement_hook, schedule_days: preloaded_schedule_days_for(resource),
+      live_refresh_budget: live_near_refresh_budget, live_deadline: live_near_refresh_deadline
     }.merge(preloaded_availability_for(resource))
+  end
+
+  def live_near_refresh_budget
+    @live_near_refresh_budget ||= { remaining: @snapshots ? 0 : MAX_LIVE_NEAR_REFRESHES }
+  end
+
+  def live_near_refresh_deadline
+    @live_near_refresh_deadline ||= Integrations::Medelement::RequestDeadline.new(seconds: LIVE_NEAR_REFRESH_DEADLINE_SECONDS)
   end
 
   def format_integrated_slot(slot, resource)

@@ -491,4 +491,57 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(sync).to include(request_count: 13)
     expect(Integrations::Medelement::ScheduleDay.distinct.pluck(:resource_id)).to eq([active.id])
   end
+
+  it 'uses retry_429: true for sync_near windows and retry_429: false for sync_far windows' do
+    resource
+    calls = []
+    stub_timetable do |starts_on:, ends_on:, retry_429:, lane:, **|
+      calls << [starts_on, ends_on, lane, retry_429]
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    sync
+
+    expect(calls.first).to eq([date, date + 6, :sync_near, true])
+    expect(calls.drop(1)).to all(satisfy { |_s, _e, lane, retry_429| lane == :sync_far && retry_429 == false })
+  end
+
+  it 'schedules a 5-minute retry when rate-limited with near-horizon days remaining, but not for far-only rate limits' do
+    resource
+    job_proxy = instance_double(ActiveJob::ConfiguredJob, perform_later: true)
+    allow(Integrations::Medelement::ScheduledSyncJob).to receive(:set).with(wait: 5.minutes).and_return(job_proxy)
+    stub_timetable do |starts_on:, ends_on:, **|
+      raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if starts_on < date + 2
+
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    sync
+    expect(job_proxy).to have_received(:perform_later).with(hook.id, %w[schedules]).once
+
+    allow(job_proxy).to receive(:perform_later)
+    stub_timetable do |starts_on:, ends_on:, **|
+      raise Integrations::Medelement::Client::RateLimitedError.new(operation: 'timetable', retry_after_ms: 30_000) if starts_on >= date + 7
+
+      answer(starts_on, ends_on) { |day| working_day(day) }
+    end
+
+    sync
+    expect(job_proxy).to have_received(:perform_later).once
+  end
+
+  it 'refreshes specific resource days via live lane without 429 retries' do
+    resource
+    received = nil
+    stub_timetable do |**params|
+      received = params.slice(:specialist_code, :starts_on, :ends_on, :lane, :retry_429)
+      answer(params[:starts_on], params[:ends_on]) { |day| working_day(day) }
+    end
+
+    described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+                   .refresh_resource_days(resource, [date, date + 1])
+
+    expect(received).to eq(specialist_code: 'doctor-1', starts_on: date, ends_on: date + 1, lane: :live, retry_429: false)
+    expect(Integrations::Medelement::ScheduleDay.where(resource: resource, date: [date, date + 1]).pluck(:status)).to eq(%w[confirmed confirmed])
+  end
 end

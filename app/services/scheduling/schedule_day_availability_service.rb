@@ -3,7 +3,8 @@ class Scheduling::ScheduleDayAvailabilityService
 
   # The sync refreshes days 0-1 hourly, days 2-13 every 12 hours and later days daily.
   FRESHNESS_MARGIN_MINUTES = [Integer(ENV.fetch('MEDELEMENT_SCHEDULE_FRESHNESS_MARGIN_MINUTES', 240), exception: false) || 240, 0].max
-
+  LIVE_NEAR_REFRESH_TIMEOUT_SECONDS = 2.0
+  LIVE_NEAR_REFRESH_COOLDOWN = 2.minutes
   NOT_PROVIDED = Scheduling::ResourceHoursPolicy::NOT_PROVIDED
 
   def initialize(resource:, from:, to:, **options)
@@ -16,6 +17,8 @@ class Scheduling::ScheduleDayAvailabilityService
     @allow_live = options.fetch(:allow_live, true)
     @preloaded_hook = options.fetch(:hook, NOT_PROVIDED)
     @preloaded_schedule_days = options[:schedule_days]
+    @live_refresh_budget = options[:live_refresh_budget]
+    @live_deadline = options[:live_deadline]
     @preloaded_availability = options.slice(:holidays, :workday_overrides, :time_offs, :appointments).compact
   end
 
@@ -33,27 +36,62 @@ class Scheduling::ScheduleDayAvailabilityService
     return result([], 'schedule_not_confirmed', nil) unless range
     return result([], 'provider_unavailable', nil) unless hook&.feature_allowed? && cabinets.present?
 
+    resolve_provider_days(policy, range)
+  end
+
+  def resolve_provider_days(policy, range)
     days = schedule_days(range.first, range.last)
+    return provider_days_result(range, days) unless @allow_live
+
     cached = policy.cached_range?(from: range.first, to: range.last)
-    confirmed = days.all? { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
-    return provider_days_result(range, days) if !@allow_live || cached || confirmed
+    days = refresh_stale_near_days(days, range) if cached && !confirmed_days?(days)
+    return provider_days_result(range, days) if cached || confirmed_days?(days)
 
     live_provider_result(range)
   end
 
+  def confirmed_days?(days)
+    days.all? { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
+  end
+
   def provider_days_result(range, days)
     usable = days.select { |day| fresh?(day) && day.status == 'confirmed' }
-    checked_at = days.select { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
-                     .filter_map(&:source_checked_at).min
+    checked_at = days.select { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }.filter_map(&:source_checked_at).min
     result(slots_for(usable, range), state_for(days), checked_at)
   end
 
   def state_for(days)
-    return 'ok' if days.any? { |day| fresh?(day) && day.status == 'confirmed' }
     return 'schedule_not_confirmed' if days.any? { |day| !fresh?(day) || day.status.in?(%w[empty_unconfirmed unverified]) }
     return 'closed_day' if days.all? { |day| day.status == 'empty_confirmed' }
 
     'ok'
+  end
+
+  def refresh_stale_near_days(days, range)
+    stale = stale_near_days(days)
+    sync_class = Integrations::Medelement::SchedulesSyncService
+    return days if stale.empty? || sync_class.live_refresh_cooling_down?(hook: hook, resource: @resource) || !consume_live_refresh_budget?
+
+    deadline = @live_deadline || Integrations::Medelement::RequestDeadline.new(seconds: LIVE_NEAR_REFRESH_TIMEOUT_SECONDS)
+    return days unless sync_class.refresh_near_days(hook: hook, resource: @resource, dates: stale.map(&:date), deadline: deadline)
+
+    schedule_days(range.first, range.last, reload: true)
+  end
+
+  def stale_near_days(days)
+    today = Time.current.in_time_zone(provider_zone).to_date
+    days.select do |day|
+      (day.date - today).to_i.between?(0, 1) && !fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) &&
+        (day.last_attempted_at.nil? || day.last_attempted_at <= LIVE_NEAR_REFRESH_COOLDOWN.ago)
+    end
+  end
+
+  def consume_live_refresh_budget?
+    return true unless @live_refresh_budget
+    return false if @live_refresh_budget[:remaining].to_i <= 0
+
+    @live_refresh_budget[:remaining] -= 1
+    true
   end
 
   def slots_for(days, range)
@@ -151,10 +189,10 @@ class Scheduling::ScheduleDayAvailabilityService
     end
   end
 
-  def schedule_days(from, to)
+  def schedule_days(from, to, reload: false)
     first_date = from.in_time_zone(provider_zone).to_date
     last_date = (to - 1.second).in_time_zone(provider_zone).to_date
-    stored = @preloaded_schedule_days || Integrations::Medelement::ScheduleDay.where(
+    stored = (!reload && @preloaded_schedule_days) || Integrations::Medelement::ScheduleDay.where(
       account_id: @resource.account_id, hook_id: hook.id, resource_id: @resource.id,
       specialist_code: @resource.custom_attributes.to_h['medelement_specialist_code'].to_s,
       date: first_date..last_date

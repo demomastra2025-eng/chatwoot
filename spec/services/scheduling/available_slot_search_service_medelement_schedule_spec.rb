@@ -112,7 +112,7 @@ RSpec.describe Scheduling::AvailableSlotSearchService do
     missing_date = date + 1
     expect(search(missing_date)[:slots]).to be_empty
     stale_date = date + 2
-    day(stale_date, checked_at: 13.hours.ago)
+    day(stale_date, checked_at: 17.hours.ago)
     expect(search(stale_date)[:slots]).to be_empty
   end
 
@@ -139,5 +139,86 @@ RSpec.describe Scheduling::AvailableSlotSearchService do
   it 'does not list an unpublished specialist' do
     resource.update!(active: false, custom_attributes: resource.custom_attributes.merge('medelement_schedule_published' => false))
     expect { search(Date.new(2026, 4, 20)) }.to raise_error(ActiveRecord::RecordNotFound)
+  end
+
+  describe 'stale near-horizon schedule recovery and degradation' do
+    let(:today_date) { Date.new(2026, 4, 20) }
+
+    before do
+      day(today_date, checked_at: 6.hours.ago)
+      day(today_date + 1, checked_at: 6.hours.ago)
+      day(today_date + 2, checked_at: 2.hours.ago)
+    end
+
+    def multi_day_search(resource_ids: [resource.id])
+      described_class.new(
+        account: account, resource_ids: resource_ids,
+        from: zone.local(2026, 4, 20, 9), to: zone.local(2026, 4, 22, 18), duration_min: 30, limit: 50
+      ).perform
+    end
+
+    it 'recovers today and tomorrow slots via live refresh when MedElement responds' do
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_return(
+        '20.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '20.04.2026 15:00', 'end' => '20.04.2026 16:00' },
+          'timetable' => [{ 'start' => '20.04.2026 15:00', 'end' => '20.04.2026 16:00', 'working' => true }]
+        },
+        '21.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '21.04.2026 15:00', 'end' => '21.04.2026 16:00' },
+          'timetable' => [{ 'start' => '21.04.2026 15:00', 'end' => '21.04.2026 16:00', 'working' => true }]
+        }
+      )
+
+      payload = multi_day_search
+
+      expect(payload[:availability][:status]).to eq('fresh')
+      expect(payload[:slots].map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq)
+        .to eq([today_date, today_date + 1, today_date + 2])
+    end
+
+    it 'reports degraded availability instead of silently offering fresh slots from day +2 when live refresh fails' do
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_raise(Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429))
+
+      payload = multi_day_search
+
+      expect(payload[:availability][:status]).to eq('degraded')
+      expect(payload[:slots].map { |slot| Time.iso8601(slot[:starts_at]).in_time_zone(zone).to_date }.uniq).to eq([today_date + 2])
+    end
+
+    it 'caps live near refreshes per search across multiple stale specialists' do
+      extra_resources = (2..5).map do |idx|
+        doc = create(:scheduling_resource, account: account, timezone: 'Asia/Almaty',
+                                           custom_attributes: {
+                                             'medelement_specialist_code' => "specialist-#{idx}",
+                                             'medelement_cabinets' => [{ 'companyCabinetCode' => 'cabinet-1' }]
+                                           })
+        Integrations::Medelement::SpecialistWorkRulesSyncService.new(account: account).perform(doc)
+        Integrations::Medelement::ScheduleDay.create!(
+          account: account, hook: hook, resource: doc, specialist_code: "specialist-#{idx}", date: today_date,
+          status: 'confirmed', source_checked_at: 6.hours.ago, windows: [{ start_minute: 15 * 60, end_minute: 17 * 60 }]
+        )
+        doc
+      end
+      client = instance_double(Integrations::Medelement::Client)
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+      allow(client).to receive(:timetable).and_return(
+        '20.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '20.04.2026 15:00', 'end' => '20.04.2026 16:00' },
+          'timetable' => [{ 'start' => '20.04.2026 15:00', 'end' => '20.04.2026 16:00', 'working' => true }]
+        },
+        '21.04.2026' => {
+          'specialistWorkingHours' => { 'start' => '21.04.2026 15:00', 'end' => '21.04.2026 16:00' },
+          'timetable' => [{ 'start' => '21.04.2026 15:00', 'end' => '21.04.2026 16:00', 'working' => true }]
+        }
+      )
+
+      multi_day_search(resource_ids: [resource.id, *extra_resources.map(&:id)])
+
+      expect(client).to have_received(:timetable).exactly(described_class::MAX_LIVE_NEAR_REFRESHES).times
+    end
   end
 end
