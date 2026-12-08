@@ -43,7 +43,7 @@ class Integrations::Medelement::ReceptionsDeltaService
   def apply_detail!(detail, entry_cabinet_code: nil, snapshot_version: nil)
     with_db_retry { import_guarded_detail!(detail, entry_cabinet_code: entry_cabinet_code, snapshot_version: snapshot_version) }
   rescue SyncService::OutOfScopeReception => e
-    SyncService::OutOfScope.new(reason: e.reason)
+    SyncService::OutOfScope.new(reason: e.reason, allowed_cabinets: e.allowed_cabinets, appointment_updated_at: e.appointment_updated_at)
   end
 
   private
@@ -136,7 +136,7 @@ class Integrations::Medelement::ReceptionsDeltaService
     return queue_retry(code, entries) if result.is_a?(Skipped)
 
     @pending_retries.delete(code)
-    seen_value = result.is_a?(SyncService::OutOfScope) ? out_of_scope_marker(marker, detail, entries) : marker
+    seen_value = result.is_a?(SyncService::OutOfScope) ? out_of_scope_marker(marker, detail, entries, scope: result) : marker
     with_db_retry { @poll_guard.synchronize { DeltaSeen.record!(hook: hook, reception_code: code, change_marker: seen_value) } }
     Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail) unless refused?(result)
   end
@@ -159,10 +159,11 @@ class Integrations::Medelement::ReceptionsDeltaService
     Skipped.new(reason: e.class.name.demodulize.underscore.to_sym)
   end
 
-  def out_of_scope_marker(marker, detail, entries)
-    reported = detail&.dig('COMPANY_CABINET_CODE').to_s.presence || Array(entry_cabinet_code(entries)).map(&:to_s).sort.join(',')
-    specialist = (detail || entries.first)&.then { |row| row['SPECIALIST_CODE'] || row['specialistCode'] }.to_s
-    "out_of_scope:#{reported}:#{allowed_cabinets_for(specialist)}:#{marker}"
+  def out_of_scope_marker(marker, detail, entries, scope: nil, updated_at: nil)
+    reported = detail.to_h['COMPANY_CABINET_CODE'].to_s.presence || Array(entry_cabinet_code(entries)).map(&:to_s).sort.join(',')
+    allowed = scope&.allowed_cabinets || allowed_cabinets_for(detail || entries.first)
+    stamp = SyncService.appointment_stamp(scope ? scope.appointment_updated_at : updated_at)
+    "out_of_scope:#{reported}:#{allowed}:#{stamp}:#{marker}"
   end
 
   def update_marker(entry)
@@ -200,11 +201,12 @@ class Integrations::Medelement::ReceptionsDeltaService
     updated_at = context[:snapshot] ? context[:snapshot][:updated_at] : appt_updated_at(code)
     return false if updated_at && updated_at > latest.processed_at
 
-    expected = latest.change_marker.start_with?('out_of_scope:') ? out_of_scope_marker(marker, context[:detail], entries) : marker
-    latest.change_marker == expected
+    return latest.change_marker == marker unless latest.change_marker.start_with?('out_of_scope:')
+
+    latest.change_marker == out_of_scope_marker(marker, context[:detail], entries, updated_at: updated_at)
   end
 
-  def allowed_cabinets_for(spec) = spec.blank? ? 'unmapped' : allowed_cabinets_map.fetch(spec, 'unmapped')
+  def allowed_cabinets_for(row) = (s = SyncService.specialist_code(row)).blank? ? 'unmapped' : allowed_cabinets_map.fetch(s, 'unmapped')
   def allowed_cabinets_map = (@allowed_cabinets_map ||= with_db_retry { SyncService.allowed_cabinets_map(hook.account) })
 
   def reception_code!(entry)

@@ -96,9 +96,15 @@ RSpec.describe Integrations::Medelement::ReceptionsSyncService do
       end.not_to raise_error
     end
 
-    it 'is still refused when the specialist is not mapped' do
+    it 'is still refused when the specialist is not mapped and captures check-time snapshot' do
+      expected_updated_at = account.scheduling_appointments.find_by!(external_ref: 'medelement:reception:reception-1').updated_at
+
       expect { service.import_reported_reception!(detail.merge('SPECIALIST_CODE' => 'nobody')) }
-        .to raise_error(described_class::OutOfScopeReception) { |error| expect(error.reason).to eq(:specialist_not_mapped) }
+        .to raise_error(described_class::OutOfScopeReception) do |error|
+          expect(error.reason).to eq(:specialist_not_mapped)
+          expect(error.allowed_cabinets).to eq('unmapped')
+          expect(error.appointment_updated_at).to eq(expected_updated_at)
+        end
     end
   end
 

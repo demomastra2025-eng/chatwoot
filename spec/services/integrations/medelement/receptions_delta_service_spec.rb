@@ -1180,6 +1180,70 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         )
         expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 1, complete: true)
       end
+
+      it 'applies no_show on next poll when full sync creates appointment between OutOfScope rejection and record_seen (QA R7 H5)' do
+        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+
+        code = 'rx-r7-h5-fullsync'
+        payload = detail_payload(code, specialist: 'doctor-2').merge(
+          'COMPANY_CABINET_CODE' => 'cabinet-other', 'ACTIVE' => 1, 'REMOVED' => 0, 'VISIT_STATUS_NAME' => 'Не явился'
+        )
+        allow(client).to receive(:receptions_by_update_date).and_return([payload])
+        allow(client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(payload)
+
+        raced = false
+        allow(Integrations::Medelement::DeltaSeenReception).to receive(:record!).and_wrap_original do |orig, **kwargs|
+          unless raced
+            raced = true
+            Scheduling::Appointment.create!(
+              account: account, resource: existing_resource, contact: patient, client_name: 'Ivan Petrov',
+              external_ref: "medelement:reception:#{code}", status: 'scheduled', source: 'medelement',
+              starts_at: Time.zone.parse('2026-10-07 10:00'), ends_at: Time.zone.parse('2026-10-07 10:20')
+            )
+          end
+          orig.call(**kwargs)
+        end
+
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 1, complete: true)
+        appointment = Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}")
+        expect(appointment.status).to eq('scheduled')
+
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 0, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
+      end
+
+      it 'applies no_show on next poll when doctor mapping is restored between OutOfScope rejection and record_seen (QA R7 H5)' do
+        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+        code = 'rx-r7-h5-remap'
+        seed_existing_receptions!([code])
+
+        payload = detail_payload(code, specialist: 'removed-doctor').merge(
+          'COMPANY_CABINET_CODE' => 'cabinet-2', 'ACTIVE' => 1, 'REMOVED' => 0, 'VISIT_STATUS_NAME' => 'Не явился'
+        )
+        allow(client).to receive(:receptions_by_update_date).and_return([payload])
+        allow(client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(payload)
+
+        raced = false
+        allow(Integrations::Medelement::DeltaSeenReception).to receive(:record!).and_wrap_original do |orig, **kwargs|
+          unless raced
+            raced = true
+            existing_resource.update!(
+              custom_attributes: { 'medelement_specialist_code' => 'removed-doctor',
+                                   'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }] }
+            )
+          end
+          orig.call(**kwargs)
+        end
+
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 1, complete: true)
+        appointment = Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}")
+        expect(appointment.status).to eq('scheduled')
+
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 0, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
+      end
     end
   end
 end

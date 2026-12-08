@@ -3,14 +3,16 @@ class Integrations::Medelement::ReceptionsSyncService
   InvalidReceptionError = Class.new(StandardError)
   # The reason is one of OUT_OF_SCOPE_REASONS, so that a dry run can say why a reception was refused.
   OutOfScopeReception = Class.new(StandardError) do
-    attr_reader :reason
+    attr_reader :reason, :allowed_cabinets, :appointment_updated_at
 
-    def initialize(message = nil, reason: nil)
+    def initialize(message = nil, reason: nil, allowed_cabinets: nil, appointment_updated_at: nil)
       super(message)
       @reason = reason
+      @allowed_cabinets = allowed_cabinets
+      @appointment_updated_at = appointment_updated_at
     end
   end
-  OutOfScope = Data.define(:reason)
+  OutOfScope = Data.define(:reason, :allowed_cabinets, :appointment_updated_at)
   OUT_OF_SCOPE_REASONS = %i[specialist_not_mapped cabinet_unknown cabinet_mismatch].freeze
   IncompleteSnapshotError = Class.new(StandardError)
   MAX_RECEPTIONS_PER_REQUEST = 1000
@@ -44,6 +46,9 @@ class Integrations::Medelement::ReceptionsSyncService
         Array(attrs['medelement_cabinets']).filter_map { |c| Integrations::Medelement::CabinetAttributes.code(c)&.to_s }.uniq.sort.join(',')
     end
   end
+
+  def self.appointment_stamp(updated_at) = updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'
+  def self.specialist_code(row) = (row && (row['SPECIALIST_CODE'] || row['specialistCode'])).to_s
 
   def self.stale_binding_time?(value, cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD)
     value.present? && Time.iso8601(value.to_s) < cutoff
@@ -177,15 +182,13 @@ class Integrations::Medelement::ReceptionsSyncService
   # another specialist: nil here, and the cabinet is neither looked up, compared nor guessed.
   def delta_scope!(detail, appointment, entry_cabinet_code)
     resource = medelement_resource_map[reported_specialist_code(detail)]
-    raise OutOfScopeReception.new('Medelement delta specialist is not mapped', reason: :specialist_not_mapped) unless resource
+    raise_out_of_scope!('Medelement delta specialist is not mapped', :specialist_not_mapped, 'unmapped', appointment&.updated_at) unless resource
     return [resource, nil] if appointment
 
     [resource, new_reception_cabinet_code!(detail, resource, entry_cabinet_code)]
   end
 
-  def reported_specialist_code(detail)
-    (detail['SPECIALIST_CODE'] || detail['specialistCode']).to_s
-  end
+  def reported_specialist_code(detail) = self.class.specialist_code(detail)
 
   def reported_appointment(detail)
     account.scheduling_appointments.find_by(external_ref: importer.external_ref_for(detail.fetch('RECEPTION_CODE').to_s))
@@ -213,20 +216,24 @@ class Integrations::Medelement::ReceptionsSyncService
     return mapped.first if mapped.one?
     return nil if mapped.many?
 
-    raise OutOfScopeReception.new('Medelement delta cabinet is unknown', reason: :cabinet_unknown)
+    raise_out_of_scope!('Medelement delta cabinet is unknown', :cabinet_unknown, mapped.sort.join(','))
   end
 
   def resolve_entry_cabinets!(entry_cabinets, mapped)
     return reported_cabinet_code!(entry_cabinets.first, mapped) if entry_cabinets.one?
 
     reason = (entry_cabinets - mapped).any? ? :cabinet_mismatch : :cabinet_unknown
-    raise OutOfScopeReception.new('Medelement delta cabinet is ambiguous', reason: reason)
+    raise_out_of_scope!('Medelement delta cabinet is ambiguous', reason, mapped.sort.join(','))
   end
 
   def reported_cabinet_code!(reported, mapped)
     return reported if mapped.include?(reported)
 
-    raise OutOfScopeReception.new('Medelement delta cabinet is not mapped', reason: :cabinet_mismatch)
+    raise_out_of_scope!('Medelement delta cabinet is not mapped', :cabinet_mismatch, mapped.sort.join(','))
+  end
+
+  def raise_out_of_scope!(message, reason, allowed_cabinets, appointment_updated_at = nil)
+    raise OutOfScopeReception.new(message, reason: reason, allowed_cabinets: allowed_cabinets, appointment_updated_at: appointment_updated_at)
   end
 
   def mapped_cabinet_codes(resource)
