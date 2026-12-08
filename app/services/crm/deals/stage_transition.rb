@@ -14,7 +14,7 @@ class Crm::Deals::StageTransition
 
   def self.lock_stages!(account, *stage_ids)
     ids = stage_ids.flatten.compact.uniq.sort
-    ids.empty? ? [] : account.crm_stages.where(id: ids).order(:id).lock.pluck(:id)
+    ids.empty? ? [] : account.crm_stages.where(id: ids).reorder(:id).lock.pluck(:id)
   end
 
   def self.with_locked_deal(account, deal, *extra_stage_ids, &)

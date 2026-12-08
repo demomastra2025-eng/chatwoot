@@ -8,7 +8,7 @@ class Api::V1::Accounts::Crm::StagesController < Api::V1::Accounts::Crm::BaseCon
     authorize ::Crm::Stage
 
     stage = @pipeline.with_lock('FOR NO KEY UPDATE') do
-      @pipeline.stages.order(:id).lock.load
+      @pipeline.stages.reorder(:id).lock.load
       attributes = create_stage_params
       requested_position = attributes.delete(:position)
       new_stage = @pipeline.stages.new(attributes)
@@ -35,7 +35,7 @@ class Api::V1::Accounts::Crm::StagesController < Api::V1::Accounts::Crm::BaseCon
     authorize @stage
 
     @stage.pipeline.with_lock('FOR NO KEY UPDATE') do
-      @stage.pipeline.stages.order(:id).lock.load && @stage.reload
+      @stage.pipeline.stages.reorder(:id).lock.load && @stage.reload
       ::Crm::Stages::UnsortedDeactivationGuard.ensure_empty!(@stage) if open_stage_deactivation_requested? && @stage.active?
       ensure_stage_default_before_deactivation!
       @stage.update!(update_stage_params)
@@ -47,7 +47,7 @@ class Api::V1::Accounts::Crm::StagesController < Api::V1::Accounts::Crm::BaseCon
   def destroy
     authorize @stage
     @stage.pipeline.with_lock('FOR NO KEY UPDATE') do
-      @stage.pipeline.stages.order(:id).lock.load && @stage.reload
+      @stage.pipeline.stages.reorder(:id).lock.load && @stage.reload
       ensure_mutable_stage!
       ensure_destroyable_stage!
       fallback_stage = default_stage_fallback_for_destroy!

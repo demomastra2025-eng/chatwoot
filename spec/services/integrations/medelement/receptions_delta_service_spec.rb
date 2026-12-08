@@ -1087,5 +1087,99 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
     ensure
       cursor&.save_pending_retries!({}, limit: Integrations::Medelement::ReceptionsDeltaService::MAX_CHANGED)
     end
+
+    describe 'previously imported out-of-scope backlog (QA R6 H5)' do
+      let(:existing_resource) { create(:scheduling_resource, account: account) }
+      let(:patient) { create(:contact, account: account) }
+      let(:refusal_codes) { Array.new(200) { |i| format('rx-r6-h5-%03d', i) } }
+
+      def seed_existing_receptions!(codes)
+        old_time = 20.minutes.ago
+        base = Time.zone.parse('2026-10-07 10:00')
+        codes.each_with_index do |code, i|
+          Scheduling::Appointment.create!(
+            account: account, resource: existing_resource, contact: patient, client_name: 'Ivan Petrov',
+            external_ref: "medelement:reception:#{code}", status: 'scheduled', source: 'medelement',
+            starts_at: base + (i * 25).minutes, ends_at: base + ((i * 25) + 20).minutes,
+            created_at: old_time, updated_at: old_time
+          )
+        end
+      end
+
+      def detail_payload(code, specialist:, start_time: '07.10.2026 10:00', end_time: '07.10.2026 10:20')
+        {
+          'RECEPTION_CODE' => code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+          'SPECIALIST_CODE' => specialist, 'STARTTIME' => start_time, 'ENDTIME' => end_time, 'SERVICES' => []
+        }
+      end
+
+      it 'saves #201, advances cursor, and keeps polls 3-4 complete without unnecessary valid re-reads' do
+        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+        cursor = Integrations::Medelement::SyncCursor.create!(
+          hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+        )
+        orig_value = cursor.value
+        seed_existing_receptions!(refusal_codes)
+
+        valid_code = 'rx-r6-h5-valid'
+        list_rows = (refusal_codes + [valid_code]).map { |code| { 'RECEPTION_CODE' => code, 'COMPANY_CABINET_CODE' => 'cabinet-2' } }
+        batch_updated_at = 5.minutes.ago
+        valid_reads = 0
+
+        allow(client).to receive(:receptions_by_update_date) do |update_date_from:|
+          parsed = ActiveSupport::TimeZone[configuration.time_zone].strptime(update_date_from, '%d.%m.%Y %H:%M')
+          parsed <= batch_updated_at ? list_rows : []
+        end
+        allow(client).to receive(:get_reception) do |reception_code:, version:|
+          expect(version).to eq(:v2)
+          valid_reads += 1 if reception_code == valid_code
+          detail_payload(reception_code, specialist: reception_code == valid_code ? 'doctor-2' : 'removed-doctor')
+        end
+
+        polls = Array.new(4) { described_class.new(hook: hook, client: client).perform }
+        reads_after_four_polls = valid_reads
+        allow(client).to receive(:receptions_by_update_date).and_return(list_rows)
+        overlap_poll = described_class.new(hook: hook, client: client).perform
+
+        expect(polls.map { |p| p.slice(:applied, :complete) }).to eq(
+          [{ applied: 0, complete: false }, { applied: 1, complete: true }, { applied: 0, complete: true }, { applied: 0, complete: true }]
+        )
+        expect(Scheduling::Appointment.exists?(external_ref: "medelement:reception:#{valid_code}")).to be(true)
+        expect(cursor.reload.value).to be > orig_value
+        expect(reads_after_four_polls).to eq(1)
+        expect(overlap_poll).to include(applied: 0, skipped: 201, complete: true)
+      end
+
+      it 'invalidates the out_of_scope marker on previously imported receptions when mapping or data changes' do
+        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+        seed_existing_receptions!(%w[rx-r6-h5-remap rx-r6-h5-data])
+
+        rows = %w[rx-r6-h5-remap rx-r6-h5-data].map { |code| { 'RECEPTION_CODE' => code, 'COMPANY_CABINET_CODE' => 'cabinet-2' } }
+        allow(client).to receive(:receptions_by_update_date).and_return(rows)
+        allow(client).to receive(:get_reception) { |reception_code:, **| detail_payload(reception_code, specialist: 'removed-doctor') }
+
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 2, complete: true)
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 2, complete: true)
+
+        existing_resource.update!(
+          custom_attributes: { 'medelement_specialist_code' => 'removed-doctor',
+                               'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }] }
+        )
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 2, skipped: 0, complete: true)
+
+        existing_resource.update!(custom_attributes: {})
+        allow(client).to receive(:get_reception).with(reception_code: 'rx-r6-h5-data', version: :v2).and_return(
+          detail_payload('rx-r6-h5-data', specialist: 'removed-doctor', start_time: '07.10.2026 11:00', end_time: '07.10.2026 11:20')
+        )
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 2, complete: true)
+
+        allow(client).to receive(:get_reception).with(reception_code: 'rx-r6-h5-data', version: :v2).and_return(
+          detail_payload('rx-r6-h5-data', specialist: 'doctor-2', start_time: '07.10.2026 11:30', end_time: '07.10.2026 11:50')
+        )
+        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 1, complete: true)
+      end
+    end
   end
 end

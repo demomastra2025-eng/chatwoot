@@ -60,6 +60,7 @@ class Crm::Pipelines::UpdateService
   def set_auto_create_stage!
     return if auto_create_stage_id.blank?
 
+    pipeline.stages.reorder(:id).lock.load
     stage = pipeline.stages.active.find_by(id: resolve_stage_reference!(auto_create_stage_id), outcome: 'open')
     raise_crm_error!('INVALID_AUTO_CREATE_STAGE', 'Auto-created deals require an active open stage from the selected pipeline.') unless stage
 

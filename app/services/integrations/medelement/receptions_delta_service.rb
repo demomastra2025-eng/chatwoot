@@ -198,11 +198,10 @@ class Integrations::Medelement::ReceptionsDeltaService
     return false unless latest
 
     updated_at = context[:snapshot] ? context[:snapshot][:updated_at] : appt_updated_at(code)
-    if latest.change_marker.start_with?('out_of_scope:')
-      return updated_at.nil? && latest.change_marker == out_of_scope_marker(marker, context[:detail], entries)
-    end
+    return false if updated_at && updated_at > latest.processed_at
 
-    latest.change_marker == marker && !(updated_at && updated_at > latest.processed_at)
+    expected = latest.change_marker.start_with?('out_of_scope:') ? out_of_scope_marker(marker, context[:detail], entries) : marker
+    latest.change_marker == expected
   end
 
   def allowed_cabinets_for(spec) = spec.blank? ? 'unmapped' : allowed_cabinets_map.fetch(spec, 'unmapped')

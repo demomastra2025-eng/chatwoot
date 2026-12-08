@@ -70,8 +70,8 @@ class Api::V1::Accounts::Crm::PipelinesController < Api::V1::Accounts::Crm::Base
 
     ApplicationRecord.transaction do
       @pipeline.lock!('FOR NO KEY UPDATE')
+      @pipeline.stages.reorder(:id).lock.load
       movable_stages = movable_stages_scope
-      movable_stages.order(:id).lock.load
       ensure_complete_stage_order!(movable_stages, ordered_stage_ids)
       persist_stage_order!(movable_stages, ordered_stage_ids)
     end

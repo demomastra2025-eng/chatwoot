@@ -160,6 +160,7 @@ class Crm::Stage < ApplicationRecord
     return unless @shift_sibling_positions_for_insert
     return if pipeline_id.blank? || position.blank?
 
+    self.class.where(pipeline_id: pipeline_id).reorder(:id).lock.load
     self.class
         .where(pipeline_id: pipeline_id)
         .where('position >= ?', position)
@@ -228,10 +229,7 @@ class Crm::Stage < ApplicationRecord
   end
 
   def clear_other_default_stages
-    sibling_defaults = self.class.where(
-      pipeline_id: pipeline_id,
-      default: true
-    ).where.not(id: id)
-    sibling_defaults.find_each { |stage| stage.update!(default: false) }
+    self.class.where(pipeline_id: pipeline_id).reorder(:id).lock.load if pipeline_id.present? && (new_record? || will_save_change_to_default?)
+    self.class.where(pipeline_id: pipeline_id, default: true).where.not(id: id).find_each { |stage| stage.update!(default: false) }
   end
 end
