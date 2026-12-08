@@ -44,7 +44,7 @@ class Captain::Instagram::NoiseFilter
     return false if @message.blank?
     return false unless @message.incoming? && !@message.private?
 
-    instagram_inbox? && account.present?
+    @message.instagram_direct_message? && account.present?
   end
 
   def inbox
@@ -53,18 +53,6 @@ class Captain::Instagram::NoiseFilter
 
   def account
     @account ||= @message.account || @message.conversation&.account
-  end
-
-  def instagram_inbox?
-    return false if inbox.blank?
-    return true if inbox.respond_to?(:instagram_direct?) && inbox.instagram_direct?
-
-    inbox.respond_to?(:instagram?) && inbox.instagram? && instagram_direct_conversation?
-  end
-
-  def instagram_direct_conversation?
-    attributes = @message.conversation&.additional_attributes
-    attributes.is_a?(Hash) && attributes['type'] == 'instagram_direct_message'
   end
 
   def effective_flags

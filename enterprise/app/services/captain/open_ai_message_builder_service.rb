@@ -1,12 +1,6 @@
 class Captain::OpenAiMessageBuilderService
   # What the model reads for a message with no text, no readable attachment and no transcript.
   EMPTY_CONTENT = 'Message without content'.freeze
-  INSTAGRAM_STORY_CONTEXT = {
-    'ig_story_reply' => 'The user replied to an Instagram Story published by our account. ' \
-                        'The referenced Story media belongs to our account and was not sent by the user.',
-    'story_mention' => 'The user mentioned our Instagram account in their own Story.',
-    'ig_story' => 'The user shared an Instagram Story.'
-  }.freeze
   META_AD_REFERRAL_CONTEXT_FIELDS = [
     ['channel', [:provider]],
     ['attribution', %i[attribution_type attributionType]],
@@ -172,34 +166,58 @@ class Captain::OpenAiMessageBuilderService
   end
 
   def attachment_parts(attachments)
-    return [instagram_story_part].compact unless attachments.any?
+    attachments = attachments.select(&:persisted?)
+    return instagram_story_parts([]) if attachments.empty?
 
     # In the order the customer sent them: the budget of the image texts goes to the first ones, and the agent reads them in that order.
-    image_attachments = attachments.where(file_type: :image).order(:id)
+    image_attachments = attachments.select(&:image?).sort_by(&:id)
     image_content = image_parts(image_attachments)
 
     transcription = extract_audio_transcriptions(attachments)
     document_text = extract_document_texts(attachments)
-    story_attachments, other_attachments = attachments.where.not(file_type: %i[image audio]).partition do |attachment|
-      @message.incoming? && (attachment.ig_story? || attachment.story_mention?)
-    end
+    other_attachments = attachments.reject { |attachment| [nil, 'image', 'audio'].include?(attachment.file_type) }
+    story_attachments = other_attachments.select { |attachment| attachment.ig_story? || attachment.story_mention? }
+    story_parts = instagram_story_parts(story_attachments)
+    other_attachments -= story_attachments if story_parts.present?
     attachment_summary = unparsed_attachment_summary(other_attachments)
     text_parts = [transcription, document_text, attachment_summary].compact_blank.map { |text| text_part(text) }
 
-    [*image_content, instagram_story_part(story_attachments), *text_parts].compact
+    [*image_content, *story_parts, *text_parts]
   end
 
-  def instagram_story_part(attachments = [])
-    return unless @message.incoming?
+  def instagram_story_parts(story_attachments)
+    return [] unless @message.incoming?
 
     attributes = @message.content_attributes.to_h
-    # The Instagram builder retains the story_url key even when the original Story URL is unavailable.
-    image_type = attributes.key?('story_url') ? 'ig_story_reply' : attributes['image_type']
-    context = INSTAGRAM_STORY_CONTEXT[image_type]
-    return text_part(context) if context
-    return text_part(INSTAGRAM_STORY_CONTEXT['story_mention']) if attachments.any?(&:story_mention?)
+    contexts = [
+      instagram_story_reply_or_share(attributes, story_attachments),
+      instagram_story_mention_text(attributes['image_type'], story_attachments)
+    ].compact
+    contexts << 'This message references an Instagram Story.' if contexts.empty? && story_attachments.present?
+    return [] unless contexts.present? && @message.instagram_direct_message?
 
-    text_part('This message references an Instagram Story.') if attachments.present?
+    contexts.map { |context| text_part(context) }
+  end
+
+  def instagram_story_reply_or_share(attributes, story_attachments)
+    image_type = attributes['image_type']
+    # The Instagram builder retains the story_url key even when the original Story URL is unavailable.
+    unless attributes.key?('story_url') || image_type == 'ig_story_reply'
+      return 'The user shared an Instagram Story.' if image_type == 'ig_story'
+
+      return
+    end
+
+    text = 'The user replied to an Instagram Story published by our account.'
+    return text unless story_attachments.any?(&:ig_story?)
+
+    "#{text} The referenced Story media belongs to our account and was not sent by the user."
+  end
+
+  def instagram_story_mention_text(image_type, story_attachments)
+    return unless image_type == 'story_mention' || story_attachments.any?(&:story_mention?)
+
+    'The user mentioned our Instagram account in their own Story.'
   end
 
   def image_parts(image_attachments)
@@ -248,7 +266,7 @@ class Captain::OpenAiMessageBuilderService
     return '' unless understanding_settings['voice_messages']
 
     # Keep the customer's order: several voice notes must read in the order they were sent.
-    audio_attachments = attachments.where(file_type: :audio).order(:id)
+    audio_attachments = attachments.select(&:audio?).sort_by(&:id)
     return '' if audio_attachments.blank?
 
     audio_attachments.filter_map do |attachment|
@@ -259,7 +277,7 @@ class Captain::OpenAiMessageBuilderService
   def extract_document_texts(attachments)
     return '' unless Messages::DocumentParsingService.enabled_for_account?(@message.account)
 
-    file_attachments(attachments).filter_map do |attachment|
+    attachments.select(&:file?).filter_map do |attachment|
       document_text = Messages::DocumentParsingService.extracted_text(attachment)
       next if document_text.blank?
 
@@ -290,10 +308,6 @@ class Captain::OpenAiMessageBuilderService
   # What the AI may read of a message is a workspace setting (Captain::AccountSettings), the same for every agent.
   def understanding_settings
     @understanding_settings ||= Captain::AccountSettings.new(@message.account).section('understanding')
-  end
-
-  def file_attachments(attachments)
-    attachments.where(file_type: :file)
   end
 
   def attachment_filename(attachment)

@@ -214,11 +214,7 @@ class Attachment < ApplicationRecord
   end
 
   def instagram_incoming_message?
-    return false unless message.incoming?
-
-    return true if message.inbox.instagram_direct?
-
-    message.inbox.instagram? && message.conversation&.additional_attributes&.dig('type') == 'instagram_direct_message'
+    message.incoming? && message.instagram_direct_message?
   end
 
   def set_extension
