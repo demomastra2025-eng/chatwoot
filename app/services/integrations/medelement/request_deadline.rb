@@ -28,7 +28,8 @@ class Integrations::Medelement::RequestDeadline
   end
 
   def with_db_timeouts(conn)
-    prev = conn.open_transactions > 1 ? [conn.select_value('SHOW lock_timeout'), conn.select_value('SHOW statement_timeout')] : nil
+    sql = "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
+    prev = conn.open_transactions > 1 ? conn.raw_connection.exec(sql).values.first : nil
     refresh = -> { set_db_timeouts(conn, Array.new(2, "#{remaining_db_ms!}ms")) }
     refresh.call
     yield(refresh).tap { set_db_timeouts(conn, prev) if prev }
@@ -37,6 +38,6 @@ class Integrations::Medelement::RequestDeadline
   private
 
   def set_db_timeouts(conn, values)
-    %w[lock_timeout statement_timeout].zip(values).each { |name, val| conn.execute("SET LOCAL #{name} = #{conn.quote(val)}") }
+    conn.raw_connection.exec_params("SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)", values)
   end
 end

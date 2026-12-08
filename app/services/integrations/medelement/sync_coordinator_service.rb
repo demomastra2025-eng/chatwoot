@@ -73,7 +73,7 @@ class Integrations::Medelement::SyncCoordinatorService
     sync_run&.start_phase!(phase)
     persist_phase_result(phase, send("sync_#{phase}"))
   rescue StandardError => e
-    sync_run&.record_phase_failure!(phase, e)
+    phase == 'schedules' ? record_schedules_failure!(e) : sync_run&.record_phase_failure!(phase, e)
     raise
   end
 
@@ -85,10 +85,10 @@ class Integrations::Medelement::SyncCoordinatorService
     conflict_tracker&.resolve_absent!(phase) unless phase == 'contacts'
   end
 
-  def phase_payload(phase, result)
-    return result unless phase == 'schedules' && sync_run_record?
+  def phase_payload(phase, res)
+    return res unless phase == 'schedules' && sync_run_record?
 
-    result.merge({ remaining_budget: @schedules_budget.presence, pre_schedule_codes: @pre_schedule_codes }.compact)
+    res.merge({ remaining_budget: @schedules_budget.presence, pre_schedule_codes: @pre_schedule_codes }.compact)
   end
 
   def persist_skipped_phase(phase, result) = sync_run&.skip_phase!(phase, result.reason, skipped_count: result.skipped_count)
@@ -111,8 +111,8 @@ class Integrations::Medelement::SyncCoordinatorService
     handle_specialists_deadline
   end
 
-  def specialists_deadline_error?(error)
-    error.is_a?(Integrations::Medelement::RequestDeadline::ExceededError) ||
+  def specialists_deadline_error?(err)
+    err.is_a?(Integrations::Medelement::RequestDeadline::ExceededError) ||
       Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.db_expired?
   end
 
@@ -134,22 +134,23 @@ class Integrations::Medelement::SyncCoordinatorService
 
   def handle_specialists_deadline
     @specialists_deadline_exceeded = true
-    schedules_service.schedule_followup_retry!(phases: %w[specialists schedules]) if !@schedules_pending_after && schedules_completed?
-    SkippedPhase.new('deadline_exceeded', 1)
+    skip_deadline_phase(retry_followup: !@schedules_pending_after && schedules_completed?)
   end
 
   def sync_schedules
     return :disabled unless configuration.sync_specialists?
-    return skip_schedules_on_deadline if @specialists_deadline_exceeded
+    return skip_deadline_phase if @specialists_deadline_exceeded
 
-    options = @observed_specialist_codes.empty? ? { last_seen_max_age: Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE } : {}
-    options[:near_only] = true if @specialists_pending_after
+    options = (@schedules_budget || {}).merge(near_only: @specialists_pending_after)
+    options[:last_seen_max_age] = Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE if @observed_specialist_codes.empty?
     service = schedules_service(**options)
-    @schedules_result = service.perform.tap { @schedules_budget = service.remaining_budget }
+    @schedules_result = service.perform
+  ensure
+    @schedules_budget = service.remaining_budget if service
   end
 
-  def skip_schedules_on_deadline
-    schedules_service.schedule_followup_retry!(phases: %w[specialists schedules])
+  def skip_deadline_phase(retry_followup: true)
+    schedules_service.schedule_followup_retry!(phases: %w[specialists schedules]) if retry_followup
     SkippedPhase.new('deadline_exceeded', 1)
   end
 
@@ -173,9 +174,12 @@ class Integrations::Medelement::SyncCoordinatorService
     @schedules_result = merged_schedules_result(extra, replace_skipped: replace_skipped)
     sync_run&.complete_phase!('schedules', phase_payload('schedules', @schedules_result))
   rescue StandardError => e
-    sync_run&.record_phase_failure!('schedules', e)
+    @schedules_budget = service.remaining_budget if service
+    record_schedules_failure!(e)
     raise
   end
+
+  def record_schedules_failure!(err) = sync_run&.record_phase_failure!('schedules', err, *(sync_run_record? ? [phase_payload('schedules', {})] : []))
 
   def followup_options(codes) = (@schedules_budget || {}).merge(codes ? { specialist_codes: codes } : {})
 

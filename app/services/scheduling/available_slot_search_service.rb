@@ -442,7 +442,7 @@ class Scheduling::AvailableSlotSearchService
 
     provider_zone = ActiveSupport::TimeZone[Integrations::Medelement::Configuration.new(hook: enabled_hook).time_zone] || Time.zone
     first_date = @from.in_time_zone(provider_zone).to_date
-    last_date = (max_to - 1.second).in_time_zone(provider_zone).to_date
+    last_date = max_to.in_time_zone(provider_zone).then { |z| z == z.beginning_of_day ? z.to_date - 1 : z.to_date }
     first_date..last_date if last_date >= first_date
   end
 

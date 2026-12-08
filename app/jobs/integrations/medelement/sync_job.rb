@@ -93,9 +93,16 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   def prefetch_specialists(hook, sync_run)
     rem = sync_run.remaining_phases
     return if sync_run.terminal? || sync_run.phases.exclude?('schedules') || rem.exclude?('specialists') ||
-              schedules_before_specialists?(hook, rem) || Redis::LockManager.new.locked?(lock_key(hook.account_id))
+              (schedules_before_specialists?(hook, rem) && !specialists_deadline_deferred?(hook, sync_run)) ||
+              Redis::LockManager.new.locked?(lock_key(hook.account_id))
 
     Integrations::Medelement::SpecialistsSnapshotService.prefetch(hook: hook)
+  end
+
+  def specialists_deadline_deferred?(hook, sync_run)
+    Integrations::Medelement::SyncRun.where(hook_id: hook.id).where.not(id: sync_run.id)
+                                     .where("phase_results -> 'specialists' IS NOT NULL").order(id: :desc)
+                                     .pick(Arel.sql("phase_results -> 'specialists' ->> 'reason'")) == 'deadline_exceeded'
   end
 
   def schedules_before_specialists?(hook, phases)
@@ -154,7 +161,14 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def scheduled_phases_covered_by?(active_run, scheduled_phases)
-    active_run.present? && ((scheduled_phases.presence || Integrations::Medelement::SyncRun::PHASES) - active_run.phases).empty?
+    active_run.present? && ((scheduled_phases.presence || Integrations::Medelement::SyncRun::PHASES) - covered_phases_for(active_run)).empty?
+  end
+
+  def covered_phases_for(run)
+    run.phases.reject do |p|
+      r = run.phase_results[p].to_h
+      r['status'] == 'skipped' || (r['status'] == 'succeeded' && r['skipped_count'].to_i.positive?)
+    end
   end
 
   def resumable_scheduled_run?(active_run, scheduled_phases)

@@ -546,4 +546,62 @@ RSpec.describe Integrations::Medelement::SyncCoordinatorService do
       orig_fill.nil? ? ENV.delete('MEDELEMENT_SCHEDULE_FIRST_FILL_CAP') : ENV['MEDELEMENT_SCHEDULE_FIRST_FILL_CAP'] = orig_fill
     end
   end
+
+  it 'persists spent schedules budget on pass-2 HTTP 404 so subsequent resumes never exceed request cap (R11 M3)' do
+    account.enable_features!('scheduling')
+    allow(Integrations::Medelement::Configuration).to receive(:new).and_call_original
+    real_hook = create(:integrations_hook, :medelement, account: account)
+    allow(Integrations::Medelement::Configuration).to receive(:new).with(hook: real_hook).and_return(configuration)
+    allow(configuration).to receive_messages(sync_specialists?: true, time_zone: 'Asia/Almaty')
+    attrs = { 'medelement_specialist_code' => 'doc-1', 'medelement_last_seen_at' => 2.hours.ago.iso8601 }
+    doc1 = create(:scheduling_resource, account: account, active: true, custom_attributes: attrs)
+    sync_run = Integrations::Medelement::SyncRun.create!(account: account, hook: real_hook, trigger: 'scheduled',
+                                                         status: 'running', requested_phases: %w[specialists schedules])
+    sent = 0
+    allow(client).to receive(:timetable) do |starts_on:, ends_on:, **|
+      sent += 1
+      raise Integrations::Medelement::Client::ApiError.new('Not found', status: 404) if sent == 2
+
+      (starts_on..ends_on).each_with_object({}) do |day, payload|
+        label = day.strftime('%d.%m.%Y')
+        payload[label] = { 'timetable' => [{ 'start' => "#{label} 09:00", 'end' => "#{label} 10:00", 'working' => 1 }] }
+      end
+    end
+    spec_calls = 0
+    specialists_sync = instance_double(Integrations::Medelement::SpecialistsSyncService, returned_codes: %w[doc-1])
+    allow(Integrations::Medelement::SpecialistsSyncService).to receive(:new).and_return(specialists_sync)
+    allow(specialists_sync).to receive(:perform) do
+      spec_calls += 1
+      raise Integrations::Medelement::Client::ApiError.new('Not found', status: 404) if spec_calls == 1
+
+      doc1.update!(custom_attributes: doc1.custom_attributes.merge('medelement_last_seen_at' => Time.current.iso8601))
+      { imported_count: 1 }
+    end
+
+    orig_req = ENV.fetch('MEDELEMENT_SCHEDULE_REQUEST_CAP', nil)
+    orig_fill = ENV.fetch('MEDELEMENT_SCHEDULE_FIRST_FILL_CAP', nil)
+    begin
+      ENV['MEDELEMENT_SCHEDULE_REQUEST_CAP'] = '2'
+      ENV['MEDELEMENT_SCHEDULE_FIRST_FILL_CAP'] = '2'
+
+      # Attempt 1: schedules pass 1 spends 1 request, specialists fails 404
+      expect { described_class.new(hook: real_hook).perform(sync_run: sync_run, phases: sync_run.reload.remaining_phases) }
+        .to raise_error(Integrations::Medelement::Client::ApiError)
+      expect(sent).to eq(1)
+      expect(sync_run.reload.phase_results.dig('schedules', 'remaining_budget', 'request_cap')).to eq(1)
+
+      # Attempt 2: specialists succeeds, schedules pass 2 spends 1 request then hits 404
+      expect { described_class.new(hook: real_hook).perform(sync_run: sync_run, phases: sync_run.reload.remaining_phases) }
+        .to raise_error(Integrations::Medelement::Client::ApiError)
+      expect(sent).to eq(2)
+      expect(sync_run.reload.phase_results.dig('schedules', 'remaining_budget', 'request_cap')).to eq(0)
+
+      # Attempt 3: budget is 0 -> sends 0 extra requests (total stays 2, never 4)
+      described_class.new(hook: real_hook).perform(sync_run: sync_run, phases: sync_run.reload.remaining_phases)
+      expect(sent).to eq(2)
+    ensure
+      orig_req.nil? ? ENV.delete('MEDELEMENT_SCHEDULE_REQUEST_CAP') : ENV['MEDELEMENT_SCHEDULE_REQUEST_CAP'] = orig_req
+      orig_fill.nil? ? ENV.delete('MEDELEMENT_SCHEDULE_FIRST_FILL_CAP') : ENV['MEDELEMENT_SCHEDULE_FIRST_FILL_CAP'] = orig_fill
+    end
+  end
 end

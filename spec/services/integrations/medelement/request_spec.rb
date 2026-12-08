@@ -417,7 +417,7 @@ RSpec.describe Integrations::Medelement::Request do
       expect(captured_timeouts).to eq([19.0, 13.0, 7.0])
     end
 
-    it 'sets HTTParty max_retries to 0 under a bounded RequestDeadline and leaves unbounded calls alone (L1)' do
+    it 'sets HTTParty max_retries to 0 for both sync_near and sync_far under RequestDeadline and leaves unbounded calls alone (R11 H1)' do
       deadline = Integrations::Medelement::RequestDeadline.new(seconds: 19.0, clock: -> { 0.0 })
       captured_options = []
       allow(HTTParty).to receive(:get).and_wrap_original do |orig, url, options|
@@ -432,9 +432,12 @@ RSpec.describe Integrations::Medelement::Request do
         request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: true, lane: :sync_near)
         request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: false, lane: :sync_far)
       end
+      request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: false, lane: :sync_far)
 
-      expect(captured_options.first[:max_retries]).to eq(0)
-      expect(captured_options.second).not_to have_key(:max_retries)
+      expect(captured_options[0][:max_retries]).to eq(0)
+      expect(captured_options[1][:max_retries]).to eq(0)
+      expect(captured_options[1][:read_timeout]).to eq(19.0)
+      expect(captured_options[2]).not_to have_key(:max_retries)
     end
   end
 end

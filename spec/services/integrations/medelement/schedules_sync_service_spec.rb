@@ -903,14 +903,101 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
     key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
 
-    first_claim = service.send(:claim_retry_phases, key, ['schedules'], 905, 'tok-1')
-    second_claim = service.send(:claim_retry_phases, key, %w[specialists schedules], 300, 'tok-2')
+    service.send(:retry_state_op, key, 'claim', 'tok-1', 'schedules', 905)
+    second_claim = service.send(:retry_state_op, key, 'claim', 'tok-2', 'specialists,schedules', 300)
     expect(second_claim.first).to eq('upgraded')
 
-    service.send(:restore_retry_phases, key, first_claim, 'tok-1')
+    service.send(:retry_state_op, key, 'restore', 'tok-1')
     expect(Redis::Alfred.get(key)).to start_with('tok-2|')
 
-    dup_claim = service.send(:claim_retry_phases, key, %w[specialists schedules], 300, 'tok-3')
+    dup_claim = service.send(:retry_state_op, key, 'claim', 'tok-3', 'specialists,schedules', 300)
     expect(dup_claim).to eq(['covered'])
+  end
+
+  it 'stops far-only pass 2 at the shared near_deadline before extra HTTP or DB writes (R11 H1)' do
+    clock_now = 0.0
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 15.0, clock: -> { clock_now })
+    # Pre-confirm near days so only far windows are selected (pass-2 scenario)
+    (0..1).each do |offset|
+      Integrations::Medelement::ScheduleDay.create!(
+        account: account, hook: hook, resource: resource, specialist_code: 'doc-1',
+        date: now.in_time_zone(configuration.time_zone).to_date + offset,
+        status: 'confirmed', windows: [{ 'start_minute' => 540, 'end_minute' => 600 }], source_checked_at: now
+      )
+    end
+    sent = 0
+    allow(client).to receive(:timetable) do |starts_on:, ends_on:, **|
+      sent += 1
+      clock_now += 5.2
+      (starts_on..ends_on).each_with_object({}) do |day, payload|
+        label = day.strftime('%d.%m.%Y')
+        payload[label] = { 'timetable' => [{ 'start' => "#{label} 09:00", 'end' => "#{label} 10:00", 'working' => 1 }] }
+      end
+    end
+
+    result = described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_deadline: deadline).perform
+
+    expect(sent).to eq(3)
+    expect(result[:request_count]).to eq(3)
+    expect(result[:skipped_count]).to be > 0
+  end
+
+  it 'leaves zero ghost suppression when concurrent enqueues both fail and does not resurrect expired TTL on rollback (R11 M2)' do
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+    key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
+
+    # Concurrent failed enqueues: tok-1 claims schedules, tok-2 upgrades, both fail -> key deleted
+    service.send(:retry_state_op, key, 'claim', 'tok-1', 'schedules', 905)
+    service.send(:retry_state_op, key, 'claim', 'tok-2', 'specialists,schedules', 300)
+    service.send(:retry_state_op, key, 'restore', 'tok-1')
+    service.send(:retry_state_op, key, 'restore', 'tok-2')
+    expect(Redis::Alfred.get(key)).to be_nil
+    expect(service.send(:retry_state_op, key, 'claim', 'tok-3', 'schedules', 300).first).to eq('created')
+    service.send(:retry_state_op, key, 'restore', 'tok-3')
+
+    # Rollback after confirmed key expires must NOT resurrect TTL
+    c1 = service.send(:retry_state_op, key, 'claim', 'tok-a', 'schedules', 2)
+    service.send(:retry_state_op, key, 'confirm', 'tok-a', c1[2])
+    service.send(:retry_state_op, key, 'claim', 'tok-b', 'specialists,schedules', 300)
+    travel 3.seconds do
+      expect(service.send(:retry_state_op, key, 'restore', 'tok-b')).to eq(0)
+      expect(Redis::Alfred.get(key)).to be_nil
+    end
+  end
+
+  it 'enforces M2 retry coalescing invariants atomically in real Redis Lua when REDIS_URL is available (R11 M2 Lua)' do
+    next if ENV['REDIS_URL'].blank?
+
+    redis = Redis.new(url: ENV.fetch('REDIS_URL'))
+    begin
+      redis.ping
+    rescue StandardError
+      next
+    end
+    key = "R11_SPEC_RETRY_LUA::#{SecureRandom.hex(6)}"
+    ord = Integrations::Medelement::SyncRun::PHASES.join(',')
+    lua = described_class::RETRY_STATE_LUA
+
+    begin
+      # 1. Both concurrent enqueues fail -> 0 ghost suppression
+      redis.eval(lua, keys: [key], argv: ['claim', 'tok-1', ord, 'schedules', 905])
+      redis.eval(lua, keys: [key], argv: ['claim', 'tok-2', ord, 'specialists,schedules', 300])
+      redis.eval(lua, keys: [key], argv: ['restore', 'tok-1', ord, '', 0])
+      redis.eval(lua, keys: [key], argv: ['restore', 'tok-2', ord, '', 0])
+      expect(redis.get(key)).to be_nil
+      expect(redis.eval(lua, keys: [key], argv: ['claim', 'tok-3', ord, 'schedules', 300]).first).to eq('created')
+      redis.eval(lua, keys: [key], argv: ['restore', 'tok-3', ord, '', 0])
+
+      # 2. Confirmed 1s key -> upgraded -> rollback after expiry deletes key without resurrecting TTL
+      c1 = redis.eval(lua, keys: [key], argv: ['claim', 'tok-a', ord, 'schedules', 1])
+      redis.eval(lua, keys: [key], argv: ['confirm', 'tok-a', ord, c1[2], 0])
+      redis.eval(lua, keys: [key], argv: ['claim', 'tok-b', ord, 'specialists,schedules', 300])
+      sleep 1.15
+      expect(redis.eval(lua, keys: [key], argv: ['restore', 'tok-b', ord, '', 0])).to eq(0)
+      expect(redis.get(key)).to be_nil
+    ensure
+      redis.del(key)
+      redis.close
+    end
   end
 end

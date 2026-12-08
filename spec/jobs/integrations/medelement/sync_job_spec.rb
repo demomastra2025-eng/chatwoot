@@ -411,4 +411,55 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
     expect(Integrations::Medelement::SpecialistsSnapshotService).not_to have_received(:prefetch)
     expect(coordinator).to have_received(:perform).with(sync_run: anything, phases: %w[specialists schedules])
   end
+
+  it 'prefetches specialists outside lock when prior run skipped specialists due to deadline_exceeded even with fresh list (R11 M1)' do
+    account.enable_features!('scheduling')
+    med_hook = create(:integrations_hook, :medelement, account: account)
+    create(
+      :scheduling_resource,
+      account: account, active: true,
+      custom_attributes: { 'medelement_specialist_code' => 'doc-fresh', 'medelement_last_seen_at' => 2.hours.ago.iso8601 }
+    )
+    Integrations::Medelement::SyncRun.create!(
+      account: account, hook: med_hook, trigger: 'scheduled', status: 'succeeded',
+      requested_phases: %w[specialists schedules],
+      phase_results: {
+        'schedules' => { 'status' => 'succeeded', 'request_count' => 1, 'skipped_count' => 0 },
+        'specialists' => { 'status' => 'skipped', 'reason' => 'deadline_exceeded', 'skipped_count' => 1 }
+      }
+    )
+    fp = Integrations::Medelement::SpecialistsSnapshotService.credentials_fingerprint(
+      med_hook, Integrations::Medelement::Configuration.new(hook: med_hook)
+    )
+    prefetched = { specialists: [{ 'code' => 'doc-fresh' }, { 'code' => 'doc-new' }], fingerprint: fp }
+    allow(Integrations::Medelement::SpecialistsSnapshotService).to receive(:prefetch).with(hook: med_hook).and_return(prefetched)
+    allow(Integrations::Medelement::SyncCoordinatorService).to receive(:new).with(hook: med_hook).and_return(coordinator)
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:, **|
+      phases.each { |phase| sync_run.complete_phase!(phase, imported_count: 1, skipped_count: 0) }
+      sync_run.finish!
+    end
+
+    job.perform(med_hook.id, nil, %w[specialists schedules])
+
+    expect(Integrations::Medelement::SpecialistsSnapshotService).to have_received(:prefetch).with(hook: med_hook).once
+    expect(coordinator).to have_received(:perform).with(sync_run: anything, phases: %w[specialists schedules], prefetched_specialists: prefetched)
+  end
+
+  it 'does not drop a schedules retry as covered when active run already finished schedules with skipped work (R11 M4)' do
+    account.enable_features!('scheduling')
+    med_hook = create(:integrations_hook, :medelement, account: account)
+    Integrations::Medelement::SyncRun.create!(
+      account: account, hook: med_hook, trigger: 'scheduled', status: 'running',
+      current_phase: 'receptions',
+      requested_phases: %w[specialists schedules receptions],
+      phase_results: {
+        'specialists' => { 'status' => 'succeeded', 'imported_count' => 5, 'skipped_count' => 0 },
+        'schedules' => { 'status' => 'succeeded', 'request_count' => 4, 'skipped_count' => 2 }
+      }
+    )
+    allow(Integrations::Medelement::SyncCoordinatorService).to receive(:new).with(hook: med_hook).and_return(coordinator)
+
+    expect { job.perform(med_hook.id, nil, ['schedules']) }.to raise_error(Integrations::Medelement::SyncJob::ScheduledSyncBusyError)
+    expect(coordinator).not_to have_received(:perform)
+  end
 end

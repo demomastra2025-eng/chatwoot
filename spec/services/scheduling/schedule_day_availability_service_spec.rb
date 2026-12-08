@@ -202,4 +202,16 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     expect(availability.state).to eq('closed_day')
     expect(availability.slots).to be_empty
   end
+
+  it 'returns empty slots cleanly for a sub-second midnight range [00:00:00, 00:00:00.5) (R11 L1)' do
+    stored_day(status: 'confirmed', windows: [{ start_minute: 0, end_minute: 60 }])
+    midnight = zone.local(2026, 4, 20, 0, 0, 0)
+
+    availability = described_class.new(
+      resource: resource, from: midnight, to: midnight + 0.5, duration_min: 30, allow_live: false
+    ).perform
+
+    expect(availability.state).to eq('ok')
+    expect(availability.slots).to be_empty
+  end
 end

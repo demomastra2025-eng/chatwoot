@@ -51,7 +51,9 @@ class Scheduling::ScheduleDayAvailabilityService
   end
 
   def requested_days(days, range)
-    last_date = [([@requested_to, range.last].min - 1.second).in_time_zone(provider_zone).to_date, days.first.date].max
+    return [] if days.empty?
+
+    last_date = [exclusive_end_date([@requested_to, range.last].min), days.first.date].max
     days.select { |day| day.date <= last_date }
   end
 
@@ -160,7 +162,9 @@ class Scheduling::ScheduleDayAvailabilityService
 
   def schedule_days(from, to)
     first_date = from.in_time_zone(provider_zone).to_date
-    last_date = (to - 1.second).in_time_zone(provider_zone).to_date
+    last_date = exclusive_end_date(to)
+    return [] if last_date < first_date
+
     stored = @preloaded_schedule_days || Integrations::Medelement::ScheduleDay.where(
       account_id: @resource.account_id, hook_id: hook.id, resource_id: @resource.id,
       specialist_code: @resource.custom_attributes.to_h['medelement_specialist_code'].to_s,
@@ -168,6 +172,8 @@ class Scheduling::ScheduleDayAvailabilityService
     ).index_by(&:date)
     (first_date..last_date).map { |date| stored[date] || missing_day(date) }
   end
+
+  def exclusive_end_date(time) = time.in_time_zone(provider_zone).then { |z| z == z.beginning_of_day ? z.to_date - 1 : z.to_date }
 
   def missing_day(date)
     Integrations::Medelement::ScheduleDay.new(date: date, status: 'unverified')

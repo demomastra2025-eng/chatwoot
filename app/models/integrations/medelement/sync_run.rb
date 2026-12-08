@@ -134,14 +134,11 @@ class Integrations::Medelement::SyncRun < ApplicationRecord
     )
   end
 
-  def record_phase_failure!(phase, error)
+  def record_phase_failure!(phase, error, extra = {})
     error_payload = Integrations::Medelement::ErrorSanitizer.exception_payload(error)
-    write_phase_result!(phase, error_payload.merge(status: 'failed', completed_at: Time.current.iso8601))
-    update!(
-      current_phase: nil,
-      error_code: error_payload[:code],
-      error_message: error_payload[:message]
-    )
+    write_phase_result!(phase, extra.to_h.merge(error_payload, status: 'failed', completed_at: Time.current.iso8601),
+                        %w[remaining_budget pre_schedule_codes])
+    update!(current_phase: nil, error_code: error_payload[:code], error_message: error_payload[:message])
   end
 
   def fail!(error)
@@ -237,13 +234,14 @@ class Integrations::Medelement::SyncRun < ApplicationRecord
     raise ArgumentError, "Unsupported Medelement sync phase: #{phase}" unless phase.to_s.in?(PHASES)
   end
 
-  def write_phase_result!(phase, result)
+  def write_phase_result!(phase, result, preserve_keys = [])
     validate_phase!(phase)
     with_lock do
       reload
       raise InactiveRunError, 'Medelement sync run is no longer active' if terminal?
 
-      update!(phase_results: phase_results.merge(phase.to_s => result.deep_stringify_keys))
+      preserved = preserve_keys.any? ? phase_results[phase.to_s].to_h.slice(*preserve_keys) : {}
+      update!(phase_results: phase_results.merge(phase.to_s => preserved.merge(result.deep_stringify_keys)))
     end
   end
 end
