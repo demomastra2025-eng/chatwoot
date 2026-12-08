@@ -189,8 +189,10 @@ class Captain::OpenAiMessageBuilderService
     return [] unless @message.incoming?
 
     attributes = @message.content_attributes.to_h
+    reply_attachments, shared_attachments = partition_story_attachments(story_attachments, attributes)
     contexts = [
-      instagram_story_reply_or_share(attributes, story_attachments),
+      instagram_story_reply_text(attributes, reply_attachments),
+      instagram_story_share_text(attributes, shared_attachments),
       instagram_story_mention_text(attributes['image_type'], story_attachments)
     ].compact
     contexts << 'This message references an Instagram Story.' if contexts.empty? && story_attachments.present?
@@ -199,19 +201,29 @@ class Captain::OpenAiMessageBuilderService
     contexts.map { |context| text_part(context) }
   end
 
-  def instagram_story_reply_or_share(attributes, story_attachments)
-    image_type = attributes['image_type']
-    # The Instagram builder retains the story_url key even when the original Story URL is unavailable.
-    unless attributes.key?('story_url') || image_type == 'ig_story_reply'
-      return 'The user shared an Instagram Story.' if image_type == 'ig_story'
-
-      return
+  def partition_story_attachments(story_attachments, attributes)
+    story_url = attributes['story_url']
+    story_attachments.select(&:ig_story?).partition do |attachment|
+      story_url.present? ? attachment.external_url == story_url : attributes['image_type'] == 'ig_story_reply'
     end
+  end
+
+  def instagram_story_reply_text(attributes, reply_attachments)
+    # Both webhook routes retain the story_url key even when the original Story URL is unavailable.
+    return unless attributes.key?('story_url') || attributes['image_type'] == 'ig_story_reply'
 
     text = 'The user replied to an Instagram Story published by our account.'
-    return text unless story_attachments.any?(&:ig_story?)
+    return text if reply_attachments.empty?
 
     "#{text} The referenced Story media belongs to our account and was not sent by the user."
+  end
+
+  def instagram_story_share_text(attributes, shared_attachments)
+    image_type = attributes['image_type']
+    has_story_metadata = attributes.key?('story_url') || image_type.present?
+    return unless image_type == 'ig_story' || (has_story_metadata && shared_attachments.present?)
+
+    'The user shared an Instagram Story.'
   end
 
   def instagram_story_mention_text(image_type, story_attachments)

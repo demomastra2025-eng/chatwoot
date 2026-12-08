@@ -210,8 +210,22 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
       end
     end
 
+    shared_examples 'a Story reply with an unavailable URL and a shared Story' do
+      it 'reports the reply and the share without attributing the attached media to our account' do
+        message.update!(content: nil, content_attributes: { story_id: '42', story_url: nil, image_type: 'ig_story' })
+        message.attachments.create!(account: message.account, file_type: :ig_story, external_url: 'https://example.test/shared-story.mp4')
+
+        expect(service.generate_content).to contain_exactly(
+          { type: 'text', text: 'The user replied to an Instagram Story published by our account.' },
+          { type: 'text', text: 'The user shared an Instagram Story.' }
+        )
+      end
+    end
+
     context 'with an Instagram Direct inbox' do
       let(:message) { create(:message, inbox: create(:channel_instagram).inbox, content: 'Hello world') }
+
+      it_behaves_like 'a Story reply with an unavailable URL and a shared Story'
 
       context 'when a user replies to our Instagram Story' do
         before do
@@ -272,9 +286,34 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
         expect(service.generate_content).to eq('The user shared an Instagram Story.')
       end
 
+      it 'identifies both Stories when the reply attachment matches the original Story URL' do
+        story_url = 'https://example.test/our-story.mp4'
+        message.update!(content: nil, content_attributes: { story_url: story_url, image_type: 'ig_story' })
+        message.attachments.create!(account: message.account, file_type: :ig_story, external_url: story_url)
+        message.attachments.create!(account: message.account, file_type: :ig_story, external_url: 'https://example.test/shared-story.mp4')
+
+        reply_context = 'The user replied to an Instagram Story published by our account. ' \
+                        'The referenced Story media belongs to our account and was not sent by the user.'
+        expect(service.generate_content).to contain_exactly(
+          { type: 'text', text: reply_context },
+          { type: 'text', text: 'The user shared an Instagram Story.' }
+        )
+      end
+
+      it 'identifies the share even when a mention overwrote the type and the attached Story URL differs from the original' do
+        message.update!(content: nil, content_attributes: { story_url: 'https://example.test/our-story.mp4', image_type: 'story_mention' })
+        message.attachments.create!(account: message.account, file_type: :ig_story, external_url: 'https://example.test/shared-story.mp4')
+
+        expect(service.generate_content).to contain_exactly(
+          { type: 'text', text: 'The user replied to an Instagram Story published by our account.' },
+          { type: 'text', text: 'The user shared an Instagram Story.' },
+          { type: 'text', text: 'The user mentioned our Instagram account in their own Story.' }
+        )
+      end
+
       it 'describes a legacy Story attachment without guessing who published it' do
         message.update!(content: nil)
-        message.attachments.create!(account: message.account, file_type: :ig_story)
+        message.attachments.create!(account: message.account, file_type: :ig_story, external_url: 'https://example.test/legacy-story.mp4')
 
         expect(service.generate_content).to eq('This message references an Instagram Story.')
       end
@@ -284,6 +323,10 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
       let(:inbox) { create(:channel_facebook_page, instagram_id: 'linked-instagram', skip_auto_subscribe: true).inbox }
       let(:story_url) { 'https://example.test/our-story.mp4' }
       let(:message) { create(:message, inbox: inbox, content: 'Hello world', content_attributes: { story_url: story_url }) }
+
+      it_behaves_like 'a Story reply with an unavailable URL and a shared Story' do
+        before { message.conversation.update!(additional_attributes: { 'type' => 'instagram_direct_message' }) }
+      end
 
       it 'identifies the media ownership and the separate Story mention on the Instagram Direct route' do
         message.conversation.update!(additional_attributes: { 'type' => 'instagram_direct_message' })

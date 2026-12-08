@@ -43,20 +43,24 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
       nil
     end
 
+    def permitted_conversation_ids(candidates, **)
+      permitted_conversations(candidates, **).map(&:id)
+    end
+
     # Unified conversation authorization filter shared by ContextMemory prior-contact lookup and HistoryBuilder linked-thread queries.
-    def permitted_conversation_ids(candidates, conversation:, user: nil, account_user: nil, require_user_authorization: false, # rubocop:disable Metrics/ParameterLists
-                                   include_current: false, limit: nil)
+    def permitted_conversations(candidates, conversation:, user: nil, account_user: nil, require_user_authorization: false, # rubocop:disable Metrics/ParameterLists
+                                include_current: false, limit: nil)
       return [] if conversation.blank?
 
       effective_user = user || Current.user
       if effective_user.present?
-        return authorized_conversation_ids(
+        return authorized_conversations(
           candidates, conversation: conversation, user: effective_user, account_user: account_user, limit: limit
         )
       end
-      return current_only_ids(conversation, include_current) if require_user_authorization || conversation.inbox_id.blank?
+      return include_current ? [conversation] : [] if require_user_authorization || conversation.inbox_id.blank?
 
-      same_inbox_conversation_ids(candidates, conversation: conversation, include_current: include_current, limit: limit)
+      same_inbox_conversations(candidates, conversation: conversation, include_current: include_current, limit: limit)
     end
 
     # Keeps same-inbox campaign/marketing broadcasts so Captain understands direct replies to a promo,
@@ -80,25 +84,23 @@ class Captain::Conversation::ContextMemory # rubocop:disable Metrics/ClassLength
 
     private
 
-    def authorized_conversation_ids(candidates, conversation:, user:, account_user:, limit:)
+    def authorized_conversations(candidates, conversation:, user:, account_user:, limit:)
       resolved_au = resolve_account_user(conversation: conversation, user: user, account_user: account_user)
       return [] if resolved_au.nil?
 
       policy_context = { user: user, account: conversation.account, account_user: resolved_au }
       records = limit ? candidates.limit(limit * PRIOR_CANDIDATE_SCAN_MULTIPLIER).to_a : candidates.to_a
       permitted = records.select { |conv| ConversationPolicy.new(policy_context, conv).show? }
-      (limit ? permitted.first(limit) : permitted).map(&:id)
+      limit ? permitted.first(limit) : permitted
     end
 
-    def current_only_ids(conversation, include_current)
-      include_current ? [conversation.id] : []
-    end
-
-    def same_inbox_conversation_ids(candidates, conversation:, include_current:, limit:)
+    def same_inbox_conversations(candidates, conversation:, include_current:, limit:)
       scoped = candidates.where(inbox_id: conversation.inbox_id)
       scoped = scoped.limit(limit) if limit
-      ids = scoped.pluck(:id)
-      include_current && ids.exclude?(conversation.id) ? [conversation.id, *ids] : ids
+      records = scoped.to_a
+      return records unless include_current && records.none? { |record| record.id == conversation.id }
+
+      [conversation, *records]
     end
 
     def resolve_account_user(conversation:, user:, account_user:)

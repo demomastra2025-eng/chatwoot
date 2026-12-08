@@ -40,14 +40,18 @@ class Captain::ReplySuggestion::HistoryBuilder
     (boundary <=> [inbound.created_at, inbound.id]) <= 0 && (boundary <=> [human.created_at, human.id]).negative?
   end
 
-  def self.permitted_conversation_ids(conversation, user: nil, account_user: nil, require_user_authorization: false)
+  def self.permitted_conversation_ids(conversation, **)
+    permitted_conversations(conversation, **).map(&:id)
+  end
+
+  def self.permitted_conversations(conversation, user: nil, account_user: nil, require_user_authorization: false)
     thread = conversation.communication_thread
     candidates = if thread
                    thread.conversations.where(account_id: conversation.account_id)
                  else
                    Conversation.where(account_id: conversation.account_id, id: conversation.id)
                  end
-    Captain::Conversation::ContextMemory.permitted_conversation_ids(
+    Captain::Conversation::ContextMemory.permitted_conversations(
       candidates,
       conversation: conversation,
       user: user,
@@ -60,10 +64,13 @@ class Captain::ReplySuggestion::HistoryBuilder
   private
 
   def history_messages_with_quoted_ids
+    permitted = self.class.permitted_conversations(
+      conversation, user: user, account_user: account_user, require_user_authorization: require_user_authorization
+    )
+    scope = Message.where(account_id: conversation.account_id, conversation_id: permitted.map(&:id))
     limit = Captain::Assistant::HISTORY_MESSAGE_LIMIT
     scope = Captain::Conversation::ContextMemory.exclude_cross_inbox_campaign_broadcasts(
-      bounded_history(authorized_messages_scope.where(message_type: [:incoming, :outgoing], private: false)),
-      conversation: conversation
+      bounded_history(scope.where(message_type: [:incoming, :outgoing], private: false)), conversation: conversation
     )
     messages = if limit.positive?
                  scope.reorder(created_at: :desc, id: :desc).limit(limit).to_a.reverse
@@ -72,19 +79,10 @@ class Captain::ReplySuggestion::HistoryBuilder
                end
     quoted_replies = Captain::Conversation::ContextMemory.quoted_reply_messages(scope, recent_messages: messages)
     merge_quoted_replies!(messages, quoted_replies)
+    ActiveRecord::Associations::Preloader.new(
+      records: messages, associations: [:conversation, { inbox: :channel }], available_records: permitted
+    ).call
     [messages, quoted_replies.to_set(&:id)]
-  end
-
-  def authorized_messages_scope
-    permitted_ids = self.class.permitted_conversation_ids(
-      conversation,
-      user: user,
-      account_user: account_user,
-      require_user_authorization: require_user_authorization
-    )
-    return Message.none if permitted_ids.empty?
-
-    Message.where(account_id: conversation.account_id, conversation_id: permitted_ids)
   end
 
   def merge_quoted_replies!(messages, quoted_replies)

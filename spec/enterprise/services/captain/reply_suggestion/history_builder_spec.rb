@@ -158,6 +158,28 @@ RSpec.describe Captain::ReplySuggestion::HistoryBuilder do
   end
 
   describe 'linked conversation authorization and burst quote protection' do
+    it 'loads conversations and the linked Instagram channel once for Story replies across the thread' do
+      inbox = create(:channel_facebook_page, account: account, instagram_id: 'linked-instagram', skip_auto_subscribe: true).inbox
+      thread = create(:communication_thread, account: account)
+      conversations = create_list(:conversation, 10, account: account, inbox: inbox, contact: thread.contact,
+                                                     additional_attributes: { type: 'instagram_direct_message' })
+      conversations.each do |linked_conversation|
+        create(:communication_thread_conversation, communication_thread: thread, conversation: linked_conversation)
+        create(:message, conversation: linked_conversation, content: nil, content_attributes: { story_url: nil })
+      end
+      builder = described_class.new(account: account, conversation: conversations.first.reload)
+
+      queries = Message.uncached do
+        sql_queries_during do
+          reply = 'The user replied to an Instagram Story published by our account.'
+          expect(builder.perform.pluck(:content)).to eq(Array.new(10, reply))
+        end
+      end
+
+      expect(queries.grep(/(?:FROM|JOIN) "conversations"/i).size).to eq(1)
+      expect(queries.grep(/(?:FROM|JOIN) "channel_facebook_pages"/i).size).to eq(1)
+    end
+
     it 'excludes messages and quoted targets from linked conversations where ConversationPolicy#show? is false' do
       contact = create(:contact, account: account)
       allowed_inbox = conversation.inbox
