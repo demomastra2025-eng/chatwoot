@@ -1024,4 +1024,63 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect { service.send(:prune_old_days, deadline) }.not_to raise_error
     expect(Integrations::Medelement::ScheduleDay.exists?(old_day.id)).to be(true)
   end
+
+  it 'does not confirm Redis coverage when SidekiqAdapter#enqueue_at returns false and lets a healthy retry enqueue (R13 M1)' do
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+    key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
+    previous_adapter = Integrations::Medelement::SyncJob.queue_adapter
+    wrapper = ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper
+
+    Sidekiq::Testing.fake! do
+      wrapper.clear
+      Integrations::Medelement::SyncJob.queue_adapter = :sidekiq
+      adapter = Integrations::Medelement::SyncJob.queue_adapter
+      calls = 0
+      allow(adapter).to receive(:enqueue_at).and_wrap_original do |orig, *args|
+        calls += 1
+        calls == 1 ? false : orig.call(*args)
+      end
+
+      service.schedule_followup_retry!(phases: ['schedules'])
+      expect(wrapper.jobs.size).to eq(0)
+      expect(Redis::Alfred.get(key)).to be_nil
+
+      2.times { service.schedule_followup_retry!(phases: ['schedules']) }
+      expect(wrapper.jobs.size).to eq(1)
+      expect(Redis::Alfred.get(key)).to include('schedules:')
+      expect(service.send(:retry_state_op, key, 'check', 'schedules')).to eq(['covered'])
+    ensure
+      wrapper.clear
+      Integrations::Medelement::SyncJob.queue_adapter = previous_adapter
+    end
+  end
+
+  it 'does not confirm Redis coverage when Sidekiq client middleware halts enqueue and lets a healthy retry enqueue (R13 M1)' do
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+    key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
+    previous_adapter = Integrations::Medelement::SyncJob.queue_adapter
+    wrapper = ActiveJob::QueueAdapters::SidekiqAdapter::JobWrapper
+    halt = true
+    middleware = Class.new { define_method(:call) { |_cls, _job, _q, _pool, &blk| halt ? false : blk.call } }
+
+    Sidekiq::Testing.fake! do
+      wrapper.clear
+      Integrations::Medelement::SyncJob.queue_adapter = :sidekiq
+      Sidekiq.configure_client { |cfg| cfg.client_middleware { |chain| chain.add middleware } }
+
+      service.schedule_followup_retry!(phases: ['schedules'])
+      expect(wrapper.jobs.size).to eq(0)
+      expect(Redis::Alfred.get(key)).to be_nil
+
+      halt = false
+      2.times { service.schedule_followup_retry!(phases: ['schedules']) }
+      expect(wrapper.jobs.size).to eq(1)
+      expect(Redis::Alfred.get(key)).to include('schedules:')
+      expect(service.send(:retry_state_op, key, 'check', 'schedules')).to eq(['covered'])
+    ensure
+      Sidekiq.configure_client { |cfg| cfg.client_middleware { |chain| chain.remove middleware } }
+      wrapper.clear
+      Integrations::Medelement::SyncJob.queue_adapter = previous_adapter
+    end
+  end
 end

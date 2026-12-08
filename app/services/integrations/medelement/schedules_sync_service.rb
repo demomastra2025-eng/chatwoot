@@ -233,7 +233,18 @@ class Integrations::Medelement::SchedulesSyncService
     Rails.logger.warn("[MEDELEMENT::SCHEDULES_SYNC] Failed to enqueue delayed retry hook=#{hook.id} error=#{e.class}")
   end
 
-  def enqueued_job?(job) = job.respond_to?(:successfully_enqueued?) && job.successfully_enqueued?
+  def enqueued_job?(job)
+    return false unless job.respond_to?(:successfully_enqueued?) && job.successfully_enqueued?
+
+    !sidekiq_queue_adapter? || (job.respond_to?(:provider_job_id) && job.provider_job_id.present?)
+  end
+
+  def sidekiq_queue_adapter?
+    job_class = Integrations::Medelement::SyncJob
+    job_class.queue_adapter_name.to_s == 'sidekiq' ||
+      (defined?(ActiveJob::QueueAdapters::SidekiqAdapter) && job_class.queue_adapter.is_a?(ActiveJob::QueueAdapters::SidekiqAdapter))
+  end
+
   def ordered_retry_phases(phases) = Integrations::Medelement::SyncRun::PHASES.select { |p| p.in?(Array(phases).map(&:to_s)) }
   def mock_redis?(conn) = defined?(::MockRedis) && conn.redis.instance_of?(::MockRedis)
 
