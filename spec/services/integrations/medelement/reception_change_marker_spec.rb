@@ -89,14 +89,14 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
     expect(described_class.latest_version([], time_zone: 'Asia/Almaty', previous: token)).to eq(token)
   end
 
-  describe '.stale_version?' do
+  context 'with a known list version' do
     let(:version) { '2026-10-07T06:50:30Z' }
     let(:card) { delta_detail.merge('UPDATE_DATE' => version) }
     let(:matching_at) { Time.iso8601('2026-10-07T06:53:00Z') }
 
     def stale?(entries, detail = card, retrying: false)
       observation = { matching_applied_at: matching_at, retrying: retrying }
-      described_class.stale_version?(detail, version, time_zone: 'Asia/Almaty', entries: entries, observation: observation)
+      described_class.stale_retry_state(detail, entries, time_zone: 'Asia/Almaty', retry_state: { 'v' => version }, observation: observation).present?
     end
 
     {
@@ -123,6 +123,22 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
       expect(stale?([], detail)).to be false
     end
 
+    context 'when the card reports removal' do
+      let(:matching_at) { nil }
+      let(:removed) { card.merge('REMOVED' => 1) }
+      let(:no_show) { { 'STATUS' => 'no_show', 'UPDATE_DATE' => version } }
+
+      it 'keeps retrying if the removal predates a dated no-show', :mini_r20 do
+        older_removal = removed.merge('UPDATE_DATE' => '2026-10-07T06:45:00Z')
+
+        expect(stale?([no_show], older_removal)).to be true
+      end
+
+      it 'keeps retrying if an undated row explicitly keeps the reception', :mini_r20 do
+        expect(stale?([{ 'REMOVED' => 0 }], removed)).to be true
+      end
+    end
+
     context 'with an older completed row beside the current no-show' do
       let(:no_show) { card.merge('VISIT_STATUS_NAME' => 'Не явился') }
       let(:completed) { delta_detail.merge('VISIT_STATUS_NAME' => 'Завершено') }
@@ -136,13 +152,24 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
         copies.each { |copy| expect(stale?([older, no_show, copy], no_show)).to be false }
       end
 
+      [1, true].each do |deleted|
+        it "ignores a copy that omits an already deleted service with flag #{deleted}", :mini_r20 do
+          active = completed.fetch('SERVICES').first
+          original = older.merge('SERVICES' => [active.merge('DELETED' => 0), { CODE: 'svc-deleted', DELETED: deleted }])
+          copy = completed.merge('SERVICES' => [active])
+
+          expect(stale?([original, no_show, copy], no_show)).to be false
+        end
+      end
+
       {
         'different services' => { 'SERVICES' => [{ 'CODE' => 'svc-c' }] },
         'an explicit empty service list' => { 'SERVICES' => [] },
+        'an all-deleted service list' => { 'SERVICES' => [{ 'CODE' => 'svc-a', 'DELETED' => 1 }, { 'CODE' => 'svc-b', 'DELETED' => true }] },
         'a different patient code' => { 'PATIENT_CODE' => 'pat-other' },
         'a different profile code' => { 'PROFILE_CODE' => 'pat-other' }
       }.each do |change, fields|
-        it "keeps the conflict when the undated row asserts #{change}", :mini_r19 do
+        it "keeps the conflict when the undated row asserts #{change}", :mini_r19, :mini_r20 do
           expect(stale?([older, no_show, completed.merge(fields)], no_show)).to be true
         end
       end
@@ -156,6 +183,16 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
   end
 
   describe '.stale_retry_state' do
+    it 'keeps retrying when the only card is a previously applied removal outside the overlap', :mini_r20 do
+      started_at = Time.iso8601('2026-10-07T06:55:00Z')
+      detail = delta_detail.merge('REMOVED' => 1, 'UPDATE_DATE' => '2026-10-07T05:35:00Z')
+      observation = { started_at: started_at, matching_applied_at: started_at - 74.minutes, overlap_start: started_at - 3.minutes }
+      rows = [{ 'STATUS' => 'no_show' }]
+
+      expect(described_class.stale_retry_state(detail, rows, time_zone: 'Asia/Almaty', retry_state: {}, observation: observation))
+        .to eq(["unconfirmed:#{started_at.to_i}", { 'PROVIDER_STATUS' => 'no_show' }])
+    end
+
     it 'unions saved and repeated outcomes including scheduled', :mini_r19 do
       started_at = Time.iso8601('2026-10-07T06:55:00Z')
       version = "unconfirmed:#{started_at.to_i}"

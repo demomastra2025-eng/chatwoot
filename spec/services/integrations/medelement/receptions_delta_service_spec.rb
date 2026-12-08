@@ -729,6 +729,64 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(retry_data.fetch('at')).to eq(start.to_i)
       end
 
+      it 'bounds 48 conflicting time pairs and processes the next reception (R19 H1)', :aggregate_failures, :mini_r20 do
+        cursor = Integrations::Medelement::SyncCursor.create!(hook: hook, name: 'receptions_delta', value: start + 41.minutes)
+        polled_at = start + 115.minutes
+        rows = Array.new(48) do |index|
+          { 'RECEPTION_CODE' => code, 'STARTTIME' => (start + (index + 1).minutes).iso8601,
+            'ENDTIME' => (start + (index + 21).minutes).iso8601 }
+        end
+        rows.first['STATUS'] = 'no_show'
+        next_code = 'rx-z-after-overflow'
+        next_card = scheduled.merge('RECEPTION_CODE' => next_code, 'UPDATE_DATE' => (polled_at - 30.seconds).iso8601)
+
+        result = version_poll(polled_at, rows + [next_card], [scheduled, next_card])
+        expect(result).to include(changed_codes: 2, skipped: 1, applied: 1, complete: true)
+        expect(provider[:card_reads]).to eq([code, next_code])
+        expect(latest_marker(code).length).to be <= 2048
+        expect(retry_data.fetch('e')).to include('PROVIDER_STATUS' => 'no_show')
+        %w[STARTTIME ENDTIME].each do |field|
+          expect(retry_data.fetch('e').fetch(field)).to eq(rows.last(4).map { |row| zone.iso8601(row.fetch(field)).utc.iso8601 })
+        end
+        expect(account.scheduling_appointments.exists?(external_ref: "medelement:reception:#{next_code}")).to be true
+        expect(cursor.reload).to have_attributes(value: polled_at, last_success_at: polled_at)
+      end
+
+      it 'cancels the reception when a fresh removal confirms a mixed undated list (R19 H2)', :aggregate_failures, :mini_r20 do
+        completed = scheduled.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => (start + 39.minutes).iso8601)
+        expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('completed')
+
+        stale = completed.merge('UPDATE_DATE' => (start + 85.minutes).iso8601)
+        removal = scheduled.slice('RECEPTION_CODE', 'COMPANY_CODE').merge('REMOVED' => 1)
+        rows = %w[no_show scheduled].map { |status| { 'RECEPTION_CODE' => code, 'STATUS' => status } }
+        expect(version_poll(start + 115.minutes, rows + [removal], [stale])).to include(skipped: 1, complete: true)
+        expect(retry_data.fetch('e')).to eq('PROVIDER_STATUS' => ['no_show', nil], 'REMOVED' => '1')
+
+        fresh = removal.merge('UPDATE_DATE' => (start + 112.minutes + 30.seconds).iso8601)
+        expect(version_poll(start + 2.hours, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('cancelled')
+        expect(latest_marker(code)).to eq('removed')
+      end
+
+      it 'applies a fresh no-show beside an undated copy whose deleted service disappeared (R19 H3)', :aggregate_failures, :mini_r20 do
+        provider[:replay_older_rows] = true
+        create(:scheduling_service, account: account, custom_attributes: { 'medelement_nomenclature_code' => 'svc-a' })
+        active = { 'NOMENCLATURE_CODE' => 'svc-a', 'PRICE' => 5000 }
+        completed = scheduled.merge(
+          'VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => (start + 39.minutes).iso8601,
+          'SERVICES' => [active.merge('DELETED' => 0), { 'NOMENCLATURE_CODE' => 'svc-b', 'DELETED' => true }]
+        )
+        expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('completed')
+
+        copy = completed.except('UPDATE_DATE').merge('SERVICES' => [active])
+        no_show = no_show_at(start + 110.minutes + 30.seconds).merge('SERVICES' => [active])
+        expect(version_poll(start + 115.minutes, [completed, copy, no_show], [no_show])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
+        expect(latest_marker(code)).to match(/\A[a-f0-9]{64}\z/)
+      end
+
       %i[invalid valid still_stale].each do |old_card|
         it "recovers a no-show when its earlier detail is #{old_card} (H1)", :aggregate_failures do
           if old_card == :valid

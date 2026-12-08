@@ -4,10 +4,12 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
   RETRY_PREFIX = 'retry:'.freeze
   OUT_OF_SCOPE_PREFIX = 'out_of_scope:'.freeze
   SERVICE_MARKER_SQL = 'starts_with(change_marker, ?) OR starts_with(change_marker, ?)'.freeze
+  MAX_MARKER_LENGTH = 2048
+  MAX_RETRY_VERSION_LENGTH = 256
 
   belongs_to :hook, class_name: 'Integrations::Hook'
   validates :reception_code, :processed_at, presence: true
-  validates :change_marker, presence: true, length: { maximum: 2048 }
+  validates :change_marker, presence: true, length: { maximum: MAX_MARKER_LENGTH }
 
   scope :recent_first_for, ->(hook_id, code) { where(hook_id: hook_id, reception_code: code).order(processed_at: :desc, id: :desc) }
 
@@ -30,13 +32,21 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
     previous = recent_first_for(hook_id, code).pick(:change_marker).to_s
     retry_data = previous.start_with?(RETRY_PREFIX) ? decode(previous).to_h : {}
     first_at, stored_version, stored_expected = retry_data.values_at('at', 'v', 'e') if same_retry_event?(retry_data, version, marker, stale: stale)
-    payload = { 'at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker,
-                'v' => version.presence || stored_version, 'e' => (expected.presence || stored_expected.presence if stale) }
-    "#{RETRY_PREFIX}#{payload.compact.to_json}"
+    encode_retry('at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker,
+                 'v' => version.presence || stored_version, 'e' => (expected.presence || stored_expected.presence if stale))
+  end
+
+  def self.encode_retry(payload)
+    terminal = payload['e'].to_h.slice('PROVIDER_STATUS', 'REMOVED').presence
+    bare = payload.except('e', 'c')
+    shortened = bare.merge('v' => payload['v'].to_s.first(MAX_RETRY_VERSION_LENGTH))
+    candidates = [payload, payload.merge('e' => terminal), payload.except('e'), bare, shortened, payload.slice('at')]
+    # Bound the indexed value even when JSON contains multibyte characters.
+    candidates.lazy.map { |candidate| "#{RETRY_PREFIX}#{candidate.compact.to_json}" }.find { |marker| marker.bytesize <= MAX_MARKER_LENGTH }
   end
 
   def self.same_retry_event?(retry_data, version, marker, stale:)
-    return retry_data['v'] == version if version.present?
+    return [version, version.to_s.first(MAX_RETRY_VERSION_LENGTH)].include?(retry_data['v']) if version.present?
     return false if !stale && retry_data['m'] != marker && [retry_data['m'], marker].all?(&:present?)
 
     retry_data.values_at('v', 'm').compact_blank.present? || retry_data['at'].to_i >= PENDING_RETRY_TTL.ago.to_i
@@ -56,5 +66,5 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
   rescue JSON::ParserError
     nil
   end
-  private_class_method :decode, :same_retry_event?
+  private_class_method :decode, :same_retry_event?, :encode_retry
 end

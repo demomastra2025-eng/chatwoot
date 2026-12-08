@@ -12,10 +12,8 @@ class Integrations::Medelement::PatientReadModelGuard
     return record_conflict(patient_code, contact, 'patient_read_model_unavailable') if indexed_patient.blank?
 
     Integrations::Medelement::ProviderScope.validate!(indexed_patient, organization_id: organization_id)
-    return record_conflict(patient_code, contact, 'patient_read_model_unavailable') unless comparable_identity?(direct_patient, indexed_patient)
-    return false unless identity_conflict?(direct_patient, indexed_patient)
-
-    record_conflict(patient_code, contact, 'patient_read_model_conflict')
+    conflict = identity_conflict(direct_patient, indexed_patient)
+    conflict ? record_conflict(patient_code, contact, conflict) : false
   rescue Integrations::Medelement::Client::ApiError
     record_conflict(patient_code, contact, 'patient_read_model_unavailable')
   end
@@ -47,22 +45,11 @@ class Integrations::Medelement::PatientReadModelGuard
     }
   end
 
-  def identity_conflict?(direct_patient, indexed_patient)
-    direct_identity = provider_identity(direct_patient)
-    indexed_identity = provider_identity(indexed_patient)
+  def identity_conflict(direct_patient, indexed_patient)
+    direct, indexed = [direct_patient, indexed_patient].map { |patient| provider_identity(patient).compact }
+    return 'patient_read_model_unavailable' unless direct.keys == indexed.keys
 
-    direct_identity.any? do |field, value|
-      value.present? && indexed_identity[field].present? && value != indexed_identity[field]
-    end
-  end
-
-  def comparable_identity?(direct_patient, indexed_patient)
-    direct_identity = provider_identity(direct_patient)
-    indexed_identity = provider_identity(indexed_patient)
-
-    direct_identity.all? do |field, value|
-      value.present? == indexed_identity[field].present?
-    end
+    'patient_read_model_conflict' unless direct == indexed
   end
 
   def patient_first_name(patient)
@@ -75,17 +62,9 @@ class Integrations::Medelement::PatientReadModelGuard
     parts.join(' ').presence
   end
 
-  def provider_patient_code(patient)
-    (patient['PROFILE_CODE'].presence || patient['PATIENT_CODE'].presence).to_s
-  end
-
-  def normalized_text(value)
-    value.to_s.squish.mb_chars.downcase.to_s.presence
-  end
-
-  def normalized_iin(value)
-    value.to_s.gsub(/\D/, '').presence
-  end
+  def provider_patient_code(patient) = (patient['PROFILE_CODE'].presence || patient['PATIENT_CODE'].presence).to_s
+  def normalized_text(value) = value.to_s.squish.mb_chars.downcase.to_s.presence
+  def normalized_iin(value) = value.to_s.gsub(/\D/, '').presence
 
   def record_conflict(patient_code, contact, conflict_type)
     conflict_tracker&.record!(
