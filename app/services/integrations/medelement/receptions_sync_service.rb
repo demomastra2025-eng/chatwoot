@@ -50,6 +50,20 @@ class Integrations::Medelement::ReceptionsSyncService
   def self.appointment_stamp(updated_at) = updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'
   def self.specialist_code(row) = (row && (row['SPECIALIST_CODE'] || row['specialistCode'])).to_s
 
+  def self.recheck_scope_refusals!(account, refusals, pending)
+    return if refusals.empty?
+
+    refs = refusals.keys.index_with { |code| "#{Integrations::Medelement::AppointmentImporterService::RECEPTION_EXTERNAL_REF_PREFIX}#{code}" }
+    versions, cabinets = ApplicationRecord.uncached do
+      [account.scheduling_appointments.where(external_ref: refs.values).pluck(:external_ref, :updated_at).to_h, allowed_cabinets_map(account)]
+    end
+    unchanged, changed = refusals.partition do |code, (specialist, scope, _)|
+      versions[refs.fetch(code)] == scope.appointment_updated_at && cabinets.fetch(specialist, 'unmapped') == scope.allowed_cabinets
+    end
+    pending.except!(*unchanged.map(&:first))
+    changed.each { |code, (_, _, entries)| yield code, entries }
+  end
+
   def self.stale_binding_time?(value, cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD)
     value.present? && Time.iso8601(value.to_s) < cutoff
   rescue ArgumentError

@@ -26,8 +26,7 @@ class Integrations::Medelement::ReceptionsDeltaService
     cursor = prepare_poll_state!
     forward, retries = changed_codes(cursor)
     counts = apply_codes(forward, retries)
-    counts[:complete] = !@retries_loaded.nil? && save_retries!(cursor) && counts[:complete] && !@retry_queue_overflow
-    finish_poll!(cursor, started_at, counts[:complete])
+    counts[:complete] = finish_poll!(cursor, started_at, counts[:complete])
     log_poll(cursor, total = forward.size + retries.size, counts)
     counts.merge(changed_codes: total)
   end
@@ -52,10 +51,10 @@ class Integrations::Medelement::ReceptionsDeltaService
 
   def prepare_poll_state!
     @allowed_cabinets_map = @retry_queue_overflow = nil
+    @scope_refusals = {}
     cursor = find_cursor
     cursor.update!(value: cursor.created_at - OVERLAP) unless cursor.value
-    @had_retries = (@retries_loaded = cursor.load_pending_retries).present?
-    @pending_retries = @retries_loaded ? @retries_loaded.dup : {}
+    @pending_retries = (@retries_loaded = cursor.load_pending_retries)&.dup || {}
     cursor
   end
 
@@ -67,14 +66,16 @@ class Integrations::Medelement::ReceptionsDeltaService
     @poll_guard.synchronize { sync.import_reported_reception!(detail, **args) }
   end
 
-  def finish_poll!(cursor, started_at, complete)
-    audit = Integrations::Medelement::DeltaMissAudit.new(hook: hook) if complete
+  def finish_poll!(cursor, started_at, batch_complete)
     with_db_retry do
       @poll_guard.synchronize do
+        SyncService.recheck_scope_refusals!(hook.account, @scope_refusals, @pending_retries) { |code, rows| queue_retry(code, rows) }
+        complete = !@retries_loaded.nil? && save_retries!(cursor) && batch_complete && !@retry_queue_overflow
         cursor.update!(value: complete ? started_at : cursor.value, last_poll_at: started_at,
                        last_success_at: complete ? Time.current : cursor.last_success_at,
                        current_interval_seconds: configuration.incremental_receptions_interval_seconds)
-        audit&.resolve_candidates!(poll_completed_at: Time.current)
+        Integrations::Medelement::DeltaMissAudit.new(hook: hook).resolve_candidates!(poll_completed_at: Time.current) if complete
+        complete
       end
     end
   end
@@ -88,7 +89,7 @@ class Integrations::Medelement::ReceptionsDeltaService
   def clear_seen(code) = (@pending_retries.delete(code) && :seen) || :seen
 
   def entries_seen?(key, rows) = (lat = rows.any? && latest_seen(key)) && rows.all? { |r| (m = update_marker(r)) && seen_marker?(lat, key, m, rows) }
-  def save_retries!(cur) = (!@had_retries && @pending_retries.empty?) || cur.save_pending_retries!(@pending_retries, limit: MAX_CHANGED)
+  def save_retries!(cur) = (@retries_loaded.empty? && @pending_retries.empty?) || cur.save_pending_retries!(@pending_retries, limit: MAX_CHANGED)
   def entry_cabinet_code(rows) = (c = rows.filter_map { |r| Integrations::Medelement::CabinetAttributes.code(r) }.uniq).one? ? c[0] : c.presence
 
   def changed_codes(cursor)
@@ -133,17 +134,14 @@ class Integrations::Medelement::ReceptionsDeltaService
   def record_outcome!(code, detail, marker, result, entries)
     return queue_retry(code, entries) if result.is_a?(Skipped)
 
-    seen_value = result.is_a?(SyncService::OutOfScope) ? out_of_scope_marker(marker, detail, entries, scope: result) : marker
+    scope = result if result.is_a?(SyncService::OutOfScope)
+    seen_value = scope ? out_of_scope_marker(marker, detail, entries, scope: scope) : marker
     with_db_retry { @poll_guard.synchronize { DeltaSeen.record!(hook: hook, reception_code: code, change_marker: seen_value) } }
-    return queue_retry(code, entries) if result.is_a?(SyncService::OutOfScope) && seen_value != fresh_scope_marker(code, marker, detail, entries)
+    return @scope_refusals[code] = [SyncService.specialist_code(detail), scope, entries] if scope
 
     @pending_retries.delete(code)
-    Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail) unless refused?(result)
+    Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail)
   end
-
-  # Marker of the current DB state, mapping re-read instead of memoized. It differs from the recorded refusal when another
-  # session changed the scope meanwhile, so the code stays queued and a poll outside OVERLAP re-reads it.
-  def fresh_scope_marker(code, *) = (@allowed_cabinets_map = nil) || out_of_scope_marker(*, updated_at: appt_updated_at(code))
 
   def queue_retry(code, entries)
     existing = @pending_retries[code]
@@ -166,8 +164,7 @@ class Integrations::Medelement::ReceptionsDeltaService
   def out_of_scope_marker(marker, detail, entries, scope: nil, updated_at: nil)
     reported = detail.to_h['COMPANY_CABINET_CODE'].to_s.presence || Array(entry_cabinet_code(entries)).map(&:to_s).sort.join(',')
     allowed = scope&.allowed_cabinets || allowed_cabinets_for(detail || entries.first)
-    stamp = SyncService.appointment_stamp(scope ? scope.appointment_updated_at : updated_at)
-    "out_of_scope:#{reported}:#{allowed}:#{stamp}:#{marker}"
+    "out_of_scope:#{reported}:#{allowed}:#{SyncService.appointment_stamp(scope ? scope.appointment_updated_at : updated_at)}:#{marker}"
   end
 
   def update_marker(entry)
