@@ -1067,6 +1067,90 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         end
       end
 
+      it 'keeps retrying when an undated completion changes the previous service (R18 H1)', :aggregate_failures, :mini_r19 do
+        provider[:replay_older_rows] = true
+        service_a, service_b = %w[svc-a svc-b].map do |nomenclature|
+          create(:scheduling_service, account: account, custom_attributes: { 'medelement_nomenclature_code' => nomenclature })
+        end
+        completed = scheduled.merge(
+          'VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => (start + 35.minutes).iso8601,
+          'SERVICES' => [{ 'NOMENCLATURE_CODE' => 'svc-a', 'PRICE' => 5000 }]
+        )
+        no_show = no_show_at(start + 110.minutes + 30.seconds).merge('SERVICES' => completed.fetch('SERVICES'))
+        updated = completed.merge('SERVICES' => [{ 'NOMENCLATURE_CODE' => 'svc-b', 'PRICE' => 7000 }])
+        retry_at = start + 115.minutes
+
+        expect(version_poll(start + 40.minutes, [completed])).to include(applied: 1, complete: true)
+        expect(appointment.reload).to have_attributes(status: 'completed', service: service_a)
+
+        rows = [completed, no_show, updated.except('UPDATE_DATE')]
+        expect(version_poll(retry_at, rows, [no_show])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data).to include('at' => retry_at.to_i, 'e' => { 'PROVIDER_STATUS' => 'completed' })
+        expect(appointment.reload.service).to eq(service_a)
+
+        fresh = updated.merge('UPDATE_DATE' => (start + 111.minutes + 50.seconds).iso8601)
+        expect(version_poll(start + 130.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload).to have_attributes(status: 'completed', service: service_b)
+        expect(latest_marker(code)).to match(/\A[a-f0-9]{64}\z/)
+      end
+
+      [
+        [%w[no_show completed], 'completed', false],
+        [%w[completed no_show], 'completed', false],
+        [%w[no_show completed], 'no_show', false],
+        [%w[no_show completed], 'completed', true]
+      ].each do |list_order, intermediate_status, separate_polls|
+        it "keeps #{list_order.join(' and ')} from #{separate_polls ? 'separate polls' : 'one list'} after #{intermediate_status} (R18 H2)",
+           :aggregate_failures, :mini_r19 do
+          names = { 'no_show' => 'Не явился', 'completed' => 'Завершено' }
+          rows = list_order.map { |status| { 'RECEPTION_CODE' => code, 'VISIT_STATUS_NAME' => names.fetch(status) } }
+          stale = scheduled.merge('UPDATE_DATE' => (start + 85.minutes).iso8601)
+          retry_at = start + 115.minutes
+          version = "unconfirmed:#{retry_at.to_i}"
+          expect(version_poll(start, [scheduled])).to include(applied: 1, complete: true)
+
+          if separate_polls
+            expect(version_poll(retry_at, rows.shift(1), [stale])).to include(applied: 0, skipped: 1, complete: true)
+            expect(retry_data).to include('at' => retry_at.to_i, 'e' => { 'PROVIDER_STATUS' => list_order.first })
+          end
+          listed_at = separate_polls ? retry_at + 1.minute : retry_at
+          expect(version_poll(listed_at, rows, [stale])).to include(applied: 0, skipped: 1, complete: true)
+          expect(retry_data).to include('at' => retry_at.to_i, 'v' => version, 'e' => { 'PROVIDER_STATUS' => list_order })
+
+          intermediate = stale.merge('UPDATE_DATE' => (start + 100.minutes).iso8601, 'VISIT_STATUS_NAME' => names.fetch(intermediate_status))
+          final_status = (list_order - [intermediate_status]).first
+          expect(version_poll(start + 2.hours, [], [intermediate])).to include(applied: 0, skipped: 1, complete: true)
+          expect(retry_data).to include('at' => retry_at.to_i, 'v' => version, 'e' => { 'PROVIDER_STATUS' => final_status })
+          expect(appointment.reload.status).to eq('scheduled')
+
+          fresh = stale.merge('UPDATE_DATE' => (start + 110.minutes + 30.seconds).iso8601, 'VISIT_STATUS_NAME' => names.fetch(final_status))
+          expect(version_poll(start + 130.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+          expect(appointment.reload.status).to eq(final_status)
+          expect(latest_marker(code)).to match(/\A[a-f0-9]{64}\z/)
+        end
+      end
+
+      it 'retains a scheduled expectation after the card confirms no-show (R18 H2)', :aggregate_failures, :mini_r19 do
+        completed = scheduled.merge('VISIT_STATUS_NAME' => 'Завершено')
+        expect(version_poll(start, [completed])).to include(applied: 1, complete: true)
+        stale = completed.merge('UPDATE_DATE' => (start + 85.minutes).iso8601)
+        rows = %w[scheduled no_show].map { |status| { 'RECEPTION_CODE' => code, 'STATUS' => status } }
+        retry_at = start + 115.minutes
+        version = "unconfirmed:#{retry_at.to_i}"
+
+        expect(version_poll(retry_at, rows, [stale])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data).to include('at' => retry_at.to_i, 'v' => version, 'e' => { 'PROVIDER_STATUS' => [nil, 'no_show'] })
+
+        expect(version_poll(start + 2.hours, [], [no_show_at(start + 100.minutes)])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data).to include('at' => retry_at.to_i, 'v' => version, 'e' => { 'PROVIDER_STATUS' => nil })
+        expect(appointment.reload.status).to eq('completed')
+
+        fresh = scheduled.merge('UPDATE_DATE' => (start + 110.minutes + 30.seconds).iso8601, 'STATUS' => 'scheduled')
+        expect(version_poll(start + 130.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('scheduled')
+        expect(latest_marker(code)).to match(/\A[a-f0-9]{64}\z/)
+      end
+
       it 'keeps retrying when the undated list reports a no-show and only the end time changed on the card (R15 H2)', :aggregate_failures do
         expect(version_poll(start, [scheduled])).to include(applied: 1)
         shifted_card = scheduled.merge('ENDTIME' => '2026-10-07 10:30:00', 'UPDATE_DATE' => (start + 85.minutes).iso8601)

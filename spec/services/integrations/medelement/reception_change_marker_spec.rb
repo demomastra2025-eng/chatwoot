@@ -122,5 +122,50 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
       expect(stale?([], detail, retrying: true)).to be true
       expect(stale?([], detail)).to be false
     end
+
+    context 'with an older completed row beside the current no-show' do
+      let(:no_show) { card.merge('VISIT_STATUS_NAME' => 'Не явился') }
+      let(:completed) { delta_detail.merge('VISIT_STATUS_NAME' => 'Завершено') }
+      let(:older) { completed.merge('UPDATE_DATE' => '2026-10-07T05:35:00Z') }
+
+      it 'ignores canonical full, minimal, nil-services, and bad-date copies' do
+        full = completed.except('PROFILE_CODE').merge('PATIENT_CODE' => ' pat-42 ', 'SERVICES' => full_sweep_payload.fetch('SERVICES'))
+        minimal = completed.slice('RECEPTION_CODE', 'VISIT_STATUS_NAME')
+        copies = [full, minimal, minimal.merge('SERVICES' => nil, 'PATIENT_CODE' => ' '), full.merge('DATE_EDIT' => 'bad', 'UPDATE_DATE' => 'bad')]
+
+        copies.each { |copy| expect(stale?([older, no_show, copy], no_show)).to be false }
+      end
+
+      {
+        'different services' => { 'SERVICES' => [{ 'CODE' => 'svc-c' }] },
+        'an explicit empty service list' => { 'SERVICES' => [] },
+        'a different patient code' => { 'PATIENT_CODE' => 'pat-other' },
+        'a different profile code' => { 'PROFILE_CODE' => 'pat-other' }
+      }.each do |change, fields|
+        it "keeps the conflict when the undated row asserts #{change}", :mini_r19 do
+          expect(stale?([older, no_show, completed.merge(fields)], no_show)).to be true
+        end
+      end
+
+      it 'compares services and patient codes only between list rows' do
+        listed = no_show.merge('SERVICES' => [], 'PATIENT_CODE' => 'pat-other')
+
+        expect(stale?([older, listed], no_show)).to be false
+      end
+    end
+  end
+
+  describe '.stale_retry_state' do
+    it 'unions saved and repeated outcomes including scheduled', :mini_r19 do
+      started_at = Time.iso8601('2026-10-07T06:55:00Z')
+      version = "unconfirmed:#{started_at.to_i}"
+      retry_state = { 'at' => started_at.to_i, 'v' => version, 'e' => { 'PROVIDER_STATUS' => nil } }
+      detail = delta_detail.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => '2026-10-07T06:25:00Z')
+      entries = [{ 'STATUS' => 'no_show' }, { 'STATUS' => 'scheduled' }, { 'STATUS' => 'no_show' }]
+      observation = { started_at: started_at, retrying: true }
+
+      expect(described_class.stale_retry_state(detail, entries, time_zone: 'Asia/Almaty', retry_state: retry_state, observation: observation))
+        .to eq([version, { 'PROVIDER_STATUS' => [nil, 'no_show'] }])
+    end
   end
 end

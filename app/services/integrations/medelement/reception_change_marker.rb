@@ -17,6 +17,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
     def stale_version?(...) = !stale_fields(...).nil?
+    def scope_snapshot(allowed, updated_at) = [allowed.to_s, updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'].join(':')
 
     def latest_version(entries, time_zone:, previous: nil, min_time: nil)
       zone = resolve_time_zone(time_zone)
@@ -39,16 +40,11 @@ class Integrations::Medelement::ReceptionChangeMarker
     def for_list_entry(entry, time_zone:)
       return 'removed' if entry['REMOVED'].to_i == 1
       return if provider_version(entry).present? || !status_present?(entry)
-      return unless (FIELDS - entry.keys).empty? && (entry['PATIENT_CODE'].present? || entry['PROFILE_CODE'].present?)
 
-      call(entry, time_zone: time_zone)
+      call(entry, time_zone: time_zone) if (FIELDS - entry.keys).empty? && (entry['PATIENT_CODE'].present? || entry['PROFILE_CODE'].present?)
     end
 
-    def scope_snapshot(allowed, updated_at) = [allowed.to_s, updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'].join(':')
-
     private
-
-    def iso_version(at) = at.utc.iso8601(at.nsec.zero? ? 0 : 9)
 
     def version_candidates(entries, zone)
       versions = entries.filter_map { |entry| provider_version(entry) }.map { |raw| parse_time(raw, zone) || raw }
@@ -62,18 +58,17 @@ class Integrations::Medelement::ReceptionChangeMarker
       same_content = observation[:matching_applied_at].present?
       dated = times.all?
       card = card_fields(detail, zone)
-      fields = observation[:expected].to_h.slice(*card.keys).reject { |key, value| card[key] == value }
-      fields.merge!(contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content))
-      return fields if fields.present?
+      pending = remaining_expected(observation[:expected], card)
+      merge_expected(pending, contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content))
+      return pending if pending.present?
 
       stale = dated ? older_version?(detail_raw, *times, same_content: same_content) : unconfirmed_version?(version, detail_raw, *times, observation)
       {} if stale
     end
 
     def older_version?(raw, detail_at, expected_at, same_content:)
-      return detail_at < expected_at if same_content || raw.match?(/\d{2}:\d{2}:\d{2}/) || !raw.match?(/\d{2}:\d{2}/)
-
-      detail_at.change(sec: 0) < expected_at.change(sec: 0)
+      minute_precision = !same_content && raw.match?(/\d{2}:\d{2}/) && !raw.match?(/\d{2}:\d{2}:\d{2}/)
+      minute_precision ? detail_at.change(sec: 0) < expected_at.change(sec: 0) : detail_at < expected_at
     end
 
     def unconfirmed_version?(version, detail_raw, detail_at, expected_at, observation)
@@ -81,19 +76,16 @@ class Integrations::Medelement::ReceptionChangeMarker
       return observation[:retrying] || applied_at < expected_at if expected_at
       return detail_raw != version if version.present?
 
-      from = observation[:overlap_start]
-      from.present? && [applied_at, detail_at].compact.min < from
+      (from = observation[:overlap_start]).present? && [applied_at, detail_at].compact.min < from
     end
 
     def contradicting_fields(entries, card, zone, cutoff, dated_match:)
       rows = entries.map { |entry| [parse_time(provider_version(entry), zone), asserted_fields(entry.stringify_keys, zone)] }
       superseded, relevant = rows.partition { |at, _| at && cutoff && at < cutoff }
       relevant.each_with_object({}) do |(at, fields), conflicts|
-        conflicts.merge!(entry_conflicts(fields, card, at, dated_match: dated_match)) unless undated_copy?(at, fields, superseded)
+        merge_expected(conflicts, entry_conflicts(fields, card, at, dated_match: dated_match)) unless undated_copy?(at, fields, superseded)
       end
     end
-
-    def undated_copy?(at, fields, superseded) = at.nil? && fields.present? && superseded.any? { |_, old| fields <= old }
 
     def card_fields(detail, zone)
       card = comparable_fields(detail.stringify_keys, zone)
@@ -103,7 +95,8 @@ class Integrations::Medelement::ReceptionChangeMarker
     end
 
     def asserted_fields(entry, zone)
-      fields = comparable_fields(entry, zone)
+      fields = comparable_fields(entry, zone).merge('PATIENT_CODE' => raw_code(entry, 'PATIENT_CODE', 'PROFILE_CODE'))
+      fields['SERVICES'] = canonical_services(entry) unless entry['SERVICES'].nil?
       fields.delete('REMOVED') if entry['REMOVED'].to_s.strip.empty?
       fields.delete('PROVIDER_STATUS') unless status_present?(entry)
       fields.select { |key, value| value || key == 'PROVIDER_STATUS' }
@@ -113,12 +106,21 @@ class Integrations::Medelement::ReceptionChangeMarker
       fields.slice(*card.keys).select { |key, value| value != card[key] && (at || !dated_match || terminal_field?(key, value)) }
     end
 
+    def undated_copy?(at, fields, superseded) = at.nil? && fields.present? && superseded.any? { |_, old| fields <= old }
     def terminal_field?(key, value) = key == 'PROVIDER_STATUS' ? value.present? : key == 'REMOVED' && value == '1'
+
+    def remaining_expected(expected, card)
+      unresolved = expected.to_h.slice(*card.keys).to_h { |key, value| [key, unpack_values(value) - [card[key]]] }
+      unresolved.reject { |_, values| values.empty? }.transform_values { |values| pack_values(values) }
+    end
+
+    def merge_expected(left, right) = left.merge!(right) { |_, old, new| pack_values(unpack_values(old) | unpack_values(new)) }
+    def unpack_values(value) = value.is_a?(Array) ? value : [value]
+    def pack_values(values) = values.size == 1 ? values.first : values
 
     def canonical_payload(raw, zone)
       codes = { 'PATIENT_CODE' => raw_code(raw, 'PATIENT_CODE', 'PROFILE_CODE'), 'RECEPTION_CODE' => raw_code(raw, 'RECEPTION_CODE') }
-      services = Array(raw['SERVICES']).filter_map { |row| canonicalize(row) }
-      comparable_fields(raw, zone).merge(codes, 'SERVICES' => services).sort.to_h
+      comparable_fields(raw, zone).merge(codes, 'SERVICES' => canonical_services(raw)).sort.to_h
     end
 
     def comparable_fields(raw, zone)
@@ -127,15 +129,13 @@ class Integrations::Medelement::ReceptionChangeMarker
         'SPECIALIST_CODE' => raw_code(raw, 'SPECIALIST_CODE', 'specialistCode'), 'STARTTIME' => normalize_time(raw['STARTTIME'], zone) }
     end
 
+    def canonical_services(raw) = Array(raw['SERVICES']).filter_map { |row| canonicalize(row) }
     def raw_code(raw, *keys) = keys.filter_map { |key| raw[key].to_s.strip.presence }.first
     def removed?(value) = value == true || value.to_s.strip.casecmp('true').zero? || value.to_s.to_i == 1
+    def normalize_flag(value) = value.to_s.strip.then { |text| { 'true' => '1', 'false' => '0', '' => nil }.fetch(text.downcase, text) }
     def normalize_time(value, zone) = (parsed = parse_time(value, zone)) ? parsed.utc.iso8601 : value.to_s.strip.presence
+    def iso_version(at) = at.utc.iso8601(at.nsec.zero? ? 0 : 9)
     def resolve_time_zone(zone) = (zone.present? && ActiveSupport::TimeZone[zone]) || ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
-
-    def normalize_flag(value)
-      text = value.to_s.strip
-      { 'true' => '1', 'false' => '0', '' => nil }.fetch(text.downcase, text)
-    end
 
     def normalize_provider_status(raw)
       status = STATUS_KEYS.filter_map { |key| raw[key].to_s.downcase.squish.presence }.first
