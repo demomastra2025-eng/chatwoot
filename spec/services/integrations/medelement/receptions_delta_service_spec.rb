@@ -693,7 +693,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
           lower_bound = URI.decode_www_form(request.uri.query).to_h.fetch('update_date_from')
           provider[:lower_bounds] << lower_bound
           since = zone.strptime(lower_bound, '%d.%m.%Y %H:%M')
-          json_response(provider[:list_rows].select { |row| listed_after?(row, since) })
+          json_response(provider[:list_rows].select { |row| provider[:replay_older_rows] || listed_after?(row, since) })
         end
         stub_request(:get, %r{#{Regexp.escape(base_url)}/v2/doctor/reception/[^/]+\z}).to_return do |request|
           reception_code = request.uri.path.split('/').last
@@ -949,6 +949,32 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
         before { version_poll(start, [scheduled]) }
 
+        { 'one list (R17 H1a)' => false, 'successive lists (R17 H1b)' => true }.each do |scenario, separate_polls|
+          it "keeps independent conflicts from #{scenario}", :aggregate_failures, :mini_r18 do
+            shifted_card = stale_card.merge('ENDTIME' => '2026-10-07 10:40:00')
+            status_row = no_show.slice('RECEPTION_CODE', 'VISIT_STATUS_NAME')
+            if separate_polls
+              expect(version_poll(retry_at, [status_row], [stale_card])).to include(applied: 0, skipped: 1)
+              expect(retry_data).to include('at' => retry_at.to_i, 'e' => expected_status)
+              time_row = shifted_card.slice('RECEPTION_CODE', 'ENDTIME')
+              expect(version_poll(retry_at + 1.minute, [time_row], [stale_card])).to include(applied: 0, skipped: 1)
+            else
+              expect(version_poll(retry_at, [shifted_card, status_row], [stale_card])).to include(applied: 0, skipped: 1)
+            end
+            expected_fields = expected_status.merge('ENDTIME' => (start + 40.minutes).utc.iso8601)
+            expect(retry_data).to include('at' => retry_at.to_i, 'e' => expected_fields)
+
+            expect(version_poll(start + 2.hours, [], [shifted_card])).to include(applied: 0, skipped: 1, complete: true)
+            outstanding = described_class::DeltaSeen.deferred_for(hook.id, cutoff: retry_at).fetch(code, {})
+            expect(outstanding).to include('at' => retry_at.to_i, 'e' => expected_status)
+            expect(appointment.reload).to have_attributes(status: 'scheduled', ends_at: start + 20.minutes)
+
+            fresh_card = no_show.merge('ENDTIME' => shifted_card.fetch('ENDTIME'))
+            expect(version_poll(start + 130.minutes, [], [fresh_card])).to include(changed_codes: 1, applied: 1, complete: true)
+            expect(appointment.reload).to have_attributes(status: 'no_show', ends_at: start + 40.minutes)
+          end
+        end
+
         [nil, 'unparseable_update_date'].each do |date|
           it "waits for the saved outcome after the list with #{date || 'no date'} goes empty (R16 H2)", :aggregate_failures do
             row = no_show.slice('RECEPTION_CODE', 'VISIT_STATUS_NAME').merge('UPDATE_DATE' => date)
@@ -1021,6 +1047,23 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
           expect(version_poll(start + 130.minutes, [], [removal])).to include(applied: 1, complete: true)
           expect(appointment.reload.status).to eq('cancelled')
+        end
+      end
+
+      %i[full minimal].product([nil, 'unparseable_update_date']).each do |copy_size, date|
+        it "applies a fresh no-show beside a #{copy_size} copy with #{date || 'no date'} (R17 H2)", :aggregate_failures, :mini_r18 do
+          provider[:replay_older_rows] = true
+          completed = scheduled.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => (start + 35.minutes).iso8601)
+          no_show = no_show_at(start + 110.minutes + 30.seconds)
+          copy = copy_size == :full ? completed : completed.slice('RECEPTION_CODE', 'VISIT_STATUS_NAME')
+          rows = [completed, copy.merge('UPDATE_DATE' => date), no_show]
+
+          expect(version_poll(start + 40.minutes, [completed])).to include(applied: 1, complete: true)
+          expect(appointment.reload.status).to eq('completed')
+
+          expect(version_poll(start + 115.minutes, rows, [no_show])).to include(changed_codes: 1, applied: 1, complete: true)
+          expect(appointment.reload.status).to eq('no_show')
+          expect(latest_marker(code)).to match(/\A[a-f0-9]{64}\z/)
         end
       end
 

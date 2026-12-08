@@ -27,11 +27,11 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
 
   def self.retry_marker(hook_id, code, cabinets, marker:, **expectation)
     version, stale, expected = expectation.values_at(:version, :stale, :expected)
-    previous = latest_for(hook_id, code)&.change_marker.to_s
+    previous = recent_first_for(hook_id, code).pick(:change_marker).to_s
     retry_data = previous.start_with?(RETRY_PREFIX) ? decode(previous).to_h : {}
     first_at, stored_version, stored_expected = retry_data.values_at('at', 'v', 'e') if same_retry_event?(retry_data, version, marker, stale: stale)
     payload = { 'at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker,
-                'v' => version.presence || stored_version, 'e' => ([expected, stored_expected].compact_blank.first if stale) }
+                'v' => version.presence || stored_version, 'e' => (expected.presence || stored_expected.presence if stale) }
     "#{RETRY_PREFIX}#{payload.compact.to_json}"
   end
 

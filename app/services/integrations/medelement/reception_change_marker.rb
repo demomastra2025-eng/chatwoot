@@ -62,11 +62,9 @@ class Integrations::Medelement::ReceptionChangeMarker
       same_content = observation[:matching_applied_at].present?
       dated = times.all?
       card = card_fields(detail, zone)
-      fields = contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content)
-      return fields if fields
-
-      expected = observation[:expected]
-      return expected unless expected.to_h.slice(*card.keys) <= card
+      fields = observation[:expected].to_h.slice(*card.keys).reject { |key, value| card[key] == value }
+      fields.merge!(contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content))
+      return fields if fields.present?
 
       stale = dated ? older_version?(detail_raw, *times, same_content: same_content) : unconfirmed_version?(version, detail_raw, *times, observation)
       {} if stale
@@ -88,29 +86,31 @@ class Integrations::Medelement::ReceptionChangeMarker
     end
 
     def contradicting_fields(entries, card, zone, cutoff, dated_match:)
-      entries.lazy.filter_map do |entry|
-        at = parse_time(provider_version(entry), zone)
-        next if at && cutoff && at < cutoff
-
-        entry_conflicts(entry.stringify_keys, card, zone, terminal_only: at.nil? && dated_match).presence
-      end.first
+      rows = entries.map { |entry| [parse_time(provider_version(entry), zone), asserted_fields(entry.stringify_keys, zone)] }
+      superseded, relevant = rows.partition { |at, _| at && cutoff && at < cutoff }
+      relevant.each_with_object({}) do |(at, fields), conflicts|
+        conflicts.merge!(entry_conflicts(fields, card, at, dated_match: dated_match)) unless undated_copy?(at, fields, superseded)
+      end
     end
+
+    def undated_copy?(at, fields, superseded) = at.nil? && fields.present? && superseded.any? { |_, old| fields <= old }
 
     def card_fields(detail, zone)
       card = comparable_fields(detail.stringify_keys, zone)
       start_at, end_at = detail.values_at('STARTTIME', 'ENDTIME').map { |raw| parse_time(raw, zone) }
       # Let import validation handle an invalid end time while still checking other fields.
-      card.delete('ENDTIME') if start_at && end_at && end_at <= start_at
-      card
+      start_at && end_at && end_at <= start_at ? card.except('ENDTIME') : card
     end
 
-    def entry_conflicts(entry, card, zone, terminal_only:)
+    def asserted_fields(entry, zone)
       fields = comparable_fields(entry, zone)
       fields.delete('REMOVED') if entry['REMOVED'].to_s.strip.empty?
       fields.delete('PROVIDER_STATUS') unless status_present?(entry)
-      fields.slice(*card.keys).select do |key, value|
-        value != card[key] && (terminal_only ? terminal_field?(key, value) : value || key == 'PROVIDER_STATUS')
-      end
+      fields.select { |key, value| value || key == 'PROVIDER_STATUS' }
+    end
+
+    def entry_conflicts(fields, card, at, dated_match:)
+      fields.slice(*card.keys).select { |key, value| value != card[key] && (at || !dated_match || terminal_field?(key, value)) }
     end
 
     def terminal_field?(key, value) = key == 'PROVIDER_STATUS' ? value.present? : key == 'REMOVED' && value == '1'
