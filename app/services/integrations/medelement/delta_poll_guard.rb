@@ -17,6 +17,22 @@ class Integrations::Medelement::DeltaPollGuard
     end
   end
 
+  def finish_poll!(cursor, started_at, interval, advance:)
+    previous = cursor.attributes.slice('value', 'last_success_at')
+    advanced = Integrations::Medelement::DbConnection.with_retry do
+      synchronize do |current_hook|
+        cursor.update!(value: advance ? started_at : cursor.value, last_poll_at: started_at,
+                       last_success_at: advance ? Time.current : cursor.last_success_at, current_interval_seconds: interval)
+        Integrations::Medelement::DeltaMissAudit.new(hook: current_hook).resolve_candidates!(poll_completed_at: Time.current) if advance
+        advance
+      end
+    end
+    # The delta job still holds its Redis mutex while the refusal snapshots are checked.
+    (persisted = yield) && advanced
+  ensure
+    Integrations::Medelement::DbConnection.with_retry { cursor.update!(previous) } if advanced && !persisted
+  end
+
   private
 
   def verify_hook!(current_hook)

@@ -1,7 +1,6 @@
 # rubocop:disable Metrics/ClassLength
 class Integrations::Medelement::ReceptionsSyncService
   InvalidReceptionError = Class.new(StandardError)
-  # The reason is one of OUT_OF_SCOPE_REASONS, so that a dry run can say why a reception was refused.
   OutOfScopeReception = Class.new(StandardError) do
     attr_reader :reason, :allowed_cabinets, :appointment_updated_at
 
@@ -12,7 +11,6 @@ class Integrations::Medelement::ReceptionsSyncService
       @appointment_updated_at = appointment_updated_at
     end
   end
-  OutOfScope = Data.define(:reason, :allowed_cabinets, :appointment_updated_at)
   OUT_OF_SCOPE_REASONS = %i[specialist_not_mapped cabinet_unknown cabinet_mismatch].freeze
   IncompleteSnapshotError = Class.new(StandardError)
   MAX_RECEPTIONS_PER_REQUEST = 1000
@@ -37,32 +35,23 @@ class Integrations::Medelement::ReceptionsSyncService
 
   def self.allowed_cabinets_map(account)
     cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD
-    account.scheduling_resources.available_for_scheduling.where("custom_attributes ->> 'medelement_specialist_code' IS NOT NULL")
-           .each_with_object({}) do |res, map|
-      attrs = res.custom_attributes.to_h
+    medelement_resources(account).each_with_object({}) do |resource, map|
+      attrs = resource.custom_attributes
       next if stale_binding_time?(attrs[PROVIDER_LAST_SEEN_AT_KEY], cutoff)
 
-      map[attrs['medelement_specialist_code'].to_s] =
-        Array(attrs['medelement_cabinets']).filter_map { |c| Integrations::Medelement::CabinetAttributes.code(c)&.to_s }.uniq.sort.join(',')
+      map[attrs['medelement_specialist_code'].to_s] = mapped_cabinet_codes(resource).sort.join(',')
     end
   end
 
-  def self.appointment_stamp(updated_at) = updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'
+  def self.medelement_resources(account)
+    account.scheduling_resources.available_for_scheduling.where("custom_attributes ->> 'medelement_specialist_code' IS NOT NULL")
+  end
+
+  def self.mapped_cabinet_codes(resource)
+    Array(resource.custom_attributes['medelement_cabinets']).filter_map { |cabinet| Integrations::Medelement::CabinetAttributes.code(cabinet) }.uniq
+  end
+
   def self.specialist_code(row) = (row && (row['SPECIALIST_CODE'] || row['specialistCode'])).to_s
-
-  def self.recheck_scope_refusals!(account, refusals, pending)
-    return if refusals.empty?
-
-    refs = refusals.keys.index_with { |code| "#{Integrations::Medelement::AppointmentImporterService::RECEPTION_EXTERNAL_REF_PREFIX}#{code}" }
-    versions, cabinets = ApplicationRecord.uncached do
-      [account.scheduling_appointments.where(external_ref: refs.values).pluck(:external_ref, :updated_at).to_h, allowed_cabinets_map(account)]
-    end
-    unchanged, changed = refusals.partition do |code, (specialist, scope, _)|
-      versions[refs.fetch(code)] == scope.appointment_updated_at && cabinets.fetch(specialist, 'unmapped') == scope.allowed_cabinets
-    end
-    pending.except!(*unchanged.map(&:first))
-    changed.each { |code, (_, _, entries)| yield code, entries }
-  end
 
   def self.stale_binding_time?(value, cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD)
     value.present? && Time.iso8601(value.to_s) < cutoff
@@ -133,7 +122,7 @@ class Integrations::Medelement::ReceptionsSyncService
   # applying its status does not depend on it.
   def specialist_mapped?(detail)
     @mapped_specialist_codes ||= medelement_resource_map.keys.to_set
-    @mapped_specialist_codes.include?(reported_specialist_code(detail))
+    @mapped_specialist_codes.include?(self.class.specialist_code(detail))
   end
 
   private
@@ -191,18 +180,14 @@ class Integrations::Medelement::ReceptionsSyncService
     ).perform
   end
 
-  # The resource of the specialist and the cabinet the reception is imported with. The cabinet of a reception never changes
-  # once it is created, so a reception that OneLink already has keeps its stored cabinet, also when MedElement now gives it to
-  # another specialist: nil here, and the cabinet is neither looked up, compared nor guessed.
+  # An existing reception keeps its stored cabinet even when the specialist changes.
   def delta_scope!(detail, appointment, entry_cabinet_code)
-    resource = medelement_resource_map[reported_specialist_code(detail)]
+    resource = medelement_resource_map[self.class.specialist_code(detail)]
     raise_out_of_scope!('Medelement delta specialist is not mapped', :specialist_not_mapped, 'unmapped', appointment&.updated_at) unless resource
     return [resource, nil] if appointment
 
     [resource, new_reception_cabinet_code!(detail, resource, entry_cabinet_code)]
   end
-
-  def reported_specialist_code(detail) = self.class.specialist_code(detail)
 
   def reported_appointment(detail)
     account.scheduling_appointments.find_by(external_ref: importer.external_ref_for(detail.fetch('RECEPTION_CODE').to_s))
@@ -221,7 +206,7 @@ class Integrations::Medelement::ReceptionsSyncService
 
   # Explicit detail/entry cabinets must match the specialist; missing cabinet uses sole cabinet or nil (backfilled on full sweep).
   def new_reception_cabinet_code!(detail, resource, entry_cabinet_code)
-    mapped = mapped_cabinet_codes(resource)
+    mapped = self.class.mapped_cabinet_codes(resource)
     detail_cabinet = detail['COMPANY_CABINET_CODE'].to_s.presence
     return reported_cabinet_code!(detail_cabinet, mapped) if detail_cabinet
 
@@ -248,12 +233,6 @@ class Integrations::Medelement::ReceptionsSyncService
 
   def raise_out_of_scope!(message, reason, allowed_cabinets, appointment_updated_at = nil)
     raise OutOfScopeReception.new(message, reason: reason, allowed_cabinets: allowed_cabinets, appointment_updated_at: appointment_updated_at)
-  end
-
-  def mapped_cabinet_codes(resource)
-    Array(resource.custom_attributes['medelement_cabinets']).filter_map do |cabinet|
-      Integrations::Medelement::CabinetAttributes.code(cabinet)&.to_s
-    end.uniq
   end
 
   # cabinet_code nil: the appointment keeps its stored cabinet, whatever cabinet the detail names.
@@ -449,11 +428,6 @@ class Integrations::Medelement::ReceptionsSyncService
       .select(:appointment_id)
   end
 
-  def medelement_resources
-    account.scheduling_resources.available_for_scheduling
-           .where("custom_attributes ->> 'medelement_specialist_code' IS NOT NULL")
-  end
-
   def parse_time(value)
     ActiveSupport::TimeZone[configuration.time_zone].parse(value.to_s)
   end
@@ -565,8 +539,8 @@ class Integrations::Medelement::ReceptionsSyncService
   end
 
   def medelement_resource_map
-    medelement_resources.each_with_object({}) do |resource, result|
-      if stale_provider_binding?(resource)
+    self.class.medelement_resources(account).each_with_object({}) do |resource, result|
+      if self.class.stale_binding_time?(resource.custom_attributes[PROVIDER_LAST_SEEN_AT_KEY])
         skip_stale_provider_bindings!(resource)
         next
       end
@@ -601,8 +575,6 @@ class Integrations::Medelement::ReceptionsSyncService
       )
     end
   end
-
-  def stale_provider_binding?(resource) = self.class.stale_binding_time?(resource.custom_attributes[PROVIDER_LAST_SEEN_AT_KEY])
 
   def skip_stale_provider_bindings!(resource)
     specialist_code = resource.custom_attributes['medelement_specialist_code']

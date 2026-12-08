@@ -3,6 +3,7 @@ class Integrations::Medelement::ReceptionChangeMarker
   STATUS_KEYS = %w[VISIT_STATUS_NAME RECEPTION_STATUS STATUS].freeze
   UPDATE_VERSION_KEYS = %w[UPDATED_AT UPDATE_DATETIME UPDATE_DATE LAST_UPDATE_DATE UPDATED MODIFIED_AT CHANGE_DATE].freeze
   DOT_TIME_PATTERN = /\A(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\z/
+  REF_PREFIX = Integrations::Medelement::AppointmentImporterService::RECEPTION_EXTERNAL_REF_PREFIX
 
   class << self
     def call(reception, time_zone: nil)
@@ -15,6 +16,27 @@ class Integrations::Medelement::ReceptionChangeMarker
     def provider_version(reception) = raw_code(reception.to_h.stringify_keys, *UPDATE_VERSION_KEYS)
     def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
+
+    def scope_snapshot(allowed, updated_at)
+      stamp = updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'
+      "#{allowed}:#{stamp}"
+    end
+
+    def recheck_scope_refusals!(account, refusals, pending)
+      return if refusals.empty?
+
+      refs = refusals.keys.index_with { |code| "#{REF_PREFIX}#{code}" }
+      versions, cabinets = ApplicationRecord.uncached do
+        [account.scheduling_appointments.where(external_ref: refs.values).pluck(:external_ref, :updated_at).to_h,
+         Integrations::Medelement::ReceptionsSyncService.allowed_cabinets_map(account)]
+      end
+      changed = refusals.reject do |code, (specialist, snapshot, _)|
+        unchanged = scope_snapshot(cabinets.fetch(specialist, 'unmapped'), versions[refs.fetch(code)]) == snapshot
+        pending.delete(code) if unchanged
+        unchanged
+      end
+      changed.each { |code, (_, _, entries)| yield code, entries }
+    end
 
     private
 
