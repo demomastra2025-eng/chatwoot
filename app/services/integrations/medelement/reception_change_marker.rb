@@ -17,25 +17,17 @@ class Integrations::Medelement::ReceptionChangeMarker
     def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
 
+    def for_list_entry(entry, time_zone:)
+      return 'removed' if entry['REMOVED'].to_i == 1
+      return if provider_version(entry).present? || !status_present?(entry)
+      return unless (FIELDS - entry.keys).empty? && (entry['PATIENT_CODE'].present? || entry['PROFILE_CODE'].present?)
+
+      call(entry, time_zone: time_zone)
+    end
+
     def scope_snapshot(allowed, updated_at)
       stamp = updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'
       "#{allowed}:#{stamp}"
-    end
-
-    def recheck_scope_refusals!(account, refusals, pending)
-      return if refusals.empty?
-
-      refs = refusals.keys.index_with { |code| "#{REF_PREFIX}#{code}" }
-      versions, cabinets = ApplicationRecord.uncached do
-        [account.scheduling_appointments.where(external_ref: refs.values).pluck(:external_ref, :updated_at).to_h,
-         Integrations::Medelement::ReceptionsSyncService.allowed_cabinets_map(account)]
-      end
-      changed = refusals.reject do |code, (specialist, snapshot, _)|
-        unchanged = scope_snapshot(cabinets.fetch(specialist, 'unmapped'), versions[refs.fetch(code)]) == snapshot
-        pending.delete(code) if unchanged
-        unchanged
-      end
-      changed.each { |code, (_, _, entries)| yield code, entries }
     end
 
     private

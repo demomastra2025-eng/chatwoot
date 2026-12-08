@@ -4,6 +4,7 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
   LOCK_TIMEOUT = 30.minutes
   MAX_BACKOFF_SECONDS = 5.minutes.to_i
   NEXT_SCHEDULED_TTL = 90.seconds.to_i
+  PollGuard = Integrations::Medelement::DeltaPollGuard
 
   discard_on ActiveRecord::RecordNotFound
 
@@ -19,9 +20,10 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
     return unless delta_lock.lock(delta_key, LOCK_TIMEOUT)
 
     begin
-      run_poll(hook, configuration, -> { renew!(delta_lock, delta_key) })
+      poll_guard = PollGuard.new(hook: hook, verify_lock: -> { delta_lock.renew(delta_key, LOCK_TIMEOUT) })
+      run_poll(hook, configuration, poll_guard)
     ensure
-      delta_lock.unlock(delta_key)
+      release_lock(delta_lock, delta_key)
       schedule_next(hook, configuration)
     end
   end
@@ -41,30 +43,29 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
     cursor.last_poll_at + interval.seconds <= Time.current
   end
 
-  def renew!(delta_lock, delta_key)
-    return if delta_lock.renew(delta_key, LOCK_TIMEOUT)
-
-    raise 'Medelement delta lock lease lost'
+  def release_lock(lock, key)
+    lock.unlock(key)
+  rescue Redis::BaseError, ConnectionPool::Error, Timeout::Error => e
+    Rails.logger.warn("[MEDELEMENT::DELTA] Lock release failed: #{e.class}")
   end
 
-  def run_poll(hook, configuration, renew_locks)
+  def run_poll(hook, configuration, poll_guard)
     Integrations::Medelement::ReceptionsDeltaService.new(
-      hook: hook, configuration: configuration, renew_locks: renew_locks
+      hook: hook, configuration: configuration, poll_guard: poll_guard
     ).perform
-  rescue Integrations::Medelement::ReceptionsDeltaService::IntegrationChangedError
-    # Abort without advancing the cursor after a disable/configuration change.
+  rescue PollGuard::IntegrationChangedError
     nil
   rescue ActiveRecord::RecordNotFound
     raise
   rescue StandardError => e
-    record_error!(hook, configuration, e)
+    record_error!(hook, configuration, e, poll_guard)
   end
 
-  def record_error!(hook, configuration, error)
+  def record_error!(hook, configuration, error, poll_guard)
     interval = nil
     recorded_at = Time.current
     audit = Integrations::Medelement::DeltaMissAudit.new(hook: hook)
-    Integrations::Medelement::DbConnection.with_retry do
+    poll_guard.synchronize do
       cursor = Integrations::Medelement::SyncCursor.find_or_create_by!(hook: hook, name: 'receptions_delta')
       interval ||= next_error_interval(cursor, configuration, error)
       cursor.update!(current_interval_seconds: interval, last_poll_at: recorded_at)
@@ -74,6 +75,8 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
       "[MEDELEMENT::DELTA] hook=#{hook.id} error=#{error.class.name} " \
       "status=#{error.respond_to?(:status) ? error.status : 'none'} interval=#{interval}"
     )
+  rescue PollGuard::IntegrationChangedError, PollGuard::PollAbortedError
+    nil
   end
 
   def next_error_interval(cursor, configuration, error)

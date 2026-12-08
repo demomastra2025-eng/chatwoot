@@ -1,4 +1,5 @@
 require 'rails_helper'
+require 'io/wait'
 
 RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
   let(:account) { create(:account).tap { |record| record.enable_features!('scheduling') } }
@@ -14,6 +15,8 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       detail_for(reception_code)
     end
   end
+
+  def latest_marker(code) = described_class::DeltaSeen.latest_for(hook.id, code)&.change_marker
 
   def detail_for(code)
     {
@@ -345,7 +348,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       end
     end
 
-    it 'is skipped, logged, and not masked with mark_seen!, while the poll continues with the next reception' do
+    it 'records retry instead of a seen fingerprint and continues with the next reception' do
       refusals.each_with_index do |(name, error), index|
         allow(client).to receive(:receptions_by_update_date).and_return(
           [{ 'RECEPTION_CODE' => "bad-#{index}" }, { 'RECEPTION_CODE' => "good-#{index}" }]
@@ -358,9 +361,9 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
         expect(result).to include(changed_codes: 2, applied: 1, skipped: 1, complete: true), name
         expect(lines.grep(/MEDELEMENT::DELTA/)).to contain_exactly(a_string_matching(/\[MEDELEMENT::DELTA\] Skipping reception.*reason=\S*#{name}\z/))
-        seen_scope = Integrations::Medelement::DeltaSeenReception.where(hook: hook, reception_code: ["bad-#{index}", "good-#{index}"])
-        expect(seen_scope.pluck(:reception_code)).to eq(["good-#{index}"])
-        Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
+        expect(latest_marker("bad-#{index}")).to start_with('retry:')
+        expect(latest_marker("good-#{index}")).to match(/\A[a-f0-9]{64}\z/)
+        described_class::DeltaSeen.where(hook: hook, reception_code: "bad-#{index}").delete_all
       end
     end
 
@@ -385,6 +388,67 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         third = service.perform
         expect(third).to include(changed_codes: 0, applied: 0, skipped: 0, complete: true)
       end
+    end
+
+    it 'expires two hours after the first retry even when a later attempt still fails' do
+      code = 'retry-ttl'
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => code }], [])
+      refuse(code, Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError.new('transient'))
+
+      freeze_time do
+        expect(service.perform).to include(skipped: 1, complete: true)
+        first_retry = latest_marker(code)
+        travel 119.minutes
+        expect(service.perform).to include(skipped: 1, complete: true)
+        expect(latest_marker(code)).to eq(first_retry)
+        travel 2.minutes
+        expect(service.perform).to include(changed_codes: 0, complete: true)
+      end
+
+      expect(client).to have_received(:get_reception).exactly(2).times
+    end
+
+    it 'keeps retries beyond the per-poll limit and gives older attempts priority' do
+      stub_const("#{described_class}::MAX_CHANGED", 2)
+      codes = %w[retry-a retry-b retry-c]
+      codes.first(2).each_with_index do |code, index|
+        at = (3 - index).minutes.ago
+        described_class::DeltaSeen.create!(hook: hook, reception_code: code, processed_at: at, change_marker: "retry:{\"at\":#{at.to_i},\"c\":[]}")
+      end
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => codes.last }], [])
+      error = Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError.new('transient')
+      allow(importer).to receive(:import_reported_reception!).and_raise(error)
+
+      expect(service.perform).to include(skipped: 2, complete: true)
+      expect(codes.map { |code| latest_marker(code) }).to all(start_with('retry:'))
+      expect(service.perform).to include(skipped: 2, complete: true)
+      expect(client).to have_received(:get_reception).with(reception_code: 'retry-b', version: :v2).once
+    end
+
+    it 'stores up to eight distinct entry cabinets without list payloads' do
+      code = '🧪' * 255
+      cabinets = Array.new(12) { |i| "кабинет:#{i}:#{'a' * 40}" }
+      rows = Array.new(5000) { |i| { 'RECEPTION_CODE' => code, 'COMPANY_CABINET_CODE' => cabinets[i % cabinets.size], 'EXTRA' => 'x' * 50 } }
+      allow(client).to receive(:receptions_by_update_date).and_return(rows)
+      refuse(code, Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError.new('transient'))
+
+      freeze_time do
+        expect(service.perform).to include(skipped: 1, complete: true)
+        retry_data = JSON.parse(latest_marker(code).delete_prefix('retry:'))
+        expect(retry_data).to eq('at' => Time.current.to_i, 'c' => cabinets.first(8))
+      end
+    end
+
+    it 'holds the cursor when an oversized reception code cannot be saved for retry' do
+      code = '🧪' * 256
+      cursor = Integrations::Medelement::SyncCursor.create!(hook: hook, name: described_class::CURSOR_NAME, value: 10.minutes.ago)
+      original = cursor.attributes
+      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => code }])
+      refuse(code, Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError.new('transient'))
+
+      expect(service.perform).to include(complete: false)
+      expect(cursor.reload.attributes).to eq(original)
+      expect(latest_marker(code)).to be_nil
     end
 
     it 'does not stall the poll: the cursor advances and a transiently skipped reception imports once the refusal clears' do
@@ -788,88 +852,6 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-m2').count).to eq(1)
     end
 
-    it 'preserves existing Redis retry queue and holds cursor on Redis read timeout (QA R2 M3a)' do
-      cursor = Integrations::Medelement::SyncCursor.create!(
-        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
-      )
-      original_value = cursor.value
-      original_success = cursor.last_success_at
-      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
-      existing_payload = { 'rx-old' => { 'entries' => [{ 'RECEPTION_CODE' => 'rx-old' }], 'at' => Time.current.to_i } }.to_json
-      Redis::Alfred.set(retry_key, existing_payload, ex: 3600)
-
-      allow(Redis::Alfred).to receive(:get).with(retry_key).and_raise(Redis::TimeoutError, 'read timeout')
-      allow(client).to receive(:receptions_by_update_date).and_return([])
-
-      result = service.perform
-
-      expect(result[:complete]).to be(false)
-      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
-      expect(cursor.last_success_at.to_i).to eq(original_success.to_i)
-      allow(Redis::Alfred).to receive(:get).and_call_original
-      expect(JSON.parse(Redis::Alfred.get(retry_key))).to have_key('rx-old')
-    ensure
-      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
-    end
-
-    it 'does not evict existing retries at 200 capacity and holds cursor on overflow (QA R2 M3b)' do
-      cursor = Integrations::Medelement::SyncCursor.create!(
-        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
-      )
-      original_value = cursor.value
-      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
-      now_i = Time.current.to_i
-      full_queue = (1..200).to_h { |i| [format('rx-%03d', i), { 'entries' => [{ 'RECEPTION_CODE' => format('rx-%03d', i) }], 'at' => now_i }] }
-      Redis::Alfred.set(retry_key, full_queue.to_json, ex: 3600)
-
-      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => 'rx-201' }])
-      allow(client).to receive(:get_reception) do |reception_code:, **|
-        {
-          'RECEPTION_CODE' => reception_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
-          'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
-        }
-      end
-      failing_sync = instance_double(Integrations::Medelement::ReceptionsSyncService)
-      allow(failing_sync).to receive(:import_reported_reception!)
-        .and_raise(Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError, 'transient')
-      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_return(failing_sync)
-
-      result = service.perform
-
-      expect(result[:complete]).to be(false)
-      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
-      stored = JSON.parse(Redis::Alfred.get(retry_key))
-      expect(stored.size).to eq(200)
-      expect(stored).to include('rx-001', 'rx-200')
-      expect(stored).not_to have_key('rx-201')
-    ensure
-      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
-    end
-
-    it 'deduplicates cabinets and enforces a strict per-entry Redis byte bound for 5000 duplicate rows (QA R2 L1)' do
-      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
-      rows = Array.new(5000) { |i| { 'RECEPTION_CODE' => 'rx-bloat', 'COMPANY_CABINET_CODE' => "cabinet-#{i % 3}", 'EXTRA' => 'x' * 50 } }
-      allow(client).to receive(:receptions_by_update_date).and_return(rows)
-      allow(client).to receive(:get_reception).with(reception_code: 'rx-bloat', version: :v2).and_return(
-        'RECEPTION_CODE' => 'rx-bloat', 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
-        'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
-      )
-      failing_sync = instance_double(Integrations::Medelement::ReceptionsSyncService)
-      allow(failing_sync).to receive(:import_reported_reception!)
-        .and_raise(Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError, 'transient')
-      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_return(failing_sync)
-
-      service.perform
-
-      raw = Redis::Alfred.get(retry_key)
-      parsed = JSON.parse(raw)
-      item = parsed.fetch('rx-bloat')
-      expect(item.to_json.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
-      expect(item['entries'].map { |e| e['COMPANY_CABINET_CODE'] }.sort).to eq(%w[cabinet-0 cabinet-1 cabinet-2])
-    ensure
-      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
-    end
-
     it 're-fetches reception detail and applies no_show when list row advances UPDATE_DATETIME with empty status (QA R3 H2)' do
       hook.update!(settings: hook.settings.merge('sync_patients' => false))
       allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
@@ -919,45 +901,6 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       expect(Scheduling::Appointment.find_by(external_ref: 'medelement:reception:rx-m2-cred')).to be_nil
       expect(cursor.reload.value.to_i).to eq(original_value.to_i)
       expect(cursor.last_success_at.to_i).to eq(original_success.to_i)
-    end
-
-    it 'enforces UTF-8 JSON bytesize <= 1024 including entry key for multi-byte reception IDs (QA R3 L1)' do
-      cursor = Integrations::Medelement::SyncCursor.create!(
-        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
-      )
-      original_value = cursor.value
-      retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
-      oversized_code = '🧪' * 300 # 1,200 UTF-8 bytes
-      fitting_code = 'я' * 250 # 500 UTF-8 bytes
-      failing_sync = instance_double(Integrations::Medelement::ReceptionsSyncService)
-      allow(failing_sync).to receive(:import_reported_reception!)
-        .and_raise(Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError, 'transient')
-      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_return(failing_sync)
-      allow(client).to receive(:get_reception) do |reception_code:, **|
-        {
-          'RECEPTION_CODE' => reception_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
-          'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
-        }
-      end
-
-      allow(client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => oversized_code }])
-      result_oversized = service.perform
-      expect(result_oversized[:complete]).to be(false)
-      expect(cursor.reload.value.to_i).to eq(original_value.to_i)
-      expect(Redis::Alfred.get(retry_key)).to be_nil
-
-      allow(client).to receive(:receptions_by_update_date).and_return(
-        [{ 'RECEPTION_CODE' => fitting_code, 'COMPANY_CABINET_CODE' => 'каб-1' }]
-      )
-      result_fitting = service.perform
-      expect(result_fitting[:complete]).to be(true)
-      raw = Redis::Alfred.get(retry_key)
-      expect(raw.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
-      parsed = JSON.parse(raw)
-      expect(parsed).to have_key(fitting_code)
-      expect({ fitting_code => parsed[fitting_code] }.to_json.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
-    ensure
-      Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
     end
 
     it 'fetches detail card and applies no_show when list has blank status and no list version key (QA R4 H3)' do
@@ -1042,7 +985,6 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       orig_value = cursor.value
 
       %i[invalid_interval out_of_scope].each_with_index do |kind, idx|
-        cursor.save_pending_retries!({}, limit: Integrations::Medelement::ReceptionsDeltaService::MAX_CHANGED)
         refusal_codes = Array.new(200) { |i| "rx-h5-#{kind}-#{i}" }
         valid_code = "rx-h5-valid-#{idx}"
         list_rows = (refusal_codes + [valid_code]).map { |code| { 'RECEPTION_CODE' => code, 'COMPANY_CABINET_CODE' => 'cabinet-2' } }
@@ -1072,11 +1014,8 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
         poll1 = described_class.new(hook: hook, client: client).perform
         expect(poll1[:complete]).to be(false)
-        if kind == :invalid_interval
-          expect(cursor.load_pending_retries).to include("rx-h5-#{kind}-0")
-        else
-          expect(Integrations::Medelement::DeltaSeenReception.exists?(hook: hook, reception_code: "rx-h5-#{kind}-0")).to be(true)
-        end
+        prefix = kind == :invalid_interval ? 'retry:' : 'out_of_scope:'
+        expect(latest_marker(refusal_codes.first)).to start_with(prefix)
 
         poll2 = described_class.new(hook: hook, client: client).perform
         expect(poll2[:applied]).to eq(1)
@@ -1084,8 +1023,6 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(cursor.reload.value).to be > orig_value
         orig_value = cursor.value
       end
-    ensure
-      cursor&.save_pending_retries!({}, limit: Integrations::Medelement::ReceptionsDeltaService::MAX_CHANGED)
     end
 
     describe 'previously imported out-of-scope backlog (QA R6 H5)' do
@@ -1115,23 +1052,24 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         }
       end
 
-      def trace_scope_rechecks
-        checks = []
-        allow(Integrations::Medelement::ReceptionChangeMarker).to receive(:recheck_scope_refusals!).and_wrap_original do |recheck, *args, &queue|
-          reads = []
+      def poll_with_scope_reads(batch_reads, individual_reads)
+        poller = described_class.new(hook: hook, client: client)
+        allow(poller).to receive(:appt_updated_at).and_wrap_original do |read, code|
+          individual_reads << code
+          read.call(code)
+        end
+        allow(poller).to receive(:load_scope_snapshots).and_wrap_original do |load, codes|
           observer = lambda do |*event|
             sql, cached = event.last.values_at(:sql, :cached)
             table = sql[/\bFROM "(scheduling_\w+)"/, 1]
-            reads << [table, sql.include?('"external_ref" IN ('), cached || false] if table
+            batch_reads << [codes.size, table, cached || false] if table
           end
-          in_transaction = ActiveRecord::Base.connection.transaction_open?
-          ActiveSupport::Notifications.subscribed(observer, 'sql.active_record') { recheck.call(*args, &queue) }
-          checks << [args[1].size, in_transaction, reads] unless args[1].empty?
+          ActiveSupport::Notifications.subscribed(observer, 'sql.active_record') { load.call(codes) }
         end
-        checks
+        poller.perform
       end
 
-      it 'saves #201, advances cursor, and keeps polls 3-4 complete without unnecessary re-reads', :aggregate_failures do
+      it 'saves #201, advances cursor, and keeps polls 3-4 complete without unnecessary re-reads', :aggregate_failures, :delta_race do
         allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
         hook.update!(settings: hook.settings.merge('sync_patients' => false))
         cursor = Integrations::Medelement::SyncCursor.create!(
@@ -1139,7 +1077,8 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         )
         orig_value = cursor.value
         seed_existing_receptions!(refusal_codes)
-        checks = trace_scope_rechecks
+        batch_reads = []
+        individual_reads = []
 
         valid_code = 'rx-r6-h5-valid'
         details = (refusal_codes + [valid_code]).index_with do |code|
@@ -1161,15 +1100,14 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
 
         polls = [200, 201, 201, 201].each_with_index.map do |reads, minute|
           travel(minute.minutes) do
-            result = described_class.new(hook: hook, client: client).perform
-            expect(cursor.load_pending_retries).to eq({})
+            result = ApplicationRecord.cache { poll_with_scope_reads(batch_reads, individual_reads) }
             expect(cursor.reload.value).to eq(result[:complete] ? Time.current : orig_value)
             expect(client).to have_received(:get_reception).exactly(reads).times
             result
           end
         end
         allow(client).to receive(:receptions_by_update_date).and_return(list_rows)
-        overlap_poll = travel(4.minutes) { described_class.new(hook: hook, client: client).perform }
+        overlap_poll = travel(4.minutes) { ApplicationRecord.cache { poll_with_scope_reads(batch_reads, individual_reads) } }
 
         expect(polls.map { |p| p.slice(:applied, :complete) }).to eq(
           [{ applied: 0, complete: false }, { applied: 1, complete: true }, { applied: 0, complete: true }, { applied: 0, complete: true }]
@@ -1179,8 +1117,9 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(client).to have_received(:get_reception).exactly(201).times
         expect(client).to have_received(:get_reception).with(reception_code: valid_code, version: :v2).once
         expect(overlap_poll).to include(applied: 0, skipped: 201, complete: true)
-        expect(cursor.load_pending_retries).to eq({})
-        expect(checks).to eq(Array.new(3, [200, false, [['scheduling_appointments', true, false], ['scheduling_resources', false, false]]]))
+        expect(batch_reads).to eq(Array.new(4) { [[200, 'scheduling_appointments', false], [200, 'scheduling_resources', false]] }.flatten(1))
+        expect(individual_reads.intersection(refusal_codes)).to match_array(refusal_codes)
+        expect(individual_reads.count { |code| refusal_codes.include?(code) }).to eq(200)
       end
 
       it 'invalidates the out_of_scope marker on previously imported receptions when mapping or data changes' do
@@ -1213,22 +1152,18 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 1, complete: true)
       end
 
-      describe 'scope changes committed by another PostgreSQL session during the poll' do
-        let(:code) { 'rx-r8-h5-race' }
-        let!(:cursor) do
+      describe 'scope changes committed by another PostgreSQL session', :delta_race do
+        let(:code) { 'rx-h5:refused' }
+        let(:cursor) do
           Integrations::Medelement::SyncCursor.create!(hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago)
         end
-        let(:remap) { { 'medelement_specialist_code' => 'removed-doctor', 'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }] } }
         let(:appointment) { account.scheduling_appointments.find_by!(external_ref: "medelement:reception:#{code}") }
 
         before do
           allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
           hook.update!(settings: hook.settings.merge('sync_patients' => false))
+          cursor
         end
-
-        after { cursor.save_pending_retries!({}, limit: described_class::MAX_CHANGED) }
-
-        def backend_pid(connection = ActiveRecord::Base.connection) = connection.select_value('SELECT pg_backend_pid()')
 
         def import_full_snapshot!
           payload = detail_payload(code, specialist: 'doctor-2').merge(
@@ -1242,198 +1177,364 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
           expect(result[:imported_count]).to eq(1)
         end
 
+        def restore_mapping!
+          specialists = %w[doctor-2 removed-doctor].map do |specialist|
+            { 'specialistCode' => specialist, 'userName' => specialist, 'cabinets' => [{ 'companyCabinetCode' => 'cabinet-2' }] }
+          end
+          Integrations::Medelement::SpecialistsSyncService.new(
+            account: account, client: client, configuration: configuration, source: { specialists: specialists }
+          ).perform
+        end
+
+        def backend_pid(connection = ActiveRecord::Base.connection) = connection.select_value('SELECT pg_backend_pid()')
+
         def commit_in_other_session(race, cursor_value: nil)
-          Thread.new do
+          poll_pid = backend_pid
+          writer_pid = Thread.new do
             ActiveRecord::Base.connection_pool.with_connection do |connection|
               case race
               when :full_import then import_full_snapshot!
-              when :remap then existing_resource.update!(custom_attributes: remap)
-              else Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}").update!(client_name: 'Local Edit')
+              when :remap then restore_mapping!
+              else account.scheduling_appointments.find_by!(external_ref: "medelement:reception:#{code}").update!(client_name: 'Local Edit')
               end
               expect(cursor.class.find(cursor.id).value).to eq(cursor_value) if cursor_value
-
               backend_pid(connection)
             end
           end.value
+          expect(writer_pid).not_to eq(poll_pid)
         end
 
-        def poll_with_race(race)
-          poller = described_class.new(hook: hook, client: client)
-          pids = nil
-          allow(poller).to receive(:apply_detail!).and_wrap_original do |original, *args, **kwargs|
-            original.call(*args, **kwargs).tap { pids = [backend_pid, commit_in_other_session(race)] }
-          end
-          [Rails.application.executor.wrap { poller.perform }, pids]
-        end
-
-        def stub_provider(race, listed_again:, following: nil, changed_at: nil)
-          specialist, cabinet = race == :full_import ? %w[doctor-2 cabinet-other] : %w[removed-doctor cabinet-2]
+        def stub_provider(race, changed_at:, following: nil)
+          specialist, cabinet = race == :full_import ? %w[doctor-2 foreign:2] : %w[removed-doctor cabinet-2]
           payload = detail_payload(code, specialist: specialist).merge(
             'COMPANY_CABINET_CODE' => cabinet, 'ACTIVE' => 1, 'REMOVED' => 0, 'VISIT_STATUS_NAME' => 'Не явился'
           )
-          changed_at ||= listed_again ? 2.minutes.ago : 5.minutes.ago
-          rows = [payload, following].compact
           allow(client).to receive(:receptions_by_update_date) do |update_date_from:|
             from = ActiveSupport::TimeZone[configuration.time_zone].strptime(update_date_from, '%d.%m.%Y %H:%M')
-            from <= changed_at ? rows : []
+            from <= changed_at ? [payload, following].compact : []
           end
           allow(client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(payload)
         end
 
-        def following_detail
-          detail_payload('rx-r8-h5-second', specialist: 'doctor-2', start_time: '07.10.2026 11:00', end_time: '07.10.2026 11:20').merge(
-            'COMPANY_CABINET_CODE' => 'cabinet-2'
-          )
-        end
+        def poll_while_writer_commits(race, sql_pattern, cursor_value: nil)
+          owner = Thread.current
+          wrote = false
+          observer = lambda do |*event|
+            next if Thread.current != owner || wrote || !sql_pattern.match?(event.last[:sql])
 
-        def commit_during_cursor_update(race)
-          pids = []
-          original_value = cursor.value
-          allow(cursor.class).to receive(:find_or_create_by!).with(hook: hook, name: described_class::CURSOR_NAME).and_return(cursor)
-          allow(cursor).to receive(:update!).and_wrap_original do |save, attrs|
-            save.call(attrs).tap do
-              next unless attrs[:last_poll_at] && attrs[:value] != original_value
-
-              pids.replace([backend_pid, commit_in_other_session(race, cursor_value: original_value)])
-            end
+            wrote = true
+            expect(event.last[:cached]).to be_falsey
+            commit_in_other_session(race, cursor_value: cursor_value)
           end
-          pids
+          result = ActiveSupport::Notifications.subscribed(observer, 'sql.active_record') { service.perform }
+          expect(wrote).to be(true)
+          result
         end
 
         def expect_catch_up
-          expect([appointment.status, cursor.load_pending_retries.keys]).to eq(['scheduled', [code]])
+          expect(latest_marker(code)).to start_with('out_of_scope:')
           expect(travel(15.minutes) { service.perform }).to include(changed_codes: 1, applied: 1, complete: true)
-          expect([appointment.reload.status, cursor.load_pending_retries]).to eq(['no_show', {}])
+          expect(appointment.status).to eq('no_show')
         end
 
-        windows = { 'inside' => true, 'outside' => false }
-        { full_import: 'a full import creates the appointment', remap: 'the doctor mapping is restored',
-          local_edit: 'the appointment is edited locally while the doctor stays unmapped' }.each do |race, title|
-          windows.each do |window, listed_again|
-            it "re-reads the reception #{window} the overlap when #{title} before recording the refusal", :aggregate_failures do
+        next_polls = [1, 15]
+        %i[full_import remap local_edit].each do |race|
+          next_polls.each do |next_poll_minutes|
+            it "retains the refusal if #{race} commits before its marker and the next poll is +#{next_poll_minutes}m", :aggregate_failures do
               seed_existing_receptions!([code]) unless race == :full_import
-              stub_provider(race, listed_again: listed_again)
-              # An older refusal makes the poll memoize the mapping before the race, as a busy poll would.
-              Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: code, change_marker: 'out_of_scope:older')
-              first_poll, pids = poll_with_race(race)
-              expect(first_poll).to include(applied: 0, skipped: 1, complete: true)
-              expect(pids.compact.uniq.size).to eq(2)
-              expect([appointment.status, cursor.load_pending_retries.keys]).to eq(['scheduled', [code]])
+              stub_provider(race, changed_at: (next_poll_minutes == 1 ? 2 : 5).minutes.ago)
+              described_class::DeltaSeen.record!(hook: hook, reception_code: code, change_marker: 'out_of_scope:legacy:not-json')
+              allow(service).to receive(:apply_detail!).and_wrap_original do |apply, *args, **kwargs|
+                apply.call(*args, **kwargs).tap { commit_in_other_session(race) }
+              end
 
+              expect(service.perform).to include(applied: 0, skipped: 1, complete: true)
+              expect(latest_marker(code)).to start_with('out_of_scope:[')
+              allow(service).to receive(:apply_detail!).and_call_original
               applied = race == :local_edit ? 0 : 1
-              catch_up = travel(listed_again ? 1.minute : 15.minutes) { described_class.new(hook: hook, client: client).perform }
-              expect(catch_up).to include(changed_codes: 1, applied: applied, skipped: 1 - applied, complete: true)
+              result = travel(next_poll_minutes.minutes) { service.perform }
+              expect(result).to include(changed_codes: 1, applied: applied, skipped: 1 - applied, complete: true)
               expect(appointment.reload.status).to eq(race == :local_edit ? 'scheduled' : 'no_show')
               expect(appointment.client_name).to eq('Local Edit') if race == :local_edit
-              expect(cursor.load_pending_retries).to eq({})
               expect(client).to have_received(:get_reception).twice
             end
           end
         end
 
-        { full_import: 'a full import creates the appointment', remap: 'the doctor mapping is restored' }.each do |race, title|
-          it "queues the first refusal when #{title} while reading the next reception", :aggregate_failures do
+        repeated_rows = [true, false]
+        %i[full_import remap].each do |race|
+          it "retains the refusal when #{race} commits while reading the next reception", :aggregate_failures do
             seed_existing_receptions!([code]) if race == :remap
-            following = following_detail
-            next_code = following.fetch('RECEPTION_CODE')
-            stub_provider(race, listed_again: false, following: following)
+            following = detail_payload('rx-next', specialist: 'doctor-2', start_time: '07.10.2026 11:00', end_time: '07.10.2026 11:20')
+            following['COMPANY_CABINET_CODE'] = 'cabinet-2'
+            stub_provider(race, changed_at: 5.minutes.ago, following: following)
             original_value = cursor.value
-            pids = nil
-            allow(client).to receive(:get_reception).with(reception_code: next_code, version: :v2) do
-              expect(Integrations::Medelement::DeltaSeenReception.latest_for(hook.id, code).change_marker).to start_with('out_of_scope:')
-              pids = [backend_pid, commit_in_other_session(race, cursor_value: original_value)]
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-next', version: :v2) do
+              expect(latest_marker(code)).to start_with('out_of_scope:')
+              commit_in_other_session(race, cursor_value: original_value)
               following
             end
 
-            first_poll = Rails.application.executor.wrap { service.perform }
-            expect(first_poll).to include(changed_codes: 2, applied: 1, skipped: 1, complete: true)
-            expect(pids.compact.uniq.size).to eq(2)
-            expect(cursor.reload.value).to be > original_value
+            expect(service.perform).to include(changed_codes: 2, applied: 1, skipped: 1, complete: true)
             expect_catch_up
-            expect(client).to have_received(:get_reception).with(reception_code: code, version: :v2).twice
-            expect(client).to have_received(:get_reception).with(reception_code: next_code, version: :v2).once
           end
 
-          it "queues the refusal when #{title} just before the cursor commits", :aggregate_failures do
+          it "retains the refusal when #{race} commits just before the cursor commits", :aggregate_failures do
             seed_existing_receptions!([code]) if race == :remap
-            stub_provider(race, listed_again: false)
-            pids = commit_during_cursor_update(race)
-            original_value = cursor.value
-            delta_job = Integrations::Medelement::ReceptionsDeltaJob
-            allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
-            allow(cursor).to receive(:save_pending_retries!).and_wrap_original do |save, pending, **kwargs|
-              if pending.any?
-                expect(ActiveRecord::Base.connection.transaction_open?).to be(false)
-                expect(Redis::Alfred.get("MEDELEMENT_RECEPTIONS_DELTA_MUTEX::#{hook.id}")).to be_present
-              end
-              save.call(pending, **kwargs)
-            end
+            stub_provider(race, changed_at: 5.minutes.ago)
 
-            expect(delta_job.perform_now(hook.id)).to include(applied: 0, skipped: 1, complete: true)
-            expect(pids.uniq.size).to eq(2)
-            expect(cursor.reload.value).to be > original_value
-            allow(cursor).to receive(:update!).and_call_original
+            result = poll_while_writer_commits(race, /\AUPDATE "medelement_sync_cursors"/, cursor_value: cursor.value)
+            expect(result).to include(applied: 0, skipped: 1, complete: true)
             expect_catch_up
-            expect(client).to have_received(:get_reception).with(reception_code: code, version: :v2).twice
           end
 
-          it "queues a previously seen refusal when #{title} during the next detail read", :aggregate_failures do
-            travel_to(Time.current.beginning_of_minute)
-            changed_at = 210.seconds.ago
-            seed_existing_receptions!([code]) if race == :remap
-            stub_provider(race, listed_again: false, changed_at: changed_at)
-            expect(travel(-1.minute) { service.perform }).to include(applied: 0, skipped: 1, complete: true)
-            expect(cursor.load_pending_retries).to eq({})
+          repeated_rows.each do |listed|
+            it "recovers when #{race} commits after its SELECT with #{listed ? 'a repeated row' : 'an empty list'} (H5)", :aggregate_failures do
+              seed_existing_receptions!([code]) if race == :remap
+              started_at = Time.current.beginning_of_minute
+              changed_at = started_at - (listed ? 150 : 300).seconds
+              stub_provider(race, changed_at: changed_at)
+              expect(travel_to(started_at) { service.perform }).to include(skipped: 1, complete: true)
+              refusal = latest_marker(code)
+              select = race == :full_import ? /\ASELECT "scheduling_appointments"\."external_ref",/ : /\ASELECT "scheduling_resources"\.\*/
+              result = travel_to(started_at + 1.minute) { poll_while_writer_commits(race, select) }
+              expect(result).to include(changed_codes: listed ? 1 : 0, applied: 0, complete: true)
+              expect(cursor.reload.value).to eq(started_at + 1.minute)
+              expect(latest_marker(code)).to eq(refusal)
+              expect(client).to have_received(:get_reception).once
 
-            following = following_detail
-            next_code = following.fetch('RECEPTION_CODE')
-            Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: next_code, change_marker: 'previous-status')
-            stub_provider(race, listed_again: false, following: following, changed_at: changed_at)
-            original_value = cursor.reload.value
-            pids = nil
-            allow(client).to receive(:get_reception).with(reception_code: next_code, version: :v2) do
-              expect(client).to have_received(:get_reception).with(reception_code: code, version: :v2).once
-              pids = [backend_pid, commit_in_other_session(race, cursor_value: original_value)]
-              following
+              result = travel_to(started_at + 15.minutes) { service.perform }
+              expect(result).to include(changed_codes: 1, applied: 1, complete: true)
+              expect(appointment.status).to eq('no_show')
+              expect(client).to have_received(:get_reception).twice
+            end
+          end
+        end
+      end
+
+      describe 'poll ownership and durability', :delta_race do
+        let!(:cursor) do
+          Integrations::Medelement::SyncCursor.create!(
+            hook: hook, name: 'receptions_delta', value: 10.minutes.ago.change(usec: 0), last_success_at: 10.minutes.ago, current_interval_seconds: 60
+          )
+        end
+        let(:sweep_cursor) do
+          cursor.class.create!(hook: hook, name: configuration.class::FULL_SWEEP_BACKOFF_CURSOR_NAME, current_interval_seconds: 900)
+        end
+        let(:repair_detail) { no_show_detail('rx-z') }
+        let(:candidate) do
+          Integrations::Medelement::DeltaMissCandidate.create!(
+            hook: hook, reception_code: 'rx-z', kind: 'changed', changed_fields: ['status'], detected_at: 4.minutes.ago,
+            change_marker: described_class::ChangeMarker.call(repair_detail, time_zone: configuration.time_zone)
+          )
+        end
+
+        before do
+          allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+          allow(Integrations::Medelement::Client).to receive(:new).and_return(client)
+          hook.update!(settings: hook.settings.merge('sync_patients' => false, 'incremental_receptions_interval_seconds' => 60))
+        end
+
+        def delta_job = Integrations::Medelement::ReceptionsDeltaJob
+        def lock_key = "MEDELEMENT_RECEPTIONS_DELTA_MUTEX::#{hook.id}"
+
+        def no_show_detail(code, hour: 10)
+          detail_payload(code, specialist: 'doctor-2', start_time: "07.10.2026 #{hour}:00", end_time: "07.10.2026 #{hour}:20").merge(
+            'COMPANY_CABINET_CODE' => 'cabinet-2', 'VISIT_STATUS_NAME' => 'Не явился', 'ACTIVE' => 1, 'REMOVED' => 0
+          )
+        end
+
+        def expect_no_show(code)
+          expect(account.scheduling_appointments.find_by!(external_ref: "medelement:reception:#{code}").status).to eq('no_show')
+          expect(latest_marker(code)).to match(/\A[a-f0-9]{64}\z/)
+        end
+
+        def redis_connection
+          $alfred.with(&:redis) # rubocop:disable Style/GlobalVars
+        end
+
+        def lose_mutex(mode)
+          if mode == :del
+            expect(Redis::Alfred.delete(lock_key)).to eq(1)
+          else
+            $alfred.with { |connection| connection.pexpire(lock_key, 1) } # rubocop:disable Style/GlobalVars
+          end
+        end
+
+        def run_replacement(mode, started_at)
+          lose_mutex(mode)
+          travel_to(started_at + 1.minute) do
+            Timeout.timeout(5) { sleep(0.005) while Redis::Alfred.get(lock_key) }
+            expect(Thread.new { delta_job.perform_now(hook.id) }.value).to include(skipped: 2, complete: true)
+            expect(cursor.reload.value).to eq(Time.current)
+          end
+        end
+
+        %i[del pexpire].each do |mode|
+          it "fences an old poll after Redis #{mode} while its replacement saves a different code (H8)", :aggregate_failures do
+            started_at = Time.current.beginning_of_minute
+            travel_to(started_at)
+            a = no_show_detail('rx-a')
+            b = no_show_detail('rx-b', hour: 11)
+            stale = no_show_detail('rx-stale').merge('SPECIALIST_CODE' => 'unmapped')
+            allow(client).to receive(:receptions_by_update_date).and_return([a, stale], [b], [])
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-a', version: :v2).and_return(a.merge('ENDTIME' => a['STARTTIME']))
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-b', version: :v2).and_return(b.merge('ENDTIME' => b['STARTTIME']))
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-stale', version: :v2) do
+              expect(latest_marker('rx-a')).to start_with('retry:')
+              run_replacement(mode, started_at)
+              stale
             end
 
-            expect(Rails.application.executor.wrap { service.perform }).to include(changed_codes: 2, applied: 1, skipped: 1, complete: true)
-            expect(pids.compact.uniq.size).to eq(2)
-            expect(cursor.reload.value).to be > original_value
-            expect_catch_up
-            expect(client).to have_received(:get_reception).with(reception_code: code, version: :v2).twice
+            expect(delta_job.perform_now(hook.id)).to include(complete: false)
+            expect(cursor.reload.value).to eq(started_at + 1.minute)
+            expect(latest_marker('rx-stale')).to be_nil
+            expect(latest_marker('rx-b')).to start_with('retry:')
+
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-a', version: :v2).and_return(a)
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-b', version: :v2).and_return(b)
+            expect(travel_to(started_at + 15.minutes) { delta_job.perform_now(hook.id) }).to include(changed_codes: 2, applied: 2, complete: true)
+            expect_no_show('rx-a')
+            expect_no_show('rx-b')
+            expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
           ensure
             travel_back
           end
         end
 
-        it 'restores the watermark if the post-commit retries cannot be written', :aggregate_failures do
-          seed_existing_receptions!([code])
-          stub_provider(:remap, listed_again: false)
-          original = cursor.attributes.slice('value', 'last_success_at')
-          pids = commit_during_cursor_update(:remap)
-          retry_key = "MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}"
-          allow(Redis::Alfred).to receive(:set).and_call_original
-          allow(Redis::Alfred).to receive(:set).with(retry_key, anything, ex: 7200).and_raise(Redis::TimeoutError, 'write timeout')
+        it 'rejects a changed cursor stamp even when Redis still confirms the lease (H8)' do
+          cursor_stamp = cursor.updated_at + 1.second
+          allow(client).to receive(:receptions_by_update_date) do
+            Thread.new { cursor.class.find(cursor.id).update!(updated_at: cursor_stamp) }.value
+            []
+          end
 
-          expect(service.perform).to include(applied: 0, skipped: 1, complete: false)
-          expect(pids.uniq.size).to eq(2)
-          expect(cursor.reload.attributes.slice('value', 'last_success_at')).to eq(original)
-          expect(cursor.load_pending_retries).to eq({})
+          expect(delta_job.perform_now(hook.id)).to include(complete: false)
+          expect(cursor.reload.updated_at).to eq(cursor_stamp)
+          expect(cursor.last_poll_at).to be_nil
         end
 
-        %i[disable destroy!].each do |change|
-          it "finishes the recheck if the hook receives #{change} after the cursor commits", :aggregate_failures do
-            stub_provider(:full_import, listed_again: false)
-            original_value = cursor.value
-            allow(Integrations::Medelement::ReceptionChangeMarker).to receive(:recheck_scope_refusals!).and_wrap_original do |recheck, *args, &queue|
-              expect(cursor.reload.value).to be > original_value
-              Integrations::Hook.find(hook.id).public_send(change)
-              recheck.call(*args, &queue)
-            end
+        def pause_final_renewal(redis)
+          if redis.is_a?(MockRedis)
+            allow(Redis::Alfred).to receive(:expire_if_value).with(lock_key, anything, anything).and_raise(Redis::TimeoutError, 'paused')
+          else
+            expect(redis.client('pause', 4500, 'WRITE')).to eq('OK')
+          end
+        end
 
-            expect(service.perform).to include(applied: 0, skipped: 1, complete: true)
-            expect(cursor.load_pending_retries).to eq({})
+        it 'keeps the cursor, miss candidate and sweep interval on Redis write timeout (M1)', :aggregate_failures do
+          candidate
+          sweep_cursor
+          original = cursor.attributes
+          redis = redis_connection
+          audit = Integrations::Medelement::DeltaMissAudit.new(hook: hook)
+          allow(audit).to receive(:resolve_candidates!).and_call_original
+          allow(Integrations::Medelement::DeltaMissAudit).to receive(:new).with(hook: hook).and_return(audit)
+          allow(client).to receive(:receptions_by_update_date) do
+            pause_final_renewal(redis)
+            []
+          end
+
+          expect(delta_job.perform_now(hook.id)).to include(complete: false)
+          expect(audit).not_to have_received(:resolve_candidates!)
+          expect(cursor.reload.attributes).to eq(original)
+          expect(candidate.class.exists?(candidate.id)).to be(true)
+          expect(sweep_cursor.reload.current_interval_seconds).to eq(900)
+          expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
+
+          redis.client('unpause') unless redis.is_a?(MockRedis)
+          Redis::Alfred.delete(lock_key)
+          allow(Redis::Alfred).to receive(:expire_if_value).and_call_original
+          allow(client).to receive(:receptions_by_update_date).and_return([repair_detail])
+          allow(client).to receive(:get_reception).with(reception_code: 'rx-z', version: :v2).and_return(repair_detail)
+          expect(delta_job.perform_now(hook.id)).to include(applied: 1, complete: true)
+          expect_no_show('rx-z')
+          expect(candidate.class.exists?(candidate.id)).to be(false)
+          expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
+        ensure
+          redis.client('unpause') if redis && !redis.is_a?(MockRedis)
+        end
+
+        it 'preserves committed observations and cursor when releasing the lease times out (M1)', :aggregate_failures do
+          detail = no_show_detail('rx-retry')
+          allow(client).to receive(:receptions_by_update_date).and_return([detail])
+          allow(client).to receive(:get_reception).and_return(detail.merge('ENDTIME' => detail['STARTTIME']))
+          allow(Redis::Alfred).to receive(:delete_if_value).with(lock_key, anything).and_raise(Redis::TimeoutError, 'unlock timeout')
+
+          original_value = cursor.value
+          expect(delta_job.perform_now(hook.id)).to include(skipped: 1, complete: true)
+          expect(cursor.reload.value).to be > original_value
+          expect(latest_marker('rx-retry')).to start_with('retry:')
+        ensure
+          Redis::Alfred.delete(lock_key)
+        end
+
+        def hold_at_audit_boundary(checkpoint, pipe)
+          audited = false
+          observer = lambda do |*event|
+            sql = event.last[:sql]
+            audited ||= sql.start_with?('DELETE FROM "medelement_delta_miss_candidates"')
+            next unless audited && (checkpoint == :before_commit || sql == 'COMMIT')
+
+            pipe.puts 'ready'
+            pipe.flush
+            sleep
+          end
+          ActiveSupport::Notifications.subscribed(observer, 'sql.active_record') { delta_job.perform_now(hook.id) }
+        end
+
+        def kill_poll_at(checkpoint)
+          ActiveRecord::Base.connection_handler.clear_all_connections!
+          IO.pipe do |reader, writer|
+            child = fork do
+              reader.close
+              hold_at_audit_boundary(checkpoint, writer)
+            end
+            writer.close
+            expect(reader.wait_readable(60) && reader.gets&.chomp).to eq('ready')
+            yield
+            Process.kill('KILL', child)
+            _, status = Process.wait2(child)
+            child = nil
+            expect(status.termsig).to eq(Signal.list.fetch('KILL'))
+          ensure
+            if child
+              Process.kill('KILL', child)
+              Process.wait(child)
+            end
+          end
+        end
+
+        %i[before_commit after_commit].each do |checkpoint|
+          it "recovers both observations after SIGKILL #{checkpoint} (H9)", :aggregate_failures do
+            original_value = cursor.value
+            candidate
+            sweep_cursor
+            outside = no_show_detail('rx-scope').merge('COMPANY_CABINET_CODE' => 'foreign:2')
+            retry_detail = no_show_detail('rx-retry', hour: 11)
+            allow(client).to receive(:receptions_by_update_date).and_return([outside, retry_detail])
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-scope', version: :v2).and_return(outside)
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-retry', version: :v2)
+                                                    .and_return(retry_detail.merge('ENDTIME' => retry_detail['STARTTIME']))
+
+            kill_poll_at(checkpoint) do
+              expect(latest_marker('rx-scope')).to start_with('out_of_scope:')
+              expect(latest_marker('rx-retry')).to start_with('retry:')
+              expect(candidate.class.exists?(candidate.id)).to eq(checkpoint == :before_commit)
+            end
+            expect(cursor.reload.value == original_value).to eq(checkpoint == :before_commit)
+            expect(cursor.value).to eq(cursor.last_poll_at) if checkpoint == :after_commit
+            expect(candidate.class.exists?(candidate.id)).to eq(checkpoint == :before_commit)
+            expect(Integrations::Medelement::DeltaMiss.where(hook: hook).count).to eq(checkpoint == :before_commit ? 0 : 1)
+            expect(sweep_cursor.reload.current_interval_seconds).to eq(checkpoint == :before_commit ? 900 : 120)
+
+            Redis::Alfred.delete(lock_key)
+            seed_existing_receptions!(['rx-scope'])
+            allow(client).to receive(:receptions_by_update_date).and_return([])
+            allow(client).to receive(:get_reception).with(reception_code: 'rx-retry', version: :v2).and_return(retry_detail)
+            expect(travel(15.minutes) { delta_job.perform_now(hook.id) }).to include(changed_codes: 2, applied: 2, complete: true)
+            expect_no_show('rx-scope')
+            expect_no_show('rx-retry')
           end
         end
       end
