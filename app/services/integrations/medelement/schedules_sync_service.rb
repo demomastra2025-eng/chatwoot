@@ -17,30 +17,24 @@ class Integrations::Medelement::SchedulesSyncService
   LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
   RETRY_STATE_LUA = <<~LUA.freeze
     local t = redis.call('TIME'); local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-    local act, mytok, ord, arg, ttl = ARGV[1], ARGV[2], ARGV[3], ARGV[4], (tonumber(ARGV[5]) or 0) * 1000
-    local cur, tok, pend, conf = redis.call('GET', KEYS[1]), '', {}, {}
-    local function parse(s, dst)
-      for it in string.gmatch(s or '', '[^,]+') do
-        local p, e = string.match(it, '^([^:]+):(%d+)$'); e = tonumber(e); if p and e and e > now then dst[p] = math.max(dst[p] or 0, e) end
-      end
+    local act, ord, arg, ttl = ARGV[1], ARGV[2], ARGV[3], (tonumber(ARGV[4]) or 0) * 1000
+    local cur, conf, names, ce, mx = redis.call('GET', KEYS[1]), {}, {}, {}, 0
+    for it in string.gmatch(cur or '', '[^,]+') do
+      local p, e = string.match(it, '^([^:]+):(%d+)$'); e = tonumber(e)
+      if p and e and e > now then conf[p] = math.max(conf[p] or 0, e) end
     end
-    if cur then local ps, cs; tok, ps, cs = string.match(cur, '^([^|]*)|([^|]*)|(.*)$'); parse(ps, pend); parse(cs, conf) end
-    local had, names, pe, ce, own, mx = next(pend) or next(conf), {}, {}, {}, {}, 0
-    if act == 'claim' then
-      local miss = false; for p in string.gmatch(arg, '[^,]+') do if not pend[p] and not conf[p] then miss = true end end
-      if not miss then return {'covered'} end; tok = mytok; local exp = now + ttl
-      for p, e in pairs(conf) do pend[p] = math.max(pend[p] or 0, e) end
-      for p in string.gmatch(arg, '[^,]+') do pend[p] = math.max(pend[p] or 0, exp) end
-      for p in string.gmatch(ord, '[^,]+') do if pend[p] then names[#names + 1], own[#own + 1] = p, string.format('%s:%.0f', p, exp) end end
-    elseif act == 'confirm' then if tok == mytok then tok, pend = '', {} end; parse(arg, conf)
-    else if not cur or tok ~= mytok then return 0 end; tok, pend = '', {} end
-    for p in string.gmatch(ord, '[^,]+') do
-      if pend[p] then pe[#pe + 1], mx = string.format('%s:%.0f', p, pend[p]), math.max(mx, pend[p]) end
-      if conf[p] then ce[#ce + 1], mx = string.format('%s:%.0f', p, conf[p]), math.max(mx, conf[p]) end
+    if act == 'check' then
+      local miss = false; for p in string.gmatch(arg, '[^,]+') do if not conf[p] then miss = true end end
+      if not miss then return {'covered'} end
+      for p in string.gmatch(arg, '[^,]+') do conf[p] = 1 end
+      for p in string.gmatch(ord, '[^,]+') do if conf[p] then names[#names + 1] = p end end
+      return {'needed', table.concat(names, ',')}
     end
-    local val = (tok or '') .. '|' .. table.concat(pe, ',') .. '|' .. table.concat(ce, ',')
-    if mx <= now then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], val, 'PX', mx - now) end
-    return act == 'claim' and { had and 'upgraded' or 'created', table.concat(names, ','), table.concat(own, ',') } or (mx > now and 1 or 0)
+    local exp = now + ttl
+    for p in string.gmatch(arg, '[^,]+') do conf[p] = math.max(conf[p] or 0, exp) end
+    for p in string.gmatch(ord, '[^,]+') do if conf[p] then ce[#ce + 1], mx = string.format('%s:%.0f', p, conf[p]), math.max(mx, conf[p]) end end
+    if mx <= now then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], table.concat(ce, ','), 'PX', mx - now) end
+    return mx > now and 1 or 0
   LUA
 
   def self.refresh_interval(offset)
@@ -80,7 +74,7 @@ class Integrations::Medelement::SchedulesSyncService
       return @counters.tap { schedule_interrupted_retry!(stop_error) if missed_near || @cap_missed_near } if stop_error
 
       schedule_followup_retry! if @cap_missed_near
-      prune_old_days unless deadline.db_expired?
+      prune_old_days(deadline)
       @counters
     end
   end
@@ -190,8 +184,13 @@ class Integrations::Medelement::SchedulesSyncService
     end
   end
 
-  def prune_old_days
-    Integrations::Medelement::ScheduleDay.where(account_id: hook.account_id, hook_id: hook.id).where('date < ?', today - 1).delete_all
+  def prune_old_days(deadline)
+    cap = deadline ? Integrations::Medelement::RequestDeadline.new(seconds: [deadline.remaining - 0.5, 2.0].min) : nil
+    Integrations::Medelement::RequestDeadline.with_db_transaction(Integrations::Medelement::ScheduleDay, cap) do
+      Integrations::Medelement::ScheduleDay.where(account_id: hook.account_id, hook_id: hook.id).where('date < ?', today - 1).delete_all
+    end
+  rescue Integrations::Medelement::RequestDeadline::ExceededError
+    nil
   end
 
   def effective_near_deadline
@@ -225,80 +224,55 @@ class Integrations::Medelement::SchedulesSyncService
 
     delay = retry_delay_seconds(error)
     key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
-    token = SecureRandom.hex(8)
-    claim = retry_state_op(key, 'claim', token, ordered_retry_phases(phases).join(','), [delay, 1].max)
-    enqueue_retry_job(key, delay, claim, token) unless claim.first == 'covered'
+    status, target_phases = retry_state_op(key, 'check', ordered_retry_phases(phases).join(','))
+    return if status == 'covered'
+
+    job = Integrations::Medelement::SyncJob.set(wait: delay.seconds).perform_later(hook.id, nil, target_phases.split(','))
+    retry_state_op(key, 'confirm', target_phases, [delay, 1].max) if enqueued_job?(job)
   rescue StandardError => e
     Rails.logger.warn("[MEDELEMENT::SCHEDULES_SYNC] Failed to enqueue delayed retry hook=#{hook.id} error=#{e.class}")
   end
 
+  def enqueued_job?(job) = job.respond_to?(:successfully_enqueued?) && job.successfully_enqueued?
   def ordered_retry_phases(phases) = Integrations::Medelement::SyncRun::PHASES.select { |p| p.in?(Array(phases).map(&:to_s)) }
   def mock_redis?(conn) = defined?(::MockRedis) && conn.redis.instance_of?(::MockRedis)
 
-  def enqueue_retry_job(key, delay, claim, token)
-    job = Integrations::Medelement::SyncJob.set(wait: delay.seconds).perform_later(hook.id, nil, claim[1].split(','))
-    return retry_state_op(key, 'restore', token) unless job&.successfully_enqueued?
-
-    retry_state_op(key, 'confirm', token, claim[2])
-  rescue StandardError
-    retry_state_op(key, 'restore', token) unless job&.successfully_enqueued?
-    raise
-  end
-
-  def retry_state_op(key, action, token, arg = '', ttl = 0)
-    argv = [action, token, Integrations::Medelement::SyncRun::PHASES.join(','), arg.to_s, ttl]
+  def retry_state_op(key, action, arg = '', ttl = 0)
+    argv = [action, Integrations::Medelement::SyncRun::PHASES.join(','), arg.to_s, ttl]
     $alfred.with do |conn| # rubocop:disable Style/GlobalVars
       mock_redis?(conn) ? retry_state_mock(conn, key, argv) : conn.call_with_namespace(:eval, RETRY_STATE_LUA, keys: [key], argv: argv)
     end
   end
 
   def retry_state_mock(conn, key, argv)
-    act, mytok, _ord, arg, ttl = argv
+    act, _ord, arg, ttl = argv
     now_ms = (Time.now.to_f * 1000).round
-    tok, pend, conf = parse_retry_record(conn.get(key), now_ms)
-    return claim_retry_mock(conn, key, [mytok, arg.split(','), ttl.to_i, now_ms], [pend, conf]) if act == 'claim'
-    return 0 if act == 'restore' && tok != mytok
+    conf = parse_retry_entries(conn.get(key), now_ms)
+    phases = arg.split(',').reject(&:blank?)
+    return check_retry_mock(conf, phases) if act == 'check'
 
-    tok = '' if tok == mytok
-    pend = {} if tok.empty?
-    parse_retry_entries(arg, now_ms, conf) if act == 'confirm'
-    write_retry_mock(conn, key, [tok, pend, conf], now_ms)
+    exp = now_ms + (ttl.to_i * 1000)
+    phases.each { |p| conf[p] = [conf[p].to_i, exp].max }
+    write_retry_mock(conn, key, conf, now_ms)
   end
 
-  def claim_retry_mock(conn, key, meta, state)
-    mytok, ordered, ttl, now_ms = meta
-    pend, conf = state
-    return ['covered'] if (ordered - pend.keys - conf.keys).empty?
-
-    had = pend.any? || conf.any?
-    exp = now_ms + (ttl * 1000)
-    merge_retry_expiry(pend, conf.merge(ordered.index_with(exp)) { |_, a, b| [a, b].max })
-    names = ordered_retry_phases(pend.keys)
-    write_retry_mock(conn, key, [mytok, pend, conf], now_ms)
-    [had ? 'upgraded' : 'created', names.join(','), names.map { |p| "#{p}:#{exp}" }.join(',')]
+  def check_retry_mock(conf, phases)
+    (phases - conf.keys).empty? ? ['covered'] : ['needed', ordered_retry_phases(conf.keys | phases).join(',')]
   end
 
-  def merge_retry_expiry(dst, src) = src.each { |p, e| dst[p] = [dst[p].to_i, e.to_i].max }
-
-  def parse_retry_record(raw, now_ms)
-    t, p, c = raw.to_s.split('|', 3)
-    [t.to_s, parse_retry_entries(p, now_ms), parse_retry_entries(c, now_ms)]
-  end
-
-  def parse_retry_entries(raw, now_ms, dst = {})
-    raw.to_s.split(',').each_with_object(dst) do |it, h|
+  def parse_retry_entries(raw, now_ms)
+    raw.to_s.split(',').each_with_object({}) do |it, h|
       p, e = it.split(':', 2)
       h[p] = [h[p].to_i, e.to_i].max if p.present? && e.to_i > now_ms
     end
   end
 
-  def write_retry_mock(conn, key, state, now_ms)
-    tok, pend, conf = state
-    mx = [0, *pend.values, *conf.values].max
+  def write_retry_mock(conn, key, conf, now_ms)
+    mx = [0, *conf.values].max
     return 0.tap { conn.del(key) } if mx <= now_ms
 
-    fmt = ->(h) { ordered_retry_phases(h.keys).map { |p| "#{p}:#{h[p]}" }.join(',') }
-    conn.set(key, "#{tok}|#{fmt.call(pend)}|#{fmt.call(conf)}", ex: [((mx - now_ms) / 1000.0).ceil, 1].max) && 1
+    val = ordered_retry_phases(conf.keys).map { |p| "#{p}:#{conf[p]}" }.join(',')
+    conn.set(key, val, ex: [((mx - now_ms) / 1000.0).ceil, 1].max) && 1
   end
 
   def retry_delay_seconds(error)

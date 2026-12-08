@@ -214,4 +214,27 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     expect(availability.state).to eq('ok')
     expect(availability.slots).to be_empty
   end
+
+  it 'preserves confirmed first-hour slots across fall-back DST repeated midnight in America/Havana (R12 L1)' do
+    travel_to(Time.utc(2026, 11, 1, 3, 0, 0))
+    hook.update!(settings: hook.settings.merge('timezone' => 'America/Havana'))
+    Integrations::Medelement::ScheduleDay.create!(
+      account: account, hook: hook, resource: resource, specialist_code: 'specialist-1',
+      date: Date.new(2026, 11, 1), status: 'confirmed',
+      windows: [{ 'start_minute' => 0, 'end_minute' => 60 }], source_checked_at: Time.current
+    )
+    dst_from = Time.utc(2026, 11, 1, 4, 0, 0)
+    dst_to = Time.utc(2026, 11, 1, 5, 0, 0)
+
+    availability = described_class.new(
+      resource: resource, from: dst_from, to: dst_to, duration_min: 30, allow_live: false
+    ).perform
+    preload_range = Scheduling::AvailableSlotSearchService.new(
+      account: account, from: dst_from, to: dst_to, duration_min: 30
+    ).send(:schedule_day_date_range, hook, dst_to)
+
+    expect(availability.state).to eq('ok')
+    expect(availability.slots.size).to eq(2)
+    expect(preload_range).to eq(Date.new(2026, 11, 1)..Date.new(2026, 11, 1))
+  end
 end

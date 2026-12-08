@@ -898,20 +898,16 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     end
   end
 
-  it 'does not delete a concurrent accepted retry key when an earlier caller rolls back a failed enqueue (R9 M1a)' do
+  it 'preserves confirmed retry coverage when an unconfirmed concurrent caller fails without clobbering (R9 M1a / R12 M1)' do
     ActiveJob::Base.queue_adapter.enqueued_jobs.clear
     service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
     key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
 
-    service.send(:retry_state_op, key, 'claim', 'tok-1', 'schedules', 905)
-    second_claim = service.send(:retry_state_op, key, 'claim', 'tok-2', 'specialists,schedules', 300)
-    expect(second_claim.first).to eq('upgraded')
+    expect(service.send(:retry_state_op, key, 'check', 'schedules')).to eq(%w[needed schedules])
+    service.send(:retry_state_op, key, 'confirm', 'specialists,schedules', 300)
 
-    service.send(:retry_state_op, key, 'restore', 'tok-1')
-    expect(Redis::Alfred.get(key)).to start_with('tok-2|')
-
-    dup_claim = service.send(:retry_state_op, key, 'claim', 'tok-3', 'specialists,schedules', 300)
-    expect(dup_claim).to eq(['covered'])
+    expect(service.send(:retry_state_op, key, 'check', 'specialists,schedules')).to eq(['covered'])
+    expect(service.send(:retry_state_op, key, 'check', 'schedules')).to eq(['covered'])
   end
 
   it 'stops far-only pass 2 at the shared near_deadline before extra HTTP or DB writes (R11 H1)' do
@@ -942,30 +938,47 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     expect(result[:skipped_count]).to be > 0
   end
 
-  it 'leaves zero ghost suppression when concurrent enqueues both fail and does not resurrect expired TTL on rollback (R11 M2)' do
+  it 'handles ActiveJob false enqueue without NoMethodError or stale Redis coverage and lets healthy calls enqueue (R12 M1)' do
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
     service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
     key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
+    configured = instance_double(ActiveJob::ConfiguredJob)
+    healthy_job = instance_double(Integrations::Medelement::SyncJob, successfully_enqueued?: true)
+    allow(Integrations::Medelement::SyncJob).to receive(:set).and_return(configured)
+    allow(configured).to receive(:perform_later).and_return(false, false, healthy_job)
 
-    # Concurrent failed enqueues: tok-1 claims schedules, tok-2 upgrades, both fail -> key deleted
-    service.send(:retry_state_op, key, 'claim', 'tok-1', 'schedules', 905)
-    service.send(:retry_state_op, key, 'claim', 'tok-2', 'specialists,schedules', 300)
-    service.send(:retry_state_op, key, 'restore', 'tok-1')
-    service.send(:retry_state_op, key, 'restore', 'tok-2')
-    expect(Redis::Alfred.get(key)).to be_nil
-    expect(service.send(:retry_state_op, key, 'claim', 'tok-3', 'schedules', 300).first).to eq('created')
-    service.send(:retry_state_op, key, 'restore', 'tok-3')
+    3.times { service.schedule_followup_retry!(phases: ['schedules']) }
+    service.schedule_followup_retry!(phases: ['schedules'])
 
-    # Rollback after confirmed key expires must NOT resurrect TTL
-    c1 = service.send(:retry_state_op, key, 'claim', 'tok-a', 'schedules', 2)
-    service.send(:retry_state_op, key, 'confirm', 'tok-a', c1[2])
-    service.send(:retry_state_op, key, 'claim', 'tok-b', 'specialists,schedules', 300)
-    travel 3.seconds do
-      expect(service.send(:retry_state_op, key, 'restore', 'tok-b')).to eq(0)
-      expect(Redis::Alfred.get(key)).to be_nil
-    end
+    expect(configured).to have_received(:perform_later).with(hook.id, nil, ['schedules']).exactly(3).times
+    expect(Redis::Alfred.get(key)).to include('schedules:')
+    expect(service.send(:retry_state_op, key, 'check', 'schedules')).to eq(['covered'])
   end
 
-  it 'enforces M2 retry coalescing invariants atomically in real Redis Lua when REDIS_URL is available (R11 M2 Lua)' do
+  it 'does not suppress a concurrent caller while an earlier unconfirmed enqueue fails (R12 M1)' do
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+    key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
+    configured = instance_double(ActiveJob::ConfiguredJob)
+    healthy_job = instance_double(Integrations::Medelement::SyncJob, successfully_enqueued?: true)
+    allow(Integrations::Medelement::SyncJob).to receive(:set).and_return(configured)
+    calls = 0
+    allow(configured).to receive(:perform_later) do
+      calls += 1
+      if calls == 1
+        service.schedule_followup_retry!(phases: ['schedules'])
+        false
+      else
+        healthy_job
+      end
+    end
+
+    service.schedule_followup_retry!(phases: ['schedules'])
+
+    expect(calls).to eq(2)
+    expect(service.send(:retry_state_op, key, 'check', 'schedules')).to eq(['covered'])
+  end
+
+  it 'enforces confirmed-only retry coalescing invariants atomically in real Redis Lua when REDIS_URL is available (R12 M1 Lua)' do
     next if ENV['REDIS_URL'].blank?
 
     redis = Redis.new(url: ENV.fetch('REDIS_URL'))
@@ -974,30 +987,41 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
     rescue StandardError
       next
     end
-    key = "R11_SPEC_RETRY_LUA::#{SecureRandom.hex(6)}"
+    key = "R12_SPEC_RETRY_LUA::#{SecureRandom.hex(6)}"
     ord = Integrations::Medelement::SyncRun::PHASES.join(',')
     lua = described_class::RETRY_STATE_LUA
 
     begin
-      # 1. Both concurrent enqueues fail -> 0 ghost suppression
-      redis.eval(lua, keys: [key], argv: ['claim', 'tok-1', ord, 'schedules', 905])
-      redis.eval(lua, keys: [key], argv: ['claim', 'tok-2', ord, 'specialists,schedules', 300])
-      redis.eval(lua, keys: [key], argv: ['restore', 'tok-1', ord, '', 0])
-      redis.eval(lua, keys: [key], argv: ['restore', 'tok-2', ord, '', 0])
+      expect(redis.eval(lua, keys: [key], argv: ['check', ord, 'schedules', 0])).to eq(%w[needed schedules])
       expect(redis.get(key)).to be_nil
-      expect(redis.eval(lua, keys: [key], argv: ['claim', 'tok-3', ord, 'schedules', 300]).first).to eq('created')
-      redis.eval(lua, keys: [key], argv: ['restore', 'tok-3', ord, '', 0])
 
-      # 2. Confirmed 1s key -> upgraded -> rollback after expiry deletes key without resurrecting TTL
-      c1 = redis.eval(lua, keys: [key], argv: ['claim', 'tok-a', ord, 'schedules', 1])
-      redis.eval(lua, keys: [key], argv: ['confirm', 'tok-a', ord, c1[2], 0])
-      redis.eval(lua, keys: [key], argv: ['claim', 'tok-b', ord, 'specialists,schedules', 300])
+      redis.eval(lua, keys: [key], argv: ['confirm', ord, 'schedules', 1])
+      expect(redis.eval(lua, keys: [key], argv: ['check', ord, 'schedules', 0])).to eq(['covered'])
+      expect(redis.eval(lua, keys: [key], argv: ['check', ord, 'specialists,schedules', 0])).to eq(%w[needed specialists,schedules])
+
       sleep 1.15
-      expect(redis.eval(lua, keys: [key], argv: ['restore', 'tok-b', ord, '', 0])).to eq(0)
+      expect(redis.eval(lua, keys: [key], argv: ['check', ord, 'schedules', 0])).to eq(%w[needed schedules])
       expect(redis.get(key)).to be_nil
     ensure
       redis.del(key)
       redis.close
     end
+  end
+
+  it 'bounds prune_old_days DELETE to the remaining DB deadline and rescues lock timeout safely (R12 H1)' do
+    old_day = Integrations::Medelement::ScheduleDay.create!(
+      account: account, hook: hook, resource: resource, specialist_code: 'doc-1',
+      date: now.in_time_zone(configuration.time_zone).to_date - 3,
+      status: 'confirmed', windows: [{ 'start_minute' => 540, 'end_minute' => 600 }], source_checked_at: now - 3.days
+    )
+    deadline = Integrations::Medelement::RequestDeadline.new(seconds: 1.0)
+    allow(Integrations::Medelement::RequestDeadline).to receive(:with_db_transaction)
+      .with(Integrations::Medelement::ScheduleDay, kind_of(Integrations::Medelement::RequestDeadline))
+      .and_raise(Integrations::Medelement::RequestDeadline::ExceededError)
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now, near_deadline: deadline)
+    service.instance_variable_set(:@today, now.in_time_zone(configuration.time_zone).to_date)
+
+    expect { service.send(:prune_old_days, deadline) }.not_to raise_error
+    expect(Integrations::Medelement::ScheduleDay.exists?(old_day.id)).to be(true)
   end
 end

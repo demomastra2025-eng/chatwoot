@@ -35,6 +35,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     @sync_run = find_or_create_sync_run(hook, sync_run_id, scheduled_phases)
     return unless @sync_run
 
+    bind_retry_sync_run!(hook.id, @sync_run.id, scheduled_phases) if sync_run_id.blank?
     prefetched = prefetch_specialists(hook, @sync_run)
     with_lock(lock_key(hook.account_id), LOCK_TIMEOUT) do |renew_lock|
       @lock_started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -54,7 +55,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
 
   def reroute_legacy_queue(hook_id, sync_run_id, scheduled_phases)
     rerouted_job = self.class.set(queue: self.class.queue_name).perform_later(hook_id, sync_run_id, scheduled_phases)
-    return true if rerouted_job&.successfully_enqueued?
+    return true if rerouted_job.respond_to?(:successfully_enqueued?) && rerouted_job.successfully_enqueued?
 
     raise ActiveJob::EnqueueError, 'Failed to reroute legacy Medelement sync job'
   end
@@ -171,9 +172,17 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
     end
   end
 
-  def resumable_scheduled_run?(active_run, scheduled_phases)
-    active_run&.trigger == 'scheduled' && active_run.retrying? && scheduled_phases_covered_by?(active_run, scheduled_phases)
+  def bind_retry_sync_run!(hook_id, run_id, scheduled_phases)
+    self.arguments = scheduled_phases.nil? ? [hook_id, run_id] : [hook_id, run_id, scheduled_phases]
   end
+
+  def resumable_scheduled_run?(active_run, scheduled_phases)
+    return false unless active_run&.trigger == 'scheduled' && active_run.retrying?
+
+    own_sync_run?(active_run) || scheduled_phases_covered_by?(active_run, scheduled_phases)
+  end
+
+  def own_sync_run?(active_run) = active_run.worker_state['job_id'].present? && active_run.worker_state['job_id'] == job_id
 
   def retryable_error?(error) = retry_error_classes.any? { |error_class| error.is_a?(error_class) }
   def retry_will_be_enqueued?(error) = retryable_error?(error) && current_retry_execution(error) < retry_attempts_for(error)

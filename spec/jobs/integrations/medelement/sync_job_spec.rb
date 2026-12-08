@@ -462,4 +462,49 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
     expect { job.perform(med_hook.id, nil, ['schedules']) }.to raise_error(Integrations::Medelement::SyncJob::ScheduledSyncBusyError)
     expect(coordinator).not_to have_received(:perform)
   end
+
+  it 'binds sync_run_id on retry so a deferred specialists+schedules job resumes its own run after 404 (R12 H2)' do
+    error = Integrations::Medelement::Client::ApiError.new('Not found', status: 404)
+    attempt = 0
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:, **|
+      attempt += 1
+      if attempt == 1
+        sync_run.complete_phase!('schedules', request_count: 1, skipped_count: 4)
+        sync_run.record_phase_failure!('specialists', error)
+        raise error
+      end
+      phases.each { |phase| sync_run.complete_phase!(phase, imported_count: 1, skipped_count: 0) }
+      sync_run.finish!
+    end
+    allow_any_instance_of(described_class).to receive(:with_lock).and_yield(-> { true }) # rubocop:disable RSpec/AnyInstance
+
+    described_class.perform_now(hook.id, nil, %w[specialists schedules])
+    created_run = Integrations::Medelement::SyncRun.where(hook: hook, trigger: 'scheduled').sole
+    expect(created_run).to be_retrying
+    expect(ActiveJob::Base.queue_adapter.enqueued_jobs.last[:args]).to eq([hook.id, created_run.id, %w[specialists schedules]])
+
+    created_run.update!(requested_phases: %w[specialists schedules receptions])
+    described_class.perform_now(*ActiveJob::Base.queue_adapter.enqueued_jobs.last[:args])
+    expect(created_run.reload).to be_partial
+    expect(coordinator).to have_received(:perform).with(sync_run: created_run, phases: %w[specialists receptions])
+  end
+
+  it 'resumes its own retrying run by worker job_id even with skipped schedules while keeping other jobs gated (R12 H2)' do
+    retrying_run = Integrations::Medelement::SyncRun.create!(
+      account: account, hook: hook, trigger: 'scheduled', status: 'retrying',
+      requested_phases: %w[specialists schedules],
+      summary: { 'worker' => { 'job_id' => job.job_id } },
+      phase_results: {
+        'schedules' => { 'status' => 'succeeded', 'request_count' => 1, 'skipped_count' => 4 },
+        'specialists' => { 'status' => 'failed' }
+      }
+    )
+
+    other_job = described_class.new
+    expect { other_job.perform(hook.id, nil, ['schedules']) }.to raise_error(described_class::ScheduledSyncBusyError)
+
+    job.perform(hook.id, nil, %w[specialists schedules])
+    expect(retrying_run.reload).to be_partial
+    expect(coordinator).to have_received(:perform).with(sync_run: retrying_run, phases: ['specialists'])
+  end
 end

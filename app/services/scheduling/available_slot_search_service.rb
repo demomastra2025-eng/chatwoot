@@ -438,11 +438,11 @@ class Scheduling::AvailableSlotSearchService
   end
 
   def schedule_day_date_range(enabled_hook, max_to)
-    return unless enabled_hook
+    return unless enabled_hook && max_to > @from
 
     provider_zone = ActiveSupport::TimeZone[Integrations::Medelement::Configuration.new(hook: enabled_hook).time_zone] || Time.zone
     first_date = @from.in_time_zone(provider_zone).to_date
-    last_date = max_to.in_time_zone(provider_zone).then { |z| z == z.beginning_of_day ? z.to_date - 1 : z.to_date }
+    last_date = [max_to.in_time_zone(provider_zone) - Rational(1, 1_000_000), @from.in_time_zone(provider_zone)].max.to_date
     first_date..last_date if last_date >= first_date
   end
 

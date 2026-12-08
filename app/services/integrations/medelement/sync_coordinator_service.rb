@@ -4,8 +4,7 @@ class Integrations::Medelement::SyncCoordinatorService
 
   def self.cached_specialist_codes(hook)
     cutoff = Time.current - Integrations::Medelement::SchedulesSyncService::CACHED_LAST_SEEN_MAX_AGE
-    code_k = Integrations::Medelement::SpecialistsSyncService::SPECIALIST_CODE_KEY
-    seen_k = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
+    code_k, seen_k = Integrations::Medelement::SpecialistsSyncService.then { |s| [s::SPECIALIST_CODE_KEY, s::LAST_SEEN_AT_KEY] }
     hook.account.scheduling_resources.available_for_scheduling.where("NULLIF(custom_attributes ->> ?, '') IS NOT NULL", code_k)
         .pluck(Arel.sql("custom_attributes ->> '#{code_k}'"), Arel.sql("custom_attributes ->> '#{seen_k}'"))
         .filter_map { |code, seen| code if recent_specialist_timestamp?(seen, cutoff) }
@@ -85,11 +84,8 @@ class Integrations::Medelement::SyncCoordinatorService
     conflict_tracker&.resolve_absent!(phase) unless phase == 'contacts'
   end
 
-  def phase_payload(phase, res)
-    return res unless phase == 'schedules' && sync_run_record?
-
-    res.merge({ remaining_budget: @schedules_budget.presence, pre_schedule_codes: @pre_schedule_codes }.compact)
-  end
+  def phase_payload(phase, res) = phase == 'schedules' && sync_run_record? ? res.merge(schedules_meta) : res
+  def schedules_meta = { remaining_budget: @schedules_budget.presence, pre_schedule_codes: @pre_schedule_codes }.compact
 
   def persist_skipped_phase(phase, result) = sync_run&.skip_phase!(phase, result.reason, skipped_count: result.skipped_count)
 
@@ -105,15 +101,12 @@ class Integrations::Medelement::SyncCoordinatorService
     return handle_specialists_deadline if prefetched == :deadline
 
     run_specialists_sync(prefetched ? { source: { specialists: prefetched } } : {})
-  rescue Integrations::Medelement::RequestDeadline::ExceededError, Integrations::Medelement::Client::ApiError => e
-    raise unless specialists_deadline_error?(e)
+  rescue Integrations::Medelement::RequestDeadline::ExceededError
+    handle_specialists_deadline
+  rescue Integrations::Medelement::Client::ApiError
+    raise unless Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.db_expired?
 
     handle_specialists_deadline
-  end
-
-  def specialists_deadline_error?(err)
-    err.is_a?(Integrations::Medelement::RequestDeadline::ExceededError) ||
-      Integrations::Medelement::RequestRetryPolicy.current_near_deadline&.db_expired?
   end
 
   def consume_prefetched_specialists
@@ -127,9 +120,9 @@ class Integrations::Medelement::SyncCoordinatorService
   end
 
   def run_specialists_sync(source_opt)
-    service = Integrations::Medelement::SpecialistsSyncService.new(account: hook.account, client: client, configuration: configuration,
-                                                                   **source_opt, **tracking_options)
-    service.perform.tap { @observed_specialist_codes = service.returned_codes }
+    svc = Integrations::Medelement::SpecialistsSyncService.new(account: hook.account, client: client, configuration: configuration,
+                                                               **source_opt, **tracking_options)
+    svc.perform.tap { @observed_specialist_codes = svc.returned_codes }
   end
 
   def handle_specialists_deadline
