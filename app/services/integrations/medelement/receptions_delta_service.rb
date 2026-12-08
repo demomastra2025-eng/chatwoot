@@ -96,9 +96,7 @@ class Integrations::Medelement::ReceptionsDeltaService
   def entry_cabinet_code(rows) = (cabinets = entry_cabinets(rows)).one? ? cabinets.first : cabinets.presence
   def scope_snapshot(specialist, updated_at) = ChangeMarker.scope_snapshot(@scope_cabinets.fetch(specialist, 'unmapped'), updated_at)
 
-  def appt_updated_at(code)
-    with_db_retry { hook.account.scheduling_appointments.where(external_ref: external_ref(code)).pick(:updated_at) }
-  end
+  def appt_updated_at(code) = with_db_retry { hook.account.scheduling_appointments.where(external_ref: external_ref(code)).pick(:updated_at) }
 
   def entries_seen?(code, rows)
     markers = rows.map { |row| ChangeMarker.for_list_entry(row, time_zone: configuration.time_zone) }.uniq
@@ -151,15 +149,11 @@ class Integrations::Medelement::ReceptionsDeltaService
   end
 
   def observation_marker(code, detail, marker, result, entries)
-    case result
-    when :retry
-      DeltaSeen.retry_marker(hook.id, code, entry_cabinets(entries))
-    when SyncService::OutOfScopeReception
-      snapshot = ChangeMarker.scope_snapshot(result.allowed_cabinets, result.appointment_updated_at)
-      DeltaSeen.scope_marker(SyncService.specialist_code(detail), reported_cabinets(detail, entries), snapshot, marker)
-    else
-      marker
-    end
+    return DeltaSeen.retry_marker(hook.id, code, entry_cabinets(entries), marker: marker) if result == :retry
+    return marker unless result.is_a?(SyncService::OutOfScopeReception)
+
+    snapshot = ChangeMarker.scope_snapshot(result.allowed_cabinets, result.appointment_updated_at)
+    DeltaSeen.scope_marker(SyncService.specialist_code(detail), reported_cabinets(detail, entries), snapshot, marker)
   end
 
   def reported_cabinets(detail, entries) = Array(detail&.[]('COMPANY_CABINET_CODE').to_s.presence || entry_cabinets(entries).sort)

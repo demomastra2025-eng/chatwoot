@@ -6,6 +6,7 @@ class Integrations::Medelement::DeltaMissAudit
   DEFAULT_SWEEP_SECONDS = Integrations::Medelement::Configuration::RECEPTIONS_SYNC_INTERVAL_MINUTES * 60
   DELTA_HEALTH_MAX_AGE = 5.minutes
   TECHNICAL_CHANGE_FIELDS = %w[custom_attributes.medelement_source_created_at].freeze
+  CronSchedule = Integrations::Medelement::CronScheduleService
 
   def initialize(hook:)
     @hook = hook
@@ -33,7 +34,7 @@ class Integrations::Medelement::DeltaMissAudit
     end
   end
 
-  def resolve_candidates!(poll_completed_at:)
+  def resolve_candidates!(poll_completed_at:, sync_schedule: true)
     unexplained = 0
     candidates_after_delta_opportunity(poll_completed_at).find_each do |candidate|
       missed = !technical_only_change?(candidate) && candidate_missed?(candidate)
@@ -41,10 +42,11 @@ class Integrations::Medelement::DeltaMissAudit
       candidate.destroy!
     end
     prune_seen!
+    reset_full_sweep_backoff!(reason: 'delta_miss', sync_schedule: sync_schedule) if unexplained.positive?
     unexplained
   end
 
-  def record_poll_error!(error)
+  def record_poll_error!(error, sync_schedule: true)
     return unless configuration.incremental_receptions_enabled?
 
     now = Time.current
@@ -53,35 +55,48 @@ class Integrations::Medelement::DeltaMissAudit
       hook: hook, reception_code: "poll_error:#{code}", kind: 'poll_error', change_marker: now.utc.strftime('%Y-%m-%dT%H')
     )
     miss.update!(detected_at: now, classification: 'provider_error', changed_fields: poll_error_fields(error, code))
-    reset_full_sweep_backoff!(reason: code)
+    reset_full_sweep_backoff!(reason: code, sync_schedule: sync_schedule)
     miss
   end
 
   def record_full_sweep_result!
     return unless configuration.incremental_receptions_enabled?
 
-    unexplained = resolve_candidates!(poll_completed_at: Time.current)
-    return step_up_full_sweep_backoff! if unexplained.zero? && delta_healthy_for_step_up?
+    Integrations::Medelement::DbConnection.with_retry do
+      Integrations::Medelement::HookRuntimeLock.with_lock(account_id: hook.account_id, hook_id: hook.id) do
+        next unless resolve_candidates!(poll_completed_at: Time.current, sync_schedule: false).zero?
 
-    reset_full_sweep_backoff!(reason: 'delta_unhealthy') unless delta_cursor_healthy?
+        healthy = delta_cursor_healthy?
+        step_up_full_sweep_backoff! if healthy && candidates.none?
+        reset_full_sweep_backoff!(reason: 'delta_unhealthy', sync_schedule: false) unless healthy
+      end
+    end
+    reconcile_schedule!
   end
 
-  def reset_full_sweep_backoff!(reason: nil)
+  def reset_full_sweep_backoff!(reason: nil, sync_schedule: true)
     cursor = Integrations::Medelement::SyncCursor.find_by(hook_id: hook.id, name: BACKOFF_CURSOR_NAME)
     return unless cursor
 
     @pending_schedule_sync ||= (cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS) != DEFAULT_SWEEP_SECONDS
     cursor.update!(current_interval_seconds: DEFAULT_SWEEP_SECONDS, last_poll_at: Time.current)
-    return unless @pending_schedule_sync || schedule_out_of_sync?
+    @reset_reason = reason
+    reconcile_schedule! if sync_schedule
+  end
 
-    sync_cron_schedule!
+  def reconcile_schedule!
+    return unless (@pending_schedule_sync || schedule_out_of_sync?) && sync_cron_schedule!
+
     @pending_schedule_sync = false
-    Rails.logger.warn("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} reset_to_seconds=#{DEFAULT_SWEEP_SECONDS} reason=#{reason}")
+    Rails.logger.warn("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} reset=#{DEFAULT_SWEEP_SECONDS}s reason=#{@reset_reason}") if @reset_reason
+    Rails.logger.info("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} stepped_up_seconds=#{@stepped_up_seconds}") if @stepped_up_seconds
+  rescue *Integrations::Medelement::DeltaPollGuard::REDIS_ERRORS => e
+    Rails.logger.warn("[MEDELEMENT::DELTA] Schedule sync failed: #{e.class}")
+  ensure
+    @stepped_up_seconds = @reset_reason = nil
   end
 
-  def prune_seen!
-    seen_scope.where(processed_at: ...SEEN_RETENTION.ago).delete_all
-  end
+  def prune_seen! = seen_scope.where(processed_at: ...SEEN_RETENTION.ago).delete_all
 
   private
 
@@ -96,7 +111,7 @@ class Integrations::Medelement::DeltaMissAudit
   end
 
   def seen_latest?(reception_code, change_marker, since: nil)
-    latest = Integrations::Medelement::DeltaSeenReception.latest_for(hook.id, reception_code)
+    latest = Integrations::Medelement::DeltaSeenReception.latest_applied_for(hook.id, reception_code)
     latest&.change_marker == change_marker && (since.nil? || latest.processed_at >= since)
   end
 
@@ -106,8 +121,7 @@ class Integrations::Medelement::DeltaMissAudit
 
     # A finished full sweep cannot prove that a paused delta saw this change.
     # The completed poll watermark must cover the candidate and the normal grace.
-    grace = 2 * configuration.incremental_receptions_interval_seconds
-    covered_at = [cursor.value, poll_completed_at].min - grace.seconds
+    covered_at = [cursor.value, poll_completed_at].min - (2 * configuration.incremental_receptions_interval_seconds).seconds
     candidates.where('detected_at <= ?', covered_at)
   end
 
@@ -125,36 +139,26 @@ class Integrations::Medelement::DeltaMissAudit
   def delta_health_max_age(now = Time.current)
     night_window = configuration.night_delta_interval_minutes.minutes
     in_night_grace = configuration.off_hours?(now) || configuration.off_hours?(now - night_window)
-    return [DELTA_HEALTH_MAX_AGE, night_window + 5.minutes].max if in_night_grace
-
-    DELTA_HEALTH_MAX_AGE
+    in_night_grace ? [DELTA_HEALTH_MAX_AGE, night_window + 5.minutes].max : DELTA_HEALTH_MAX_AGE
   end
 
-  def delta_healthy_for_step_up? = delta_cursor_healthy? && candidates.none?
-  def next_step_minutes(current_minutes) = STEPS_MINUTES.find { |step| step > current_minutes } || STEPS_MINUTES.last
-  def sync_cron_schedule! = Integrations::Medelement::CronScheduleService.new(hook: hook).sync!
+  def sync_cron_schedule! = Integrations::Medelement::DbConnection.with_retry { ApplicationRecord.uncached { CronSchedule.new(hook: hook).sync! } }
 
   def schedule_out_of_sync?
-    return false unless (svc = Integrations::Medelement::CronScheduleService).cron_enabled?
+    return false unless CronSchedule.cron_enabled?
 
-    Sidekiq::Cron::Job.find("#{svc.job_name_for(hook.id)}_realtime")&.cron != configuration.receptions_sync_cron_expression
-  rescue StandardError
-    false
+    scheduled = Sidekiq::Cron::Job.find("#{CronSchedule.job_name_for(hook.id)}_realtime")&.cron
+    scheduled != ApplicationRecord.uncached { configuration.receptions_sync_cron_expression }
   end
 
   def step_up_full_sweep_backoff!
     now = Time.current
     cursor = Integrations::Medelement::SyncCursor.find_or_initialize_by(hook: hook, name: BACKOFF_CURSOR_NAME)
     previous = cursor.current_interval_seconds || DEFAULT_SWEEP_SECONDS
-    @stepped_up_seconds ||= next_step_minutes(previous / 60) * 60
+    next_step = STEPS_MINUTES.find { |step| step * 60 > previous } || STEPS_MINUTES.last
+    @stepped_up_seconds ||= next_step * 60
     @pending_schedule_sync ||= previous != @stepped_up_seconds
     cursor.update!(current_interval_seconds: @stepped_up_seconds, value: now, last_poll_at: now, last_success_at: now)
-    return (@stepped_up_seconds = nil) unless @pending_schedule_sync || schedule_out_of_sync?
-
-    sync_cron_schedule!
-    stepped = @stepped_up_seconds
-    @stepped_up_seconds = @pending_schedule_sync = nil
-    Rails.logger.info("[MEDELEMENT::DELTA_BACKOFF] hook=#{hook.id} stepped_up_seconds=#{stepped}")
   end
 
   def poll_error_code(error)
@@ -178,13 +182,8 @@ class Integrations::Medelement::DeltaMissAudit
       record.changed_fields = candidate.changed_fields
       record.classification = classification
     end
-    handle_unexplained_miss!(miss) if classification == 'unexplained'
+    log_unexplained_miss(miss) if classification == 'unexplained' && miss.previously_new_record?
     classification
-  end
-
-  def handle_unexplained_miss!(miss)
-    reset_full_sweep_backoff!(reason: 'delta_miss')
-    log_unexplained_miss(miss) if miss.previously_new_record?
   end
 
   def own_api_change?(candidate)

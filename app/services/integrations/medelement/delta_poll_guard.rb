@@ -2,6 +2,7 @@ class Integrations::Medelement::DeltaPollGuard
   IntegrationChangedError = Class.new(StandardError)
   PollAbortedError = Class.new(StandardError)
   CONFIGURATION_KEYS = %w[app_id access_token reference_id settings status].freeze
+  REDIS_ERRORS = [Redis::BaseError, (RedisClient::Error if defined?(RedisClient::Error)), ConnectionPool::Error, Timeout::Error].compact.freeze
 
   def initialize(hook:, verify_lock: nil)
     @hook = hook
@@ -33,12 +34,14 @@ class Integrations::Medelement::DeltaPollGuard
   end
 
   def finish_poll!(started_at, interval, advance:)
-    @cursor_stamp = synchronize do |current_hook|
+    audit = Integrations::Medelement::DeltaMissAudit.new(hook: @hook) if advance
+    @cursor_stamp = synchronize do
       @cursor.update!(value: advance ? started_at : @cursor.value, last_poll_at: started_at,
                       last_success_at: advance ? Time.current : @cursor.last_success_at, current_interval_seconds: interval)
-      Integrations::Medelement::DeltaMissAudit.new(hook: current_hook).resolve_candidates!(poll_completed_at: Time.current) if advance
+      audit&.resolve_candidates!(poll_completed_at: Time.current, sync_schedule: false)
       cursor_stamp(@cursor)
     end
+    audit&.reconcile_schedule!
   end
 
   private
@@ -48,7 +51,7 @@ class Integrations::Medelement::DeltaPollGuard
   def verify_poll!
     raise PollAbortedError, 'Medelement delta lock lease lost' if @verify_lock && !@verify_lock.call
     raise PollAbortedError, 'Medelement delta cursor changed during poll' if @cursor_stamp && cursor_stamp(@cursor.reload) != @cursor_stamp
-  rescue Redis::BaseError, ConnectionPool::Error, Timeout::Error => e
+  rescue *REDIS_ERRORS => e
     raise PollAbortedError, "Medelement delta lock verification failed (#{e.class})"
   end
 

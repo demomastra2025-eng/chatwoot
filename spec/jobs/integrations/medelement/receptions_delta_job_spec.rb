@@ -113,11 +113,11 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
     audit_calls = 0
     allow(Integrations::Medelement::DeltaMissAudit).to receive(:new).and_wrap_original do |orig_new, **kwargs|
       audit = orig_new.call(**kwargs)
-      allow(audit).to receive(:record_poll_error!).and_wrap_original do |orig, *args|
+      allow(audit).to receive(:record_poll_error!).and_wrap_original do |orig, *args, **options|
         audit_calls += 1
         raise ActiveRecord::ConnectionNotEstablished, 'connection lost' if audit_calls == 1
 
-        orig.call(*args)
+        orig.call(*args, **options)
       end
       audit
     end
@@ -153,6 +153,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
       allow(Integrations::Medelement::CronScheduleService).to receive(:new).with(hook: hk).and_return(cron_service)
       allow(cron_service).to receive(:sync!) do
         sync_calls += 1
+        expect(ActiveRecord::Base.connection.open_transactions).to eq(0)
         if sync_calls == 1
           pid = ActiveRecord::Base.connection.select_value('SELECT pg_backend_pid()').to_i
           Thread.new do
@@ -177,6 +178,86 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
       expect(sync_calls).to eq(3)
     ensure
       ActiveRecord::Base.connection_pool.release_connection
+    end
+  end
+
+  describe 'publishing the full-sweep schedule after a completed poll' do
+    let(:cron_class) { Integrations::Medelement::CronScheduleService }
+    let(:schedule_service) { cron_class.new(hook: hook) }
+    let(:schedule_name) { "#{cron_class.job_name_for(hook.id)}_realtime" }
+    let(:configuration) { Integrations::Medelement::Configuration.new(hook: hook) }
+    let!(:cursor) do
+      Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_poll_at: 10.minutes.ago, last_success_at: 10.minutes.ago
+      )
+    end
+    let!(:backoff) do
+      Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: Integrations::Medelement::DeltaMissAudit::BACKOFF_CURSOR_NAME, current_interval_seconds: 900
+      )
+    end
+
+    before do
+      provider = instance_double(Integrations::Medelement::Client, receptions_by_update_date: [])
+      allow(Integrations::Medelement::Client).to receive(:new).and_return(provider)
+      allow(Integrations::Medelement::ReceptionsDeltaService).to receive(:new).and_call_original
+      allow(cron_class).to receive(:cron_enabled?).and_return(true)
+      schedule_service.sync!
+    end
+
+    after { schedule_service.destroy! }
+
+    [RedisClient::ReadTimeoutError, Redis::TimeoutError].each do |error|
+      it "commits before publishing and retries a schedule after #{error.name} (M2)", :aggregate_failures do
+        original_cron = configuration.receptions_sync_cron_expression
+        candidate = Integrations::Medelement::DeltaMissCandidate.create!(
+          hook: hook, reception_code: 'rx-m2', kind: 'changed', change_marker: 'new-marker', detected_at: 3.minutes.ago, changed_fields: ['status']
+        )
+        transaction_depth = ApplicationRecord.connection.open_transactions
+        allow(cron_class).to receive(:new).with(hook: hook).and_return(schedule_service)
+        allow(schedule_service).to receive(:sync!) do
+          expect(ApplicationRecord.connection.open_transactions).to eq(transaction_depth)
+          raise error, 'schedule write timed out'
+        end
+
+        expect(described_class.perform_now(hook.id)).to include(complete: true)
+        expect(cursor.reload.value).to be_within(2.seconds).of(Time.current)
+        expect(backoff.reload.current_interval_seconds).to eq(120)
+        expect(Integrations::Medelement::DeltaMissCandidate.exists?(candidate.id)).to be(false)
+        expect(Integrations::Medelement::DeltaMiss.where(hook: hook).pluck(:classification)).to eq(['unexplained'])
+        expect(Sidekiq::Cron::Job.find(schedule_name).cron).to eq(original_cron)
+
+        allow(schedule_service).to receive(:sync!).and_call_original
+        travel 2.minutes do
+          expect(described_class.perform_now(hook.id)).to include(complete: true)
+        end
+
+        expect(Integrations::Medelement::DeltaMiss.where(hook: hook).pluck(:classification)).to eq(['unexplained'])
+        expect(Sidekiq::Cron::Job.find(schedule_name).cron).to eq(configuration.receptions_sync_cron_expression)
+      end
+    end
+
+    it 'restores the committed longer interval after a rollback left Redis on the shorter schedule (M2)', :aggregate_failures do
+      expected_cron = configuration.receptions_sync_cron_expression
+      backoff.update!(current_interval_seconds: 120)
+      schedule_service.sync!
+      expect(Sidekiq::Cron::Job.find(schedule_name).cron).not_to eq(expected_cron)
+      backoff.update!(current_interval_seconds: 900)
+
+      expect(described_class.perform_now(hook.id)).to include(complete: true)
+
+      expect(Sidekiq::Cron::Job.find(schedule_name).cron).to eq(expected_cron)
+      expect(backoff.reload.current_interval_seconds).to eq(900)
+      expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
+    end
+
+    it 'aborts on a local Redis client error while renewing the poll lease (M2)' do
+      original_watermark = cursor.value
+      allow(delta_lock).to receive(:renew).and_raise(RedisClient::ReadTimeoutError, 'renewal timed out')
+
+      expect(described_class.perform_now(hook.id)).to include(complete: false)
+      expect(cursor.reload.value).to eq(original_watermark)
+      expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
     end
   end
 end

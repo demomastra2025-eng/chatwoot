@@ -45,7 +45,7 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
 
   def release_lock(lock, key)
     lock.unlock(key)
-  rescue Redis::BaseError, ConnectionPool::Error, Timeout::Error => e
+  rescue *PollGuard::REDIS_ERRORS => e
     Rails.logger.warn("[MEDELEMENT::DELTA] Lock release failed: #{e.class}")
   end
 
@@ -69,8 +69,9 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
       cursor = Integrations::Medelement::SyncCursor.find_or_create_by!(hook: hook, name: 'receptions_delta')
       interval ||= next_error_interval(cursor, configuration, error)
       cursor.update!(current_interval_seconds: interval, last_poll_at: recorded_at)
-      audit.record_poll_error!(error)
+      audit.record_poll_error!(error, sync_schedule: false)
     end
+    audit.reconcile_schedule!
     Rails.logger.warn(
       "[MEDELEMENT::DELTA] hook=#{hook.id} error=#{error.class.name} " \
       "status=#{error.respond_to?(:status) ? error.status : 'none'} interval=#{interval}"

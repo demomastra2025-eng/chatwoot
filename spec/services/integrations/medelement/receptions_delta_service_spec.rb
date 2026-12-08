@@ -401,11 +401,14 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         travel 119.minutes
         expect(service.perform).to include(skipped: 1, complete: true)
         expect(latest_marker(code)).to eq(first_retry)
-        travel 2.minutes
+        travel 1.minute
+        expect(service.perform).to include(skipped: 1, complete: true)
+        expect(latest_marker(code)).to eq(first_retry)
+        travel 1.minute
         expect(service.perform).to include(changed_codes: 0, complete: true)
       end
 
-      expect(client).to have_received(:get_reception).exactly(2).times
+      expect(client).to have_received(:get_reception).exactly(3).times
     end
 
     it 'keeps retries beyond the per-poll limit and gives older attempts priority' do
@@ -435,7 +438,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       freeze_time do
         expect(service.perform).to include(skipped: 1, complete: true)
         retry_data = JSON.parse(latest_marker(code).delete_prefix('retry:'))
-        expect(retry_data).to eq('at' => Time.current.to_i, 'c' => cabinets.first(8))
+        expect(retry_data).to include('at' => Time.current.to_i, 'c' => cabinets.first(8), 'm' => match(/\A[a-f0-9]{64}\z/))
       end
     end
 
@@ -606,6 +609,42 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
           'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }, { 'company_cabinet_code' => 'cabinet-3' }]
         }
       )
+    end
+
+    [1, 121].each do |minutes_since_first_error|
+      it "applies a new no-show after its own retry, #{minutes_since_first_error} minutes after the previous error (H1)", :aggregate_failures do
+        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+        zone = ActiveSupport::TimeZone[configuration.time_zone]
+        first_error_at = zone.parse('2026-10-07 10:00')
+        new_error_at = first_error_at + minutes_since_first_error.minutes
+        code = 'rx-new-no-show'
+        scheduled = detail_for(code).merge(
+          'SPECIALIST_CODE' => 'doctor-2', 'COMPANY_CABINET_CODE' => 'cabinet-2', 'ACTIVE' => 1,
+          'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000 }]
+        )
+        no_show = scheduled.merge('VISIT_STATUS_NAME' => 'Не явился', 'UPDATE_DATE' => (new_error_at - 270.seconds).iso8601)
+        allow(client).to receive(:receptions_by_update_date).and_return([scheduled], [scheduled], [no_show], [])
+        allow(client).to receive(:get_reception).and_return(
+          scheduled, scheduled.merge('ENDTIME' => scheduled['STARTTIME']), no_show.merge('ENDTIME' => no_show['STARTTIME']), no_show
+        )
+
+        expect(travel_to(first_error_at - 1.minute) { service.perform }).to include(applied: 1, complete: true)
+        appointment = account.scheduling_appointments.find_by!(external_ref: "medelement:reception:#{code}")
+        expect(travel_to(first_error_at) { service.perform }).to include(skipped: 1, complete: true)
+        first_retry = JSON.parse(latest_marker(code).delete_prefix('retry:'))
+        expect(first_retry.fetch('at')).to eq(first_error_at.to_i)
+
+        expect(travel_to(new_error_at) { service.perform }).to include(skipped: 1, complete: true)
+        new_retry = JSON.parse(latest_marker(code).delete_prefix('retry:'))
+        expect(new_retry.fetch('at')).to eq(new_error_at.to_i)
+        expect(new_retry.fetch('m')).not_to eq(first_retry.fetch('m'))
+        expect(appointment.reload.status).to eq('scheduled')
+
+        expect(travel_to(new_error_at + 14.minutes) { service.perform }).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
+        expect(client).to have_received(:get_reception).exactly(4).times
+      end
     end
 
     it 'imports a multi-cabinet reception without COMPANY_CABINET_CODE and produces zero false DeltaMiss on full sweep' do

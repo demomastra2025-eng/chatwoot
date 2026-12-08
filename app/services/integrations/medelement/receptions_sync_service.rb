@@ -494,8 +494,7 @@ class Integrations::Medelement::ReceptionsSyncService
   def audit_full_sweep_result!
     return unless @hook
 
-    audit = Integrations::Medelement::DeltaMissAudit.new(hook: @hook)
-    Integrations::Medelement::DbConnection.with_retry { audit.record_full_sweep_result! }
+    Integrations::Medelement::DeltaMissAudit.new(hook: @hook).record_full_sweep_result!
   rescue ActiveRecord::ActiveRecordError => e
     raise Integrations::Medelement::DeltaMissAudit::AuditUnavailableError, 'Medelement delta miss audit failed', cause: e
   end
