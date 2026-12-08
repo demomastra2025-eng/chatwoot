@@ -142,8 +142,10 @@ class Integrations::Medelement::ReceptionsSyncService
     loop do
       prefetched = prefetch_delta_patients(reception, force_fetch: attempts.positive?)
       return with_delta_write_guard do
-        contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched: prefetched, forbid_http: @write_guard.present?)
-        with_reception_write { sync_reception(reception, resource, contacts) }
+        with_reception_write do
+          contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched: prefetched, forbid_http: true)
+          sync_reception(reception, resource, contacts)
+        end
       end
     rescue Integrations::Medelement::ContactResolverService::PrefetchMissError
       raise if (attempts += 1) >= 2
@@ -153,7 +155,7 @@ class Integrations::Medelement::ReceptionsSyncService
   def with_delta_write_guard(&) = @write_guard ? @write_guard.synchronize(&) : yield
 
   def prefetch_delta_patients(reception, force_fetch: false)
-    return {} unless @write_guard && configuration.sync_patients? && (code = reception['PATIENT_CODE'].to_s.presence)
+    return {} unless configuration.sync_patients? && (code = reception['PATIENT_CODE'].to_s.presence)
 
     build_patients_sync_service.prefetch_patient_bundle(code, force_fetch: force_fetch || conflict_refresh_patient_codes([reception]).include?(code))
   end

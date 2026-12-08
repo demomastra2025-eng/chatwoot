@@ -1033,5 +1033,59 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(cursor.last_success_at.to_i).to eq(orig_success.to_i)
       end
     end
+
+    it 'does not starve valid #201+ behind 200 persistent invalid-interval or out-of-scope refusals (QA R5 H5)' do
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+      cursor = Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+      )
+      orig_value = cursor.value
+
+      %i[invalid_interval out_of_scope].each_with_index do |kind, idx|
+        cursor.save_pending_retries!({}, limit: Integrations::Medelement::ReceptionsDeltaService::MAX_CHANGED)
+        refusal_codes = Array.new(200) { |i| "rx-h5-#{kind}-#{i}" }
+        valid_code = "rx-h5-valid-#{idx}"
+        list_rows = (refusal_codes + [valid_code]).map { |code| { 'RECEPTION_CODE' => code, 'COMPANY_CABINET_CODE' => 'cabinet-2' } }
+
+        allow(client).to receive(:receptions_by_update_date).and_return(list_rows, list_rows)
+        allow(client).to receive(:get_patient).and_return('PROFILE_CODE' => 'patient-1', 'FIRST_NAME' => 'Ivan', 'LAST_NAME' => 'Petrov')
+        allow(client).to receive(:search_patients_by_codes).and_return([])
+        allow(client).to receive(:get_reception) do |reception_code:, version:|
+          expect(version).to eq(:v2)
+          if reception_code == valid_code
+            {
+              'RECEPTION_CODE' => valid_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+              'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+            }
+          elsif kind == :invalid_interval
+            {
+              'RECEPTION_CODE' => reception_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+              'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:20', 'ENDTIME' => '07.10.2026 10:00', 'SERVICES' => []
+            }
+          else
+            {
+              'RECEPTION_CODE' => reception_code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+              'SPECIALIST_CODE' => 'unmapped-doctor', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+            }
+          end
+        end
+
+        poll1 = described_class.new(hook: hook, client: client).perform
+        expect(poll1[:complete]).to be(false)
+        if kind == :invalid_interval
+          expect(cursor.load_pending_retries).to include("rx-h5-#{kind}-0")
+        else
+          expect(Integrations::Medelement::DeltaSeenReception.exists?(hook: hook, reception_code: "rx-h5-#{kind}-0")).to be(true)
+        end
+
+        poll2 = described_class.new(hook: hook, client: client).perform
+        expect(poll2[:applied]).to eq(1)
+        expect(Scheduling::Appointment.exists?(external_ref: "medelement:reception:#{valid_code}")).to be(true)
+        expect(cursor.reload.value).to be > orig_value
+        orig_value = cursor.value
+      end
+    ensure
+      cursor&.save_pending_retries!({}, limit: Integrations::Medelement::ReceptionsDeltaService::MAX_CHANGED)
+    end
   end
 end

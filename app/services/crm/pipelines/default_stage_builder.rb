@@ -47,9 +47,10 @@ class Crm::Pipelines::DefaultStageBuilder
   end
 
   def ensure_system_stages
-    SYSTEM_STAGE_DEFINITIONS.each do |definition|
-      ensure_system_stage(definition)
-    end
+    return unless SYSTEM_STAGE_DEFINITIONS.any? { |d| (s = find_system_stage(d)).blank? || system_stage_changes(s, d).any? }
+
+    stages_scope.order(:id).lock.load
+    SYSTEM_STAGE_DEFINITIONS.each { |definition| ensure_system_stage(definition) }
   end
 
   def ensure_system_stage(definition)
@@ -159,9 +160,10 @@ class Crm::Pipelines::DefaultStageBuilder
   end
 
   def normalize_stage_positions
-    stages_scope.ordered.each_with_index do |stage, index|
-      stage.update!(position: index) unless stage.position == index
-    end
+    return if stages_scope.ordered.each_with_index.all? { |stage, index| stage.position == index }
+
+    stages_scope.order(:id).lock.load
+    stages_scope.ordered.each_with_index { |stage, index| stage.update!(position: index) unless stage.position == index }
   end
 
   def stages_scope

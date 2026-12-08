@@ -24,12 +24,12 @@ class Integrations::Medelement::ReceptionsDeltaService
 
     started_at = Time.current
     cursor = prepare_poll_state!
-    changes = changed_codes(cursor)
-    counts = apply_codes(changes)
-    counts[:complete] = !@retries_loaded.nil? && counts[:complete] && !@retry_queue_overflow && save_retries!(cursor)
+    forward, retries = changed_codes(cursor)
+    counts = apply_codes(forward, retries)
+    counts[:complete] = !@retries_loaded.nil? && save_retries!(cursor) && counts[:complete] && !@retry_queue_overflow
     finish_poll!(cursor, started_at, counts[:complete])
-    log_poll(cursor, changes, counts)
-    counts.merge(changed_codes: changes.size)
+    log_poll(cursor, total = forward.size + retries.size, counts)
+    counts.merge(changed_codes: total)
   end
 
   def validate_detail!(detail, code)
@@ -87,35 +87,36 @@ class Integrations::Medelement::ReceptionsDeltaService
   def appt_updated_at(code) = with_db_retry { hook.account.scheduling_appointments.where(external_ref: "#{REF_PREFIX}#{code}").pick(:updated_at) }
   def clear_seen(code) = (@pending_retries.delete(code) && :seen) || :seen
 
-  def entries_seen?(code, rows)
-    rows.any? && (lat = latest_seen(code)).present? && rows.all? { |e| (m = update_marker(e)) && seen_marker?(lat, code, m, rows) }
-  end
-
-  def save_retries!(cursor)
-    !@retries_loaded.nil? && ((!@had_retries && @pending_retries.empty?) || cursor.save_pending_retries!(@pending_retries, limit: MAX_CHANGED))
-  end
-
+  def entries_seen?(key, rows) = (lat = rows.any? && latest_seen(key)) && rows.all? { |r| (m = update_marker(r)) && seen_marker?(lat, key, m, rows) }
+  def save_retries!(cur) = (!@had_retries && @pending_retries.empty?) || cur.save_pending_retries!(@pending_retries, limit: MAX_CHANGED)
   def entry_cabinet_code(rows) = (c = rows.filter_map { |r| Integrations::Medelement::CabinetAttributes.code(r) }.uniq).one? ? c[0] : c.presence
 
   def changed_codes(cursor)
     from = cursor.last_success_at ? cursor.value - OVERLAP : cursor.value
     Integrations::Medelement::DbConnection.release_idle!
     entries = client.receptions_by_update_date(update_date_from: from.in_time_zone(configuration.time_zone).strftime('%d.%m.%Y %H:%M'))
-    @pending_retries.transform_values { |item| item['entries'] }.merge(entries.group_by { |e| reception_code!(e) }).sort.to_h
+    listed = entries.group_by { |e| reception_code!(e) }.sort.to_h
+    retries = @pending_retries.each_with_object({}) { |(code, item), acc| acc[code] = listed.delete(code) || item['entries'] }
+    [listed, retries]
   end
 
-  def apply_codes(changes)
+  def apply_codes(forward, retries)
     counts = { applied: 0, skipped: 0, complete: true }
-    processed = 0
-    prioritize_unseen_changes(changes).each do |code, entries|
+    processed = run_code_batch(prioritize_unseen_changes(forward), counts, 0, cap_incomplete: true)
+    run_code_batch(retries, counts, processed, cap_incomplete: false) if counts[:complete]
+    counts
+  end
+
+  def run_code_batch(batch, counts, processed, cap_incomplete:)
+    batch.each do |code, entries|
       outcome = process_code(code, entries, processed)
       next counts[:skipped] += 1 if outcome == :seen
-      break counts[:complete] = false if outcome == :cap
+      return processed.tap { counts[:complete] &&= !cap_incomplete } if outcome == :cap
 
       counts[refused?(outcome) ? :skipped : :applied] += 1
       processed += 1
     end
-    counts
+    processed
   end
 
   def process_code(code, entries, processed)
@@ -141,10 +142,11 @@ class Integrations::Medelement::ReceptionsDeltaService
   end
 
   def queue_retry(code, entries)
-    at = @pending_retries.dig(code, 'at') || Time.current.to_i
-    item = Integrations::Medelement::SyncCursor.compact_retry_item(code, 'entries' => entries, 'at' => at)
-    return @retry_queue_overflow = true if item.nil? || (!@pending_retries.key?(code) && @pending_retries.size >= MAX_CHANGED)
+    existing = @pending_retries[code]
+    item = Integrations::Medelement::SyncCursor.compact_retry_item(code, 'entries' => entries, 'at' => existing&.dig('at') || Time.current.to_i)
+    return @retry_queue_overflow = true if item.nil? || (existing.nil? && @pending_retries.size >= MAX_CHANGED)
 
+    @pending_retries.delete(code)
     @pending_retries[code] = item
   end
 
@@ -171,9 +173,9 @@ class Integrations::Medelement::ReceptionsDeltaService
     ChangeMarker.call(entry, time_zone: configuration.time_zone)
   end
 
-  def log_poll(cursor, codes, counts)
+  def log_poll(cursor, total, counts)
     age = cursor.value ? (Time.current - cursor.value).to_i : 'pending'
-    Rails.logger.info("[MEDELEMENT::DELTA] hook=#{hook.id} changed_codes=#{codes.size} applied=#{counts[:applied]} skipped=#{counts[:skipped]} " \
+    Rails.logger.info("[MEDELEMENT::DELTA] hook=#{hook.id} changed_codes=#{total} applied=#{counts[:applied]} skipped=#{counts[:skipped]} " \
                       "complete=#{counts[:complete]} interval=#{cursor.current_interval_seconds} cursor_age_seconds=#{age}")
   end
 
@@ -203,16 +205,11 @@ class Integrations::Medelement::ReceptionsDeltaService
     latest.change_marker == marker && !(updated_at && updated_at > latest.processed_at)
   end
 
-  def allowed_cabinets_for(spec)
-    return 'unmapped' if spec.blank?
-
-    (@allowed_cabinets_map ||= with_db_retry { SyncService.allowed_cabinets_map(hook.account) }).fetch(spec, 'unmapped')
-  end
+  def allowed_cabinets_for(spec) = spec.blank? ? 'unmapped' : allowed_cabinets_map.fetch(spec, 'unmapped')
+  def allowed_cabinets_map = (@allowed_cabinets_map ||= with_db_retry { SyncService.allowed_cabinets_map(hook.account) })
 
   def reception_code!(entry)
-    code = entry.is_a?(Hash) && (entry['RECEPTION_CODE'] || entry['receptionCode'] || entry['reception_code'])
-    raise Integrations::Medelement::Client::ApiError, 'Medelement delta entry has no reception code' if code.blank?
-
-    code.to_s
+    (entry.is_a?(Hash) && (entry['RECEPTION_CODE'] || entry['receptionCode'] || entry['reception_code'])).presence&.to_s ||
+      raise(Integrations::Medelement::Client::ApiError, 'Medelement delta entry has no reception code')
   end
 end

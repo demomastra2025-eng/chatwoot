@@ -372,5 +372,283 @@ RSpec.describe Crm::Deals::StageTransition do
 
       expect(deadlocks).to be_empty
     end
+
+    it 'locks deals in strict id ASC order in BoardPositioner (QA R5 proactive)' do
+      acc = create(:account)
+      pipe = create(:crm_pipeline, account: acc)
+      stage = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open', default: true)
+      deal_a = create(:crm_deal, account: acc, pipeline: pipe, stage: stage, position: 2)
+      deal_b = create(:crm_deal, account: acc, pipeline: pipe, stage: stage, position: 1)
+
+      lock_sqls = []
+      callback = lambda do |_name, _start, _finish, _id, payload|
+        lock_sqls << payload[:sql] if payload[:sql].include?('FOR NO KEY UPDATE') && payload[:sql].include?('"crm_deals"')
+      end
+      ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+        Crm::BoardPositioner.place!(scope: Crm::Deal.where(account: acc, stage: stage), record: deal_a, target_position: 1)
+      end
+
+      expect(lock_sqls.any? { |sql| sql.include?('ORDER BY "crm_deals"."id" ASC FOR NO KEY UPDATE') }).to be(true)
+      expect(deal_a.reload.position).to eq(1)
+      expect(deal_b.reload.position).to eq(2)
+    end
+
+    it 'does not deadlock when LinkService split races with Pipelines::UpdateService stage draft (QA R5 H1)' do
+      acc = create(:account).tap { |r| r.enable_features!('crm_deals', 'scheduling') }
+      pipe = create(:crm_pipeline, account: acc, default: true, appointment_automation: {
+                      auto_create_deals: true, auto_create_from_calendar: true,
+                      auto_create_from_calendar_enabled_at: 1.day.ago.iso8601, cardinality: 'appointment'
+                    })
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe).perform
+      stage_a = pipe.stages.find_by!(code: 'new')
+      stage_b = create(:crm_stage, account: acc, pipeline: pipe, position: 2, outcome: 'open')
+      contact = create(:contact, account: acc)
+      deadlocks = []
+
+      3.times do |idx|
+        deal = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: idx + 1)
+        create(:crm_deal_contact, deal: deal, contact: contact, primary: true)
+        create(:scheduling_appointment, account: acc, contact: contact, crm_deal: deal,
+                                        starts_at: (idx + 1).hours.from_now, ends_at: (idx + 2).hours.from_now)
+        appt = build(:scheduling_appointment, account: acc, contact: contact,
+                                              starts_at: (idx + 10).hours.from_now, ends_at: (idx + 11).hours.from_now)
+        ready = Queue.new
+        go = Queue.new
+        split_deal = nil
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          split_deal = Crm::Appointments::LinkService.new(appointment: appt, params: { crm_deal_id: deal.id }).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        draft = {
+          stages: pipe.stages.where(outcome: 'open').where.not(code: Crm::Stage::TECHNICAL_STAGE_CODES).order(:position, :id).map do |st|
+            { id: st.id, name: st.id == stage_b.id ? "Stage #{idx}" : st.name, color: st.color, active: st.active, default: st.default }
+          end,
+          terminal_stages: pipe.stages.where(outcome: Crm::Stage::TERMINAL_OUTCOMES).map { |st| { id: st.id, name: st.name } }
+        }
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          Crm::Pipelines::UpdateService.new(pipeline: Crm::Pipeline.find(pipe.id), attributes: {}, stage_draft: draft).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+        expect(split_deal&.id).not_to eq(deal.id)
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'does not deadlock when BatchUpdateService races with TransitionService from unsorted stage (QA R5 H2)' do
+      acc = create(:account).tap { |r| r.enable_features!('crm_deals') }
+      pipe = create(:crm_pipeline, account: acc, default: true)
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe).perform
+      unsorted = pipe.stages.find_by!(code: 'new')
+      stage_b = pipe.stages.create!(account: acc, name: 'Booked', color: '#22c55e', position: 2, outcome: 'open')
+      deadlocks = []
+
+      3.times do |idx|
+        deal = create(:crm_deal, account: acc, pipeline: pipe, stage: unsorted, position: idx + 1)
+        ready = Queue.new
+        go = Queue.new
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          movable = pipe.stages.where(outcome: 'open').where.not(code: Crm::Stage::TECHNICAL_STAGE_CODES).order(:position, :id).map do |st|
+            { id: st.id, name: st.id == stage_b.id ? "Booked #{idx}" : st.name, color: st.color, active: st.active, default: st.default }
+          end
+          terminals = pipe.stages.where(outcome: Crm::Stage::TERMINAL_OUTCOMES).map do |st|
+            { id: st.id, name: st.name, closing_reason_options: st.closing_reason_options, closing_reason_required: st.closing_reason_required }
+          end
+          Crm::Stages::BatchUpdateService.new(
+            pipeline: Crm::Pipeline.find(pipe.id), attributes: { stages: movable, terminal_stages: terminals }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(deal.id)
+          Crm::Deals::TransitionService.new(
+            account: acc, deal: fresh, params: { stage_id: stage_b.id, lock_version: fresh.lock_version }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'does not deadlock when AutoCreateFromChannelContactService races with cross-pipeline TransitionService (QA R5 H3)' do
+      acc = create(:account).tap { |r| r.enable_features!('crm_deals') }
+      pipe_a = create(:crm_pipeline, account: acc, name: 'Pipe A', position: 2, default: false, auto_create_deal_on_channel_contact: true)
+      pipe_b = create(:crm_pipeline, account: acc, name: 'Pipe B', position: 1, default: true, auto_create_deal_on_channel_contact: true)
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe_a).perform
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe_b).perform
+      stage_a = pipe_a.stages.find_by!(code: 'new')
+      stage_b = pipe_b.stages.find_by!(code: 'new')
+      inbox = create(:inbox, channel: create(:channel_api, account: acc), account: acc)
+      deadlocks = []
+
+      3.times do |idx|
+        contact = create(:contact, account: acc)
+        contact_inbox = create(:contact_inbox, contact: contact, inbox: inbox)
+        deal = create(:crm_deal, account: acc, pipeline: pipe_a, stage: stage_a, position: idx + 1)
+        ready = Queue.new
+        go = Queue.new
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          Crm::Deals::AutoCreateFromChannelContactService.new(contact_inbox: contact_inbox).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(deal.id)
+          Crm::Deals::TransitionService.new(
+            account: acc, deal: fresh, params: { stage_id: stage_b.id, lock_version: fresh.lock_version }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'does not deadlock when Pipelines::UpdateService reorder races with Deals::UpsertService (QA R5 H4)' do
+      acc = create(:account).tap { |r| r.enable_features!('crm_deals') }
+      pipe_a = create(:crm_pipeline, account: acc, name: 'Pipe A', position: 1, default: true)
+      pipe_b = create(:crm_pipeline, account: acc, name: 'Pipe B', position: 2, default: false)
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe_a).perform
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe_b).perform
+      stage_a = pipe_a.stages.find_by!(code: 'new')
+      deadlocks = []
+
+      3.times do |idx|
+        contact = create(:contact, account: acc)
+        order = idx.even? ? [pipe_b.id, pipe_a.id] : [pipe_a.id, pipe_b.id]
+        ready = Queue.new
+        go = Queue.new
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          Crm::Pipelines::UpdateService.new(pipeline: Crm::Pipeline.find(pipe_b.id), attributes: {}, pipeline_order: order).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          Crm::Deals::UpsertService.new(
+            account: acc,
+            params: { title: "Deal #{idx}", pipeline_id: pipe_a.id, stage_id: stage_a.id, contact_id: contact.id }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'does not deadlock when StagesController#destroy deletes an empty stage during TransitionService (QA R5 H1b)' do
+      acc = create(:account).tap { |r| r.enable_features!('crm_deals') }
+      admin = create(:user, account: acc, role: :administrator)
+      auth = admin.create_new_auth_token
+      pipe = create(:crm_pipeline, account: acc, default: true)
+      Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipe).perform
+      stage_a = pipe.stages.find_by!(code: 'new')
+      stage_b = pipe.stages.create!(account: acc, name: 'Active', color: '#22c55e', position: 2, outcome: 'open')
+      deadlocks = []
+
+      3.times do |idx|
+        empty_stage = pipe.stages.create!(account: acc, name: "Empty #{idx}", color: '#64748b', position: 3 + idx, outcome: 'open')
+        deal = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: idx + 1)
+        ready = Queue.new
+        go = Queue.new
+        status = nil
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          session = ActionDispatch::Integration::Session.new(Rails.application)
+          session.delete("/api/v1/accounts/#{acc.id}/crm/stages/#{empty_stage.id}", headers: auth)
+          status = session.response.status
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(deal.id)
+          Crm::Deals::TransitionService.new(
+            account: acc, deal: fresh, params: { stage_id: stage_b.id, lock_version: fresh.lock_version }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+        expect(status).to eq(204)
+        expect(Crm::Stage.exists?(empty_stage.id)).to be(false)
+        expect(deal.reload.stage_id).to eq(stage_b.id)
+      end
+
+      expect(deadlocks).to be_empty
+    end
   end
 end

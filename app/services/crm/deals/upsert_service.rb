@@ -8,13 +8,14 @@ class Crm::Deals::UpsertService < Crm::BaseWriteService
   def initialize(account:, params:, deal: nil, actor: nil, **upsert_options)
     @deal = deal || account.crm_deals.new
     @task_catalogs_provisioned = upsert_options.fetch(:task_catalogs_provisioned, false)
+    @defaults_bootstrapped = upsert_options.fetch(:defaults_bootstrapped, false)
     assert_known_upsert_options!(upsert_options)
     super(account: account, params: params, record: @deal, actor: actor)
   end
 
   def perform
     @correlation_id = SecureRandom.uuid
-    bootstrap_defaults!
+    bootstrap_defaults! unless @defaults_bootstrapped
     @task_catalogs_provisioned ||= account.feature_enabled?('crm_tasks')
     saved_deal = ApplicationRecord.transaction { persist_deal! }
     publish_saved_deal(saved_deal) if @realtime_event_name.present?
@@ -26,7 +27,7 @@ class Crm::Deals::UpsertService < Crm::BaseWriteService
   attr_reader :deal
 
   def assert_known_upsert_options!(options)
-    unknown_options = options.keys - %i[task_catalogs_provisioned]
+    unknown_options = options.keys - %i[task_catalogs_provisioned defaults_bootstrapped]
     raise ArgumentError, "Unknown upsert options: #{unknown_options.join(', ')}" if unknown_options.present?
   end
 

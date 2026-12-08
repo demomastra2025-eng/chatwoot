@@ -7,7 +7,12 @@ class Crm::Deals::AutoCreateFromChannelContactService
     return [] unless eligible_context?
 
     Crm::Deals::StageTransition.with_contact_link_lock(account, contact.id) do
-      auto_create_pipelines.filter_map { |pipeline| create_deal_for_pipeline(pipeline) }
+      next [] if (pipelines = auto_create_pipelines.to_a).empty?
+
+      Crm::Bootstrap::AccountService.new(account: account).perform
+      stages = pipelines.index_with { |pipeline| default_stage_for(pipeline) }
+      Crm::Deals::StageTransition.lock_stages!(account, stages.values.compact.map(&:id))
+      pipelines.filter_map { |pipeline| create_deal_for_pipeline(pipeline, stages[pipeline]) }
     end
   end
 
@@ -43,11 +48,11 @@ class Crm::Deals::AutoCreateFromChannelContactService
     @lead_form_pipeline
   end
 
-  def create_deal_for_pipeline(pipeline)
+  def create_deal_for_pipeline(pipeline, stage = default_stage_for(pipeline))
     return if processed_event?(pipeline)
 
     ApplicationRecord.transaction(requires_new: true) do
-      deal = create_when_no_active_deal(pipeline)
+      deal = create_when_no_active_deal(pipeline, stage)
       record_processed_event!(pipeline)
       deal
     end
@@ -63,14 +68,12 @@ class Crm::Deals::AutoCreateFromChannelContactService
     nil
   end
 
-  def create_when_no_active_deal(pipeline)
-    return if existing_deal_for_pipeline?(pipeline)
-    return if superseded_message?(pipeline)
+  def create_when_no_active_deal(pipeline, stage)
+    return if existing_deal_for_pipeline?(pipeline) || superseded_message?(pipeline) || stage.blank?
 
-    stage = default_stage_for(pipeline)
-    return if stage.blank?
-
-    ::Crm::Deals::UpsertService.new(account: account, params: deal_params(pipeline: pipeline, stage: stage), actor: nil).perform
+    ::Crm::Deals::UpsertService.new(
+      account: account, params: deal_params(pipeline: pipeline, stage: stage), actor: nil, defaults_bootstrapped: true
+    ).perform
   end
 
   def processed_event?(pipeline)

@@ -72,7 +72,7 @@ class Crm::Bootstrap::AccountService
   end
 
   def ensure_default_stages_for_pipelines
-    account.crm_pipelines.find_each do |pipeline|
+    account.crm_pipelines.order(:id).lock('FOR NO KEY UPDATE').to_a.each do |pipeline|
       ::Crm::Pipelines::DefaultStageBuilder.new(pipeline: pipeline).perform
     end
   end

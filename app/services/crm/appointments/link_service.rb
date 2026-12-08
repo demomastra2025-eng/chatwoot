@@ -42,6 +42,7 @@ class Crm::Appointments::LinkService
     return unless deal
     return assign_deal!(deal) if @created_deal
 
+    bootstrap_split_defaults!(deal)
     Crm::Deals::StageTransition.with_locked_deal(account, deal, -> { split_stage_id(deal) }) do |locked|
       assign_deal!(split_target_deal(deal, locked))
     end
@@ -118,13 +119,17 @@ class Crm::Appointments::LinkService
     false
   end
 
+  def bootstrap_split_defaults!(deal)
+    ::Crm::Bootstrap::AccountService.new(account: account).perform if account.feature_enabled?('crm_deals') && split_config?(deal.pipeline)
+  end
+
   def split_target_deal(deal, locked)
     return deal unless split_config?(deal.pipeline) && deal.appointments.exists?
 
     stage = open_stage_for(deal.pipeline)
     raise Crm::Deals::StageTransition::StageLockMismatch if stage && locked.exclude?(stage.id)
 
-    create_deal!(deal.pipeline, source_deal: deal, stage: stage)
+    create_deal!(deal.pipeline, source_deal: deal, stage: stage, defaults_bootstrapped: true)
   end
 
   def split_stage_id(deal)
@@ -135,7 +140,7 @@ class Crm::Appointments::LinkService
   def split_config?(pipeline) = Crm::Appointments::Configuration.for(pipeline).values_at('auto_create_deals', 'cardinality') == [true, 'appointment']
   def open_stage_for(pipeline) = (s = pipeline.stages.active.where(outcome: 'open')).find_by(default: true) || s.ordered.first
 
-  def create_deal!(pipeline, source_deal: nil, stage: open_stage_for(pipeline))
+  def create_deal!(pipeline, source_deal: nil, stage: open_stage_for(pipeline), defaults_bootstrapped: false)
     raise_scheduling_error!('CRM_PIPELINE_NO_OPEN_STAGE', 'Select a pipeline with an active open stage') unless stage
 
     key = "appointment_deal:#{appointment.id || appointment.idempotency_key.presence || SecureRandom.uuid}:pipeline:#{pipeline.id}"
@@ -144,7 +149,7 @@ class Crm::Appointments::LinkService
 
     @created_deal = true
     Crm::Deals::UpsertService.new(
-      account: account, actor: (actor if actor.is_a?(User)),
+      account: account, actor: (actor if actor.is_a?(User)), defaults_bootstrapped: defaults_bootstrapped,
       params: deal_params(pipeline, stage, source_deal, key)
     ).perform
   end

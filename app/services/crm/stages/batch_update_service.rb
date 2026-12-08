@@ -9,6 +9,7 @@ class Crm::Stages::BatchUpdateService
 
   def perform
     pipeline.with_lock('FOR NO KEY UPDATE') do
+      lock_pipeline_stages!
       validate_movable_stage_draft!
       validate_client_ids!
       validate_default_selection!(stage_rows)
@@ -183,6 +184,8 @@ class Crm::Stages::BatchUpdateService
 
     replacement.update!(default: true)
   end
+
+  def lock_pipeline_stages! = pipeline.stages.order(:id).lock.load
 
   def movable_stages_scope
     pipeline.stages.where(outcome: 'open').where.not(code: Crm::Stage::TECHNICAL_STAGE_CODES)

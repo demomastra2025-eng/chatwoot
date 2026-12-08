@@ -238,7 +238,12 @@ class Integrations::Hook < ApplicationRecord
   end
 
   def sync_medelement_schedule
-    Integrations::Medelement::CronScheduleService.new(hook: self).sync!
+    return Integrations::Medelement::CronScheduleService.new(hook: self).sync! unless Integrations::Medelement::CronScheduleService.cron_enabled?
+
+    Integrations::Medelement::HookRuntimeLock.with_lock(account_id: account_id, hook_id: id) do
+      current = Integrations::Hook.lock('FOR NO KEY UPDATE').find_by(id: id, account_id: account_id)
+      Integrations::Medelement::CronScheduleService.new(hook: current || self).public_send(current ? :sync! : :destroy!)
+    end
   end
 
   def destroy_medelement_schedule

@@ -63,9 +63,7 @@ class Integrations::Medelement::CronScheduleService
   def destroy!
     return true unless self.class.cron_enabled?
 
-    job_names.each { |name| Sidekiq::Cron::Job.destroy(name) }
-    Sidekiq::Cron::Job.destroy(legacy_job_name)
-    Sidekiq::Cron::Job.destroy(job_name('contacts'))
+    with_hook_lock { destroy_jobs! }
   end
 
   def jobs
@@ -96,15 +94,16 @@ class Integrations::Medelement::CronScheduleService
 
   def sync!
     return true unless self.class.cron_enabled?
+    return apply_sync! unless persisted_hook?
 
-    Sidekiq::Cron::Job.destroy(legacy_job_name)
-    Sidekiq::Cron::Job.destroy(job_name('contacts'))
-    unless delta_enabled?
-      Sidekiq::Cron::Job.destroy(job_name('receptions_delta'))
-      Sidekiq::Cron::Job.destroy(job_name('receptions_delta_night'))
+    with_hook_lock do
+      current = Integrations::Hook.lock('FOR NO KEY UPDATE').find_by(id: hook.id, account_id: hook.account_id)
+      next destroy_jobs! unless current
+
+      @hook = current
+      @configuration = Integrations::Medelement::Configuration.new(hook: current)
+      apply_sync!
     end
-    Sidekiq::Cron::Job.destroy(job_name('receptions_delta_night')) if delta_enabled? && !night_delta_schedule?
-    schedules.map { |schedule| Sidekiq::Cron::Job.create(job_attributes(schedule)) }.all?
   end
 
   def schedule_payload
@@ -126,6 +125,23 @@ class Integrations::Medelement::CronScheduleService
   private
 
   attr_reader :configuration, :hook
+
+  def apply_sync!
+    stale = [legacy_job_name, job_name('contacts')]
+    stale << job_name('receptions_delta') unless delta_enabled?
+    stale << job_name('receptions_delta_night') if !delta_enabled? || !night_delta_schedule?
+    stale.each { |name| Sidekiq::Cron::Job.destroy(name) }
+    schedules.map { |schedule| Sidekiq::Cron::Job.create(job_attributes(schedule)) }.all?
+  end
+
+  def destroy_jobs! = (job_names + [legacy_job_name, job_name('contacts')]).uniq.each { |name| Sidekiq::Cron::Job.destroy(name) }
+  def persisted_hook? = hook.is_a?(Integrations::Hook) && !hook.new_record? && hook.method(:persisted?).owner == ActiveRecord::Persistence
+
+  def with_hook_lock(&)
+    return yield unless hook.account_id.present? && hook.id.present?
+
+    Integrations::Medelement::HookRuntimeLock.with_lock(account_id: hook.account_id, hook_id: hook.id, &)
+  end
 
   def format_time(time)
     return nil unless time

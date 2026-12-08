@@ -415,4 +415,76 @@ RSpec.describe Integrations::Medelement::ReceptionsSyncService do
       ActiveRecord::Base.connection_pool.release_connection
     end
   end
+
+  describe 'full sync vs delta sync contact lock order (QA R5 M1)' do
+    self.use_transactional_tests = false
+
+    def sync_race_thread(ready, start_queue, deadlocks)
+      Thread.new do
+        ready << true
+        start_queue.pop
+        yield
+      rescue ActiveRecord::Deadlocked => e
+        deadlocks << e
+      rescue Integrations::Medelement::AppointmentSnapshotGuard::StaleSnapshotError
+        nil
+      ensure
+        ActiveRecord::Base.connection_pool.release_connection
+      end
+    end
+
+    def run_sync_race(acc:, cfg:, hook_rec:, client_double:, detail:)
+      deadlocks = []
+      3.times do
+        ready = Queue.new
+        start_queue = Queue.new
+        svc = -> { described_class.new(account: acc, client: client_double, configuration: cfg, hook: hook_rec) }
+        threads = [
+          sync_race_thread(ready, start_queue, deadlocks) { svc.call.perform },
+          sync_race_thread(ready, start_queue, deadlocks) { svc.call.import_reported_reception!(detail) }
+        ]
+        2.times { ready.pop }
+        2.times { start_queue << true }
+        threads.each(&:join)
+      end
+      deadlocks
+    end
+
+    it 'does not deadlock or duplicate appointments when full sync races with delta sync on the same reception' do
+      allow(Integrations::Medelement::AppointmentImporterService).to receive(:new).and_call_original
+      acc = create(:account).tap { |record| record.enable_features!('scheduling') }
+      hook_rec = create(:integrations_hook, :medelement, account: acc)
+      hook_rec.update!(settings: hook_rec.settings.merge('sync_patients' => true, 'incremental_receptions_enabled' => true))
+      cfg = Integrations::Medelement::Configuration.new(hook: hook_rec)
+      resource = create(:scheduling_resource, account: acc, timezone: 'Asia/Almaty', custom_attributes: {
+                          'medelement_specialist_code' => 'doc-m1', 'medelement_organization_id' => cfg.organization_id,
+                          'medelement_cabinets' => [{ 'company_cabinet_code' => 'cab-m1' }]
+                        })
+      contact = create(:contact, account: acc, phone_number: '+77019998877', custom_attributes: { 'medelement_patient_code' => 'pat-m1' })
+      create(:scheduling_appointment, account: acc, resource: resource, contact: contact, source: 'medelement',
+                                      external_ref: 'medelement:reception:rx-m1', starts_at: Time.zone.parse('2026-10-07 10:00:00'),
+                                      ends_at: Time.zone.parse('2026-10-07 10:20:00'),
+                                      custom_attributes: { 'medelement_reception_code' => 'rx-m1', 'medelement_locally_authored' => true })
+
+      detail = {
+        'RECEPTION_CODE' => 'rx-m1', 'PROFILE_CODE' => 'pat-m1', 'COMPANY_CODE' => cfg.organization_id, 'SPECIALIST_CODE' => 'doc-m1',
+        'COMPANY_CABINET_CODE' => 'cab-m1', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+      }
+      patient = { 'PROFILE_CODE' => 'pat-m1', 'FIRST_NAME' => 'Ivan', 'LAST_NAME' => 'Petrov', 'PHONE_MOBILE' => '+77019998877' }
+      http_tx_depths = []
+      mutex = Mutex.new
+      client_double = instance_double(Integrations::Medelement::Client)
+      allow(client_double).to receive(:get_receptions).and_return([detail.merge('PATIENT_CODE' => 'pat-m1')])
+      allow(client_double).to receive(:get_reception).with(reception_code: 'rx-m1', version: :v2).and_return(detail)
+      allow(client_double).to receive(:get_patient).with(patient_code: 'pat-m1') do
+        mutex.synchronize { http_tx_depths << ActiveRecord::Base.connection.open_transactions }
+        patient
+      end
+      allow(client_double).to receive(:search_patients_by_codes).and_return([patient])
+
+      expect(run_sync_race(acc: acc, cfg: cfg, hook_rec: hook_rec, client_double: client_double, detail: detail)).to be_empty
+      expect(http_tx_depths).to all(eq(0))
+      expect(acc.scheduling_appointments.where(external_ref: 'medelement:reception:rx-m1').count).to eq(1)
+    end
+  end
 end

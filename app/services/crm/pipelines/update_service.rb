@@ -10,9 +10,10 @@ class Crm::Pipelines::UpdateService
 
   def perform
     ApplicationRecord.transaction do
-      # Match pipeline default updates: account first, then the pipeline/stages.
+      # Match pipeline default updates: account first, then all pipelines in id ASC order, then stages.
       account.lock!('FOR NO KEY UPDATE')
-      pipeline.lock!('FOR NO KEY UPDATE')
+      account.crm_pipelines.order(:id).lock('FOR NO KEY UPDATE').load
+      pipeline.reload
       apply_updates!
     end
     pipeline.reload
@@ -72,10 +73,10 @@ class Crm::Pipelines::UpdateService
     raise_crm_error!('INVALID_STAGE_REFERENCE', 'Select a stage ID or a new stage client ID from this draft.')
   end
 
-  def promote_default_pipeline! = account.crm_pipelines.active.ordered.lock('FOR NO KEY UPDATE').first&.update!(default: true)
+  def promote_default_pipeline! = account.crm_pipelines.active.ordered.first&.update!(default: true)
 
   def persist_pipeline_order!
-    records = account.crm_pipelines.active.order(:id).lock('FOR NO KEY UPDATE').to_a
+    records = account.crm_pipelines.active.order(:id).to_a
     ids = normalized_pipeline_order_ids
     unless valid_pipeline_order?(ids, records)
       raise_crm_error!('INVALID_PIPELINE_ORDER', 'Pipeline order must contain every active pipeline in this account exactly once.')

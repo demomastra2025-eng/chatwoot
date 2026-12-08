@@ -69,8 +69,9 @@ class Api::V1::Accounts::Crm::PipelinesController < Api::V1::Accounts::Crm::Base
     ordered_stage_ids = Array(params[:stage_ids]).map(&:to_i)
 
     ApplicationRecord.transaction do
-      @pipeline.lock!
+      @pipeline.lock!('FOR NO KEY UPDATE')
       movable_stages = movable_stages_scope
+      movable_stages.order(:id).lock.load
       ensure_complete_stage_order!(movable_stages, ordered_stage_ids)
       persist_stage_order!(movable_stages, ordered_stage_ids)
     end
@@ -87,7 +88,7 @@ class Api::V1::Accounts::Crm::PipelinesController < Api::V1::Accounts::Crm::Base
   end
 
   def pipeline_params
-    attrs = params.permit(
+    params.permit(
       :name,
       :code,
       :position,
@@ -102,7 +103,6 @@ class Api::V1::Accounts::Crm::PipelinesController < Api::V1::Accounts::Crm::Base
         { rules: [:id, :name, :stage_id, :scope, { conditions: [], closing_reasons: [] }] }
       ]
     )
-    attrs
   end
 
   def render_pipeline_save_payload
