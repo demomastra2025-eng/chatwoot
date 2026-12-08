@@ -119,8 +119,7 @@ class Integrations::Medelement::DeltaMissAudit
     cursor = cursor_scope.first
     return candidates.none unless cursor&.last_success_at && cursor.value
 
-    # A finished full sweep cannot prove that a paused delta saw this change.
-    # The completed poll watermark must cover the candidate and the normal grace.
+    # A full sweep cannot prove a miss until the delta watermark covers the candidate and the normal grace.
     covered_at = [cursor.value, poll_completed_at].min - (2 * configuration.incremental_receptions_interval_seconds).seconds
     candidates.where('detected_at <= ?', covered_at)
   end
@@ -161,9 +160,7 @@ class Integrations::Medelement::DeltaMissAudit
     cursor.update!(current_interval_seconds: @stepped_up_seconds, value: now, last_poll_at: now, last_success_at: now)
   end
 
-  def poll_error_code(error)
-    error.respond_to?(:status) && error.status.present? ? "http_#{error.status}" : error.class.name.demodulize.underscore
-  end
+  def poll_error_code(error) = error.respond_to?(:status) && error.status.present? ? "http_#{error.status}" : error.class.name.demodulize.underscore
 
   def poll_error_fields(error, code)
     msg = (error.provider_message if error.respond_to?(:provider_message)).presence || error.message.to_s.squish
@@ -176,11 +173,8 @@ class Integrations::Medelement::DeltaMissAudit
       hook: hook, reception_code: candidate.reception_code, kind: candidate.kind,
       change_marker: candidate.change_marker
     ) do |record|
-      record.detected_at = candidate.detected_at
-      record.full_sweep_run = candidate.full_sweep_run
-      record.delta_cursor_age_seconds = candidate.delta_cursor_age_seconds
-      record.changed_fields = candidate.changed_fields
-      record.classification = classification
+      record.assign_attributes(detected_at: candidate.detected_at, full_sweep_run: candidate.full_sweep_run, classification: classification,
+                               delta_cursor_age_seconds: candidate.delta_cursor_age_seconds, changed_fields: candidate.changed_fields)
     end
     log_unexplained_miss(miss) if classification == 'unexplained' && miss.previously_new_record?
     classification

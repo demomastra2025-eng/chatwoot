@@ -17,8 +17,7 @@ class Integrations::Medelement::DeltaPollGuard
       cursor.update!(value: cursor.created_at - overlap) unless cursor.value
       cursor
     end
-    @cursor_stamp = cursor_stamp(@cursor)
-    @cursor
+    @cursor.tap { |cursor| @cursor_stamp = cursor_stamp(cursor) }
   end
 
   def verify! = verify_hook!(Integrations::Hook.find_by!(id: @hook.id, account_id: @hook.account_id))

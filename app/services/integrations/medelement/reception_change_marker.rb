@@ -17,24 +17,34 @@ class Integrations::Medelement::ReceptionChangeMarker
     def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
 
-    def latest_version(entries, time_zone:, previous: nil)
-      versions = entries.filter_map { |entry| provider_version(entry) }
+    def latest_version(entries, time_zone:, previous: nil, min_time: nil)
       zone = resolve_time_zone(time_zone)
-      latest = (versions + [previous]).filter_map { |version| parse_time(version, zone) }.max
-      return versions.max || previous.presence unless latest
+      times, opaque = version_candidates(entries, zone)
+      previous_at = parse_time(previous, zone)
+      times = times.select { |at| at > min_time } if min_time && previous.present? && previous_at.nil?
+      latest = [previous_at, *times].compact.max
+      latest ? iso_version(latest) : (opaque.max || previous.presence)
+    end
 
-      latest.utc.iso8601(latest.nsec.zero? ? 0 : 9)
+    def stale_retry_version(detail, entries, time_zone:, previous:, observation:)
+      applied_at = observation[:applied_at]
+      card_at = provider_updated_at(detail, time_zone: time_zone) if applied_at && observation[:matching_applied_at]
+      version = latest_version(entries, time_zone: time_zone, previous: previous, min_time: [applied_at, card_at].compact.max)
+      return unless stale_version?(detail, version, time_zone: time_zone, entries: entries, observation: observation)
+
+      version || "unconfirmed:#{observation.fetch(:started_at).to_i}"
     end
 
     def stale_version?(detail, version, time_zone:, entries:, observation:)
       zone = resolve_time_zone(time_zone)
       detail_raw = provider_version(detail)
-      detail_at, expected_at = [detail_raw, version].map { |raw| parse_time(raw, zone) }
+      times = [detail_raw, version].map { |raw| parse_time(raw, zone) }
       same_content = observation[:matching_applied_at].present?
-      return true if same_content && contradicts_detail?(entries, detail, zone, [detail_at, expected_at].compact.max)
-      return older_version?(detail_raw, detail_at, expected_at, same_content: same_content) if detail_at && expected_at
+      dated = times.all?
+      return true if contradicts_detail?(entries, detail, zone, times.compact.max, dated_match: dated && !same_content)
+      return older_version?(detail_raw, *times, same_content: same_content) if dated
 
-      unconfirmed_version?(version, detail_raw, detail_at, expected_at, observation)
+      unconfirmed_version?(version, detail_raw, *times, observation)
     end
 
     def for_list_entry(entry, time_zone:)
@@ -45,19 +55,21 @@ class Integrations::Medelement::ReceptionChangeMarker
       call(entry, time_zone: time_zone)
     end
 
-    def scope_snapshot(allowed, updated_at)
-      stamp = updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'
-      "#{allowed}:#{stamp}"
-    end
+    def scope_snapshot(allowed, updated_at) = [allowed.to_s, updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'].join(':')
 
     private
 
-    def older_version?(raw, detail_at, expected_at, same_content:)
-      return detail_at < expected_at if raw.match?(/\d{2}:\d{2}:\d{2}/) || !raw.match?(/\d{2}:\d{2}/)
+    def iso_version(at) = at.utc.iso8601(at.nsec.zero? ? 0 : 9)
 
-      detail_minute = detail_at.change(sec: 0)
-      expected_minute = expected_at.change(sec: 0)
-      detail_minute < expected_minute || (same_content && detail_minute == expected_minute)
+    def version_candidates(entries, zone)
+      versions = entries.filter_map { |entry| provider_version(entry) }.map { |raw| parse_time(raw, zone) || raw }
+      versions.partition { |version| version.respond_to?(:utc) }
+    end
+
+    def older_version?(raw, detail_at, expected_at, same_content:)
+      return detail_at < expected_at if same_content || raw.match?(/\d{2}:\d{2}:\d{2}/) || !raw.match?(/\d{2}:\d{2}/)
+
+      detail_at.change(sec: 0) < expected_at.change(sec: 0)
     end
 
     def unconfirmed_version?(version, detail_raw, detail_at, expected_at, observation)
@@ -69,19 +81,27 @@ class Integrations::Medelement::ReceptionChangeMarker
       from.present? && [applied_at, detail_at].compact.min < from
     end
 
-    def contradicts_detail?(entries, detail, zone, cutoff)
+    def contradicts_detail?(entries, detail, zone, cutoff, dated_match:)
       card = comparable_fields(detail.stringify_keys, zone)
+      # Let import validation handle an invalid end time while still checking other fields.
+      card.delete('ENDTIME') if invalid_interval?(detail, zone)
       entries.any? do |entry|
         at = parse_time(provider_version(entry), zone)
-        (!at || !cutoff || at >= cutoff) && contradicts_card?(entry.stringify_keys, card, zone)
+        relevant = at ? cutoff.nil? || at >= cutoff : !dated_match
+        relevant && contradicts_card?(entry.stringify_keys, card, zone)
       end
+    end
+
+    def invalid_interval?(detail, zone)
+      bounds = detail.values_at('STARTTIME', 'ENDTIME').map { |raw| parse_time(raw, zone) }
+      bounds.all? && bounds.last <= bounds.first
     end
 
     def contradicts_card?(entry, card, zone)
       fields = comparable_fields(entry, zone)
       fields.delete('REMOVED') if entry['REMOVED'].to_s.strip.empty?
       fields.delete('PROVIDER_STATUS') unless status_present?(entry)
-      fields.any? { |key, value| (value || key == 'PROVIDER_STATUS') && value != card[key] }
+      fields.slice(*card.keys).any? { |key, value| (value || key == 'PROVIDER_STATUS') && value != card[key] }
     end
 
     def canonical_payload(raw, zone)
@@ -103,10 +123,8 @@ class Integrations::Medelement::ReceptionChangeMarker
     def resolve_time_zone(zone) = (zone.present? && ActiveSupport::TimeZone[zone]) || ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
 
     def normalize_flag(value)
-      return nil if (text = value.to_s.strip).empty?
-      return '1' if value == true || text.casecmp('true').zero?
-
-      value == false || text.casecmp('false').zero? ? '0' : text
+      text = value.to_s.strip
+      { 'true' => '1', 'false' => '0', '' => nil }.fetch(text.downcase, text)
     end
 
     def normalize_provider_status(raw)
@@ -130,12 +148,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     def canonicalize(value)
       return value.stringify_keys.transform_values { |item| canonicalize(item) }.compact.sort.to_h if value.is_a?(Hash)
       return value.map { |item| canonicalize(item) } if value.is_a?(Array)
-
-      canonicalize_scalar(value)
-    end
-
-    def canonicalize_scalar(value)
-      return value ? '1' : '0' if value.in?([true, false])
+      return normalize_flag(value) if value.in?([true, false])
 
       value.is_a?(Numeric) ? value.to_s.sub(/\.0+\z/, '') : value.to_s.strip.presence
     end

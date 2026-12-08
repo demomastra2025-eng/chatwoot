@@ -12,8 +12,7 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
     clear_next_scheduled_lease(hook_id)
     hook = Integrations::Hook.find_by!(id: hook_id, app_id: 'medelement')
     configuration = Integrations::Medelement::Configuration.new(hook: hook)
-    return unless enabled?(hook, configuration)
-    return unless due?(hook, configuration)
+    return unless enabled?(hook, configuration) && due?(hook, configuration)
 
     delta_key = "MEDELEMENT_RECEPTIONS_DELTA_MUTEX::#{hook.id}"
     delta_lock = Redis::LockManager.new
@@ -50,9 +49,7 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
   end
 
   def run_poll(hook, configuration, poll_guard)
-    Integrations::Medelement::ReceptionsDeltaService.new(
-      hook: hook, configuration: configuration, poll_guard: poll_guard
-    ).perform
+    Integrations::Medelement::ReceptionsDeltaService.new(hook: hook, configuration: configuration, poll_guard: poll_guard).perform
   rescue PollGuard::IntegrationChangedError
     nil
   rescue ActiveRecord::RecordNotFound
@@ -85,16 +82,13 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
     retryable?(error) ? [current * 2, MAX_BACKOFF_SECONDS].min : current
   end
 
-  def retryable?(error)
-    error.is_a?(Integrations::Medelement::Client::ApiError) && error.retryable?
-  end
+  def retryable?(error) = error.is_a?(Integrations::Medelement::Client::ApiError) && error.retryable?
 
   def schedule_next(hook, configuration)
     return unless configuration.incremental_receptions_interval_seconds < 60
 
     fresh_configuration = Integrations::Medelement::Configuration.new(hook: hook.reload)
-    return unless enabled?(hook, fresh_configuration)
-    return if fresh_configuration.off_hours?
+    return unless enabled?(hook, fresh_configuration) && !fresh_configuration.off_hours?
 
     cursor = Integrations::Medelement::SyncCursor.find_by(hook_id: hook.id, name: 'receptions_delta')
     interval = cursor&.current_interval_seconds || fresh_configuration.incremental_receptions_interval_seconds
@@ -103,9 +97,7 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
     self.class.set(wait: interval + (hook.id.to_i % 5)).perform_later(hook.id)
   end
 
-  def next_scheduled_key(hook_id)
-    "MEDELEMENT_RECEPTIONS_DELTA_SCHEDULED::#{hook_id}"
-  end
+  def next_scheduled_key(hook_id) = "MEDELEMENT_RECEPTIONS_DELTA_SCHEDULED::#{hook_id}"
 
   def claim_next_scheduled_lease(hook_id, interval)
     ttl = [interval.to_i + 15, NEXT_SCHEDULED_TTL].max
