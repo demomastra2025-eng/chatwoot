@@ -15,7 +15,7 @@ class Crm::Appointments::LinkService
     return unless account.feature_enabled?('crm_deals')
     return unless appointment.contact && appointment.contact.account_id == account.id
 
-    appointment.contact.with_lock { link_with_savepoint }
+    Crm::Deals::StageTransition.with_contact_link_lock(account, appointment.contact_id) { link_with_savepoint }
   end
 
   private
@@ -37,15 +37,20 @@ class Crm::Appointments::LinkService
   end
 
   def resolve_and_link!
+    @created_deal = false
     deal = resolve_deal
     return unless deal
+    return assign_deal!(deal) if @created_deal
 
     Crm::Deals::StageTransition.with_locked_deal(account, deal, -> { split_stage_id(deal) }) do |locked|
-      target = split_target_deal(deal, locked)
-      appointment.crm_deal = target
-      appointment.custom_attributes = appointment.custom_attributes.to_h.except(RESULT_ATTRIBUTE)
-      target
+      assign_deal!(split_target_deal(deal, locked))
     end
+  end
+
+  def assign_deal!(target)
+    appointment.crm_deal = target
+    appointment.custom_attributes = appointment.custom_attributes.to_h.except(RESULT_ATTRIBUTE)
+    target
   end
 
   def resolve_deal
@@ -61,9 +66,7 @@ class Crm::Appointments::LinkService
       raise_scheduling_error!('CRM_DEAL_CONTACT_MISMATCH', 'Select an active deal for the communication contact')
   end
 
-  def candidates
-    Crm::Appointments::CandidateScope.resolve(account: account, contact: appointment.contact, pipeline_id: params[:crm_pipeline_id])
-  end
+  def candidates = Crm::Appointments::CandidateScope.resolve(account: account, contact: appointment.contact, pipeline_id: params[:crm_pipeline_id])
 
   def explicit_pipeline_deal
     pipeline = account.crm_pipelines.active.find(params[:crm_pipeline_id])
@@ -101,9 +104,8 @@ class Crm::Appointments::LinkService
   end
 
   def auto_create_pipeline(key)
-    account.crm_pipelines.active.where("appointment_automation ->> ? = 'true'", key).ordered.detect do |candidate|
-      Crm::Appointments::Configuration.for(candidate)['auto_create_deals'] == true
-    end
+    account.crm_pipelines.active.where("appointment_automation ->> ? = 'true'", key).ordered
+           .detect { |c| Crm::Appointments::Configuration.for(c)['auto_create_deals'] == true }
   end
 
   def prospective?(pipeline, key)
@@ -130,25 +132,21 @@ class Crm::Appointments::LinkService
     open_stage_for(pipeline)&.id if pipeline && split_config?(pipeline)
   end
 
-  def split_config?(pipeline)
-    cfg = Crm::Appointments::Configuration.for(pipeline)
-    cfg['auto_create_deals'] == true && cfg['cardinality'] == 'appointment'
-  end
-
-  def open_stage_for(pipeline)
-    stages = pipeline.stages.active.where(outcome: 'open')
-    stages.find_by(default: true) || stages.ordered.first
-  end
+  def split_config?(pipeline) = Crm::Appointments::Configuration.for(pipeline).values_at('auto_create_deals', 'cardinality') == [true, 'appointment']
+  def open_stage_for(pipeline) = (s = pipeline.stages.active.where(outcome: 'open')).find_by(default: true) || s.ordered.first
 
   def create_deal!(pipeline, source_deal: nil, stage: open_stage_for(pipeline))
     raise_scheduling_error!('CRM_PIPELINE_NO_OPEN_STAGE', 'Select a pipeline with an active open stage') unless stage
 
     key = "appointment_deal:#{appointment.id || appointment.idempotency_key.presence || SecureRandom.uuid}:pipeline:#{pipeline.id}"
-    account.crm_deals.find_by(idempotency_key: key) ||
-      Crm::Deals::UpsertService.new(
-        account: account, actor: (actor if actor.is_a?(User)),
-        params: deal_params(pipeline, stage, source_deal, key)
-      ).perform
+    existing = account.crm_deals.find_by(idempotency_key: key)
+    return existing if existing
+
+    @created_deal = true
+    Crm::Deals::UpsertService.new(
+      account: account, actor: (actor if actor.is_a?(User)),
+      params: deal_params(pipeline, stage, source_deal, key)
+    ).perform
   end
 
   def deal_params(pipeline, stage, source_deal, key)

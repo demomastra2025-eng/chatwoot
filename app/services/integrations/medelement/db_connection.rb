@@ -76,9 +76,9 @@ class Integrations::Medelement::DbConnection
       true
     end
 
-    def connection_lost?(error)
-      error.is_a?(ActiveRecord::ConnectionNotEstablished) || (defined?(PG::ConnectionBad) && error.cause.is_a?(PG::ConnectionBad)) ||
-        CONNECTION_ERROR_PATTERN.match?(error.message.to_s)
+    def connection_lost?(err)
+      err.is_a?(ActiveRecord::ConnectionNotEstablished) || (defined?(PG::ConnectionBad) && err.cause.is_a?(PG::ConnectionBad)) ||
+        CONNECTION_ERROR_PATTERN.match?(err.message.to_s)
     end
   end
 end

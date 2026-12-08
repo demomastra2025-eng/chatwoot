@@ -264,5 +264,113 @@ RSpec.describe Crm::Deals::StageTransition do
         expect(d_expired.reload.stage_id).to eq(stage_b.id)
       end
     end
+
+    it 'does not deadlock when LinkService races with manual Deal UpsertService on the same contact (QA R4 H1)' do
+      acc = create(:account)
+      acc.enable_features!('crm_deals', 'scheduling')
+      Crm::Bootstrap::AccountService.new(account: acc).perform
+      pipe = create(:crm_pipeline, account: acc, appointment_automation: {
+                      auto_create_deals: true, auto_create_from_calendar: true,
+                      auto_create_from_calendar_enabled_at: 1.day.ago.iso8601, cardinality: 'appointment'
+                    })
+      stage = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open', default: true)
+      contact = create(:contact, account: acc)
+      deadlocks = []
+
+      10.times do |idx|
+        appt = build(:scheduling_appointment, account: acc, contact: contact, idempotency_key: "r4-h1-#{idx}")
+        ready = Queue.new
+        go = Queue.new
+        linked_deal = nil
+        manual_deal = nil
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          linked_deal = Crm::Appointments::LinkService.new(
+            appointment: appt, params: { crm_pipeline_id: pipe.id, crm_deal_selection: 'create' }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          manual_deal = Crm::Deals::UpsertService.new(
+            account: acc,
+            params: { pipeline_id: pipe.id, stage_id: stage.id, title: "Manual #{idx}",
+                      contact_ids: [contact.id], primary_contact_id: contact.id }
+          ).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+        expect(linked_deal).to be_present
+        expect(manual_deal).to be_present
+      end
+
+      expect(deadlocks).to be_empty
+    end
+
+    it 'does not deadlock when AutomationService races with ReorderService on the same deal (QA R4 H2)' do
+      acc = create(:account)
+      acc.enable_features!('crm_deals', 'scheduling')
+      pipe = create(:crm_pipeline, account: acc)
+      stage_a = create(:crm_stage, account: acc, pipeline: pipe, position: 1, outcome: 'open', default: true)
+      stage_b = create(:crm_stage, account: acc, pipeline: pipe, position: 2, outcome: 'open')
+      pipe.update!(appointment_automation: {
+                     enabled: true, rules: [{ 'stage_id' => stage_b.id, 'scope' => 'all', 'conditions' => ['scheduled'] }]
+                   })
+      contact = create(:contact, account: acc)
+      deadlocks = []
+
+      10.times do |idx|
+        deal = create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: 1)
+        create(:crm_deal, account: acc, pipeline: pipe, stage: stage_a, position: 2)
+        create(:crm_deal_contact, deal: deal, contact: contact, primary: true)
+        create(:scheduling_appointment, account: acc, contact: contact, crm_deal: deal, status: 'scheduled',
+                                        starts_at: (idx + 2).hours.from_now, ends_at: (idx + 3).hours.from_now)
+        ready = Queue.new
+        go = Queue.new
+
+        t1 = Thread.new do
+          ready << true
+          go.pop
+          Crm::Appointments::AutomationService.new(deal: Crm::Deal.find(deal.id)).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        t2 = Thread.new do
+          ready << true
+          go.pop
+          fresh = Crm::Deal.find(deal.id)
+          Crm::Deals::ReorderService.new(account: acc, deal: fresh, params: { position: 2, lock_version: fresh.lock_version }).perform
+        rescue ActiveRecord::Deadlocked => e
+          deadlocks << e
+        rescue Crm::Error, ActiveRecord::StaleObjectError
+          nil
+        ensure
+          ActiveRecord::Base.connection_pool.release_connection
+        end
+
+        2.times { ready.pop }
+        2.times { go << true }
+        [t1, t2].each(&:join)
+        expect(deal.reload.stage_id).to eq(stage_b.id)
+      end
+
+      expect(deadlocks).to be_empty
+    end
   end
 end

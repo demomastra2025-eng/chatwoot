@@ -20,7 +20,7 @@ class Crm::Pipelines::DefaultStageBuilder
   def perform
     return pipeline unless pipeline&.persisted?
 
-    pipeline.with_lock do
+    pipeline.with_lock('FOR NO KEY UPDATE') do
       if stages_scope.exists?
         ensure_system_stages
       else

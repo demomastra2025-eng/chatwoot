@@ -136,7 +136,7 @@ class Integrations::Medelement::ReceptionsDeltaService
 
     @pending_retries.delete(code)
     seen_value = result.is_a?(SyncService::OutOfScope) ? out_of_scope_marker(marker, detail, entries) : marker
-    with_db_retry { DeltaSeen.record!(hook: hook, reception_code: code, change_marker: seen_value) }
+    with_db_retry { @poll_guard.synchronize { DeltaSeen.record!(hook: hook, reception_code: code, change_marker: seen_value) } }
     Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail) unless refused?(result)
   end
 
@@ -165,7 +165,7 @@ class Integrations::Medelement::ReceptionsDeltaService
 
   def update_marker(entry)
     return 'removed' if entry['REMOVED'].to_i == 1
-    return if ChangeMarker.provider_version(entry).present?
+    return if ChangeMarker.provider_version(entry).present? || !ChangeMarker.status_present?(entry)
     return unless (ChangeMarker::FIELDS - entry.keys).empty? && (entry['PATIENT_CODE'].present? || entry['PROFILE_CODE'].present?)
 
     ChangeMarker.call(entry, time_zone: configuration.time_zone)

@@ -283,7 +283,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
   end
 
   it 'skips details when the update list contains a complete marker already seen' do
-    entry = detail_for('reception-1')
+    entry = detail_for('reception-1').merge('VISIT_STATUS_NAME' => 'завершена')
     (Integrations::Medelement::ReceptionChangeMarker::FIELDS - entry.keys).each { |field| entry[field] = nil }
     allow(client).to receive(:receptions_by_update_date).and_return([entry])
     allow(client).to receive(:get_reception).and_return(entry)
@@ -958,6 +958,80 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       expect({ fitting_code => parsed[fitting_code] }.to_json.bytesize).to be <= Integrations::Medelement::SyncCursor::MAX_RETRY_ENTRY_BYTES
     ensure
       Redis::Alfred.delete("MEDELEMENT_DELTA_PENDING_RETRIES::#{hook.id}")
+    end
+
+    it 'fetches detail card and applies no_show when list has blank status and no list version key (QA R4 H3)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+
+      list_row = {
+        'RECEPTION_CODE' => 'rx-r4-h3', 'PATIENT_CODE' => 'patient-1', 'SPECIALIST_CODE' => 'doctor-2',
+        'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'ACTIVE' => '1', 'REMOVED' => '0',
+        'SERVICES' => [{ 'CODE' => 'svc-1', 'PRICE' => 5000 }], 'VISIT_STATUS_NAME' => ''
+      }
+      base_detail = list_row.merge('PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id)
+      allow(client).to receive(:receptions_by_update_date).and_return([list_row], [list_row])
+      detail_calls = 0
+      allow(client).to receive(:get_reception).with(reception_code: 'rx-r4-h3', version: :v2) do
+        detail_calls += 1
+        if detail_calls == 1
+          base_detail.merge('UPDATE_DATETIME' => '2026-10-07T10:00:00')
+        else
+          base_detail.merge('UPDATE_DATETIME' => '2026-10-07T10:05:00', 'VISIT_STATUS_NAME' => 'Неявка')
+        end
+      end
+
+      expect(service.perform).to include(applied: 1, skipped: 0)
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-r4-h3').status).to eq('scheduled')
+
+      expect(service.perform).to include(applied: 1, skipped: 0)
+      expect(detail_calls).to eq(2)
+      expect(Scheduling::Appointment.find_by!(external_ref: 'medelement:reception:rx-r4-h3').status).to eq('no_show')
+    end
+
+    it 'blocks appointment and observation writes when hook password, status, or settings change before write (QA R4 M1)' do
+      allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+      mutations = [
+        ->(h) { { access_token: h.secret_settings.merge('password' => 'rotated-r4-pass').to_json } },
+        ->(_h) { { status: 'disabled' } },
+        ->(h) { { settings: h.settings.merge('sync_receptions' => false) } }
+      ]
+
+      mutations.each_with_index do |build_attrs, idx|
+        m1_account = create(:account)
+        m1_account.enable_features!('scheduling')
+        current_hook = create(:integrations_hook, :medelement, account: m1_account)
+        current_hook.update!(settings: current_hook.settings.merge('incremental_receptions_enabled' => true, 'sync_patients' => true))
+        create(:scheduling_resource, account: current_hook.account,
+                                     custom_attributes: { 'medelement_specialist_code' => 'doctor-2',
+                                                          'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }] })
+        cursor = Integrations::Medelement::SyncCursor.create!(
+          hook: current_hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago
+        )
+        orig_value = cursor.value
+        orig_success = cursor.last_success_at
+        code = "rx-r4-m1-#{idx}"
+        local_client = instance_double(Integrations::Medelement::Client)
+        local_cfg = Integrations::Medelement::Configuration.new(hook: current_hook)
+        allow(local_client).to receive(:receptions_by_update_date).and_return([{ 'RECEPTION_CODE' => code, 'COMPANY_CABINET_CODE' => 'cabinet-2' }])
+        allow(local_client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(
+          'RECEPTION_CODE' => code, 'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => local_cfg.organization_id,
+          'SPECIALIST_CODE' => 'doctor-2', 'STARTTIME' => '07.10.2026 10:00', 'ENDTIME' => '07.10.2026 10:20', 'SERVICES' => []
+        )
+        allow(local_client).to receive(:get_patient) do
+          # Mutate hook AFTER initial @poll_guard.verify! and BEFORE per-reception DB write transaction.
+          Integrations::Medelement::HookRuntimeLock.update_hook!(current_hook, build_attrs.call(current_hook))
+          { 'PROFILE_CODE' => 'patient-1', 'FIRST_NAME' => 'Ivan', 'LAST_NAME' => 'Petrov' }
+        end
+        allow(local_client).to receive(:search_patients_by_codes).and_return([])
+
+        expect { described_class.new(hook: current_hook, client: local_client).perform }
+          .to raise_error(Integrations::Medelement::ReceptionsDeltaService::IntegrationChangedError)
+        expect(current_hook.account.scheduling_appointments.count).to eq(0)
+        expect(Integrations::Medelement::DeltaSeenReception.where(hook: current_hook).count).to eq(0)
+        expect(cursor.reload.value.to_i).to eq(orig_value.to_i)
+        expect(cursor.last_success_at.to_i).to eq(orig_success.to_i)
+      end
     end
   end
 end

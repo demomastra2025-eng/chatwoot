@@ -3,6 +3,15 @@ class Crm::Deals::StageTransition
   MAX_LOCK_ATTEMPTS = 5
   StageLockMismatch = Class.new(StandardError)
 
+  def self.with_contact_link_lock(account, contact_id)
+    ApplicationRecord.transaction do
+      conn = ActiveRecord::Base.connection
+      key = Digest::SHA256.digest("crm-contact-link:#{account.id}:#{contact_id}").unpack1('q>')
+      conn.execute("SELECT pg_advisory_xact_lock(#{conn.quote(key)})")
+      yield
+    end
+  end
+
   def self.lock_stages!(account, *stage_ids)
     ids = stage_ids.flatten.compact.uniq.sort
     ids.empty? ? [] : account.crm_stages.where(id: ids).order(:id).lock.pluck(:id)

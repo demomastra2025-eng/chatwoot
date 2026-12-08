@@ -11,7 +11,8 @@ class Api::V1::Accounts::Integrations::HooksController < Api::V1::Accounts::Base
   end
 
   def update
-    @hook.update!(normalized_params.slice(:status, :settings, :access_token))
+    attrs = normalized_params.slice(:status, :settings, :access_token)
+    @hook = @hook.medelement? ? Integrations::Medelement::HookRuntimeLock.update_hook!(@hook, attrs) : @hook.tap { |h| h.update!(attrs) }
   end
 
   def process_event

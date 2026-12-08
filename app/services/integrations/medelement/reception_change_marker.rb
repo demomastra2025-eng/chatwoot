@@ -13,6 +13,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     end
 
     def provider_version(reception) = raw_code(reception.to_h.stringify_keys, *UPDATE_VERSION_KEYS)
+    def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
 
     private
@@ -28,10 +29,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     def raw_code(raw, *keys) = keys.filter_map { |key| raw[key].to_s.strip.presence }.first
     def removed?(value) = value == true || value.to_s.strip.casecmp('true').zero? || value.to_i == 1
     def normalize_time(value, zone) = (parsed = parse_time(value, zone)) ? parsed.utc.iso8601 : value.to_s.strip.presence
-
-    def resolve_time_zone(zone)
-      (zone.present? && ActiveSupport::TimeZone[zone]) || ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
-    end
+    def resolve_time_zone(zone) = (zone.present? && ActiveSupport::TimeZone[zone]) || ActiveSupport::TimeZone[Scheduling::Constants::DEFAULT_TIMEZONE]
 
     def normalize_flag(value)
       return nil if (text = value.to_s.strip).empty?
@@ -53,8 +51,7 @@ class Integrations::Medelement::ReceptionChangeMarker
       return value if value.respond_to?(:utc)
       return nil if (text = value.to_s.strip).empty?
 
-      m = text.match(DOT_TIME_PATTERN)
-      m ? zone.local(m[3].to_i, m[2].to_i, m[1].to_i, m[4].to_i, m[5].to_i, m[6].to_i) : zone.parse(text)
+      (m = text.match(DOT_TIME_PATTERN)) ? zone.local(m[3].to_i, m[2].to_i, m[1].to_i, m[4].to_i, m[5].to_i, m[6].to_i) : zone.parse(text)
     rescue ArgumentError
       nil
     end
