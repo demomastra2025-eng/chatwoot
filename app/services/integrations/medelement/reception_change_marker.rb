@@ -15,7 +15,22 @@ class Integrations::Medelement::ReceptionChangeMarker
 
     def provider_version(reception) = raw_code(reception.to_h.stringify_keys, *UPDATE_VERSION_KEYS)
     def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
-    def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
+    def provider_updated_at(reception, time_zone: nil) = version_time(provider_version(reception), time_zone: time_zone)
+
+    def latest_version(entries, time_zone:)
+      versions = entries.filter_map { |entry| provider_version(entry) }
+      zone = resolve_time_zone(time_zone)
+      latest = versions.filter_map { |version| parse_time(version, zone) }.max
+      return versions.max unless latest
+
+      latest.utc.iso8601(latest.nsec.zero? ? 0 : 9)
+    end
+
+    def stale_version?(detail, version, time_zone:)
+      return false unless (expected_at = version_time(version, time_zone: time_zone))
+
+      (detail_at = provider_updated_at(detail, time_zone: time_zone)) && detail_at < expected_at
+    end
 
     def for_list_entry(entry, time_zone:)
       return 'removed' if entry['REMOVED'].to_i == 1
@@ -31,6 +46,8 @@ class Integrations::Medelement::ReceptionChangeMarker
     end
 
     private
+
+    def version_time(version, time_zone:) = parse_time(version, resolve_time_zone(time_zone))
 
     def canonical_payload(raw, zone)
       { 'ACTIVE' => normalize_flag(raw['ACTIVE']), 'ENDTIME' => normalize_time(raw['ENDTIME'], zone),

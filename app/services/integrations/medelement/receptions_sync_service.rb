@@ -88,15 +88,22 @@ class Integrations::Medelement::ReceptionsSyncService
     finalize_sync_result(sync_result)
   end
 
-  # A reported delta code does not authorize absence reconciliation for any other reception. The single-reception detail has
-  # no cabinet (the list has), so a cabinet that the update list reported for the code can be passed in; it is used only for a
-  # reception that is new to OneLink.
+  # Apply only the reported reception. Use the list cabinet only for a reception new to OneLink.
   def import_reported_reception!(detail, entry_cabinet_code: nil, snapshot_version: nil)
-    import_delta_reception!(detail, entry_cabinet_code, snapshot_version)
+    external_ref = importer.external_ref_for(detail.fetch('RECEPTION_CODE').to_s)
+    appointment = account.scheduling_appointments.find_by(external_ref: external_ref)
+    snapshot_version ||= { exists: appointment.present?, updated_at: appointment&.updated_at }
+    if detail['REMOVED'].to_i == 1
+      return with_delta_reception_write { reconcile_reported_removal(appointment, snapshot_version: snapshot_version[:updated_at]) }
+    end
+
+    resource, cabinet_code = delta_scope!(detail, appointment, entry_cabinet_code)
+    reception = delta_reception(detail, cabinet_code)
+    @appointment_snapshot_versions = snapshot_version[:exists] ? { external_ref => snapshot_version[:updated_at] } : {}
+    apply_delta_reception!(reception, resource)
   end
 
-  # The status apply_reported_status! would give the appointment of this reception, from the importer's own status mapping
-  # and without saving anything. :absent when OneLink has no such appointment.
+  # Preview the importer's status without saving. Return :absent when OneLink has no appointment.
   def preview_reported_status(detail)
     appointment = reported_appointment(detail)
     return :absent unless appointment
@@ -118,8 +125,7 @@ class Integrations::Medelement::ReceptionsSyncService
     importer.apply_provider_status!(appointment, status_reception(detail), starts_at: reported_starts_at(detail), only_from: only_from)
   end
 
-  # Whether the specialist of the detail is one of OneLink's. Only worth reporting for an appointment OneLink already has:
-  # applying its status does not depend on it.
+  # Report specialist mapping separately from status updates for appointments OneLink already has.
   def specialist_mapped?(detail)
     @mapped_specialist_codes ||= medelement_resource_map.keys.to_set
     @mapped_specialist_codes.include?(self.class.specialist_code(detail))
@@ -129,38 +135,24 @@ class Integrations::Medelement::ReceptionsSyncService
 
   attr_reader :account, :client, :configuration, :conflict_tracker, :importer, :appointment_snapshot_versions, :window_mode
 
-  def import_delta_reception!(detail, entry_cabinet_code, snapshot_version)
-    external_ref = importer.external_ref_for(detail.fetch('RECEPTION_CODE').to_s)
-    appointment = account.scheduling_appointments.find_by(external_ref: external_ref)
-    snapshot_version ||= { exists: appointment.present?, updated_at: appointment&.updated_at }
-    return apply_delta_removal!(appointment, snapshot_version[:updated_at]) if detail['REMOVED'].to_i == 1
-
-    resource, cabinet_code = delta_scope!(detail, appointment, entry_cabinet_code)
-    reception = delta_reception(detail, cabinet_code)
-    @appointment_snapshot_versions = snapshot_version[:exists] ? { external_ref => snapshot_version[:updated_at] } : {}
-    apply_delta_reception!(reception, resource)
-  end
-
-  def apply_delta_removal!(appointment, snapshot_version)
-    with_delta_write_guard { with_reception_write { reconcile_reported_removal(appointment, snapshot_version: snapshot_version) } }
-  end
-
   def apply_delta_reception!(reception, resource)
     attempts = 0
     loop do
       prefetched = prefetch_delta_patients(reception, force_fetch: attempts.positive?)
-      return with_delta_write_guard do
-        with_reception_write do
-          contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched: prefetched, forbid_http: true)
-          sync_reception(reception, resource, contacts)
-        end
+      return with_delta_reception_write do
+        contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched: prefetched, forbid_http: true)
+        sync_reception(reception, resource, contacts)
       end
     rescue Integrations::Medelement::ContactResolverService::PrefetchMissError
       raise if (attempts += 1) >= 2
     end
   end
 
-  def with_delta_write_guard(&) = @write_guard ? @write_guard.synchronize(&) : yield
+  def with_delta_reception_write(&)
+    return with_reception_write(&) unless @write_guard
+
+    @write_guard.synchronize { with_reception_write(&) }
+  end
 
   def prefetch_delta_patients(reception, force_fetch: false)
     return {} unless configuration.sync_patients? && (code = reception['PATIENT_CODE'].to_s.presence)
@@ -168,16 +160,13 @@ class Integrations::Medelement::ReceptionsSyncService
     build_patients_sync_service.prefetch_patient_bundle(code, force_fetch: force_fetch || conflict_refresh_patient_codes([reception]).include?(code))
   end
 
-  def with_reception_write(&)
-    Integrations::Medelement::ReceptionWriteLock.with_account(account_id: account.id, &)
-  end
+  def with_reception_write(&) = Integrations::Medelement::ReceptionWriteLock.with_account(account_id: account.id, &)
 
   def reconcile_reported_removal(appointment, snapshot_version: appointment&.updated_at)
     return :absent unless appointment
 
-    Integrations::Medelement::MissingAppointmentReconciler.new(
-      appointment: appointment, snapshot_version: snapshot_version, provider_removal_confirmed: true
-    ).perform
+    Integrations::Medelement::MissingAppointmentReconciler
+      .new(appointment: appointment, snapshot_version: snapshot_version, provider_removal_confirmed: true).perform
   end
 
   # An existing reception keeps its stored cabinet even when the specialist changes.
@@ -194,9 +183,7 @@ class Integrations::Medelement::ReceptionsSyncService
   end
 
   # What the importer reads to give a status: the detail alone, and marked as such so that what it does not say stays.
-  def status_reception(detail)
-    detail.merge(Integrations::Medelement::AppointmentImporterService::DETAIL_ONLY_KEY => true)
-  end
+  def status_reception(detail) = detail.merge(Integrations::Medelement::AppointmentImporterService::DETAIL_ONLY_KEY => true)
 
   def reported_starts_at(detail)
     parse_time(detail['STARTTIME'])
@@ -300,9 +287,7 @@ class Integrations::Medelement::ReceptionsSyncService
     enriched_reception(reception, detail, fingerprint)
   end
 
-  def deferred_reception(reception, fingerprint)
-    reception.merge(DETAIL_STATE_KEY => 'deferred', '_MEDELEMENT_LIST_FINGERPRINT' => fingerprint)
-  end
+  def deferred_reception(reception, fingerprint) = reception.merge(DETAIL_STATE_KEY => 'deferred', '_MEDELEMENT_LIST_FINGERPRINT' => fingerprint)
 
   def enriched_reception(reception, detail, fingerprint)
     reception.merge(detail).merge(
@@ -318,9 +303,7 @@ class Integrations::Medelement::ReceptionsSyncService
     account.scheduling_appointments.where(external_ref: external_refs).index_by(&:external_ref)
   end
 
-  def appointments_by_external_ref_cache
-    @appointments_by_external_ref || {}
-  end
+  def appointments_by_external_ref_cache = @appointments_by_external_ref || {}
 
   def detail_priority(reception)
     return 4 if reception['REMOVED'].to_i == 1
@@ -363,9 +346,7 @@ class Integrations::Medelement::ReceptionsSyncService
     Digest::SHA256.hexdigest(payload.sort.to_h.to_json)
   end
 
-  def detail_budget_remaining
-    @detail_budget_remaining.to_i
-  end
+  def detail_budget_remaining = @detail_budget_remaining.to_i
 
   def validate_reception_detail!(detail, listed_reception)
     valid = detail.is_a?(Hash) &&
@@ -383,9 +364,7 @@ class Integrations::Medelement::ReceptionsSyncService
     raise IncompleteSnapshotError, "Medelement reception detail scope is invalid for account=#{account.id}: #{e.message}"
   end
 
-  def detail_patient_code(detail)
-    (detail['PROFILE_CODE'] || detail['PATIENT_CODE']).to_s
-  end
+  def detail_patient_code(detail) = (detail['PROFILE_CODE'] || detail['PATIENT_CODE']).to_s
 
   def fetch_receptions_for_pair(specialist_code:, company_cabinet_code:, from:, to:)
     Integrations::Medelement::DbConnection.release_idle!
@@ -428,9 +407,7 @@ class Integrations::Medelement::ReceptionsSyncService
       .select(:appointment_id)
   end
 
-  def parse_time(value)
-    ActiveSupport::TimeZone[configuration.time_zone].parse(value.to_s)
-  end
+  def parse_time(value) = ActiveSupport::TimeZone[configuration.time_zone].parse(value.to_s)
 
   def range_end
     @range_end ||= begin
@@ -609,9 +586,7 @@ class Integrations::Medelement::ReceptionsSyncService
     }
   end
 
-  def skipped_pair_count
-    @skipped_pair_count.to_i
-  end
+  def skipped_pair_count = @skipped_pair_count.to_i
 
   def split_fetch_receptions_for_pair(specialist_code:, company_cabinet_code:, from:, to:)
     midpoint = from + ((to - from) / 2)
@@ -707,9 +682,7 @@ class Integrations::Medelement::ReceptionsSyncService
     end
   end
 
-  def external_ref_for(reception)
-    importer.external_ref_for(reception['RECEPTION_CODE'].to_s)
-  end
+  def external_ref_for(reception) = importer.external_ref_for(reception['RECEPTION_CODE'].to_s)
 
   def import_context_for(reception)
     starts_at = parse_time(reception['STARTTIME'])
@@ -776,9 +749,7 @@ class Integrations::Medelement::ReceptionsSyncService
     )
   end
 
-  def reception_entity_key(reception)
-    reception['RECEPTION_CODE'].presence || [reception['specialistCode'], reception['STARTTIME']].join(':')
-  end
+  def reception_entity_key(reception) = reception['RECEPTION_CODE'].presence || [reception['specialistCode'], reception['STARTTIME']].join(':')
 
   def reception_time_epoch(value)
     parse_time(value)&.to_i
@@ -854,9 +825,7 @@ class Integrations::Medelement::ReceptionsSyncService
     end.first(MAX_CONFLICT_PATIENT_REFRESHES_PER_RUN)
   end
 
-  def active_snapshot_patient_codes(snapshot)
-    snapshot.filter_map { |item| item['PATIENT_CODE'].to_s.presence if item['REMOVED'].to_i != 1 }.uniq
-  end
+  def active_snapshot_patient_codes(snapshot) = snapshot.filter_map { |item| item['PATIENT_CODE'].to_s.presence if item['REMOVED'].to_i != 1 }.uniq
 
   def open_phone_conflict_patient_codes(codes)
     digest_to_code = codes.index_by { |code| Integrations::Medelement::ErrorSanitizer.digest(code) }

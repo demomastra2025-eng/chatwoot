@@ -411,6 +411,30 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       expect(client).to have_received(:get_reception).exactly(3).times
     end
 
+    it 'keeps distinct opaque list versions even when the rejected card is unchanged', :aggregate_failures do
+      code = 'opaque-version'
+      entry = { 'RECEPTION_CODE' => code }
+      allow(client).to receive(:receptions_by_update_date).and_return(
+        [entry.merge('UPDATE_DATE' => 'revision-first')], [entry.merge('UPDATE_DATE' => 'revision-second')], []
+      )
+      refuse(code, Integrations::Medelement::ReceptionsSyncService::InvalidReceptionError.new('transient'))
+
+      freeze_time do
+        expect(service.perform).to include(skipped: 1, complete: true)
+        first = JSON.parse(latest_marker(code).delete_prefix('retry:'))
+        expect(first).to include('at' => Time.current.to_i, 'v' => 'revision-first')
+
+        travel 10.minutes
+        expect(service.perform).to include(skipped: 1, complete: true)
+        second = JSON.parse(latest_marker(code).delete_prefix('retry:'))
+        expect(second).to include('at' => Time.current.to_i, 'v' => 'revision-second', 'm' => first.fetch('m'))
+
+        travel 10.minutes
+        expect(service.perform).to include(skipped: 1, complete: true)
+        expect(JSON.parse(latest_marker(code).delete_prefix('retry:'))).to eq(second)
+      end
+    end
+
     it 'keeps retries beyond the per-poll limit and gives older attempts priority' do
       stub_const("#{described_class}::MAX_CHANGED", 2)
       codes = %w[retry-a retry-b retry-c]
@@ -644,6 +668,137 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(travel_to(new_error_at + 14.minutes) { service.perform }).to include(changed_codes: 1, applied: 1, complete: true)
         expect(appointment.reload.status).to eq('no_show')
         expect(client).to have_received(:get_reception).exactly(4).times
+      end
+    end
+
+    describe 'retry windows for update-list versions', :provider_retry_windows do
+      let(:zone) { ActiveSupport::TimeZone[configuration.time_zone] }
+      let(:start) { zone.parse('2026-10-07 10:00') }
+      let(:code) { 'rx-versioned-retry' }
+      let(:scheduled) do
+        detail_for(code).merge('SPECIALIST_CODE' => 'doctor-2', 'COMPANY_CABINET_CODE' => 'cabinet-2', 'ACTIVE' => 1,
+                               'UPDATE_DATE' => (start - 30.seconds).iso8601)
+      end
+      let(:invalid_scheduled) { invalid_interval(scheduled) }
+      let(:appointment) { account.scheduling_appointments.find_by!(external_ref: "medelement:reception:#{code}") }
+      let(:provider) { { list_rows: [], details: {}, lower_bounds: [], card_reads: [] } }
+
+      before do
+        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+        allow(Integrations::Medelement::RequestRateLimiter).to receive(:new)
+          .and_return(instance_double(Integrations::Medelement::RequestRateLimiter, wait!: nil))
+        base_url = Integrations::Medelement::Client::BASE_URL
+        stub_request(:get, %r{#{Regexp.escape(base_url)}/v1/doctor/receptions/by_update_date\?}).to_return do |request|
+          lower_bound = URI.decode_www_form(request.uri.query).to_h.fetch('update_date_from')
+          provider[:lower_bounds] << lower_bound
+          since = zone.strptime(lower_bound, '%d.%m.%Y %H:%M')
+          json_response(provider[:list_rows].select { |row| zone.iso8601(row.fetch('UPDATE_DATE')) >= since })
+        end
+        stub_request(:get, %r{#{Regexp.escape(base_url)}/v2/doctor/reception/[^/]+\z}).to_return do |request|
+          reception_code = request.uri.path.split('/').last
+          provider[:card_reads] << reception_code
+          json_response(provider[:details].fetch(reception_code))
+        end
+      end
+
+      def json_response(payload)
+        { status: 200, body: payload.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+
+      def version_poll(at, listed, cards = listed)
+        provider[:list_rows] = listed
+        provider[:details] = cards.index_by { |row| row.fetch('RECEPTION_CODE') }
+        travel_to(at) { described_class.new(hook: hook).perform }
+      end
+
+      def invalid_interval(detail) = detail.merge('ENDTIME' => detail.fetch('STARTTIME'))
+      def retry_data = JSON.parse(latest_marker(code).delete_prefix('retry:'))
+
+      def start_scheduled_retry
+        prior = scheduled.merge('UPDATE_DATE' => (start - 90.seconds).iso8601)
+        version_poll(start - 1.minute, [prior])
+        expect(version_poll(start, [scheduled], [invalid_scheduled])).to include(skipped: 1, complete: true)
+        expect(retry_data.fetch('at')).to eq(start.to_i)
+      end
+
+      %i[invalid valid still_stale].each do |old_card|
+        it "recovers a no-show when its earlier detail is #{old_card} (H1)", :aggregate_failures do
+          if old_card == :valid
+            expect(version_poll(start, [scheduled])).to include(applied: 1, complete: true)
+          else
+            start_scheduled_retry
+          end
+          previous = old_card == :valid ? scheduled : invalid_scheduled
+          update_at = start + 110.minutes + 30.seconds
+          no_show = scheduled.merge('VISIT_STATUS_NAME' => 'Не явился', 'UPDATE_DATE' => update_at.iso8601)
+          retry_at = start + 115.minutes
+          listed = old_card == :still_stale ? [no_show, scheduled] : [no_show]
+
+          expect(version_poll(retry_at, listed, [previous])).to include(applied: 0, skipped: 1, complete: true)
+          expected_retry = { 'at' => retry_at.to_i, 'v' => update_at.utc.iso8601 }
+          expect(retry_data).to include(expected_retry)
+          expect(appointment.reload.status).to eq('scheduled')
+
+          if old_card == :still_stale
+            expect(version_poll(start + 2.hours, [], [previous])).to include(applied: 0, skipped: 1, complete: true)
+            expect(retry_data).to include(expected_retry)
+          end
+
+          expect { expect(version_poll(start + 130.minutes, [no_show], [no_show])).to include(changed_codes: 1, applied: 1, complete: true) }
+            .to change(provider[:card_reads], :size).by(1)
+          expect(provider[:lower_bounds].last).to end_with(old_card == :still_stale ? '11:57' : '11:52')
+          expect(appointment.reload.status).to eq('no_show')
+        end
+      end
+
+      it 'recovers the R12 no-show after its own invalid detail and an expired earlier retry (H1)', :aggregate_failures do
+        start_scheduled_retry
+        update_at = start + 116.minutes + 30.seconds
+        no_show = scheduled.merge('VISIT_STATUS_NAME' => 'Не явился', 'UPDATE_DATE' => update_at.iso8601)
+        expect(version_poll(start + 121.minutes, [no_show], [invalid_interval(no_show)])).to include(skipped: 1, complete: true)
+        expect(retry_data).to include('at' => (start + 121.minutes).to_i, 'v' => update_at.utc.iso8601)
+
+        expect { expect(version_poll(start + 135.minutes, [no_show], [no_show])).to include(changed_codes: 1, applied: 1, complete: true) }
+          .to change(provider[:card_reads], :size).by(1)
+        expect(provider[:lower_bounds].last).to end_with('11:58')
+        expect(appointment.reload.status).to eq('no_show')
+      end
+
+      it 'keeps the original retry window for a replay after two capped polls (M3)', :aggregate_failures do
+        cron = Integrations::Medelement::CronScheduleService
+        allow(cron).to receive(:cron_enabled?).and_return(true)
+        backoff = Integrations::Medelement::SyncCursor.create!(
+          hook: hook, name: Integrations::Medelement::Configuration::FULL_SWEEP_BACKOFF_CURSOR_NAME, current_interval_seconds: 900
+        )
+        scheduler = cron.new(hook: hook)
+        scheduler.sync!
+        schedule_name = "#{cron.job_name_for(hook.id)}_realtime"
+        expected_cron = configuration.receptions_sync_cron_expression
+        start_scheduled_retry
+        cursor = Integrations::Medelement::SyncCursor.find_by!(hook: hook, name: 'receptions_delta')
+        [119, 120].each do |minutes|
+          polled_at = start + minutes.minutes
+          wave = Array.new(201) do |index|
+            { 'RECEPTION_CODE' => "removed-#{minutes}-#{index}", 'COMPANY_CODE' => configuration.organization_id,
+              'REMOVED' => 1, 'UPDATE_DATE' => (polled_at - 30.seconds).iso8601 }
+          end
+          expect { expect(version_poll(polled_at, wave + [scheduled], wave)).to include(applied: 200, complete: false) }
+            .to change(provider[:card_reads], :size).by(200)
+          expect(cursor.reload.value).to eq(start)
+          expect(provider[:lower_bounds].last).to end_with('09:57')
+          expect(backoff.reload.current_interval_seconds).to eq(900)
+          expect(Sidekiq::Cron::Job.find(schedule_name).cron).to eq(expected_cron)
+        end
+        expect(version_poll(start + 121.minutes, [scheduled], [invalid_scheduled])).to include(skipped: 1, complete: true)
+        expect(provider[:lower_bounds].last).to end_with('09:57')
+        expect(retry_data).to include('at' => start.to_i, 'v' => zone.iso8601(scheduled.fetch('UPDATE_DATE')).utc.iso8601)
+
+        expect { expect(version_poll(start + 136.minutes, [scheduled], [invalid_scheduled])).to include(changed_codes: 0, complete: true) }
+          .not_to change(provider[:card_reads], :size)
+        expect(provider[:lower_bounds].last).to end_with('11:58')
+      ensure
+        scheduler&.destroy!
       end
     end
 

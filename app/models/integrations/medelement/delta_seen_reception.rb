@@ -26,12 +26,20 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
 
   def self.scope_marker(specialist, cabinets, snapshot, marker) = "#{OUT_OF_SCOPE_PREFIX}#{[specialist, cabinets, snapshot, marker].to_json}"
 
-  def self.retry_marker(hook_id, code, cabinets, marker:)
+  def self.retry_marker(hook_id, code, cabinets, marker:, version: nil)
     previous = latest_for(hook_id, code)&.change_marker.to_s
     retry_data = decode(previous) if previous.start_with?(RETRY_PREFIX)
-    first_at = retry_data['at'] if retry_data && retry_data['at'].to_i >= PENDING_RETRY_TTL.ago.to_i && retry_data['m'].in?([nil, marker])
+    first_at = retry_data['at'] if retry_data && same_retry_event?(retry_data, version, marker)
     payload = { 'at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker }
+    payload['v'] = version if version.present?
     "#{RETRY_PREFIX}#{payload.to_json}"
+  end
+
+  def self.same_retry_event?(retry_data, version, marker)
+    return retry_data['v'] == version if retry_data['v'].present? && version.present?
+    return retry_data['m'] == marker if retry_data['m'].present?
+
+    retry_data['at'].to_i >= PENDING_RETRY_TTL.ago.to_i
   end
 
   def self.record!(hook:, reception_code:, change_marker:)
@@ -49,5 +57,5 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
   rescue JSON::ParserError
     nil
   end
-  private_class_method :decode
+  private_class_method :decode, :same_retry_event?
 end
