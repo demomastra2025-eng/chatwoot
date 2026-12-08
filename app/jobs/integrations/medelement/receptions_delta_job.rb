@@ -100,8 +100,7 @@ class Integrations::Medelement::ReceptionsDeltaJob < ApplicationJob
   def next_scheduled_key(hook_id) = "MEDELEMENT_RECEPTIONS_DELTA_SCHEDULED::#{hook_id}"
 
   def claim_next_scheduled_lease(hook_id, interval)
-    ttl = [interval.to_i + 15, NEXT_SCHEDULED_TTL].max
-    Redis::Alfred.set(next_scheduled_key(hook_id), '1', nx: true, ex: ttl)
+    Redis::Alfred.set(next_scheduled_key(hook_id), '1', nx: true, ex: [interval.to_i + 15, NEXT_SCHEDULED_TTL].max)
   rescue StandardError
     true
   end

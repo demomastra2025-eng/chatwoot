@@ -18,21 +18,21 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
     latest = where(hook_id: hook_id, processed_at: cutoff..).select('DISTINCT ON (reception_code) reception_code, change_marker, processed_at')
                                                             .order(:reception_code, processed_at: :desc, id: :desc)
     # Filter after selecting the latest row so an applied marker supersedes a refusal or retry.
-    from(latest, table_name).where(SERVICE_MARKER_SQL, RETRY_PREFIX, OUT_OF_SCOPE_PREFIX)
-                            .order(:processed_at, :reception_code).pluck(:reception_code, :change_marker)
-                            .to_h.transform_values { |marker| decode(marker) }.compact
+    from(latest, table_name).where(SERVICE_MARKER_SQL, RETRY_PREFIX, OUT_OF_SCOPE_PREFIX).order(:processed_at, :reception_code)
+                            .pluck(:reception_code, :change_marker).to_h.transform_values { |marker| decode(marker) }.compact
                             .reject { |_, data| data.is_a?(Hash) && data['at'].to_i < cutoff.to_i }
   end
 
   def self.scope_marker(specialist, cabinets, snapshot, marker) = "#{OUT_OF_SCOPE_PREFIX}#{[specialist, cabinets, snapshot, marker].to_json}"
 
   def self.retry_marker(hook_id, code, cabinets, marker:, **expectation)
-    version, stale = expectation.values_at(:version, :stale)
+    version, stale, expected = expectation.values_at(:version, :stale, :expected)
     previous = latest_for(hook_id, code)&.change_marker.to_s
-    retry_data = decode(previous) if previous.start_with?(RETRY_PREFIX)
-    first_at, stored_version = retry_data.values_at('at', 'v') if retry_data && same_retry_event?(retry_data, version, marker, stale: stale)
-    payload = { 'at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker, 'v' => version.presence || stored_version }.compact
-    "#{RETRY_PREFIX}#{payload.to_json}"
+    retry_data = previous.start_with?(RETRY_PREFIX) ? decode(previous).to_h : {}
+    first_at, stored_version, stored_expected = retry_data.values_at('at', 'v', 'e') if same_retry_event?(retry_data, version, marker, stale: stale)
+    payload = { 'at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker,
+                'v' => version.presence || stored_version, 'e' => ([expected, stored_expected].compact_blank.first if stale) }
+    "#{RETRY_PREFIX}#{payload.compact.to_json}"
   end
 
   def self.same_retry_event?(retry_data, version, marker, stale:)
@@ -52,8 +52,7 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
 
   def self.decode(marker)
     value = JSON.parse(marker.split(':', 2).last)
-    type = marker.start_with?(RETRY_PREFIX) ? Hash : Array
-    value if value.is_a?(type)
+    value if value.is_a?(marker.start_with?(RETRY_PREFIX) ? Hash : Array)
   rescue JSON::ParserError
     nil
   end

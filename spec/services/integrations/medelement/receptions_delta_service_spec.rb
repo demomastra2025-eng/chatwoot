@@ -915,6 +915,115 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         end
       end
 
+      %i[applied intermediate undated].each do |card_kind|
+        it "uses provider time to compare a newly dated list with the #{card_kind} card (R16 H1)", :aggregate_failures, :mini_r17 do
+          old_card = scheduled.merge('UPDATE_DATE' => (start + 112.minutes + 15.seconds).iso8601)
+          intermediate = old_card.merge('ENDTIME' => '2026-10-07 10:30:00', 'UPDATE_DATE' => (start + 112.minutes + 30.seconds).iso8601)
+          update_at = start + 112.minutes + 45.seconds
+          no_show = no_show_at(update_at)
+          retry_at = start + 115.minutes
+          opaque_version = "unconfirmed:#{retry_at.to_i}"
+          expect(version_poll(start + 113.minutes, [old_card])).to include(applied: 1)
+          expect(version_poll(retry_at, [no_show.except('UPDATE_DATE')], [old_card])).to include(applied: 0, skipped: 1)
+          expect(retry_data.fetch('v')).to eq(opaque_version)
+
+          card = { applied: old_card, intermediate: intermediate, undated: old_card.except('UPDATE_DATE') }.fetch(card_kind)
+          expect(version_poll(retry_at + 1.minute, [no_show], [card])).to include(applied: 0, skipped: 1)
+          version = card_kind == :undated ? opaque_version : update_at.utc.iso8601
+          expect(retry_data.fetch('v')).to eq(version)
+
+          expect(version_poll(start + 2.hours, [], [intermediate])).to include(applied: 0, skipped: 1)
+          expect(retry_data.fetch('v')).to eq(version)
+          expect(appointment.reload).to have_attributes(status: 'scheduled', ends_at: start + 20.minutes)
+
+          expect(version_poll(start + 130.minutes, [], [no_show])).to include(applied: 1, complete: true)
+          expect(appointment.reload.status).to eq('no_show')
+        end
+      end
+
+      describe 'pending conflicts from incomplete list rows', :mini_r17 do
+        def retry_at = start + 115.minutes
+        def stale_card = scheduled.merge('ENDTIME' => '2026-10-07 10:35:00', 'UPDATE_DATE' => (start + 85.minutes).iso8601)
+        def no_show = no_show_at(start + 110.minutes + 30.seconds)
+        def expected_status = { 'PROVIDER_STATUS' => 'no_show' }
+
+        before { version_poll(start, [scheduled]) }
+
+        [nil, 'unparseable_update_date'].each do |date|
+          it "waits for the saved outcome after the list with #{date || 'no date'} goes empty (R16 H2)", :aggregate_failures do
+            row = no_show.slice('RECEPTION_CODE', 'VISIT_STATUS_NAME').merge('UPDATE_DATE' => date)
+            expect(version_poll(retry_at, [row], [stale_card])).to include(applied: 0, skipped: 1)
+            saved = { 'at' => retry_at.to_i, 'v' => date || "unconfirmed:#{retry_at.to_i}", 'e' => expected_status }
+            expect(retry_data).to include(saved)
+
+            expect(version_poll(start + 2.hours, [], [stale_card])).to include(applied: 0, skipped: 1)
+            expect(retry_data).to include(saved)
+            expect(appointment.reload).to have_attributes(status: 'scheduled', ends_at: start + 20.minutes)
+
+            expect { expect(version_poll(start + 130.minutes, [], [no_show])).to include(applied: 1, complete: true) }
+              .to change(provider[:card_reads], :size).by(1)
+            expect(appointment.reload.status).to eq('no_show')
+          end
+
+          it "expires the same #{date || 'undated'} conflict across different stale cards (R16 H2)", :aggregate_failures do
+            row = no_show.except('ENDTIME').merge('UPDATE_DATE' => date)
+            expect(version_poll(retry_at, [row], [stale_card])).to include(applied: 0, skipped: 1)
+            saved = retry_data.slice('at', 'v', 'e')
+            expect(saved).to include('at' => retry_at.to_i, 'e' => expected_status)
+
+            [stale_card, stale_card.merge('ENDTIME' => '2026-10-07 10:40:00')].each_with_index do |card, index|
+              expect(version_poll(start + 2.hours + (index * 5).minutes, [], [card])).to include(applied: 0, skipped: 1)
+              expect(retry_data).to include(saved)
+            end
+
+            expect { expect(version_poll(retry_at + 121.minutes, [])).to include(changed_codes: 0, complete: true) }
+              .not_to change(provider[:card_reads], :size)
+            expect(appointment.reload.status).to eq('scheduled')
+          end
+
+          it "keeps a no-show with #{date || 'no date'} beside an older dated row (R16 H3)", :aggregate_failures do
+            row = no_show.merge('UPDATE_DATE' => date)
+            expect(version_poll(retry_at, [stale_card, row], [stale_card])).to include(applied: 0, skipped: 1)
+            saved = { 'at' => retry_at.to_i, 'v' => (start + 85.minutes).utc.iso8601, 'e' => expected_status }
+            expect(retry_data).to include(saved)
+
+            expect(version_poll(start + 2.hours, [], [stale_card])).to include(applied: 0, skipped: 1)
+            expect(retry_data).to include(saved)
+            expect(appointment.reload).to have_attributes(status: 'scheduled', ends_at: start + 20.minutes)
+
+            fresh_card = date ? no_show.except('UPDATE_DATE') : no_show
+            expect(version_poll(start + 130.minutes, [], [fresh_card])).to include(applied: 1, complete: true)
+            expect(appointment.reload.status).to eq('no_show')
+          end
+        end
+
+        it 'supersedes a saved outcome only when the card changed after the retry started (R16 H2)', :aggregate_failures do
+          row = no_show.except('UPDATE_DATE', 'ENDTIME')
+          expect(version_poll(retry_at, [row], [stale_card])).to include(applied: 0, skipped: 1)
+          expect(retry_data).to include('e' => expected_status)
+
+          completed = stale_card.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => retry_at.iso8601)
+          expect(version_poll(start + 2.hours, [], [completed])).to include(applied: 0, skipped: 1)
+          expect(retry_data).to include('at' => retry_at.to_i, 'e' => expected_status)
+
+          newer = completed.merge('UPDATE_DATE' => (retry_at + 3.minutes).iso8601)
+          expect(version_poll(start + 130.minutes, [], [newer])).to include(applied: 1, complete: true)
+          expect(appointment.reload.status).to eq('completed')
+        end
+
+        it 'keeps an undated removal beside an older dated row (R16 H3)', :aggregate_failures do
+          removal = stale_card.except('UPDATE_DATE').merge('REMOVED' => 1)
+          expect(version_poll(retry_at, [stale_card, removal], [stale_card])).to include(applied: 0, skipped: 1)
+          expect(retry_data).to include('e' => { 'REMOVED' => '1' })
+
+          expect(version_poll(start + 2.hours, [], [stale_card])).to include(applied: 0, skipped: 1)
+          expect(appointment.reload.status).to eq('scheduled')
+
+          expect(version_poll(start + 130.minutes, [], [removal])).to include(applied: 1, complete: true)
+          expect(appointment.reload.status).to eq('cancelled')
+        end
+      end
+
       it 'keeps retrying when the undated list reports a no-show and only the end time changed on the card (R15 H2)', :aggregate_failures do
         expect(version_poll(start, [scheduled])).to include(applied: 1)
         shifted_card = scheduled.merge('ENDTIME' => '2026-10-07 10:30:00', 'UPDATE_DATE' => (start + 85.minutes).iso8601)
@@ -922,7 +1031,8 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         retry_at = start + 115.minutes
 
         expect(version_poll(retry_at, [no_show.except('UPDATE_DATE')], [shifted_card])).to include(applied: 0, skipped: 1, complete: true)
-        expect(retry_data).to include('at' => retry_at.to_i, 'v' => "unconfirmed:#{retry_at.to_i}")
+        expect(retry_data).to include('at' => retry_at.to_i, 'v' => "unconfirmed:#{retry_at.to_i}",
+                                      'e' => { 'PROVIDER_STATUS' => 'no_show', 'ENDTIME' => (start + 20.minutes).utc.iso8601 })
         expect(appointment.reload).to have_attributes(status: 'scheduled', ends_at: start + 20.minutes)
 
         expect { expect(version_poll(start + 130.minutes, [], [no_show])).to include(applied: 1, complete: true) }
@@ -930,7 +1040,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(appointment.reload.status).to eq('no_show')
       end
 
-      it 'accepts a fresh dated no-show in a list mixed with older, undated and corrupt rows (R15 H2)', :aggregate_failures do
+      it 'accepts a fresh dated no-show in a list mixed with older, undated and corrupt rows (R15 H2)', :aggregate_failures, :mini_r17 do
         expect(version_poll(start, [scheduled])).to include(applied: 1)
         no_show = no_show_at(start + 110.minutes + 30.seconds)
         rows = [scheduled.merge('UPDATE_DATE' => (start + 100.minutes).iso8601), no_show,

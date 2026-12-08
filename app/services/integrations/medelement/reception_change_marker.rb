@@ -16,6 +16,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     def provider_version(reception) = raw_code(reception.to_h.stringify_keys, *UPDATE_VERSION_KEYS)
     def status_present?(reception) = raw_code(reception.to_h.stringify_keys, *STATUS_KEYS).present?
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
+    def stale_version?(...) = !stale_fields(...).nil?
 
     def latest_version(entries, time_zone:, previous: nil, min_time: nil)
       zone = resolve_time_zone(time_zone)
@@ -26,25 +27,13 @@ class Integrations::Medelement::ReceptionChangeMarker
       latest ? iso_version(latest) : (opaque.max || previous.presence)
     end
 
-    def stale_retry_version(detail, entries, time_zone:, previous:, observation:)
-      applied_at = observation[:applied_at]
-      card_at = provider_updated_at(detail, time_zone: time_zone) if applied_at && observation[:matching_applied_at]
-      version = latest_version(entries, time_zone: time_zone, previous: previous, min_time: [applied_at, card_at].compact.max)
-      return unless stale_version?(detail, version, time_zone: time_zone, entries: entries, observation: observation)
-
-      version || "unconfirmed:#{observation.fetch(:started_at).to_i}"
-    end
-
-    def stale_version?(detail, version, time_zone:, entries:, observation:)
-      zone = resolve_time_zone(time_zone)
-      detail_raw = provider_version(detail)
-      times = [detail_raw, version].map { |raw| parse_time(raw, zone) }
-      same_content = observation[:matching_applied_at].present?
-      dated = times.all?
-      return true if contradicts_detail?(entries, detail, zone, times.compact.max, dated_match: dated && !same_content)
-      return older_version?(detail_raw, *times, same_content: same_content) if dated
-
-      unconfirmed_version?(version, detail_raw, *times, observation)
+    def stale_retry_state(detail, entries, time_zone:, retry_state:, observation:)
+      started_at, previous, expected = retry_state.to_h.values_at('at', 'v', 'e')
+      card_at = provider_updated_at(detail, time_zone: time_zone)
+      version = latest_version(entries, time_zone: time_zone, previous: previous, min_time: card_at || observation[:applied_at])
+      expected = nil if card_at && started_at && card_at > Time.at(started_at.to_i).utc
+      fields = stale_fields(detail, version, time_zone: time_zone, entries: entries, observation: observation.merge(expected: expected))
+      [version || "unconfirmed:#{observation.fetch(:started_at).to_i}", fields.presence] if fields
     end
 
     def for_list_entry(entry, time_zone:)
@@ -66,6 +55,23 @@ class Integrations::Medelement::ReceptionChangeMarker
       versions.partition { |version| version.respond_to?(:utc) }
     end
 
+    def stale_fields(detail, version, time_zone:, entries:, observation:)
+      zone = resolve_time_zone(time_zone)
+      detail_raw = provider_version(detail)
+      times = [detail_raw, version].map { |raw| parse_time(raw, zone) }
+      same_content = observation[:matching_applied_at].present?
+      dated = times.all?
+      card = card_fields(detail, zone)
+      fields = contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content)
+      return fields if fields
+
+      expected = observation[:expected]
+      return expected unless expected.to_h.slice(*card.keys) <= card
+
+      stale = dated ? older_version?(detail_raw, *times, same_content: same_content) : unconfirmed_version?(version, detail_raw, *times, observation)
+      {} if stale
+    end
+
     def older_version?(raw, detail_at, expected_at, same_content:)
       return detail_at < expected_at if same_content || raw.match?(/\d{2}:\d{2}:\d{2}/) || !raw.match?(/\d{2}:\d{2}/)
 
@@ -81,34 +87,38 @@ class Integrations::Medelement::ReceptionChangeMarker
       from.present? && [applied_at, detail_at].compact.min < from
     end
 
-    def contradicts_detail?(entries, detail, zone, cutoff, dated_match:)
-      card = comparable_fields(detail.stringify_keys, zone)
-      # Let import validation handle an invalid end time while still checking other fields.
-      card.delete('ENDTIME') if invalid_interval?(detail, zone)
-      entries.any? do |entry|
+    def contradicting_fields(entries, card, zone, cutoff, dated_match:)
+      entries.lazy.filter_map do |entry|
         at = parse_time(provider_version(entry), zone)
-        relevant = at ? cutoff.nil? || at >= cutoff : !dated_match
-        relevant && contradicts_card?(entry.stringify_keys, card, zone)
-      end
+        next if at && cutoff && at < cutoff
+
+        entry_conflicts(entry.stringify_keys, card, zone, terminal_only: at.nil? && dated_match).presence
+      end.first
     end
 
-    def invalid_interval?(detail, zone)
-      bounds = detail.values_at('STARTTIME', 'ENDTIME').map { |raw| parse_time(raw, zone) }
-      bounds.all? && bounds.last <= bounds.first
+    def card_fields(detail, zone)
+      card = comparable_fields(detail.stringify_keys, zone)
+      start_at, end_at = detail.values_at('STARTTIME', 'ENDTIME').map { |raw| parse_time(raw, zone) }
+      # Let import validation handle an invalid end time while still checking other fields.
+      card.delete('ENDTIME') if start_at && end_at && end_at <= start_at
+      card
     end
 
-    def contradicts_card?(entry, card, zone)
+    def entry_conflicts(entry, card, zone, terminal_only:)
       fields = comparable_fields(entry, zone)
       fields.delete('REMOVED') if entry['REMOVED'].to_s.strip.empty?
       fields.delete('PROVIDER_STATUS') unless status_present?(entry)
-      fields.slice(*card.keys).any? { |key, value| (value || key == 'PROVIDER_STATUS') && value != card[key] }
+      fields.slice(*card.keys).select do |key, value|
+        value != card[key] && (terminal_only ? terminal_field?(key, value) : value || key == 'PROVIDER_STATUS')
+      end
     end
 
+    def terminal_field?(key, value) = key == 'PROVIDER_STATUS' ? value.present? : key == 'REMOVED' && value == '1'
+
     def canonical_payload(raw, zone)
-      comparable_fields(raw, zone).merge(
-        'PATIENT_CODE' => raw_code(raw, 'PATIENT_CODE', 'PROFILE_CODE'), 'RECEPTION_CODE' => raw_code(raw, 'RECEPTION_CODE'),
-        'SERVICES' => Array(raw['SERVICES']).filter_map { |row| canonicalize(row) }
-      ).sort.to_h
+      codes = { 'PATIENT_CODE' => raw_code(raw, 'PATIENT_CODE', 'PROFILE_CODE'), 'RECEPTION_CODE' => raw_code(raw, 'RECEPTION_CODE') }
+      services = Array(raw['SERVICES']).filter_map { |row| canonicalize(row) }
+      comparable_fields(raw, zone).merge(codes, 'SERVICES' => services).sort.to_h
     end
 
     def comparable_fields(raw, zone)

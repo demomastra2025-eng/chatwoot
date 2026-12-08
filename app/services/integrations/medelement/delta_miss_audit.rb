@@ -27,9 +27,7 @@ class Integrations::Medelement::DeltaMissAudit
     Integrations::Medelement::DeltaMissCandidate.create_or_find_by!(
       hook: hook, reception_code: reception_code, kind: kind, change_marker: change_marker
     ) do |candidate|
-      candidate.detected_at = now
-      candidate.full_sweep_run = meta[:full_sweep_run]
-      candidate.changed_fields = changed_fields.sort
+      candidate.assign_attributes(detected_at: now, full_sweep_run: meta[:full_sweep_run], changed_fields: changed_fields.sort)
       candidate.delta_cursor_age_seconds = (now - cursor.value).to_i if cursor.value
     end
   end
@@ -51,9 +49,8 @@ class Integrations::Medelement::DeltaMissAudit
 
     now = Time.current
     code = poll_error_code(error)
-    miss = Integrations::Medelement::DeltaMiss.find_or_initialize_by(
-      hook: hook, reception_code: "poll_error:#{code}", kind: 'poll_error', change_marker: now.utc.strftime('%Y-%m-%dT%H')
-    )
+    miss = Integrations::Medelement::DeltaMiss.find_or_initialize_by(hook: hook, reception_code: "poll_error:#{code}", kind: 'poll_error',
+                                                                     change_marker: now.utc.strftime('%Y-%m-%dT%H'))
     miss.update!(detected_at: now, classification: 'provider_error', changed_fields: poll_error_fields(error, code))
     reset_full_sweep_backoff!(reason: code, sync_schedule: sync_schedule)
     miss
@@ -169,10 +166,8 @@ class Integrations::Medelement::DeltaMissAudit
 
   def record_miss!(candidate)
     classification = own_api_change?(candidate) ? 'own_api_change' : 'unexplained'
-    miss = Integrations::Medelement::DeltaMiss.create_or_find_by!(
-      hook: hook, reception_code: candidate.reception_code, kind: candidate.kind,
-      change_marker: candidate.change_marker
-    ) do |record|
+    miss = Integrations::Medelement::DeltaMiss.create_or_find_by!(hook: hook, reception_code: candidate.reception_code, kind: candidate.kind,
+                                                                  change_marker: candidate.change_marker) do |record|
       record.assign_attributes(detected_at: candidate.detected_at, full_sweep_run: candidate.full_sweep_run, classification: classification,
                                delta_cursor_age_seconds: candidate.delta_cursor_age_seconds, changed_fields: candidate.changed_fields)
     end
