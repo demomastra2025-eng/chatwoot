@@ -127,19 +127,23 @@ class Integrations::Medelement::ReceptionsDeltaService
     detail, marker, snapshot = fetch_detail(code)
     return clear_seen(code) if seen_marker?(latest_seen(code), code, marker, entries, detail: detail, snapshot: snapshot)
 
-    result = apply_or_skip(code, detail, entries, snapshot)
-    record_outcome!(code, detail, marker, result, entries)
-    result
+    apply_or_skip(code, detail, entries, snapshot).tap { |result| record_outcome!(code, detail, marker, result, entries) }
   end
 
   def record_outcome!(code, detail, marker, result, entries)
     return queue_retry(code, entries) if result.is_a?(Skipped)
 
-    @pending_retries.delete(code)
     seen_value = result.is_a?(SyncService::OutOfScope) ? out_of_scope_marker(marker, detail, entries, scope: result) : marker
     with_db_retry { @poll_guard.synchronize { DeltaSeen.record!(hook: hook, reception_code: code, change_marker: seen_value) } }
+    return queue_retry(code, entries) if result.is_a?(SyncService::OutOfScope) && seen_value != fresh_scope_marker(code, marker, detail, entries)
+
+    @pending_retries.delete(code)
     Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail) unless refused?(result)
   end
+
+  # Marker of the current DB state, mapping re-read instead of memoized. It differs from the recorded refusal when another
+  # session changed the scope meanwhile, so the code stays queued and a poll outside OVERLAP re-reads it.
+  def fresh_scope_marker(code, *) = (@allowed_cabinets_map = nil) || out_of_scope_marker(*, updated_at: appt_updated_at(code))
 
   def queue_retry(code, entries)
     existing = @pending_retries[code]

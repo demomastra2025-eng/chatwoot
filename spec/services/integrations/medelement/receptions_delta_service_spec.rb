@@ -1149,6 +1149,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(cursor.reload.value).to be > orig_value
         expect(reads_after_four_polls).to eq(1)
         expect(overlap_poll).to include(applied: 0, skipped: 201, complete: true)
+        expect(cursor.load_pending_retries).to eq({})
       end
 
       it 'invalidates the out_of_scope marker on previously imported receptions when mapping or data changes' do
@@ -1181,68 +1182,82 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 1, complete: true)
       end
 
-      it 'applies no_show on next poll when full sync creates appointment between OutOfScope rejection and record_seen (QA R7 H5)' do
-        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
-        hook.update!(settings: hook.settings.merge('sync_patients' => false))
+      describe 'scope changes committed by another PostgreSQL session before the refusal is recorded (QA R8 H5)' do
+        self.use_transactional_tests = false
 
-        code = 'rx-r7-h5-fullsync'
-        payload = detail_payload(code, specialist: 'doctor-2').merge(
-          'COMPANY_CABINET_CODE' => 'cabinet-other', 'ACTIVE' => 1, 'REMOVED' => 0, 'VISIT_STATUS_NAME' => 'Не явился'
-        )
-        allow(client).to receive(:receptions_by_update_date).and_return([payload])
-        allow(client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(payload)
+        let(:code) { 'rx-r8-h5-race' }
+        let!(:cursor) do
+          Integrations::Medelement::SyncCursor.create!(hook: hook, name: 'receptions_delta', value: 10.minutes.ago, last_success_at: 10.minutes.ago)
+        end
+        let(:remap) { { 'medelement_specialist_code' => 'removed-doctor', 'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }] } }
 
-        raced = false
-        allow(Integrations::Medelement::DeltaSeenReception).to receive(:record!).and_wrap_original do |orig, **kwargs|
-          unless raced
-            raced = true
-            Scheduling::Appointment.create!(
-              account: account, resource: existing_resource, contact: patient, client_name: 'Ivan Petrov',
-              external_ref: "medelement:reception:#{code}", status: 'scheduled', source: 'medelement',
-              starts_at: Time.zone.parse('2026-10-07 10:00'), ends_at: Time.zone.parse('2026-10-07 10:20')
-            )
-          end
-          orig.call(**kwargs)
+        after { cursor.save_pending_retries!({}, limit: described_class::MAX_CHANGED) }
+
+        def backend_pid(connection = ActiveRecord::Base.connection) = connection.select_value('SELECT pg_backend_pid()')
+
+        # Runs after apply_detail! refused the reception and before record_outcome! computes the marker.
+        def commit_in_other_session(race)
+          Thread.new do
+            ActiveRecord::Base.connection_pool.with_connection do |connection|
+              case race
+              when :full_import then seed_existing_receptions!([code])
+              when :remap then existing_resource.update!(custom_attributes: remap)
+              else Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}").update!(client_name: 'Local Edit')
+              end
+              backend_pid(connection)
+            end
+          end.value
         end
 
-        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 1, complete: true)
-        appointment = Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}")
-        expect(appointment.status).to eq('scheduled')
-
-        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 0, complete: true)
-        expect(appointment.reload.status).to eq('no_show')
-      end
-
-      it 'applies no_show on next poll when doctor mapping is restored between OutOfScope rejection and record_seen (QA R7 H5)' do
-        allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
-        hook.update!(settings: hook.settings.merge('sync_patients' => false))
-        code = 'rx-r7-h5-remap'
-        seed_existing_receptions!([code])
-
-        payload = detail_payload(code, specialist: 'removed-doctor').merge(
-          'COMPANY_CABINET_CODE' => 'cabinet-2', 'ACTIVE' => 1, 'REMOVED' => 0, 'VISIT_STATUS_NAME' => 'Не явился'
-        )
-        allow(client).to receive(:receptions_by_update_date).and_return([payload])
-        allow(client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(payload)
-
-        raced = false
-        allow(Integrations::Medelement::DeltaSeenReception).to receive(:record!).and_wrap_original do |orig, **kwargs|
-          unless raced
-            raced = true
-            existing_resource.update!(
-              custom_attributes: { 'medelement_specialist_code' => 'removed-doctor',
-                                   'medelement_cabinets' => [{ 'company_cabinet_code' => 'cabinet-2' }] }
-            )
+        def poll_with_race(race)
+          poller = described_class.new(hook: hook, client: client)
+          pids = nil
+          allow(poller).to receive(:apply_detail!).and_wrap_original do |original, *args, **kwargs|
+            original.call(*args, **kwargs).tap { pids = [backend_pid, commit_in_other_session(race)] }
           end
-          orig.call(**kwargs)
+          [poller.perform, pids]
         end
 
-        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 0, skipped: 1, complete: true)
-        appointment = Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}")
-        expect(appointment.status).to eq('scheduled')
+        def stub_provider(race, listed_again:)
+          specialist, cabinet = race == :full_import ? %w[doctor-2 cabinet-other] : %w[removed-doctor cabinet-2]
+          payload = detail_payload(code, specialist: specialist).merge(
+            'COMPANY_CABINET_CODE' => cabinet, 'ACTIVE' => 1, 'REMOVED' => 0, 'VISIT_STATUS_NAME' => 'Не явился'
+          )
+          changed_at = 5.minutes.ago
+          allow(client).to receive(:receptions_by_update_date) do |update_date_from:|
+            from = ActiveSupport::TimeZone[configuration.time_zone].strptime(update_date_from, '%d.%m.%Y %H:%M')
+            listed_again || from <= changed_at ? [payload] : []
+          end
+          allow(client).to receive(:get_reception).with(reception_code: code, version: :v2).and_return(payload)
+        end
 
-        expect(described_class.new(hook: hook, client: client).perform).to include(applied: 1, skipped: 0, complete: true)
-        expect(appointment.reload.status).to eq('no_show')
+        windows = { 'inside' => true, 'outside' => false }
+        { full_import: 'a full import creates the appointment', remap: 'the doctor mapping is restored',
+          local_edit: 'the appointment is edited locally while the doctor stays unmapped' }.each do |race, title|
+          windows.each do |window, listed_again|
+            it "re-reads the reception on the next poll #{window} the overlap window when #{title}" do
+              allow(Integrations::Medelement::ReceptionsSyncService).to receive(:new).and_call_original
+              hook.update!(settings: hook.settings.merge('sync_patients' => false))
+              race == :full_import ? [existing_resource, patient] : seed_existing_receptions!([code])
+              stub_provider(race, listed_again: listed_again)
+              # An older refusal makes the poll memoize the mapping before the race, as a busy poll would.
+              Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: code, change_marker: 'out_of_scope:older')
+              appointment = -> { Scheduling::Appointment.find_by!(external_ref: "medelement:reception:#{code}") }
+
+              first_poll, pids = poll_with_race(race)
+              expect(first_poll).to include(applied: 0, skipped: 1, complete: true)
+              expect(pids.compact.uniq.size).to eq(2)
+              expect([appointment.call.status, cursor.load_pending_retries.keys]).to eq(['scheduled', [code]])
+
+              applied = race == :local_edit ? 0 : 1
+              catch_up = travel(15.minutes) { described_class.new(hook: hook, client: client).perform }
+              expect(catch_up).to include(changed_codes: 1, applied: applied, skipped: 1 - applied, complete: true)
+              expect(appointment.call.status).to eq(race == :local_edit ? 'scheduled' : 'no_show')
+              expect(cursor.load_pending_retries).to eq({})
+              expect(client).to have_received(:get_reception).twice
+            end
+          end
+        end
       end
     end
   end
