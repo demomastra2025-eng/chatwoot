@@ -20,13 +20,13 @@ class Integrations::Medelement::ReceptionsDeltaService
   def perform
     return :disabled unless enabled?
 
-    started_at = Time.current
+    @started_at = Time.current
     counts = { applied: 0, skipped: 0, complete: true }
     cursor = @poll_guard.start_poll!(CURSOR_NAME, overlap: OVERLAP)
-    forward, retries = changed_codes(cursor, deferred_retries)
+    forward, retries = changed_codes(cursor, ApplicationRecord.uncached { deferred_retries })
     total = forward.size + retries.size
     apply_codes(forward, retries, counts)
-    @poll_guard.finish_poll!(started_at, configuration.incremental_receptions_interval_seconds, advance: counts[:complete])
+    @poll_guard.finish_poll!(@started_at, configuration.incremental_receptions_interval_seconds, advance: counts[:complete])
     log_poll(cursor, total, counts)
     counts.merge(changed_codes: total)
   rescue PollGuard::PollAbortedError => e
@@ -57,54 +57,39 @@ class Integrations::Medelement::ReceptionsDeltaService
   attr_reader :hook, :client, :configuration
 
   def deferred_retries
-    @retry_versions = {}
-    cutoff = DeltaSeen::PENDING_RETRY_TTL.ago
-    deferred = with_db_retry { ApplicationRecord.uncached { DeltaSeen.deferred_for(hook.id, cutoff: cutoff) } }
-    load_scope_snapshots(deferred.filter_map { |code, observation| code if observation.is_a?(Array) })
+    deferred = with_db_retry { DeltaSeen.deferred_for(hook.id, cutoff: DeltaSeen::PENDING_RETRY_TTL.ago) }
+    @retry_versions = deferred.select { |_, observation| observation.is_a?(Hash) }.transform_values { |observation| observation['v'] }
+    load_scope_snapshots(deferred.keys - @retry_versions.keys)
     deferred.filter_map do |code, observation|
-      cabinets = retry_cabinets(code, observation, cutoff.to_i)
+      cabinets = observation.is_a?(Hash) ? Array(observation['c']) : changed_scope_cabinets(code, observation)
       [code, Array(cabinets).map { |cabinet| { 'COMPANY_CABINET_CODE' => cabinet } }] if cabinets
     end.to_h
   end
 
   def load_scope_snapshots(codes)
-    @scope_versions = {}
-    return if codes.empty?
+    return @scope_versions = {} if codes.empty?
 
     refs = codes.index_with { |code| external_ref(code) }
     @scope_versions, @scope_cabinets = with_db_retry do
-      ApplicationRecord.uncached do
-        versions = hook.account.scheduling_appointments.where(external_ref: refs.values).pluck(:external_ref, :updated_at).to_h
-        [refs.transform_values { |ref| versions[ref] }, SyncService.allowed_cabinets_map(hook.account)]
-      end
+      versions = hook.account.scheduling_appointments.where(external_ref: refs.values).pluck(:external_ref, :updated_at).to_h
+      [refs.transform_values { |ref| versions[ref] }, SyncService.allowed_cabinets_map(hook.account)]
     end
   end
 
-  def retry_cabinets(code, observation, cutoff)
-    if observation.is_a?(Hash) && observation['at'].to_i >= cutoff
-      @retry_versions[code] = observation['v']
-      return Array(observation['c'])
-    end
-    return unless observation.is_a?(Array)
-
-    specialist, cabinets, snapshot, = observation
-    cabinets if scope_snapshot(specialist, @scope_versions[code]) != snapshot
-  end
-
+  def changed_scope_cabinets(code, (specialist, cabinets, stamp)) = (cabinets if scope_snapshot(specialist, @scope_versions[code]) != stamp)
   def enabled? = hook.enabled? && hook.feature_allowed? && configuration.sync_receptions? && configuration.incremental_receptions_enabled?
-  def latest_seen(code) = with_db_retry { DeltaSeen.latest_for(hook.id, code) }
   def with_db_retry(&) = Integrations::Medelement::DbConnection.with_retry(&)
   def external_ref(code) = "#{ChangeMarker::REF_PREFIX}#{code}"
   def entry_cabinets(rows) = rows.filter_map { |row| Integrations::Medelement::CabinetAttributes.code(row) }.uniq
   def entry_cabinet_code(rows) = (cabinets = entry_cabinets(rows)).one? ? cabinets.first : cabinets.presence
-  def event_version(code, entries) = ChangeMarker.latest_version(entries, time_zone: configuration.time_zone) || @retry_versions[code]
+  def event_version(code, entries) = ChangeMarker.latest_version(entries, time_zone: configuration.time_zone, previous: @retry_versions[code])
   def scope_snapshot(specialist, updated_at) = ChangeMarker.scope_snapshot(@scope_cabinets.fetch(specialist, 'unmapped'), updated_at)
 
   def appt_updated_at(code) = with_db_retry { hook.account.scheduling_appointments.where(external_ref: external_ref(code)).pick(:updated_at) }
 
-  def entries_seen?(code, rows)
+  def entries_seen?(code, latest, rows)
     markers = rows.map { |row| ChangeMarker.for_list_entry(row, time_zone: configuration.time_zone) }.uniq
-    return false unless markers.size == 1 && (marker = markers.first) && (latest = latest_seen(code))
+    return false unless markers.size == 1 && (marker = markers.first)
 
     seen_marker?(latest, marker, rows, updated_at: @scope_versions.fetch(code) { appt_updated_at(code) })
   end
@@ -114,6 +99,7 @@ class Integrations::Medelement::ReceptionsDeltaService
     Integrations::Medelement::DbConnection.release_idle!
     entries = client.receptions_by_update_date(update_date_from: from.in_time_zone(configuration.time_zone).strftime('%d.%m.%Y %H:%M'))
     listed = entries.group_by { |e| reception_code!(e) }.sort.to_h
+    @listed_codes = listed.keys.to_set
     retries.each_key { |code| retries[code] = listed.delete(code) || retries[code] }
     [listed, retries]
   end
@@ -131,16 +117,24 @@ class Integrations::Medelement::ReceptionsDeltaService
   end
 
   def process_code(code, entries, processed)
-    return :seen if entries_seen?(code, entries)
+    latest = with_db_retry { DeltaSeen.latest_for(hook.id, code) }
+    return :seen if latest && entries_seen?(code, latest, entries)
     return :cap if processed >= MAX_CHANGED
 
     detail, marker, snapshot = fetch_detail(code)
-    stale = ChangeMarker.stale_version?(detail, event_version(code, entries), time_zone: configuration.time_zone)
-    latest = latest_seen(code) unless stale
-    return :seen if latest && seen_marker?(latest, marker, entries, detail: detail, updated_at: snapshot[:updated_at])
+    stale = stale_detail?(code, entries, detail, marker, latest)
+    return :seen if !stale && seen_marker?(latest, marker, entries, detail: detail, updated_at: snapshot[:updated_at])
 
-    result = stale ? :retry : apply_or_skip(code, detail, entries, snapshot)
-    result.tap { record_outcome!(code, detail, marker, result, entries) }
+    result = stale ? :stale_card : apply_or_skip(code, detail, entries, snapshot)
+    record_outcome!(code, detail, marker, result, entries)
+  end
+
+  def stale_detail?(code, entries, detail, marker, latest)
+    retrying = latest&.change_marker&.start_with?(DeltaSeen::RETRY_PREFIX)
+    applied = retrying ? with_db_retry { DeltaSeen.latest_applied_for(hook.id, code) } : latest
+    observation = { retrying: retrying, matching_applied_at: (applied.processed_at if applied&.change_marker == marker),
+                    overlap_start: (@started_at - OVERLAP if @listed_codes.include?(code)) }
+    ChangeMarker.stale_version?(detail, event_version(code, entries), time_zone: configuration.time_zone, entries: entries, observation: observation)
   end
 
   def record_outcome!(code, detail, marker, result, entries)
@@ -149,17 +143,23 @@ class Integrations::Medelement::ReceptionsDeltaService
     rescue ActiveRecord::RecordInvalid
       raise PollGuard::PollAbortedError, 'Medelement delta observation failed validation'
     end
-    return if result == :retry || result.is_a?(SyncService::OutOfScopeReception)
+    return :retry if result.in?(%i[stale_card retry])
 
-    Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail)
+    Integrations::Medelement::ScheduleChangeTracker.new(hook: hook).mark_reception!(detail) unless result.is_a?(SyncService::OutOfScopeReception)
+    result
   end
 
   def observation_marker(code, detail, marker, result, entries)
-    return DeltaSeen.retry_marker(hook.id, code, entry_cabinets(entries), marker: marker, version: event_version(code, entries)) if result == :retry
-    return marker unless result.is_a?(SyncService::OutOfScopeReception)
-
-    snapshot = ChangeMarker.scope_snapshot(result.allowed_cabinets, result.appointment_updated_at)
-    DeltaSeen.scope_marker(SyncService.specialist_code(detail), reported_cabinets(detail, entries), snapshot, marker)
+    case result
+    when :stale_card, :retry
+      version = event_version(code, result == :stale_card ? entries : entries + [detail])
+      version ||= "unconfirmed:#{@started_at.to_i}" if result == :stale_card
+      DeltaSeen.retry_marker(hook.id, code, entry_cabinets(entries), marker: marker, version: version)
+    when SyncService::OutOfScopeReception
+      snapshot = ChangeMarker.scope_snapshot(result.allowed_cabinets, result.appointment_updated_at)
+      DeltaSeen.scope_marker(SyncService.specialist_code(detail), reported_cabinets(detail, entries), snapshot, marker)
+    else marker
+    end
   end
 
   def reported_cabinets(detail, entries) = Array(detail&.[]('COMPANY_CABINET_CODE').to_s.presence || entry_cabinets(entries).sort)
@@ -195,7 +195,7 @@ class Integrations::Medelement::ReceptionsDeltaService
   end
 
   def seen_marker?(latest, marker, entries, updated_at:, detail: nil)
-    return false if updated_at && updated_at > latest.processed_at
+    return false if latest.nil? || (updated_at && updated_at > latest.processed_at)
 
     return true if latest.change_marker == marker
     return false unless @scope_versions.key?(latest.reception_code)

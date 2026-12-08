@@ -79,4 +79,48 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
     expect(described_class.call(delta_detail.merge('PROFILE_CODE' => 'pat-99'))).not_to eq(baseline)
     expect(described_class.call(delta_detail.merge('SERVICES' => [{ 'CODE' => 'svc-a', 'PRICE' => 5000 }]))).not_to eq(baseline)
   end
+
+  it 'ignores the generated retry token when comparing real timestamps' do
+    version = '2026-10-07T06:50:30Z'
+    row = { 'UPDATE_DATE' => version }
+    token = 'unconfirmed:2026100712'
+
+    expect(described_class.latest_version([row], time_zone: 'Asia/Almaty', previous: token)).to eq(version)
+    expect(described_class.latest_version([], time_zone: 'Asia/Almaty', previous: token)).to eq(token)
+  end
+
+  describe '.stale_version?' do
+    let(:version) { '2026-10-07T06:50:30Z' }
+    let(:card) { delta_detail.merge('UPDATE_DATE' => version) }
+    let(:matching_at) { Time.iso8601('2026-10-07T06:53:00Z') }
+
+    def stale?(entries, detail = card, retrying: false)
+      observation = { matching_applied_at: matching_at, retrying: retrying }
+      described_class.stale_version?(detail, version, time_zone: 'Asia/Almaty', entries: entries, observation: observation)
+    end
+
+    {
+      'REMOVED' => true, 'STATUS' => 'неявка', 'ACTIVE' => false, 'STARTTIME' => '07.10.2026 10:10',
+      'ENDTIME' => '07.10.2026 10:40', 'SPECIALIST_CODE' => 'doc-8'
+    }.each do |field, value|
+      it "rejects a matching old card when the list contradicts its #{field}" do
+        expect(stale?([{ field => value, 'UPDATE_DATE' => version }])).to be true
+      end
+    end
+
+    it 'ignores contradictions from list versions older than the newest reported change' do
+      rows = [
+        { 'STATUS' => 'неявка', 'UPDATE_DATE' => '2026-10-07T06:50:15Z' },
+        { 'ACTIVE' => true, 'STARTTIME' => '2026-10-07T05:00:00Z', 'REMOVED' => false, 'UPDATE_DATE' => version }
+      ]
+
+      expect(stale?(rows)).to be false
+    end
+
+    it 'does not let an undated card close a pending retry even if it was previously applied after the list version' do
+      detail = card.except('UPDATE_DATE')
+      expect(stale?([], detail, retrying: true)).to be true
+      expect(stale?([], detail)).to be false
+    end
+  end
 end
