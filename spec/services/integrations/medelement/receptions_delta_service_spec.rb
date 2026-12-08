@@ -721,6 +721,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       def invalid_interval(detail) = detail.merge('ENDTIME' => detail.fetch('STARTTIME'))
       def retry_data = JSON.parse(latest_marker(code).delete_prefix('retry:'))
       def no_show_at(at) = scheduled.merge('VISIT_STATUS_NAME' => 'Не явился', 'UPDATE_DATE' => at.iso8601)
+      def completed_at(at) = scheduled.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => at.iso8601)
 
       def start_scheduled_retry
         prior = scheduled.merge('UPDATE_DATE' => (start - 90.seconds).iso8601)
@@ -729,7 +730,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(retry_data.fetch('at')).to eq(start.to_i)
       end
 
-      it 'bounds 48 conflicting time pairs and processes the next reception (R19 H1)', :aggregate_failures, :mini_r20 do
+      it 'keeps retrying after 48 conflicting time pairs and processes the next reception (R19 H1)', :aggregate_failures, :mini_r21 do
         cursor = Integrations::Medelement::SyncCursor.create!(hook: hook, name: 'receptions_delta', value: start + 41.minutes)
         polled_at = start + 115.minutes
         rows = Array.new(48) do |index|
@@ -738,22 +739,27 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         end
         rows.first['STATUS'] = 'no_show'
         next_code = 'rx-z-after-overflow'
-        next_card = scheduled.merge('RECEPTION_CODE' => next_code, 'UPDATE_DATE' => (polled_at - 30.seconds).iso8601)
+        next_card = scheduled.merge('RECEPTION_CODE' => next_code, 'UPDATE_DATE' => (polled_at - 30.seconds).iso8601,
+                                    'STARTTIME' => (start + 1.hour).iso8601, 'ENDTIME' => (start + 80.minutes).iso8601)
 
         result = version_poll(polled_at, rows + [next_card], [scheduled, next_card])
         expect(result).to include(changed_codes: 2, skipped: 1, applied: 1, complete: true)
         expect(provider[:card_reads]).to eq([code, next_code])
-        expect(latest_marker(code).length).to be <= 2048
-        expect(retry_data.fetch('e')).to include('PROVIDER_STATUS' => 'no_show')
-        %w[STARTTIME ENDTIME].each do |field|
-          expect(retry_data.fetch('e').fetch(field)).to eq(rows.last(4).map { |row| zone.iso8601(row.fetch(field)).utc.iso8601 })
-        end
+        expect(latest_marker(code).bytesize).to be <= 2048
+        overflowed = { 'STARTTIME' => true, 'ENDTIME' => true }
+        expect(retry_data.fetch('e')).to eq(overflowed.merge('PROVIDER_STATUS' => 'no_show'))
         expect(account.scheduling_appointments.exists?(external_ref: "medelement:reception:#{next_code}")).to be true
         expect(cursor.reload).to have_attributes(value: polled_at, last_success_at: polled_at)
+
+        intermediate = no_show_at(polled_at - 1.minute).merge(rows.first.except('STATUS'))
+        expect(version_poll(start + 2.hours, [], [intermediate])).to include(skipped: 1, applied: 0, complete: true)
+        expect(retry_data).to include('at' => polled_at.to_i, 'e' => overflowed)
+        expect(version_poll(start + 130.minutes, [], [no_show_at(polled_at + 1.minute)])).to include(applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
       end
 
       it 'cancels the reception when a fresh removal confirms a mixed undated list (R19 H2)', :aggregate_failures, :mini_r20 do
-        completed = scheduled.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => (start + 39.minutes).iso8601)
+        completed = completed_at(start + 39.minutes)
         expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
         expect(appointment.reload.status).to eq('completed')
 
@@ -767,6 +773,82 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(version_poll(start + 2.hours, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
         expect(appointment.reload.status).to eq('cancelled')
         expect(latest_marker(code)).to eq('removed')
+      end
+
+      it 'keeps a no-show retry when the stale removal was never listed (R20 H1)', :aggregate_failures, :mini_r21 do
+        completed = completed_at(start + 39.minutes)
+        expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+        row = { 'RECEPTION_CODE' => code, 'STATUS' => 'no_show' }
+        old_removal = scheduled.merge('REMOVED' => 1, 'UPDATE_DATE' => (start + 35.minutes).iso8601)
+
+        expect(version_poll(start + 115.minutes, [row], [old_removal])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data.fetch('e')).to eq('PROVIDER_STATUS' => 'no_show')
+        expect(appointment.reload.status).to eq('completed')
+
+        fresh = no_show_at(start + 110.minutes + 30.seconds)
+        expect(version_poll(start + 2.hours, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
+      end
+
+      it 'retains the first of five intervals until its pre-poll card is confirmed (R20 H2)', :aggregate_failures, :mini_r21 do
+        expect(version_poll(start, [scheduled])).to include(applied: 1, complete: true)
+        retry_at = start + 115.minutes
+        rows = [40, 12, 13, 14, 16].map do |minute|
+          { 'RECEPTION_CODE' => code, 'STARTTIME' => (start + minute.minutes).utc.iso8601,
+            'ENDTIME' => (start + (minute + 20).minutes).utc.iso8601 }
+        end
+        fields = %w[STARTTIME ENDTIME]
+
+        expect(version_poll(retry_at, rows, [scheduled])).to include(skipped: 1, complete: true)
+        expect(retry_data.fetch('e')).to eq(fields.index_with { |field| rows.pluck(field) })
+        rows.drop(1).each_with_index do |row, index|
+          card = scheduled.merge(row, 'UPDATE_DATE' => (retry_at - (5 - index).minutes).iso8601)
+          expect(version_poll(start + (130 + index).minutes, [], [card])).to include(applied: 0, skipped: 1, complete: true)
+        end
+        expect(retry_data.fetch('e')).to eq(rows.first.slice(*fields))
+
+        latest = scheduled.merge(rows.first, 'UPDATE_DATE' => (retry_at - 1.minute).iso8601)
+        expect(version_poll(start + 135.minutes, [], [latest])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.starts_at).to eq(start + 40.minutes)
+      end
+
+      it 'preserves a no-show expectation with a large multibyte version (R20 H3)', :aggregate_failures, :mini_r21 do
+        completed = completed_at(start + 39.minutes)
+        expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+        raw = "opaque-#{'я' * 1100}"
+        row = { 'RECEPTION_CODE' => code, 'STATUS' => 'no_show', 'UPDATE_DATE' => raw, 'COMPANY_CABINET_CODE' => 'cabinet-2' }
+
+        expect(version_poll(start + 115.minutes, [row], [completed])).to include(skipped: 1, complete: true)
+        expect(latest_marker(code).bytesize).to be <= 2048
+        expect(retry_data).to include('v' => "sha256:#{Digest::SHA256.hexdigest(raw)}", 'e' => { 'PROVIDER_STATUS' => 'no_show' },
+                                      'c' => ['cabinet-2'])
+        expect(version_poll(start + 2.hours, [], [completed])).to include(applied: 0, skipped: 1, complete: true)
+        expect(appointment.reload.status).to eq('completed')
+
+        fresh = no_show_at(start + 110.minutes + 30.seconds)
+        expect(version_poll(start + 130.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+        expect(appointment.reload.status).to eq('no_show')
+      end
+
+      ['opaque-'.ljust(299, 'x'), 'я' * 1100].each do |prefix|
+        it "restarts the retry for a new opaque version with a shared #{prefix.length}-character prefix (R20 H3)", :aggregate_failures, :mini_r21 do
+          completed = completed_at(start + 39.minutes)
+          expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+          row = { 'RECEPTION_CODE' => code, 'STATUS' => 'no_show' }
+          first = "#{prefix}a"
+          second = "#{prefix}b"
+          first_at = start + 115.minutes
+          second_at = start + 230.minutes
+
+          expect(version_poll(first_at, [row.merge('UPDATE_DATE' => first)], [completed])).to include(skipped: 1, complete: true)
+          expect(retry_data).to include('at' => first_at.to_i, 'v' => "sha256:#{Digest::SHA256.hexdigest(first)}")
+          expect(version_poll(second_at, [row.merge('UPDATE_DATE' => second)], [completed])).to include(skipped: 1, complete: true)
+          expect(retry_data).to include('at' => second_at.to_i, 'v' => "sha256:#{Digest::SHA256.hexdigest(second)}")
+
+          fresh = no_show_at(second_at - 30.seconds)
+          expect(version_poll(start + 236.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
+          expect(appointment.reload.status).to eq('no_show')
+        end
       end
 
       it 'applies a fresh no-show beside an undated copy whose deleted service disappeared (R19 H3)', :aggregate_failures, :mini_r20 do

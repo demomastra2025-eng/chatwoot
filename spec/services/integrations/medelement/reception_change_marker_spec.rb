@@ -89,6 +89,15 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
     expect(described_class.latest_version([], time_zone: 'Asia/Almaty', previous: token)).to eq(token)
   end
 
+  it 'hashes opaque versions above 128 bytes and preserves shorter and blank versions', :aggregate_failures, :mini_r21 do
+    boundary = 'я' * 64
+    long = "#{boundary}a"
+
+    expect(described_class.version_token(boundary)).to eq(boundary)
+    expect(described_class.version_token(long)).to eq("sha256:#{Digest::SHA256.hexdigest(long)}")
+    expect(described_class.version_token(' ')).to be_nil
+  end
+
   context 'with a known list version' do
     let(:version) { '2026-10-07T06:50:30Z' }
     let(:card) { delta_detail.merge('UPDATE_DATE' => version) }
@@ -137,6 +146,17 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
       it 'keeps retrying if an undated row explicitly keeps the reception', :mini_r20 do
         expect(stale?([{ 'REMOVED' => 0 }], removed)).to be true
       end
+
+      it 'does not confirm a removal from an older row or its undated copy', :mini_r21 do
+        older = { 'REMOVED' => 1, 'UPDATE_DATE' => '2026-10-07T06:45:00Z' }
+        [[], [older.except('UPDATE_DATE')]].each do |copies|
+          expect(stale?([no_show, older, *copies], removed)).to be true
+        end
+      end
+
+      it 'confirms a removal reported by a relevant undated row', :mini_r21 do
+        expect(stale?([no_show, { 'REMOVED' => 1 }], removed)).to be false
+      end
     end
 
     context 'with an older completed row beside the current no-show' do
@@ -183,6 +203,38 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
   end
 
   describe '.stale_retry_state' do
+    it 'recognizes the full opaque version on a previously applied card', :mini_r21 do
+      raw = 'я' * 3000
+      detail = delta_detail.merge('UPDATE_DATE' => raw)
+      state = { 'v' => "sha256:#{Digest::SHA256.hexdigest(raw)}" }
+      observation = { matching_applied_at: Time.iso8601('2026-10-07T05:41:00Z'), retrying: true }
+
+      expect(described_class.stale_retry_state(detail, [], time_zone: 'Asia/Almaty', retry_state: state, observation: observation)).to be_nil
+    end
+
+    it 'keeps 24 exact values and overflows the field on the 25th distinct value', :aggregate_failures, :mini_r21 do
+      started_at = Time.iso8601('2026-10-07T06:55:00Z')
+      times = Array.new(25) { |index| Time.iso8601('2026-10-07T05:01:00Z') + index.minutes }
+      entries = times.map { |at| { 'STARTTIME' => at.iso8601 } }
+      observation = { started_at: started_at }
+
+      kept = described_class.stale_retry_state(delta_detail, entries.first(24), time_zone: 'Asia/Almaty', retry_state: {}, observation: observation)
+      overflow = described_class.stale_retry_state(delta_detail, entries, time_zone: 'Asia/Almaty', retry_state: {}, observation: observation)
+
+      expect(kept.last).to eq('STARTTIME' => times.first(24).map(&:iso8601))
+      expect(overflow.last).to eq('STARTTIME' => true)
+    end
+
+    it 'retains an overflowed end time when the card reports an invalid interval', :mini_r21 do
+      detail = delta_detail.merge('ENDTIME' => delta_detail.fetch('STARTTIME'))
+      started_at = Time.iso8601('2026-10-07T06:55:00Z')
+      expected = { 'ENDTIME' => true }
+      stale = described_class.stale_retry_state(detail, [], time_zone: 'Asia/Almaty', retry_state: { 'e' => expected },
+                                                            observation: { started_at: started_at })
+
+      expect(stale.last).to eq(expected)
+    end
+
     it 'keeps retrying when the only card is a previously applied removal outside the overlap', :mini_r20 do
       started_at = Time.iso8601('2026-10-07T06:55:00Z')
       detail = delta_detail.merge('REMOVED' => 1, 'UPDATE_DATE' => '2026-10-07T05:35:00Z')

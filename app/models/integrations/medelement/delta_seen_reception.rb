@@ -5,7 +5,7 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
   OUT_OF_SCOPE_PREFIX = 'out_of_scope:'.freeze
   SERVICE_MARKER_SQL = 'starts_with(change_marker, ?) OR starts_with(change_marker, ?)'.freeze
   MAX_MARKER_LENGTH = 2048
-  MAX_RETRY_VERSION_LENGTH = 256
+  ChangeMarker = Integrations::Medelement::ReceptionChangeMarker
 
   belongs_to :hook, class_name: 'Integrations::Hook'
   validates :reception_code, :processed_at, presence: true
@@ -29,24 +29,25 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
 
   def self.retry_marker(hook_id, code, cabinets, marker:, **expectation)
     version, stale, expected = expectation.values_at(:version, :stale, :expected)
+    version = ChangeMarker.version_token(version)
     previous = recent_first_for(hook_id, code).pick(:change_marker).to_s
     retry_data = previous.start_with?(RETRY_PREFIX) ? decode(previous).to_h : {}
+    retry_data['v'] = ChangeMarker.version_token(retry_data['v'])
     first_at, stored_version, stored_expected = retry_data.values_at('at', 'v', 'e') if same_retry_event?(retry_data, version, marker, stale: stale)
     encode_retry('at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker,
-                 'v' => version.presence || stored_version, 'e' => (expected.presence || stored_expected.presence if stale))
+                 'v' => version || stored_version, 'e' => (expected.presence || stored_expected.presence if stale))
   end
 
   def self.encode_retry(payload)
-    terminal = payload['e'].to_h.slice('PROVIDER_STATUS', 'REMOVED').presence
-    bare = payload.except('e', 'c')
-    shortened = bare.merge('v' => payload['v'].to_s.first(MAX_RETRY_VERSION_LENGTH))
-    candidates = [payload, payload.merge('e' => terminal), payload.except('e'), bare, shortened, payload.slice('at')]
-    # Bound the indexed value even when JSON contains multibyte characters.
+    collapsed = payload['e'].to_h.transform_values { |value| value.to_json.bytesize > ChangeMarker::MAX_VERSION_BYTES ? true : value }
+    without_cabinets = payload.except('c')
+    candidates = [payload, payload.merge('e' => collapsed.presence), without_cabinets, without_cabinets.merge('e' => collapsed.presence),
+                  without_cabinets.merge('e' => collapsed.transform_values { true }.presence), payload.slice('at', 'm', 'v'), payload.slice('at')]
     candidates.lazy.map { |candidate| "#{RETRY_PREFIX}#{candidate.compact.to_json}" }.find { |marker| marker.bytesize <= MAX_MARKER_LENGTH }
   end
 
   def self.same_retry_event?(retry_data, version, marker, stale:)
-    return [version, version.to_s.first(MAX_RETRY_VERSION_LENGTH)].include?(retry_data['v']) if version.present?
+    return retry_data['v'] == version if version
     return false if !stale && retry_data['m'] != marker && [retry_data['m'], marker].all?(&:present?)
 
     retry_data.values_at('v', 'm').compact_blank.present? || retry_data['at'].to_i >= PENDING_RETRY_TTL.ago.to_i

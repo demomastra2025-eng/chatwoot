@@ -4,7 +4,8 @@ class Integrations::Medelement::ReceptionChangeMarker
   UPDATE_VERSION_KEYS = %w[UPDATED_AT UPDATE_DATETIME UPDATE_DATE LAST_UPDATE_DATE UPDATED MODIFIED_AT CHANGE_DATE].freeze
   DOT_TIME_PATTERN = /\A(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\z/
   REF_PREFIX = Integrations::Medelement::AppointmentImporterService::RECEPTION_EXTERNAL_REF_PREFIX
-  MAX_EXPECTED_VALUES = 4
+  MAX_EXPECTED_VALUES = 24
+  MAX_VERSION_BYTES = 128
 
   class << self
     def call(reception, time_zone: nil)
@@ -19,13 +20,18 @@ class Integrations::Medelement::ReceptionChangeMarker
     def provider_updated_at(reception, time_zone: nil) = parse_time(provider_version(reception), resolve_time_zone(time_zone))
     def scope_snapshot(allowed, updated_at) = [allowed.to_s, updated_at ? "#{updated_at.to_i}.#{updated_at.usec}" : 'absent'].join(':')
 
+    def version_token(raw)
+      text = raw.presence&.to_s
+      text && text.bytesize > MAX_VERSION_BYTES ? "sha256:#{Digest::SHA256.hexdigest(text)}" : text
+    end
+
     def latest_version(entries, time_zone:, previous: nil, min_time: nil)
       zone = resolve_time_zone(time_zone)
       times, opaque = version_candidates(entries, zone)
       previous_at = parse_time(previous, zone)
       times = times.select { |at| at > min_time } if min_time && previous.present? && previous_at.nil?
       latest = [previous_at, *times].compact.max
-      latest ? iso_version(latest) : (opaque.max || previous.presence)
+      latest ? iso_version(latest) : version_token(opaque.max || previous)
     end
 
     def stale_retry_state(detail, entries, time_zone:, retry_state:, observation:)
@@ -59,13 +65,15 @@ class Integrations::Medelement::ReceptionChangeMarker
       dated = times.all?
       stale = dated ? older_version?(detail_raw, *times, same_content: same_content) : unconfirmed_version?(version, detail_raw, *times, observation)
       card = card_fields(detail, zone)
-      pending = remaining_expected(observation[:expected], card)
-      merge_expected(pending, contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content))
-      pending.clear if confirmed_removal?(card, pending, stale)
+      conflicts, removal_reported = contradicting_fields(entries, card, zone, times.compact.max, dated_match: dated && !same_content)
+      pending = merge_expected(remaining_expected(observation[:expected], card), conflicts)
+      pending.clear if confirmed_removal?(card, pending, stale, observation[:expected], removal_reported)
       pending.presence || ({} if stale)
     end
 
-    def confirmed_removal?(card, pending, stale) = card['REMOVED'] == '1' && !pending.key?('REMOVED') && !stale
+    def confirmed_removal?(card, pending, stale, expected, reported)
+      !stale && card['REMOVED'] == '1' && !pending.key?('REMOVED') && (reported || unpack_values(expected&.[]('REMOVED')).include?('1'))
+    end
 
     def older_version?(raw, detail_at, expected_at, same_content:)
       minute_precision = !same_content && raw.match?(/\d{2}:\d{2}/) && !raw.match?(/\d{2}:\d{2}:\d{2}/)
@@ -75,7 +83,7 @@ class Integrations::Medelement::ReceptionChangeMarker
     def unconfirmed_version?(version, detail_raw, detail_at, expected_at, observation)
       return false unless (applied_at = observation[:matching_applied_at])
       return observation[:retrying] || applied_at < expected_at if expected_at
-      return detail_raw != version if version.present?
+      return version_token(detail_raw) != version_token(version) if version.present?
 
       (from = observation[:overlap_start]).present? && [applied_at, detail_at].compact.min < from
     end
@@ -83,9 +91,14 @@ class Integrations::Medelement::ReceptionChangeMarker
     def contradicting_fields(entries, card, zone, cutoff, dated_match:)
       rows = entries.map { |entry| [parse_time(provider_version(entry), zone), asserted_fields(entry.stringify_keys, zone)] }
       superseded, relevant = rows.partition { |at, _| at && cutoff && at < cutoff }
-      relevant.each_with_object({}) do |(at, fields), conflicts|
-        merge_expected(conflicts, entry_conflicts(fields, card, at, dated_match: dated_match)) unless undated_copy?(at, fields, superseded)
+      removal_reported = false
+      conflicts = relevant.each_with_object({}) do |(at, fields), pending|
+        next if undated_copy?(at, fields, superseded)
+
+        removal_reported |= fields['REMOVED'] == '1'
+        merge_expected(pending, entry_conflicts(fields, card, at, dated_match: dated_match))
       end
+      [conflicts, removal_reported]
     end
 
     def card_fields(detail, zone)
@@ -111,13 +124,19 @@ class Integrations::Medelement::ReceptionChangeMarker
     def terminal_field?(key, value) = key == 'REMOVED' || (key == 'PROVIDER_STATUS' && value.present?)
 
     def remaining_expected(expected, card)
-      unresolved = expected.to_h.slice(*card.keys).to_h { |key, value| [key, unpack_values(value) - [card[key]]] }
+      comparable = expected.to_h.select { |key, value| card.key?(key) || value == true }
+      unresolved = comparable.to_h { |key, value| [key, unpack_values(value) - [card[key]]] }
       unresolved.reject { |_, values| values.empty? }.transform_values { |values| pack_values(values) }
     end
 
     def merge_expected(left, right) = left.merge!(right) { |_, old, new| pack_values(unpack_values(old) | unpack_values(new)) }
     def unpack_values(value) = value.is_a?(Array) ? value : [value]
-    def pack_values(values) = values.size == 1 ? values.first : values.last(MAX_EXPECTED_VALUES)
+
+    def pack_values(values)
+      return true if values.include?(true) || values.size > MAX_EXPECTED_VALUES
+
+      values.size == 1 ? values.first : values
+    end
 
     def canonical_payload(raw, zone)
       codes = { 'PATIENT_CODE' => raw_code(raw, 'PATIENT_CODE', 'PROFILE_CODE'), 'RECEPTION_CODE' => raw_code(raw, 'RECEPTION_CODE') }
@@ -159,7 +178,7 @@ class Integrations::Medelement::ReceptionChangeMarker
 
     def parse_time(value, zone)
       return value if value.respond_to?(:utc)
-      return nil if (text = value.to_s.strip).empty? || text.start_with?('unconfirmed:')
+      return nil if (text = value.to_s.strip).empty? || text.start_with?('unconfirmed:', 'sha256:')
 
       (m = text.match(DOT_TIME_PATTERN)) ? zone.local(m[3].to_i, m[2].to_i, m[1].to_i, m[4].to_i, m[5].to_i, m[6].to_i) : zone.parse(text)
     rescue ArgumentError

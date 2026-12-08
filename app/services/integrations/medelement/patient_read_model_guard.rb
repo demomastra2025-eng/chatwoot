@@ -24,25 +24,20 @@ class Integrations::Medelement::PatientReadModelGuard
 
   def indexed_patient(patient_code)
     key = patient_code.to_s
-    rows = fetch_indexed_rows(patient_code, key)
+    rows = if @prefetched_indexed_patients&.key?(key)
+             cached = @prefetched_indexed_patients[key]
+             cached.is_a?(Exception) ? raise(cached) : cached
+           else
+             raise Integrations::Medelement::ContactResolverService::PrefetchMissError if @forbid_http
+
+             client.search_patients_by_codes(patient_codes: [patient_code])
+           end
     Array(rows).find { |patient| provider_patient_code(patient) == key }
   end
 
-  def fetch_indexed_rows(patient_code, key)
-    return client.search_patients_by_codes(patient_codes: [patient_code]) unless @prefetched_indexed_patients&.key?(key) || @forbid_http
-    raise Integrations::Medelement::ContactResolverService::PrefetchMissError unless @prefetched_indexed_patients&.key?(key)
-
-    cached = @prefetched_indexed_patients[key]
-    cached.is_a?(Exception) ? raise(cached) : cached
-  end
-
   def provider_identity(patient)
-    {
-      first_name: normalized_text(patient_first_name(patient)),
-      last_name: normalized_text(patient['LASTNAME']),
-      middle_name: normalized_text(patient['MIDDLENAME']),
-      iin: normalized_iin(patient['IIN'])
-    }
+    { first_name: normalized_text(patient_first_name(patient)), last_name: normalized_text(patient['LASTNAME']),
+      middle_name: normalized_text(patient['MIDDLENAME']), iin: patient['IIN'].to_s.gsub(/\D/, '').presence }
   end
 
   def identity_conflict(direct_patient, indexed_patient)
@@ -64,26 +59,11 @@ class Integrations::Medelement::PatientReadModelGuard
 
   def provider_patient_code(patient) = (patient['PROFILE_CODE'].presence || patient['PATIENT_CODE'].presence).to_s
   def normalized_text(value) = value.to_s.squish.mb_chars.downcase.to_s.presence
-  def normalized_iin(value) = value.to_s.gsub(/\D/, '').presence
 
   def record_conflict(patient_code, contact, conflict_type)
-    conflict_tracker&.record!(
-      phase: 'contacts',
-      entity_type: 'contact',
-      conflict_type: conflict_type,
-      entity_key: patient_code,
-      severity: 'error',
-      details: {
-        reason: conflict_reason(conflict_type),
-        contact_id: contact&.id
-      }.compact
-    )
+    reason = conflict_type == 'patient_read_model_conflict' ? 'Provider patient read models disagree' : 'Provider indexed patient read is unavailable'
+    conflict_tracker&.record!(phase: 'contacts', entity_type: 'contact', conflict_type: conflict_type, entity_key: patient_code,
+                              severity: 'error', details: { reason: reason, contact_id: contact&.id }.compact)
     true
-  end
-
-  def conflict_reason(conflict_type)
-    return 'Provider patient read models disagree' if conflict_type == 'patient_read_model_conflict'
-
-    'Provider indexed patient read is unavailable'
   end
 end
