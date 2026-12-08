@@ -210,6 +210,54 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
       end
     end
 
+    context 'when a user replies to our Instagram Story' do
+      before do
+        message.update!(content_attributes: { image_type: 'ig_story_reply' })
+        message.attachments.create!(account: message.account, file_type: :ig_story, external_url: 'https://example.test/our-story.mp4')
+      end
+
+      it 'includes the reply and Story ownership without treating the Story as an upload or image' do
+        context = 'The user replied to an Instagram Story published by our account. ' \
+                  'The referenced Story media belongs to our account and was not sent by the user.'
+        expect(service.generate_content).to eq([{ type: 'text', text: 'Hello world' }, { type: 'text', text: context }])
+        expect(service.describable_images).to be_empty
+        expect(Captain::ImageRecognitionService).not_to have_received(:new)
+      end
+
+      it 'still reports any files the user included with the reply' do
+        message.attachments.create!(account: message.account, file_type: :file, external_url: 'https://example.test/brief.pdf')
+        message.attachments.create!(account: message.account, file_type: :video, external_url: 'https://example.test/clip.mp4')
+        message.attachments.create!(account: message.account, file_type: :ig_reel, external_url: 'https://example.test/reel/123')
+        message.attachments.create!(account: message.account, file_type: :fallback, fallback_title: 'Other media')
+
+        summary = 'User has shared file attachment(s): brief.pdf, clip.mp4, 123, Other media'
+        expect(service.generate_content).to include({ type: 'text', text: summary })
+      end
+    end
+
+    it 'keeps the Story reply context when Instagram supplies only a Story ID' do
+      message.update!(content: nil, content_attributes: { story_id: '42', story_url: nil })
+
+      expect(service.generate_content).to start_with('The user replied to an Instagram Story published by our account.')
+    end
+
+    it "identifies a mention in the user's Story even when its attachment is stored as an image" do
+      message.update!(content: nil, content_attributes: { image_type: 'story_mention' })
+      message.attachments.create!(account: message.account, file_type: :image, external_url: 'https://example.test/mention.png')
+
+      expect(service.generate_content).to contain_exactly(
+        described,
+        { type: 'text', text: 'The user mentioned our Instagram account in their own Story.' }
+      )
+    end
+
+    it 'identifies an Instagram Story shared by the user separately from a reply' do
+      message.update!(content: nil, content_attributes: { image_type: 'ig_story' })
+      message.attachments.create!(account: message.account, file_type: :ig_story, external_url: 'https://example.test/shared-story.mp4')
+
+      expect(service.generate_content).to eq('The user shared an Instagram Story.')
+    end
+
     context 'when message has only non-text attachments' do
       let(:message) { create(:message, content: nil) }
 
