@@ -389,4 +389,26 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
     expect(Integrations::Medelement::SpecialistsSnapshotService).to have_received(:prefetch).with(hook: med_hook).once
     expect(observed_remaining).to be_between(0.0, 19.0)
   end
+
+  it 'skips specialists prefetch when cached specialists are fresh and schedules run first so 429 cannot starve schedules (R9 H1)' do
+    account.enable_features!('scheduling')
+    med_hook = create(:integrations_hook, :medelement, account: account)
+    create(
+      :scheduling_resource,
+      account: account,
+      active: true,
+      custom_attributes: { 'medelement_specialist_code' => 'doc-fresh', 'medelement_last_seen_at' => 2.hours.ago.iso8601 }
+    )
+    allow(Integrations::Medelement::SpecialistsSnapshotService).to receive(:prefetch)
+    allow(Integrations::Medelement::SyncCoordinatorService).to receive(:new).with(hook: med_hook).and_return(coordinator)
+    allow(coordinator).to receive(:perform) do |sync_run:, phases:, **|
+      phases.each { |phase| sync_run.complete_phase!(phase, imported_count: 1, skipped_count: 0) }
+      sync_run.finish!
+    end
+
+    job.perform(med_hook.id, nil, %w[specialists schedules])
+
+    expect(Integrations::Medelement::SpecialistsSnapshotService).not_to have_received(:prefetch)
+    expect(coordinator).to have_received(:perform).with(sync_run: anything, phases: %w[specialists schedules])
+  end
 end

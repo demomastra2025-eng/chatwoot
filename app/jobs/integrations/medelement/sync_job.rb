@@ -91,10 +91,16 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def prefetch_specialists(hook, sync_run)
-    return if sync_run.terminal? || sync_run.phases.exclude?('schedules') || sync_run.remaining_phases.exclude?('specialists')
-    return if Redis::LockManager.new.locked?(lock_key(hook.account_id))
+    rem = sync_run.remaining_phases
+    return if sync_run.terminal? || sync_run.phases.exclude?('schedules') || rem.exclude?('specialists') ||
+              schedules_before_specialists?(hook, rem) || Redis::LockManager.new.locked?(lock_key(hook.account_id))
 
     Integrations::Medelement::SpecialistsSnapshotService.prefetch(hook: hook)
+  end
+
+  def schedules_before_specialists?(hook, phases)
+    s_idx, t_idx = %w[specialists schedules].map { |phase| phases.index(phase) }
+    s_idx && t_idx ? t_idx < s_idx || Integrations::Medelement::SyncCoordinatorService.cached_specialist_codes(hook).any? : false
   end
 
   def with_schedules_near_deadline(sync_run, phases, &)

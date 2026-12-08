@@ -877,4 +877,40 @@ RSpec.describe Integrations::Medelement::SchedulesSyncService do
       [[hook.id, nil, ['schedules']], [hook.id, nil, %w[specialists schedules]]]
     )
   end
+
+  it 're-enqueues specialists+schedules after a second timeout when the earlier schedules-only retry still has TTL (R9 M1b)' do
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    travel_to(now) do
+      service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+      service.send(:schedule_interrupted_retry!, Integrations::Medelement::Client::ApiError.new('Rate limited', status: 429), phases: ['schedules'])
+
+      travel 61.seconds
+      service.schedule_followup_retry!(phases: %w[specialists schedules])
+      service.schedule_followup_retry!(phases: %w[specialists schedules])
+
+      travel 300.seconds
+      service.schedule_followup_retry!(phases: %w[specialists schedules])
+
+      retry_jobs = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job[:job] == Integrations::Medelement::SyncJob }
+      expect(retry_jobs.map { |job| job[:args] }).to eq(
+        [[hook.id, nil, ['schedules']], [hook.id, nil, %w[specialists schedules]], [hook.id, nil, %w[specialists schedules]]]
+      )
+    end
+  end
+
+  it 'does not delete a concurrent accepted retry key when an earlier caller rolls back a failed enqueue (R9 M1a)' do
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+    service = described_class.new(hook: hook, client: client, configuration: configuration, now: now)
+    key = "MEDELEMENT_SCHEDULES_RETRY::#{hook.id}"
+
+    first_claim = service.send(:claim_retry_phases, key, ['schedules'], 905, 'tok-1')
+    second_claim = service.send(:claim_retry_phases, key, %w[specialists schedules], 300, 'tok-2')
+    expect(second_claim.first).to eq('upgraded')
+
+    service.send(:restore_retry_phases, key, first_claim, 'tok-1')
+    expect(Redis::Alfred.get(key)).to start_with('tok-2|')
+
+    dup_claim = service.send(:claim_retry_phases, key, %w[specialists schedules], 300, 'tok-3')
+    expect(dup_claim).to eq(['covered'])
+  end
 end
