@@ -149,10 +149,12 @@ RSpec.describe Captain::Runtime::DecisionRouter do
     shared_examples 'workspace opt-out routing' do |opt_out_handled_by_agent|
       before { account.update!(captain_features: { opt_out_handled_by_agent: opt_out_handled_by_agent }) }
 
-      it 'hands explicit administrator requests to staff even alongside an opt-out' do
+      it 'hands explicit administrator requests and legal escalations to staff even alongside an opt-out' do
         [
-          'Можно администратора?', 'Позовите администратора', 'Соедините с администратором',
-          'Больше не пишите мне. Можно администратора?'
+          'Можно администратора?', 'Администратора, пожалуйста', 'Администратора можно?', 'Можно ли администратора?',
+          'Мне администратора', 'Хочу к администратору', 'Можно администратора клиники?', 'Можно вашего администратора?',
+          'Позовите администратора', 'Соедините с администратором', 'Больше не пишите мне. Можно администратора?', 'Подам в суд',
+          'Можно, пожалуйста, вашего администратора?', 'Пожалуйста, администратора', 'Администратор позвонил. Позовите администратора.'
         ].each do |text|
           decision = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes')
 
@@ -160,8 +162,11 @@ RSpec.describe Captain::Runtime::DecisionRouter do
         end
       end
 
-      it 'routes management coordination and a job ad to the advertising agent' do
-        ['Согласую с руководством', 'Согласуйте с руководством', 'Вакансия администратора'].each do |text|
+      it 'routes management coordination, recruitment and retelling to the agent' do
+        [
+          'Согласую с руководством', 'Согласуйте с руководством', 'Вакансия администратора', 'Можно администратора нанять?',
+          'Хочу администратора нанять', 'Администратор клиники сказал прийти', 'Администратор попросил позвонить позже'
+        ].each do |text|
           decision = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
 
           expect(decision).to have_attributes(kind: 'agent', agent_ids: [ads_agent.id]), text
@@ -176,6 +181,10 @@ RSpec.describe Captain::Runtime::DecisionRouter do
         escalation = route_message(agents: newsroom_agents, message: "#{text}. Подам в суд!", mode: 'human_handoff', topic: 'yes')
         expect(escalation).to be_human
       end
+    end
+
+    context 'when the workspace leaves opt-out handling at the default' do
+      it_behaves_like 'workspace opt-out routing', nil
     end
 
     context 'when the workspace hands opt-outs to staff' do

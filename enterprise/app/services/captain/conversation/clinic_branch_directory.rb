@@ -219,6 +219,18 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
       []
     end
 
+    def knowledge_location_branches(account_id, public_only: false)
+      return [] unless defined?(Captain::KnowledgeNode)
+
+      scope = Captain::KnowledgeNode.where(account_id: account_id, node_type: 'location')
+      scope = scope.visibility_general if public_only
+      scope.pluck(:canonical_name, :aliases, :attributes_data).filter_map do |canonical, aliases, attributes|
+        build_knowledge_location(canonical, aliases)&.merge(attributes.to_h.slice('address', 'phone').symbolize_keys)
+      end
+    rescue StandardError
+      []
+    end
+
     private
 
     def resolve_account(account_id:, conversation:)
@@ -232,16 +244,6 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
 
         Array(hash['branches'] || hash[:branches]) + Array(hash['clinic_branches'] || hash[:clinic_branches])
       end
-    end
-
-    def knowledge_location_branches(account_id)
-      return [] unless defined?(Captain::KnowledgeNode)
-
-      Captain::KnowledgeNode.where(account_id: account_id, node_type: 'location')
-                            .pluck(:canonical_name, :aliases)
-                            .filter_map { |canonical, aliases| build_knowledge_location(canonical, aliases) }
-    rescue StandardError
-      []
     end
 
     def build_knowledge_location(canonical, aliases)

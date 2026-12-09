@@ -14,6 +14,7 @@ module Llm; end
 # rubocop:disable Metrics/ModuleLength, Metrics/CollectionLiteralLength
 module Llm::PiiSessionPseudonymizer
   THREAD_KEY = :llm_pii_session_pseudonymizer_scope
+  SKIP_BIRTH_DATES_KEY = :llm_pii_skip_birth_dates
   REDIS_KEY_PREFIX = 'pii_vault:v1'
   REDIS_TTL_SECONDS = 7.days.to_i
   REDIS_HYDRATE_NAMES_LIMIT = 50
@@ -36,12 +37,19 @@ module Llm::PiiSessionPseudonymizer
     #{BIRTH_DAY}[[:blank:]]+#{BIRTH_MONTH}[[:blank:]]+#{BIRTH_YEAR} |
     #{BIRTH_YEAR}[[:blank:]]+жыл[ғг]ы[[:blank:]]+#{BIRTH_DAY}[[:blank:]]+#{BIRTH_MONTH}
   }ix
-  BIRTH_VALUE = /(?<![[:alnum:]_])(?:#{BIRTH_DATE}|#{BIRTH_YEAR})(?![[:alnum:]_])/
-  BIRTH_LABEL = /(?:дата[ _]+рождения|год[ _]+рождения|д\.\s*р\.?|родил(?:ся|ась|ись)|рожд[её]н[аы]?|
+  BIRTH_SHORT_DATE = %r{#{BIRTH_DAY}[./]#{BIRTH_MONTH_NUMBER}[./]\d{2}}
+  BIRTH_SUFFIX = /[[:blank:]]*(?:г\.\s*р\.?|ж\.\s*т\.?|года\s+рождения|жылы\s+ту[ғг]ан)/i
+  BIRTH_YEAR_MARKER = /[[:blank:]]*(?:гг?\.?|ж\.?)/i
+  BIRTH_VALUE = /
+    (?<![[:alnum:]_])(?:(?<date>#{BIRTH_DATE})|#{BIRTH_SHORT_DATE}|#{BIRTH_YEAR})
+    (?:(?<birth_suffix>#{BIRTH_SUFFIX})|#{BIRTH_YEAR_MARKER})?(?![[:alnum:]_])
+  /x
+  BIRTH_LABEL = %r{(?:дата[ _]+рождения|год[ _]+рождения|д[./]?[[:blank:]]*р\.?|родил(?:ся|ась|ись)|рожд[её]н[аы]?|
                   (?:ту[ғг]ан|туыл[ғг]ан)(?:[ _]+(?:к[үу]н[іи]|жылы))?|д[үу]ниеге\s+келген|
-                  (?:(?:client|patient|medelement)_)?(?:date[ _]?of[ _]?birth|birth[ _]?date|birthday|dob))/ix
-  BIRTH_PREFIX = /(?<![[:alnum:]_])#{BIRTH_LABEL}["»']?\s*[:=—-]?\s*(?:["«']\s*)?\z/i
-  BIRTH_SUFFIX = /\A[[:blank:]]*(?:г\.\s*р\.?|года\s+рождения|жылы\s+ту[ғг]ан)(?![[:alpha:]])/i
+                  (?:(?:client|patient|medelement)_)?(?:date[ _]?of[ _]?birth|birth[ _]?date|birthday|dob))}ix
+  BIRTH_PREFIX = /
+    (?<![[:alnum:]_])#{BIRTH_LABEL}(?:[[:blank:]]+[[:alpha:]][[:alpha:]'’-]*){0,3}["»']?\s*[:=—-]?\s*(?:["«']\s*)?\z
+  /ix
 
   RAW_TECHNICAL_PLACEHOLDER_PATTERN = /
     \[(?:REDACTED|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|(?:PHONE|EMAIL|NAME|PERSON|ORG|ADDRESS)(?:_\d+)?|PII(?:_[A-Z0-9_]+)?)\] |
@@ -837,12 +845,22 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def redact_birth_dates(text)
+    return text if Thread.current[SKIP_BIRTH_DATES_KEY]
+
     text.gsub(BIRTH_VALUE) do |value|
       match = Regexp.last_match
-      historical_date = BIRTH_DATE.match?(value) && (1920..2015).cover?(value[BIRTH_YEAR].to_i)
-      explicit_birth = match.pre_match.last(80).match?(BIRTH_PREFIX) || match.post_match.first(40).match?(BIRTH_SUFFIX)
+      historical_date = match[:date] && (1920..2015).cover?(match[:date][BIRTH_YEAR].to_i)
+      explicit_birth = match[:birth_suffix] || match.pre_match.last(80).match?(BIRTH_PREFIX)
       historical_date || explicit_birth ? REDACTED_BIRTH_DATE : value
     end
+  end
+
+  def without_birth_date_redaction
+    previous = Thread.current[SKIP_BIRTH_DATES_KEY]
+    Thread.current[SKIP_BIRTH_DATES_KEY] = true
+    yield
+  ensure
+    Thread.current[SKIP_BIRTH_DATES_KEY] = previous
   end
 
   def redact_text_stateless(text, account_id: nil, ignore_clinic_emails: false, evidence: false)
@@ -2028,8 +2046,14 @@ module Llm::PiiSessionPseudonymizer
   end
 
   def structured_clinic_branches(account)
-    [account&.settings, account&.custom_attributes, account&.internal_attributes].grep(Hash).flat_map do |attributes|
+    return [] unless account
+
+    configured = [account.settings, account.custom_attributes, account.internal_attributes].grep(Hash).flat_map do |attributes|
       Array(attributes['branches'] || attributes['clinic_branches']).grep(Hash)
+    end
+    locations = Captain::Conversation::ClinicBranchDirectory.knowledge_location_branches(account.id, public_only: true)
+    configured + locations.map do |location|
+      { 'name' => location[:canonical], 'address' => location[:address].presence || location[:canonical], 'phone' => location[:phone] }
     end
   end
 

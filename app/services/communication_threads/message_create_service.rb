@@ -34,6 +34,7 @@ class CommunicationThreads::MessageCreateService
   private_constant :DestinationLocked
 
   REPLAY_WINDOW = 24.hours
+  MAX_LOCK_WAIT_RETRIES = 10
 
   attr_reader :message, :conversation, :communication_thread
 
@@ -66,6 +67,12 @@ class CommunicationThreads::MessageCreateService
     # Rollback released the projection lock. Wait for the row on its own,
     # then resolve the destination and check echo_id again.
     raise e.cause if CommunicationThread.current_transaction.open?
+
+    lock_wait_retries = (lock_wait_retries || 0) + 1
+    if lock_wait_retries > MAX_LOCK_WAIT_RETRIES
+      Rails.logger.warn("[CommunicationThreads] message destination still locked after #{MAX_LOCK_WAIT_RETRIES} retries")
+      raise e.cause
+    end
 
     record = e.record
     record.class.transaction { record.class.where(id: record.id).lock.load }

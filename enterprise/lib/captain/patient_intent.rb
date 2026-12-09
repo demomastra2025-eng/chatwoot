@@ -124,9 +124,11 @@ module Captain::PatientIntent
     'stop (?:messaging|texting|writing|contacting|sending|spamming|bothering|harassing)', 'quit (?:messaging|texting|writing|contacting)',
     "(?:do not|don['’]?t|never) (?:message|text|write|contact|bother)", 'leave me alone', 'unsubscribe', 'opt out', 'opt-out'
   ].freeze
-  STAFF_TARGET = '(?:админ(?:истратор)?|руководств)'
+  STAFF_TARGET = '(?:админ|руководств)\p{L}*'
+  STAFF_TITLE = "(?:ваш\\p{L}* )?(?:жив\\p{L}* |старш\\p{L}* )?#{STAFF_TARGET}(?: (?:клиник|филиал|центр|отделени)\\p{L}*)?".freeze
+  STAFF_REQUEST_END = '(?=\s*(?:[.!?;…？]|\z))'
   # A bare staff title or an explicit request for it. A vacancy or coordination with one's own management is not a request.
-  DIRECT_STAFF_TARGET = /\A#{STAFF_TARGET}\p{L}*[[:punct:]]*\z/i
+  DIRECT_STAFF_TARGET = /\A#{STAFF_TITLE}[[:punct:]]*\z/i
 
   # Complaints, dissatisfaction and refund demands (without an explicit demand for a live person, call or legal escalation). Clinics
   # with a dedicated patient-care / complaints agent can route these to that agent; clinics without one keep human_handoff.
@@ -159,11 +161,13 @@ module Captain::PatientIntent
   STOP_CONTACT = pattern(STOP_CONTACT_STEMS)
   GENERIC_STOP = pattern(['перестань', 'прекратите', 'прекрати(?![[:alpha:]])'])
   STAFF_REQUEST_STEMS = [
-    "можно (?:мне )?(?:(?:с|со|к) )?(?:живо\\p{L}* )?#{STAFF_TARGET}\\p{L}*(?=\\s*[[:punct:]]|\\z)",
-    "(?:нуж(?:ен|на|но)|дайте|хочу) (?:мне )?(?:живо\\p{L}* )?#{STAFF_TARGET}",
-    "#{STAFF_TARGET}\\p{L}* (?:нуж(?:ен|на|но)|керек|кос|сойлес|шакыр)"
+    '(?:можно(?: ли)?(?: мне)?|нуж(?:ен|на|но)|дайте(?: мне)?|мне|хочу|пожалуйста),? ' \
+    "(?:пожалуйста,? )?(?:(?:с|со|к) )?#{STAFF_TITLE}(?:,? пожалуйста)?#{STAFF_REQUEST_END}",
+    "#{STAFF_TITLE},? (?:нуж(?:ен|на|но)|можно(?: ли)?|пожалуйста)#{STAFF_REQUEST_END}",
+    "#{STAFF_TARGET} (?:керек|кос|сойлес|шакыр)"
   ].freeze
   STAFF_REQUEST = pattern(STAFF_REQUEST_STEMS)
+  STAFF_RETELLING = pattern(["#{STAFF_TITLE} (?:сказал|сообщил|ответил|попросил|посоветовал|предложил|позвонил)\\p{L}*[^.!?;…]*"])
   WHOLE_WORD_HUMAN = /(?<![[:alpha:]])(?:суд|иск|сот)(?:у|а|е|ы|ом|ка|ке|та|те|ты|ти|тын|тин|тан|тен|пен)?(?![[:alpha:]])/
   COMPLAINT = pattern(COMPLAINT_STEMS)
   ACCEPT = pattern(ACCEPT_STEMS)
@@ -202,7 +206,10 @@ module Captain::PatientIntent
   # The patient explicitly asks for a live person, operator, call-back, stop-writing, or raises a legal/regulatory matter.
   def human_request?(text, stop_contact_handoff: true)
     normalized = folded(text)
-    return true if [HUMAN, WHOLE_WORD_HUMAN, DIRECT_STAFF_TARGET, STAFF_REQUEST].any? { |pattern| normalized.match?(pattern) }
+    return true if normalized.match?(WHOLE_WORD_HUMAN)
+
+    request = normalized.gsub(STAFF_RETELLING, '')
+    return true if [HUMAN, DIRECT_STAFF_TARGET, STAFF_REQUEST].any? { |pattern| request.match?(pattern) }
     return stop_contact_handoff if normalized.match?(STOP_CONTACT)
 
     normalized.match?(GENERIC_STOP)

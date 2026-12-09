@@ -501,9 +501,16 @@ RSpec.describe Captain::ShadowTraining::RunJob do
   end
 
   it 'keeps birth dates out of persisted evidence and all three fields of both comparison requests' do
-    question = 'Ребёнок родился 12 января 1990. Приём 12.01.2027 в 14:30?'
-    human_text = 'Дата рождения: 2025-02-13. Приём 12.01.2027 в 14:30.'
-    ai_text = 'Туған күні: 23/04/1993. Приём 12.01.2027 в 14:30.'
+    birth_dates = [
+      'Дата рождения 15.03.1985г.', '15.03.1985г.р.', '1985г.р.', 'Дата рождения: 15.03.85',
+      'дата рождения ребёнка 15.03.2021', 'ДР: 15.03.2019', 'др 15.03.2019', 'Д/р 14.02.2020',
+      'Ребёнок родился 12 января 1990', 'Дата рождения: 2025-02-13', 'Туған күні: 23/04/1993'
+    ]
+    appointments = ['16.12.2026 в 10:00', '2027-01-12', '2026-12-10T09:30:00+05:00']
+    sample = "#{birth_dates.join('; ')}. Приём: #{appointments.join('; ')}"
+    question = "Подскажите время. #{sample}"
+    human_text = "Время подтверждено. #{sample}"
+    ai_text = "Предлагаю время. #{sample}"
     inbound.update!(content: question)
     reply.update!(content: human_text)
     run = capture
@@ -511,8 +518,9 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     run.reload
 
     stored = [run.snapshot['history'].last['content'], run.human_reply, run.shadow_reply]
-    expect(stored).to all(include('[ДАТА РОЖДЕНИЯ СКРЫТА]', '12.01.2027 в 14:30'))
-    expect(stored.join).not_to include('12 января 1990', '2025-02-13', '23/04/1993')
+    expect(stored).to all(include(*appointments))
+    expect(stored.map { |text| text.scan('[ДАТА РОЖДЕНИЯ СКРЫТА]').size }).to eq([birth_dates.size] * 3)
+    expect(stored.join).not_to include('1985', '15.03.85', '15.03.2021', '15.03.2019', '14.02.2020', '12 января 1990', '2025-02-13', '23/04/1993')
 
     # Simulate values read from a legacy run, before sanitization at persistence was in place.
     legacy_snapshot = run.snapshot.deep_dup
@@ -538,6 +546,70 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     Captain::ShadowTraining::Decider.compare(run)
 
     expect(received).to eq([stored, stored])
+  end
+
+  it 'sends clinic contacts and historical dates from live configuration while keeping stored evidence redacted', :aggregate_failures do
+    address = 'ул. Акациевая, 16'
+    phone = '+7 727 000 01 22'
+    email = 'reception@clinic.example'
+    opening_date = 'Работаем с 01.09.2010'
+    license_date = 'Лицензия от 12.03.2014'
+    account.update!(captain_clinic_context: "Адрес клиники: #{address}. Телефон: #{phone}. #{opening_date}.")
+    assistant.update!(description: "Почта клиники: #{email}.")
+    create(:captain_assistant_response, assistant: assistant, account: account, status: :approved, answer: "#{license_date}. #{opening_date}.")
+    inbound.update!(content: 'Это Айгерим Ахметова, мой телефон +77015556677. ДР: 15.03.2019. Как с вами связаться?')
+    run = capture.reload
+    captured_messages = nil
+
+    allow(Llm::Runtime).to receive(:chat) do |messages:, **|
+      captured_messages = Llm::OutboundIinRedactor.redact_payload({ messages: messages }).fetch(:messages)
+      pii = Llm::PiiSessionPseudonymizer
+      output = "Адрес: ул. #{pii.tokenize_name('Акациевая')}, 16. Телефон: #{pii.tokenize_phone(phone)}. Почта: #{pii.tokenize_email(email)}."
+      Struct.new(:content).new({ 'response' => output })
+    end
+
+    run.update!(shadow_reply: Captain::ShadowTraining::Generator.new(run).call)
+
+    expect(account.organization).to be_nil
+    expect(captured_messages.first[:content]).to include(address, phone, email, opening_date, license_date)
+    expect(captured_messages.first[:content]).not_to include('[ДАТА РОЖДЕНИЯ СКРЫТА]')
+    expect(captured_messages.last[:content]).to include('[PII_PHONE_', '[ДАТА РОЖДЕНИЯ СКРЫТА]')
+    expect(captured_messages.to_json).not_to include('Айгерим', 'Ахметова', '77015556677', '15.03.2019')
+    expect(run.snapshot.to_json).to include(opening_date, license_date)
+    expect(run.snapshot.to_json).not_to include('Акациевая', phone, email, '77015556677', '15.03.2019')
+    expect(run.shadow_reply).not_to include('Акациевая', phone, email, '[PII_')
+    judge = stub_judge
+    Captain::ShadowTraining::LocalJudge.new.compare(run)
+    expect(judge.with { |request| JSON.parse(request.body).fetch('prompt').include?(license_date) }).to have_been_requested.once
+  end
+
+  it 'restores clinic contacts only from public location nodes in the current account', :aggregate_failures do
+    address = 'ул. Ирисовая, 83'
+    phone = '+7 727 000 01 44'
+    private_phone = '+7 705 000 01 66'
+    other_phone = '+7 705 000 01 77'
+    account.captain_knowledge_nodes.create!(node_type: 'location', canonical_name: 'Филиал Северный', normalized_key: 'северный',
+                                            attributes_data: { 'address' => address, 'phone' => phone })
+    account.captain_knowledge_nodes.create!(node_type: 'location', canonical_name: 'Личный узел', normalized_key: 'личный',
+                                            visibility: :personal, assistant: assistant, attributes_data: { 'phone' => private_phone })
+    create(:account).captain_knowledge_nodes.create!(node_type: 'location', canonical_name: 'Другой филиал', normalized_key: 'другой',
+                                                     attributes_data: { 'phone' => other_phone })
+    run = capture
+
+    allow(Llm::Runtime).to receive(:chat) do
+      pii = Llm::PiiSessionPseudonymizer
+      phone_token = pii.send(:register_token, 'PHONE', '+77270000144', phone)
+      result = "Адрес: ул. #{pii.tokenize_name('Ирисовая')}, 83. Телефон: #{phone_token}. Тел: #{private_phone}. Тел: #{other_phone}."
+      Struct.new(:content).new({ 'response' => result })
+    end
+    run.update!(shadow_reply: Captain::ShadowTraining::Generator.new(run).call)
+    judge = stub_judge
+
+    Captain::ShadowTraining::LocalJudge.new.compare(run)
+
+    expect(run.reload.shadow_reply).to include(address, phone, '[СКРЫТО]')
+    expect(run.shadow_reply).not_to include(private_phone, other_phone, '[PII_')
+    expect(judge.with { |request| request.body.include?(address) && request.body.include?(phone) }).to have_been_requested.once
   end
 
   it 'masks an address token and private contact details copied from an assistant prompt example' do

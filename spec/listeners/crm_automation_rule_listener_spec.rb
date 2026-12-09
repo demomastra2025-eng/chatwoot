@@ -56,12 +56,14 @@ RSpec.describe CrmAutomationRuleListener do
       event = Events::Base.new('deal_stage_changed', Time.current, deal: deal, performed_by: rule,
                                                                    automation_matching_snapshot: AutomationRules::CrmMatchingSnapshot.build(deal))
 
-      expect do
-        listener.deal_stage_changed(event)
-      end.to have_enqueued_job(WebhookJob).with(
-        url, hash_including(event: 'automation_event.deal_stage_changed'), :crm_automation_webhook,
-        hash_including(webhook_id: webhook.id)
-      ).once
+      with_modified_env(CRM_AUTOMATION_SIGNED_WEBHOOKS_ENABLED: 'true') do
+        expect do
+          listener.deal_stage_changed(event)
+        end.to have_enqueued_job(WebhookJob).with(
+          url, hash_including(event: 'automation_event.deal_stage_changed'), :crm_automation_webhook,
+          hash_including(webhook_id: webhook.id)
+        ).once
+      end
       expect(WebhookJob).to have_been_enqueued.exactly(:once)
       expect(deal.reload.stage_id).to eq(stage.id)
     end

@@ -102,9 +102,10 @@ RSpec.describe Telephony::OverlappingSiblingReconciler do
 
     # Force the hardest race interleaving:
     # 1. no_answer commits TX1 first and enters run_side_effects!
-    # 2. Before no_answer acquires CallIntakeLock in run_side_effects!, operator_answered runs under CallIntakeLock
-    # 3. no_answer then resumes and acquires CallIntakeLock in run_side_effects!
-    allow_any_instance_of(Telephony::EventsIngestionService).to receive(:with_call_intake_lock).and_wrap_original do |original, *args, &block| # rubocop:disable RSpec/AnyInstance
+    # 2. operator_answered takes the voice group lock before no_answer does in run_side_effects!
+    # 3. no_answer resumes and takes that lock
+    allow_any_instance_of(Telephony::EventsIngestionService).to receive(:with_native_sip_voice_group_lock) # rubocop:disable RSpec/AnyInstance
+      .and_wrap_original do |original, *args, &block|
       if Thread.current[:race_name] == :no_answer
         tx1_committed << true
         Timeout.timeout(10) { answer_finished.pop }

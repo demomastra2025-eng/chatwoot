@@ -5,13 +5,13 @@ require 'rails_helper'
 RSpec.describe Captain::ShadowTraining::Generator do
   let(:account) { create(:account, shadow_training_settings: { mode: 'custom', percentage: 100 }) }
   let(:user) { create(:user, account: account) }
-  let(:assistant) { create(:captain_assistant, account: account) }
+  let(:assistant) { create(:captain_assistant, account: account, description: 'Static clinic rules') }
 
   def build_agent_context(now_text:, legacy_prompt:)
-    base = { 'system_prompt' => "Static clinic rules\n\n# Now\n#{now_text}", 'faq' => [] }
+    base = { 'system_prompt' => "Captured clinic rules\n\n# Now\n#{now_text}", 'faq' => [] }
     return base if legacy_prompt
 
-    base.merge('stable_system_prompt' => 'Static clinic rules', 'volatile_system_prompt' => "# Now\n#{now_text}")
+    base.merge('stable_system_prompt' => 'Captured clinic rules', 'volatile_system_prompt' => "# Now\n#{now_text}")
   end
 
   def build_run(message_text:, now_text:, facts:, legacy_prompt: false)
@@ -73,7 +73,7 @@ RSpec.describe Captain::ShadowTraining::Generator do
     sys_a = captured.first.first[:content]
     expect(sys_a).to eq(captured.last.first[:content])
     expect(sys_a).to include('Static clinic rules', 'service:10', '15000', '"duration_min":0')
-    expect(sys_a).not_to include('updated_at', '2026-11-25', '2026-11-26', '"category"', '"empty"')
+    expect(sys_a).not_to include('Captured clinic rules', 'updated_at', '2026-11-25', '2026-11-26', '"category"', '"empty"')
     expect(captured.first.last[:content]).to include('Current time: 2026-11-25 10:00 +05:00', 'Сколько стоит УЗИ?')
     expect(captured.first.last[:content]).not_to include('service:10')
   end
@@ -113,10 +113,10 @@ RSpec.describe Captain::ShadowTraining::Generator do
 
     described_class.new(run).call
 
-    system_content = captured_messages.first[:content]
-    expect(system_content).to include('service:1', 'Консультация')
-    expect(system_content.length).to be < JSON.generate(raw_facts).length
-    expect(system_content.length).to be <= described_class::MAX_CATALOG_CHARS + 1000
+    catalog_json = captured_messages.first[:content].lines.last
+    expect(catalog_json).to include('service:1', 'Консультация')
+    expect(catalog_json.length).to be < JSON.generate(raw_facts).length
+    expect(catalog_json.length).to be <= described_class::MAX_CATALOG_CHARS
   end
 
   it 'omits legacy unpriced catalog values without removing the service, specialist links or positive prices' do
@@ -146,8 +146,6 @@ RSpec.describe Captain::ShadowTraining::Generator do
     create(:scheduling_resource, account: account, name: 'Тестова Милана Викторовна')
     create(:scheduling_service, account: account, name: 'Массаж кисти', base_price: 15_000)
     run = build_run(message_text: 'Где принимает врач?', now_text: 'Current time: 10:00', facts: [])
-    ctx = run.snapshot.dig('agent_contexts', assistant.id.to_s).merge('stable_system_prompt' => context)
-    run.update!(snapshot: run.snapshot.merge('agent_contexts' => { assistant.id.to_s => ctx }))
     allow(Llm::Runtime).to receive(:chat) do
       pii = Llm::PiiSessionPseudonymizer
       doctor = pii.tokenize_name('Тестова Милана Викторовна')
@@ -192,7 +190,8 @@ RSpec.describe Captain::ShadowTraining::Generator do
 
     described_class.new(run).call
 
-    expect(captured.first[:content]).not_to include('Patient Fact Card', 'Достык')
+    expect(captured.first[:content]).to include('Филиалы: Достык.')
+    expect(captured.first[:content]).not_to include('Patient Fact Card')
     expect(captured.last[:content]).to include('Patient Fact Card', 'Достык', 'аллергия на лидокаин', 'Запишите на субботу пожалуйста.')
     expect(captured.last[:content]).not_to include('Уточнение 1:')
   end
@@ -215,10 +214,7 @@ RSpec.describe Captain::ShadowTraining::Generator do
     before do
       organization = create(:organization, name: 'Әлия', address: 'проспект Алии Молдагуловой, 12', phone: '+7 701 758 55 21')
       account.update!(organization: organization, custom_attributes: { 'clinic_branches' => [{ 'address' => 'ул. Рыскулова, 45' }] })
-      [run_a, run_b].each do |run|
-        ctx = run.snapshot.dig('agent_contexts', assistant.id.to_s).merge('stable_system_prompt' => clinic_rules)
-        run.update!(snapshot: run.snapshot.merge('agent_contexts' => { assistant.id.to_s => ctx }))
-      end
+      assistant.update!(description: clinic_rules)
       allow(Llm::Config).to receive(:model_for).and_return('openai/gpt-6-luna')
       allow(Llm::Models).to receive(:model_config).and_return('supported_parameters' => %w[temperature max_tokens])
       allow(Llm::Runtime).to receive(:chat) do |**kwargs|
@@ -234,12 +230,13 @@ RSpec.describe Captain::ShadowTraining::Generator do
       described_class.new(run_a).call
       described_class.new(run_b).call
 
+      system_content = captured_redacted[0][:messages][0][:content]
+      patient_tokens = Regexp.union(Llm::PiiSessionPseudonymizer::TOKEN_PATTERN, Llm::IinTokenVault::TOKEN_PATTERN)
       expect(captured_flags).to eq([true, true])
-      expect(captured_redacted[0][:messages][0][:content]).to eq(captured_redacted[1][:messages][0][:content])
-      expect(captured_redacted[0][:messages][0][:content]).to include(
-        'проспект Алии Молдагуловой', 'ул. Рыскулова', '+7 701 758 55 21', '[IIN_REDACTED]'
-      )
-      expect(captured_redacted[0][:messages][0][:content]).not_to include('940720300129', '[PII_', '[IIN_TOKEN_')
+      expect(system_content).to eq(captured_redacted[1][:messages][0][:content])
+      expect(system_content).to include('проспект Алии Молдагуловой', 'ул. Рыскулова', '+7 701 758 55 21', '[IIN_REDACTED]')
+      expect(system_content).not_to include('940720300129')
+      expect(system_content).not_to match(patient_tokens)
       expect(captured_cache_keys).to eq(["llm:captain_agent:#{account.id}:assistant_#{assistant.id}:shadow"] * 2)
     end
 

@@ -29,7 +29,10 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
     [
       '12.01.1990', '12/01/1990', '1990-01-12', '12 января 1990', '12 қаңтар 1990', '1990 жылғы 12 қаңтар',
       'Дата рождения: 2025-01-12', 'Туған күні 12/01/2025', '12.01.2025 г.р.', '1990 г. р.',
-      'год рождения 2019', '"dateOfBirth": "2025-01-12T00:00:00Z"'
+      'год рождения 2019', '"dateOfBirth": "2025-01-12T00:00:00Z"',
+      'Дата рождения 15.03.1985г.', '15.03.1985г.р.', '1985г.р.', 'Дата рождения: 15.03.85',
+      'дата рождения ребёнка 15.03.2021', 'ДР: 15.03.2019', 'др 15.03.2019', 'Д/р 14.02.2020',
+      'Дата рождения моего младшего ребёнка: 15/03/21', '15.03.2021г. р.', '2021ж.т.'
     ].each do |birth_text|
       it "redacts the birth date in #{birth_text.inspect} and retains the appointment" do
         appointment = 'Приём 12.01.2027 в 14:30, цена 1990 тенге.'
@@ -40,8 +43,16 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
       end
     end
 
+    %w[г г. гг гг. ж ж.].product(['', ' ']).each do |marker, separator|
+      it "redacts a labelled year followed by #{(separator + marker).inspect}" do
+        text = "Дата рождения 15.03.2021#{separator}#{marker}"
+        expect(described_class.redact_birth_dates(text)).to eq("Дата рождения #{described_class::REDACTED_BIRTH_DATE}")
+      end
+    end
+
     it 'keeps current and future booking dates in numeric and written forms' do
-      dates = 'Приём 2026-12-09 в 15:30; 10/12/2026 в 16:00; 12 января 2027 в 14:00.'
+      dates = 'Приём 2026-12-09 в 15:30; 10/12/2026 в 16:00; 12 января 2027 в 14:00; ' \
+              '16.12.2026 в 10:00; 2027-01-12; 2026-12-10T09:30:00+05:00; 16.12.26; 16/12/26.'
       expect(described_class.redact_birth_dates(dates)).to eq(dates)
     end
   end

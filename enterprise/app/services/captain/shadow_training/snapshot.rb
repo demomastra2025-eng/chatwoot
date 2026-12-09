@@ -10,6 +10,25 @@ class Captain::ShadowTraining::Snapshot
                    no_patient_record_context operator_is_not_ground_truth bounded_catalog bounded_history
                    human_reply_is_captured_version history_is_captured_version].freeze
 
+  def self.instruction_parts_for(inbound, assistant)
+    context = prompt_context(inbound)
+    if assistant.respond_to?(:agent_instruction_parts)
+      assistant.agent_instruction_parts(context)
+    else
+      Captain::PromptParts.stable_only(assistant.agent_instructions(context))
+    end
+  end
+
+  def self.prompt_context(inbound)
+    # Keep patient fields empty when rendering instructions for a replay.
+    Captain::Runtime::RunContext.new({ state: {
+                                       source: 'shadow_training', mesh_routing: true, prompt_context: {},
+                                       runtime_clock: { now_utc: inbound.created_at.iso8601, timezone: inbound.account.reporting_timezone,
+                                                        message_sent_at: inbound.created_at.iso8601 }
+                                     } })
+  end
+  private_class_method :prompt_context
+
   def initialize(inbound, assistants, current_assistant_id: nil)
     @inbound = inbound
     @assistants = assistants
@@ -30,15 +49,6 @@ class Captain::ShadowTraining::Snapshot
 
   def account
     @inbound.account
-  end
-
-  def prompt_context
-    # Explicit empty patient state prevents prompt field resolution from reading the patient's post-reply CRM state.
-    Captain::Runtime::RunContext.new({ state: {
-                                       source: 'shadow_training', mesh_routing: true, prompt_context: {},
-                                       runtime_clock: { now_utc: @inbound.created_at.iso8601, timezone: account.reporting_timezone,
-                                                        message_sent_at: @inbound.created_at.iso8601 }
-                                     } })
   end
 
   def history
@@ -112,21 +122,13 @@ class Captain::ShadowTraining::Snapshot
 
   def agent_contexts
     @assistants.to_h do |assistant|
-      parts = instruction_parts_for(assistant)
+      parts = self.class.instruction_parts_for(@inbound, assistant)
       [assistant.id.to_s, {
         system_prompt: parts.to_s,
         stable_system_prompt: parts.stable,
         volatile_system_prompt: parts.volatile,
         faq: faq(assistant)
       }]
-    end
-  end
-
-  def instruction_parts_for(assistant)
-    if assistant.respond_to?(:agent_instruction_parts)
-      assistant.agent_instruction_parts(prompt_context)
-    else
-      Captain::PromptParts.stable_only(assistant.agent_instructions(prompt_context))
     end
   end
 

@@ -117,6 +117,20 @@ RSpec.describe CommunicationThreads::PersonLock do
     sender&.join(8)
   end
 
+  it 'raises the original lock timeout when the destination stays busy for ten retries', :aggregate_failures do
+    conversation = create(:conversation, account: account, contact: contact, inbox: api_inbox)
+    service = sender_service('locked-destination')
+    timeout = ActiveRecord::LockWaitTimeout.new('destination busy')
+    allow(service).to receive(:selected_conversation).and_return(conversation)
+    allow(conversation).to receive(:lock!).with('FOR UPDATE NOWAIT').and_raise(timeout)
+    allow(Rails.logger).to receive(:warn).and_call_original
+
+    expect { service.perform }.to raise_error(ActiveRecord::LockWaitTimeout) { |error| expect(error).to equal(timeout) }
+    expect(conversation).to have_received(:lock!).with('FOR UPDATE NOWAIT').exactly(11).times
+    expect(Rails.logger).to have_received(:warn).with(/message destination still locked after 10 retries/).once
+    expect(conversation.messages.outgoing).to be_empty
+  end
+
   it 'serializes destination selection and echo deduplication for simultaneous first sends', :aggregate_failures do
     api_inbox.update!(lock_to_single_conversation: false)
     second = nil

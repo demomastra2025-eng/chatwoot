@@ -80,8 +80,7 @@ class Captain::ShadowTraining::Generator
   end
 
   def stable_system_content
-    prompt = Captain::ShadowTraining::DataScope.static_text(stable_system_prompt)
-    [prompt, CONSTRAINT.strip, compact_catalog_block].compact_blank.join("\n\n")
+    [stable_system_prompt, CONSTRAINT.strip, compact_catalog_block].compact_blank.join("\n\n")
   end
 
   def dynamic_user_content(message_text, memory_text: nil)
@@ -102,28 +101,15 @@ class Captain::ShadowTraining::Generator
   end
 
   def stable_system_prompt
-    prompt_sections.first
+    # The stored prompt is redacted evidence. Render the same static configuration Captain uses live.
+    parts = Captain::ShadowTraining::Snapshot.instruction_parts_for(@run.inbound_message, @run.assistant)
+    Llm::OutboundStaticPrefixRedactor.redact_static_message(parts.stable)
   end
 
   def volatile_system_prompt
-    prompt_sections.last
-  end
+    return @snapshot['volatile_system_prompt'].to_s.strip if @snapshot['stable_system_prompt'].present?
 
-  def prompt_sections
-    @prompt_sections ||= begin
-      stable = @snapshot['stable_system_prompt'].to_s.strip
-      volatile = @snapshot['volatile_system_prompt'].to_s.strip
-      if stable.present?
-        [stable, volatile]
-      else
-        split_legacy_system_prompt(@snapshot.fetch('system_prompt').to_s)
-      end
-    end
-  end
-
-  def split_legacy_system_prompt(text)
-    head, tail = text.split(VOLATILE_SECTION_PATTERN, 2)
-    [head.to_s.strip, tail.to_s.strip]
+    @snapshot.fetch('system_prompt').to_s.split(VOLATILE_SECTION_PATTERN, 2).second.to_s.strip
   end
 
   def compact_catalog_block

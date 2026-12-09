@@ -31,7 +31,8 @@ module Captain::ShadowTraining::DataScope
 
   def self.judge_input(data)
     reply = reply_text(data.fetch(:ai_reply))
-    redacted = redact_payload(data.except(:ai_reply))
+    redacted = redact_payload(data.except(:ai_reply, :facts))
+    redacted[:facts] = redact_catalog(data[:facts]) if data.key?(:facts)
     names = Captain::ShadowTraining::SpecialistNames.new(redacted.fetch(:facts, []))
     names.normalize_replies(redacted.merge(ai_reply: reply))
   end
@@ -40,19 +41,25 @@ module Captain::ShadowTraining::DataScope
     Llm::OutboundIinRedactor.redact_payload(mask_evidence(value))
   end
 
+  def self.redact_catalog(value) = PII.without_birth_date_redaction { redact_payload(value) }
+
   def self.redact_snapshot(snapshot)
     snapshot = snapshot.deep_stringify_keys
-    sanitized = redact_payload(snapshot.except('agent_contexts'))
+    sanitized = redact_payload(snapshot.except('agent_contexts', 'facts'))
+    sanitized['facts'] = redact_catalog(snapshot['facts']) if snapshot.key?('facts')
     return sanitized unless snapshot['agent_contexts']
 
     sanitized.merge('agent_contexts' => snapshot['agent_contexts'].transform_values do |context|
-      context.transform_values { |value| value.is_a?(String) ? static_text(value) : redact_payload(value) }
+      redacted = context.transform_values { |value| value.is_a?(String) ? static_text(value) : redact_catalog(value) }
+      next redacted if redacted['stable_system_prompt'].blank?
+
+      redacted['volatile_system_prompt'] = redact_payload(context['volatile_system_prompt'])
+      redacted.merge('system_prompt' => Captain::PromptParts.join(redacted.values_at('stable_system_prompt', 'volatile_system_prompt')))
     end)
   end
 
   def self.static_text(text)
-    account_id = PII.current_scope&.fetch(:account_id)
-    masked = PII.redact_text_stateless(mask_evidence(text), account_id: account_id, evidence: true)
+    masked = PII.redact_text_stateless(ADDRESSES.mask(PII.safe_utf8_text(text)), account_id: PII.current_scope&.fetch(:account_id), evidence: true)
     Llm::OutboundStaticPrefixRedactor.redact_static_message(masked)
   end
 
@@ -95,7 +102,8 @@ module Captain::ShadowTraining::DataScope
       (prefix.match?(DOCTOR_PREFIX) || suffix.match?(PII::DOCTOR_POST_CONTEXT_PREFIX) || value.split.size > 1)
   end
 
-  private_class_method :restore_catalog_names, :mask_evidence, :mask_field, :public_reply_value?, :public_name?, :public_doctor_name?
+  private_class_method :restore_catalog_names, :redact_catalog, :static_text, :mask_evidence, :mask_field,
+                       :public_reply_value?, :public_name?, :public_doctor_name?
 
   def self.active?
     Llm::EventBus.snapshot_context['project_case_id'] == 'shadow_training'
