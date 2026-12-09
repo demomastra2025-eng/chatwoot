@@ -2,6 +2,7 @@ require 'net/http'
 
 class Webhooks::Trigger
   SUPPORTED_ERROR_HANDLE_EVENTS = %w[message_created message_updated].freeze
+  RETRYABLE_WEBHOOK_TYPES = %i[api_inbox_webhook crm_automation_webhook].freeze
   RETRYABLE_HTTP_STATUSES = [408, 425, 429].freeze
   RETRYABLE_NETWORK_ERRORS = [SafeFetch::FetchError, Net::OpenTimeout, Net::ReadTimeout].freeze
   INVALID_URL_ERRORS = [SafeFetch::InvalidUrlError, SafeFetch::UnsafeUrlError].freeze
@@ -156,7 +157,7 @@ class Webhooks::Trigger
   end
 
   def retryable_webhook_error?(error)
-    return false unless api_inbox_webhook? || account_handoff_webhook?
+    return false unless RETRYABLE_WEBHOOK_TYPES.include?(@webhook_type) || account_handoff_webhook?
     return true if RETRYABLE_NETWORK_ERRORS.any? { |error_class| error.is_a?(error_class) }
 
     status = http_status(error)

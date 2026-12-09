@@ -48,7 +48,7 @@ RSpec.describe AutomationRules::CrmActionService do
       )
 
       expect do
-        service.perform
+        with_modified_env(CRM_AUTOMATION_SIGNED_WEBHOOKS_ENABLED: 'true') { service.perform }
       end.to have_enqueued_job(WebhookJob).with(
         'https://example.com/hooks/deals',
         hash_including(
@@ -57,6 +57,26 @@ RSpec.describe AutomationRules::CrmActionService do
           changed_attributes: [{ 'title' => { previous_value: 'Old title', current_value: 'New title' } }]
         )
       )
+    end
+
+    it 'queues the legacy format for a registered target before signing is enabled' do
+      url = 'https://example.com/hooks/deals'
+      create(:webhook, account: account, url: url, subscriptions: ['message_created'])
+
+      with_modified_env CRM_AUTOMATION_SIGNED_WEBHOOKS_ENABLED: nil do
+        expect do
+          described_class.new(rule, account, deal, entity_kind: 'deal').perform
+        end.to have_enqueued_job(WebhookJob).with(url, hash_including(event: 'automation_event.deal_updated')).on_queue('medium')
+      end
+    end
+
+    it 'keeps chained stage notifications signed-only when the rollout is disabled' do
+      create(:webhook, account: account, url: 'https://example.com/hooks/deals', subscriptions: ['message_created'])
+      service = described_class.new(rule, account, deal, entity_kind: 'deal', options: { stage_notifications_only: true })
+
+      with_modified_env CRM_AUTOMATION_SIGNED_WEBHOOKS_ENABLED: nil do
+        expect { service.perform }.not_to have_enqueued_job(WebhookJob)
+      end
     end
 
     it 'signs the sales stage webhook using the same account registration and raw body' do
@@ -74,7 +94,9 @@ RSpec.describe AutomationRules::CrmActionService do
         )
       end
 
-      described_class.new(rule, account, deal, entity_kind: 'deal').perform
+      with_modified_env CRM_AUTOMATION_SIGNED_WEBHOOKS_ENABLED: 'true' do
+        described_class.new(rule, account, deal, entity_kind: 'deal', options: { stage_notifications_only: true }).perform
+      end
       expect(enqueued_jobs.find { |job| job[:job] == WebhookJob }.to_json).not_to include(webhook.secret)
       perform_enqueued_jobs(only: WebhookJob)
       expect(SafeFetch).to have_received(:fetch).once

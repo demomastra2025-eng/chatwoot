@@ -45,7 +45,10 @@ class AutomationRules::CrmActionService
     payload[:event] = "automation_event.#{rule.event_name}"
     payload[:changed_attributes] = formatted_changed_attributes if formatted_changed_attributes.present?
     url = webhook_url.first
-    webhook = account.webhooks.account_type.find_by(url: url)
+
+    # Enable after all medium workers support signed CRM jobs. Before downgrading, disable this flag on all producers,
+    # then drain signed jobs from the queue, scheduled set and retry set while compatible workers still run.
+    webhook = account.webhooks.account_type.find_by(url: url) if ENV['CRM_AUTOMATION_SIGNED_WEBHOOKS_ENABLED'] == 'true'
     return WebhookJob.perform_later(url, payload) unless webhook || @stage_notifications_only
     return unless webhook
 

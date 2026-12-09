@@ -1,4 +1,9 @@
 class Instagram::BaseSendService < Base::SendOnChannelService
+  MAX_QUICK_REPLIES = 13
+  MAX_QUICK_REPLY_TITLE_LENGTH = 20
+  MAX_QUICK_REPLY_PAYLOAD_LENGTH = 1000
+  MAX_TEXT_BYTES = 1000
+
   pattr_initialize [:message!]
 
   private
@@ -23,7 +28,20 @@ class Instagram::BaseSendService < Base::SendOnChannelService
   end
 
   def send_content
-    send_message(message_params)
+    params = message_params
+    text = params[:message][:text]
+    return send_message(params) unless message.input_select? && quick_replies.empty? && text.bytesize > MAX_TEXT_BYTES
+
+    send_text_parts(params, text)
+  end
+
+  def send_text_parts(params, text)
+    parts = [+'']
+    text.each_char do |character|
+      parts << +'' if parts.last.bytesize + character.bytesize > MAX_TEXT_BYTES
+      parts.last << character
+    end
+    parts.all? { |part| send_message(params.merge(message: { text: part })) }
   end
 
   def handle_error(error)
@@ -34,7 +52,7 @@ class Instagram::BaseSendService < Base::SendOnChannelService
     params = {
       recipient: { id: contact.get_source_id(inbox.id) },
       message: {
-        text: message.outgoing_content
+        text: message_text
       }
     }
 
@@ -47,14 +65,38 @@ class Instagram::BaseSendService < Base::SendOnChannelService
   def quick_replies
     return [] unless message.input_select? && message.content.present?
 
-    @quick_replies ||= Array(message.items).filter_map { |item| quick_reply(item) }.first(13)
+    @quick_replies ||= build_quick_replies
+  end
+
+  def build_quick_replies
+    items = Array(message.items)
+    return [] if items.length > MAX_QUICK_REPLIES
+
+    replies = items.map { |item| quick_reply(item) }
+    replies.all? ? replies : []
   end
 
   def quick_reply(item)
-    title = item['title'] if item.is_a?(Hash)
-    return unless title.is_a?(String) && title.present?
+    return unless item.is_a?(Hash)
 
-    { content_type: 'text', title: title, payload: title }
+    title = item['title']
+    payload = item.fetch('value', title)
+    return unless [title, payload].all?(String)
+    return if title.blank? || payload.blank?
+    return if title.length > MAX_QUICK_REPLY_TITLE_LENGTH || payload.length > MAX_QUICK_REPLY_PAYLOAD_LENGTH
+
+    { content_type: 'text', title: title, payload: payload }
+  end
+
+  def message_text
+    text = message.outgoing_content
+    return text unless message.input_select? && quick_replies.empty?
+
+    options = Array(message.items).grep(Hash).filter_map do |item|
+      title = item['title']
+      "- #{title}" if title.is_a?(String) && title.present?
+    end
+    options.empty? ? text : "#{text}\n\n#{options.join("\n")}"
   end
 
   def message_request_options(payload, query)

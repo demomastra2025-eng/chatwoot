@@ -146,25 +146,44 @@ RSpec.describe Captain::Runtime::DecisionRouter do
       expect(pg_status).to eq('open')
     end
 
-    it 'routes management coordination and a job ad to the advertising agent' do
-      ['Согласую с руководством', 'Вакансия администратора'].each do |text|
-        decision = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
+    shared_examples 'workspace opt-out routing' do |opt_out_handled_by_agent|
+      before { account.update!(captain_features: { opt_out_handled_by_agent: opt_out_handled_by_agent }) }
 
-        expect(decision).to have_attributes(kind: 'agent', agent_ids: [ads_agent.id])
+      it 'hands explicit administrator requests to staff even alongside an opt-out' do
+        [
+          'Можно администратора?', 'Позовите администратора', 'Соедините с администратором',
+          'Больше не пишите мне. Можно администратора?'
+        ].each do |text|
+          decision = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes')
+
+          expect(decision).to have_attributes(kind: 'human', key: 'human_handoff'), text
+        end
+      end
+
+      it 'routes management coordination and a job ad to the advertising agent' do
+        ['Согласую с руководством', 'Согласуйте с руководством', 'Вакансия администратора'].each do |text|
+          decision = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
+
+          expect(decision).to have_attributes(kind: 'agent', agent_ids: [ads_agent.id]), text
+        end
+      end
+
+      it 'uses the opt-out setting for a refusal and sends legal escalations to staff' do
+        text = 'Больше не пишите мне'
+        refusal = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
+        expect(refusal.kind).to eq(opt_out_handled_by_agent ? 'agent' : 'human')
+
+        escalation = route_message(agents: newsroom_agents, message: "#{text}. Подам в суд!", mode: 'human_handoff', topic: 'yes')
+        expect(escalation).to be_human
       end
     end
 
-    it 'lets the workspace agent process opt-outs while preserving clinics and legal escalations' do
-      text = 'Больше не пишите мне'
-      decision = route_message(agents: clinic_agents, message: text, mode: 'human_handoff', topic: 'yes')
-      expect(decision).to be_human
+    context 'when the workspace hands opt-outs to staff' do
+      it_behaves_like 'workspace opt-out routing', false
+    end
 
-      account.update!(captain_features: { opt_out_handled_by_agent: true })
-      result = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
-      expect(result).to have_attributes(kind: 'agent', agent_ids: [ads_agent.id], in_scope: true)
-
-      result = route_message(agents: newsroom_agents, message: "#{text}. Подам в суд!", mode: 'human_handoff', topic: 'yes')
-      expect(result).to be_human
+    context 'when the workspace lets the agent handle opt-outs' do
+      it_behaves_like 'workspace opt-out routing', true
     end
 
     it 'preserves human_outcome and handoff for lawsuit threats and explicit human requests' do

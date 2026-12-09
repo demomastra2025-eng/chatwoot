@@ -127,6 +127,37 @@ RSpec.describe WebhookJob do
       expect(Webhooks::Trigger).not_to have_received(:execute)
     end
 
+    it 'retries a signed CRM automation after 503 with the same delivery ID and a fresh signature' do
+      webhook = create(:webhook, account: account, url: url, subscriptions: ['message_created'])
+      crm_payload = { event: 'automation_event.deal_stage_changed', account: { id: account.id } }
+      attempts = []
+      allow(Resolv).to receive(:getaddresses).with(URI(url).host).and_return(['93.184.216.34'])
+      stub_request(:post, url).to_return do |request|
+        attempts << request
+        { status: attempts.one? ? 503 : 200 }
+      end
+
+      first_attempt = Time.current.change(usec: 0)
+      second_attempt = first_attempt + 10.seconds
+      travel_to(first_attempt) do
+        described_class.perform_later(url, crm_payload, :crm_automation_webhook, webhook_id: webhook.id, delivery_id: 'crm-delivery')
+        perform_enqueued_jobs(only: described_class, at: Time.current)
+        expect(described_class).to have_been_enqueued.exactly(:once)
+      end
+      travel_to(second_attempt) { perform_enqueued_jobs(only: described_class, at: Time.current) }
+
+      expect(attempts.size).to eq(2)
+      expect(attempts.map(&:body)).to eq([crm_payload.to_json] * 2)
+      attempts.zip([first_attempt, second_attempt]).each do |request, time|
+        timestamp = time.to_i.to_s
+        signature = OpenSSL::HMAC.hexdigest('SHA256', webhook.secret, "#{timestamp}.#{request.body}")
+        expect(request.headers.transform_keys(&:downcase)).to include(
+          'x-onelink-delivery' => 'crm-delivery', 'x-onelink-timestamp' => timestamp, 'x-onelink-signature' => "sha256=#{signature}"
+        )
+      end
+      expect(described_class).not_to have_been_enqueued
+    end
+
     it 'defaults webhook_type to :account_webhook on exhaustion when positional webhook_type is omitted with kwargs' do
       retryable_error = Webhooks::Trigger::RetryableError.new(status: 503, message: '503 Service Unavailable')
       expect(Webhooks::Trigger).to receive(:execute).with(

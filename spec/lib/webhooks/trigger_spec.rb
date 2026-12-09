@@ -121,6 +121,17 @@ describe Webhooks::Trigger do
       expect(message.reload.status).to eq('sent')
     end
 
+    it 'retries CRM automation on a network timeout and treats an authorization error as permanent' do
+      payload = { event: 'automation_event.deal_stage_changed' }
+      headers = { 'Content-Type' => 'application/json', 'Accept' => 'application/json' }
+      expect_safe_fetch(payload: payload, headers: headers, error: Net::ReadTimeout.new)
+      expect_safe_fetch(payload: payload, headers: headers, error: SafeFetch::HttpError.new('403 Forbidden'))
+
+      expect { trigger.execute(url, payload, :crm_automation_webhook) }.to raise_error(Webhooks::Trigger::RetryableError)
+      expect(Rails.logger).to receive(:warn).with(/"outcome":"permanent_error".*"http_status":403/)
+      trigger.execute(url, payload, :crm_automation_webhook)
+    end
+
     context 'when webhook type is account webhook' do
       let(:webhook_type) { :account_webhook }
       let!(:pending_conversation) { create(:conversation, inbox: inbox, status: :pending, account: account) }

@@ -52,15 +52,11 @@ describe('#setAuthCredentials', () => {
 
       setAuthCredentials(response);
 
-      expect(set).toHaveBeenCalledWith(
-        cookie,
-        JSON.stringify(response.headers),
-        {
-          expires: days,
-          sameSite: 'Lax',
-        }
-      );
-      expect(Cookies.get(cookie)).toBe(JSON.stringify(response.headers));
+      expect(set).toHaveBeenCalledWith(cookie, expect.any(String), {
+        expires: days,
+        sameSite: 'Lax',
+      });
+      expect(JSON.parse(Cookies.get(cookie))).toEqual(response.headers);
     }
   );
 

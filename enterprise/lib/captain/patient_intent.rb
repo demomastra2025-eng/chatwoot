@@ -159,6 +159,7 @@ module Captain::PatientIntent
   STOP_CONTACT = pattern(STOP_CONTACT_STEMS)
   GENERIC_STOP = pattern(['перестань', 'прекратите', 'прекрати(?![[:alpha:]])'])
   STAFF_REQUEST_STEMS = [
+    "можно (?:мне )?(?:(?:с|со|к) )?(?:живо\\p{L}* )?#{STAFF_TARGET}\\p{L}*(?=\\s*[[:punct:]]|\\z)",
     "(?:нуж(?:ен|на|но)|дайте|хочу) (?:мне )?(?:живо\\p{L}* )?#{STAFF_TARGET}",
     "#{STAFF_TARGET}\\p{L}* (?:нуж(?:ен|на|но)|керек|кос|сойлес|шакыр)"
   ].freeze

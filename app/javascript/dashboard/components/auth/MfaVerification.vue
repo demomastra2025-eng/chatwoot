@@ -75,7 +75,7 @@ const handleVerification = async () => {
 
     // Set auth credentials and redirect
     if (response.data && response.headers) {
-      setAuthCredentials(response);
+      setAuthCredentials(response, { sessionOnly: true });
       window.location.href = '/app/';
     } else {
       emit('verified', response.data);

@@ -38,15 +38,30 @@ export class AuthCookiePersistenceError extends Error {
   }
 }
 
-export const setAuthCredentials = response => {
+export const setAuthCredentials = (response, { sessionOnly = false } = {}) => {
   const expiryDate = getHeaderExpiry(response);
-  const credentials = JSON.stringify(response.headers);
+  const {
+    'access-token': accessToken,
+    'token-type': tokenType,
+    client,
+    expiry,
+    uid,
+  } = response.headers;
+  const credentials = JSON.stringify({
+    'access-token': accessToken,
+    'token-type': tokenType,
+    client,
+    expiry,
+    uid,
+  });
+  const options = { sameSite: 'Lax' };
+  if (!sessionOnly) {
+    options.expires = Math.max(differenceInDays(expiryDate, new Date()), 1);
+  }
+
   let persisted = false;
   try {
-    Cookies.set('cw_d_session_info', credentials, {
-      expires: Math.max(differenceInDays(expiryDate, new Date()), 1),
-      sameSite: 'Lax',
-    });
+    Cookies.set('cw_d_session_info', credentials, options);
     persisted = Cookies.get('cw_d_session_info') === credentials;
   } catch {
     // Browsers can throw when cookie access is blocked.
