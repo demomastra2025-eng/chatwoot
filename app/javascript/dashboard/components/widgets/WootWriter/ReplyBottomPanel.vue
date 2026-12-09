@@ -24,6 +24,7 @@ import {
   getCommunicationChannelLabel,
   getCommunicationReplyChannels,
   isCommunicationCallChannel,
+  isCommunicationChannelReplyable,
   isCommunicationMessengerCallChannel,
   isCommunicationVoiceChannel,
 } from 'dashboard/helper/communicationThreadHelper';
@@ -57,6 +58,10 @@ export default {
       default: '',
     },
     showCommunicationChannelSelector: {
+      type: Boolean,
+      default: false,
+    },
+    reserveReplyChannelSlot: {
       type: Boolean,
       default: false,
     },
@@ -190,6 +195,22 @@ export default {
       type: Boolean,
       default: false,
     },
+    unavailableStateType: {
+      type: String,
+      default: '',
+    },
+    sendButtonColor: {
+      type: String,
+      default: '',
+    },
+    sendButtonIcon: {
+      type: String,
+      default: '',
+    },
+    isSendLoading: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: [
     'toggleInsertArticle',
@@ -200,6 +221,8 @@ export default {
     'selectDirectReplyAction',
     'toggleQuotedReply',
     'callInitiated',
+    'editContact',
+    'switchToPrivateNote',
   ],
   setup(props) {
     const { setSignatureFlagForInbox, fetchSignatureFlagFromUISettings } =
@@ -307,7 +330,9 @@ export default {
       };
     },
     replyableCommunicationChannels() {
-      return getCommunicationReplyChannels(this.communicationChannels);
+      return getCommunicationReplyChannels(this.communicationChannels, {
+        includeRestricted: true,
+      });
     },
     isTelegramGroupConversation() {
       const attrs = this.currentConversation?.additional_attributes || {};
@@ -381,17 +406,46 @@ export default {
       );
     },
     showReplyChannelMenu() {
+      if (this.isNote || this.isOnPrivateNote) return false;
+
       const hasCommunicationChannelMenu =
         this.showCommunicationChannelSelector &&
         this.replyableCommunicationChannels.length > 0;
 
       return this.showDirectWhatsappActionMenu || hasCommunicationChannelMenu;
     },
+    hasAlternativeReplyChannel() {
+      if (this.showDirectWhatsappActionMenu) return true;
+      if (!this.showReplyChannelMenu) return false;
+      const activeChannel = this.activeReplyActionItem;
+      if (!activeChannel) {
+        return this.replyActionMenuItems.length > 0;
+      }
+      return this.replyActionMenuItems.some(item => {
+        if (!isCommunicationChannelReplyable(item)) return false;
+        if (item.channel_key && activeChannel.channel_key) {
+          return item.channel_key !== activeChannel.channel_key;
+        }
+        if (item.conversation_id && activeChannel.conversation_id) {
+          return (
+            String(item.conversation_id) !==
+            String(activeChannel.conversation_id)
+          );
+        }
+        return String(item.inbox_id) !== String(activeChannel.inbox_id);
+      });
+    },
+    replyChannelTriggerItem() {
+      return this.reserveReplyChannelSlot &&
+        this.isCommunicationVoiceReplyAction
+        ? this.replyableCommunicationChannels[0]
+        : this.activeReplyActionItem;
+    },
     activeReplyChannelIcon() {
-      return this.replyChannelIcon(this.activeReplyActionItem);
+      return this.replyChannelIcon(this.replyChannelTriggerItem);
     },
     activeReplyChannelLabel() {
-      return this.replyChannelLabel(this.activeReplyActionItem);
+      return this.replyChannelLabel(this.replyChannelTriggerItem);
     },
     activeReplyChannelTooltip() {
       if (!this.showReplyChannelMenu || !this.activeReplyChannelLabel)
@@ -636,7 +690,15 @@ export default {
         return `${label} - ${actionLabel}`;
       }
 
+      if (channel?.target_contact_name) {
+        return `${label} · ${channel.target_contact_name}`;
+      }
+
       return label;
+    },
+    isChannelReplyRestricted(channel) {
+      if (channel?.direct_reply_action) return false;
+      return !isCommunicationChannelReplyable(channel);
     },
     isSelectedReplyChannel(channel) {
       if (channel?.direct_reply_action) {
@@ -949,7 +1011,12 @@ export default {
           @click="initiateWhatsappCall"
         />
         <NextButton
-          v-else-if="isTemplateOnly"
+          v-else-if="
+            isTemplateOnly &&
+            !isNote &&
+            !isOnPrivateNote &&
+            unavailableStateType !== 'reauthorization_required'
+          "
           :label="$t('CONVERSATION.FOOTER.TEMPLATE_BUTTON')"
           icon="i-ph-whatsapp-logo"
           type="button"
@@ -963,24 +1030,92 @@ export default {
           @click="openTemplates"
         />
         <NextButton
+          v-else-if="
+            !isNote && !isOnPrivateNote && unavailableStateType === 'no_channel'
+          "
+          :label="$t('EDIT_CONTACT.BUTTON_LABEL')"
+          icon="i-lucide-user-pen"
+          type="button"
+          sm
+          variant="faded"
+          color="slate"
+          class="reply-send-button flex-shrink-0 whitespace-nowrap"
+          data-testid="composer-edit-contact-action"
+          @click="$emit('editContact')"
+        />
+        <NextButton
+          v-else-if="
+            !isNote &&
+            !isOnPrivateNote &&
+            unavailableStateType &&
+            showReplyChannelMenu &&
+            hasAlternativeReplyChannel
+          "
+          :label="$t('CONVERSATION.COMPOSER_STATE.SWITCH_CHANNEL')"
+          type="button"
+          sm
+          color="blue"
+          class="reply-send-button flex-shrink-0 whitespace-nowrap ltr:rounded-r-none rtl:rounded-l-none"
+          data-testid="composer-switch-channel-action"
+          @click="toggleReplyChannelDropdown"
+        />
+        <NextButton
+          v-else-if="
+            !isNote &&
+            !isOnPrivateNote &&
+            unavailableStateType === 'voice_call' &&
+            !contactPhone
+          "
+          :label="$t('EDIT_CONTACT.BUTTON_LABEL')"
+          icon="i-lucide-user-pen"
+          type="button"
+          sm
+          variant="faded"
+          color="slate"
+          class="reply-send-button flex-shrink-0 whitespace-nowrap"
+          data-testid="composer-edit-contact-action"
+          @click="$emit('editContact')"
+        />
+        <NextButton
+          v-else-if="!isNote && !isOnPrivateNote && unavailableStateType"
+          :label="$t('CONVERSATION.REPLYBOX.PRIVATE_NOTE')"
+          icon="i-lucide-lock"
+          type="button"
+          sm
+          variant="faded"
+          color="slate"
+          class="reply-send-button flex-shrink-0 whitespace-nowrap"
+          data-testid="composer-private-note-action"
+          @click="$emit('switchToPrivateNote')"
+        />
+        <NextButton
           v-else
           :label="sendButtonText"
+          :icon="sendButtonIcon || undefined"
+          :is-loading="isSendLoading"
           type="submit"
           sm
-          :color="isNote ? 'amber' : 'blue'"
+          :color="sendButtonColor || (isNote ? 'amber' : 'blue')"
           :disabled="isSendDisabled"
-          class="reply-send-button flex-shrink-0"
+          class="reply-send-button flex-shrink-0 whitespace-nowrap"
           :class="
             showReplyChannelMenu ? 'ltr:rounded-r-none rtl:rounded-l-none' : ''
           "
           @click="onSend"
         />
         <NextButton
-          v-if="showReplyChannelMenu"
+          v-if="
+            !isNote &&
+            !isOnPrivateNote &&
+            (showReplyChannelMenu || reserveReplyChannelSlot)
+          "
           v-tooltip.top-end="activeReplyChannelTooltip"
           class="reply-channel-menu__toggle flex-shrink-0 ltr:rounded-l-none rtl:rounded-r-none"
           :aria-label="$t('CONVERSATION.COMMUNICATION_THREAD.REPLY_VIA')"
-          :aria-expanded="showReplyChannelDropdown"
+          :class="{ invisible: !showReplyChannelMenu }"
+          :aria-hidden="!showReplyChannelMenu"
+          :aria-expanded="showReplyChannelMenu && showReplyChannelDropdown"
+          :disabled="!showReplyChannelMenu"
           type="button"
           :icon="activeReplyChannelIcon || 'i-lucide-chevron-down'"
           sm
@@ -1002,6 +1137,8 @@ export default {
             :class="{
               'reply-channel-menu__item--active':
                 isSelectedReplyChannel(channel),
+              'reply-channel-menu__item--restricted':
+                isChannelReplyRestricted(channel),
             }"
             @click="selectReplyChannel(channel)"
           >
@@ -1012,7 +1149,10 @@ export default {
             />
             <span class="min-w-0 flex-1 truncate text-left">
               {{ replyChannelLabel(channel) }}
-              <span v-if="!channel.can_reply" class="text-n-slate-10">
+              <span
+                v-if="isChannelReplyRestricted(channel)"
+                class="text-n-slate-10"
+              >
                 {{
                   $t(
                     'CONVERSATION.COMMUNICATION_THREAD.REPLY_RESTRICTED_SUFFIX'
@@ -1054,6 +1194,10 @@ export default {
 
 .reply-channel-menu__item--active {
   @apply bg-n-alpha-2;
+}
+
+.reply-channel-menu__item--restricted {
+  @apply text-n-slate-11;
 }
 
 .reply-channel-menu__icon {

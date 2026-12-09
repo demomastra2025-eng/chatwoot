@@ -37,16 +37,20 @@ const statusColor = computed(() =>
       data-testid="sidebar-phone-toggle"
       :data-status="phoneWidgetStore.status"
       :data-visible="isVisible"
-      class="relative flex items-center rounded-lg"
+      class="relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-n-violet-9/70"
       :class="[
         props.isCollapsed
           ? 'size-9 justify-center'
           : 'h-8 w-full gap-2 px-2 text-sm',
         // Shows/hides the phone (a disclosure, hence aria-expanded): filled
         // teal while the phone is on screen.
-        isVisible
-          ? 'bg-n-teal-9/10 text-n-teal-11 hover:bg-n-teal-9/20'
-          : 'text-n-slate-11 hover:bg-n-alpha-2 hover:text-n-slate-12',
+        props.isCollapsed
+          ? isVisible
+            ? 'bg-n-teal-9/20 text-n-teal-9 hover:bg-n-teal-9/30'
+            : 'text-n-rail-muted hover:bg-n-rail-hover hover:text-n-rail-text'
+          : isVisible
+            ? 'bg-n-teal-9/10 text-n-teal-11 hover:bg-n-teal-9/20'
+            : 'text-n-slate-11 hover:bg-n-alpha-2 hover:text-n-slate-12',
       ]"
       :aria-label="label"
       :aria-expanded="isVisible"
@@ -67,7 +71,7 @@ const statusColor = computed(() =>
         :class="[
           statusColor,
           props.isCollapsed
-            ? 'absolute right-1 top-1 ring-2 ring-n-background'
+            ? 'absolute right-1 top-1 ring-2 ring-n-rail-bg'
             : 'shrink-0',
         ]"
       />

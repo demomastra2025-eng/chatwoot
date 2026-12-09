@@ -59,11 +59,13 @@ const handleDownload = async () => {
 <template>
   <BaseBubble
     v-if="isPurged"
-    class="flex items-center gap-1 p-3 text-sm text-n-slate-11"
+    class="p-3 text-sm text-n-slate-11"
     data-bubble-name="attachment-unavailable"
   >
-    <Icon icon="i-lucide-circle-off" />
-    {{ t('COMPONENTS.MEDIA.LOADING_FAILED') }}
+    <div class="flex items-center gap-1">
+      <Icon icon="i-lucide-circle-off" />
+      {{ t('COMPONENTS.MEDIA.LOADING_FAILED') }}
+    </div>
   </BaseBubble>
   <BaseBubble
     v-else-if="isPdf"

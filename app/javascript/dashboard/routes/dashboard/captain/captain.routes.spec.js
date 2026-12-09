@@ -3,7 +3,7 @@ import { defineComponent, h } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import { routes } from './captain.routes';
-import { redirectHiddenAssistant } from './assistantRouteGuard';
+import { redirectAgentPage } from './assistantRouteGuard';
 
 const mocks = vi.hoisted(() => ({
   // The loaded assistants: an AI agent and an old internal assistant.
@@ -12,11 +12,19 @@ const mocks = vi.hoisted(() => ({
     { id: 9, usage_mode: 'internal_assistant' },
   ],
   dispatch: vi.fn(() => Promise.resolve()),
+  platformAccess: true,
+  enabledFeatures: new Set(['captain_custom_tools']),
 }));
 
 vi.mock('../../../store', () => ({
   default: {
-    getters: { getCurrentUser: { captain_platform_access: true } },
+    getters: {
+      get getCurrentUser() {
+        return { captain_platform_access: mocks.platformAccess };
+      },
+      'accounts/isFeatureEnabledonAccount': (_id, flag) =>
+        mocks.enabledFeatures.has(flag),
+    },
     state: { captainAssistants: { records: mocks.records } },
     dispatch: (...args) => mocks.dispatch(...args),
   },
@@ -64,6 +72,7 @@ const BASE = '/app/accounts/1/captain';
 describe('captain routes', () => {
   beforeEach(() => {
     mocks.dispatch.mockClear();
+    mocks.platformAccess = true;
   });
 
   describe('pages of the «ИИ-агенты» section', () => {
@@ -78,31 +87,41 @@ describe('captain routes', () => {
       expect(route.meta.installationTypes).toHaveLength(2);
     });
 
-    it('registers the agent page with a numeric id and the hidden-assistant guard', () => {
+    it('registers the agent page with a numeric id and the platform-only guard', () => {
       const route = findRoute('captain_agent_show');
 
       expect(route.path).toBe(
         '/app/accounts/:accountId/captain/agents/:assistantId(\\d+)'
       );
       expect(route.component).toBeTypeOf('function');
-      expect(route.beforeEnter).toBe(redirectHiddenAssistant);
+      expect(route.beforeEnter).toBe(redirectAgentPage);
       expect(route.meta.permissions).toEqual(['administrator', 'agent']);
       expect(route.meta.featureFlag).toBe(FEATURE_FLAGS.CAPTAIN);
     });
 
-    it.each([
-      ['captain_channels_index', '/app/accounts/:accountId/captain/channels'],
-      [
-        'captain_ai_settings_index',
-        '/app/accounts/:accountId/captain/settings',
-      ],
-    ])('registers the administrator page %s', (name, path) => {
-      const route = findRoute(name);
+    it('sends a clinic user who opens the page of a role to the one AI agent screen', async () => {
+      mocks.platformAccess = false;
 
-      expect(route.path).toBe(path);
+      const route = await open(`${BASE}/agents/2`);
+
+      expect(route.name).toBe('captain_agents_index');
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('keeps captain_channels_index as an administrator page', () => {
+      const route = findRoute('captain_channels_index');
+
+      expect(route.path).toBe('/app/accounts/:accountId/captain/channels');
       expect(route.component).toBeTypeOf('function');
       expect(route.meta.permissions).toEqual(['administrator']);
       expect(route.meta.featureFlag).toBe(FEATURE_FLAGS.CAPTAIN);
+    });
+
+    it('keeps captain_ai_settings_index as an administrator page', () => {
+      const route = findRoute('captain_ai_settings_index');
+
+      expect(route.path).toBe('/app/accounts/:accountId/captain/settings');
+      expect(route.component).toBeTypeOf('function');
     });
 
     it.each([
@@ -198,7 +217,7 @@ describe('captain routes', () => {
       ['settings/guardrails', '#safety'],
       ['outcomes', '#handoff'],
     ])(
-      'opens the AI settings section from /:assistantId/%s',
+      'redirects retired AI settings route /:assistantId/%s to the settings section',
       async (page, hash) => {
         const route = await open(`${BASE}/2/${page}?source=legacy`);
 
@@ -209,7 +228,7 @@ describe('captain routes', () => {
     );
 
     it.each(['channels', 'inboxes'])(
-      'opens the channels page from /:assistantId/%s',
+      'redirects /:assistantId/%s to the channels settings',
       async page => {
         const route = await open(`${BASE}/2/${page}`);
 

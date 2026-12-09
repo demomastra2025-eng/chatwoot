@@ -420,6 +420,19 @@ describe('CrmDealConversationPanel', () => {
       await flushPromises();
     };
 
+    const selectChild = async wrapper => {
+      await wrapper
+        .get('[data-testid="scheduling-empty-create-appointment"]')
+        .trigger('click');
+      await flushPromises();
+      const child = wrapper
+        .findAll('[data-testid="appointment-patient-chips"] button')
+        .find(button => button.text().includes('Child'));
+      expect(child).toBeDefined();
+      await child.trigger('click');
+      await flushPromises();
+    };
+
     it('opens the shared patient and booking form with the current deal preselected', async () => {
       const wrapper = mountDealChat();
       await flushPromises();
@@ -440,31 +453,7 @@ describe('CrmDealConversationPanel', () => {
       );
       expect(drawer.classes()).toContain('!absolute');
       expect(wrapper.find('[class*="lg:w-2/3"]').exists()).toBe(true);
-      await wrapper
-        .get('[data-test="patient-dropdown-trigger"]')
-        .trigger('click');
-      expect(wrapper.find('[data-test="patient-dropdown-menu"]').exists()).toBe(
-        true
-      );
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        })
-      );
-      await flushPromises();
-      expect(wrapper.find('[data-test="patient-dropdown-menu"]').exists()).toBe(
-        false
-      );
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
-      await wrapper
-        .get('[data-test="patient-dropdown-trigger"]')
-        .trigger('click');
-      await wrapper.get('[data-test="patient-option-84"]').trigger('click');
-      await flushPromises();
-      await drawer.find('button[aria-label="i-lucide-plus"]').trigger('click');
-      await flushPromises();
+      await selectChild(wrapper);
 
       const sidebar = wrapper.findComponent(
         SchedulingConversationAppointmentsSidebar
@@ -513,40 +502,17 @@ describe('CrmDealConversationPanel', () => {
     it('reopens after shared close with the same patient, draft and chat', async () => {
       const wrapper = mountDealChat();
       await openAppointments(wrapper);
+      await selectChild(wrapper);
       await wrapper
-        .get('[data-test="patient-dropdown-trigger"]')
+        .get('[data-testid="toggle-create-client-fields"]')
         .trigger('click');
-      expect(wrapper.find('[data-test="patient-dropdown-menu"]').exists()).toBe(
-        true
-      );
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        })
-      );
-      await flushPromises();
-      expect(wrapper.find('[data-test="patient-dropdown-menu"]').exists()).toBe(
-        false
-      );
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
-      await wrapper
-        .get('[data-test="patient-dropdown-trigger"]')
-        .trigger('click');
-      await wrapper.get('[data-test="patient-option-84"]').trigger('click');
-      await flushPromises();
-      await wrapper
-        .find('[role="dialog"] button[aria-label="i-lucide-plus"]')
-        .trigger('click');
-      await flushPromises();
       await wrapper
         .find('#scheduling-conversation-appointment-client-first-name')
         .setValue('Reviewed child');
       const chatBox = wrapper.findComponent({ name: 'ConversationBox' }).vm;
 
       await wrapper
-        .find('[role="dialog"] button[aria-label="i-lucide-x"]')
+        .get('[role="dialog"] button[aria-label="GENERAL.CLOSE"]')
         .trigger('click');
       await flushPromises();
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false);

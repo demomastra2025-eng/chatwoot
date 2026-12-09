@@ -21,7 +21,7 @@
       "TELEPHONY_HEALTHY_HINT": "lines with a binding and Janus"
     },
     "TOOLBAR": {
-      "SEARCH_PLACEHOLDER": "Search accounts by name or ID...",
+      "SEARCH_PLACEHOLDER": "Search",
       "FILTER_OFF": "Filter: only with problems",
       "FILTER_ON": "Showing only accounts with problems",
       "SHOWING": "Showing: {shown} of {total}"

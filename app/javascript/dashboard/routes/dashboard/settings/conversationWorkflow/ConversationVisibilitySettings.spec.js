@@ -146,13 +146,11 @@ describe('ConversationVisibilitySettings', () => {
       'appointments',
     ]);
     expect(wrapper.vm.PRIMARY_NAVIGATION_ITEMS.map(item => item.key)).toEqual([
-      'folders',
       'labels',
     ]);
     // The assignee lists come first, as a group with one switch per list.
     expect(wrapper.vm.navigationRows.map(row => row.key)).toEqual([
       'assignee',
-      'folders',
       'labels',
       'pipeline',
       'appointments',
@@ -169,7 +167,7 @@ describe('ConversationVisibilitySettings', () => {
     expect(wrapper.text()).toContain(
       'CONVERSATION_WORKFLOW.VISIBILITY.SECTIONS.APPOINTMENTS'
     );
-    expect(wrapper.text()).toContain('SIDEBAR.CUSTOM_VIEWS_FOLDER');
+    expect(wrapper.text()).not.toContain('SIDEBAR.CUSTOM_VIEWS_FOLDER');
     expect(wrapper.text()).toContain('SIDEBAR.LABELS');
     expect(wrapper.text()).not.toContain(
       'CONVERSATION_WORKFLOW.VISIBILITY.SECTIONS.ORGANIZATION'
@@ -182,8 +180,7 @@ describe('ConversationVisibilitySettings', () => {
       expect.arrayContaining(['divide-y', 'rounded-xl', 'outline'])
     );
     expect(framedDescendants(primaryNavigation)).toEqual([]);
-    expect(primaryNavigation.findAll('label')).toHaveLength(2);
-    expect(wrapper.vm.visibilityDraft['Conversation:Folders']).toBe(true);
+    expect(primaryNavigation.findAll('label')).toHaveLength(1);
     expect(wrapper.vm.visibilityDraft['Conversation:Labels']).toBe(true);
     expect(
       wrapper
@@ -192,7 +189,7 @@ describe('ConversationVisibilitySettings', () => {
     ).toBe(false);
     expect(
       wrapper.find('#conversation-visibility-conversation-folders').exists()
-    ).toBe(true);
+    ).toBe(false);
     expect(
       wrapper.find('#conversation-visibility-conversation-teams').exists()
     ).toBe(false);
@@ -278,37 +275,36 @@ describe('ConversationVisibilitySettings', () => {
     expect(wrapper.vm.pipelinesLoadFailed).toBe(false);
   });
 
-  it('toggles folders independently from teams and tags', () => {
+  it('toggles labels independently from assignee views', () => {
     const wrapper = mountComponent();
-    const foldersItem = wrapper.vm.PRIMARY_NAVIGATION_ITEMS.find(
-      item => item.key === 'folders'
+    const labelsItem = wrapper.vm.PRIMARY_NAVIGATION_ITEMS.find(
+      item => item.key === 'labels'
     );
 
-    wrapper.vm.togglePrimaryNavigationItem(foldersItem);
+    wrapper.vm.togglePrimaryNavigationItem(labelsItem);
 
-    expect(wrapper.vm.visibilityDraft['Conversation:Folders']).toBe(false);
-    expect(wrapper.vm.visibilityDraft['Conversation:Labels']).toBe(true);
+    expect(wrapper.vm.visibilityDraft['Conversation:Labels']).toBe(false);
     expect(wrapper.vm.visibilityDraft['Conversation:Assignee']).toBe(true);
   });
 
   it('does not overwrite a dirty navigation draft during an account refresh', async () => {
     const wrapper = mountComponent();
-    const foldersItem = wrapper.vm.PRIMARY_NAVIGATION_ITEMS.find(
-      item => item.key === 'folders'
+    const labelsItem = wrapper.vm.PRIMARY_NAVIGATION_ITEMS.find(
+      item => item.key === 'labels'
     );
 
-    wrapper.vm.togglePrimaryNavigationItem(foldersItem);
+    wrapper.vm.togglePrimaryNavigationItem(labelsItem);
     currentAccount.value = {
       settings: {
-        [SIDEBAR_VISIBILITY_UI_SETTINGS_KEY]: ['Conversation:Labels'],
+        [SIDEBAR_VISIBILITY_UI_SETTINGS_KEY]: ['Conversation:Assignee'],
         [SIDEBAR_VISIBILITY_VERSION_UI_SETTINGS_KEY]:
           SIDEBAR_VISIBILITY_CURRENT_VERSION,
       },
     };
     await wrapper.vm.$nextTick();
 
-    expect(wrapper.vm.visibilityDraft['Conversation:Folders']).toBe(false);
-    expect(wrapper.vm.visibilityDraft['Conversation:Labels']).toBe(true);
+    expect(wrapper.vm.visibilityDraft['Conversation:Labels']).toBe(false);
+    expect(wrapper.vm.visibilityDraft['Conversation:Assignee']).toBe(true);
   });
 
   it('hides unavailable business sections', () => {

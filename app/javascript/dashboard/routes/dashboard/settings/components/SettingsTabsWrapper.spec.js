@@ -139,13 +139,15 @@ describe('SettingsTabsWrapper', () => {
     expect(withoutBack.find('[data-test="back-button"]').exists()).toBe(false);
   });
 
-  it('keeps the content in a narrow column unless the page asks for full width', () => {
+  it('renders full-width workspace layout without legacy max-w-5xl cap', () => {
     const { wrapper } = mountComponent();
-    expect(wrapper.find('.max-w-5xl').exists()).toBe(true);
-    expect(wrapper.find('.max-w-none').exists()).toBe(false);
+    expect(wrapper.find('.max-w-5xl').exists()).toBe(false);
+    expect(wrapper.find('.max-w-none').exists()).toBe(true);
+    expect(wrapper.classes()).toContain('px-6');
 
     const { wrapper: fullWidth } = mountComponent({ fullWidth: true });
     expect(fullWidth.find('.max-w-5xl').exists()).toBe(false);
     expect(fullWidth.find('.max-w-none').exists()).toBe(true);
+    expect(fullWidth.classes()).toContain('p-0');
   });
 });

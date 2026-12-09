@@ -238,6 +238,7 @@ it('exposes a localized string when the initial load fails', async () => {
   const { state } = await mountPage();
 
   expect(state.ui.error).toBe('CRM.ERRORS.STALE_RECORD');
+  expect(state.isPipelineSelectionPending).toBe(false);
 });
 
 it('keeps the settings gear after create in the Deals header', async () => {
@@ -344,6 +345,48 @@ it('opens a board deal on its own URL and keeps the current query', async () => 
     query: { pipelineId: '10' },
   });
   expect(state.drawerOpen).toBe(false);
+});
+
+it('renders list titles without inline rename and keeps the next action', async () => {
+  const RecordTableStub = {
+    name: 'SchedulingRecordTable',
+    props: ['rows'],
+    template:
+      '<div><div v-for="row in rows" :key="row.id" class="deal-row"><slot name="cell-title" :row="row" /></div></div>',
+  };
+  const { state, wrapper } = await mountPage({
+    SchedulingRecordTable: RecordTableStub,
+  });
+  state.currentPresentation = 'list';
+  state.deals = [
+    {
+      ...deal(7, 'Implant consult'),
+      nextAction: {
+        kind: 'task',
+        state: 'today',
+        task: { title: 'Call back' },
+      },
+    },
+  ];
+  await flushPromises();
+
+  const row = wrapper.find('.deal-row');
+  expect(row.exists()).toBe(true);
+  expect(row.html()).not.toContain('i-lucide-pen-line');
+  expect(row.html()).not.toContain('CRM.DEALS.EDIT_TITLE');
+  expect(row.find('input').exists()).toBe(false);
+  expect(row.text()).toContain('CRM.DEALS.NEXT_ACTION.TODAY');
+
+  const titleButton = row.find('button[title="Implant consult"]');
+  expect(titleButton.text()).toBe('Implant consult');
+  await titleButton.trigger('click');
+
+  expect(runtime.routerPush).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: 'crm_deal_show',
+      params: { accountId: 1, dealId: 7 },
+    })
+  );
 });
 
 it('restores list scroll when returning from a deal page', async () => {
@@ -999,74 +1042,6 @@ it('does not let a late deal list refresh replace a reopened editor', async () =
 
   expect(state.selectedDeal.id).toBe(2);
   expect(state.form.title).toBe(reopened.title);
-  expect(state.dealConflict.active).toBe(false);
-});
-
-it('uses the newest list version after an inline title mutation', async () => {
-  const { state } = await mountPage();
-  const original = state.deals[0];
-  state.currentPresentation = 'list';
-  state.selectedDeal = original;
-  state.populateFormFromDeal(original);
-  state.dealEditSnapshot = state.buildDealEditSnapshot(original);
-  state.dealTitleDraft = 'HTTP title';
-  CrmDealsAPI.update.mockResolvedValueOnce(
-    response({ ...original, lockVersion: 2, title: 'HTTP title' })
-  );
-  CrmDealsAPI.get.mockResolvedValueOnce(
-    response([{ ...original, lock_version: 3, title: 'Newest list title' }], {
-      count: 1,
-      has_more: false,
-      page: 1,
-      per_page: 25,
-      total_count: 1,
-    })
-  );
-
-  await state.saveDealTitle(original);
-
-  expect(state.deals[0]).toMatchObject({
-    lockVersion: 3,
-    title: 'Newest list title',
-  });
-  expect(state.selectedDeal).toMatchObject({
-    lockVersion: 3,
-    title: 'Newest list title',
-  });
-  expect(state.form.title).toBe('Newest list title');
-
-  state.form.description = 'Edited after title mutation';
-  CrmDealsAPI.update.mockResolvedValueOnce(
-    response({
-      ...original,
-      description: 'Edited after title mutation',
-      lockVersion: 4,
-      title: 'Newest list title',
-    })
-  );
-  CrmDealsAPI.get.mockResolvedValueOnce(
-    response(
-      [
-        {
-          ...original,
-          description: 'Edited after title mutation',
-          lock_version: 4,
-          title: 'Newest list title',
-        },
-      ],
-      { count: 1, has_more: false, page: 1, per_page: 25, total_count: 1 }
-    )
-  );
-
-  await state.saveDeal();
-
-  expect(CrmDealsAPI.update).toHaveBeenLastCalledWith(
-    1,
-    expect.objectContaining({
-      description: 'Edited after title mutation',
-      lock_version: 3,
-    })
-  );
   expect(state.dealConflict.active).toBe(false);
 });
 
@@ -1831,12 +1806,15 @@ it('drops a pending debounced reload when the page unmounts', async () => {
 });
 
 it('renders active filter chips inside the search trigger without a separate Filters button', async () => {
-  const { state, wrapper } = await mountPage({ SchedulingPageHeader: false });
+  const { state, wrapper } = await mountPage({
+    SchedulingPageHeader: false,
+    DsPageHeader: false,
+  });
 
   expect(wrapper.find('[data-test="deal-filter-button"]').exists()).toBe(false);
-  expect(
-    wrapper.findComponent({ name: 'CrmDealFilterChips' }).exists()
-  ).toBe(false);
+  expect(wrapper.findComponent({ name: 'CrmDealFilterChips' }).exists()).toBe(
+    false
+  );
 
   state.filters.archived = true;
   await nextTick();
@@ -2357,4 +2335,46 @@ it('does not leak a 422 save error from Deal A into Deal B when switching cards 
     false
   );
   expect(useAlert).not.toHaveBeenCalled();
+});
+
+it('keeps the initial page hidden until references and deals settle', async () => {
+  const pipelines = deferred();
+  const deals = deferred();
+  referencesStore.loadPipelines.mockReturnValueOnce(pipelines.promise);
+  CrmDealsAPI.get.mockReturnValueOnce(deals.promise);
+  const { wrapper } = await mountPage();
+  const page = () => wrapper.find('section > div.invisible');
+  expect(page().exists()).toBe(true);
+  expect(wrapper.attributes('aria-busy')).toBe('true');
+  expect(
+    wrapper.find('.absolute.inset-0 crm-page-skeleton-stub').exists()
+  ).toBe(true);
+  pipelines.resolve(referencesStore.pipelines);
+  await flushPromises();
+  expect(page().exists()).toBe(true);
+  deals.resolve(response([], boardMeta({ count: 0, total_count: 0 })));
+  await flushPromises();
+  expect(page().exists()).toBe(false);
+  expect(wrapper.attributes('aria-busy')).toBe('false');
+  expect(wrapper.find('.absolute.inset-0').exists()).toBe(false);
+});
+
+it('shows the loaded board after closing the URL create form while contacts are pending', async () => {
+  runtime.routeQuery.action = 'new';
+  const contacts = deferred();
+  ContactAPI.get.mockReturnValueOnce(contacts.promise);
+  const { wrapper } = await mountPage({ transition: true });
+
+  expect(ContactAPI.get).toHaveBeenCalledTimes(1);
+  await wrapper
+    .get('.modal-mask button-stub[icon="i-lucide-x"]')
+    .trigger('click');
+
+  expect(wrapper.find('.modal-mask').exists()).toBe(false);
+  expect(wrapper.findComponent({ name: 'CrmPageSkeleton' }).exists()).toBe(
+    false
+  );
+  const board = wrapper.getComponent({ name: 'CrmDealBoard' });
+  expect(board.props('deals')).toEqual([expect.objectContaining({ id: 1 })]);
+  expect(board.element.closest('.invisible')).toBeNull();
 });

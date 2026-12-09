@@ -28,6 +28,11 @@ import CrmTaskCompletionDialog from 'dashboard/components-next/CRM/CrmTaskComple
 import SchedulingDateTimeField from 'dashboard/components-next/Scheduling/SchedulingDateTimeField.vue';
 import SchedulingErrorState from 'dashboard/components-next/Scheduling/SchedulingErrorState.vue';
 import SchedulingSelectField from 'dashboard/components-next/Scheduling/SchedulingSelectField.vue';
+import CrmTaskTypeSelectField from 'dashboard/components-next/CRM/CrmTaskTypeSelectField.vue';
+import {
+  buildTaskTypeResolver,
+  normalizeCrmTaskTypeColor,
+} from 'dashboard/components-next/CRM/taskTypeMetadata';
 import { taskTypeLabel } from 'dashboard/components-next/CRM/taskCatalogLabels';
 import {
   assertTaskEditCurrent,
@@ -170,18 +175,27 @@ const activityTypeMetaByValue = computed(() => ({
   },
 }));
 
+const taskTypeResolver = computed(() =>
+  buildTaskTypeResolver(props.taskTypes, t)
+);
+
 const activityTypeOptions = computed(() =>
   (props.taskTypes.filter(taskType => taskType.active !== false).length
     ? props.taskTypes.filter(taskType => taskType.active !== false)
     : TASK_ACTIVITY_TYPES.map(value => ({ code: value }))
-  ).map(taskType => ({
-    icon: taskType.icon || activityTypeMetaByValue.value[taskType.code]?.icon,
-    label:
-      taskTypeLabel(taskType, t) ||
-      activityTypeMetaByValue.value[taskType.code]?.label ||
-      taskType.code,
-    value: taskType.code,
-  }))
+  ).map(taskType => {
+    const color = normalizeCrmTaskTypeColor(taskType.color, taskType.code);
+    return {
+      accentColor: color,
+      icon: taskType.icon || activityTypeMetaByValue.value[taskType.code]?.icon,
+      iconColor: color,
+      label:
+        taskTypeLabel(taskType, t) ||
+        activityTypeMetaByValue.value[taskType.code]?.label ||
+        taskType.code,
+      value: taskType.code,
+    };
+  })
 );
 
 const outcomeLabelByValue = computed(() => ({
@@ -199,28 +213,10 @@ const outcomeLabelByValue = computed(() => ({
   sent: t('CRM.TASKS.OUTCOME.sent'),
 }));
 
-const taskTypeByCode = computed(() =>
-  props.taskTypes.reduce((result, taskType) => {
-    result[taskType.code] = taskType;
-    return result;
-  }, {})
-);
-
-const activityTypeLabel = task =>
-  taskTypeLabel(
-    task.taskType?.name
-      ? { code: task.activityType, ...task.taskType }
-      : taskTypeByCode.value[task.activityType],
-    t
-  ) ||
-  activityTypeMetaByValue.value[task.activityType || 'task']?.label ||
-  task.activityType;
-
-const activityTypeIcon = task =>
-  task.taskType?.icon ||
-  taskTypeByCode.value[task.activityType]?.icon ||
-  activityTypeMetaByValue.value[task.activityType || 'task']?.icon ||
-  'i-lucide-list-todo';
+const activityTypeMeta = task => taskTypeResolver.value(task);
+const activityTypeLabel = task => activityTypeMeta(task).label;
+const activityTypeIcon = task => activityTypeMeta(task).icon;
+const activityTypeColor = task => activityTypeMeta(task).color;
 
 const updateFormActivityType = value => {
   const available = activityTypeOptions.value.some(
@@ -387,7 +383,23 @@ const buildCreateTaskTitle = () =>
     dealTitle: props.deal?.title || `#${props.deal?.id}`,
   });
 
+// The optional start time stays behind a compact action until it is asked
+// for, the task already has one or it is a meeting. All-day tasks have no
+// start time.
+const startRequested = ref(false);
+const isMeeting = computed(() => form.activityType === 'meeting');
+const showStart = computed(
+  () =>
+    !form.allDay &&
+    (startRequested.value || isMeeting.value || Boolean(form.startAt))
+);
+const removeStart = () => {
+  startRequested.value = false;
+  form.startAt = '';
+};
+
 const resetForm = () => {
+  startRequested.value = false;
   Object.assign(form, {
     activityType: 'task',
     allDay: false,
@@ -711,6 +723,7 @@ const taskDueInputValue = task => {
 
 const fillFormFromTask = task => {
   const contextKind = task.contextKind || (task.dealId ? 'sales' : 'personal');
+  startRequested.value = false;
   Object.assign(form, {
     activityType: task.activityType || 'task',
     allDay: Boolean(task.allDay),
@@ -739,6 +752,7 @@ const updateAllDay = enabled => {
     const dueDate = form.dueAt ? new Date(form.dueAt) : new Date();
     form.dueAt = format(dueDate, 'yyyy-MM-dd');
     form.startAt = '';
+    startRequested.value = false;
     return;
   }
 
@@ -1165,6 +1179,7 @@ defineExpose({ openCreateTaskDialog, loadTasks });
                 <span
                   class="size-3"
                   :class="activityTypeIcon(task)"
+                  :style="{ color: activityTypeColor(task) }"
                   aria-hidden="true"
                 />
                 {{ activityTypeLabel(task) }}
@@ -1260,8 +1275,8 @@ defineExpose({ openCreateTaskDialog, loadTasks });
         @update:model-value="form.title = $event"
       />
 
-      <div class="crm-task-dialog-grid">
-        <SchedulingSelectField
+      <div class="crm-task-dialog-grid items-start">
+        <CrmTaskTypeSelectField
           class="crm-task-dialog-control crm-task-dialog-select-control"
           :label="$t('CRM.TASKS.FORM.ACTIVITY_TYPE')"
           :model-value="form.activityType"
@@ -1282,35 +1297,67 @@ defineExpose({ openCreateTaskDialog, loadTasks });
       </div>
 
       <div class="crm-task-dialog-grid">
-        <div class="flex items-center gap-2 md:col-span-2">
-          <Switch
-            :model-value="form.allDay"
-            :disabled="isTaskReadOnly"
-            @update:model-value="updateAllDay"
+        <div
+          class="flex min-h-6 flex-wrap items-center justify-between gap-2 md:col-span-2"
+        >
+          <div class="flex items-center gap-2">
+            <Switch
+              :model-value="form.allDay"
+              :disabled="isTaskReadOnly"
+              @update:model-value="updateAllDay"
+            />
+            <span class="text-sm text-n-slate-12">
+              {{ $t('CRM.TASKS.FORM.ALL_DAY') }}
+            </span>
+          </div>
+          <Button
+            v-if="!form.allDay && !showStart && !isTaskReadOnly"
+            type="button"
+            size="xs"
+            variant="ghost"
+            color="slate"
+            icon="i-lucide-plus"
+            :label="$t('CRM.TASKS.FORM.ADD_START_AT')"
+            :aria-label="$t('CRM.TASKS.FORM.ADD_START_AT_ARIA')"
+            data-testid="crm-deal-task-start-add"
+            @click="startRequested = true"
           />
-          <span class="text-sm text-n-slate-12">
-            {{ $t('CRM.TASKS.FORM.ALL_DAY') }}
-          </span>
         </div>
         <SchedulingDateTimeField
-          v-if="!form.allDay"
           class="crm-task-dialog-control"
-          input-class="!rounded-md !bg-n-alpha-black2 !px-2 !py-1"
-          :label="$t('CRM.TASKS.FORM.START_AT')"
-          :model-value="form.startAt"
-          :disabled="isTaskReadOnly"
-          type="datetime"
-          @update:model-value="form.startAt = $event"
-        />
-        <SchedulingDateTimeField
-          class="crm-task-dialog-control"
-          input-class="!rounded-md !bg-n-alpha-black2 !px-2 !py-1"
+          input-class="!rounded-md !bg-n-alpha-black2 !py-1"
           :label="$t('CRM.TASKS.FORM.DUE_AT')"
           :model-value="form.dueAt"
           :disabled="isTaskReadOnly"
           :type="form.allDay ? 'date' : 'datetime'"
           @update:model-value="form.dueAt = $event"
         />
+        <div
+          v-if="showStart"
+          class="flex min-w-0 items-end gap-1"
+          data-testid="crm-deal-task-start"
+        >
+          <SchedulingDateTimeField
+            class="crm-task-dialog-control min-w-0 flex-1"
+            input-class="!rounded-md !bg-n-alpha-black2 !py-1"
+            :label="$t('CRM.TASKS.FORM.START_AT')"
+            :model-value="form.startAt"
+            :disabled="isTaskReadOnly"
+            type="datetime"
+            @update:model-value="form.startAt = $event"
+          />
+          <Button
+            v-if="!isTaskReadOnly && !isMeeting"
+            type="button"
+            size="sm"
+            variant="ghost"
+            color="slate"
+            icon="i-lucide-x"
+            :aria-label="$t('CRM.TASKS.FORM.REMOVE_START_AT')"
+            data-testid="crm-deal-task-start-remove"
+            @click="removeStart"
+          />
+        </div>
       </div>
 
       <TextArea
@@ -1416,13 +1463,17 @@ defineExpose({ openCreateTaskDialog, loadTasks });
   min-height: 2rem !important;
 }
 
-.crm-task-dialog-form :deep(.crm-task-dialog-control input),
 .crm-task-dialog-form
-  :deep(.crm-task-dialog-control .reka-date-time-picker__input),
+  :deep(.crm-task-dialog-control input:not(.reka-date-time-picker__input)),
 .crm-task-dialog-form
   :deep(.crm-task-dialog-control .reka-date-time-picker__trigger),
 .crm-task-dialog-form :deep(.crm-task-dialog-select-control button) {
   @apply px-2 py-1 !important;
+}
+
+.crm-task-dialog-form
+  :deep(.crm-task-dialog-control .reka-date-time-picker__input) {
+  @apply pl-2 py-1 !important;
 }
 
 .crm-task-dialog-form :deep(.crm-task-dialog-control input:hover),

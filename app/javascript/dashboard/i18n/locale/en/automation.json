@@ -6,7 +6,7 @@
     "COUNT": "{n} automation | {n} automations",
     "HEADER_BTN_TXT": "Create Automation",
     "LOADING": "Fetching automation rules",
-    "SEARCH_PLACEHOLDER": "Search automation rules...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No automation rules found matching your search",
     "ADD": {
       "TITLE": "Add Automation Rule",
@@ -101,7 +101,7 @@
     "CONTACT_CONDITION": {
       "OPERATOR_IS": "is",
       "OPERATOR_IS_NOT": "is not",
-      "SEARCH_PLACEHOLDER": "Name or phone",
+      "SEARCH_PLACEHOLDER": "Search",
       "DELETED": "Contact deleted (#{id})"
     },
     "ACTION": {

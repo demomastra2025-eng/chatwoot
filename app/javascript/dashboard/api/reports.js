@@ -14,8 +14,10 @@ class ReportsAPI extends ApiClient {
     to,
     type = 'account',
     id,
+    inboxId,
     groupBy,
     businessHours,
+    timezone,
   }) {
     return axios.get(`${this.url}`, {
       params: {
@@ -24,24 +26,32 @@ class ReportsAPI extends ApiClient {
         until: to,
         type,
         id,
+        ...(inboxId ? { inbox_id: inboxId } : {}),
         group_by: groupBy,
         business_hours: businessHours,
         timezone_offset: getTimeOffset(),
+        ...(timezone ? { timezone } : {}),
       },
     });
   }
 
   // eslint-disable-next-line default-param-last
-  getSummary(since, until, type = 'account', id, groupBy, businessHours) {
+  getSummary(since, until, type, id, groupBy, businessHours, options = {}) {
+    const resolvedType = type ?? 'account';
+    const { timezone, prevSince, prevUntil, inboxId } = options || {};
     return axios.get(`${this.url}/summary`, {
       params: {
         since,
         until,
-        type,
+        type: resolvedType,
         id,
+        ...(inboxId ? { inbox_id: inboxId } : {}),
         group_by: groupBy,
         business_hours: businessHours,
         timezone_offset: getTimeOffset(),
+        ...(timezone ? { timezone } : {}),
+        ...(prevSince !== undefined ? { prev_since: prevSince } : {}),
+        ...(prevUntil !== undefined ? { prev_until: prevUntil } : {}),
       },
     });
   }
@@ -85,6 +95,12 @@ class ReportsAPI extends ApiClient {
     });
   }
 
+  getInboxSummary({ since, until, businessHours } = {}) {
+    return axios.get(`${this.baseUrl()}/summary_reports/inbox`, {
+      params: { since, until, business_hours: businessHours },
+    });
+  }
+
   getTeamReports({ from: since, to: until, businessHours }) {
     return axios.get(`${this.url}/teams`, {
       params: { since, until, business_hours: businessHours },
@@ -106,6 +122,17 @@ class ReportsAPI extends ApiClient {
         group_by: groupBy,
         business_hours: businessHours,
       },
+    });
+  }
+
+  getEndToEnd(params = {}) {
+    return axios.get(`${this.url}/end_to_end`, { params });
+  }
+
+  getEndToEndCsv(params = {}) {
+    return axios.get(`${this.url}/end_to_end_csv`, {
+      params,
+      responseType: 'text',
     });
   }
 }

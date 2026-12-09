@@ -11,6 +11,8 @@ import CallOperatorIndicator from './CallOperatorIndicator.vue';
 import MessageList from 'next/message/MessageList.vue';
 import ConversationLabelSuggestion from './conversation/LabelSuggestion.vue';
 import Banner from 'dashboard/components/ui/Banner.vue';
+
+import InChatSearchBar from './InChatSearchBar.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
 import ResizableEditorWrapper from './ResizableEditorWrapper.vue';
@@ -26,6 +28,7 @@ import inboxMixin, { INBOX_FEATURES } from 'shared/mixins/inboxMixin';
 
 // utils
 import { emitter } from 'shared/helpers/mitt';
+import { triggerMessageHighlight } from 'dashboard/composables/useMessageHighlight';
 import { getTypingUsersText } from '../../../helper/commons';
 import {
   scrollConversationPanelToBottom,
@@ -41,7 +44,6 @@ import {
 
 import {
   getCommunicationThreadTypingTargetIds,
-  getCommunicationReplyChannels,
   getCommunicationReplyInboxId,
   isCommunicationThread,
   isDraftDialog,
@@ -49,7 +51,6 @@ import {
 
 // constants
 import { BUS_EVENTS } from 'shared/constants/busEvents';
-import { REPLY_POLICY } from 'shared/constants/links';
 import wootConstants from 'dashboard/constants/globals';
 import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
 import { INBOX_TYPES } from 'dashboard/helper/inbox';
@@ -67,6 +68,8 @@ export default {
     ReplyBox,
     CallOperatorIndicator,
     Banner,
+
+    InChatSearchBar,
     ConversationLabelSuggestion,
     Spinner,
     Icon,
@@ -131,6 +134,9 @@ export default {
       openedFirstUnreadMessageId: null,
       showUnreadJumpButton: false,
       isLoadingOpenedUnread: false,
+      isJumpingToMessage: false,
+      jumpRequestSeq: 0,
+      isLoadingNext: false,
     };
   },
 
@@ -299,49 +305,6 @@ export default {
       );
     },
 
-    replyWindowBannerMessage() {
-      if (this.isAPIInbox) {
-        const { additional_attributes: additionalAttributes = {} } = this.inbox;
-        if (additionalAttributes) {
-          const {
-            agent_reply_time_window_message: agentReplyTimeWindowMessage,
-            agent_reply_time_window: agentReplyTimeWindow,
-          } = additionalAttributes;
-          return (
-            agentReplyTimeWindowMessage ||
-            this.$t('CONVERSATION.API_HOURS_WINDOW', {
-              hours: agentReplyTimeWindow,
-            })
-          );
-        }
-        return '';
-      }
-      return this.$t('CONVERSATION.CANNOT_REPLY');
-    },
-    replyWindowLink() {
-      if (this.isAFacebookInbox || this.isAnInstagramChannel) {
-        return REPLY_POLICY.FACEBOOK;
-      }
-      if (this.isATiktokChannel) {
-        return REPLY_POLICY.TIKTOK;
-      }
-      if (!this.isAPIInbox) {
-        return REPLY_POLICY.TWILIO_WHATSAPP;
-      }
-      return '';
-    },
-    replyWindowLinkText() {
-      if (this.isAFacebookInbox || this.isAnInstagramChannel) {
-        return this.$t('CONVERSATION.24_HOURS_WINDOW');
-      }
-      if (this.isATiktokChannel) {
-        return this.$t('CONVERSATION.48_HOURS_WINDOW');
-      }
-      if (!this.isAPIInbox) {
-        return this.$t('CONVERSATION.TWILIO_WHATSAPP_24_HOURS_WINDOW');
-      }
-      return '';
-    },
     unreadMessageCount() {
       return this.currentChat.unread_count || 0;
     },
@@ -363,30 +326,7 @@ export default {
           : 'CONVERSATION.UNREAD_MESSAGE';
       return `${count} ${this.$t(label)}`;
     },
-    hasCommunicationThreadReplyableChannel() {
-      if (!isCommunicationThread(this.currentChat)) return false;
 
-      return (
-        getCommunicationReplyChannels(this.currentChat?.channels || []).length >
-        0
-      );
-    },
-    shouldShowReplyWindowBanner() {
-      return (
-        !this.isDraft &&
-        !this.currentChat?.can_reply &&
-        !this.isAVoiceChannel &&
-        Boolean(this.currentChat?.meta?.channel) &&
-        (this.isAFacebookInbox ||
-          this.isAnInstagramChannel ||
-          this.isATiktokChannel ||
-          this.isAPIInbox) &&
-        // A WhatsApp conversation explains its closed window in the reply box
-        // itself (one line and the template button), not in a second alert.
-        !this.isAWhatsAppChannel &&
-        !this.hasCommunicationThreadReplyableChannel
-      );
-    },
     inboxSupportsReplyTo() {
       const incoming = this.inboxHasFeature(INBOX_FEATURES.REPLY_TO);
       const outgoing =
@@ -411,6 +351,8 @@ export default {
       this.hasUserScrolled = false;
       this.hasUserScrolledUp = false;
       this.isLoadingPrevious = false;
+      this.isLoadingNext = false;
+      this.isJumpingToMessage = false;
       this.isProgrammaticScroll = true;
       this.programmaticScrollTop = null;
       // Attachments are loaded by the «Файлы» side panel when it is open
@@ -428,6 +370,8 @@ export default {
           this.hasUserScrolled ||
           this.isLoadingPrevious ||
           this.isLoadingOpenedUnread ||
+          this.isJumpingToMessage ||
+          this.currentChat?.hasMoreAfterMessages ||
           this.$route?.query?.messageId
         ) {
           return;
@@ -445,6 +389,8 @@ export default {
           this.hasUserScrolled ||
           this.isLoadingPrevious ||
           this.isLoadingOpenedUnread ||
+          this.isJumpingToMessage ||
+          this.currentChat?.hasMoreAfterMessages ||
           this.$route?.query?.messageId
         ) {
           return;
@@ -521,28 +467,31 @@ export default {
     removeBusListeners() {
       emitter.off(BUS_EVENTS.SCROLL_TO_MESSAGE, this.onScrollToMessage);
     },
-    onScrollToMessage({ messageId = '', force = false } = {}) {
+    waitNextTick() {
+      return new Promise(resolve => {
+        this.$nextTick(() => resolve());
+      });
+    },
+    onScrollToMessage({
+      messageId = '',
+      force = false,
+      highlight = true,
+    } = {}) {
       this.$nextTick(() => {
-        // Realtime events (new messages, delivery and read receipts) can
-        // arrive while setActiveChat is still loading the newest page. Marking
-        // the chat read then would clear the unread state before the snapshot
-        // sees the loaded page and its first-unread cursor; setActiveChat
-        // emits this event again once the page is loaded.
         const isNewestPageLoaded = this.currentChat?.dataFetched === true;
         const hasExplicitMessageTarget = Boolean(messageId);
-        const messageElement = hasExplicitMessageTarget
-          ? document.getElementById('message' + messageId)
-          : null;
-        if (messageElement) {
-          this.preserveOpenedUnreadMessages();
-          this.isProgrammaticScroll = true;
-          this.programmaticScrollTop = null;
-          messageElement.scrollIntoView({ behavior: 'smooth' });
-          this.fetchPreviousMessages(this.conversationPanel?.scrollTop ?? 0);
-          if (isNewestPageLoaded) this.makeMessagesRead();
-        } else if (
+
+        if (hasExplicitMessageTarget) {
+          this.jumpToMessageById(messageId, {
+            highlight,
+            isNewestPageLoaded,
+          });
+          return;
+        }
+
+        if (
           force ||
-          (!hasExplicitMessageTarget &&
+          (!this.currentChat?.hasMoreAfterMessages &&
             (!this.hasUserScrolled || this.isNearConversationBottom()))
         ) {
           this.preserveOpenedUnreadMessages();
@@ -551,6 +500,161 @@ export default {
           this.$nextTick(() => this.hideUnreadJumpWhenVisible());
         }
       });
+    },
+    onSearchJumpToMatch(match) {
+      if (!match?.id) return;
+      this.jumpToMessageById(match.id, {
+        highlight: true,
+        isNewestPageLoaded: this.currentChat?.dataFetched === true,
+        waitForLayout: true,
+      });
+    },
+    async jumpToMessageById(
+      messageId,
+      {
+        highlight = true,
+        isNewestPageLoaded = false,
+        waitForLayout = false,
+      } = {}
+    ) {
+      const targetDomId = `message${messageId}`;
+      const findTargetElement = () => {
+        const byId = document.getElementById(targetDomId);
+        if (
+          byId &&
+          (!this.conversationPanel ||
+            typeof this.conversationPanel.contains !== 'function' ||
+            this.conversationPanel.contains(byId))
+        ) {
+          return byId;
+        }
+        if (typeof this.conversationPanel?.querySelector === 'function') {
+          try {
+            return this.conversationPanel.querySelector(`#${targetDomId}`);
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      };
+
+      const requestSeq = (this.jumpRequestSeq || 0) + 1;
+      this.jumpRequestSeq = requestSeq;
+      let messageElement = findTargetElement();
+
+      if (!messageElement && this.currentChat?.id && !this.isDraft) {
+        const historyGeneration = this.conversationHistoryGeneration;
+        const chatId = this.currentChat.id;
+        const conversationType = isCommunicationThread(this.currentChat)
+          ? 'communication_thread'
+          : 'conversation';
+        this.isJumpingToMessage = true;
+        try {
+          await this.$store.dispatch('fetchMessagesAround', {
+            conversationId: chatId,
+            conversationType,
+            messageId,
+          });
+          await this.waitNextTick();
+          if (
+            this.jumpRequestSeq !== requestSeq ||
+            this.conversationHistoryGeneration !== historyGeneration ||
+            String(this.currentChat?.id) !== String(chatId)
+          ) {
+            return;
+          }
+          messageElement = findTargetElement();
+        } finally {
+          if (this.jumpRequestSeq === requestSeq) {
+            this.isJumpingToMessage = false;
+          }
+        }
+      }
+
+      if (!messageElement) return;
+
+      if (waitForLayout) {
+        await this.waitNextTick();
+        if (this.jumpRequestSeq !== requestSeq) return;
+        messageElement = findTargetElement() || messageElement;
+      }
+
+      this.preserveOpenedUnreadMessages();
+      this.hasUserScrolled = true;
+      this.isProgrammaticScroll = true;
+      this.programmaticScrollTop = null;
+
+      if (this.conversationPanel) {
+        scrollElementIntoConversationPanel(
+          this.conversationPanel,
+          messageElement,
+          { block: 'center' }
+        );
+        this.programmaticScrollTop = Number(
+          this.conversationPanel.scrollTop || 0
+        );
+        this.lastScrollTop = this.programmaticScrollTop;
+      } else {
+        messageElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+
+      if (highlight !== false) {
+        triggerMessageHighlight(messageId);
+      }
+
+      if (isNewestPageLoaded && !this.currentChat?.hasMoreAfterMessages) {
+        this.makeMessagesRead();
+      }
+    },
+    async fetchNextMessages() {
+      if (this.isDraft || this.isLoadingNext || this.isJumpingToMessage) return;
+      if (!this.currentChat?.hasMoreAfterMessages) return;
+
+      const messages = this.currentChat?.messages || [];
+      const newestMessage = messages[messages.length - 1];
+      if (!newestMessage?.id) return;
+
+      const historyGeneration = this.conversationHistoryGeneration;
+      const conversationId = this.currentChat.id;
+      const conversationType = isCommunicationThread(this.currentChat)
+        ? 'communication_thread'
+        : 'conversation';
+
+      this.isLoadingNext = true;
+      try {
+        await this.$store.dispatch('fetchNextMessages', {
+          conversationId,
+          conversationType,
+          after: newestMessage.id,
+        });
+      } finally {
+        if (this.conversationHistoryGeneration === historyGeneration) {
+          this.isLoadingNext = false;
+        }
+      }
+    },
+    async jumpToLatestMessages() {
+      if (!this.currentChat?.id || this.isDraft || this.isLoadingNext) return;
+      const conversationType = isCommunicationThread(this.currentChat)
+        ? 'communication_thread'
+        : 'conversation';
+      this.isLoadingNext = true;
+      try {
+        await this.$store.dispatch('reloadLatestMessages', {
+          conversationId: this.currentChat.id,
+          conversationType,
+        });
+        await this.waitNextTick();
+        if (this.$route?.query?.messageId && this.$router?.replace) {
+          const nextQuery = { ...this.$route.query };
+          delete nextQuery.messageId;
+          this.$router.replace({ query: nextQuery }).catch(() => {});
+        }
+        this.scrollToBottom();
+        this.makeMessagesRead();
+      } finally {
+        this.isLoadingNext = false;
+      }
     },
     resetOpenedUnreadMessages() {
       this.hasOpenedUnreadSnapshot = false;
@@ -704,6 +808,8 @@ export default {
         this.hasUserScrolled ||
         this.isLoadingPrevious ||
         this.isLoadingOpenedUnread ||
+        this.isJumpingToMessage ||
+        this.currentChat?.hasMoreAfterMessages ||
         this.$route?.query?.messageId
       ) {
         return;
@@ -917,6 +1023,12 @@ export default {
 
       if (scrolledUp && currentScrollTop < 100) {
         this.fetchPreviousMessages(currentScrollTop);
+      } else if (
+        !scrolledUp &&
+        this.currentChat?.hasMoreAfterMessages &&
+        this.isNearConversationBottom(120)
+      ) {
+        this.fetchNextMessages();
       }
     },
 
@@ -972,16 +1084,14 @@ export default {
     class="flex flex-col justify-between flex-grow h-full min-w-0 m-0"
   >
     <div ref="topBannerRef">
-      <Banner
-        v-if="shouldShowReplyWindowBanner"
-        color-scheme="alert"
-        class="mx-2 mt-2 overflow-hidden rounded-lg"
-        :banner-message="replyWindowBannerMessage"
-        :href-link="replyWindowLink"
-        :href-link-text="replyWindowLinkText"
+      <InChatSearchBar
+        v-if="!isDraft"
+        :chat="currentChat"
+        @jump-to-match="onSearchJumpToMatch"
       />
+
       <Banner
-        v-else-if="hasDuplicateInstagramInbox"
+        v-if="hasDuplicateInstagramInbox"
         color-scheme="alert"
         class="mx-2 mt-2 overflow-hidden rounded-lg"
         :banner-message="$t('CONVERSATION.OLD_INSTAGRAM_INBOX_REPLY_BANNER')"
@@ -989,7 +1099,7 @@ export default {
     </div>
     <MessageList
       ref="conversationPanelRef"
-      class="conversation-panel flex-shrink flex-grow basis-px flex flex-col overflow-y-auto relative h-full m-0 pb-4"
+      class="conversation-panel onelink-scrollbar flex-shrink flex-grow basis-px flex flex-col overflow-y-auto relative h-full m-0 pb-4"
       :current-user-id="currentUserId"
       :first-unread-id="visibleUnreadMessageIds[0]"
       :is-an-email-channel="isAnEmailChannel"
@@ -1040,6 +1150,23 @@ export default {
       </template>
     </MessageList>
     <div class="flex relative flex-col bg-n-surface-1">
+      <button
+        v-if="currentChat?.hasMoreAfterMessages && !isAnyoneTyping"
+        type="button"
+        data-testid="messages-view-jump-to-latest"
+        class="absolute -top-10 ltr:right-4 rtl:left-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-n-weak bg-n-solid-1 px-3 py-1.5 text-xs font-medium text-n-slate-12 shadow-md transition-colors hover:bg-n-alpha-2 disabled:cursor-wait"
+        :disabled="isLoadingNext"
+        @click="jumpToLatestMessages"
+      >
+        <Icon
+          :icon="
+            isLoadingNext ? 'i-lucide-loader-circle' : 'i-lucide-arrow-down'
+          "
+          class="size-3.5"
+          :class="{ 'animate-spin': isLoadingNext }"
+        />
+        <span>{{ $t('CONVERSATION.JUMP_TO_LATEST') }}</span>
+      </button>
       <button
         v-if="showUnreadJumpButton && !isAnyoneTyping"
         type="button"

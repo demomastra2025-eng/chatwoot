@@ -293,7 +293,7 @@ const headerButtons = computed(() =>
         {
           icon: 'i-lucide-plus',
           key: 'new_appointment',
-          tooltip: t('SCHEDULING.CALENDAR.NEW_APPOINTMENT'),
+          tooltip: t('SCHEDULING.DIALOGS.NEW_APPOINTMENT'),
         },
       ]
 );
@@ -3121,7 +3121,7 @@ const isClientFieldsOpen = (form, key) =>
 
     <div
       ref="scrollContainer"
-      class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-5"
+      class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden onelink-scrollbar pb-5"
     >
       <div v-if="ui.isLoading" class="flex justify-center py-12">
         <Spinner class="!h-8 !w-8" />
@@ -3137,6 +3137,7 @@ const isClientFieldsOpen = (form, key) =>
       <div
         v-else-if="!appointments.length && !isCreating"
         class="flex flex-col items-start gap-3 px-4 py-6 text-sm text-n-slate-11"
+        data-testid="scheduling-empty-appointments-state"
       >
         <p class="m-0">{{ $t('SCHEDULING.DIALOGS.EMPTY') }}</p>
         <Button
@@ -3145,7 +3146,7 @@ const isClientFieldsOpen = (form, key) =>
           color="blue"
           icon="i-lucide-plus"
           data-testid="scheduling-empty-create-appointment"
-          :label="$t('SCHEDULING.CALENDAR.NEW_APPOINTMENT')"
+          :label="$t('SCHEDULING.DIALOGS.NEW_APPOINTMENT')"
           @click="startCreateAppointment"
         />
       </div>

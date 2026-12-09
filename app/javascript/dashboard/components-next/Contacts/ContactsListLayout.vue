@@ -14,7 +14,7 @@ const props = defineProps({
   headerTitle: { type: String, default: '' },
   showPaginationFooter: { type: Boolean, default: true },
   currentPage: { type: Number, default: 1 },
-  totalItems: { type: Number, default: 100 },
+  totalItems: { type: Number, default: null },
   itemsPerPage: { type: Number, default: 15 },
   activeSort: { type: String, default: '' },
   activeOrdering: { type: String, default: '' },
@@ -88,57 +88,70 @@ defineExpose({
 </script>
 
 <template>
-  <section
-    class="flex w-full h-full gap-4 overflow-hidden justify-evenly bg-n-surface-1"
-  >
-    <div class="flex flex-col w-full h-full transition-all duration-300">
-      <ContactListHeaderWrapper
-        ref="contactListHeaderWrapper"
-        :show-search="isNotSegmentView && !isActiveView"
-        :search-value="searchValue"
-        :company-filter-value="companyFilterValue"
-        :company-filter-options="companyFilterOptions"
-        :active-sort="activeSort"
-        :active-ordering="activeOrdering"
-        :header-title="headerTitle"
-        :active-segment="activeSegment"
-        :segments-id="segmentsId"
-        :has-applied-filters="hasAppliedFilters"
-        :is-label-view="isLabelView"
-        :is-active-view="isActiveView"
-        @update:sort="emit('update:sort', $event)"
-        @search="emit('search', $event)"
-        @update:company-filter="emit('update:companyFilter', $event)"
-        @apply-filter="emit('applyFilter', $event)"
-        @clear-filters="emit('clearFilters')"
-      />
-      <main class="flex-1 overflow-y-auto px-6">
-        <div class="w-full mx-auto max-w-5xl">
+  <section class="flex h-full w-full flex-col overflow-hidden bg-n-surface-1">
+    <ContactListHeaderWrapper
+      ref="contactListHeaderWrapper"
+      :show-search="isNotSegmentView && !isActiveView"
+      :search-value="searchValue"
+      :company-filter-value="companyFilterValue"
+      :company-filter-options="companyFilterOptions"
+      :active-sort="activeSort"
+      :active-ordering="activeOrdering"
+      :header-title="headerTitle"
+      :total-items="totalItems"
+      :active-segment="activeSegment"
+      :segments-id="segmentsId"
+      :has-applied-filters="hasAppliedFilters"
+      :is-label-view="isLabelView"
+      :is-active-view="isActiveView"
+      @update:sort="emit('update:sort', $event)"
+      @search="emit('search', $event)"
+      @update:company-filter="emit('update:companyFilter', $event)"
+      @apply-filter="emit('applyFilter', $event)"
+      @clear-filters="emit('clearFilters')"
+    />
+
+    <div class="relative flex min-h-0 flex-1 overflow-hidden">
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          v-if="showActiveFiltersPreview"
+          class="shrink-0 border-b border-n-weak bg-n-surface-1 px-6 py-2"
+        >
           <ContactsActiveFiltersPreview
-            v-if="showActiveFiltersPreview"
             :active-segment="activeSegment"
-            class="mb-1"
             @clear-filters="emit('clearFilters')"
             @open-filter="openFilter"
           />
-          <slot name="default" />
-          <ContactsLoadMore
-            v-if="showLoadMore"
-            :is-loading="isLoadingMore"
-            @load-more="emit('loadMore')"
-          />
         </div>
-      </main>
-      <footer v-if="showPagination" class="sticky bottom-0 z-0">
-        <PaginationFooter
-          current-page-info="CONTACTS_LAYOUT.PAGINATION_FOOTER.SHOWING"
-          :current-page="currentPage"
-          :total-items="totalItems"
-          class="max-w-[67rem]"
-          :items-per-page="itemsPerPage"
-          @update:current-page="updateCurrentPage"
-        />
-      </footer>
+
+        <slot name="toolbar" />
+
+        <main class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
+          <div class="w-full">
+            <slot name="default" />
+            <div v-if="showLoadMore" class="px-6 py-3">
+              <ContactsLoadMore
+                :is-loading="isLoadingMore"
+                @load-more="emit('loadMore')"
+              />
+            </div>
+          </div>
+        </main>
+
+        <footer v-if="showPagination" class="shrink-0">
+          <PaginationFooter
+            compact
+            current-page-info="CONTACTS_LAYOUT.PAGINATION_FOOTER.SHOWING"
+            :current-page="currentPage"
+            :total-items="totalItems"
+            :items-per-page="itemsPerPage"
+            class="w-full"
+            @update:current-page="updateCurrentPage"
+          />
+        </footer>
+      </div>
+
+      <slot name="drawer" />
     </div>
   </section>
 </template>

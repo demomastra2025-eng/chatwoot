@@ -249,8 +249,8 @@
       "EMPTY_HINT": "Кесте сақталғанша компания әрдайым ашық болып есептеледі."
     },
     "OUT_OF_OFFICE": {
-      "TITLE": "Жұмыстан тыс уақыттағы жауап",
-      "DESCRIPTION": "Компанияның ортақ жұмыс кестесіне, үзілістері мен демалыс күндеріне сай клиентке автоматты түрде жіберіледі.",
+      "TITLE": "Жұмыстан тыс уақыттағы автожауап",
+      "DESCRIPTION": "Компания кестесіне, үзілістер мен демалыс күндеріне сай жіберіледі. AI автоматты жауап берсе, автожауап жіберілмейді.",
       "ENABLED_LABEL": "Жұмыстан тыс уақытта жауап жіберу",
       "MESSAGE_LABEL": "Жауап мәтіні",
       "PLACEHOLDER": "Қазір жұмыс істемейміз. Жұмыс уақытында жауап береміз.",
@@ -281,14 +281,21 @@
       "EMPTY_MESSAGE": "You have no unread notifications"
     },
     "LIST": {
-      "LOADING_MESSAGE": "Loading notifications...",
       "404": "No Notifications",
+      "LOADING_MESSAGE": "Loading notifications...",
       "TABLE_HEADER": [
         "Name",
         "Phone Number",
         "Conversations",
         "Last Contacted"
-      ]
+      ],
+      "COLUMNS": {
+        "NOTIFICATION": "Хабарлама",
+        "TYPE": "Түрі",
+        "ASSIGNEE": "Жауапты",
+        "UPDATED_AT": "Жаңартылды",
+        "STATUS": "Мәртебе"
+      }
     },
     "TYPE_LABEL": {
       "conversation_creation": "New conversation",
@@ -321,7 +328,7 @@
     }
   },
   "COMMAND_BAR": {
-    "SEARCH_PLACEHOLDER": "Search or jump to",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "SECTIONS": {
       "GENERAL": "General",
       "REPORTS": "Reports",

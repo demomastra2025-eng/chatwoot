@@ -184,4 +184,52 @@ describe('SchedulingCalendarGrid', () => {
     );
     expect(meta.text()).toContain('me-41');
   });
+
+  it('renders a read-only appointment status badge for MedElement provider-owned rows in list view', () => {
+    const wrapper = mountGrid({
+      appointments: [
+        {
+          clientName: 'Alex Doe',
+          customAttributes: { medelement_reception_code: 'me-41' },
+          endsAt: '2026-03-29T10:30:00.000Z',
+          id: 41,
+          providerConfirmationStatus: 'succeeded',
+          resourceId: 12,
+          serviceNameSnapshot: 'Consultation',
+          source: 'medelement',
+          startsAt: '2026-03-29T10:00:00.000Z',
+          status: 'confirmed',
+        },
+        {
+          clientName: 'Dana Lee',
+          customAttributes: { medelement_reception_code: 'me-42' },
+          endsAt: '2026-03-29T11:30:00.000Z',
+          id: 42,
+          providerConfirmationStatus: 'succeeded',
+          resourceId: 12,
+          serviceNameSnapshot: 'Follow-up',
+          source: 'medelement',
+          startsAt: '2026-03-29T11:00:00.000Z',
+          status: 'scheduled',
+        },
+      ],
+    });
+
+    const confirmedBadge = wrapper.get(
+      '[data-testid="list-appointment-status-badge-41"]'
+    );
+    expect(confirmedBadge.text()).toContain(
+      'SCHEDULING.APPOINTMENT_STATUS.confirmed'
+    );
+    expect(confirmedBadge.classes()).toContain('bg-n-teal-3');
+
+    const scheduledBadge = wrapper.get(
+      '[data-testid="list-appointment-status-badge-42"]'
+    );
+    expect(scheduledBadge.text()).toContain(
+      'SCHEDULING.APPOINTMENT_STATUS.scheduled'
+    );
+    expect(scheduledBadge.classes()).toContain('bg-n-amber-3');
+    expect(wrapper.find('.status-menu-stub').exists()).toBe(false);
+  });
 });

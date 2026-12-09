@@ -30,6 +30,7 @@ export const useCaptainConfigStore = defineStore('captainConfig', {
     uiFlags: {
       isFetching: false,
       fetchError: false,
+      fetchErrorStatus: null,
     },
   }),
 
@@ -113,6 +114,7 @@ export const useCaptainConfigStore = defineStore('captainConfig', {
       delete this.loadedPreferencesByAccount[accountId];
       delete this.preferencesFetchedAtByAccount[accountId];
       this.uiFlags.fetchError = false;
+      this.uiFlags.fetchErrorStatus = null;
     },
 
     async fetch({
@@ -184,7 +186,10 @@ export const useCaptainConfigStore = defineStore('captainConfig', {
           }
           return response;
         } catch (error) {
-          if (currentAccountId() === accountId) this.uiFlags.fetchError = true;
+          if (currentAccountId() === accountId) {
+            this.uiFlags.fetchError = true;
+            this.uiFlags.fetchErrorStatus = error?.response?.status ?? null;
+          }
           return null;
         } finally {
           const currentFlights = fetchFlightsByStore.get(this)?.get(accountId);

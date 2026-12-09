@@ -87,6 +87,7 @@
         "YES": "Yes, delete ",
         "NO": "No, keep "
       }
-    }
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу"
   }
 }

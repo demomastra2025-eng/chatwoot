@@ -28,7 +28,8 @@ const closePopover = () => {
       icon="i-lucide-sparkles"
       ghost
       slate
-      :class="{ '!bg-n-alpha-2 dark:!bg-n-slate-9/30': isOpen }"
+      class="!text-n-rail-muted hover:!bg-n-rail-hover hover:!text-n-rail-text"
+      :class="{ '!bg-n-rail-hover !text-n-rail-text': isOpen }"
       @click="toggleOpen()"
     />
 

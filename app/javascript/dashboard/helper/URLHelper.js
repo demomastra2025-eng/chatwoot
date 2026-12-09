@@ -117,6 +117,19 @@ const currentConversationCallsOnlyFromLocation = () => {
     : undefined;
 };
 
+const currentConversationAwaitingReplyFromLocation = () => {
+  if (typeof window === 'undefined' || !window.location?.search) {
+    return undefined;
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  return truthyQueryValue(
+    params.get('awaiting_reply') || params.get('awaitingReply')
+  )
+    ? 'true'
+    : undefined;
+};
+
 const conversationQuery = (options = {}) => {
   const {
     status,
@@ -130,6 +143,7 @@ const conversationQuery = (options = {}) => {
     unread,
     waitingForCallback,
     callsOnly,
+    awaitingReply,
   } = options;
   const normalizedAssigneeType =
     normalizeConversationAssigneeType(assigneeType) ??
@@ -156,6 +170,13 @@ const conversationQuery = (options = {}) => {
   if (hasCallsOnlyOption) {
     callsOnlyQueryValue = truthyQueryValue(callsOnly) ? 'true' : undefined;
   }
+  const hasAwaitingReplyOption = awaitingReply !== undefined;
+  let awaitingReplyQueryValue = currentConversationAwaitingReplyFromLocation();
+  if (hasAwaitingReplyOption) {
+    awaitingReplyQueryValue = truthyQueryValue(awaitingReply)
+      ? 'true'
+      : undefined;
+  }
 
   return {
     status:
@@ -171,6 +192,7 @@ const conversationQuery = (options = {}) => {
     unread: unreadQueryValue,
     waiting_for_callback: waitingForCallbackQueryValue,
     calls_only: callsOnlyQueryValue,
+    awaiting_reply: awaitingReplyQueryValue,
   };
 };
 
@@ -204,6 +226,7 @@ export const conversationUrl = ({
   unread,
   waitingForCallback,
   callsOnly,
+  awaitingReply,
   communicationThread = false,
 }) => {
   if (communicationThread) {
@@ -229,6 +252,7 @@ export const conversationUrl = ({
         unread,
         waitingForCallback,
         callsOnly,
+        awaitingReply,
       })
     );
   }
@@ -261,6 +285,7 @@ export const conversationUrl = ({
       unread,
       waitingForCallback,
       callsOnly,
+      awaitingReply,
     })
   );
 };
@@ -282,6 +307,7 @@ export const conversationListPageURL = ({
   unread,
   waitingForCallback,
   callsOnly,
+  awaitingReply,
   communicationThread = false,
 }) => {
   if (communicationThread) {
@@ -308,6 +334,7 @@ export const conversationListPageURL = ({
           unread,
           waitingForCallback,
           callsOnly,
+          awaitingReply,
         })
       )
     );
@@ -343,6 +370,7 @@ export const conversationListPageURL = ({
         unread,
         waitingForCallback,
         callsOnly,
+        awaitingReply,
       })
     )
   );

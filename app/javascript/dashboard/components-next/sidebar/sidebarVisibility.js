@@ -51,6 +51,11 @@ const LEGACY_OUTBOUND_VISIBILITY_KEYS = Object.freeze([
 ]);
 // Notifications keep a product-defined first position and cannot be hidden.
 const PINNED_FIRST_ITEM_KEY = 'Inbox';
+const CATALOG_VISIBILITY_KEY = 'Catalog';
+const CATALOG_CHILD_VISIBILITY_KEYS = new Set([
+  'Catalog:Products',
+  'Catalog:Services',
+]);
 
 const item = (key, labelKey, children = [], configurable = true) => ({
   key,
@@ -362,6 +367,13 @@ export const filterSidebarMenuItems = (menuItems, settings) => {
   const isHidden = itemKey => {
     if (CONVERSATION_ASSIGNEE_ITEM_KEYS.has(itemKey) && isAssigneeLocked) {
       return itemKey !== CONVERSATION_ASSIGNEE_ALL_VISIBILITY_KEY;
+    }
+
+    if (
+      CATALOG_CHILD_VISIBILITY_KEYS.has(itemKey) &&
+      hiddenItems.has(CATALOG_VISIBILITY_KEY)
+    ) {
+      return true;
     }
 
     return hiddenItems.has(itemKey);

@@ -6,7 +6,7 @@ import {
 } from './helpers/inboxFlowRoutes';
 const ChannelFactory = () => import('./ChannelFactory.vue');
 const SettingsContent = () => import('../Wrapper.vue');
-const SettingsWrapper = () => import('../SettingsWrapper.vue');
+const SettingsWrapper = () => import('../components/SettingsTabsWrapper.vue');
 const InboxHome = () => import('./Index.vue');
 const Settings = () => import('./Settings.vue');
 const InboxChannel = () => import('./InboxChannels.vue');
@@ -17,11 +17,30 @@ export default {
     {
       path: frontendURL('accounts/:accountId/settings/inboxes'),
       component: SettingsWrapper,
+      props: {
+        keepAlive: false,
+        tabs: [
+          { labelKey: 'SIDEBAR.CHANNELS', routeName: 'settings_inbox_list' },
+          {
+            labelKey: 'SIDEBAR.TELEPHONY',
+            routeName: 'settings_inbox_telephony',
+          },
+        ],
+      },
       children: [
         {
           path: '',
           redirect: to => {
             return { name: 'settings_inbox_list', params: to.params };
+          },
+        },
+        {
+          path: 'telephony',
+          name: 'settings_inbox_telephony',
+          component: () => import('../telephony/Index.vue'),
+          meta: {
+            featureFlag: FEATURE_FLAGS.INBOX_MANAGEMENT,
+            permissions: ['administrator'],
           },
         },
         {

@@ -6,7 +6,7 @@
     "DESCRIPTION": "Configure additional fields for the current area: conversations, contacts, organizations, deals, tasks, and appointments.",
     "LEARN_MORE": "Learn more about additional fields",
     "COUNT": "{n} field | {n} fields",
-    "SEARCH_PLACEHOLDER": "Search fields...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No fields found matching your search",
     "EMPTY_STATE": {
       "NO_ACCESS": "No additional fields are available for your access level."

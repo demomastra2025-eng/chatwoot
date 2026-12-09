@@ -1,8 +1,14 @@
 /* global axios */
 import ApiClient from './ApiClient';
 
-export const buildContactParams = (page, sortAttr, label, search) => {
-  let params = `include_contact_inboxes=false&page=${page}&sort=${sortAttr}`;
+export const buildContactParams = (
+  page,
+  sortAttr,
+  label,
+  search,
+  includeContactInboxes = false
+) => {
+  let params = `include_contact_inboxes=${includeContactInboxes}&page=${page}&sort=${sortAttr}`;
   if (search) {
     params = `${params}&q=${search}`;
   }
@@ -17,14 +23,16 @@ class ContactAPI extends ApiClient {
     super('contacts', { accountScoped: true });
   }
 
-  get(page, sortAttr = 'name', label = '') {
+  get(page, sortAttr = 'name', label = '', options = {}) {
     let requestURL = `${this.url}?${buildContactParams(
       page,
       sortAttr,
       label,
       ''
     )}`;
-    return axios.get(requestURL);
+    return options.signal
+      ? axios.get(requestURL, { signal: options.signal })
+      : axios.get(requestURL);
   }
 
   show(id) {
@@ -81,7 +89,8 @@ class ContactAPI extends ApiClient {
       page,
       sortAttr,
       label,
-      search
+      search,
+      options.includeContactInboxes
     )}`;
     return axios.get(requestURL, { signal: options.signal });
   }

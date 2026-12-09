@@ -365,7 +365,7 @@ defineExpose({ open });
   >
     <div class="flex flex-col gap-5">
       <div
-        class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-n-weak bg-n-alpha-2 p-4"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-n-weak bg-n-alpha-2 p-4"
       >
         <div class="flex min-w-0 flex-col gap-1">
           <div class="flex items-center gap-2">

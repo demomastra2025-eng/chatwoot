@@ -12,9 +12,12 @@ import {
 } from 'dashboard/stores/crm/shared';
 import { useCrmReferencesStore } from 'dashboard/stores/crm/references';
 import { taskStatusLabel } from 'dashboard/components-next/CRM/taskCatalogLabels';
+import { buildTaskTypeResolver } from 'dashboard/components-next/CRM/taskTypeMetadata';
 import CrmContactTaskDrawer from './CrmContactTaskDrawer.vue';
+import Button from 'dashboard/components-next/button/Button.vue';
 import CrmTaskCompletionDialog from './CrmTaskCompletionDialog.vue';
 import SidebarActionsHeader from 'dashboard/components-next/SidebarActionsHeader.vue';
+import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 
 const props = defineProps({
   currentChat: { type: Object, required: true },
@@ -45,6 +48,10 @@ const sortedTasks = computed(() =>
     );
   })
 );
+const taskTypeResolver = computed(() =>
+  buildTaskTypeResolver(references.taskTypes, t)
+);
+const taskTypeMeta = task => taskTypeResolver.value(task);
 const statusLabel = task => {
   const status = references.taskStatuses.find(
     item => Number(item.id) === Number(task.statusId)
@@ -104,6 +111,18 @@ watch(
   },
   { immediate: true }
 );
+const headerButtons = computed(() => [
+  {
+    icon: 'i-lucide-plus',
+    key: 'new_task',
+    tooltip: t('CRM.TASKS.NEW_TASK'),
+  },
+]);
+const handleHeaderAction = action => {
+  if (action === 'new_task') {
+    createOpen.value = true;
+  }
+};
 const openTask = task =>
   router.push({
     name: 'crm_tasks_index',
@@ -136,59 +155,84 @@ const saveCompletion = async ({ task, taskOutcomeId, note }) => {
   >
     <SidebarActionsHeader
       :title="t('CRM.TASKS.PANEL_TITLE')"
+      :buttons="headerButtons"
+      @click="handleHeaderAction"
       @close="emit('close')"
     />
-    <div class="min-h-0 flex-1 overflow-y-auto p-3">
-      <button
-        type="button"
-        class="mb-3 w-full rounded-lg border border-n-weak px-3 py-2 text-left text-sm text-n-slate-12 hover:bg-n-alpha-2"
-        @click="createOpen = true"
-      >
-        {{ t('CRM.TASKS.PANEL_ADD') }}
-      </button>
-      <p v-if="!loading && !tasks.length" class="text-sm text-n-slate-11">
-        {{ t('CRM.TASKS.PANEL_EMPTY') }}
-      </p>
+    <div
+      class="flex min-h-0 flex-1 flex-col overflow-y-auto onelink-scrollbar pb-5"
+    >
+      <div v-if="loading && !tasks.length" class="flex justify-center py-12">
+        <Spinner class="!h-8 !w-8" />
+      </div>
       <div
-        v-for="task in sortedTasks"
-        :key="task.id"
-        class="mb-2 flex min-w-0 gap-2 rounded-lg border border-n-weak p-2 text-sm"
+        v-else-if="!loading && !tasks.length"
+        class="flex flex-col items-start gap-3 px-4 py-6 text-sm text-n-slate-11"
+        data-testid="crm-empty-tasks-state"
       >
-        <button
-          v-if="!task.completedAt && !task.cancelledAt"
-          type="button"
-          class="size-5 shrink-0 rounded border border-n-strong"
-          :aria-label="t('CRM.TASKS.RESULT_DIALOG.ACTION')"
-          @click="completeTask(task)"
+        <p class="m-0">{{ t('CRM.TASKS.PANEL_EMPTY') }}</p>
+        <Button
+          size="sm"
+          color="blue"
+          icon="i-lucide-plus"
+          data-testid="crm-empty-create-task"
+          :label="t('CRM.TASKS.NEW_TASK')"
+          @click="createOpen = true"
         />
-        <span
-          v-else
-          class="i-lucide-check size-5 shrink-0 text-n-green-11"
-          aria-hidden="true"
-        />
-        <button
-          type="button"
-          class="min-w-0 flex-1 text-left"
-          @click="openTask(task)"
+      </div>
+      <div v-else class="p-3">
+        <div
+          v-for="task in sortedTasks"
+          :key="task.id"
+          class="mb-2 flex min-w-0 gap-2 rounded-lg border border-n-weak p-2 text-sm"
         >
-          <span class="block break-words font-medium text-n-slate-12">{{
-            task.title
-          }}</span>
-          <span class="block text-xs text-n-slate-11">{{
-            [dueLabel(task), assigneeLabel(task), statusLabel(task)]
-              .filter(Boolean)
-              .join(' · ')
-          }}</span>
+          <button
+            v-if="!task.completedAt && !task.cancelledAt"
+            type="button"
+            class="size-5 shrink-0 rounded border border-n-strong"
+            :aria-label="t('CRM.TASKS.RESULT_DIALOG.ACTION')"
+            @click="completeTask(task)"
+          />
+          <span
+            v-else
+            class="i-lucide-check size-5 shrink-0 text-n-teal-11"
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            class="min-w-0 flex-1 text-left"
+            @click="openTask(task)"
+          >
+            <span class="flex items-center gap-1.5 font-medium text-n-slate-12">
+              <span
+                class="size-3.5 shrink-0"
+                :class="taskTypeMeta(task).icon"
+                :style="{ color: taskTypeMeta(task).color }"
+                aria-hidden="true"
+              />
+              <span class="min-w-0 break-words">{{ task.title }}</span>
+            </span>
+            <span class="block text-xs text-n-slate-11 tabular-nums">{{
+              [
+                taskTypeMeta(task).label,
+                dueLabel(task),
+                assigneeLabel(task),
+                statusLabel(task),
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            }}</span>
+          </button>
+        </div>
+        <button
+          v-if="hasMore && !loading"
+          type="button"
+          class="text-sm text-n-blue-11"
+          @click="loadTasks(page + 1)"
+        >
+          {{ t('CRM.TASKS.PANEL_MORE') }}
         </button>
       </div>
-      <button
-        v-if="hasMore && !loading"
-        type="button"
-        class="text-sm text-n-blue-11"
-        @click="loadTasks(page + 1)"
-      >
-        {{ t('CRM.TASKS.PANEL_MORE') }}
-      </button>
     </div>
     <CrmContactTaskDrawer
       v-model="createOpen"

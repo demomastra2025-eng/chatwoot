@@ -12,19 +12,15 @@ const attachment = computed(() => {
 </script>
 
 <template>
-  <BaseBubble class="audio-bubble" data-bubble-name="audio">
+  <BaseBubble
+    class="audio-bubble"
+    header-class="px-3 pt-2.5 mb-0"
+    footer-class="mt-0 px-3 pb-2.5"
+    data-bubble-name="audio"
+  >
     <AudioChip
       :attachment="attachment"
-      class="px-2 pt-2 pb-2 text-n-slate-12 skip-context-menu"
+      class="px-2 pt-2 pb-2 text-n-slate-12"
     />
   </BaseBubble>
 </template>
-
-<style scoped>
-.audio-bubble :deep(.message-meta-root) {
-  margin-top: 0 !important;
-  padding-inline-start: 1rem;
-  padding-inline-end: 0.5rem;
-  padding-bottom: 0.5rem;
-}
-</style>

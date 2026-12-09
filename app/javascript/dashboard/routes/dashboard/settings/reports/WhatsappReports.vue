@@ -196,6 +196,7 @@ onBeforeUnmount(() => {
 <template>
   <ReportHeader
     :header-title="t('WHATSAPP_USAGE.REPORT.TITLE')"
+    :full-bleed="false"
     :header-description="
       t('WHATSAPP_USAGE.REPORT.DESCRIPTION', {
         month: usage?.month || '—',
@@ -275,7 +276,7 @@ onBeforeUnmount(() => {
 
       <!-- Managers Table (Consecutive / Double Messages Breakdown) -->
       <section
-        class="min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+        class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
         data-testid="whatsapp-report-managers"
       >
         <div
@@ -292,28 +293,42 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-sm">
-            <thead class="border-b border-n-weak text-xs text-n-slate-10">
-              <tr>
-                <th class="py-3 pl-5 pr-4 font-medium">
+          <table class="w-full border-collapse text-left text-sm">
+            <thead
+              class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+            >
+              <tr class="h-9">
+                <th class="h-9 whitespace-nowrap py-0 pl-5 pr-4 font-medium">
                   {{ t('WHATSAPP_USAGE.REPORT.COL_MANAGER') }}
                 </th>
-                <th class="px-3 py-3 text-right font-medium">
+                <th
+                  class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                >
                   {{ t('WHATSAPP_USAGE.REPORT.COL_DELIVERED') }}
                 </th>
-                <th class="px-3 py-3 text-right font-medium">
+                <th
+                  class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                >
                   {{ t('WHATSAPP_USAGE.REPORT.COL_PAID') }}
                 </th>
-                <th class="px-3 py-3 text-right font-medium">
+                <th
+                  class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                >
                   {{ t('WHATSAPP_USAGE.REPORT.COL_CONSECUTIVE') }}
                 </th>
-                <th class="px-3 py-3 text-right font-medium">
+                <th
+                  class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                >
                   {{ t('WHATSAPP_USAGE.REPORT.COL_CONSECUTIVE_RATIO') }}
                 </th>
-                <th class="px-3 py-3 text-right font-medium">
+                <th
+                  class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                >
                   {{ t('WHATSAPP_USAGE.REPORT.COL_AMOUNT_WITH_VAT') }}
                 </th>
-                <th class="py-3 pl-3 pr-5 text-right font-medium">
+                <th
+                  class="h-9 whitespace-nowrap py-0 pl-3 pr-5 text-right font-medium"
+                >
                   {{ t('WHATSAPP_USAGE.REPORT.COL_OVERPAYMENT') }}
                 </th>
               </tr>
@@ -322,7 +337,7 @@ onBeforeUnmount(() => {
               <tr
                 v-for="manager in managers"
                 :key="manager.user_id"
-                class="text-n-slate-12 hover:bg-n-alpha-1"
+                class="h-11 text-n-slate-12 transition-colors hover:bg-n-alpha-1"
                 data-testid="whatsapp-report-manager-row"
               >
                 <td class="py-3 pl-5 pr-4 font-medium">
@@ -403,7 +418,7 @@ onBeforeUnmount(() => {
       <div class="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <!-- Categories Table -->
         <section
-          class="min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+          class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
           data-testid="whatsapp-report-categories"
         >
           <h2
@@ -412,19 +427,27 @@ onBeforeUnmount(() => {
             {{ t('WHATSAPP_USAGE.REPORT.CATEGORIES_TITLE') }}
           </h2>
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-sm">
-              <thead class="border-b border-n-weak text-xs text-n-slate-10">
-                <tr>
-                  <th class="py-3 pl-5 pr-4 font-medium">
+            <table class="w-full border-collapse text-left text-sm">
+              <thead
+                class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+              >
+                <tr class="h-9">
+                  <th class="h-9 whitespace-nowrap py-0 pl-5 pr-4 font-medium">
                     {{ t('WHATSAPP_USAGE.REPORT.COL_CATEGORY') }}
                   </th>
-                  <th class="px-3 py-3 text-right font-medium">
+                  <th
+                    class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                  >
                     {{ t('WHATSAPP_USAGE.REPORT.COL_DELIVERED') }}
                   </th>
-                  <th class="px-3 py-3 text-right font-medium">
+                  <th
+                    class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                  >
                     {{ t('WHATSAPP_USAGE.REPORT.COL_PAID') }}
                   </th>
-                  <th class="py-3 pl-3 pr-5 text-right font-medium">
+                  <th
+                    class="h-9 whitespace-nowrap py-0 pl-3 pr-5 text-right font-medium"
+                  >
                     {{ t('WHATSAPP_USAGE.REPORT.COL_FREE') }}
                   </th>
                 </tr>
@@ -433,7 +456,7 @@ onBeforeUnmount(() => {
                 <tr
                   v-for="row in categoryRows"
                   :key="row.category"
-                  class="text-n-slate-11"
+                  class="h-11 text-n-slate-11 transition-colors hover:bg-n-alpha-1"
                 >
                   <td class="py-3 pl-5 pr-4 font-medium text-n-slate-12">
                     {{ row.label }}
@@ -455,7 +478,7 @@ onBeforeUnmount(() => {
 
         <!-- Connected Phones Table -->
         <section
-          class="min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+          class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
           data-testid="whatsapp-report-phones"
         >
           <h2
@@ -464,19 +487,27 @@ onBeforeUnmount(() => {
             {{ t('WHATSAPP_USAGE.REPORT.PHONES_TITLE') }}
           </h2>
           <div class="overflow-x-auto">
-            <table class="w-full text-left text-sm">
-              <thead class="border-b border-n-weak text-xs text-n-slate-10">
-                <tr>
-                  <th class="py-3 pl-5 pr-4 font-medium">
+            <table class="w-full border-collapse text-left text-sm">
+              <thead
+                class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+              >
+                <tr class="h-9">
+                  <th class="h-9 whitespace-nowrap py-0 pl-5 pr-4 font-medium">
                     {{ t('WHATSAPP_USAGE.REPORT.COL_PHONE') }}
                   </th>
-                  <th class="px-3 py-3 text-right font-medium">
+                  <th
+                    class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                  >
                     {{ t('WHATSAPP_USAGE.REPORT.COL_DELIVERED') }}
                   </th>
-                  <th class="px-3 py-3 text-right font-medium">
+                  <th
+                    class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                  >
                     {{ t('WHATSAPP_USAGE.REPORT.KPI_FREE_QUOTA') }}
                   </th>
-                  <th class="py-3 pl-3 pr-5 text-right font-medium">
+                  <th
+                    class="h-9 whitespace-nowrap py-0 pl-3 pr-5 text-right font-medium"
+                  >
                     {{ t('WHATSAPP_USAGE.REPORT.COL_AMOUNT_WITH_VAT') }}
                   </th>
                 </tr>
@@ -485,9 +516,11 @@ onBeforeUnmount(() => {
                 <tr
                   v-for="phone in phones"
                   :key="phone.phone_number"
-                  class="text-n-slate-11"
+                  class="h-11 text-n-slate-11 transition-colors hover:bg-n-alpha-1"
                 >
-                  <td class="py-3 pl-5 pr-4 font-medium text-n-slate-12">
+                  <td
+                    class="py-2.5 pl-5 pr-4 font-medium tabular-nums text-n-slate-12"
+                  >
                     {{ phone.phone_number }}
                   </td>
                   <td class="px-3 py-3 text-right tabular-nums">

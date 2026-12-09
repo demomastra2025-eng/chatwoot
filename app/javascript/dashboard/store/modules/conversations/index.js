@@ -2026,15 +2026,43 @@ export const mutations = {
     _state.personDialog.messages = messages;
   },
 
-  [types.SET_PREVIOUS_CONVERSATIONS](_state, { id, data, conversationType }) {
-    if (data.length) {
-      const chat = getConversationById(_state)(id, conversationType);
-      if (!chat) return;
+  [types.SET_PREVIOUS_CONVERSATIONS](
+    _state,
+    {
+      id,
+      data,
+      conversationType,
+      replaceWindow = false,
+      hasMoreAfter,
+      hasMoreBefore,
+    }
+  ) {
+    const chat = getConversationById(_state)(id, conversationType);
+    if (!chat) return;
 
+    const overlapsWindow =
+      replaceWindow &&
+      data.some(message =>
+        (chat.messages || []).some(existing =>
+          sameMessageIdentity(existing, message)
+        )
+      );
+    const replace =
+      replaceWindow && (hasMoreAfter === false || !overlapsWindow);
+    if (
+      typeof hasMoreAfter === 'boolean' &&
+      (replace || !overlapsWindow || chat.hasMoreAfterMessages)
+    ) {
+      chat.hasMoreAfterMessages = hasMoreAfter;
+    }
+    if (hasMoreBefore === false) chat.allMessagesLoaded = true;
+    if (replace && hasMoreBefore === true) chat.allMessagesLoaded = false;
+
+    if (data.length) {
       const previousLast =
         chat.last_non_activity_message ?? chat.lastNonActivityMessage ?? null;
       const { messages, replacedByIncoming } = mergeMessagesWithReplacements(
-        chat.messages,
+        replace ? [] : chat.messages,
         data
       );
       chat.messages = messages;
@@ -2521,6 +2549,14 @@ export const mutations = {
         ...selectedConversation,
         ...normalizedUpdates,
       };
+      if (
+        typeof normalizedUpdates.awaiting_reply !== 'boolean' &&
+        normalizedUpdates.captain_handoff_applied_at !== undefined &&
+        normalizedUpdates.captain_handoff_applied_at !==
+          selectedConversation.captain_handoff_applied_at
+      ) {
+        delete nextConversation.awaiting_reply;
+      }
       reconcileUpdatedLastNonActivityMessage(
         nextConversation,
         selectedConversation,

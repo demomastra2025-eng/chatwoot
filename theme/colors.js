@@ -244,6 +244,14 @@ export const colors = {
     brand: 'rgb(var(--brand-color) / <alpha-value>)',
     'brand-solid': 'rgb(var(--brand-solid) / <alpha-value>)',
     'brand-contrast': 'rgb(var(--brand-contrast) / <alpha-value>)',
+    rail: {
+      bg: 'rgb(var(--rail-bg) / <alpha-value>)',
+      surface: 'rgb(var(--rail-surface) / <alpha-value>)',
+      hover: 'rgb(var(--rail-hover) / <alpha-value>)',
+      border: 'rgb(var(--rail-border) / <alpha-value>)',
+      text: 'rgb(var(--rail-text) / <alpha-value>)',
+      muted: 'rgb(var(--rail-muted) / <alpha-value>)',
+    },
     background: 'rgb(var(--background-color) / <alpha-value>)',
     'input-background': 'rgba(var(--background-input-box))',
     surface: {

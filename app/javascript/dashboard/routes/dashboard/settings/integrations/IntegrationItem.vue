@@ -1,4 +1,5 @@
 <script setup>
+import MetaCapiStatus from './MetaCapiStatus.vue';
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -22,6 +23,7 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  hooks: { type: Array, default: () => [] },
   enabled: {
     type: Boolean,
     default: false,
@@ -34,21 +36,31 @@ const { replaceInstallationName } = useBranding();
 
 const accountId = computed(() => route.params.accountId);
 
-const statusBadgeText = computed(() =>
-  props.enabled
+const metaHook = computed(() =>
+  props.id === 'meta_capi' ? props.hooks[0] : null
+);
+const hasMetaError = computed(
+  () => metaHook.value?.status && metaHook.value?.settings?.last_sync_error
+);
+
+const statusBadgeText = computed(() => {
+  if (hasMetaError.value) return t('INTEGRATION_APPS.META_CAPI.DELIVERY_ERROR');
+  return props.enabled
     ? t('INTEGRATION_SETTINGS.STATUS.ACTIVE')
-    : t('INTEGRATION_SETTINGS.STATUS.INACTIVE')
-);
+    : t('INTEGRATION_SETTINGS.STATUS.INACTIVE');
+});
 
-const statusBadgeClass = computed(() =>
-  props.enabled
+const statusBadgeClass = computed(() => {
+  if (hasMetaError.value) return 'bg-n-ruby-3 text-n-ruby-11 border-n-ruby-6';
+  return props.enabled
     ? 'bg-n-teal-3 text-n-teal-11 border-n-teal-6'
-    : 'bg-n-alpha-2 text-n-slate-11 border-n-weak'
-);
+    : 'bg-n-alpha-2 text-n-slate-11 border-n-weak';
+});
 
-const statusDotClass = computed(() =>
-  props.enabled ? 'bg-n-teal-9' : 'bg-n-slate-8'
-);
+const statusDotClass = computed(() => {
+  if (hasMetaError.value) return 'bg-n-ruby-9';
+  return props.enabled ? 'bg-n-teal-9' : 'bg-n-slate-8';
+});
 
 const actionURL = computed(() =>
   frontendURL(
@@ -115,18 +127,12 @@ const darkLogoSource = computed(() =>
       </p>
     </div>
 
+    <MetaCapiStatus v-if="metaHook" :hook="metaHook" />
     <div
-      class="mt-5 flex items-center justify-between border-t border-n-weak pt-3.5"
+      class="mt-5 flex items-center justify-end border-t border-n-weak pt-3.5"
     >
-      <span class="text-xs text-n-slate-10">
-        {{
-          enabled
-            ? $t('INTEGRATION_APPS.STATUS.ENABLED')
-            : $t('INTEGRATION_APPS.STATUS.DISABLED')
-        }}
-      </span>
       <span
-        class="inline-flex items-center gap-1.5 rounded-lg bg-n-alpha-2 px-3 py-1.5 text-xs font-medium text-n-slate-12 transition-colors group-hover:bg-n-brand group-hover:text-white"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-n-alpha-2 px-3 py-1.5 text-xs font-medium text-n-slate-12 transition-colors group-hover:bg-n-brand group-hover:text-n-brand-contrast"
       >
         <span class="i-lucide-sliders-horizontal size-3.5" />
         {{ $t('INTEGRATION_APPS.CONFIGURE') }}

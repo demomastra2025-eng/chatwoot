@@ -6,7 +6,7 @@
       "TEMPLATE_SELECTED_SUBTITLE": "Настройка шаблона: {templateName}"
     },
     "PICKER": {
-      "SEARCH_PLACEHOLDER": "Найти шаблоны",
+      "SEARCH_PLACEHOLDER": "Поиск",
       "NO_TEMPLATES_FOUND": "Не найдено шаблонов для",
       "NO_CONTENT": "Нет содержимого",
       "HEADER": "Заголовок",

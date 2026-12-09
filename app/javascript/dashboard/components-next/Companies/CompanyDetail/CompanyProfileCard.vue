@@ -134,35 +134,50 @@ const handleUpdateCompany = async () => {
     {{ t('COMPANIES.DETAIL.LOADING') }}
   </div>
 
-  <div v-else-if="company?.id" class="flex flex-col items-start gap-8 pb-6">
-    <div class="flex flex-col items-start gap-3">
-      <Avatar
-        :name="displayName"
-        :src="avatarSource"
-        :size="72"
-        :allow-upload="!isAvatarBusy"
-        rounded-full
-        hide-offline-status
-        @upload="handleAvatarUpload"
-        @delete="handleAvatarDelete"
-      />
+  <div
+    v-else-if="company?.id"
+    data-test="company-details-grid"
+    class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start w-full min-w-0"
+  >
+    <section
+      class="flex flex-col items-start gap-4 rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0 xl:col-span-5"
+    >
+      <div class="flex items-start gap-4 min-w-0 w-full">
+        <Avatar
+          :name="displayName"
+          :src="avatarSource"
+          :size="72"
+          :allow-upload="!isAvatarBusy"
+          rounded-full
+          hide-offline-status
+          @upload="handleAvatarUpload"
+          @delete="handleAvatarDelete"
+        />
 
-      <div class="flex flex-col gap-1">
-        <h3 class="text-base font-medium text-n-slate-12">
-          {{ displayName }}
-        </h3>
-        <span class="text-sm leading-6 text-n-slate-11">{{ summary }}</span>
-        <p
-          v-if="isUploadingAvatar || uiFlags.deletingAvatar"
-          class="text-sm text-n-slate-11"
-        >
-          {{ t('COMPANIES.DETAIL.AVATAR.UPDATING') }}
-        </p>
+        <div class="flex flex-col gap-1 min-w-0 flex-1">
+          <h3 class="m-0 text-heading-2 text-n-slate-12 break-words">
+            {{ displayName }}
+          </h3>
+          <span v-if="company.domain" class="text-sm text-n-slate-11 truncate">
+            {{ company.domain }}
+          </span>
+          <span class="text-sm leading-6 tabular-nums text-n-slate-11">
+            {{ summary }}
+          </span>
+          <p
+            v-if="isUploadingAvatar || uiFlags.deletingAvatar"
+            class="mb-0 text-sm text-n-slate-11"
+          >
+            {{ t('COMPANIES.DETAIL.AVATAR.UPDATING') }}
+          </p>
+        </div>
       </div>
-    </div>
+    </section>
 
-    <div class="flex flex-col items-start w-full gap-6">
-      <span class="py-1 text-sm font-medium text-n-slate-12">
+    <section
+      class="flex flex-col items-start w-full gap-5 rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0 xl:col-span-7"
+    >
+      <span class="text-heading-3 text-n-slate-12">
         {{ t('COMPANIES.DETAIL.PROFILE.TITLE') }}
       </span>
 
@@ -198,6 +213,6 @@ const handleUpdateCompany = async () => {
         :disabled="isUpdating || isFormInvalid || !hasChanges"
         @click="handleUpdateCompany"
       />
-    </div>
+    </section>
   </div>
 </template>

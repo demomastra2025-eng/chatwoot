@@ -39,6 +39,7 @@ import CrmDealBoard from 'dashboard/components-next/CRM/CrmDealBoard.vue';
 import CrmDealAppointmentsPanel from 'dashboard/components-next/CRM/CrmDealAppointmentsPanel.vue';
 import CrmDealFilterChips from 'dashboard/components-next/CRM/CrmDealFilterChips.vue';
 import CrmDealLifecycleActions from 'dashboard/components-next/CRM/CrmDealLifecycleActions.vue';
+import { resolveStageDisplayColor } from 'dashboard/stores/crm/stageColors';
 import CrmDealStageMenu from 'dashboard/components-next/CRM/CrmDealStageMenu.vue';
 import CrmPageSkeleton from 'dashboard/components-next/CRM/CrmPageSkeleton.vue';
 import PaginationFooter from 'dashboard/components-next/pagination/PaginationFooter.vue';
@@ -86,10 +87,7 @@ import {
   buildLocalizedNumberSearchAlias,
   resolveCustomFieldEntries,
 } from 'dashboard/stores/crm/customFieldFormatter';
-import {
-  DEFAULT_STAGE_COLOR,
-  resolveStageDisplayColor,
-} from 'dashboard/stores/crm/stageColors';
+
 import {
   compactPayload,
   extractCrmError,
@@ -122,6 +120,10 @@ import {
 import { BUS_EVENTS } from 'shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
 import { createLatestRequestGuard } from 'dashboard/routes/dashboard/crm/helpers/latestRequestGuard';
+import {
+  ALL_PIPELINES_FILTER_VALUE,
+  buildNextDealListFilterState,
+} from 'dashboard/routes/dashboard/crm/helpers/dealListFilterQuery';
 import {
   assertCrmEditCurrent,
   buildDealUpdatePayload,
@@ -196,9 +198,6 @@ const createNewContactDialogRef = ref(null);
 const selectedDeal = ref(null);
 const lifecycleClock = useNow({ interval: 30000 });
 const pendingCreateCustomFieldDefaultsHydration = ref(false);
-const editingDealTitleId = ref(null);
-const dealTitleDraft = ref('');
-const savingDealTitleId = ref(null);
 const formBaselineSnapshot = ref('');
 const customFieldFilters = ref({});
 const customFieldFilterDraft = ref({});
@@ -308,11 +307,6 @@ let contactSearchGeneration = 0;
 let companySearchGeneration = 0;
 let suppressNextListSearchReload = false;
 
-const closeDealTitleEditor = () => {
-  editingDealTitleId.value = null;
-  dealTitleDraft.value = '';
-};
-
 function formatConversationDisplayLabel(value) {
   return value ? `#${value}` : '';
 }
@@ -335,10 +329,12 @@ const isFeatureEnabledonAccount = useMapGetter(
 const canManageDeals = computed(() =>
   checkPermissions(CRM_DEAL_MANAGE_PERMISSIONS)
 );
+const isTasksFeatureEnabled = computed(() =>
+  isFeatureEnabledonAccount.value(accountId.value, FEATURE_FLAGS.CRM_TASKS)
+);
 const canManageTasks = computed(
   () =>
-    isFeatureEnabledonAccount.value(accountId.value, FEATURE_FLAGS.CRM_TASKS) &&
-    checkPermissions(CRM_TASK_MANAGE_PERMISSIONS)
+    isTasksFeatureEnabled.value && checkPermissions(CRM_TASK_MANAGE_PERMISSIONS)
 );
 const canAccessDealSettings = computed(
   () =>
@@ -448,30 +444,71 @@ const loadPipelineReferences = () => referencesStore.loadPipelines();
 
 const stageDisplayName = stage => dealStageDisplayName(stage, t);
 
-const pipelineFilterOptions = computed(() =>
-  activePipelines.value.map(pipeline => ({
-    label: pipeline.name,
-    value: String(pipeline.id),
-  }))
+const isAllPipelinesSelected = computed(
+  () => String(filters.pipelineId) === ALL_PIPELINES_FILTER_VALUE
 );
 
-const hasSelectedPipeline = pipelineId =>
-  pipelineFilterOptions.value.some(
-    item => Number(item.value) === Number(pipelineId)
+const selectedPipelineLabel = computed(() => {
+  if (isAllPipelinesSelected.value) {
+    return t('REPORTS_V2.SALES.ALL_PIPELINES');
+  }
+  return selectedPipeline.value?.name || t('CRM.DEALS.FORM.PIPELINE');
+});
+
+const pipelineFilterOptions = computed(() => {
+  const options = activePipelines.value.map(pipeline => ({
+    label: pipeline.name,
+    value: String(pipeline.id),
+  }));
+  if (currentPresentation.value === 'list' && options.length > 0) {
+    return [
+      {
+        label: t('REPORTS_V2.SALES.ALL_PIPELINES'),
+        value: ALL_PIPELINES_FILTER_VALUE,
+      },
+      ...options,
+    ];
+  }
+  return options;
+});
+
+const hasConcretePipeline = pipelineId =>
+  activePipelines.value.some(
+    pipeline => Number(pipeline.id) === Number(pipelineId)
   );
 
-const resolvePipelineFilterId = pipelineId => {
-  if (hasSelectedPipeline(pipelineId)) {
+const resolveConcretePipelineId = pipelineId => {
+  if (hasConcretePipeline(pipelineId)) {
     return pipelineId;
   }
 
-  return (
-    defaultPipeline.value?.id || pipelineFilterOptions.value[0]?.value || ''
-  );
+  return defaultPipeline.value?.id || activePipelines.value[0]?.id || '';
 };
 
-const isActivePipeline = pipelineId =>
-  Number(filters.pipelineId) === Number(pipelineId);
+const resolvePipelineFilterId = (
+  pipelineId,
+  presentation = currentPresentation.value
+) => {
+  if (
+    presentation === 'list' &&
+    String(pipelineId) === ALL_PIPELINES_FILTER_VALUE
+  ) {
+    return ALL_PIPELINES_FILTER_VALUE;
+  }
+
+  return resolveConcretePipelineId(pipelineId);
+};
+
+const isActivePipeline = pipelineId => {
+  if (
+    String(filters.pipelineId) === ALL_PIPELINES_FILTER_VALUE ||
+    String(pipelineId) === ALL_PIPELINES_FILTER_VALUE
+  ) {
+    return String(filters.pipelineId) === String(pipelineId);
+  }
+
+  return Number(filters.pipelineId) === Number(pipelineId);
+};
 
 const stageOptions = computed(() =>
   (
@@ -506,6 +543,11 @@ const ownerOptions = computed(() =>
   }))
 );
 
+const filterOwnerOptions = computed(() => [
+  { label: t('REPORTS_V2.SALES.UNASSIGNED_OWNER'), value: 'none' },
+  ...ownerOptions.value,
+]);
+
 const teamOptions = computed(() =>
   teams.value.map(team => ({
     label: team.name,
@@ -521,7 +563,7 @@ const drawerModalClass = computed(() => {
   }
 
   return [
-    'mx-auto flex h-full w-full overflow-hidden rounded-2xl border border-n-weak bg-n-solid-2 shadow-2xl',
+    'mx-auto flex h-full w-full overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 shadow-lg',
     showLinkedConversationPanel.value && !canOpenLinkedConversation.value
       ? 'max-w-[min(96rem,calc(100vw-1.5rem))] flex-col md:flex-row'
       : 'max-w-[min(30rem,calc(100vw-1.5rem))] flex-col',
@@ -534,9 +576,11 @@ const shouldRenderDealTasksPanel = computed(
 );
 
 const filterStageOptions = computed(() => {
-  const pipelineId = resolvePipelineFilterId(
-    filterDraft.pipelineId || filters.pipelineId
-  );
+  const candidate = filterDraft.pipelineId || filters.pipelineId;
+  if (String(candidate) === ALL_PIPELINES_FILTER_VALUE) {
+    return [];
+  }
+  const pipelineId = resolveConcretePipelineId(candidate);
   const pipeline = activePipelines.value.find(
     item => Number(item.id) === Number(pipelineId)
   );
@@ -549,9 +593,12 @@ const filterStageOptions = computed(() => {
 });
 
 const boardStages = computed(() => {
-  const pipelines = filters.pipelineId
+  const concretePipelineId = isAllPipelinesSelected.value
+    ? resolveConcretePipelineId('')
+    : filters.pipelineId;
+  const pipelines = concretePipelineId
     ? activePipelines.value.filter(
-        pipeline => Number(pipeline.id) === Number(filters.pipelineId)
+        pipeline => Number(pipeline.id) === Number(concretePipelineId)
       )
     : activePipelines.value;
 
@@ -726,7 +773,8 @@ const boardSortDirectionLabels = computed(() => ({
 }));
 
 const tableColumns = computed(() => [
-  ...(canManageDeals.value && (bulkSelectionMode.value || selectedDealIds.value.length > 0)
+  ...(canManageDeals.value &&
+  (bulkSelectionMode.value || selectedDealIds.value.length > 0)
     ? [
         {
           key: 'select',
@@ -804,15 +852,6 @@ const stageNameById = computed(() =>
   referencesStore.pipelines.reduce((result, pipeline) => {
     (pipeline.stages || []).forEach(stage => {
       result[stage.id] = stageDisplayName(stage);
-    });
-    return result;
-  }, {})
-);
-
-const stageColorById = computed(() =>
-  referencesStore.pipelines.reduce((result, pipeline) => {
-    (pipeline.stages || []).forEach(stage => {
-      result[stage.id] = resolveStageDisplayColor(stage.color);
     });
     return result;
   }, {})
@@ -1019,6 +1058,12 @@ const sanitizeDealsPreferences = preferences => {
   if (!['board', 'list'].includes(next.currentPresentation)) {
     next.currentPresentation = defaults.currentPresentation;
   }
+  if (
+    next.currentPresentation === 'board' &&
+    String(next.filters.pipelineId) === ALL_PIPELINES_FILTER_VALUE
+  ) {
+    next.filters.pipelineId = '';
+  }
 
   if (
     !boardSortOptions.value.some(option => option.value === next.boardSort.key)
@@ -1154,6 +1199,12 @@ const clearDealSelection = () => {
   bulkOwnerId.value = '';
 };
 
+async function loadCurrentDealsList() {
+  // Bulk actions run after setup initializes the list loader.
+  // eslint-disable-next-line no-use-before-define
+  await loadDeals();
+}
+
 const executeBulkDealAction = async (actionType, extraPayload = {}) => {
   if (!selectedDealIds.value.length || isBulkActionSubmitting.value) return;
 
@@ -1165,9 +1216,9 @@ const executeBulkDealAction = async (actionType, extraPayload = {}) => {
       ...extraPayload,
     });
     clearDealSelection();
-    await loadDeals();
+    await loadCurrentDealsList();
   } catch (error) {
-    useAlert(formatErrorMessage(error));
+    useAlert(formatCrmErrorMessage(error, t));
   } finally {
     isBulkActionSubmitting.value = false;
   }
@@ -1194,7 +1245,6 @@ const handleBulkArchive = async () => {
 const handleBulkDelete = async () => {
   await executeBulkDealAction('delete');
 };
-
 
 const stripedDealRowIds = computed(
   () =>
@@ -1377,7 +1427,7 @@ const upsertCompanyOption = company => {
 const defaultStageForPipeline = defaultStageForManualDeal;
 
 const resetForm = () => {
-  const defaultPipelineId = resolvePipelineFilterId(filters.pipelineId);
+  const defaultPipelineId = resolveConcretePipelineId(filters.pipelineId);
   const resolvedDefaultPipeline =
     referencesStore.pipelines.find(
       pipeline => Number(pipeline.id) === Number(defaultPipelineId)
@@ -1688,7 +1738,7 @@ const activeFilterChips = computed(() => {
   }
   const choices = [
     ['nextAction', t('CRM.FILTERS.NEXT_ACTION'), nextActionFilterOptions.value],
-    ['ownerId', t('CRM.DEALS.FORM.OWNER'), ownerOptions.value],
+    ['ownerId', t('CRM.DEALS.FORM.OWNER'), filterOwnerOptions.value],
     ['stageId', t('CRM.DEALS.FORM.STAGE'), filterStageOptions.value],
     ['contactId', t('CRM.DEALS.FORM.PRIMARY_CONTACT'), contactOptions.value],
     ['companyId', t('CRM.DEALS.FORM.COMPANY'), companyOptions.value],
@@ -2009,9 +2059,11 @@ const loadDealConversationContext = async contactId => {
 };
 
 const resolveStageFilterId = (stageId, pipelineId) => {
-  if (!stageId) return '';
+  if (!stageId || String(pipelineId) === ALL_PIPELINES_FILTER_VALUE) {
+    return '';
+  }
 
-  const resolvedPipelineId = resolvePipelineFilterId(pipelineId);
+  const resolvedPipelineId = resolveConcretePipelineId(pipelineId);
   const pipeline = referencesStore.pipelines.find(
     item => Number(item.id) === Number(resolvedPipelineId)
   );
@@ -2020,37 +2072,6 @@ const resolveStageFilterId = (stageId, pipelineId) => {
   );
 
   return belongsToPipeline ? stageId : '';
-};
-
-const hasDealListFilterQuery = () => {
-  return (
-    !queryValue('action') &&
-    !numericQueryValue('dealId') &&
-    (numericQueryValue('pipelineId') || numericQueryValue('stageId'))
-  );
-};
-
-const applyDealListFilterQuery = () => {
-  if (!hasDealListFilterQuery()) return false;
-
-  const nextPipelineId = resolvePipelineFilterId(
-    numericQueryValue('pipelineId') || filters.pipelineId
-  );
-  const nextStageId = resolveStageFilterId(
-    numericQueryValue('stageId'),
-    nextPipelineId
-  );
-  const filtersChanged =
-    String(filters.pipelineId || '') !== String(nextPipelineId || '') ||
-    String(filters.stageId || '') !== String(nextStageId || '');
-
-  listCurrentPage.value = 1;
-  filters.pipelineId = nextPipelineId;
-  filters.stageId = nextStageId;
-  filterDraft.pipelineId = nextPipelineId;
-  filterDraft.stageId = nextStageId;
-
-  return filtersChanged;
 };
 
 const ensureSelectedFilterLookups = async () => {
@@ -2106,7 +2127,6 @@ const openCreateDrawer = async prefill => {
   ui.isSaving = false;
   ui.isTimelineLoading = false;
   ui.timelineError = null;
-  closeDealTitleEditor();
   clearDealFormErrors();
   selectedDeal.value = null;
   dealEditSnapshot.value = null;
@@ -2140,7 +2160,6 @@ const openEditDrawer = async deal => {
   ui.isSaving = false;
   ui.isTimelineLoading = false;
   ui.timelineError = null;
-  closeDealTitleEditor();
   clearDealFormErrors();
   resetDealConflict();
   pendingCreateCustomFieldDefaultsHydration.value = false;
@@ -2252,7 +2271,6 @@ const closeDrawer = () => {
   ui.isSaving = false;
   ui.isTimelineLoading = false;
   ui.timelineError = null;
-  closeDealTitleEditor();
   clearDealFormErrors();
   resetDealConflict();
   pendingStageEntry.value = null;
@@ -2936,7 +2954,11 @@ const buildDealsFetchParams = page => {
     owner_id: filters.ownerId || undefined,
     page,
     per_page: isBoard ? BOARD_DEALS_PER_STAGE : LIST_PAGE_SIZE,
-    pipeline_id: filters.pipelineId || undefined,
+    pipeline_id:
+      filters.pipelineId &&
+      String(filters.pipelineId) !== ALL_PIPELINES_FILTER_VALUE
+        ? filters.pipelineId
+        : undefined,
     q: listQuickFilters.q || undefined,
     q_checked: customFieldSearchAliases.value.checked ? true : undefined,
     q_date_alias: customFieldSearchAliases.value.dateAlias || undefined,
@@ -3113,6 +3135,11 @@ const handlePresentationChange = async presentation => {
   if (currentPresentation.value === presentation) return;
 
   currentPresentation.value = presentation;
+  if (presentation === 'board' && isAllPipelinesSelected.value) {
+    const concretePipelineId = resolveConcretePipelineId('');
+    filters.pipelineId = concretePipelineId;
+    filterDraft.pipelineId = concretePipelineId;
+  }
   await loadDeals();
 };
 
@@ -3154,12 +3181,16 @@ const dealMatchesCurrentFilters = deal => {
   if (Boolean(deal.archivedAt) !== Boolean(filters.archived)) return false;
   if (filters.aiOnly && deal.dialogStatus !== 'pending') return false;
 
-  const matchesId = (filterValue, dealValue) =>
-    !filterValue || Number(dealValue) === Number(filterValue);
+  const matchesId = (filterValue, dealValue) => {
+    if (!filterValue) return true;
+    if (filterValue === 'none') return !dealValue;
+    return Number(dealValue) === Number(filterValue);
+  };
   if (
     !matchesId(filters.companyId, deal.companyId) ||
     !matchesId(filters.ownerId, deal.ownerId) ||
-    !matchesId(filters.pipelineId, deal.pipelineId) ||
+    (!isAllPipelinesSelected.value &&
+      !matchesId(filters.pipelineId, deal.pipelineId)) ||
     !matchesId(filters.stageId, deal.stageId) ||
     !matchesId(filters.teamId, deal.teamId)
   ) {
@@ -3213,74 +3244,6 @@ const handleCrmDealRealtimeEvent = payload => {
     return;
   }
   scheduleDealsReload({ quiet: true });
-};
-
-const startEditingDealTitle = deal => {
-  if (!canManageDeals.value) {
-    openDealPage(deal);
-    return;
-  }
-
-  editingDealTitleId.value = deal.id;
-  dealTitleDraft.value = deal.title || '';
-};
-
-const saveDealTitle = async deal => {
-  const currentDeal =
-    deals.value.find(item => Number(item.id) === Number(deal.id)) || deal;
-  const nextTitle = String(dealTitleDraft.value || '').trim();
-  const currentTitle = String(currentDeal.title || '').trim();
-
-  if (!nextTitle || nextTitle === currentTitle) {
-    closeDealTitleEditor();
-    return;
-  }
-
-  if (savingDealTitleId.value === currentDeal.id) {
-    return;
-  }
-
-  savingDealTitleId.value = currentDeal.id;
-  const optimisticDeal = { ...currentDeal, title: nextTitle };
-  upsertDeal(optimisticDeal);
-
-  if (
-    selectedDeal.value &&
-    Number(selectedDeal.value.id) === optimisticDeal.id
-  ) {
-    selectedDeal.value = optimisticDeal;
-    form.title = nextTitle;
-  }
-
-  try {
-    const response = await CrmDealsAPI.update(currentDeal.id, {
-      lock_version: currentDeal.lockVersion,
-      title: nextTitle,
-    });
-    const updatedDeal = await applyDealMutation(
-      normalizePayload(response.data)
-    );
-
-    if (
-      selectedDeal.value &&
-      Number(selectedDeal.value.id) === updatedDeal.id
-    ) {
-      selectedDeal.value = updatedDeal;
-      form.title = updatedDeal.title;
-      rebaseDealEditSnapshot(updatedDeal, ['title']);
-    }
-  } catch (error) {
-    try {
-      await loadDeals();
-    } catch {
-      // Keep the original API error as the surfaced failure.
-    }
-
-    useAlert(formatErrorMessage(error));
-  } finally {
-    savingDealTitleId.value = null;
-    closeDealTitleEditor();
-  }
 };
 
 const ensurePipelineFilterSelection = () => {
@@ -3366,6 +3329,38 @@ const syncFilterDraft = () => {
     teamId: filters.teamId,
   });
   customFieldFilterDraft.value = { ...customFieldFilters.value };
+};
+
+const applyDealListFilterQuery = () => {
+  const nextState = buildNextDealListFilterState({
+    query: route.query || {},
+    currentFilters: filters,
+    currentSearchQuery: listQuickFilters.q,
+    currentCustomFilters: customFieldFilters.value,
+    currentPresentation: currentPresentation.value,
+    resolvePipelineId: resolvePipelineFilterId,
+    resolveStageId: resolveStageFilterId,
+  });
+  if (!nextState.applied) return false;
+
+  listCurrentPage.value = 1;
+  currentPresentation.value = nextState.presentation;
+  Object.assign(filters, {
+    ...nextState.filters,
+    dateRange: { ...nextState.filters.dateRange },
+  });
+  if (listQuickFilters.q !== nextState.searchQuery) {
+    scheduleDealsReload.cancel?.();
+    suppressNextListSearchReload = true;
+    listQuickFilters.q = nextState.searchQuery;
+  }
+  if (nextState.drilldown) {
+    customFieldFilters.value = {};
+    customFieldFilterDraft.value = {};
+  }
+  syncFilterDraft();
+
+  return nextState.changed;
 };
 
 const updateFilterPopoverPosition = () => {
@@ -4211,13 +4206,18 @@ const initializeDealsPage = async ({ reloadDirectory = false } = {}) => {
     }
     if (!isCurrent()) return;
 
-    await Promise.all([
+    const referencePromises = [
       loadPipelineReferences(),
-      referencesStore.loadTaskStatuses(),
-      referencesStore.loadTaskTypes(),
       referencesStore.loadFieldDefinitions('deal'),
-      referencesStore.loadFieldDefinitions('task'),
-    ]);
+    ];
+    if (isTasksFeatureEnabled.value) {
+      referencePromises.push(
+        referencesStore.loadTaskStatuses(),
+        referencesStore.loadTaskTypes(),
+        referencesStore.loadFieldDefinitions('task')
+      );
+    }
+    await Promise.all(referencePromises);
     if (!isCurrent()) return;
 
     ensurePipelineFilterSelection();
@@ -4231,6 +4231,9 @@ const initializeDealsPage = async ({ reloadDirectory = false } = {}) => {
       if (!isCurrent() || !listLoadCommitted || ui.error) return;
       await restoreDealListScroll();
     }
+    if (!isCurrent()) return;
+
+    isPipelineSelectionPending.value = false;
     await handleDealUiActionQuery();
   } catch (error) {
     if (isCurrent()) ui.error = formatErrorMessage(error);
@@ -4280,7 +4283,6 @@ watch(accountId, async nextAccountId => {
   listCurrentPage.value = 1;
   selectedDealIds.value = [];
   closeDrawer();
-  closeDealTitleEditor();
   restoreDealsPreferences();
   await nextTick();
   if (
@@ -4311,7 +4313,14 @@ watch(
 );
 
 watch(
-  () => [route.query?.pipelineId, route.query?.stageId],
+  () => [
+    route.query?.drilldown,
+    route.query?.pipelineId,
+    route.query?.stageId,
+    route.query?.ownerId,
+    route.query?.nextAction,
+    route.query?.view,
+  ],
   async () => {
     if (!hasRestoredPreferences.value || !canViewDeals.value) return;
     if (!applyDealListFilterQuery()) return;
@@ -4347,32 +4356,45 @@ watch(
 </script>
 
 <template>
-  <section class="relative flex flex-1 min-h-0 overflow-hidden bg-n-slate-2">
+  <section
+    class="relative flex flex-1 min-h-0 overflow-hidden bg-n-background"
+    :aria-busy="isPipelineSelectionPending"
+  >
+    <!-- Keep the mounted list measurable for scroll restoration during bootstrap. -->
+    <div
+      v-if="!isDealPage && isPipelineSelectionPending"
+      class="absolute inset-0 overflow-hidden px-6 pb-5 pt-3"
+    >
+      <CrmPageSkeleton :presentation="currentPresentation" />
+    </div>
     <div
       v-show="!isDealPage"
+      :class="{ invisible: isPipelineSelectionPending }"
       class="flex min-w-0 flex-1 flex-col overflow-hidden md:order-last"
     >
       <SchedulingPageHeader
-        class="!bg-n-slate-2 !pb-1.5 !pt-3"
-        center-class="flex-1 md:min-w-80"
-        content-class="md:!items-center"
-        title-class="!flex-none"
-        :title="selectedPipeline?.name || $t('CRM.DEALS.FORM.PIPELINE')"
+        actions-class="shrink-0"
+        center-class="min-w-[min(100%,11rem)] flex-1"
+        content-class="md:!items-center xl:flex-nowrap !gap-x-3"
+        title-class="!min-w-0 !flex-none"
+        :title="selectedPipelineLabel"
       >
         <template #title>
           <div
             v-if="!isPipelineSelectionPending"
-            class="flex flex-wrap items-center gap-x-3 gap-y-1"
+            class="flex min-w-0 items-center gap-2.5"
           >
             <SelectMenu
               :model-value="
-                String(filters.pipelineId || selectedPipeline?.id || '')
+                isAllPipelinesSelected
+                  ? 'all'
+                  : String(filters.pipelineId || selectedPipeline?.id || '')
               "
               :options="pipelineFilterOptions"
-              :label="selectedPipeline?.name || $t('CRM.DEALS.FORM.PIPELINE')"
-              size="lg"
+              :label="selectedPipelineLabel"
+              size="sm"
               variant="ghost"
-              trigger-class="!min-w-28 !max-w-[28rem] !px-0 !text-lg !font-semibold !text-n-slate-12 hover:!bg-transparent"
+              trigger-class="!h-8 !min-w-0 !max-w-[18rem] !px-0 !text-heading-1 !text-n-slate-12 hover:!bg-transparent"
               :highlight-trigger="false"
               sub-menu-align="start"
               sub-menu-position="bottom"
@@ -4380,7 +4402,7 @@ watch(
             />
             <span
               v-if="!ui.isLoading && !ui.error"
-              class="text-xs font-medium text-n-slate-11"
+              class="shrink-0 whitespace-nowrap text-xs font-medium tabular-nums text-n-slate-11"
               data-test="pipeline-summary"
             >
               {{ pipelineSummary }}
@@ -4403,7 +4425,7 @@ watch(
         <template #center>
           <div
             ref="filterSearchTriggerRef"
-            class="flex min-h-8 min-w-64 flex-1 flex-wrap items-center gap-1.5 rounded-lg bg-n-alpha-black2 px-2.5 py-1 outline outline-1 -outline-offset-1 outline-n-weak transition-colors hover:outline-n-slate-6 focus-within:outline-n-brand"
+            class="flex min-h-8 w-full sm:w-auto sm:min-w-44 flex-1 flex-wrap items-center gap-1.5 rounded-lg bg-n-alpha-black2 px-2.5 py-1 outline outline-1 -outline-offset-1 outline-n-weak transition-colors hover:outline-n-slate-6 focus-within:outline-n-brand"
             @click="openFilterDialog"
           >
             <CrmDealFilterChips
@@ -4417,7 +4439,7 @@ watch(
               type="search"
               :model-value="listQuickFilters.q"
               :placeholder="$t('CRM.DEALS.LIST.SEARCH_PLACEHOLDER')"
-              class="min-w-32 flex-1"
+              class="min-w-24 flex-1"
               custom-input-class="!h-6 !bg-transparent !px-0.5 !py-0 !outline-none focus:!outline-none hover:!outline-none"
               @focus="openFilterDialog"
               @click="updateFilterPopoverPosition"
@@ -4494,8 +4516,8 @@ watch(
         <div
           :class="
             shouldRenderBoard && !ui.isLoading && !ui.error
-              ? 'flex h-full min-h-0 flex-col px-6 pb-5 pt-1'
-              : 'flex flex-col gap-4 px-6 pb-5 pt-2'
+              ? 'flex h-full min-h-0 flex-col px-6 pb-5 pt-3'
+              : 'flex flex-col gap-4 px-6 pb-5 pt-3'
           "
         >
           <CrmPageSkeleton
@@ -4571,7 +4593,7 @@ watch(
 
           <div
             v-else-if="currentPresentation === 'list'"
-            class="overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 -outline-offset-1 outline-n-container"
+            class="overflow-hidden rounded-xl bg-n-solid-2 outline outline-1 -outline-offset-1 outline-n-weak"
           >
             <SchedulingRecordTable
               borderless
@@ -4612,23 +4634,7 @@ watch(
               <template #cell-title="{ row }">
                 <div class="grid min-w-0 w-full gap-0.5">
                   <span class="flex min-w-0 items-center gap-2 overflow-hidden">
-                    <Input
-                      v-if="
-                        canManageDeals &&
-                        Number(editingDealTitleId) === Number(row.id)
-                      "
-                      autofocus
-                      size="sm"
-                      class="min-w-0 flex-1"
-                      :disabled="savingDealTitleId === row.id"
-                      :model-value="dealTitleDraft"
-                      custom-input-class="font-medium shadow-none !bg-n-surface-1"
-                      @update:model-value="dealTitleDraft = $event"
-                      @blur="saveDealTitle(row)"
-                      @enter="saveDealTitle(row)"
-                    />
                     <button
-                      v-else
                       type="button"
                       class="min-w-0 flex-1 overflow-hidden border-0 bg-transparent p-0 text-left"
                       :title="row.title"
@@ -4638,16 +4644,6 @@ watch(
                         {{ row.title }}
                       </span>
                     </button>
-                    <Button
-                      v-if="canManageDeals"
-                      v-tooltip.top="$t('CRM.DEALS.EDIT_TITLE')"
-                      size="sm"
-                      color="slate"
-                      variant="ghost"
-                      icon="i-lucide-pen-line"
-                      class="!size-6 shrink-0"
-                      @click.stop="startEditingDealTitle(row)"
-                    />
                     <span
                       v-if="row.archivedAt"
                       class="shrink-0 rounded-md bg-n-amber-9/10 px-1.5 py-0.5 text-[10px] font-medium text-n-amber-11"
@@ -4655,7 +4651,10 @@ watch(
                       {{ $t('CRM.GENERAL.ARCHIVED') }}
                     </span>
                   </span>
-                  <span class="block truncate text-[11px] text-n-slate-10">
+                  <span
+                    v-if="row.nextAction?.kind === 'task'"
+                    class="block truncate text-[11px] text-n-slate-10"
+                  >
                     {{ formatDealNextAction(row) }}
                   </span>
                 </div>
@@ -4691,24 +4690,18 @@ watch(
                     handleDealStageChange({ deal: row, stageId: $event })
                   "
                 />
-                <span
+                <CrmDealStageMenu
                   v-else
-                  class="inline-flex min-h-7 items-center rounded-md border-l-[3px] px-2 text-xs font-medium"
-                  :style="{
-                    backgroundColor:
-                      stageColorById[row.stageId] || DEFAULT_STAGE_COLOR,
-                    borderLeftColor: `color-mix(in srgb, ${stageColorById[row.stageId] || DEFAULT_STAGE_COLOR} 70%, #64748b)`,
-                  }"
-                >
-                  {{
-                    stageNameById[row.stageId] || $t('CRM.GENERAL.EMPTY_VALUE')
-                  }}
-                </span>
+                  disabled
+                  display-variant="list"
+                  :model-value="row.stageId"
+                  :stages="listStageOptionsForDeal(row)"
+                />
               </template>
 
               <template #cell-amount="{ row }">
                 <span
-                  class="block w-full text-right text-sm tabular-nums text-n-slate-12"
+                  class="block w-full pr-5 text-right text-sm tabular-nums text-n-slate-12"
                 >
                   {{ formatDealAmountLabel(row) }}
                 </span>
@@ -4738,101 +4731,109 @@ watch(
               />
             </div>
           </div>
-<div
-  v-if="canManageDeals && selectedDealIds.length > 0 && !isDealPage"
-  data-test="crm-deals-bulk-bar"
-  class="sticky bottom-3 z-30 mx-auto mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-n-solid-2 px-4 py-2.5 shadow-lg outline outline-1 -outline-offset-1 outline-n-brand/40"
->
-  <span class="text-xs font-semibold text-n-slate-12">
-    Выбрано: {{ selectedDealIds.length }}
-  </span>
+          <div
+            v-if="canManageDeals && selectedDealIds.length > 0 && !isDealPage"
+            data-test="crm-deals-bulk-bar"
+            class="sticky bottom-3 z-30 mx-auto mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-n-solid-2 px-4 py-2.5 shadow-lg outline outline-1 -outline-offset-1 outline-n-brand/40"
+          >
+            <span class="text-xs font-semibold text-n-slate-12">
+              {{
+                $t('CRM.DEALS.LIST.SELECTED_COUNT', {
+                  count: selectedDealIds.length,
+                })
+              }}
+            </span>
 
-  <div class="flex items-center gap-1.5 border-l border-n-weak pl-2">
-    <select
-      v-model="bulkStageId"
-      data-test="bulk-stage-select"
-      class="h-8 rounded-lg border border-n-weak bg-n-solid-1 px-2.5 text-xs text-n-slate-12 focus:border-n-brand focus:outline-none"
-    >
-      <option value="">{{ 'Сменить этап...' }}</option>
-      <option
-        v-for="stage in boardStages"
-        :key="stage.id"
-        :value="stage.id"
-      >
-        {{ stage.label }}
-      </option>
-    </select>
-    <Button
-      size="xs"
-      color="blue"
-      variant="faded"
-      label="Применить"
-      data-test="bulk-stage-apply"
-      :disabled="!bulkStageId || isBulkActionSubmitting"
-      @click="handleBulkStageApply"
-    />
-  </div>
+            <div class="flex items-center gap-1.5 border-l border-n-weak pl-2">
+              <select
+                v-model="bulkStageId"
+                data-test="bulk-stage-select"
+                class="h-8 rounded-lg border border-n-weak bg-n-solid-1 px-2.5 text-xs text-n-slate-12 focus:border-n-brand focus:outline-none"
+              >
+                <option value="">{{ 'Сменить этап...' }}</option>
+                <option
+                  v-for="stage in boardStages"
+                  :key="stage.id"
+                  :value="stage.id"
+                >
+                  {{ stage.label }}
+                </option>
+              </select>
+              <Button
+                size="xs"
+                color="blue"
+                variant="faded"
+                label="Применить"
+                data-test="bulk-stage-apply"
+                :disabled="!bulkStageId || isBulkActionSubmitting"
+                @click="handleBulkStageApply"
+              />
+            </div>
 
-  <div class="flex items-center gap-1.5 border-l border-n-weak pl-2">
-    <select
-      v-model="bulkOwnerId"
-      data-test="bulk-owner-select"
-      class="h-8 rounded-lg border border-n-weak bg-n-solid-1 px-2.5 text-xs text-n-slate-12 focus:border-n-brand focus:outline-none"
-    >
-      <option value="">Ответственный...</option>
-      <option value="none">Без ответственного</option>
-      <option
-        v-for="owner in ownerOptions"
-        :key="owner.value"
-        :value="owner.value"
-      >
-        {{ owner.label }}
-      </option>
-    </select>
-    <Button
-      size="xs"
-      color="blue"
-      variant="faded"
-      label="Назначить"
-      data-test="bulk-owner-apply"
-      :disabled="bulkOwnerId === '' || isBulkActionSubmitting"
-      @click="handleBulkOwnerApply"
-    />
-  </div>
+            <div class="flex items-center gap-1.5 border-l border-n-weak pl-2">
+              <select
+                v-model="bulkOwnerId"
+                data-test="bulk-owner-select"
+                class="h-8 rounded-lg border border-n-weak bg-n-solid-1 px-2.5 text-xs text-n-slate-12 focus:border-n-brand focus:outline-none"
+              >
+                <option value="">
+                  {{ $t('CRM.DEALS.LIST.OWNER_PLACEHOLDER') }}
+                </option>
+                <option value="none">
+                  {{ $t('CRM.DEALS.LIST.NO_OWNER') }}
+                </option>
+                <option
+                  v-for="owner in ownerOptions"
+                  :key="owner.value"
+                  :value="owner.value"
+                >
+                  {{ owner.label }}
+                </option>
+              </select>
+              <Button
+                size="xs"
+                color="blue"
+                variant="faded"
+                label="Назначить"
+                data-test="bulk-owner-apply"
+                :disabled="bulkOwnerId === '' || isBulkActionSubmitting"
+                @click="handleBulkOwnerApply"
+              />
+            </div>
 
-  <div class="flex items-center gap-1.5 border-l border-n-weak pl-2">
-    <Button
-      size="xs"
-      color="slate"
-      variant="faded"
-      icon="i-lucide-archive"
-      :label="filters.archived ? 'Разархивировать' : 'В архив'"
-      data-test="bulk-archive-btn"
-      :disabled="isBulkActionSubmitting"
-      @click="handleBulkArchive"
-    />
-    <Button
-      size="xs"
-      color="ruby"
-      variant="faded"
-      icon="i-lucide-trash-2"
-      label="Удалить"
-      data-test="bulk-delete-btn"
-      :disabled="isBulkActionSubmitting"
-      @click="handleBulkDelete"
-    />
-    <Button
-      size="xs"
-      color="slate"
-      variant="ghost"
-      icon="i-lucide-x"
-      label="Снять выделение"
-      data-test="bulk-clear-btn"
-      :disabled="isBulkActionSubmitting"
-      @click="clearDealSelection"
-    />
-  </div>
-</div>
+            <div class="flex items-center gap-1.5 border-l border-n-weak pl-2">
+              <Button
+                size="xs"
+                color="slate"
+                variant="faded"
+                icon="i-lucide-archive"
+                :label="filters.archived ? 'Разархивировать' : 'В архив'"
+                data-test="bulk-archive-btn"
+                :disabled="isBulkActionSubmitting"
+                @click="handleBulkArchive"
+              />
+              <Button
+                size="xs"
+                color="ruby"
+                variant="faded"
+                icon="i-lucide-trash-2"
+                label="Удалить"
+                data-test="bulk-delete-btn"
+                :disabled="isBulkActionSubmitting"
+                @click="handleBulkDelete"
+              />
+              <Button
+                size="xs"
+                color="slate"
+                variant="ghost"
+                icon="i-lucide-x"
+                label="Снять выделение"
+                data-test="bulk-clear-btn"
+                :disabled="isBulkActionSubmitting"
+                @click="clearDealSelection"
+              />
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -4872,7 +4873,7 @@ watch(
         :class="
           isDealPage
             ? 'flex min-h-0 min-w-0 flex-1'
-            : 'modal-mask fixed inset-0 z-[110] bg-black/35 p-3 backdrop-blur-[4px]'
+            : 'modal-mask fixed inset-0 z-[110] bg-modal-backdrop-light p-3 backdrop-blur-[4px] dark:bg-modal-backdrop-dark'
         "
       >
         <div :class="drawerModalClass">
@@ -5510,7 +5511,7 @@ watch(
     >
       <div
         v-if="filterPopoverOpen"
-        class="fixed z-40 grid grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 shadow-xl"
+        class="fixed z-40 grid grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 shadow-lg"
         :style="filterPopoverStyle"
       >
         <div
@@ -5575,7 +5576,7 @@ watch(
                   compact
                   :label="$t('CRM.DEALS.FORM.OWNER')"
                   :model-value="filterDraft.ownerId"
-                  :options="ownerOptions"
+                  :options="filterOwnerOptions"
                   :placeholder="$t('CRM.DEALS.FORM.OWNER')"
                   @update:model-value="filterDraft.ownerId = $event"
                 />

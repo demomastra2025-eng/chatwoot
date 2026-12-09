@@ -441,7 +441,7 @@ watch(
       </div>
       <div
         v-else-if="scenarios.length === 0 && !isCreatingScenario"
-        class="rounded-2xl border border-dashed border-n-weak bg-n-alpha-1 px-4 py-5 text-sm text-n-slate-11"
+        class="rounded-xl border border-dashed border-n-weak bg-n-alpha-1 px-4 py-5 text-sm text-n-slate-11"
       >
         <span>
           {{ t('CAPTAIN.ASSISTANTS.SCENARIOS.EMPTY_MESSAGE') }}
@@ -449,7 +449,7 @@ watch(
       </div>
       <div
         v-else-if="filteredScenarios.length === 0"
-        class="rounded-2xl border border-dashed border-n-weak bg-n-alpha-1 px-4 py-5 text-sm text-n-slate-11"
+        class="rounded-xl border border-dashed border-n-weak bg-n-alpha-1 px-4 py-5 text-sm text-n-slate-11"
       >
         <span>
           {{ t('CAPTAIN.ASSISTANTS.SCENARIOS.SEARCH_EMPTY_MESSAGE') }}

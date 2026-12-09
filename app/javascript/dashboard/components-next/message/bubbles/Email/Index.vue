@@ -1,10 +1,21 @@
 <script setup>
-import { computed, useTemplateRef, ref, onMounted } from 'vue';
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from 'vue';
 import { Letter } from 'vue-letter';
 import { sanitizeTextForRender } from '@chatwoot/utils';
-import { allowedCssProperties } from 'lettersanitizer';
+import {
+  allowedCssProperties,
+  sanitize as sanitizeEmailHtml,
+} from 'lettersanitizer';
 
-import Icon from 'next/icon/Icon.vue';
+import NextButton from 'dashboard/components-next/button/Button.vue';
 import { EmailQuoteExtractor } from 'dashboard/helper/emailQuoteExtractor.js';
 import FormattedContent from 'next/message/bubbles/Text/FormattedContent.vue';
 import BaseBubble from 'next/message/bubbles/Base.vue';
@@ -16,24 +27,52 @@ import { useMessageContext } from '../../provider.js';
 import { MESSAGE_TYPES, SENDER_TYPES } from 'next/message/constants.js';
 import { useTranslations } from 'dashboard/composables/useTranslations';
 
+// Regular/business emails stay fully open by default; only gigantic non-latest
+// emails/newsletters fold softly with an explicit toggle.
+const GIANT_EMAIL_HEIGHT_THRESHOLD = 2400;
+
 const {
+  id,
+  conversationId,
   content,
   contentAttributes,
   attachments,
   messageType,
   sender,
   senderType,
+  isLastMessage,
 } = useMessageContext();
 
 const isExpandable = ref(false);
 const isExpanded = ref(false);
 const showQuotedMessage = ref(false);
 const renderOriginal = ref(false);
+const renderedPreviewHasVisibleContent = ref(true);
 const contentContainer = useTemplateRef('contentContainer');
+const emailContentBody = useTemplateRef('emailContentBody');
+const unquotedPreviewContainer = useTemplateRef('unquotedPreviewContainer');
+let resizeObserver = null;
 
-onMounted(() => {
-  isExpandable.value = contentContainer.value?.scrollHeight > 400;
-});
+const isLastThreadMessage = computed(() => Boolean(isLastMessage?.value));
+const isCollapsedLongEmail = computed(
+  () => isExpandable.value && !isExpanded.value && !isLastThreadMessage.value
+);
+
+const measureContentHeight = () => {
+  const bodyHeight = emailContentBody.value?.scrollHeight ?? 0;
+  const containerHeight = contentContainer.value?.scrollHeight ?? 0;
+  return Math.max(bodyHeight, containerHeight);
+};
+
+const updateExpandableState = async () => {
+  await nextTick();
+  if (isLastThreadMessage.value) {
+    isExpandable.value = false;
+    return;
+  }
+  const height = measureContentHeight();
+  isExpandable.value = height > GIANT_EMAIL_HEIGHT_THRESHOLD;
+};
 
 const isOutgoing = computed(() => messageType.value === MESSAGE_TYPES.OUTGOING);
 const isIncoming = computed(() => !isOutgoing.value);
@@ -98,13 +137,112 @@ const fullHTML = computed(() => {
   return originalEmailHtml.value;
 });
 
+const emailAllowedCssProperties = [
+  ...allowedCssProperties,
+  'transform',
+  'transform-origin',
+];
+
+const sanitizeUnquotedForVisibility = html => {
+  if (!html) return '';
+  try {
+    return sanitizeEmailHtml(html, '', {
+      allowedCssProperties: emailAllowedCssProperties,
+      preserveCssPriority: true,
+      noWrapper: true,
+    });
+  } catch {
+    return html;
+  }
+};
+
+const renderableFullHTML = computed(() =>
+  EmailQuoteExtractor.normalizeStyleMediaAttributes(fullHTML.value)
+);
+
 const unquotedHTML = computed(() =>
   EmailQuoteExtractor.extractQuotes(fullHTML.value)
 );
 
-const hasQuotedMessage = computed(() =>
-  EmailQuoteExtractor.hasQuotes(fullHTML.value)
+const renderedUnquotedHTML = computed(() =>
+  sanitizeUnquotedForVisibility(unquotedHTML.value)
 );
+
+const hasStaticQuotedMessage = computed(
+  () =>
+    EmailQuoteExtractor.hasQuotes(fullHTML.value) &&
+    EmailQuoteExtractor.hasVisibleContent(unquotedHTML.value) &&
+    EmailQuoteExtractor.hasVisibleContent(renderedUnquotedHTML.value)
+);
+
+const hasQuotedMessage = computed(
+  () => hasStaticQuotedMessage.value && renderedPreviewHasVisibleContent.value
+);
+
+const inspectRenderedPreviewVisibility = () => {
+  if (
+    showQuotedMessage.value ||
+    !hasStaticQuotedMessage.value ||
+    !renderedPreviewHasVisibleContent.value
+  ) {
+    return;
+  }
+  const container = unquotedPreviewContainer.value;
+  if (!container) return;
+  if (!EmailQuoteExtractor.hasVisibleRenderedDom(container)) {
+    renderedPreviewHasVisibleContent.value = false;
+    updateExpandableState();
+  }
+};
+
+onMounted(() => {
+  inspectRenderedPreviewVisibility();
+  updateExpandableState();
+  if (typeof ResizeObserver !== 'undefined' && contentContainer.value) {
+    resizeObserver = new ResizeObserver(() => {
+      inspectRenderedPreviewVisibility();
+      updateExpandableState();
+    });
+    resizeObserver.observe(contentContainer.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+});
+
+watch(
+  () => [id?.value, conversationId?.value],
+  () => {
+    isExpanded.value = false;
+    isExpandable.value = false;
+    showQuotedMessage.value = false;
+    renderOriginal.value = false;
+    renderedPreviewHasVisibleContent.value = true;
+    nextTick(inspectRenderedPreviewVisibility);
+    updateExpandableState();
+  }
+);
+
+watch([unquotedHTML, hasStaticQuotedMessage], () => {
+  renderedPreviewHasVisibleContent.value = true;
+  nextTick(inspectRenderedPreviewVisibility);
+});
+
+watch(showQuotedMessage, isShown => {
+  if (!isShown) {
+    nextTick(inspectRenderedPreviewVisibility);
+  }
+});
+
+watch(isLastThreadMessage, isLast => {
+  if (isLast) {
+    isExpandable.value = false;
+  } else {
+    updateExpandableState();
+  }
+});
 
 // Ensure unique keys for <Letter> when toggling between original and translated views.
 // This forces Vue to re-render the component and update content correctly.
@@ -117,6 +255,14 @@ const translationKeySuffix = computed(() => {
 const handleSeeOriginal = () => {
   renderOriginal.value = !renderOriginal.value;
 };
+
+const expandLongEmail = () => {
+  isExpanded.value = true;
+};
+
+const collapseLongEmail = () => {
+  isExpanded.value = false;
+};
 </script>
 
 <template>
@@ -127,42 +273,47 @@ const handleSeeOriginal = () => {
       'bg-n-blue-2 dark:bg-n-blue-1': isOutgoing && !isMachineSender,
       'bg-n-solid-iris': isOutgoing && isMachineSender,
     }"
+    footer-class="mt-1.5 px-3 pb-3"
     data-bubble-name="email"
   >
-    <EmailMeta
-      class="p-3"
-      :class="{
-        'border-b border-n-strong': isIncoming,
-        'border-b border-n-slate-8/20': isOutgoing && !isMachineSender,
-        'border-b border-n-iris-10/30': isOutgoing && isMachineSender,
-      }"
-    />
-    <section ref="contentContainer" class="p-3">
+    <div class="flex items-start gap-2 border-b border-n-weak p-3">
+      <EmailMeta class="flex-1 min-w-0" />
+      <slot name="actions" />
+    </div>
+    <section ref="contentContainer" class="p-3 min-w-0">
       <div
+        ref="emailContentBody"
+        class="email-content-body relative min-w-0 pb-1"
         :class="{
-          'max-h-[400px] overflow-hidden relative': !isExpanded && isExpandable,
-          'overflow-y-scroll relative': isExpanded,
+          'max-h-[1200px] overflow-hidden': isCollapsedLongEmail,
         }"
+        data-test-id="email-content-body"
       >
         <div
-          v-if="isExpandable && !isExpanded"
-          class="absolute left-0 right-0 bottom-0 h-40 px-8 flex items-end"
+          v-if="isCollapsedLongEmail"
+          class="pointer-events-none absolute inset-x-0 bottom-0 flex h-32 items-end justify-center pb-2"
           :class="{
-            'bg-gradient-to-t from-n-alpha-1 via-n-alpha-1 via-20% to-transparent':
+            'bg-gradient-to-t from-n-alpha-1 via-n-alpha-1/90 to-transparent':
               isIncoming,
-            'bg-gradient-to-t from-n-blue-2 dark:from-n-blue-1 via-n-blue-2 dark:via-n-blue-1 via-20% to-transparent':
+            'bg-gradient-to-t from-n-blue-2 via-n-blue-2/90 to-transparent dark:from-n-blue-1 dark:via-n-blue-1/90':
               isOutgoing && !isMachineSender,
-            'bg-gradient-to-t from-n-solid-iris via-n-solid-iris via-20% to-transparent':
+            'bg-gradient-to-t from-n-solid-iris via-n-solid-iris/90 to-transparent':
               isOutgoing && isMachineSender,
           }"
+          data-test-id="email-long-overlay"
         >
-          <button
-            class="text-n-slate-12 py-2 px-8 mx-auto text-center flex items-center gap-2"
-            @click="isExpanded = true"
-          >
-            <Icon icon="i-lucide-maximize-2" />
-            {{ $t('EMAIL_HEADER.EXPAND') }}
-          </button>
+          <NextButton
+            type="button"
+            variant="solid"
+            color="slate"
+            size="xs"
+            round
+            icon="i-lucide-chevrons-down"
+            :label="$t('EMAIL_HEADER.SHOW_FULL_EMAIL')"
+            class="pointer-events-auto"
+            data-test-id="email-expand-button"
+            @click="expandLongEmail"
+          />
         </div>
         <FormattedContent
           v-if="isOutgoing && content && !hasEmailContent"
@@ -171,49 +322,77 @@ const handleSeeOriginal = () => {
         />
         <template v-else>
           <Letter
-            v-if="showQuotedMessage"
+            v-if="showQuotedMessage || !hasQuotedMessage"
             :key="`letter-quoted-${translationKeySuffix}`"
             class-name="prose prose-bubble !max-w-none letter-render email-signature-layout"
-            :allowed-css-properties="[
-              ...allowedCssProperties,
-              'transform',
-              'transform-origin',
-            ]"
-            :html="fullHTML"
+            :allowed-css-properties="emailAllowedCssProperties"
+            preserve-css-priority
+            :html="renderableFullHTML"
             :text="textToShow"
           />
-          <Letter
+          <div
             v-else
-            :key="`letter-unquoted-${translationKeySuffix}`"
-            class-name="prose prose-bubble !max-w-none letter-render email-signature-layout"
-            :html="unquotedHTML"
-            :allowed-css-properties="[
-              ...allowedCssProperties,
-              'transform',
-              'transform-origin',
-            ]"
-            :text="textToShow"
-          />
+            ref="unquotedPreviewContainer"
+            data-test-id="email-unquoted-preview"
+          >
+            <Letter
+              :key="`letter-unquoted-${translationKeySuffix}`"
+              class-name="prose prose-bubble !max-w-none letter-render email-signature-layout"
+              :html="unquotedHTML"
+              :allowed-css-properties="emailAllowedCssProperties"
+              preserve-css-priority
+              :text="textToShow"
+            />
+          </div>
         </template>
-        <button
-          v-if="hasQuotedMessage"
-          class="text-n-slate-11 px-1 leading-none text-sm bg-n-alpha-black2 text-center flex items-center gap-1 mt-2"
-          @click="showQuotedMessage = !showQuotedMessage"
+        <div
+          v-if="
+            hasQuotedMessage ||
+            (isExpandable && isExpanded && !isLastThreadMessage)
+          "
+          class="mt-2.5 flex flex-wrap items-center gap-2"
         >
-          <template v-if="showQuotedMessage">
-            {{ $t('CHAT_LIST.HIDE_QUOTED_TEXT') }}
-          </template>
-          <template v-else>
-            {{ $t('CHAT_LIST.SHOW_QUOTED_TEXT') }}
-          </template>
-          <Icon
-            :icon="
+          <NextButton
+            v-if="hasQuotedMessage"
+            type="button"
+            variant="faded"
+            color="slate"
+            size="xs"
+            round
+            :title="
               showQuotedMessage
-                ? 'i-lucide-chevron-up'
-                : 'i-lucide-chevron-down'
+                ? $t('CHAT_LIST.HIDE_QUOTED_TEXT')
+                : $t('CHAT_LIST.SHOW_QUOTED_TEXT')
             "
+            :aria-label="
+              showQuotedMessage
+                ? $t('CHAT_LIST.HIDE_QUOTED_TEXT')
+                : $t('CHAT_LIST.SHOW_QUOTED_TEXT')
+            "
+            :aria-expanded="showQuotedMessage"
+            data-test-id="email-quoted-toggle"
+            @click="showQuotedMessage = !showQuotedMessage"
+          >
+            <span aria-hidden="true" class="leading-none tracking-[0.16em]">
+              {{ '•••' }}
+            </span>
+            <span v-if="showQuotedMessage" class="text-[11px] leading-none">
+              {{ $t('CHAT_LIST.HIDE_QUOTED_TEXT') }}
+            </span>
+          </NextButton>
+          <NextButton
+            v-if="isExpandable && isExpanded && !isLastThreadMessage"
+            type="button"
+            variant="faded"
+            color="slate"
+            size="xs"
+            round
+            icon="i-lucide-chevrons-up"
+            :label="$t('EMAIL_HEADER.COLLAPSE_EMAIL')"
+            data-test-id="email-collapse-button"
+            @click="collapseLongEmail"
           />
-        </button>
+        </div>
       </div>
     </section>
     <TranslationToggle
@@ -234,6 +413,18 @@ const handleSeeOriginal = () => {
 <style lang="scss">
 // Tailwind resets break the rendering of google drive link in Gmail messages
 // This fixes it using https://developer.mozilla.org/en-US/docs/Web/CSS/Attribute_selectors
+
+.email-content-body {
+  // Explicitly hide vertical overflow on natural-height emails so CSS spec
+  // coercion from overflow-x: auto never spawns an inner vertical scrollbar.
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+
+  img {
+    max-width: 100%;
+  }
+}
 
 .email-signature-layout {
   // Email signatures often place logo images inline with text. Without an

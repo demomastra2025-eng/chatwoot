@@ -76,7 +76,7 @@
         "TITLE": "Выберите язык",
         "PLACEHOLDER": "Выберите язык",
         "NO_RESULT": "Язык не найден",
-        "SEARCH_PLACEHOLDER": "Поиск языка"
+        "SEARCH_PLACEHOLDER": "Поиск"
       }
     },
     "EDIT_HEADER": {
@@ -110,14 +110,14 @@
           "TITLE": "Выберите категорию",
           "PLACEHOLDER": "Выберите категорию",
           "NO_RESULT": "Не найдено категорий",
-          "SEARCH_PLACEHOLDER": "Поиск категории"
+          "SEARCH_PLACEHOLDER": "Поиск"
         },
         "AUTHOR": {
           "LABEL": "Автор",
           "TITLE": "Выбрать автора",
           "PLACEHOLDER": "Выбрать автора",
           "NO_RESULT": "Авторов не найдено",
-          "SEARCH_PLACEHOLDER": "Поиск автора"
+          "SEARCH_PLACEHOLDER": "Поиск"
         },
         "META_TITLE": {
           "LABEL": "Мета-заголовок",
@@ -439,7 +439,7 @@
     },
     "SIDEBAR": {
       "SEARCH": {
-        "PLACEHOLDER": "Поиск статей"
+        "PLACEHOLDER": "Поиск"
       }
     },
     "CATEGORY": {
@@ -514,7 +514,7 @@
     },
     "ARTICLE_SEARCH": {
       "TITLE": "Поиск статей",
-      "PLACEHOLDER": "Поиск статей",
+      "PLACEHOLDER": "Поиск",
       "NO_RESULT": "Статьи не найдены",
       "SEARCHING": "Идёт поиск...",
       "SEARCH_BUTTON": "Поиск",

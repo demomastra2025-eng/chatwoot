@@ -18,6 +18,7 @@ import FamilyPatientCardModal from 'dashboard/components/widgets/conversation/Fa
 import CrmCustomFieldDescriptionHint from 'dashboard/components-next/CRM/CrmCustomFieldDescriptionHint.vue';
 import { resolveOptionalPatientStore } from 'dashboard/composables/useConversationPatientContext';
 import { copyTextToClipboard } from 'shared/helpers/clipboard';
+import countries from 'shared/constants/countries.js';
 import {
   maskedPatientIin,
   normalizePatientBirthDate,
@@ -34,6 +35,15 @@ import {
   isAInboxViewRoute,
   getConversationDashboardRoute,
 } from '../../../../helper/routeHelpers';
+
+const COUNTRIES_BY_ID = countries.reduce((acc, country) => {
+  if (country.id) {
+    acc[country.id.toUpperCase()] = country.name;
+  }
+  return acc;
+}, {});
+
+const MAX_COLLAPSED_EXTRA_ATTRIBUTES = 4;
 
 const DOSSIER_EXCLUDED_CUSTOM_ATTRIBUTE_KEYS = new Set([
   'medelement_patient_code',
@@ -100,6 +110,7 @@ export default {
       isSavingContactMute: false,
       isSavingPatientMute: false,
       localPatientMutedOverrides: {},
+      showAllExtraAttributes: false,
     };
   },
   computed: {
@@ -346,6 +357,52 @@ export default {
           };
         });
     },
+    dossierLocation() {
+      const attrs = this.additionalAttributes || {};
+      const code = String(attrs.country_code || attrs.countryCode || '')
+        .trim()
+        .toUpperCase();
+      const countryName =
+        (code && COUNTRIES_BY_ID[code]) ||
+        String(attrs.country || '').trim() ||
+        '';
+      return [String(attrs.city || '').trim(), countryName]
+        .filter(Boolean)
+        .join(', ');
+    },
+    dossierOwnerName() {
+      const directOwner =
+        this.contact?.owner?.available_name ||
+        this.contact?.owner?.availableName ||
+        this.contact?.owner?.name ||
+        '';
+      if (directOwner) return directOwner;
+      const ownerId = this.contact?.owner_id ?? this.contact?.ownerId;
+      if (!ownerId) return '';
+      const agents = this.$store?.getters?.['agents/getVerifiedAgents'] || [];
+      const match = Array.isArray(agents)
+        ? agents.find(agent => Number(agent.id) === Number(ownerId))
+        : null;
+      return match?.available_name || match?.name || match?.email || '';
+    },
+    hasOverflowExtraAttributes() {
+      return this.extraCustomAttributes.length > MAX_COLLAPSED_EXTRA_ATTRIBUTES;
+    },
+    visibleExtraCustomAttributes() {
+      if (this.showAllExtraAttributes || !this.hasOverflowExtraAttributes) {
+        return this.extraCustomAttributes;
+      }
+      return this.extraCustomAttributes.slice(
+        0,
+        MAX_COLLAPSED_EXTRA_ATTRIBUTES
+      );
+    },
+    hiddenExtraAttributesCount() {
+      return Math.max(
+        0,
+        this.extraCustomAttributes.length - MAX_COLLAPSED_EXTRA_ATTRIBUTES
+      );
+    },
     socialProfiles() {
       const {
         social_profiles: socialProfiles,
@@ -439,6 +496,7 @@ export default {
   watch: {
     channelOwnerContactId: {
       handler(id) {
+        this.showAllExtraAttributes = false;
         if (!id) return;
         this.$store.dispatch('contacts/fetchContactableInbox', id);
         this.$store.dispatch('contactConversations/get', id);
@@ -849,6 +907,30 @@ export default {
             }}</span>
           </div>
           <div
+            v-if="dossierLocation"
+            data-testid="contact-dossier-location"
+            class="flex items-center justify-between gap-2 py-1 text-xs"
+          >
+            <span class="text-n-slate-11">{{
+              $t('CONTACTS_LAYOUT.DRAWER.FIELDS.LOCATION')
+            }}</span>
+            <span class="text-right font-medium text-n-slate-12">{{
+              dossierLocation
+            }}</span>
+          </div>
+          <div
+            v-if="dossierOwnerName"
+            data-testid="contact-dossier-owner"
+            class="flex items-center justify-between gap-2 py-1 text-xs"
+          >
+            <span class="text-n-slate-11">{{
+              $t('CONTACTS_LAYOUT.DRAWER.FIELDS.OWNER')
+            }}</span>
+            <span class="text-right font-medium text-n-slate-12">{{
+              dossierOwnerName
+            }}</span>
+          </div>
+          <div
             v-if="dossierAddress"
             data-testid="contact-dossier-address"
             class="flex items-center justify-between gap-2 py-1 text-xs"
@@ -859,7 +941,7 @@ export default {
             }}</span>
           </div>
           <div
-            v-for="attr in extraCustomAttributes"
+            v-for="attr in visibleExtraCustomAttributes"
             :key="attr.key"
             :data-testid="`contact-dossier-attr-${attr.key}`"
             class="flex items-center justify-between gap-2 py-1 text-xs"
@@ -878,6 +960,21 @@ export default {
               attr.value
             }}</span>
           </div>
+          <button
+            v-if="hasOverflowExtraAttributes"
+            type="button"
+            data-testid="contact-dossier-toggle-more"
+            class="self-start py-1 text-xs font-medium text-n-blue-11 hover:underline"
+            @click="showAllExtraAttributes = !showAllExtraAttributes"
+          >
+            {{
+              showAllExtraAttributes
+                ? $t('CONTACTS_LAYOUT.DETAIL.SHOW_LESS_FIELDS')
+                : $t('CONTACTS_LAYOUT.DETAIL.SHOW_MORE_FIELDS', {
+                    count: hiddenExtraAttributesCount,
+                  })
+            }}
+          </button>
           <div
             class="flex items-center justify-between gap-2 py-1 text-xs"
             data-test="contact-client-language-row"

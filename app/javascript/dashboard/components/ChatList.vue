@@ -25,6 +25,7 @@ import {
 import { Virtualizer } from 'virtua/vue';
 import ConversationListLoadError from './ConversationListLoadError.vue';
 import ChatListHeader from './ChatListHeader.vue';
+
 import ChatListCount from './ChatListCount.vue';
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
 import ConversationItem from './ConversationItem.vue';
@@ -55,6 +56,9 @@ import {
 } from 'dashboard/store/modules/conversations/helpers/deletionState';
 
 import { emitter } from 'shared/helpers/mitt';
+import { BUS_EVENTS } from 'shared/constants/busEvents';
+import CallsJournalAPI from 'dashboard/api/callsJournal';
+import CallJournalItem from './widgets/conversation/CallJournalItem.vue';
 
 import wootConstants from 'dashboard/constants/globals';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
@@ -65,7 +69,7 @@ import filterQueryGenerator, {
 import languages from 'dashboard/components/widgets/conversation/advancedFilterItems/languages';
 import countries from 'shared/constants/countries';
 import { generateValuesForEditCustomViews } from 'dashboard/helper/customViewsHelper';
-import { conversationListPageURL } from '../helper/URLHelper';
+import { conversationListPageURL, frontendURL } from '../helper/URLHelper';
 import {
   extractSingleStatusFilter,
   mergeRouteStatusFilter,
@@ -82,6 +86,7 @@ import {
   isOnUnattendedView,
 } from '../store/modules/conversations/helpers/actionHelpers';
 import {
+  filterByAwaitingReply,
   filterByCallsOnly,
   filterByUnread,
 } from '../store/modules/conversations/helpers';
@@ -244,6 +249,7 @@ const inboxesList = useMapGetter('inboxes/getInboxes');
 const campaigns = useMapGetter('campaigns/getAllCampaigns');
 const labels = useMapGetter('labels/getLabels');
 const currentAccountId = useMapGetter('getCurrentAccountId');
+const activeChat = useMapGetter('getSelectedChat');
 const getAccount = useMapGetter('accounts/getAccount');
 const isFeatureEnabledonAccount = useMapGetter(
   'accounts/isFeatureEnabledonAccount'
@@ -327,7 +333,12 @@ const {
   loadMore: loadMoreServerSearch,
   retry: retryServerSearch,
 } = useConversationListSearch({
-  query: localSearchQuery,
+  query: computed(() =>
+    route.query?.calls_only === 'true' ||
+    route.query?.waiting_for_callback === 'true'
+      ? ''
+      : localSearchQuery.value
+  ),
   communicationThreadMode: computed(() => props.communicationThreadMode),
 });
 
@@ -356,7 +367,6 @@ const showAiStatus = computed(() =>
 // status carried over from another list (including "all") is always visible
 // and can be changed there. Saved folders run their own saved query and do
 // not apply the page status.
-const showStatusFilter = computed(() => !hasActiveFolders.value);
 
 // Route status wins; without one the list reopens the last remembered status
 // ("all" is never remembered, see conversationListContext).
@@ -429,6 +439,10 @@ const activeCallsOnly = computed(() =>
   truthyQueryValue(route.query.calls_only || route.query.callsOnly)
 );
 
+const activeAwaitingReplyOnly = computed(() =>
+  truthyQueryValue(route.query.awaiting_reply || route.query.awaitingReply)
+);
+
 function conversationNavigationQuery(overrides = {}) {
   const baseQuery = { ...route.query };
   const camelAssigneeType = baseQuery.assigneeType;
@@ -440,6 +454,7 @@ function conversationNavigationQuery(overrides = {}) {
   const camelUnreadOnly = baseQuery.unreadOnly;
   const camelWaitingForCallback = baseQuery.waitingForCallback;
   const camelCallsOnly = baseQuery.callsOnly;
+  const camelAwaitingReply = baseQuery.awaitingReply;
   delete baseQuery.messageId;
   delete baseQuery.assigneeType;
   delete baseQuery.crmPipelineId;
@@ -450,6 +465,7 @@ function conversationNavigationQuery(overrides = {}) {
   delete baseQuery.unreadOnly;
   delete baseQuery.waitingForCallback;
   delete baseQuery.callsOnly;
+  delete baseQuery.awaitingReply;
 
   const {
     assigneeType: overrideCamelAssigneeType,
@@ -464,6 +480,8 @@ function conversationNavigationQuery(overrides = {}) {
     waitingForCallback: overrideCamelWaitingForCallback,
     calls_only: overrideCallsOnly,
     callsOnly: overrideCamelCallsOnly,
+    awaiting_reply: overrideAwaitingReply,
+    awaitingReply: overrideCamelAwaitingReply,
     ...safeOverrides
   } = overrides;
   const hasCrmPipelineOverride =
@@ -482,12 +500,17 @@ function conversationNavigationQuery(overrides = {}) {
     Object.prototype.hasOwnProperty.call(safeOverrides, 'team_scope') ||
     overrideCamelTeamScope !== undefined;
   const hasUnreadOverride =
-    overrideUnread !== undefined || overrideUnreadOnly !== undefined;
+    Object.prototype.hasOwnProperty.call(overrides, 'unread') ||
+    Object.prototype.hasOwnProperty.call(overrides, 'unreadOnly');
   const hasWaitingForCallbackOverride =
-    overrideWaitingForCallback !== undefined ||
-    overrideCamelWaitingForCallback !== undefined;
+    Object.prototype.hasOwnProperty.call(overrides, 'waiting_for_callback') ||
+    Object.prototype.hasOwnProperty.call(overrides, 'waitingForCallback');
   const hasCallsOnlyOverride =
-    overrideCallsOnly !== undefined || overrideCamelCallsOnly !== undefined;
+    Object.prototype.hasOwnProperty.call(overrides, 'calls_only') ||
+    Object.prototype.hasOwnProperty.call(overrides, 'callsOnly');
+  const hasAwaitingReplyOverride =
+    Object.prototype.hasOwnProperty.call(overrides, 'awaiting_reply') ||
+    Object.prototype.hasOwnProperty.call(overrides, 'awaitingReply');
   const nextAssigneeType =
     safeOverrides.assignee_type ||
     overrideCamelAssigneeType ||
@@ -518,6 +541,9 @@ function conversationNavigationQuery(overrides = {}) {
   const nextCallsOnly = hasCallsOnlyOverride
     ? (overrideCallsOnly ?? overrideCamelCallsOnly)
     : baseQuery.calls_only || camelCallsOnly;
+  const nextAwaitingReply = hasAwaitingReplyOverride
+    ? (overrideAwaitingReply ?? overrideCamelAwaitingReply)
+    : baseQuery.awaiting_reply || camelAwaitingReply;
   const nextQuery = {
     ...baseQuery,
     ...safeOverrides,
@@ -577,6 +603,12 @@ function conversationNavigationQuery(overrides = {}) {
     nextQuery.calls_only = 'true';
   } else {
     delete nextQuery.calls_only;
+  }
+
+  if (truthyQueryValue(nextAwaitingReply)) {
+    nextQuery.awaiting_reply = 'true';
+  } else {
+    delete nextQuery.awaiting_reply;
   }
 
   return nextQuery;
@@ -647,6 +679,15 @@ const currentPageFilterKey = computed(() => {
 });
 
 const inbox = useFunctionGetter('inboxes/getInbox', activeInbox);
+const emailSyncInboxId = computed(() => {
+  const currentInbox = inbox.value;
+  if (!currentInbox?.id) return null;
+  if (currentInbox.channel_type !== 'Channel::Email') return null;
+  if (!currentInbox.imap_sync_enabled && !currentInbox.imap_enabled) {
+    return null;
+  }
+  return currentInbox.id;
+});
 const currentPage = useFunctionGetter(
   'conversationPage/getCurrentPageFilter',
   activeAssigneeTab
@@ -740,7 +781,14 @@ const defaultCrmPipelineStages = computed(() => {
   }));
 });
 
+const awaitingReplyCount = computed(() =>
+  Number(conversationStats.value?.awaitingReplyCount || 0)
+);
+
 const activeAssigneeTabCount = computed(() => {
+  if (activeAwaitingReplyOnly.value) {
+    return awaitingReplyCount.value;
+  }
   return filteredTabTotalCount(activeAssigneeTab.value);
 });
 
@@ -783,6 +831,7 @@ const conversationFilters = computed(() => {
     unread: activeUnreadOnly.value || undefined,
     waitingForCallback: activeWaitingForCallbackOnly.value || undefined,
     callsOnly: activeCallsOnly.value || undefined,
+    awaitingReply: activeAwaitingReplyOnly.value || undefined,
   };
 });
 
@@ -795,6 +844,7 @@ const isConversationListFiltered = computed(() =>
       activeUnreadOnly.value ||
       activeWaitingForCallbackOnly.value ||
       activeCallsOnly.value ||
+      activeAwaitingReplyOnly.value ||
       activeCrmPipelineId.value ||
       activeCrmStageId.value ||
       activeAppointmentStatusFilter.value ||
@@ -818,49 +868,6 @@ const activeTeam = computed(() => {
     return getTeamFn.value(props.teamId);
   }
   return {};
-});
-
-const pageTitle = computed(() => {
-  if (hasAppliedFilters.value) {
-    return t('CHAT_LIST.TAB_HEADING');
-  }
-  if (activeCrmStage.value?.name) {
-    return activeCrmStage.value.name;
-  }
-  if (activeCrmPipeline.value?.name) {
-    return activeCrmPipeline.value.name;
-  }
-  if (activeCrmPipelineId.value || activeCrmStageId.value) {
-    return t('SIDEBAR.PIPELINES');
-  }
-  if (activeAppointmentStatusLabel.value) {
-    return activeAppointmentStatusLabel.value;
-  }
-  if (activeTeamScope.value === 'any') {
-    return t('SIDEBAR.TEAMS');
-  }
-  if (activeLabelsScope.value === 'any') {
-    return t('SIDEBAR.LABELS');
-  }
-  if (inbox.value.name) {
-    return inbox.value.name;
-  }
-  if (activeTeam.value.name) {
-    return activeTeam.value.name;
-  }
-  if (props.label) {
-    return `#${activeLabelDisplayTitle.value}`;
-  }
-  if (props.conversationType === wootConstants.CONVERSATION_TYPE.MENTION) {
-    return t('CHAT_LIST.MENTION_HEADING');
-  }
-  if (props.conversationType === wootConstants.CONVERSATION_TYPE.UNATTENDED) {
-    return t('CHAT_LIST.UNATTENDED_HEADING');
-  }
-  if (hasActiveFolders.value) {
-    return activeFolder.value.name;
-  }
-  return t('CHAT_LIST.TAB_HEADING');
 });
 
 const conversationList = computed(() => {
@@ -903,10 +910,403 @@ const conversationList = computed(() => {
     filterByCallsOnly(true, activeCallsOnly.value, conversation)
   );
 
+  localConversationList = localConversationList.filter(conversation =>
+    filterByAwaitingReply(true, activeAwaitingReplyOnly.value, conversation)
+  );
+
   return filterConversationsByCommunicationThreadMode(
     localConversationList,
     props.communicationThreadMode
   );
+});
+
+const isStreamSwitcherScopeAllowed = computed(() => {
+  if (
+    props.conversationInbox ||
+    props.label ||
+    props.teamId ||
+    props.foldersId ||
+    activeCrmPipelineId.value ||
+    activeCrmStageId.value ||
+    activeAppointmentStatusFilter.value ||
+    activeLabelsScope.value ||
+    activeTeamScope.value
+  ) {
+    return false;
+  }
+  return !props.conversationType;
+});
+
+const hasVoiceInbox = computed(() =>
+  (inboxesList.value || []).some(
+    item => item?.channel_type === 'Channel::Voice'
+  )
+);
+
+const isCallsSegment = computed(
+  () => activeCallsOnly.value || activeWaitingForCallbackOnly.value
+);
+
+const showStatusFilter = computed(
+  () => !hasActiveFolders.value && !isCallsSegment.value
+);
+
+const pageTitle = computed(() => {
+  if (isCallsSegment.value) {
+    return t('CHAT_LIST.CALL_JOURNAL.TITLE');
+  }
+  if (hasAppliedFilters.value) {
+    return t('CHAT_LIST.TAB_HEADING');
+  }
+  if (activeCrmStage.value?.name) {
+    return activeCrmStage.value.name;
+  }
+  if (activeCrmPipeline.value?.name) {
+    return activeCrmPipeline.value.name;
+  }
+  if (activeCrmPipelineId.value || activeCrmStageId.value) {
+    return t('SIDEBAR.PIPELINES');
+  }
+  if (activeAppointmentStatusLabel.value) {
+    return activeAppointmentStatusLabel.value;
+  }
+  if (activeTeamScope.value === 'any') {
+    return t('SIDEBAR.TEAMS');
+  }
+  if (activeLabelsScope.value === 'any') {
+    return t('SIDEBAR.LABELS');
+  }
+  if (inbox.value.name) {
+    return inbox.value.name;
+  }
+  if (activeTeam.value.name) {
+    return activeTeam.value.name;
+  }
+  if (props.label) {
+    return `#${activeLabelDisplayTitle.value}`;
+  }
+  if (props.conversationType === wootConstants.CONVERSATION_TYPE.MENTION) {
+    return t('CHAT_LIST.MENTION_HEADING');
+  }
+  if (props.conversationType === wootConstants.CONVERSATION_TYPE.UNATTENDED) {
+    return t('CHAT_LIST.UNATTENDED_HEADING');
+  }
+
+  if (hasActiveFolders.value) {
+    return activeFolder.value.name;
+  }
+  return t('CHAT_LIST.TAB_HEADING');
+});
+
+const hasCallsStream = computed(() =>
+  Boolean(
+    hasVoiceInbox.value ||
+      conversationStats.value?.hasCallsStream ||
+      activeCallsOnly.value ||
+      activeWaitingForCallbackOnly.value
+  )
+);
+
+const callsJournalItems = ref([]);
+const callsJournalLoading = ref(false);
+const callsJournalError = ref(false);
+const callsJournalTotalCount = ref(0);
+const callsJournalMissedCount = ref(0);
+const callsJournalPage = ref(1);
+const callsJournalFailedRequest = ref(null);
+const callsJournalHasMore = ref(false);
+const callsJournalHasLoaded = ref(false);
+let callsJournalRequestSeq = 0;
+let callsJournalSearchTimer = null;
+
+const missedCallsCount = computed(() => {
+  if (isCallsSegment.value && callsJournalHasLoaded.value) {
+    return Number(callsJournalMissedCount.value || 0);
+  }
+  return Number(conversationStats.value?.missedCallsCount || 0);
+});
+
+const showCallsSegmentOption = computed(
+  () => isStreamSwitcherScopeAllowed.value && hasCallsStream.value
+);
+
+const activeStreamSegment = computed(() => {
+  if (isCallsSegment.value) return 'calls';
+  return 'chats';
+});
+
+const showAssigneeFilter = computed(
+  () =>
+    !hasActiveFolders.value &&
+    !isCallsSegment.value &&
+    !isAssigneeSelectionLocked.value &&
+    !hasExclusivePrimaryScope.value
+);
+
+const showAwaitingReplyAction = computed(() => !hasActiveFolders.value);
+
+const headerSearchPlaceholder = computed(() =>
+  isCallsSegment.value ? t('CHAT_LIST.CALL_JOURNAL.SEARCH_PLACEHOLDER') : ''
+);
+
+const callsJournalEmptyText = computed(() => {
+  if (hasLocalSearch.value) return t('CHAT_LIST.CALL_JOURNAL.EMPTY_SEARCH');
+  if (activeWaitingForCallbackOnly.value) {
+    return t('CHAT_LIST.CALL_JOURNAL.EMPTY_MISSED');
+  }
+  return t('CHAT_LIST.CALL_JOURNAL.EMPTY');
+});
+
+async function fetchCallsJournal({ page = 1, append = false } = {}) {
+  if (!isCallsSegment.value) return;
+
+  callsJournalRequestSeq += 1;
+  const requestSeq = callsJournalRequestSeq;
+  callsJournalLoading.value = true;
+  callsJournalError.value = false;
+  callsJournalFailedRequest.value = null;
+
+  try {
+    const response = await CallsJournalAPI.get({
+      inboxId: props.conversationInbox || undefined,
+      missedOnly: activeWaitingForCallbackOnly.value || undefined,
+      q: localSearchQuery.value.trim() || undefined,
+      sortBy: activeSortBy.value || undefined,
+      page,
+    });
+    if (requestSeq !== callsJournalRequestSeq) return;
+
+    const payload = Array.isArray(response?.data?.payload)
+      ? response.data.payload
+      : [];
+    const meta = response?.data?.meta || {};
+
+    if (append) {
+      const seenIds = new Set(
+        callsJournalItems.value.map(item => String(item.id))
+      );
+      const uniqueNew = payload.filter(item => !seenIds.has(String(item.id)));
+      callsJournalItems.value = [...callsJournalItems.value, ...uniqueNew];
+    } else {
+      callsJournalItems.value = payload;
+    }
+    callsJournalPage.value = Number(meta.page || page);
+    callsJournalTotalCount.value = Number(
+      meta.count ?? callsJournalItems.value.length
+    );
+    if (meta.missed_count !== undefined) {
+      callsJournalMissedCount.value = Number(meta.missed_count || 0);
+    }
+    callsJournalHasMore.value = Boolean(meta.has_more);
+    callsJournalHasLoaded.value = true;
+  } catch (error) {
+    if (requestSeq !== callsJournalRequestSeq) return;
+    callsJournalFailedRequest.value = { page, append };
+    callsJournalError.value = true;
+  } finally {
+    if (requestSeq === callsJournalRequestSeq) {
+      callsJournalLoading.value = false;
+    }
+  }
+}
+
+function loadMoreCallsJournal() {
+  if (
+    !isCallsSegment.value ||
+    callsJournalLoading.value ||
+    callsJournalError.value ||
+    !callsJournalHasMore.value
+  ) {
+    return;
+  }
+  fetchCallsJournal({ page: callsJournalPage.value + 1, append: true });
+}
+
+function isCallJournalItemActive(call) {
+  if (!call?.message_id) return false;
+  const routeMessageId = String(route.query?.messageId || '');
+  if (!routeMessageId || routeMessageId !== String(call.message_id)) {
+    return false;
+  }
+  const activeId = String(activeChat.value?.id || '');
+  if (!activeId) return false;
+  return (
+    activeId === String(call.communication_thread_id || '') ||
+    activeId === String(call.conversation_id || '')
+  );
+}
+
+function openCallFromJournal(call) {
+  if (!call) return;
+  const accountId = route.params.accountId || currentAccountId.value;
+  if (!accountId) return;
+
+  const communicationThreadsEnabled = Boolean(
+    props.communicationThreadMode ||
+      isFeatureEnabledonAccount.value?.(
+        accountId,
+        FEATURE_FLAGS.COMMUNICATION_THREADS
+      )
+  );
+
+  const useThread = Boolean(
+    communicationThreadsEnabled && call.communication_thread_id
+  );
+  const targetId = useThread
+    ? call.communication_thread_id
+    : call.conversation_id;
+  if (!targetId) return;
+
+  const targetPath = useThread
+    ? `accounts/${accountId}/communication_threads/${targetId}`
+    : `accounts/${accountId}/conversations/${targetId}`;
+
+  const targetQuery = {
+    status: activeStatus.value,
+    ...(activeWaitingForCallbackOnly.value
+      ? { waiting_for_callback: 'true' }
+      : { calls_only: 'true' }),
+    ...(call.message_id ? { messageId: String(call.message_id) } : {}),
+  };
+
+  const isSameTarget =
+    String(activeChat.value?.id || '') === String(targetId) &&
+    Boolean(activeChat.value?.is_communication_thread) === useThread &&
+    String(route.query?.messageId || '') === String(call.message_id || '');
+
+  if (isSameTarget) {
+    emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, {
+      messageId: call.message_id,
+      highlight: true,
+    });
+    return;
+  }
+
+  router.push(frontendURL(targetPath, targetQuery));
+}
+
+function switchConversationSegment(segment) {
+  const accountId = route.params.accountId || currentAccountId.value;
+  if (!accountId) return;
+
+  if (segment === 'calls') {
+    if (isCallsSegment.value) return;
+
+    router.push({
+      name: route.name,
+      params: route.params,
+      query: conversationNavigationQuery({
+        calls_only: 'true',
+        waiting_for_callback: undefined,
+        awaiting_reply: undefined,
+      }),
+    });
+    return;
+  }
+
+  if (activeStreamSegment.value === 'chats') return;
+
+  router.push({
+    name: route.name,
+    params: route.params,
+    query: conversationNavigationQuery({
+      calls_only: undefined,
+      waiting_for_callback: undefined,
+    }),
+  });
+}
+
+function toggleCallsStream() {
+  switchConversationSegment(isCallsSegment.value ? 'chats' : 'calls');
+}
+
+function toggleAwaitingReply() {
+  const accountId = route.params.accountId || currentAccountId.value;
+  if (!accountId) return;
+
+  if (activeAwaitingReplyOnly.value) {
+    router.push({
+      name: route.name,
+      params: route.params,
+      query: conversationNavigationQuery({
+        awaiting_reply: undefined,
+      }),
+    });
+    return;
+  }
+
+  router.push({
+    name: route.name,
+    params: route.params,
+    query: conversationNavigationQuery({
+      assignee_type: wootConstants.ASSIGNEE_TYPE.ALL,
+      awaiting_reply: 'true',
+      calls_only: undefined,
+      waiting_for_callback: undefined,
+    }),
+  });
+}
+
+function setCallsSubfilter(mode) {
+  if (mode === 'missed') {
+    if (activeWaitingForCallbackOnly.value && !activeCallsOnly.value) return;
+    router.push({
+      name: route.name,
+      params: route.params,
+      query: conversationNavigationQuery({
+        calls_only: undefined,
+        waiting_for_callback: 'true',
+      }),
+    });
+    return;
+  }
+
+  if (activeCallsOnly.value && !activeWaitingForCallbackOnly.value) return;
+  router.push({
+    name: route.name,
+    params: route.params,
+    query: conversationNavigationQuery({
+      calls_only: 'true',
+      waiting_for_callback: undefined,
+    }),
+  });
+}
+
+watch(
+  [
+    isCallsSegment,
+    activeWaitingForCallbackOnly,
+    activeSortBy,
+    () => props.conversationInbox,
+  ],
+  ([callsActive]) => {
+    if (!callsActive) {
+      callsJournalRequestSeq += 1;
+      callsJournalItems.value = [];
+      callsJournalHasLoaded.value = false;
+      callsJournalError.value = false;
+      return;
+    }
+    fetchCallsJournal({ page: 1, append: false });
+  },
+  { immediate: true }
+);
+
+watch(localSearchQuery, () => {
+  if (!isCallsSegment.value) return;
+  if (callsJournalSearchTimer) {
+    clearTimeout(callsJournalSearchTimer);
+  }
+  callsJournalSearchTimer = setTimeout(() => {
+    fetchCallsJournal({ page: 1, append: false });
+  }, 200);
+});
+
+onBeforeUnmount(() => {
+  if (callsJournalSearchTimer) {
+    clearTimeout(callsJournalSearchTimer);
+    callsJournalSearchTimer = null;
+  }
 });
 
 // The loaded conversations that match the typed text.
@@ -1009,6 +1409,7 @@ const bulkSelectionFilters = computed(() => {
     unread: activeUnreadOnly.value || undefined,
     waiting_for_callback: activeWaitingForCallbackOnly.value || undefined,
     calls_only: activeCallsOnly.value || undefined,
+    awaiting_reply: activeAwaitingReplyOnly.value || undefined,
     sort_by: activeSortBy.value,
   };
 
@@ -1076,6 +1477,20 @@ const isInitialListLoading = computed(() =>
     ? isServerSearchLoading.value && !displayedConversationList.value.length
     : Boolean(chatListLoading.value) && !conversationList.value.length
 );
+
+const headerSearchCount = computed(() => {
+  if (isCallsSegment.value) {
+    return Number(callsJournalTotalCount.value || 0);
+  }
+  return Number(totalConversationCount.value || 0);
+});
+
+const headerSearchCountLoading = computed(() => {
+  if (isCallsSegment.value) {
+    return callsJournalLoading.value && !callsJournalHasLoaded.value;
+  }
+  return isInitialListLoading.value;
+});
 
 const allConversationsSelected = computed(() => {
   if (!displayedConversationList.value.length) {
@@ -1204,32 +1619,25 @@ function updateConversationStatusQuery(status) {
   });
 }
 
-function onUnreadFilterToggle() {
-  router.push({
-    name: route.name,
-    params: route.params,
-    query: conversationNavigationQuery({
-      unread: !activeUnreadOnly.value,
-    }),
-  });
-}
+function updateConversationAssigneeQuery(assigneeType) {
+  const allowedAssignees = Object.values(wootConstants.ASSIGNEE_TYPE);
+  const nextAssigneeType = allowedAssignees.includes(assigneeType)
+    ? assigneeType
+    : wootConstants.ASSIGNEE_TYPE.ALL;
 
-function onWaitingForCallbackFilterToggle() {
-  router.push({
-    name: route.name,
-    params: route.params,
-    query: conversationNavigationQuery({
-      waiting_for_callback: !activeWaitingForCallbackOnly.value,
-    }),
-  });
-}
+  if (
+    activeAssigneeTab.value === nextAssigneeType &&
+    !activeAwaitingReplyOnly.value
+  ) {
+    return;
+  }
 
-function onCallsOnlyFilterToggle() {
   router.push({
     name: route.name,
     params: route.params,
     query: conversationNavigationQuery({
-      calls_only: !activeCallsOnly.value,
+      assignee_type: nextAssigneeType,
+      awaiting_reply: undefined,
     }),
   });
 }
@@ -1259,6 +1667,7 @@ function fetchFilteredConversations(payload) {
       unread: activeUnreadOnly.value || undefined,
       waitingForCallback: activeWaitingForCallbackOnly.value || undefined,
       callsOnly: activeCallsOnly.value || undefined,
+      awaitingReply: activeAwaitingReplyOnly.value || undefined,
       sortBy: activeSortBy.value,
     })
     .then(emitConversationLoaded);
@@ -1282,6 +1691,7 @@ function fetchSavedFilteredConversations(payload) {
       unread: activeUnreadOnly.value || undefined,
       waitingForCallback: activeWaitingForCallbackOnly.value || undefined,
       callsOnly: activeCallsOnly.value || undefined,
+      awaitingReply: activeAwaitingReplyOnly.value || undefined,
       sortBy: activeSortBy.value,
     })
     .then(emitConversationLoaded);
@@ -1338,6 +1748,8 @@ function resetAndFetchData({ preserveAppliedFilters = false, status } = {}) {
 
 async function resetConversationFilters() {
   const openStatus = wootConstants.STATUS_TYPE.OPEN;
+  const allAssignee = wootConstants.ASSIGNEE_TYPE.ALL;
+  const defaultSortBy = wootConstants.SORT_BY_TYPE.LAST_ACTIVITY_AT_DESC;
   filterApplicationGeneration += 1;
   const resetGeneration = filterApplicationGeneration;
   const isCurrentReset = () => resetGeneration === filterApplicationGeneration;
@@ -1349,10 +1761,30 @@ async function resetConversationFilters() {
   await store.dispatch('clearConversationFilters');
   if (!isCurrentReset()) return;
 
-  if (route.query.status !== openStatus) {
+  if (activeSortBy.value !== defaultSortBy) {
+    activeSortBy.value = defaultSortBy;
+    store.dispatch('setChatSortFilter', defaultSortBy);
+    persistConversationListContext({ order_by: defaultSortBy });
+  }
+
+  const routeAssignee = route.query.assignee_type || route.query.assigneeType;
+  const needsRouteReset =
+    route.query.status !== openStatus ||
+    activeStatus.value !== openStatus ||
+    activeAssigneeTab.value !== allAssignee ||
+    (Boolean(routeAssignee) && routeAssignee !== allAssignee) ||
+    activeUnreadOnly.value ||
+    activeAwaitingReplyOnly.value;
+
+  if (needsRouteReset) {
     statusRouteSyncGeneration += 1;
     const syncGeneration = statusRouteSyncGeneration;
-    const targetQuery = conversationNavigationQuery({ status: openStatus });
+    const targetQuery = conversationNavigationQuery({
+      status: openStatus,
+      assignee_type: allAssignee,
+      unread: undefined,
+      awaiting_reply: undefined,
+    });
     expectedRouteTargetKey = routeTargetKey({ query: targetQuery });
     pendingStatusRouteSyncs.set(syncGeneration, {
       status: openStatus,
@@ -1360,7 +1792,7 @@ async function resetConversationFilters() {
       targetKey: expectedRouteTargetKey,
     });
     try {
-      await router.replace({
+      await router.push({
         name: route.name,
         params: route.params,
         query: targetQuery,
@@ -1690,28 +2122,29 @@ function redirectToConversationList() {
     conversationType = wootConstants.CONVERSATION_TYPE.MENTION;
   } else if (isOnUnattendedView({ route: { name } })) {
     conversationType = wootConstants.CONVERSATION_TYPE.UNATTENDED;
-  }
-  router.push(
-    conversationListPageURL({
-      accountId,
-      conversationType: conversationType,
-      customViewId: props.foldersId,
-      inboxId,
-      label,
-      teamId,
-      status: activeStatus.value,
-      assigneeType: activeAssigneeTab.value,
-      crmPipelineId: activeCrmPipelineId.value,
-      crmStageId: activeCrmStageId.value,
-      appointmentStatus: activeAppointmentStatusFilter.value,
-      labelsScope: activeLabelsScope.value,
-      teamScope: activeTeamScope.value,
-      unread: activeUnreadOnly.value,
-      waitingForCallback: activeWaitingForCallbackOnly.value,
-      callsOnly: activeCallsOnly.value,
-      communicationThread: props.communicationThreadMode,
-    })
-  );
+  } else
+    router.push(
+      conversationListPageURL({
+        accountId,
+        conversationType: conversationType,
+        customViewId: props.foldersId,
+        inboxId,
+        label,
+        teamId,
+        status: activeStatus.value,
+        assigneeType: activeAssigneeTab.value,
+        crmPipelineId: activeCrmPipelineId.value,
+        crmStageId: activeCrmStageId.value,
+        appointmentStatus: activeAppointmentStatusFilter.value,
+        labelsScope: activeLabelsScope.value,
+        teamScope: activeTeamScope.value,
+        unread: activeUnreadOnly.value,
+        waitingForCallback: activeWaitingForCallbackOnly.value,
+        callsOnly: activeCallsOnly.value,
+        awaitingReply: activeAwaitingReplyOnly.value,
+        communicationThread: props.communicationThreadMode,
+      })
+    );
 }
 
 function normalizeContextConversationId(conversationId) {
@@ -2400,15 +2833,18 @@ watch(routeConversationStatus, (newStatus, oldStatus) => {
   });
 });
 
-watch(routeConversationAssigneeType, (newAssigneeType, oldAssigneeType) => {
-  if (newAssigneeType === oldAssigneeType) {
-    return;
-  }
+watch(
+  [routeConversationAssigneeType, activeAwaitingReplyOnly],
+  ([newAssigneeType, newAwaiting], [oldAssigneeType, oldAwaiting]) => {
+    if (newAssigneeType === oldAssigneeType && newAwaiting === oldAwaiting) {
+      return;
+    }
 
-  activeAssigneeTab.value = newAssigneeType;
-  clearLocalSearch();
-  resetAndFetchData();
-});
+    activeAssigneeTab.value = newAssigneeType;
+    clearLocalSearch();
+    resetAndFetchData();
+  }
+);
 
 watch(
   computed(() => props.conversationInbox),
@@ -2476,15 +2912,17 @@ watch(activeUnreadOnly, () => {
   resetAndFetchData();
 });
 
-watch(activeWaitingForCallbackOnly, () => {
-  clearLocalSearch();
-  resetAndFetchData();
-});
+watch(
+  [activeWaitingForCallbackOnly, activeCallsOnly],
+  ([newMissed, newCalls], [oldMissed, oldCalls]) => {
+    if (newMissed === oldMissed && newCalls === oldCalls) {
+      return;
+    }
 
-watch(activeCallsOnly, () => {
-  clearLocalSearch();
-  resetAndFetchData();
-});
+    clearLocalSearch();
+    resetAndFetchData();
+  }
+);
 
 watch(activeFolder, (newVal, oldVal) => {
   if (newVal !== oldVal) {
@@ -2525,30 +2963,87 @@ watch(bulkSelectionContextKey, contextKey => setSelectionContext(contextKey), {
       :has-active-folders="hasActiveFolders"
       :is-on-expanded-layout="isOnExpandedLayout"
       :active-unread-only="activeUnreadOnly"
-      :active-waiting-for-callback-only="activeWaitingForCallbackOnly"
-      :active-calls-only="activeCallsOnly"
+      :active-awaiting-reply-only="activeAwaitingReplyOnly"
+      :awaiting-reply-count="awaitingReplyCount"
+      :show-awaiting-reply-action="showAwaitingReplyAction"
+      :active-calls-stream="isCallsSegment"
+      :missed-calls-count="missedCallsCount"
+      :show-calls-action="showCallsSegmentOption"
       :active-status="activeStatus"
+      :active-assignee-tab="activeAssigneeTab"
+      :active-sort-by="activeSortBy"
       :show-status-filter="showStatusFilter"
       :show-ai-status="showAiStatus"
+      :show-assignee-filter="showAssigneeFilter"
+      :email-sync-inbox-id="emailSyncInboxId"
+      :search-placeholder="headerSearchPlaceholder"
       @add-folders="onClickOpenAddFoldersModal"
       @delete-folders="onClickOpenDeleteFoldersModal"
       @filters-modal="onToggleAdvanceFiltersModal"
       @reset-filters="resetConversationFilters"
       @basic-filter-change="onBasicFilterChange"
-      @unread-filter-toggle="onUnreadFilterToggle"
-      @waiting-for-callback-filter-toggle="onWaitingForCallbackFilterToggle"
-      @calls-only-filter-toggle="onCallsOnlyFilterToggle"
       @status-filter-change="updateConversationStatusQuery"
+      @assignee-filter-change="updateConversationAssigneeQuery"
+      @toggle-awaiting-reply="toggleAwaitingReply"
+      @toggle-calls="toggleCallsStream"
     >
-      <ChatListCount
-        :conversation-count="totalConversationCount"
-        :is-list-loading="isInitialListLoading"
-        :is-search-result="hasLocalSearch"
-        :is-filtered="isConversationListFiltered"
-        :is-count-approximate="isServerSearch && isServerSearchCapped"
-        @clear-search="clearLocalSearch"
-      />
+      <template #search-count>
+        <ChatListCount
+          inline
+          :conversation-count="headerSearchCount"
+          :is-list-loading="headerSearchCountLoading"
+          :is-search-result="hasLocalSearch"
+          :is-filtered="isConversationListFiltered"
+          :is-count-approximate="
+            !isCallsSegment && isServerSearch && isServerSearchCapped
+          "
+          @clear-search="clearLocalSearch"
+        />
+      </template>
     </ChatListHeader>
+
+    <!-- Calls sub-filter pills: All | Missed (only while Calls Event Journal is active) -->
+    <div
+      v-if="isCallsSegment"
+      data-testid="calls-subfilter-tabs"
+      class="flex items-center gap-1.5 border-b border-n-weak px-3 py-1.5"
+    >
+      <button
+        type="button"
+        data-testid="calls-subfilter-all"
+        :aria-pressed="!activeWaitingForCallbackOnly"
+        class="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-all duration-150 ease-out active:scale-[0.97]"
+        :class="
+          !activeWaitingForCallbackOnly
+            ? 'bg-n-brand/[0.12] text-n-brand'
+            : 'bg-n-alpha-2 text-n-slate-11 hover:bg-n-alpha-3 hover:text-n-slate-12'
+        "
+        @click="setCallsSubfilter('all')"
+      >
+        {{ $t('CHAT_LIST.SEGMENT_TABS.CALLS_ALL') }}
+      </button>
+      <button
+        type="button"
+        data-testid="calls-subfilter-missed"
+        :aria-pressed="activeWaitingForCallbackOnly"
+        class="inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-all duration-150 ease-out active:scale-[0.97]"
+        :class="
+          activeWaitingForCallbackOnly
+            ? 'bg-n-ruby-3 text-n-ruby-11'
+            : 'bg-n-alpha-2 text-n-slate-11 hover:bg-n-alpha-3 hover:text-n-slate-12'
+        "
+        @click="setCallsSubfilter('missed')"
+      >
+        <span>{{ $t('CHAT_LIST.SEGMENT_TABS.CALLS_MISSED') }}</span>
+        <span
+          v-if="missedCallsCount > 0"
+          data-testid="calls-subfilter-missed-count"
+          class="text-[10px] font-semibold tabular-nums opacity-85"
+        >
+          {{ missedCallsCount }}
+        </span>
+      </button>
+    </div>
 
     <div
       v-if="
@@ -2632,6 +3127,7 @@ watch(bulkSelectionContextKey, contextKey => setSelectionContext(contextKey), {
 
     <p
       v-if="
+        !isCallsSegment &&
         !chatListLoading &&
         !chatListLoadingError &&
         !conversationList.length &&
@@ -2642,7 +3138,7 @@ watch(bulkSelectionContextKey, contextKey => setSelectionContext(contextKey), {
       {{ $t('CHAT_LIST.LIST.404') }}
     </p>
     <ConversationBulkActions
-      v-if="selectedCount > 0"
+      v-if="!isCallsSegment && selectedCount > 0"
       :selected-count="selectedCount"
       :selection-version="selectionVersion"
       :selection-context-key="bulkSelectionContextKey"
@@ -2675,9 +3171,59 @@ watch(bulkSelectionContextKey, contextKey => setSelectionContext(contextKey), {
       @assign-team="handleAssignTeam"
       @mark-read="() => onMarkConversationsRead(communicationThreadMode)"
     />
+
     <div
+      v-if="isCallsSegment"
+      data-testid="calls-journal-list"
+      class="flex-1 min-h-0 overflow-y-auto conversations-list onelink-scrollbar"
+    >
+      <template v-if="callsJournalItems.length">
+        <CallJournalItem
+          v-for="call in callsJournalItems"
+          :key="call.id"
+          :call="call"
+          :is-active="isCallJournalItemActive(call)"
+          @select="openCallFromJournal"
+        />
+      </template>
+      <p
+        v-else-if="!callsJournalLoading && !callsJournalError"
+        data-testid="calls-journal-empty"
+        class="flex justify-center items-center p-6 text-center text-sm text-n-slate-11"
+      >
+        {{ callsJournalEmptyText }}
+      </p>
+      <div v-if="callsJournalLoading" class="flex justify-center my-4">
+        <Spinner class="text-n-brand" />
+      </div>
+      <div
+        v-else-if="callsJournalError"
+        data-testid="calls-journal-error"
+        class="flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-n-slate-11"
+      >
+        <span>{{ $t('CHAT_LIST.CALL_JOURNAL.LOAD_ERROR') }}</span>
+        <button
+          type="button"
+          class="rounded-md bg-n-alpha-2 px-2.5 py-1 font-medium text-n-slate-12 hover:bg-n-alpha-3"
+          @click="
+            fetchCallsJournal(
+              callsJournalFailedRequest || { page: 1, append: false }
+            )
+          "
+        >
+          {{ $t('CHAT_LIST.CALL_JOURNAL.RETRY') }}
+        </button>
+      </div>
+      <IntersectionObserver
+        v-else-if="callsJournalHasMore"
+        :options="intersectionObserverOptions"
+        @observed="loadMoreCallsJournal"
+      />
+    </div>
+    <div
+      v-else
       ref="conversationListRef"
-      class="flex-1 min-h-0 overflow-y-auto conversations-list"
+      class="flex-1 min-h-0 overflow-y-auto conversations-list onelink-scrollbar"
       :class="{ '!overflow-hidden': isContextMenuOpen }"
     >
       <Virtualizer

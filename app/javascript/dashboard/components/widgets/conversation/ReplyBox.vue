@@ -1,5 +1,10 @@
 <script>
-import { defineAsyncComponent, useTemplateRef } from 'vue';
+import {
+  defineAsyncComponent,
+  ref,
+  shallowReactive,
+  useTemplateRef,
+} from 'vue';
 import { mapGetters } from 'vuex';
 import { useAlert } from 'dashboard/composables';
 import { useUISettings } from 'dashboard/composables/useUISettings';
@@ -17,15 +22,17 @@ import CopilotEditorSection from './CopilotEditorSection.vue';
 import CopilotSuggestionNotice from './copilot/CopilotSuggestionNotice.vue';
 import MessageSignatureMissingAlert from './MessageSignatureMissingAlert.vue';
 import ReplyBoxBanner from './ReplyBoxBanner.vue';
-import Banner from 'dashboard/components/ui/Banner.vue';
+import NextButton from 'dashboard/components-next/button/Button.vue';
 import EditContact from 'dashboard/routes/dashboard/conversation/contact/EditContact.vue';
 import PersonDialogApi from 'dashboard/api/personDialog';
+
 import QuotedEmailPreview from './QuotedEmailPreview.vue';
 import { REPLY_EDITOR_MODES } from 'dashboard/components/widgets/WootWriter/constants';
 import WootMessageEditor from 'dashboard/components/widgets/WootWriter/Editor.vue';
 import AudioRecorder from 'dashboard/components/widgets/WootWriter/AudioRecorder.vue';
 import { AUDIO_FORMATS } from 'shared/constants/messages';
 import { BUS_EVENTS } from 'shared/constants/busEvents';
+import { REPLY_POLICY } from 'shared/constants/links';
 import { CMD_AI_ASSIST } from 'dashboard/helper/commandbar/events';
 import {
   getMessageVariables,
@@ -62,19 +69,34 @@ import { isFileTypeAllowedForChannel } from 'shared/helpers/FileHelper';
 import {
   COMMUNICATION_CHANNEL_ACTIONS,
   decoratePayloadWithCommunicationThread,
+  getCommunicationChannelLabel,
   getCommunicationReplyChannel,
   getCommunicationReplyChannels,
   isCommunicationCallChannel,
   isCommunicationChannelReplyable,
   isCommunicationVoiceChannel,
+  isDelegatedChannelForChat,
   isDraftDialog,
   isPersonDialogSending,
   isUnlinkedCommunicationChannel,
+  personDialogChatId,
 } from 'dashboard/helper/communicationThreadHelper';
 import {
   REPLY_INBOX_QUERY,
+  getStoredPersonReplyChannels,
+  needsAlternativeReply,
   personDialogErrorText,
 } from 'dashboard/helper/personDialogHelper';
+import {
+  buildDraftContext,
+  buildDraftKey,
+  isMatchingComposerChatContext,
+  isMatchingCopilotContext,
+  ownsDraftContext as isOwnedDraftContext,
+  readOwnedDraft,
+  resolveDraftContactId,
+  resolveDraftEntityKind,
+} from 'dashboard/helper/draftHelper';
 
 import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
 import { LocalStorage } from 'shared/helpers/localStorage';
@@ -84,15 +106,49 @@ const EmojiInput = defineAsyncComponent(
   () => import('shared/components/emoji/EmojiInput.vue')
 );
 
+// Keep recently opened contacts warm when the composer is remounted.
+const alternativeChannelCache = shallowReactive(new Map());
+const ALTERNATIVE_CHANNEL_CACHE_LIMIT = 100;
+const LINKED_CHANNEL_OPTIONS = { includeRestricted: true };
+
+const filterEligibleAttachments = (
+  attachments,
+  { isPrivate, conversationId, draftKey } = {}
+) =>
+  (attachments || []).filter(attachment => {
+    if (
+      attachment?.currentChatId != null &&
+      conversationId != null &&
+      String(attachment.currentChatId) !== String(conversationId)
+    ) {
+      return false;
+    }
+    if (
+      attachment?.draftKey &&
+      draftKey &&
+      String(attachment.draftKey) !== String(draftKey)
+    ) {
+      return false;
+    }
+    if (
+      typeof attachment?.isPrivate === 'boolean' &&
+      typeof isPrivate === 'boolean' &&
+      attachment.isPrivate !== isPrivate
+    ) {
+      return false;
+    }
+    return true;
+  });
+
 export default {
   components: {
     AttachmentPreview,
     AudioRecorder,
     ReplyBoxBanner,
-    Banner,
     EditContact,
     EmojiInput,
     MessageSignatureMissingAlert,
+    NextButton,
     ReplyBottomPanel,
     ReplyEmailHead,
     ReplyToMessage,
@@ -121,9 +177,13 @@ export default {
 
     const replyEditor = useTemplateRef('replyEditor');
     const messageEditor = useTemplateRef('messageEditor');
+    const copilotComposerContext = ref(null);
     // The reply box restores a running or finished suggestion when a
     // conversation opens, so it opts in to syncing with the server.
-    const copilot = useCopilotReply({ syncSuggestions: true });
+    const copilot = useCopilotReply({
+      syncSuggestions: true,
+      composerContext: copilotComposerContext,
+    });
     const shortcutKey = useKbd(['$mod', '+', 'enter']);
 
     return {
@@ -134,6 +194,7 @@ export default {
       fetchQuotedReplyFlagFromUISettings,
       replyEditor,
       messageEditor,
+      copilotComposerContext,
       copilot,
       shortcutKey,
     };
@@ -146,6 +207,9 @@ export default {
       isFocused: false,
       showEmojiPicker: false,
       attachedFiles: [],
+      draftAttachments: {},
+      audioUploadGeneration: 0,
+      isUnmounted: false,
       isRecordingAudio: false,
       recordingAudioState: '',
       recordingAudioDurationText: '',
@@ -154,10 +218,22 @@ export default {
       ccEmails: '',
       toEmails: '',
       emailSubject: '',
+      emailFieldsDirty: {
+        to: false,
+        cc: false,
+        bcc: false,
+        subject: false,
+      },
+      isEmailReplyCollapsed: false,
+      preserveExpandedOnChannelSwitch: false,
       doAutoSaveDraft: () => {},
       showWhatsAppTemplatesModal: false,
       showWhatsAppFlowsModal: false,
       showContentTemplatesModal: false,
+      templateModalSessionSeq: 0,
+      whatsappTemplatesSession: null,
+      whatsappFlowsSession: null,
+      contentTemplatesSession: null,
       updateEditorSelectionWith: '',
       undefinedVariableMessage: '',
       showMentions: false,
@@ -170,8 +246,6 @@ export default {
       copilotAcceptedMeta: {},
       selectedReplyConversationId: null,
       selectedDirectReplyAction: COMMUNICATION_CHANNEL_ACTIONS.MESSAGE,
-      alternativeChannels: [],
-      alternativeChatId: null,
       alternativeRequestId: 0,
       alternativeLoading: false,
       showContactEditModal: false,
@@ -188,7 +262,7 @@ export default {
       isFeatureEnabledonAccount: 'accounts/isFeatureEnabledonAccount',
     }),
     currentContact() {
-      const senderId = this.currentChat?.meta?.sender?.id;
+      const senderId = this.currentContactId;
       if (!senderId) return {};
       return (
         this.$store.getters['contacts/getContact'](senderId) ||
@@ -197,7 +271,7 @@ export default {
       );
     },
     voiceCallContactId() {
-      return this.currentContact?.id || this.currentChat?.meta?.sender?.id;
+      return this.currentContact?.id || this.currentContactId;
     },
     voiceCallPhone() {
       return (
@@ -218,57 +292,234 @@ export default {
     isFirstSendInFlight() {
       return this.isDraft && isPersonDialogSending(this.currentChat);
     },
-    communicationChannels() {
-      const channels = this.isAlternativeReply
-        ? this.alternativeChannels
-        : this.currentChat?.channels || [];
-      const replyChannels = getCommunicationReplyChannels(channels);
-      return this.isAlternativeReply
-        ? replyChannels.filter(channel => !isCommunicationCallChannel(channel))
-        : replyChannels;
+    currentContactId() {
+      return resolveDraftContactId(this.currentChat);
     },
-    needsAlternativeReply() {
-      const sourceInbox = this.$store.getters['inboxes/getInbox'](
-        this.currentChat?.inbox_id
-      );
-      const callOnly =
-        sourceInbox?.channel_type === 'Channel::Voice' ||
-        Boolean(this.currentChat?.additional_attributes?.telephony_provider);
-      const missingInbox = Boolean(
-        this.currentChat?.inbox_id && !sourceInbox?.id
-      );
+    canSwitchDirectReplyChannel() {
       return (
-        !this.isDraft &&
         !this.isCommunicationThreadConversation &&
-        (this.currentChat?.can_reply === false ||
-          this.currentChat?.meta?.channel === null ||
-          missingInbox ||
-          callOnly) &&
+        !this.isDraft &&
+        !this.needsAlternativeReply &&
+        Boolean(this.currentChat?.id) &&
+        Boolean(this.sourceInbox?.id) &&
+        Boolean(this.accountId && this.currentContactId) &&
+        !this.currentContact?.blocked &&
+        !this.currentChat?.meta?.sender?.blocked &&
         this.isFeatureEnabledonAccount(
           this.accountId,
           FEATURE_FLAGS.COMMUNICATION_THREADS
-        ) &&
-        !(
-          sourceInbox?.id &&
-          (sourceInbox.channel_type === 'Channel::Whatsapp' ||
-            (sourceInbox.channel_type === 'Channel::TwilioSms' &&
-              sourceInbox.medium === 'whatsapp'))
+        )
+      );
+    },
+    currentDirectChannel() {
+      if (!this.canSwitchDirectReplyChannel || !this.sourceInbox?.id)
+        return null;
+      return {
+        channel_key: `conversation:${this.currentChat.id}`,
+        conversation_id: this.currentChat.id,
+        inbox_id: this.sourceInbox.id,
+        inbox_name: this.sourceInbox.name,
+        channel: this.sourceInbox.channel_type,
+        medium: this.sourceInbox.medium,
+        provider: this.sourceInbox.provider,
+        can_reply: this.currentChat.can_reply !== false,
+        can_send_text: this.currentChat.can_reply !== false,
+        can_send_attachments: this.currentChat.can_reply !== false,
+        reauthorization_required: Boolean(
+          this.sourceInbox?.reauthorization_required
+        ),
+        requires_template:
+          this.currentChat.can_reply === false &&
+          !this.sourceInbox?.reauthorization_required &&
+          (this.sourceInbox.channel_type === 'Channel::Whatsapp' ||
+            (this.sourceInbox.channel_type === 'Channel::TwilioSms' &&
+              this.sourceInbox.medium === 'whatsapp')),
+        is_current_direct_conversation: true,
+        instagram_reply_window_state:
+          this.currentChat.instagram_reply_window_state,
+        instagram_reply_window_closes_at:
+          this.currentChat.instagram_reply_window_closes_at,
+        instagram_human_agent_enabled:
+          this.currentChat.instagram_human_agent_enabled,
+      };
+    },
+    directSwitchableChannels() {
+      if (!this.canSwitchDirectReplyChannel || !this.currentDirectChannel)
+        return [];
+      const otherChannels = getCommunicationReplyChannels(
+        this.alternativeChannels
+      ).filter(
+        channel =>
+          isCommunicationChannelReplyable(channel) &&
+          !isCommunicationCallChannel(channel) &&
+          !channel.disabled &&
+          String(channel.inbox_id) !== String(this.currentChat.inbox_id)
+      );
+      if (!otherChannels.length) return [];
+      return [this.currentDirectChannel, ...otherChannels];
+    },
+    isDirectChannelSwitched() {
+      if (
+        !this.canSwitchDirectReplyChannel ||
+        this.directSwitchableChannels.length <= 1 ||
+        !this.selectedReplyConversationId
+      )
+        return false;
+      return (
+        String(this.selectedReplyConversationId) !==
+          String(this.currentDirectChannel?.channel_key) &&
+        String(this.selectedReplyConversationId) !==
+          String(this.currentDirectChannel?.conversation_id)
+      );
+    },
+    alternativeContactKey() {
+      if (
+        (!this.needsAlternativeReply && !this.canSwitchDirectReplyChannel) ||
+        !this.accountId ||
+        !this.currentContactId ||
+        (this.currentChat.account_id &&
+          String(this.currentChat.account_id) !== String(this.accountId))
+      )
+        return null;
+      return `${this.accountId}:${this.currentContactId}`;
+    },
+    alternativeRequestContext() {
+      if (!this.alternativeContactKey) return null;
+      const {
+        id,
+        can_reply: canReply,
+        updated_at: updatedAt,
+      } = this.currentChat;
+      return JSON.stringify([
+        this.alternativeContactKey,
+        id,
+        canReply,
+        updatedAt,
+        this.currentChat.additional_attributes?.call_status,
+      ]);
+    },
+    sourceInbox() {
+      return this.$store.getters['inboxes/getInbox'](
+        this.currentChat?.inbox_id
+      );
+    },
+    alternativeVoiceChannel() {
+      if (
+        !this.isAlternativeReply ||
+        this.sourceInbox?.channel_type !== 'Channel::Voice' ||
+        this.sourceInbox.channel_missing ||
+        this.sourceInbox.deleting ||
+        this.currentContact?.blocked
+      )
+        return null;
+
+      return {
+        channel: this.sourceInbox.channel_type,
+        inbox_id: this.sourceInbox.id,
+        conversation_id: this.currentChat.id,
+        can_reply: true,
+        can_send_text: false,
+      };
+    },
+    alternativeChannels() {
+      if (
+        !this.alternativeContactKey ||
+        this.currentContact?.blocked ||
+        this.currentChat?.meta?.sender?.blocked
+      )
+        return [];
+      if (Array.isArray(this.currentChat.channels))
+        return this.currentChat.channels;
+
+      const cached =
+        alternativeChannelCache.get(this.alternativeContactKey) || [];
+      const stored = getStoredPersonReplyChannels({
+        accountId: this.accountId,
+        contactId: this.currentContactId,
+        contact: this.currentContact,
+        currentChat: this.currentChat,
+        conversations: this.$store.getters.getAllConversations,
+        inboxes: this.$store.getters['inboxes/getInboxes'],
+      });
+      // The API supplies delivery capabilities when both sources know the inbox.
+      const byInbox = new Map();
+      [...stored, ...cached].forEach(channel => {
+        byInbox.set(String(channel.inbox_id), channel);
+      });
+      return [...byInbox.values()];
+    },
+    communicationChannels() {
+      if (
+        this.canSwitchDirectReplyChannel &&
+        this.directSwitchableChannels.length > 1
+      ) {
+        return this.directSwitchableChannels;
+      }
+      const channels = this.isAlternativeReply
+        ? this.alternativeChannels
+        : this.currentChat?.channels || [];
+      const replyChannels = getCommunicationReplyChannels(
+        channels,
+        LINKED_CHANNEL_OPTIONS
+      );
+      return this.isAlternativeReply
+        ? replyChannels.filter(
+            channel =>
+              isCommunicationChannelReplyable(channel) &&
+              !isCommunicationCallChannel(channel) &&
+              !channel.disabled &&
+              String(channel.inbox_id) !== String(this.currentChat.inbox_id)
+          )
+        : replyChannels;
+    },
+    needsAlternativeReply() {
+      return (
+        needsAlternativeReply(this.currentChat, this.sourceInbox, {
+          sourceInboxUnavailable: Boolean(
+            this.currentChat?.inbox_id && !this.sourceInbox?.id
+          ),
+        }) &&
+        this.isFeatureEnabledonAccount(
+          this.accountId,
+          FEATURE_FLAGS.COMMUNICATION_THREADS
         )
       );
     },
     isAlternativeReply() {
       return this.needsAlternativeReply;
     },
+    hasNoThreadChannels() {
+      return (
+        this.isCommunicationThreadConversation &&
+        !this.isDraft &&
+        this.currentChat?.channels?.length === 0
+      );
+    },
     isUnavailableThreadReply() {
       return (
         this.isCommunicationThreadConversation &&
         !this.isDraft &&
         this.currentChat?.can_reply === false &&
-        this.communicationChannels.length === 0
+        !this.communicationChannels.some(isCommunicationChannelReplyable)
       );
     },
     usesReplyChannels() {
-      return this.isCommunicationThreadConversation || this.isAlternativeReply;
+      return (
+        this.isCommunicationThreadConversation ||
+        this.isAlternativeReply ||
+        this.directSwitchableChannels.length > 1
+      );
+    },
+    reserveReplyChannelSlot() {
+      return (
+        this.isAlternativeReply &&
+        !this.isEditingMessage &&
+        Boolean(
+          this.alternativeVoiceChannel ||
+            this.currentChat?.additional_attributes?.telephony_provider ||
+            this.currentChat?.meta?.channel === 'Channel::Voice'
+        )
+      );
     },
     showCommunicationChannelSelector() {
       return (
@@ -278,16 +529,42 @@ export default {
       );
     },
     activeReplyChannel() {
+      if (this.hasNoThreadChannels) return null;
+
+      if (
+        this.canSwitchDirectReplyChannel &&
+        this.directSwitchableChannels.length > 1
+      ) {
+        if (this.selectedReplyConversationId) {
+          const matched = getCommunicationReplyChannel(
+            { channels: this.directSwitchableChannels },
+            this.selectedReplyConversationId,
+            LINKED_CHANNEL_OPTIONS
+          );
+          if (matched) return matched;
+        }
+        return this.currentDirectChannel;
+      }
+
       if (this.isAlternativeReply) {
+        if (!this.selectedReplyConversationId && this.alternativeVoiceChannel) {
+          return (
+            this.requestedReplyChannel({
+              channels: this.communicationChannels,
+            }) || this.alternativeVoiceChannel
+          );
+        }
         return getCommunicationReplyChannel(
           { channels: this.communicationChannels },
-          this.selectedReplyConversationId
+          this.selectedReplyConversationId,
+          LINKED_CHANNEL_OPTIONS
         );
       }
       return (
         getCommunicationReplyChannel(
           this.currentChat,
-          this.selectedReplyConversationId
+          this.selectedReplyConversationId,
+          LINKED_CHANNEL_OPTIONS
         ) ||
         this.currentChat?.active_reply_channel ||
         null
@@ -295,7 +572,9 @@ export default {
     },
     isDraftOfficialWhatsApp() {
       return (
-        (this.isDraft || this.isAlternativeReply) &&
+        (this.isDraft ||
+          this.isAlternativeReply ||
+          this.isDirectChannelSwitched) &&
         this.activeReplyChannel?.channel === 'Channel::Whatsapp' &&
         this.activeReplyChannel?.disabled !== true
       );
@@ -322,7 +601,8 @@ export default {
       return (
         this.inReplyTo?.id &&
         !this.isPrivate &&
-        this.inboxHasFeature(INBOX_FEATURES.REPLY_TO) &&
+        (this.isAnEmailChannel ||
+          this.inboxHasFeature(INBOX_FEATURES.REPLY_TO)) &&
         !this.is360DialogWhatsAppChannel &&
         !this.isCopilotPanelOpen
       );
@@ -330,6 +610,7 @@ export default {
     showWhatsappTemplates() {
       if (this.isCommunicationCallReplyAction) return false;
       if (this.isPrivate) return false;
+      if (this.isSelectedChannelReauthorizationRequired) return false;
       // The window is closed, so a template is the only way to write. The
       // button stays even while no template is approved yet: the picker says
       // why its list is empty. (Twilio WhatsApp has its own templates button.)
@@ -363,34 +644,11 @@ export default {
     },
     showContentTemplates() {
       if (this.isCommunicationCallReplyAction) return false;
+      if (this.isSelectedChannelReauthorizationRequired) return false;
       return this.isATwilioWhatsAppChannel && !this.isPrivate;
     },
     isPrivate() {
-      if (
-        this.selectedChannelCanReply ||
-        this.isAlternativeReply ||
-        this.isUnavailableThreadReply ||
-        this.isAWhatsAppChannel ||
-        this.isDraftOfficialWhatsApp ||
-        this.isAPIInbox ||
-        this.isAVoiceChannel
-      ) {
-        return this.isOnPrivateNote;
-      }
-      return true;
-    },
-    isReplyRestricted() {
-      return (
-        !this.selectedChannelCanReply &&
-        !this.isAlternativeReply &&
-        !this.isUnavailableThreadReply &&
-        !(
-          this.isAWhatsAppChannel ||
-          this.isDraftOfficialWhatsApp ||
-          this.isAPIInbox ||
-          this.isAVoiceChannel
-        )
-      );
+      return this.isOnPrivateNote;
     },
     inboxId() {
       return this.usesReplyChannels || this.isCommunicationThreadConversation
@@ -402,17 +660,17 @@ export default {
     inbox() {
       const inbox = this.$store.getters['inboxes/getInbox'](this.inboxId);
       if (inbox?.id) return inbox;
-      if (
-        (!this.isDraft && !this.isAlternativeReply) ||
-        !this.activeReplyChannel
-      )
-        return {};
-
+      const channel = this.activeReplyChannel;
       return {
-        id: this.activeReplyChannel.inbox_id,
-        channel_type: this.activeReplyChannel.channel,
-        provider: this.activeReplyChannel.provider,
-        medium: this.activeReplyChannel.medium,
+        id: this.inboxId,
+        channel_type:
+          channel?.channel_type ||
+          channel?.channel ||
+          this.currentChat?.meta?.channel ||
+          this.currentChat?.channel_type,
+        email: channel?.email,
+        provider: channel?.provider,
+        medium: channel?.medium,
       };
     },
     messagePlaceHolder() {
@@ -425,9 +683,16 @@ export default {
         }
         return this.$t('CONVERSATION.FOOTER.MESSAGING_RESTRICTED');
       }
-      return this.isPrivate
-        ? this.$t('CONVERSATION.FOOTER.PRIVATE_MSG_INPUT')
-        : this.$t('CONVERSATION.FOOTER.MSG_INPUT');
+      if (this.isPrivate) {
+        return this.$t('CONVERSATION.FOOTER.PRIVATE_MSG_INPUT');
+      }
+
+      if (this.isEmailComposerMode) {
+        return this.$t(
+          'CONVERSATION.REPLYBOX.EMAIL_COMPOSER.COLLAPSED_PLACEHOLDER'
+        );
+      }
+      return this.$t('CONVERSATION.FOOTER.MSG_INPUT');
     },
     isMessageLengthReachingThreshold() {
       return this.message.length > this.maxLength - 50;
@@ -437,9 +702,17 @@ export default {
     },
     isReplyButtonDisabled() {
       if (this.isFirstSendInFlight) return true;
+      if (this.isPrivateNoteUnavailable) return true;
+      if (
+        this.hasNoThreadChannels &&
+        !(this.isOnPrivateNote && this.privateNoteTargetConversationId)
+      )
+        return true;
+
       if (this.isCommunicationCallReplyAction) return true;
       if (this.isEditorDisabled) return true;
       if (this.isATwitterInbox) return true;
+
       if (this.hasAttachments) return false;
 
       return (
@@ -515,6 +788,7 @@ export default {
           ?.image_send !== false
       );
     },
+
     showFileUpload() {
       if (this.isCommunicationCallReplyAction) return false;
       if (this.isEditingMessage) return false;
@@ -587,14 +861,53 @@ export default {
       }
       return `${sendMessageText} ${keyLabel}`;
     },
+    isEmailComposerMode() {
+      return this.isAnEmailChannel && !this.isOnPrivateNote;
+    },
+    canCollapseEmailComposer() {
+      return (
+        this.isEmailComposerMode &&
+        !this.isEditingMessage &&
+        !this.showAudioRecorderEditor &&
+        !this.isCopilotPanelOpen &&
+        !this.composerUnavailableState
+      );
+    },
+    isEmailComposerCollapsed() {
+      return this.canCollapseEmailComposer && this.isEmailReplyCollapsed;
+    },
+    emailCollapsedPreview() {
+      if (!this.message) return '';
+      const normalized = this.normalizeMessageForCopilotComparison(
+        this.message,
+        false
+      );
+      return normalized.replace(/\s+/g, ' ').trim();
+    },
+    hasUnsentEmailDraft() {
+      return Boolean(
+        this.emailCollapsedPreview ||
+          this.hasAttachments ||
+          this.inReplyTo?.id ||
+          this.isEditingMessage ||
+          this.showAudioRecorderEditor ||
+          this.isCopilotPanelOpen
+      );
+    },
     replyBoxClass() {
       return {
         'is-private': this.isPrivate,
         'is-focused': this.isFocused || this.hasAttachments,
+        'is-email-composer': this.isEmailComposerMode,
+        'is-email-collapsed': this.isEmailComposerCollapsed,
       };
     },
     hasAttachments() {
-      return this.attachedFiles.length;
+      return filterEligibleAttachments(this.attachedFiles, {
+        isPrivate: Boolean(this.isPrivate),
+        conversationId: this.conversationIdByRoute,
+        draftKey: this.getDraftKey?.(),
+      }).length;
     },
     showAudioRecorder() {
       return !this.isOnPrivateNote && this.showFileUpload;
@@ -642,9 +955,79 @@ export default {
         ? this.fetchSignatureFlagFromUISettings(this.channelType)
         : false;
     },
+    privateNoteTargetConversationId() {
+      if (this.isDraft) return null;
+      if (!this.isCommunicationThreadConversation) {
+        return this.currentChat?.id ?? null;
+      }
+      const isOwnedLinkedChannel = channel => {
+        if (!channel || isDelegatedChannelForChat(channel, this.currentChat)) {
+          return false;
+        }
+        const channelKey = channel.message_channel_key || channel.channel_key;
+        if (String(channelKey || '').startsWith('inbox:')) {
+          return false;
+        }
+        return Boolean(channel.conversation_id);
+      };
+
+      if (isOwnedLinkedChannel(this.activeReplyChannel)) {
+        return this.activeReplyChannel.conversation_id;
+      }
+      const channels = this.currentChat?.channels || [];
+      const ownedChannelConversationId =
+        channels.find(isOwnedLinkedChannel)?.conversation_id;
+      if (ownedChannelConversationId) {
+        return ownedChannelConversationId;
+      }
+      const delegatedConversationIds = new Set(
+        channels
+          .filter(
+            channel =>
+              channel?.conversation_id &&
+              isDelegatedChannelForChat(channel, this.currentChat)
+          )
+          .map(channel => String(channel.conversation_id))
+      );
+      const isAllowedConversationId = id =>
+        Boolean(id) && !delegatedConversationIds.has(String(id));
+
+      if (
+        isAllowedConversationId(
+          this.currentChat?.active_reply_channel_conversation_id
+        )
+      ) {
+        return this.currentChat.active_reply_channel_conversation_id;
+      }
+      const linkedConversationId = (
+        this.currentChat?.conversation_ids || []
+      ).find(isAllowedConversationId);
+      if (linkedConversationId) {
+        return linkedConversationId;
+      }
+      const messages = this.currentChat?.messages || [];
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (isAllowedConversationId(messages[i]?.conversation_id)) {
+          return messages[i].conversation_id;
+        }
+      }
+      return null;
+    },
+    isPrivateNoteUnavailable() {
+      return (
+        this.isOnPrivateNote &&
+        this.isCommunicationThreadConversation &&
+        !this.isDraft &&
+        !this.privateNoteTargetConversationId
+      );
+    },
     conversationId() {
       // A draft has no conversation: no request may carry its screen id.
       if (this.isDraft) return null;
+      if (this.isOnPrivateNote) {
+        return this.privateNoteTargetConversationId;
+      }
+      if (this.hasNoThreadChannels) return null;
       if (this.isAlternativeReply) {
         return this.activeReplyChannel?.conversation_id || null;
       }
@@ -662,11 +1045,72 @@ export default {
         this.currentChat.id
       );
     },
+    copilotConversationId() {
+      if (this.isDraft) return null;
+      return this.copilot.conversationId?.value ?? this.conversationId;
+    },
     conversationIdByRoute() {
       return this.currentChat.id;
     },
+    draftEntityKind() {
+      return resolveDraftEntityKind(this.currentChat);
+    },
+    currentComposerChatContext() {
+      if (
+        this.conversationIdByRoute == null ||
+        this.conversationIdByRoute === ''
+      ) {
+        return null;
+      }
+      return {
+        chatId: this.conversationIdByRoute,
+        entityKind: this.draftEntityKind,
+        contactId: this.currentContactId ?? null,
+      };
+    },
+    draftEditorContext() {
+      return [
+        this.conversationIdByRoute,
+        this.replyType,
+        this.draftEntityKind,
+        this.currentContactId ?? null,
+      ];
+    },
+
+    activeComposerTargetConversationId() {
+      if (this.isDraft) return null;
+      return this.conversationId;
+    },
+    activeDraftContext() {
+      if (!this.currentComposerChatContext) {
+        return null;
+      }
+      return {
+        chatId: this.currentComposerChatContext.chatId,
+        targetConversationId: this.activeComposerTargetConversationId,
+
+        entityKind: this.currentComposerChatContext.entityKind,
+        contactId: this.currentComposerChatContext.contactId,
+        replyType: this.replyType,
+      };
+    },
+
+    currentCopilotComposerContext() {
+      if (!this.currentComposerChatContext) {
+        return null;
+      }
+      return {
+        chatId: this.currentComposerChatContext.chatId,
+        entityKind: this.currentComposerChatContext.entityKind,
+        contactId: this.currentComposerChatContext.contactId,
+        targetConversationId: this.activeComposerTargetConversationId,
+
+        replyType: this.replyType,
+        draftKey: this.getDraftKey(),
+      };
+    },
     editorStateId() {
-      return `draft-${this.conversationIdByRoute}-${this.replyType}`;
+      return this.getDraftKey();
     },
     audioRecordFormat() {
       if (
@@ -751,38 +1195,167 @@ export default {
         Boolean(this.copilot.suggestionNotice.value)
       );
     },
-    isEditorDisabled() {
-      if (this.isCommunicationCallReplyAction) return false;
-
-      if (this.isUnavailableThreadReply && !this.isOnPrivateNote) return true;
-
+    isSelectedChannelReauthorizationRequired() {
       if (
-        this.isAlternativeReply &&
-        !this.isOnPrivateNote &&
-        !this.selectedChannelCanSendText
-      )
+        (this.usesReplyChannels || this.isCommunicationThreadConversation) &&
+        (this.activeReplyChannel?.reauthorization_required === true ||
+          this.activeReplyChannel?.disabled_reason ===
+            'reauthorization_required')
+      ) {
         return true;
-
-      return (
-        (this.isAWhatsAppChannel ||
-          this.isDraftOfficialWhatsApp ||
-          this.isAPIInbox) &&
-        !this.isOnPrivateNote &&
-        !this.selectedChannelCanSendText
+      }
+      return Boolean(this.inbox?.reauthorization_required);
+    },
+    isWhatsappTemplatesModalValid() {
+      return this.isTemplateModalSessionValid(
+        this.whatsappTemplatesSession,
+        'whatsappTemplates'
       );
+    },
+    isWhatsappFlowsModalValid() {
+      return this.isTemplateModalSessionValid(
+        this.whatsappFlowsSession,
+        'whatsappFlows'
+      );
+    },
+    isContentTemplatesModalValid() {
+      return this.isTemplateModalSessionValid(
+        this.contentTemplatesSession,
+        'contentTemplates'
+      );
+    },
+    isWhatsappTemplatesModalVisible() {
+      return (
+        this.showWhatsAppTemplatesModal && this.isWhatsappTemplatesModalValid
+      );
+    },
+    isWhatsappFlowsModalVisible() {
+      return this.showWhatsAppFlowsModal && this.isWhatsappFlowsModalValid;
+    },
+    isContentTemplatesModalVisible() {
+      return (
+        this.showContentTemplatesModal && this.isContentTemplatesModalValid
+      );
+    },
+    whatsappTemplatesModalInboxId() {
+      return this.whatsappTemplatesSession?.active
+        ? this.whatsappTemplatesSession.inboxId
+        : this.inbox.id;
+    },
+    whatsappFlowsModalInboxId() {
+      return this.whatsappFlowsSession?.active
+        ? this.whatsappFlowsSession.inboxId
+        : this.inbox.id;
+    },
+    contentTemplatesModalInboxId() {
+      return this.contentTemplatesSession?.active
+        ? this.contentTemplatesSession.inboxId
+        : this.inbox.id;
+    },
+    whatsappTemplatesModalSessionToken() {
+      return this.whatsappTemplatesSession?.active
+        ? this.whatsappTemplatesSession.token
+        : null;
+    },
+    whatsappFlowsModalSessionToken() {
+      return this.whatsappFlowsSession?.active
+        ? this.whatsappFlowsSession.token
+        : null;
+    },
+    contentTemplatesModalSessionToken() {
+      return this.contentTemplatesSession?.active
+        ? this.contentTemplatesSession.token
+        : null;
+    },
+    whatsappTemplatesModalKey() {
+      return `whatsapp-templates-${this.whatsappTemplatesSession?.token ?? 'idle'}`;
+    },
+    whatsappFlowsModalKey() {
+      return `whatsapp-flows-${this.whatsappFlowsSession?.token ?? 'idle'}`;
+    },
+    contentTemplatesModalKey() {
+      return `content-templates-${this.contentTemplatesSession?.token ?? 'idle'}`;
+    },
+    hasAlternativeReplyChannel() {
+      if (this.isDirectWhatsappCallReplyAction) return true;
+      if (!this.usesReplyChannels) return false;
+      const replyable = this.communicationChannels.filter(
+        isCommunicationChannelReplyable
+      );
+      if (this.isAlternativeReply) {
+        return replyable.length > 0;
+      }
+      if (!this.activeReplyChannel) {
+        return replyable.length > 0;
+      }
+      const activeKey = this.activeReplyChannel.channel_key;
+      const activeConversationId = this.activeReplyChannel.conversation_id;
+      const activeInboxId = this.activeReplyChannel.inbox_id;
+      return replyable.some(channel => {
+        if (activeKey && channel.channel_key) {
+          return channel.channel_key !== activeKey;
+        }
+        if (activeConversationId && channel.conversation_id) {
+          return (
+            String(channel.conversation_id) !== String(activeConversationId)
+          );
+        }
+        return String(channel.inbox_id) !== String(activeInboxId);
+      });
+    },
+    isEditorDisabled() {
+      if (this.isOnPrivateNote) return Boolean(this.isPrivateNoteUnavailable);
+
+      if (this.isEditingMessage) return false;
+
+      if (this.isSelectedChannelReauthorizationRequired) return true;
+      if (this.isCommunicationCallReplyAction) return true;
+      if (this.blockedReplyReason) return true;
+      if (this.isUnavailableThreadReply) return true;
+      if (!this.selectedChannelCanSendText) return true;
+
+      return false;
     },
     // A WhatsApp conversation (Cloud or Twilio) whose 24-hour window is closed:
     // free text is blocked and a conversation can only be started with a
     // template. The reply area then says so instead of showing an empty editor.
+    // Real integration breakage (reauthorization_required) or a thread channel
+    // with requires_template: false must never be misclassified as template-only.
     isWhatsappTemplateOnly() {
-      return (
-        (this.isAWhatsAppChannel || this.isDraftOfficialWhatsApp) &&
-        this.isEditorDisabled &&
-        !this.isEditingMessage
-      );
+      if (
+        !(this.isAWhatsAppChannel || this.isDraftOfficialWhatsApp) ||
+        this.isCommunicationCallReplyAction ||
+        this.isOnPrivateNote ||
+        this.selectedChannelCanSendText ||
+        this.isEditingMessage ||
+        this.isSelectedChannelReauthorizationRequired
+      ) {
+        return false;
+      }
+
+      if (this.usesReplyChannels || this.isCommunicationThreadConversation) {
+        const channel = this.activeReplyChannel;
+        if (!channel) return false;
+        if (
+          Object.prototype.hasOwnProperty.call(channel, 'requires_template')
+        ) {
+          return Boolean(channel.requires_template);
+        }
+        if (channel.disabled_reason) {
+          return channel.disabled_reason === 'template_required';
+        }
+        if (channel.channel === 'Channel::WhatsappWeb') {
+          return false;
+        }
+      }
+
+      return true;
     },
     blockedReplyReason() {
-      if (this.isUnavailableThreadReply) return 'no_channel';
+      if (this.hasNoThreadChannels) return 'no_channel';
+      if (this.isUnavailableThreadReply && !this.activeReplyChannel) {
+        return 'no_channel';
+      }
       if (
         this.isCommunicationThreadConversation &&
         !this.isDraft &&
@@ -790,65 +1363,343 @@ export default {
       )
         return 'call';
       if (!this.needsAlternativeReply) return null;
-      const sourceInbox = this.$store.getters['inboxes/getInbox'](
-        this.currentChat?.inbox_id
-      );
+      if (
+        this.selectedReplyConversationId &&
+        this.activeReplyChannel &&
+        !isCommunicationCallChannel(this.activeReplyChannel)
+      ) {
+        return null;
+      }
+      const sourceInbox = this.sourceInbox;
       if (
         sourceInbox?.channel_type === 'Channel::Voice' ||
         this.currentChat?.additional_attributes?.telephony_provider ||
         (this.currentChat?.inbox_id && !sourceInbox?.id)
       )
         return 'call';
-      return this.communicationChannels.length || this.alternativeLoading
-        ? null
-        : 'no_channel';
+      if (!this.currentChat?.inbox_id || !sourceInbox?.id) {
+        return this.communicationChannels.length || this.alternativeLoading
+          ? null
+          : 'no_channel';
+      }
+      return null;
     },
-    blockedReplyMessage() {
-      return this.$t(
-        `CONVERSATION.REPLY_BLOCKED.${this.blockedReplyReason === 'call' ? 'CALL' : 'NO_CHANNEL'}`
+    isInstagramHumanAgentExpired() {
+      const context = this.instagramReplyWindowContext;
+      return Boolean(
+        context &&
+          context.state === 'expired' &&
+          context.humanAgentEnabled &&
+          (this.isAnInstagramChannel || this.isAFacebookInbox)
       );
+    },
+    voiceCallUnavailableMessage() {
+      const phone = String(this.voiceCallPhone || '').trim();
+      const canSwitch = this.hasAlternativeReplyChannel;
+
+      if (!this.isCommunicationCallReplyAction) {
+        if (phone && canSwitch) {
+          return this.$t(
+            'CONVERSATION.COMPOSER_STATE.VOICE_CALL_UNAVAILABLE_WITH_PHONE',
+            { phone }
+          );
+        }
+        if (phone) {
+          return this.$t(
+            'CONVERSATION.COMPOSER_STATE.VOICE_CALL_UNAVAILABLE_WITH_PHONE_NO_ALTERNATIVE',
+            { phone }
+          );
+        }
+        if (canSwitch) {
+          return this.$t('CONVERSATION.COMPOSER_STATE.VOICE_CALL_UNAVAILABLE');
+        }
+        return this.$t(
+          'CONVERSATION.COMPOSER_STATE.VOICE_CALL_UNAVAILABLE_NO_ALTERNATIVE'
+        );
+      }
+
+      if (phone && canSwitch) {
+        return this.$t('CONVERSATION.COMPOSER_STATE.VOICE_CALL_WITH_PHONE', {
+          phone,
+        });
+      }
+      if (phone) {
+        return this.$t(
+          'CONVERSATION.COMPOSER_STATE.VOICE_CALL_WITH_PHONE_NO_ALTERNATIVE',
+          { phone }
+        );
+      }
+      if (canSwitch) {
+        return this.$t('CONVERSATION.COMPOSER_STATE.VOICE_CALL_NO_PHONE');
+      }
+      return this.$t(
+        'CONVERSATION.COMPOSER_STATE.VOICE_CALL_NO_PHONE_NO_ALTERNATIVE'
+      );
+    },
+    selectedChannelPolicyLink() {
+      if (this.isAFacebookInbox || this.isAnInstagramChannel) {
+        return {
+          url: REPLY_POLICY.FACEBOOK,
+          text: this.$t('CONVERSATION.24_HOURS_WINDOW'),
+        };
+      }
+      if (this.isATiktokChannel) {
+        return {
+          url: REPLY_POLICY.TIKTOK,
+          text: this.$t('CONVERSATION.48_HOURS_WINDOW'),
+        };
+      }
+      return null;
+    },
+    composerUnavailableState() {
+      if (this.isPrivateNoteUnavailable) {
+        return {
+          type: 'private_note_unavailable',
+          icon: 'i-lucide-lock',
+          tone: 'neutral',
+          message: this.$t(
+            'CONVERSATION.COMPOSER_STATE.PRIVATE_NOTE_UNAVAILABLE'
+          ),
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      if (this.isOnPrivateNote || this.isEditingMessage) {
+        return null;
+      }
+
+      if (
+        this.isCommunicationCallReplyAction ||
+        this.blockedReplyReason === 'call'
+      ) {
+        return {
+          type: 'voice_call',
+          icon: 'i-lucide-phone',
+          tone: 'neutral',
+          message: this.voiceCallUnavailableMessage,
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      if (this.blockedReplyReason === 'no_channel') {
+        return {
+          type: 'no_channel',
+          icon: 'i-lucide-message-square-off',
+          tone: 'neutral',
+          message: this.$t('CONVERSATION.REPLY_BLOCKED.NO_CHANNEL'),
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      if (this.isSelectedChannelReauthorizationRequired) {
+        const channelName =
+          getCommunicationChannelLabel(this.activeReplyChannel) ||
+          this.inbox?.name ||
+          '';
+        return {
+          type: 'reauthorization_required',
+          icon: 'i-lucide-alert-triangle',
+          tone: 'danger',
+          message: channelName
+            ? this.$t(
+                'CONVERSATION.COMPOSER_STATE.REAUTHORIZATION_REQUIRED_CHANNEL',
+                { channel: channelName }
+              )
+            : this.$t('CONVERSATION.COMPOSER_STATE.REAUTHORIZATION_REQUIRED'),
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      if (this.isWhatsappTemplateOnly) {
+        return {
+          type: 'whatsapp_template',
+          icon: 'i-lucide-clock-3',
+          tone: 'neutral',
+          message: this.$t('CONVERSATION.FOOTER.WHATSAPP_TEMPLATE_ONLY'),
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      if (
+        !this.isDraft &&
+        !this.selectedChannelCanSendText &&
+        this.isInstagramHumanAgentExpired
+      ) {
+        return {
+          type: 'instagram_human_agent_expired',
+          icon: 'i-lucide-clock-3',
+          tone: 'neutral',
+          message: this.$t('CONVERSATION.INSTAGRAM_HUMAN_AGENT_EXPIRED_BANNER'),
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      if (!this.isDraft && !this.selectedChannelCanSendText) {
+        if (this.isAPIInbox) {
+          const { additional_attributes: additionalAttributes = {} } =
+            this.inbox || {};
+          const {
+            agent_reply_time_window_message: agentReplyTimeWindowMessage,
+            agent_reply_time_window: agentReplyTimeWindow,
+          } = additionalAttributes;
+          const channelName =
+            getCommunicationChannelLabel(this.activeReplyChannel) ||
+            this.inbox?.name ||
+            'API';
+          const restrictedFallbackMessage = this.hasAlternativeReplyChannel
+            ? this.$t(
+                'CONVERSATION.COMMUNICATION_THREAD.CHANNEL_REPLY_RESTRICTED_BANNER',
+                { channel: channelName }
+              )
+            : this.$t(
+                'CONVERSATION.COMPOSER_STATE.CHANNEL_UNAVAILABLE_NO_ALTERNATIVE',
+                { channel: channelName }
+              );
+          const apiMessage =
+            agentReplyTimeWindowMessage ||
+            (agentReplyTimeWindow
+              ? this.$t('CONVERSATION.API_HOURS_WINDOW', {
+                  hours: agentReplyTimeWindow,
+                })
+              : restrictedFallbackMessage);
+          return {
+            type: 'window_closed',
+            icon: 'i-lucide-clock-3',
+            tone: 'neutral',
+            message: apiMessage,
+            linkUrl: '',
+            linkText: '',
+          };
+        }
+
+        const policyLink = this.selectedChannelPolicyLink;
+        if (
+          this.isCommunicationThreadConversation &&
+          this.activeReplyChannel &&
+          this.hasAlternativeReplyChannel
+        ) {
+          const channelName =
+            getCommunicationChannelLabel(this.activeReplyChannel) ||
+            this.inbox?.name ||
+            '';
+          return {
+            type: 'restricted',
+            icon: 'i-lucide-clock-3',
+            tone: 'neutral',
+            message: this.$t(
+              'CONVERSATION.COMMUNICATION_THREAD.CHANNEL_REPLY_RESTRICTED_BANNER',
+              { channel: channelName }
+            ),
+            linkUrl: policyLink?.url || '',
+            linkText: policyLink?.text || '',
+          };
+        }
+
+        if (policyLink) {
+          return {
+            type: 'window_closed',
+            icon: 'i-lucide-clock-3',
+            tone: 'neutral',
+            message: this.$t('CONVERSATION.CANNOT_REPLY'),
+            linkUrl: policyLink.url,
+            linkText: policyLink.text,
+          };
+        }
+
+        const channelName =
+          getCommunicationChannelLabel(this.activeReplyChannel) ||
+          this.inbox?.name ||
+          '';
+        const channelUnavailableMessage = this.hasAlternativeReplyChannel
+          ? this.$t(
+              'CONVERSATION.COMMUNICATION_THREAD.CHANNEL_REPLY_RESTRICTED_BANNER',
+              { channel: channelName }
+            )
+          : this.$t(
+              'CONVERSATION.COMPOSER_STATE.CHANNEL_UNAVAILABLE_NO_ALTERNATIVE',
+              { channel: channelName }
+            );
+        return {
+          type: 'window_closed',
+          icon: 'i-lucide-clock-3',
+          tone: 'neutral',
+          message: channelName
+            ? channelUnavailableMessage
+            : this.$t('CONVERSATION.CANNOT_REPLY'),
+          linkUrl: '',
+          linkText: '',
+        };
+      }
+
+      return null;
+    },
+    instagramReplyWindowContext() {
+      if (this.usesReplyChannels || this.isCommunicationThreadConversation) {
+        const channel = this.activeReplyChannel;
+        if (channel?.instagram_reply_window_state) {
+          return {
+            state: channel.instagram_reply_window_state,
+            closesAt: channel.instagram_reply_window_closes_at,
+            humanAgentEnabled: Boolean(channel.instagram_human_agent_enabled),
+          };
+        }
+        if (this.isCommunicationThreadConversation || channel) {
+          return null;
+        }
+      }
+
+      if (this.currentChat?.instagram_reply_window_state) {
+        return {
+          state: this.currentChat.instagram_reply_window_state,
+          closesAt: this.currentChat.instagram_reply_window_closes_at,
+          humanAgentEnabled: Boolean(
+            this.currentChat.instagram_human_agent_enabled
+          ),
+        };
+      }
+      return null;
     },
   },
   watch: {
-    currentChat(conversation, oldConversation) {
-      if (
-        conversation?.id !== oldConversation?.id ||
-        conversation?.can_reply !== oldConversation?.can_reply
-      ) {
+    alternativeRequestContext: {
+      immediate: true,
+      handler() {
         this.fetchAlternativeChannels();
+      },
+    },
+    currentChat(conversation, oldConversation) {
+      const switchedChat =
+        oldConversation?.id !== conversation?.id ||
+        oldConversation?.is_communication_thread !==
+          conversation?.is_communication_thread ||
+        oldConversation?.account_id !== conversation?.account_id ||
+        (oldConversation?.person_contact_id ||
+          oldConversation?.contact_id ||
+          oldConversation?.meta?.sender?.id) !== this.currentContactId;
+      if (switchedChat && !this.isPromotedFrom(oldConversation?.id)) {
+        this.selectedReplyConversationId = null;
+        this.selectedDirectReplyAction = COMMUNICATION_CHANNEL_ACTIONS.MESSAGE;
+        this.replyType = REPLY_EDITOR_MODES.REPLY;
       }
       this.syncSelectedReplyChannel(conversation);
-      const canReply = this.selectedChannelCanReply;
-      if (oldConversation && oldConversation.id !== conversation.id) {
-        this.selectedDirectReplyAction = COMMUNICATION_CHANNEL_ACTIONS.MESSAGE;
-        // Only update email fields when switching to a completely different conversation (by ID)
-        // This prevents overwriting user input (e.g., CC/BCC fields) when performing actions
-        // like self-assign or other updates that do not actually change the conversation context
+      if (switchedChat) {
+        this.resetEmailFieldsDirty();
         this.setCCAndToEmailsFromLastChat();
-        // Forget the previous chat's suggestion locally (a running server
-        // suggestion is not cancelled) and bring back this chat's one.
         this.syncCopilotSuggestion();
       }
 
-      if (this.isOnPrivateNote) {
-        return;
+      this.syncReplyModeWithSelectedChannel();
+      if (!this.isOnPrivateNote) this.fetchAndSetReplyTo();
+      if (switchedChat) {
+        this.preserveExpandedOnChannelSwitch = false;
+        this.syncEmailComposerCollapsedState();
       }
-
-      if (
-        canReply ||
-        this.isAlternativeReply ||
-        this.isUnavailableThreadReply ||
-        this.isAWhatsAppChannel ||
-        this.isDraftOfficialWhatsApp ||
-        this.isAPIInbox ||
-        this.isAVoiceChannel
-      ) {
-        this.replyType = REPLY_EDITOR_MODES.REPLY;
-      } else {
-        this.replyType = REPLY_EDITOR_MODES.NOTE;
-      }
-
-      this.fetchAndSetReplyTo();
     },
     // When moving from one conversation to another, the store may not have the
     // list of all the messages. A fetch is subsequently made to get the messages.
@@ -862,24 +1713,71 @@ export default {
       },
       deep: true,
     },
-    conversationIdByRoute(conversationId, oldConversationId) {
-      if (conversationId !== oldConversationId) {
-        this.selectedDirectReplyAction = COMMUNICATION_CHANNEL_ACTIONS.MESSAGE;
-        if (this.isPromotedFrom(oldConversationId)) {
-          // The first message made the dialog: it is the same screen, so what is typed stays and the draft's stored text goes.
-          this.discardStoredDraftOf(oldConversationId);
-          return;
-        }
-        this.setToDraft(oldConversationId, this.replyType);
-        this.getFromDraft();
-        this.resetRecorderAndClearAttachments();
-      }
+    draftEditorContext: {
+      // Move the buffer before another reactive mutation or user input can reuse it.
+      flush: 'sync',
+      handler(nextContext, prevContext) {
+        this.handleDraftEditorContextChange(nextContext, prevContext);
+      },
     },
     selectedReplyConversationId(channelKey) {
       if (this.replyChannelState) this.replyChannelState.key = channelKey;
+      this.hideWhatsappTemplatesModal();
+      this.hideWhatsappFlowsModal();
+      this.hideContentTemplatesModal();
       this.syncReplyModeWithSelectedChannel();
+      this.resetEmailFieldsDirty();
       this.setCCAndToEmailsFromLastChat();
       this.fetchAndSetReplyTo();
+    },
+    isSelectedChannelReauthorizationRequired(requiresReauth) {
+      if (requiresReauth) {
+        this.hideWhatsappTemplatesModal();
+        this.hideWhatsappFlowsModal();
+        this.hideContentTemplatesModal();
+      }
+    },
+    showWhatsappTemplates(canShow) {
+      if (!canShow && this.showWhatsAppTemplatesModal) {
+        this.hideWhatsappTemplatesModal();
+      }
+    },
+    showWhatsappFlows(canShow) {
+      if (!canShow && this.showWhatsAppFlowsModal) {
+        this.hideWhatsappFlowsModal();
+      }
+    },
+    showContentTemplates(canShow) {
+      if (!canShow && this.showContentTemplatesModal) {
+        this.hideContentTemplatesModal();
+      }
+    },
+    isWhatsappTemplatesModalValid: {
+      flush: 'sync',
+      handler(isValid) {
+        if (!isValid && this.showWhatsAppTemplatesModal) {
+          this.hideWhatsappTemplatesModal();
+        }
+      },
+    },
+    isWhatsappFlowsModalValid: {
+      flush: 'sync',
+      handler(isValid) {
+        if (!isValid && this.showWhatsAppFlowsModal) {
+          this.hideWhatsappFlowsModal();
+        }
+      },
+    },
+    isContentTemplatesModalValid: {
+      flush: 'sync',
+      handler(isValid) {
+        if (!isValid && this.showContentTemplatesModal) {
+          this.hideContentTemplatesModal();
+        }
+      },
+    },
+    inReplyTo() {
+      if (this.isAnEmailChannel) this.setCCAndToEmailsFromLastChat();
     },
     message() {
       if (this.isEditingMessage) {
@@ -889,14 +1787,68 @@ export default {
       // Autosave the current message draft.
       this.doAutoSaveDraft();
     },
-    replyType(updatedReplyType, oldReplyType) {
-      this.setToDraft(this.conversationIdByRoute, oldReplyType);
-      this.getFromDraft();
+    hasAttachments(count) {
+      if (count > 0 && this.isEmailReplyCollapsed) {
+        this.isEmailReplyCollapsed = false;
+      }
+    },
+    isAnEmailChannel(isEmail) {
+      if (!isEmail) {
+        this.isEmailReplyCollapsed = false;
+      } else if (this.preserveExpandedOnChannelSwitch) {
+        this.isEmailReplyCollapsed = false;
+        this.preserveExpandedOnChannelSwitch = false;
+      } else if (!this.isFocused) {
+        this.syncEmailComposerCollapsedState();
+      }
+    },
+    isPrivate: {
+      immediate: true,
+      flush: 'sync',
+      handler(isPrivate) {
+        const mode = isPrivate
+          ? REPLY_EDITOR_MODES.NOTE
+          : REPLY_EDITOR_MODES.REPLY;
+        this.$store.dispatch('draftMessages/setReplyEditorMode', { mode });
+      },
+    },
+    activeDraftContext: {
+      immediate: true,
+      flush: 'sync',
+      handler(context) {
+        this.syncActiveDraftContext(context);
+      },
+    },
+
+    currentCopilotComposerContext: {
+      immediate: true,
+      flush: 'sync',
+      handler(nextContext, prevContext) {
+        this.copilotComposerContext = nextContext ? { ...nextContext } : null;
+        if (
+          prevContext &&
+          !isMatchingCopilotContext(prevContext, nextContext)
+        ) {
+          const chatContextChanged = !isMatchingComposerChatContext(
+            prevContext,
+            nextContext
+          );
+          if (
+            chatContextChanged ||
+            (this.copilot.trackedComposerContext?.value &&
+              !isMatchingCopilotContext(
+                this.copilot.trackedComposerContext.value,
+                nextContext
+              ))
+          ) {
+            this.copilot.detach();
+          }
+        }
+      },
     },
   },
 
   mounted() {
-    this.fetchAlternativeChannels();
     this.syncSelectedReplyChannel();
     this.syncCopilotSuggestion();
     this.getFromDraft();
@@ -911,6 +1863,7 @@ export default {
     );
     this.doAutoSaveDraft = debounce(
       () => {
+        if (this.isUnmounted) return;
         this.saveDraft(this.conversationIdByRoute, this.replyType);
       },
       500,
@@ -918,7 +1871,9 @@ export default {
     );
 
     this.fetchAndSetReplyTo();
+    this.syncEmailComposerCollapsedState();
     emitter.on(BUS_EVENTS.TOGGLE_REPLY_TO_MESSAGE, this.onReplyToMessage);
+
     emitter.on(BUS_EVENTS.TOGGLE_EDIT_MESSAGE, this.onEditMessage);
 
     // A hacky fix to solve the drag and drop
@@ -932,6 +1887,21 @@ export default {
     emitter.on(CMD_AI_ASSIST, this.executeCopilotAction);
   },
   unmounted() {
+    this.isUnmounted = true;
+    const storedContext =
+      this.$store?.getters?.['draftMessages/getActiveDraftContext'];
+    if (
+      !storedContext ||
+      (String(storedContext.chatId ?? '') ===
+        String(this.conversationIdByRoute ?? '') &&
+        storedContext.entityKind === this.draftEntityKind &&
+        String(storedContext.contactId ?? '') ===
+          String(this.currentContactId ?? ''))
+    ) {
+      this.syncActiveDraftContext(null);
+    }
+    this.audioUploadGeneration += 1;
+    this.alternativeRequestId += 1;
     window.removeEventListener(
       STALE_CHUNK_REFRESH_EVENT,
       this.flushDraftBeforeStaleChunkRefresh
@@ -939,6 +1909,7 @@ export default {
     document.removeEventListener('paste', this.onPaste);
     document.removeEventListener('keydown', this.handleKeyEvents);
     emitter.off(BUS_EVENTS.TOGGLE_REPLY_TO_MESSAGE, this.onReplyToMessage);
+
     emitter.off(BUS_EVENTS.TOGGLE_EDIT_MESSAGE, this.onEditMessage);
     emitter.off(BUS_EVENTS.INSERT_INTO_NORMAL_EDITOR, this.addIntoEditor);
     emitter.off(
@@ -949,36 +1920,55 @@ export default {
   },
   methods: {
     async fetchAlternativeChannels() {
-      const chatId = this.currentChat?.id;
+      const key = this.alternativeContactKey;
+      const context = this.alternativeRequestContext;
+      const serverChannels = this.currentChat?.channels;
       this.alternativeRequestId += 1;
       const requestId = this.alternativeRequestId;
-      const contactId =
-        this.currentChat?.contact_id || this.currentChat?.meta?.sender?.id;
-      this.alternativeChannels = [];
-      this.alternativeChatId = chatId;
-      if (!this.needsAlternativeReply || !contactId) return;
-      this.alternativeLoading = true;
+      this.alternativeLoading = Boolean(key);
+      if (!key) return;
+
+      const isCurrentRequest = () =>
+        this.alternativeRequestContext === context &&
+        this.alternativeRequestId === requestId;
       try {
-        const { data } = await PersonDialogApi.show(contactId, {
+        const { data } = await PersonDialogApi.show(this.currentContactId, {
           includeReplyChannels: true,
         });
         if (
-          this.alternativeChatId !== chatId ||
-          this.alternativeRequestId !== requestId
+          !isCurrentRequest() ||
+          this.currentChat?.channels !== serverChannels
         )
           return;
-        this.alternativeChannels = data.channels || [];
+
+        const channels = data.channels || [];
+        const selectedInboxId = this.selectedReplyConversationId
+          ? this.activeReplyChannel?.inbox_id
+          : null;
+        alternativeChannelCache.delete(key);
+        alternativeChannelCache.set(key, channels);
+        if (alternativeChannelCache.size > ALTERNATIVE_CHANNEL_CACHE_LIMIT) {
+          alternativeChannelCache.delete(
+            alternativeChannelCache.keys().next().value
+          );
+        }
+        if (
+          selectedInboxId &&
+          !this.communicationChannels.some(
+            channel => channel.channel_key === this.selectedReplyConversationId
+          )
+        ) {
+          const channel = this.communicationChannels.find(
+            candidate => candidate.inbox_id === selectedInboxId
+          );
+          if (channel) this.selectedReplyConversationId = channel.channel_key;
+        }
         this.syncSelectedReplyChannel();
         this.syncReplyModeWithSelectedChannel();
       } catch {
-        // The existing conversation stays visible if the contact dialog cannot be loaded.
+        // Keep the last available channels if the contact dialog cannot be loaded.
       } finally {
-        if (
-          this.alternativeChatId === chatId &&
-          this.alternativeRequestId === requestId
-        ) {
-          this.alternativeLoading = false;
-        }
+        if (isCurrentRequest()) this.alternativeLoading = false;
       }
     },
     syncCopilotSuggestion() {
@@ -988,16 +1978,41 @@ export default {
       this.copilot.restoreForConversation();
     },
     isPromotedFrom(previousChatId) {
-      return String(previousChatId).startsWith('draft-') && !this.isDraft;
+      return (
+        !this.isDraft &&
+        this.isCommunicationThreadConversation &&
+        previousChatId === personDialogChatId(this.currentContactId)
+      );
     },
-    discardStoredDraftOf(previousChatId) {
+    discardStoredDraftOf(
+      previousChatId,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
+    ) {
       Object.values(REPLY_EDITOR_MODES).forEach(mode => {
         this.$store.dispatch('draftMessages/delete', {
-          key: this.getDraftKey(previousChatId, mode),
+          key: this.getDraftKey(previousChatId, mode, entityKind, contactId),
         });
       });
     },
     syncSelectedReplyChannel(conversation = this.currentChat) {
+      if (
+        this.canSwitchDirectReplyChannel &&
+        this.directSwitchableChannels.length > 1
+      ) {
+        const matched = this.selectedReplyConversationId
+          ? getCommunicationReplyChannel(
+              { channels: this.directSwitchableChannels },
+              this.selectedReplyConversationId,
+              LINKED_CHANNEL_OPTIONS
+            )
+          : null;
+        this.selectedReplyConversationId =
+          matched?.channel_key ||
+          this.currentDirectChannel?.channel_key ||
+          null;
+        return;
+      }
       if (
         !conversation?.is_communication_thread &&
         !conversation?.is_draft &&
@@ -1007,20 +2022,26 @@ export default {
         return;
       }
 
-      this.selectedDirectReplyAction = COMMUNICATION_CHANNEL_ACTIONS.MESSAGE;
       // Nothing is chosen yet: the channel the dialog was opened from (the card lists the channels of the person), else the
-      // channel of the last activity.
+      // channel of the last activity. A native call keeps its call action until a text channel is chosen.
       const channelChat = this.isAlternativeReply
         ? { channels: this.communicationChannels }
         : conversation;
       const currentChannel = this.selectedReplyConversationId
         ? getCommunicationReplyChannel(
             channelChat,
-            this.selectedReplyConversationId
+            this.selectedReplyConversationId,
+            LINKED_CHANNEL_OPTIONS
           )
         : this.requestedReplyChannel(channelChat);
       const nextChannel =
-        currentChannel || getCommunicationReplyChannel(channelChat);
+        currentChannel ||
+        (!this.alternativeVoiceChannel &&
+          getCommunicationReplyChannel(
+            channelChat,
+            null,
+            LINKED_CHANNEL_OPTIONS
+          ));
       this.selectedReplyConversationId =
         nextChannel?.channel_key || nextChannel?.conversation_id || null;
     },
@@ -1029,9 +2050,10 @@ export default {
       if (!inboxId) return null;
 
       return (
-        getCommunicationReplyChannels(conversation?.channels || []).find(
-          channel => String(channel.inbox_id) === String(inboxId)
-        ) || null
+        getCommunicationReplyChannels(
+          conversation?.channels || [],
+          LINKED_CHANNEL_OPTIONS
+        ).find(channel => String(channel.inbox_id) === String(inboxId)) || null
       );
     },
     syncReplyModeWithSelectedChannel() {
@@ -1039,35 +2061,72 @@ export default {
         return;
       }
 
-      if (
-        this.selectedChannelCanReply ||
-        this.isAlternativeReply ||
-        this.isUnavailableThreadReply ||
-        this.isAWhatsAppChannel ||
-        this.isDraftOfficialWhatsApp ||
-        this.isAPIInbox ||
-        this.isAVoiceChannel
-      ) {
-        this.replyType = REPLY_EDITOR_MODES.REPLY;
-      } else {
-        this.replyType = REPLY_EDITOR_MODES.NOTE;
-      }
+      this.replyType = REPLY_EDITOR_MODES.REPLY;
     },
     selectReplyChannel(channelKey) {
+      this.preserveExpandedOnChannelSwitch = true;
+      this.isEmailReplyCollapsed = false;
       this.selectedReplyConversationId = channelKey;
+      this.$nextTick(() => {
+        this.preserveExpandedOnChannelSwitch = false;
+      });
     },
     selectDirectReplyAction(action) {
       this.selectedDirectReplyAction =
         action || COMMUNICATION_CHANNEL_ACTIONS.MESSAGE;
     },
     decorateMessagePayload(messagePayload) {
-      if (this.isAlternativeReply && !this.isOnPrivateNote) {
+      if (messagePayload.private && !this.isDraft) {
+        if (!this.isCommunicationThreadConversation) {
+          return {
+            ...messagePayload,
+            conversationId:
+              this.currentChat?.id ?? messagePayload.conversationId,
+          };
+        }
+        const targetConversationId = this.privateNoteTargetConversationId;
+        if (!targetConversationId) {
+          return {
+            ...messagePayload,
+            conversationId: null,
+          };
+        }
+        const ownedChannel = (this.currentChat?.channels || []).find(
+          channel =>
+            !isDelegatedChannelForChat(channel, this.currentChat) &&
+            !String(
+              channel?.message_channel_key || channel?.channel_key || ''
+            ).startsWith('inbox:') &&
+            String(channel?.conversation_id) === String(targetConversationId)
+        );
+        if (ownedChannel) {
+          return decoratePayloadWithCommunicationThread(
+            {
+              ...messagePayload,
+              conversationId: targetConversationId,
+            },
+            this.currentChat,
+            ownedChannel.channel_key || ownedChannel.conversation_id
+          );
+        }
+        return {
+          ...messagePayload,
+          conversationId: targetConversationId,
+        };
+      }
+
+      if (
+        (this.isAlternativeReply || this.isDirectChannelSwitched) &&
+        !this.isOnPrivateNote &&
+        !messagePayload.private
+      ) {
         return decoratePayloadWithCommunicationThread(
           messagePayload,
           {
             is_communication_thread: true,
             is_draft: true,
             person_contact_id:
+              this.activeReplyChannel?.target_contact_id ||
               this.currentChat?.contact_id ||
               this.currentChat?.meta?.sender?.id,
             channels: this.communicationChannels,
@@ -1083,9 +2142,16 @@ export default {
     },
     getDraftKey(
       conversationId = this.conversationIdByRoute,
-      replyType = this.replyType
+      replyType = this.replyType,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
     ) {
-      return `draft-${conversationId}-${replyType}`;
+      return buildDraftKey({
+        conversationId,
+        replyType,
+        entityKind,
+        contactId,
+      });
     },
     getCopilotAcceptedMessage(replyType = this.replyType) {
       const key = this.getDraftKey(this.conversationIdByRoute, replyType);
@@ -1160,36 +2226,236 @@ export default {
 
       return appendQuotedTextToMessage(message, quotedText, header);
     },
+    captureAttachmentUploadContext() {
+      return {
+        conversationId: this.conversationIdByRoute,
+        entityKind: this.draftEntityKind,
+        contactId: this.currentContactId ?? null,
+        replyType: this.replyType,
+
+        isPrivate: this.isPrivate,
+        draftKey: this.getDraftKey(),
+        audioUploadGeneration: this.audioUploadGeneration,
+      };
+    },
+    resolveDirectUploadConversationId(uploadContext = null) {
+      const isPrivateUpload = Boolean(
+        uploadContext ? uploadContext.isPrivate : this.isOnPrivateNote
+      );
+      if (isPrivateUpload) {
+        return this.privateNoteTargetConversationId;
+      }
+      if (this.isCommunicationThreadConversation) {
+        return this.conversationId;
+      }
+      return this.conversationId ?? this.currentChat?.id ?? null;
+    },
+    getEligibleAttachments(
+      isPrivate = this.isPrivate,
+      conversationId = this.conversationIdByRoute,
+      attachments = this.attachedFiles,
+      draftKey = this.getDraftKey()
+    ) {
+      return filterEligibleAttachments(attachments, {
+        isPrivate: Boolean(isPrivate),
+        conversationId,
+        draftKey,
+      });
+    },
+    saveDraftAttachments(
+      conversationId = this.conversationIdByRoute,
+      replyType = this.replyType,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
+    ) {
+      if (this.isEditingMessage || !conversationId) return;
+      const key = this.getDraftKey(
+        conversationId,
+        replyType,
+        entityKind,
+        contactId
+      );
+      const isPrivate = replyType === REPLY_EDITOR_MODES.NOTE;
+      const eligible = this.getEligibleAttachments(
+        isPrivate,
+        conversationId,
+        this.attachedFiles,
+        key
+      );
+      if (eligible.length > 0) {
+        this.draftAttachments[key] = [...eligible];
+      } else {
+        delete this.draftAttachments[key];
+      }
+    },
+    restoreDraftAttachments(
+      conversationId = this.conversationIdByRoute,
+      replyType = this.replyType,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
+    ) {
+      if (this.isEditingMessage || !conversationId) {
+        this.attachedFiles = [];
+        return;
+      }
+      const key = this.getDraftKey(
+        conversationId,
+        replyType,
+        entityKind,
+        contactId
+      );
+      const isPrivate = replyType === REPLY_EDITOR_MODES.NOTE;
+      const stored = this.draftAttachments[key] || [];
+      this.attachedFiles = this.getEligibleAttachments(
+        isPrivate,
+        conversationId,
+        stored,
+        key
+      );
+    },
+    rebindAttachmentsToCurrentDraft(
+      oldConversationId,
+      oldMode,
+      oldEntityKind = this.draftEntityKind,
+      oldContactId = this.currentContactId
+    ) {
+      const oldKey = this.getDraftKey(
+        oldConversationId,
+        oldMode,
+        oldEntityKind,
+        oldContactId
+      );
+      const newKey = this.getDraftKey();
+      const rebound = (this.attachedFiles || []).map(attachment => ({
+        ...attachment,
+        currentChatId: this.conversationIdByRoute,
+        replyType: this.replyType,
+        draftKey: newKey,
+        isPrivate: this.isPrivate,
+      }));
+      this.attachedFiles = rebound;
+      delete this.draftAttachments[oldKey];
+      if (rebound.length > 0) {
+        this.draftAttachments[newKey] = [...rebound];
+      }
+    },
     resetRecorderAndClearAttachments() {
       // Reset audio recorder UI state
       this.resetAudioRecorderInput();
       // Reset attached files
       this.attachedFiles = [];
+      if (this.conversationIdByRoute) {
+        delete this.draftAttachments[this.getDraftKey()];
+      }
+    },
+    handleDraftEditorContextChange(
+      [conversationId, mode, entityKind, contactId],
+      [oldConversationId, oldMode, oldEntityKind, oldContactId]
+    ) {
+      const switchedChat =
+        conversationId !== oldConversationId ||
+        entityKind !== oldEntityKind ||
+        String(contactId ?? '') !== String(oldContactId ?? '');
+      if (switchedChat && this.isPromotedFrom(oldConversationId)) {
+        // The first message or call promoted the same draft. Keep its text in the editor.
+        this.discardStoredDraftOf(
+          oldConversationId,
+          oldEntityKind,
+          oldContactId
+        );
+        this.rebindAttachmentsToCurrentDraft(
+          oldConversationId,
+          oldMode,
+          oldEntityKind,
+          oldContactId
+        );
+        return;
+      }
+
+      this.saveDraftAttachments(
+        oldConversationId,
+        oldMode,
+        oldEntityKind,
+        oldContactId
+      );
+      this.setToDraft(oldConversationId, oldMode, oldEntityKind, oldContactId);
+      this.getFromDraft();
+      if (switchedChat) {
+        this.resetAudioRecorderInput(false);
+        this.hideWhatsappTemplatesModal();
+        this.hideWhatsappFlowsModal();
+        this.hideContentTemplatesModal();
+        this.syncEmailComposerCollapsedState();
+      } else if (mode !== oldMode) {
+        this.audioUploadGeneration += 1;
+      }
+      this.restoreDraftAttachments(conversationId, mode, entityKind, contactId);
+    },
+
+    syncActiveDraftContext(context = this.activeDraftContext) {
+      if (!this.$store?.dispatch) return;
+      const storeGetters = this.$store.getters;
+      if (
+        storeGetters &&
+        'draftMessages/getReplyEditorMode' in storeGetters &&
+        !('draftMessages/getActiveDraftContext' in storeGetters)
+      ) {
+        return;
+      }
+      this.$store.dispatch('draftMessages/setActiveDraftContext', context);
     },
     draftContext(
       conversationId = this.conversationIdByRoute,
-      replyType = this.replyType
+      replyType = this.replyType,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
     ) {
-      return {
+      return buildDraftContext({
         accountId: this.accountId,
         userId: this.currentUser?.id,
         conversationId,
         replyType,
-      };
+        entityKind,
+        contactId,
+      });
     },
     ownsDraftContext(context) {
-      if (!context) return false;
-      const expected = this.draftContext();
-      return Object.keys(expected).every(
-        key =>
-          expected[key] != null &&
-          String(context[key]) === String(expected[key])
-      );
+      return isOwnedDraftContext(context, this.draftContext());
     },
-    saveDraft(conversationId, replyType) {
-      if (this.isEditingMessage) return;
+    readCurrentDraft() {
+      return readOwnedDraft({
+        getRecord: this.$store.getters['draftMessages/getRecord'],
+        getMessage: this.$store.getters['draftMessages/get'],
+        chat: this.currentChat,
+        conversationId: this.conversationIdByRoute,
+        replyType: this.replyType,
+
+        entityKind: this.draftEntityKind,
+        contactId: this.currentContactId,
+        accountId: this.accountId,
+        userId: this.currentUser?.id,
+      });
+    },
+    saveDraft(
+      conversationId,
+      replyType,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
+    ) {
+      if (
+        this.isEditingMessage ||
+        conversationId == null ||
+        conversationId === ''
+      ) {
+        return;
+      }
       if (this.message || this.message === '') {
-        const key = this.getDraftKey(conversationId, replyType);
+        const key = this.getDraftKey(
+          conversationId,
+          replyType,
+          entityKind,
+          contactId
+        );
         const draftToSave = trimContent(this.message || '', this.maxLength);
         const meta = this.copilotAcceptedMeta[key];
         const requestId =
@@ -1202,7 +2468,12 @@ export default {
         this.$store.dispatch('draftMessages/set', {
           key,
           message: draftToSave,
-          context: this.draftContext(conversationId, replyType),
+          context: this.draftContext(
+            conversationId,
+            replyType,
+            entityKind,
+            contactId
+          ),
           aiIdentity,
         });
       }
@@ -1211,28 +2482,29 @@ export default {
       if (this.isEditingMessage) return;
       this.saveDraft(this.conversationIdByRoute, this.replyType);
     },
-    setToDraft(conversationId, replyType) {
-      this.saveDraft(conversationId, replyType);
+    setToDraft(
+      conversationId,
+      replyType,
+      entityKind = this.draftEntityKind,
+      contactId = this.currentContactId
+    ) {
+      this.saveDraft(conversationId, replyType, entityKind, contactId);
       this.message = '';
     },
     getFromDraft() {
       if (this.isEditingMessage || !this.conversationIdByRoute) return;
-      const key = this.getDraftKey();
-      const record = this.$store.getters['draftMessages/getRecord']?.(key) || {
-        message: this.$store.getters['draftMessages/get'](key) || '',
-      };
-      const owned = this.ownsDraftContext(record.context);
+      const { key, record, owned, message } = this.readCurrentDraft();
       this.clearCopilotAcceptedMessage();
-      if (record.context && !owned) {
+      if (record?.context && !owned) {
         this.message = '';
         return;
       }
-      this.message = this.toggleSignatureForDraft(record.message || '');
+      this.message = this.toggleSignatureForDraft(message);
       if (
         owned &&
         this.replyType === REPLY_EDITOR_MODES.REPLY &&
-        record.message &&
-        typeof record.aiIdentity?.suggestionRequestId === 'string' &&
+        message &&
+        typeof record?.aiIdentity?.suggestionRequestId === 'string' &&
         record.aiIdentity.suggestionRequestId
       ) {
         this.copilotAcceptedMeta[key] = {
@@ -1262,9 +2534,8 @@ export default {
         ? appendSignature(message, this.messageSignature, effectiveChannelType)
         : removeSignature(message, this.messageSignature, effectiveChannelType);
     },
-    removeFromDraft() {
+    removeFromDraft(key = this.getDraftKey()) {
       if (this.conversationIdByRoute) {
-        const key = this.getDraftKey();
         this.$store.dispatch('draftMessages/delete', { key });
       }
     },
@@ -1322,6 +2593,7 @@ export default {
     },
     isAValidEvent(selectedKey) {
       return (
+        !this.isEmailComposerCollapsed &&
         !this.isCommunicationCallReplyAction &&
         !this.showUserMentions &&
         !this.showMentions &&
@@ -1362,6 +2634,7 @@ export default {
         })
         .forEach(file => {
           const { name, type, size } = file;
+          this.isEmailReplyCollapsed = false;
           this.onFileUpload({ name, type, size, file });
         });
     },
@@ -1374,26 +2647,250 @@ export default {
     toggleVariablesMenu(value) {
       this.showVariablesMenu = value;
     },
+    getTemplateChannelKey(channel) {
+      if (!channel) return null;
+      if (channel.channel_key) return String(channel.channel_key);
+      if (channel.conversation_id != null) {
+        return `conversation:${channel.conversation_id}`;
+      }
+      if (channel.inbox_id != null) {
+        return `inbox:${channel.inbox_id}`;
+      }
+      return null;
+    },
+    getTemplateModalSession(kind) {
+      if (kind === 'whatsappTemplates') return this.whatsappTemplatesSession;
+      if (kind === 'whatsappFlows') return this.whatsappFlowsSession;
+      if (kind === 'contentTemplates') return this.contentTemplatesSession;
+      return null;
+    },
+    captureTemplateModalSession(kind) {
+      this.templateModalSessionSeq += 1;
+      const channel = this.activeReplyChannel;
+      return {
+        token: this.templateModalSessionSeq,
+        kind,
+        active: true,
+        chatId: this.conversationIdByRoute,
+        entityKind: this.draftEntityKind,
+        contactId: this.currentContactId ?? null,
+        inboxId: this.inboxId ?? null,
+        channelKey:
+          this.getTemplateChannelKey(channel) ??
+          (this.selectedReplyConversationId != null
+            ? String(this.selectedReplyConversationId)
+            : null),
+        conversationId: this.conversationId ?? null,
+        usesReplyChannels: Boolean(
+          this.usesReplyChannels || this.isCommunicationThreadConversation
+        ),
+      };
+    },
+    isTemplateChannelStillAvailable(session) {
+      if (!session?.active) return false;
+      if (this.isFirstSendInFlight) return false;
+      if (this.isSelectedChannelReauthorizationRequired) return false;
+
+      if (
+        String(session.chatId ?? '') !==
+          String(this.conversationIdByRoute ?? '') ||
+        session.entityKind !== this.draftEntityKind ||
+        String(session.contactId ?? '') !== String(this.currentContactId ?? '')
+      ) {
+        return false;
+      }
+
+      if (
+        session.inboxId != null &&
+        String(session.inboxId) !== String(this.inboxId ?? '')
+      ) {
+        return false;
+      }
+
+      const originatingInbox =
+        session.inboxId != null
+          ? this.$store.getters['inboxes/getInbox']?.(session.inboxId)
+          : null;
+      if (originatingInbox?.reauthorization_required) {
+        return false;
+      }
+
+      if (session.usesReplyChannels) {
+        const activeChannel = this.activeReplyChannel;
+        if (!activeChannel) return false;
+
+        if (
+          activeChannel.reauthorization_required === true ||
+          activeChannel.disabled_reason === 'reauthorization_required' ||
+          activeChannel.disabled === true
+        ) {
+          return false;
+        }
+
+        if (
+          session.inboxId != null &&
+          String(activeChannel.inbox_id ?? '') !== String(session.inboxId)
+        ) {
+          return false;
+        }
+
+        const activeChannelKey = this.getTemplateChannelKey(activeChannel);
+        if (
+          session.channelKey &&
+          activeChannelKey &&
+          String(activeChannelKey) !== String(session.channelKey)
+        ) {
+          return false;
+        }
+
+        if (
+          this.isCommunicationThreadConversation &&
+          Array.isArray(this.currentChat?.channels)
+        ) {
+          const matchingRawChannel = this.currentChat.channels.find(channel => {
+            if (!channel) return false;
+            const rawKey = this.getTemplateChannelKey(channel);
+            if (
+              session.channelKey &&
+              rawKey &&
+              String(rawKey) === String(session.channelKey)
+            ) {
+              return true;
+            }
+            if (
+              session.conversationId != null &&
+              channel.conversation_id != null &&
+              String(channel.conversation_id) === String(session.conversationId)
+            ) {
+              return true;
+            }
+            if (
+              session.conversationId == null &&
+              session.inboxId != null &&
+              channel.conversation_id == null &&
+              String(channel.inbox_id ?? '') === String(session.inboxId)
+            ) {
+              return true;
+            }
+            return false;
+          });
+          if (
+            !matchingRawChannel ||
+            matchingRawChannel.reauthorization_required === true ||
+            matchingRawChannel.disabled_reason === 'reauthorization_required' ||
+            matchingRawChannel.disabled === true
+          ) {
+            return false;
+          }
+        }
+      }
+
+      return true;
+    },
+    isTemplateModalSessionValid(session, kind) {
+      const currentSession = this.getTemplateModalSession(kind);
+      if (
+        !session ||
+        !currentSession ||
+        session.token !== currentSession.token
+      ) {
+        return false;
+      }
+      if (!this.isTemplateChannelStillAvailable(session)) return false;
+      if (kind === 'whatsappTemplates') {
+        return Boolean(this.showWhatsappTemplates);
+      }
+      if (kind === 'whatsappFlows') {
+        return Boolean(this.showWhatsappFlows);
+      }
+      if (kind === 'contentTemplates') {
+        return Boolean(this.showContentTemplates);
+      }
+      return false;
+    },
+    resolveSubmittedSessionToken(submittedSession) {
+      if (
+        typeof submittedSession === 'number' ||
+        typeof submittedSession === 'string'
+      ) {
+        return submittedSession;
+      }
+      if (submittedSession && typeof submittedSession === 'object') {
+        return submittedSession.token ?? null;
+      }
+      return null;
+    },
+    canDispatchTemplateModalSend(kind, submittedSession) {
+      const currentSession = this.getTemplateModalSession(kind);
+      const submittedToken =
+        this.resolveSubmittedSessionToken(submittedSession);
+      if (!currentSession?.active || submittedToken == null) {
+        return false;
+      }
+      if (String(submittedToken) !== String(currentSession.token)) {
+        return false;
+      }
+      return this.isTemplateModalSessionValid(currentSession, kind);
+    },
     openWhatsappTemplateModal() {
-      if (this.isFirstSendInFlight) return;
+      if (
+        this.isFirstSendInFlight ||
+        this.isSelectedChannelReauthorizationRequired ||
+        !this.showWhatsappTemplates
+      )
+        return;
+      this.whatsappTemplatesSession =
+        this.captureTemplateModalSession('whatsappTemplates');
       this.showWhatsAppTemplatesModal = true;
     },
     hideWhatsappTemplatesModal() {
       this.showWhatsAppTemplatesModal = false;
+      if (this.whatsappTemplatesSession?.active) {
+        this.whatsappTemplatesSession = {
+          ...this.whatsappTemplatesSession,
+          active: false,
+        };
+      }
     },
     openWhatsappFlowsModal() {
-      if (this.isFirstSendInFlight) return;
+      if (
+        this.isFirstSendInFlight ||
+        this.isSelectedChannelReauthorizationRequired ||
+        !this.showWhatsappFlows
+      )
+        return;
+      this.whatsappFlowsSession =
+        this.captureTemplateModalSession('whatsappFlows');
       this.showWhatsAppFlowsModal = true;
     },
     hideWhatsappFlowsModal() {
       this.showWhatsAppFlowsModal = false;
+      if (this.whatsappFlowsSession?.active) {
+        this.whatsappFlowsSession = {
+          ...this.whatsappFlowsSession,
+          active: false,
+        };
+      }
     },
     openContentTemplateModal() {
-      if (this.isFirstSendInFlight) return;
+      if (
+        this.isFirstSendInFlight ||
+        this.isSelectedChannelReauthorizationRequired ||
+        !this.showContentTemplates
+      )
+        return;
+      this.contentTemplatesSession =
+        this.captureTemplateModalSession('contentTemplates');
       this.showContentTemplatesModal = true;
     },
     hideContentTemplatesModal() {
       this.showContentTemplatesModal = false;
+      if (this.contentTemplatesSession?.active) {
+        this.contentTemplatesSession = {
+          ...this.contentTemplatesSession,
+          active: false,
+        };
+      }
     },
     async confirmOnSendReply() {
       if (this.isReplyButtonDisabled) {
@@ -1425,6 +2922,13 @@ export default {
           );
         } else {
           const messagePayload = this.getMessagePayload(this.message);
+          if (
+            messagePayload.private &&
+            !this.isDraft &&
+            !messagePayload.conversationId
+          ) {
+            return;
+          }
           this.sendMessage(
             messagePayload,
             this.message,
@@ -1438,6 +2942,7 @@ export default {
         }
 
         this.clearMessage();
+
         this.hideEmojiPicker();
       }
     },
@@ -1562,6 +3067,16 @@ export default {
           });
     },
     async onSendReply() {
+      if (
+        this.showReplyHead &&
+        this.isDefaultEditorMode &&
+        this.$refs.replyEmailHead &&
+        typeof this.$refs.replyEmailHead.validate === 'function' &&
+        !this.$refs.replyEmailHead.validate()
+      ) {
+        this.isEmailReplyCollapsed = false;
+        return;
+      }
       const undefinedVariables = getUndefinedVariablesInMessage({
         message: this.message,
         variables: this.messageVariables,
@@ -1591,7 +3106,28 @@ export default {
       copilotAcceptedMessage = '',
       copilotAcceptedMeta = null
     ) {
+      if (
+        messagePayload?.private &&
+        this.isCommunicationThreadConversation &&
+        !this.isDraft &&
+        !this.privateNoteTargetConversationId
+      )
+        return;
+      if (
+        this.hasNoThreadChannels &&
+        !(messagePayload?.private && this.privateNoteTargetConversationId)
+      )
+        return;
+
+      const sentDraftKey = this.getDraftKey();
       const payload = this.decorateMessagePayload(messagePayload);
+      if (
+        !payload.conversationId &&
+        !payload.communicationThreadId &&
+        !payload.person_contact_id
+      ) {
+        return;
+      }
       const normalizedAcceptedMessage =
         this.normalizeMessageForCopilotComparison(
           copilotAcceptedMessage,
@@ -1626,16 +3162,25 @@ export default {
           'createPendingMessageAndSend',
           payload
         );
-        if (this.isAlternativeReply && sentMessage?.communication_thread_id) {
+        if (
+          !payload.private &&
+          (this.isAlternativeReply ||
+            this.isDirectChannelSwitched ||
+            this.activeReplyChannel?.target_contact_id) &&
+          sentMessage?.communication_thread_id &&
+          String(sentMessage.communication_thread_id) !==
+            String(this.currentChat?.id)
+        ) {
           const thread = await this.$store.dispatch('getCommunicationThread', {
             conversationId: sentMessage.communication_thread_id,
+            ensureVisible: true,
           });
           if (thread)
             await this.$store.dispatch('setActiveChat', { data: thread });
         }
         emitter.emit(BUS_EVENTS.MESSAGE_SENT);
         emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, { force: true });
-        this.removeFromDraft();
+        this.removeFromDraft(sentDraftKey);
         this.sendMessageAnalyticsData(payload.private, {
           editorMessage,
           copilotAcceptedMessage,
@@ -1674,65 +3219,95 @@ export default {
         useAlert(errorMessage);
       }
     },
-    async onSendWhatsAppReply(messagePayload) {
-      if (this.isFirstSendInFlight) return;
+    async onSendWhatsAppReply(messagePayload, submittedSession) {
+      if (
+        !this.canDispatchTemplateModalSend(
+          'whatsappTemplates',
+          submittedSession
+        )
+      ) {
+        if (!this.isWhatsappTemplatesModalValid) {
+          this.hideWhatsappTemplatesModal();
+        }
+        return;
+      }
       this.sendMessage({
         conversationId: this.conversationId,
         ...messagePayload,
       });
       this.hideWhatsappTemplatesModal();
     },
-    async onSendWhatsAppFlow(messagePayload) {
-      if (this.isFirstSendInFlight) return;
+    async onSendWhatsAppFlow(messagePayload, submittedSession) {
+      if (
+        !this.canDispatchTemplateModalSend('whatsappFlows', submittedSession)
+      ) {
+        if (!this.isWhatsappFlowsModalValid) {
+          this.hideWhatsappFlowsModal();
+        }
+        return;
+      }
       this.sendMessage({
         conversationId: this.conversationId,
         ...messagePayload,
       });
       this.hideWhatsappFlowsModal();
     },
-    async onSendContentTemplateReply(messagePayload) {
-      if (this.isFirstSendInFlight) return;
+    async onSendContentTemplateReply(messagePayload, submittedSession) {
+      if (
+        !this.canDispatchTemplateModalSend('contentTemplates', submittedSession)
+      ) {
+        if (!this.isContentTemplatesModalValid) {
+          this.hideContentTemplatesModal();
+        }
+        return;
+      }
       this.sendMessage({
         conversationId: this.conversationId,
         ...messagePayload,
       });
       this.hideContentTemplatesModal();
     },
+    switchToPrivateNote() {
+      this.setReplyMode(REPLY_EDITOR_MODES.NOTE);
+    },
+
     setReplyMode(mode = REPLY_EDITOR_MODES.REPLY) {
       if (this.isEditingMessage && mode !== REPLY_EDITOR_MODES.REPLY) {
         return;
       }
 
-      // Clear attachments when switching between private note and reply modes
-      // This is to prevent from breaking the upload rules
-      if (this.attachedFiles.length > 0) this.attachedFiles = [];
-
-      const canReply = this.selectedChannelCanReply;
-      this.$store.dispatch('draftMessages/setReplyEditorMode', {
-        mode,
-      });
-      if (
-        canReply ||
-        this.isAlternativeReply ||
-        this.isUnavailableThreadReply ||
-        this.isAWhatsAppChannel ||
-        this.isDraftOfficialWhatsApp ||
-        this.isAPIInbox
-      )
-        this.replyType = mode;
       if (this.isRecordingAudio) {
         this.toggleAudioRecorder();
       }
+
+      const wasCollapsed = this.isEmailReplyCollapsed;
+      this.isEmailReplyCollapsed = false;
+      this.replyType = mode;
+
+      if (wasCollapsed) {
+        this.$nextTick(() => {
+          const pos =
+            mode === REPLY_EDITOR_MODES.REPLY && this.isSignatureEnabledForInbox
+              ? 'start'
+              : 'end';
+          this.messageEditor?.focusEditorInputField(pos);
+        });
+      }
     },
+
     clearEditorSelection() {
       this.updateEditorSelectionWith = '';
     },
     addIntoEditor(content) {
+      this.isEmailReplyCollapsed = false;
       this.updateEditorSelectionWith = content;
       this.onFocus();
     },
     executeCopilotAction(action, data) {
-      this.copilot.execute(action, data);
+      this.isEmailReplyCollapsed = false;
+      this.copilot.execute(action, data, {
+        context: this.currentCopilotComposerContext,
+      });
     },
     clearMessage() {
       this.message = '';
@@ -1750,6 +3325,9 @@ export default {
         );
       }
       this.attachedFiles = [];
+      if (this.conversationIdByRoute) {
+        delete this.draftAttachments[this.getDraftKey()];
+      }
       this.isRecordingAudio = false;
       this.resetReplyToMessage();
       this.resetAudioRecorderInput();
@@ -1758,6 +3336,40 @@ export default {
       this.ccEmails = '';
       this.bccEmails = '';
       this.toEmails = '';
+      this.emailSubject = '';
+      this.resetEmailFieldsDirty();
+    },
+    resetEmailFieldsDirty() {
+      this.emailFieldsDirty = {
+        to: false,
+        cc: false,
+        bcc: false,
+        subject: false,
+      };
+    },
+    onToEmailsUpdate(value) {
+      if (value !== this.toEmails) {
+        this.emailFieldsDirty.to = true;
+      }
+      this.toEmails = value;
+    },
+    onCcEmailsUpdate(value) {
+      if (value !== this.ccEmails) {
+        this.emailFieldsDirty.cc = true;
+      }
+      this.ccEmails = value;
+    },
+    onBccEmailsUpdate(value) {
+      if (value !== this.bccEmails) {
+        this.emailFieldsDirty.bcc = true;
+      }
+      this.bccEmails = value;
+    },
+    onEmailSubjectUpdate(value) {
+      if (value !== this.emailSubject) {
+        this.emailFieldsDirty.subject = true;
+      }
+      this.emailSubject = value;
     },
 
     toggleEmojiPicker() {
@@ -1806,7 +3418,10 @@ export default {
 
       if (this.copilot.canCancel.value) {
         this.copilot.cancelGeneration();
-      } else if (this.copilot.canAccept.value) {
+      } else if (
+        this.copilot.canAccept.value ||
+        this.copilot.showEditor.value
+      ) {
         this.copilot.dismiss();
       }
     },
@@ -1827,6 +3442,7 @@ export default {
       this.recordingAudioDurationText = duration;
     },
     onFinishRecorder(file) {
+      this.audioUploadGeneration += 1;
       this.recordingAudioState = 'stopped';
       this.hasRecordedAudio = true;
       // Added a new key isRecordedAudio to the file to find it's and recorded audio
@@ -1851,30 +3467,114 @@ export default {
         isPrivate,
       });
     },
-    attachFile({ blob, file }) {
+    attachFile({ blob, file, uploadContext } = {}) {
+      const context = uploadContext || this.captureAttachmentUploadContext();
+      const isRecordedAudio = Boolean(file?.isRecordedAudio);
+      const isAudioUploadStillValid = () =>
+        !this.isUnmounted &&
+        !this.isEditingMessage &&
+        context.audioUploadGeneration === this.audioUploadGeneration &&
+        context.draftKey === this.getDraftKey() &&
+        context.entityKind === this.draftEntityKind &&
+        String(context.contactId ?? '') ===
+          String(this.currentContactId ?? '') &&
+        String(context.conversationId) === String(this.conversationIdByRoute) &&
+        Boolean(context.isPrivate) === Boolean(this.isPrivate);
+
+      if (isRecordedAudio && !isAudioUploadStillValid()) {
+        return;
+      }
+
       const reader = new FileReader();
-      reader.readAsDataURL(file.file);
-      reader.onloadend = () => {
-        this.attachedFiles.push({
-          currentChatId: this.currentChat.id,
+      let readerFailedOrAborted = false;
+      let readerHandled = false;
+
+      const handleReaderFailure = () => {
+        readerFailedOrAborted = true;
+        if (
+          isRecordedAudio &&
+          context.audioUploadGeneration === this.audioUploadGeneration
+        ) {
+          this.hasRecordedAudio = false;
+        }
+      };
+
+      const handleReaderLoad = () => {
+        if (
+          readerHandled ||
+          readerFailedOrAborted ||
+          this.isUnmounted ||
+          reader.error ||
+          reader.result == null
+        ) {
+          return;
+        }
+        readerHandled = true;
+
+        const attachment = {
+          currentChatId: context.conversationId,
+          replyType: context.replyType,
+          draftKey: context.draftKey,
           resource: blob || file,
-          isPrivate: this.isPrivate,
+          isPrivate: Boolean(context.isPrivate),
           thumb: reader.result,
           blobSignedId: blob ? blob.signed_id : undefined,
-          isRecordedAudio: file?.isRecordedAudio || false,
-        });
+          isRecordedAudio,
+        };
+        const targetDraftKey = context.draftKey;
+        const isSameActiveDraft =
+          !this.isEditingMessage &&
+          targetDraftKey === this.getDraftKey() &&
+          context.entityKind === this.draftEntityKind &&
+          String(context.contactId ?? '') ===
+            String(this.currentContactId ?? '') &&
+          String(context.conversationId) ===
+            String(this.conversationIdByRoute) &&
+          Boolean(context.isPrivate) === Boolean(this.isPrivate);
+
+        if (isRecordedAudio) {
+          if (!isAudioUploadStillValid()) {
+            return;
+          }
+          this.attachedFiles.push(attachment);
+          if (targetDraftKey) {
+            this.draftAttachments[targetDraftKey] = [...this.attachedFiles];
+          }
+          return;
+        }
+
+        if (isSameActiveDraft) {
+          this.attachedFiles.push(attachment);
+          if (targetDraftKey) {
+            this.draftAttachments[targetDraftKey] = [...this.attachedFiles];
+          }
+        } else if (targetDraftKey) {
+          const existing = this.draftAttachments[targetDraftKey] || [];
+          this.draftAttachments[targetDraftKey] = [...existing, attachment];
+        }
       };
+
+      reader.onerror = handleReaderFailure;
+      reader.onabort = handleReaderFailure;
+      reader.onload = handleReaderLoad;
+      reader.onloadend = () => {
+        if (isRecordedAudio) return;
+        handleReaderLoad();
+      };
+      reader.readAsDataURL(file.file);
     },
     removeAttachment(attachments) {
       this.attachedFiles = attachments;
+      this.saveDraftAttachments();
     },
     setReplyToInPayload(payload) {
-      if (this.inReplyTo?.id) {
+      const targetReplyId = this.inReplyTo?.id;
+      if (targetReplyId) {
         return {
           ...payload,
           contentAttributes: {
             ...payload.contentAttributes,
-            in_reply_to: this.inReplyTo.id,
+            in_reply_to: targetReplyId,
           },
         };
       }
@@ -1901,11 +3601,22 @@ export default {
     getMultipleMessagesPayload(message) {
       const multipleMessagePayload = [];
       const hasMessage = !!trimContent(message || '');
+      const eligibleAttachments = filterEligibleAttachments(
+        this.attachedFiles,
+        {
+          isPrivate: false,
+          conversationId: this.conversationIdByRoute,
+          draftKey: this.getDraftKey?.(
+            this.conversationIdByRoute,
+            REPLY_EDITOR_MODES.REPLY
+          ),
+        }
+      );
 
-      if (this.attachedFiles && this.attachedFiles.length) {
+      if (eligibleAttachments.length) {
         let caption =
           this.isAnInstagramChannel || this.isATiktokChannel ? '' : message;
-        this.attachedFiles.forEach(attachment => {
+        eligibleAttachments.forEach(attachment => {
           const attachedFile = this.globalConfig.directUploadsEnabled
             ? attachment.blobSignedId
             : attachment.resource.file;
@@ -1927,8 +3638,7 @@ export default {
         });
       }
 
-      const hasNoAttachments =
-        !this.attachedFiles || !this.attachedFiles.length;
+      const hasNoAttachments = !eligibleAttachments.length;
       // For Instagram and TikTok, text must always be sent as a separate message (no captions on attachments).
       // For WhatsApp, we only need a text message if there are no attachments.
       if (
@@ -1953,19 +3663,36 @@ export default {
     },
     getMessagePayload(message) {
       const messageWithQuote = this.getMessageWithQuotedEmailText(message);
+      const targetConversationId =
+        this.isPrivate &&
+        !this.isCommunicationThreadConversation &&
+        !this.isDraft
+          ? (this.currentChat?.id ?? null)
+          : this.conversationId;
+      const eligibleAttachments = filterEligibleAttachments(
+        this.attachedFiles,
+        {
+          isPrivate: Boolean(this.isPrivate),
+          conversationId: this.conversationIdByRoute,
+          draftKey: this.getDraftKey?.(),
+        }
+      );
 
       let messagePayload = {
-        conversationId: this.conversationId,
+        conversationId: targetConversationId,
         message: messageWithQuote,
         private: this.isPrivate,
         sender: this.sender,
       };
       messagePayload = this.setReplyToInPayload(messagePayload);
-      messagePayload = this.setVoiceNoteInPayload(messagePayload);
+      messagePayload = this.setVoiceNoteInPayload(
+        messagePayload,
+        eligibleAttachments
+      );
 
-      if (this.attachedFiles && this.attachedFiles.length) {
+      if (eligibleAttachments.length) {
         messagePayload.files = [];
-        this.attachedFiles.forEach(attachment => {
+        eligibleAttachments.forEach(attachment => {
           if (this.globalConfig.directUploadsEnabled) {
             messagePayload.files.push(attachment.blobSignedId);
           } else {
@@ -1985,6 +3712,15 @@ export default {
       if (this.toEmails && !this.isOnPrivateNote) {
         messagePayload.toEmails = this.toEmails;
       }
+
+      if (
+        this.isAnEmailChannel &&
+        !this.isOnPrivateNote &&
+        this.emailFieldsDirty.subject &&
+        this.emailSubject.trim()
+      ) {
+        messagePayload.mailSubject = this.emailSubject.trim();
+      }
       return messagePayload;
     },
     setCcEmails(value) {
@@ -1998,16 +3734,67 @@ export default {
       const { email: inboxEmail, forward_to_email: forwardToEmail } =
         this.inbox;
 
+      const targetEmail = this.inReplyTo?.id ? this.inReplyTo : this.lastEmail;
       const { cc, bcc, to } = getRecipients(
-        this.lastEmail,
+        targetEmail,
         conversationContact,
         inboxEmail,
         forwardToEmail
       );
 
-      this.toEmails = to.join(', ');
-      this.ccEmails = cc.join(', ');
-      this.bccEmails = bcc.join(', ');
+      if (!this.emailFieldsDirty.to) {
+        this.toEmails = to.join(', ');
+      }
+      if (!this.emailFieldsDirty.cc) {
+        this.ccEmails = cc.join(', ');
+      }
+      if (!this.emailFieldsDirty.bcc) {
+        this.bccEmails = bcc.join(', ');
+      }
+      if (!this.emailFieldsDirty.subject) {
+        this.emailSubject = this.resolveDefaultEmailSubject();
+      }
+    },
+    resolveDefaultEmailSubject() {
+      const targetEmail = this.inReplyTo?.id ? this.inReplyTo : this.lastEmail;
+      const subject =
+        targetEmail?.content_attributes?.email?.subject ||
+        this.currentChat?.additional_attributes?.mail_subject ||
+        '';
+      const trimmed = typeof subject === 'string' ? subject.trim() : '';
+      return this.inReplyTo?.id && trimmed && !/^re:\s*/i.test(trimmed)
+        ? `Re: ${trimmed}`
+        : trimmed;
+    },
+    syncEmailComposerCollapsedState() {
+      if (!this.canCollapseEmailComposer) {
+        this.isEmailReplyCollapsed = false;
+        return;
+      }
+      this.isEmailReplyCollapsed = !this.hasUnsentEmailDraft;
+    },
+    collapseEmailReplyComposer() {
+      if (!this.canCollapseEmailComposer) return;
+      this.saveDraft(this.conversationIdByRoute, this.replyType);
+      this.isEmailReplyCollapsed = true;
+    },
+    expandEmailReplyComposer({ focus = true } = {}) {
+      this.isEmailReplyCollapsed = false;
+      if (focus) {
+        this.$nextTick(() => {
+          if (this.$refs.replyEmailHead)
+            this.$refs.replyEmailHead.isExpanded = true;
+          const pos = this.isSignatureEnabledForInbox ? 'start' : 'end';
+          this.messageEditor?.focusEditorInputField(pos);
+        });
+      }
+    },
+    openPrivateNoteFromCollapsed() {
+      this.isEmailReplyCollapsed = false;
+      this.setReplyMode(REPLY_EDITOR_MODES.NOTE);
+      this.$nextTick(() => {
+        this.messageEditor?.focusEditorInputField('end');
+      });
     },
     fetchAndSetReplyTo() {
       const replyStorageKey = LOCAL_STORAGE_KEYS.MESSAGE_REPLY_TO;
@@ -2022,6 +3809,7 @@ export default {
         }
         return false;
       });
+      if (this.isAnEmailChannel) this.setCCAndToEmailsFromLastChat();
     },
     onReplyToMessage() {
       if (this.isEditingMessage) {
@@ -2030,7 +3818,10 @@ export default {
 
       this.fetchAndSetReplyTo();
       if (this.inReplyTo) {
+        this.isEmailReplyCollapsed = false;
         this.$nextTick(() => {
+          if (this.$refs.replyEmailHead)
+            this.$refs.replyEmailHead.isExpanded = true;
           const pos = this.isSignatureEnabledForInbox ? 'start' : 'end';
           this.messageEditor?.focusEditorInputField(pos);
         });
@@ -2048,12 +3839,14 @@ export default {
       }
 
       const startEditing = () => {
+        this.isEmailReplyCollapsed = false;
         this.saveDraft(this.conversationIdByRoute, this.replyType);
+        this.saveDraftAttachments(this.conversationIdByRoute, this.replyType);
         if (this.inReplyTo?.id) {
           this.resetReplyToMessage();
         }
 
-        this.resetAudioRecorderInput();
+        this.resetAudioRecorderInput(false);
         this.hideEmojiPicker();
         this.clearCopilotAcceptedMessage();
         this.attachedFiles = [];
@@ -2076,6 +3869,7 @@ export default {
     finishEditingMessage() {
       this.editingMessage = null;
       this.getFromDraft();
+      this.restoreDraftAttachments();
       this.hideEmojiPicker();
       this.$emit('update:popOutReplyBox', false);
     },
@@ -2092,23 +3886,41 @@ export default {
       // When new conversation modal is open
       this.newConversationModalActive = isActive;
     },
-    resetAudioRecorderInput() {
+    resetAudioRecorderInput(clearRecordedAttachments = true) {
+      this.audioUploadGeneration += 1;
       this.recordingAudioDurationText = '00:00';
       this.isRecordingAudio = false;
       this.recordingAudioState = '';
       this.hasRecordedAudio = false;
-      // Only clear the recorded audio when we click toggle button.
-      this.attachedFiles = this.attachedFiles.filter(
-        file => !file?.isRecordedAudio
-      );
+      if (clearRecordedAttachments) {
+        // Only clear the recorded audio when we click toggle button.
+        this.attachedFiles = this.attachedFiles.filter(
+          file => !file?.isRecordedAudio
+        );
+        this.saveDraftAttachments();
+      }
     },
     toggleEditorSize() {
       this.$emit('toggleEditorSize');
       this.$nextTick(() => this.messageEditor?.focusEditorInputField());
     },
     onSubmitCopilotReply() {
-      if (!this.copilot.canAccept.value) return;
-      const acceptedMessage = this.copilot.accept();
+      if (!this.copilot.canAccept.value || this.copilot.suggestionStale?.value)
+        return;
+      const currentContext = this.currentCopilotComposerContext;
+      if (
+        this.copilot.trackedComposerContext?.value &&
+        !isMatchingCopilotContext(
+          this.copilot.trackedComposerContext.value,
+          currentContext
+        )
+      ) {
+        this.copilot.detach();
+        return;
+      }
+      const acceptedMessage = this.copilot.accept(currentContext);
+      if (acceptedMessage == null) return;
+      this.isEmailReplyCollapsed = false;
       const acceptedMeta = this.copilot.lastAcceptedMeta?.value || null;
       this.message = acceptedMessage;
       this.setCopilotAcceptedMessage(
@@ -2123,15 +3935,9 @@ export default {
 </script>
 
 <template>
-  <ReplyBoxBanner :message="message" :is-on-private-note="isOnPrivateNote" />
-  <Banner
-    v-if="blockedReplyReason"
-    color-scheme="alert"
-    class="mx-2 mb-2 rounded-lg"
-    :banner-message="blockedReplyMessage"
-    :has-action-button="blockedReplyReason === 'no_channel'"
-    :action-button-label="$t('EDIT_CONTACT.BUTTON_LABEL')"
-    @primary-action="showContactEditModal = true"
+  <ReplyBoxBanner
+    :message="isEmailComposerMode ? emailCollapsedPreview : message"
+    :is-on-private-note="isOnPrivateNote"
   />
   <CopilotSuggestionNotice
     v-if="showSuggestionNotice"
@@ -2141,262 +3947,374 @@ export default {
     @retry="copilot.retrySuggestion"
   />
   <div ref="replyEditor" class="reply-box" :class="replyBoxClass">
-    <ReplyTopPanel
-      :mode="replyType"
-      :conversation-id="conversationId"
-      :is-reply-restricted="isReplyRestricted"
-      :disabled="
-        (copilot.isActive.value && copilot.isButtonDisabled.value) ||
-        showAudioRecorderEditor
-      "
-      :is-editor-disabled="isEditorDisabled"
-      :show-copilot-actions="!isDraft"
-      :is-message-length-reaching-threshold="isMessageLengthReachingThreshold"
-      :characters-remaining="charactersRemaining"
-      :editor-content="message"
-      @set-reply-mode="setReplyMode"
-      @toggle-editor-size="toggleEditorSize"
-      @toggle-copilot="copilot.toggleEditor"
-      @execute-copilot-action="executeCopilotAction"
-    />
-    <Transition
-      mode="out-in"
-      enter-active-class="transition-all duration-300 ease-out"
-      enter-from-class="opacity-0 translate-y-2 scale-[0.98]"
-      enter-to-class="opacity-100 translate-y-0 scale-100"
-      leave-active-class="transition-all duration-200 ease-in"
-      leave-from-class="opacity-100 translate-y-0 scale-100"
-      leave-to-class="opacity-0 translate-y-2 scale-[0.98]"
+    <div
+      v-if="isEmailComposerCollapsed"
+      class="flex items-center justify-between gap-2 px-3 py-2"
+      data-test-id="email-reply-collapsed-bar"
     >
-      <div :key="copilot.editorTransitionKey.value" class="reply-box__top">
-        <div
-          v-if="isEditingMessage"
-          class="mb-2 flex items-center justify-between rounded-lg bg-n-alpha-2 px-3 py-2 text-sm text-n-slate-12"
+      <NextButton
+        type="button"
+        variant="ghost"
+        color="slate"
+        size="sm"
+        justify="start"
+        icon="i-lucide-reply"
+        class="min-w-0 flex-1 text-left font-normal text-n-slate-11"
+        data-test-id="email-reply-expand-trigger"
+        @click="expandEmailReplyComposer()"
+      >
+        <span
+          v-if="emailCollapsedPreview"
+          class="min-w-0 truncate text-n-slate-12"
+          data-test-id="email-reply-collapsed-draft"
         >
-          <span>{{ $t('CONVERSATION.EDITING_MESSAGE') }}</span>
-          <button
-            type="button"
-            class="text-xs font-medium text-n-slate-11 hover:text-n-slate-12"
-            @click="cancelEditMessage"
-          >
-            {{ $t('CONVERSATION.CANCEL_EDIT_MESSAGE') }}
-          </button>
-        </div>
-        <ReplyToMessage
-          v-if="shouldShowReplyToMessage && !isEditingMessage"
-          :message="inReplyTo"
-          @dismiss="resetReplyToMessage"
+          <span class="font-medium text-n-slate-11">
+            {{ $t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.DRAFT_PREFIX') }}
+          </span>
+          {{ emailCollapsedPreview }}
+        </span>
+        <span v-else class="min-w-0 truncate">
+          {{ $t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.COLLAPSED_PLACEHOLDER') }}
+        </span>
+      </NextButton>
+      <div class="flex shrink-0 items-center gap-1">
+        <NextButton
+          type="button"
+          variant="ghost"
+          color="slate"
+          size="sm"
+          icon="i-lucide-lock"
+          :label="$t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.PRIVATE_NOTE_SHORT')"
+          class="shrink-0 text-n-slate-11"
+          data-test-id="email-reply-collapsed-note-button"
+          @click="openPrivateNoteFromCollapsed"
         />
-        <EmojiInput
-          v-if="showEmojiPicker"
-          v-on-clickaway="hideEmojiPicker"
-          :class="{
-            'emoji-dialog--expanded': isOnExpandedLayout,
-          }"
-          :on-click="addIntoEditor"
-        />
-        <ReplyEmailHead
-          v-if="showReplyHead && isDefaultEditorMode"
-          v-model:cc-emails="ccEmails"
-          v-model:bcc-emails="bccEmails"
-          v-model:to-emails="toEmails"
-        />
-        <AudioRecorder
-          v-if="showAudioRecorderEditor"
-          ref="audioRecorderInput"
-          :audio-record-format="audioRecordFormat"
-          @recorder-progress-changed="onRecordProgressChanged"
-          @finish-record="onFinishRecorder"
-          @play="recordingAudioState = 'playing'"
-          @pause="recordingAudioState = 'paused'"
-        />
-        <CopilotEditorSection
-          v-if="
-            (copilot.isActive.value || copilot.visibleActions.value.length) &&
-            !showAudioRecorderEditor
-          "
-          :show-copilot-editor="copilot.showEditor.value"
-          :is-generating-content="copilot.isGenerating.value"
-          :generated-content="copilot.generatedContent.value"
-          :suggestion-meta="copilot.suggestionMeta.value"
-          :live-progress="copilot.liveProgress.value"
-          :streaming-text="copilot.streamingText.value"
-          :pending-actions="copilot.pendingActions.value"
-          :action-loading-by-id="copilot.actionLoadingById.value"
-          :stale="copilot.suggestionStale.value"
-          :engine="copilot.suggestionEngine.value"
-          :is-queued="copilot.isQueued.value"
-          :actions-only="copilot.isActionsOnly.value"
-          @focus="onFocus"
-          @blur="onBlur"
-          @content-ready="copilot.setContentReady"
-          @approve-action="copilot.approveAction"
-          @reject-action="copilot.rejectAction"
-          @close-action="copilot.closeAction"
-        />
-        <!-- Closed WhatsApp window: one calm line instead of an empty editor -->
-        <div
-          v-if="
-            isWhatsappTemplateOnly &&
-            !isCopilotPanelOpen &&
-            !showAudioRecorderEditor
-          "
-          class="flex items-start gap-2 py-3 text-sm text-n-slate-11"
-          data-test-id="whatsapp-template-only-notice"
-        >
-          <span
-            class="i-lucide-clock-3 mt-0.5 size-4 flex-shrink-0"
-            aria-hidden="true"
-          />
-          <p class="mb-0">
-            {{ $t('CONVERSATION.FOOTER.WHATSAPP_TEMPLATE_ONLY') }}
-          </p>
-        </div>
-        <WootMessageEditor
-          v-else-if="!isCopilotPanelOpen && !showAudioRecorderEditor"
-          ref="messageEditor"
-          v-model="message"
-          :conversation-id="conversationId"
-          :editor-id="editorStateId"
-          :focus-on-mount="false"
-          class="input popover-prosemirror-menu"
-          compact
-          :is-private="isOnPrivateNote"
-          :placeholder="messagePlaceHolder"
-          :update-selection-with="updateEditorSelectionWith"
-          :min-height="4"
-          :disabled="isEditorDisabled"
-          enable-copilot-menu
-          enable-variables
-          :variables="messageVariables"
-          :signature="messageSignature"
-          :allow-signature="isAnEmailChannel"
-          :channel-type="channelType"
-          :medium="inbox.medium"
-          @typing-off="onTypingOff"
-          @typing-on="onTypingOn"
-          @focus="onFocus"
-          @blur="onBlur"
-          @toggle-user-mention="toggleUserMention"
-          @toggle-canned-menu="toggleCannedMenu"
-          @toggle-variables-menu="toggleVariablesMenu"
-          @clear-selection="clearEditorSelection"
-          @execute-copilot-action="executeCopilotAction"
-        />
-
-        <QuotedEmailPreview
-          v-if="shouldShowQuotedPreview && isDefaultEditorMode"
-          :quoted-email-text="quotedEmailText"
-          :preview-text="quotedEmailPreviewText"
-          class="mb-2"
-          @toggle="toggleQuotedReply"
-        />
-
-        <div
-          v-if="hasAttachments && isDefaultEditorMode"
-          class="bg-transparent py-0 mb-2"
-          @paste="onPaste"
-        >
-          <AttachmentPreview
-            class="mt-2"
-            :attachments="attachedFiles"
-            @remove-attachment="removeAttachment"
-          />
-        </div>
-        <MessageSignatureMissingAlert
-          v-if="
-            isSignatureEnabledForInbox &&
-            !isSignatureAvailable &&
-            isDefaultEditorMode
-          "
-          class="mb-2"
+        <NextButton
+          type="button"
+          variant="ghost"
+          color="slate"
+          size="sm"
+          icon="i-lucide-chevron-up"
+          class="shrink-0 text-n-slate-11"
+          :aria-label="$t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.EXPAND')"
+          :title="$t('CONVERSATION.REPLYBOX.EMAIL_COMPOSER.EXPAND')"
+          data-test-id="email-reply-expand-button"
+          @click="expandEmailReplyComposer()"
         />
       </div>
-    </Transition>
-
-    <Transition
-      mode="out-in"
-      enter-active-class="transition-all duration-300 ease-out"
-      enter-from-class="opacity-0 translate-y-2 scale-[0.98]"
-      enter-to-class="opacity-100 translate-y-0 scale-100"
-      leave-active-class="transition-all duration-200 ease-in"
-      leave-from-class="opacity-100 translate-y-0 scale-100"
-      leave-to-class="opacity-0 translate-y-2 scale-[0.98]"
-    >
-      <CopilotReplyBottomPanel
-        v-if="isCopilotPanelOpen"
-        key="copilot-bottom-panel"
-        :is-generating-content="copilot.isButtonDisabled.value"
-        :is-generating="copilot.isGenerating.value"
-        :actions-only="copilot.isActionsOnly.value"
-        :can-cancel="
-          copilot.isActionsOnly.value
-            ? copilot.openActions.value.length > 0
-            : copilot.canCancel.value
+    </div>
+    <div v-show="!isEmailComposerCollapsed" data-test-id="reply-box-body">
+      <ReplyTopPanel
+        :mode="replyType"
+        :conversation-id="copilotConversationId"
+        :disabled="
+          (copilot.isActive.value &&
+            (copilot.isGenerating.value || !copilot.isContentReady.value)) ||
+          showAudioRecorderEditor
         "
-        @submit="onSubmitCopilotReply"
-        @cancel="copilot.cancelGeneration"
-        @reject="copilot.dismiss"
-      />
-      <ReplyBottomPanel
-        v-else
-        key="reply-bottom-panel"
-        :conversation-id="conversationId"
-        :enable-multiple-file-upload="enableMultipleFileUpload"
-        :enable-whats-app-templates="showWhatsappTemplates && !isEditingMessage"
-        :enable-whats-app-flows="showWhatsappFlows && !isEditingMessage"
-        :enable-content-templates="showContentTemplates && !isEditingMessage"
-        :inbox="inbox"
-        :is-on-private-note="isOnPrivateNote"
-        :is-recording-audio="isRecordingAudio"
-        :is-send-disabled="isReplyButtonDisabled"
-        :is-note="isPrivate"
         :is-editor-disabled="isEditorDisabled"
-        :is-template-only="isWhatsappTemplateOnly"
-        :on-file-upload="onFileUpload"
-        :on-send="onSendReply"
-        :contact-id="voiceCallContactId"
-        :contact-phone="voiceCallPhone"
-        :conversation-type="conversationType"
-        :recording-audio-duration-text="recordingAudioDurationText"
-        :recording-audio-state="recordingAudioState"
-        :send-button-text="replyButtonLabel"
-        :show-communication-channel-selector="showCommunicationChannelSelector"
-        :is-communication-thread="usesReplyChannels"
-        :communication-channels="communicationChannels"
-        :active-reply-channel="activeReplyChannel"
-        :direct-reply-action="selectedDirectReplyAction"
-        :show-audio-recorder="showAudioRecorder"
-        :show-emoji-picker="showEmojiPicker"
-        :show-file-upload="showFileUpload"
-        :show-quoted-reply-toggle="shouldShowQuotedReplyToggle"
-        :quoted-reply-enabled="quotedReplyPreference"
-        :clear-audio-recorder="resetAudioRecorderInput"
-        :toggle-audio-recorder-play-pause="toggleAudioRecorderPlayPause"
-        :toggle-audio-recorder="toggleAudioRecorder"
-        :toggle-emoji-picker="toggleEmojiPicker"
-        :message="message"
-        :new-conversation-modal-active="newConversationModalActive"
-        @call-initiated="onCallInitiated"
-        @select-whatsapp-template="openWhatsappTemplateModal"
-        @select-whatsapp-flow="openWhatsappFlowsModal"
-        @select-content-template="openContentTemplateModal"
-        @toggle-quoted-reply="toggleQuotedReply"
-        @select-reply-channel="selectReplyChannel"
-        @select-direct-reply-action="selectDirectReplyAction"
+        :show-copilot-actions="!isDraft"
+        :show-collapse-button="canCollapseEmailComposer"
+        :is-message-length-reaching-threshold="isMessageLengthReachingThreshold"
+        :characters-remaining="charactersRemaining"
+        :editor-content="message"
+        @set-reply-mode="setReplyMode"
+        @toggle-editor-size="toggleEditorSize"
+        @toggle-copilot="copilot.toggleEditor"
+        @execute-copilot-action="executeCopilotAction"
+        @collapse-composer="collapseEmailReplyComposer"
       />
-    </Transition>
+      <Transition
+        mode="out-in"
+        enter-active-class="transition-all duration-300 ease-out"
+        enter-from-class="opacity-0 translate-y-2 scale-[0.98]"
+        enter-to-class="opacity-100 translate-y-0 scale-100"
+        leave-active-class="transition-all duration-200 ease-in"
+        leave-from-class="opacity-100 translate-y-0 scale-100"
+        leave-to-class="opacity-0 translate-y-2 scale-[0.98]"
+      >
+        <div :key="copilot.editorTransitionKey.value" class="reply-box__top">
+          <div
+            v-if="isEditingMessage"
+            class="mb-2 flex items-center justify-between rounded-lg bg-n-alpha-2 px-3 py-2 text-sm text-n-slate-12"
+          >
+            <span>{{ $t('CONVERSATION.EDITING_MESSAGE') }}</span>
+            <button
+              type="button"
+              class="text-xs font-medium text-n-slate-11 hover:text-n-slate-12"
+              @click="cancelEditMessage"
+            >
+              {{ $t('CONVERSATION.CANCEL_EDIT_MESSAGE') }}
+            </button>
+          </div>
+
+          <ReplyToMessage
+            v-if="shouldShowReplyToMessage && !isEditingMessage"
+            :message="inReplyTo"
+            :email="isAnEmailChannel"
+            @dismiss="resetReplyToMessage"
+          />
+          <EmojiInput
+            v-if="showEmojiPicker"
+            v-on-clickaway="hideEmojiPicker"
+            :class="{
+              'emoji-dialog--expanded': isOnExpandedLayout,
+            }"
+            :on-click="addIntoEditor"
+          />
+          <ReplyEmailHead
+            v-if="showReplyHead && isDefaultEditorMode"
+            ref="replyEmailHead"
+            :cc-emails="ccEmails"
+            :bcc-emails="bccEmails"
+            :to-emails="toEmails"
+            :subject="emailSubject"
+            :conversation-id="conversationId"
+            @update:cc-emails="onCcEmailsUpdate"
+            @update:bcc-emails="onBccEmailsUpdate"
+            @update:to-emails="onToEmailsUpdate"
+            @update:subject="onEmailSubjectUpdate"
+          />
+          <AudioRecorder
+            v-if="showAudioRecorderEditor"
+            ref="audioRecorderInput"
+            :audio-record-format="audioRecordFormat"
+            @recorder-progress-changed="onRecordProgressChanged"
+            @finish-record="onFinishRecorder"
+            @play="recordingAudioState = 'playing'"
+            @pause="recordingAudioState = 'paused'"
+          />
+          <CopilotEditorSection
+            v-if="
+              (copilot.isActive.value || copilot.visibleActions.value.length) &&
+              !showAudioRecorderEditor
+            "
+            :show-copilot-editor="copilot.showEditor.value"
+            :is-generating-content="copilot.isGenerating.value"
+            :generated-content="copilot.generatedContent.value"
+            :suggestion-meta="copilot.suggestionMeta.value"
+            :live-progress="copilot.liveProgress.value"
+            :streaming-text="copilot.streamingText.value"
+            :pending-actions="copilot.pendingActions.value"
+            :action-loading-by-id="copilot.actionLoadingById.value"
+            :stale="copilot.suggestionStale.value"
+            :engine="copilot.suggestionEngine.value"
+            :is-queued="copilot.isQueued.value"
+            :actions-only="copilot.isActionsOnly.value"
+            @focus="onFocus"
+            @blur="onBlur"
+            @content-ready="copilot.setContentReady"
+            @approve-action="copilot.approveAction"
+            @reject-action="copilot.rejectAction"
+            @close-action="copilot.closeAction"
+          />
+          <!-- Layer 1: unified calm 1-line state inside composer on Reply tab -->
+          <div
+            v-if="
+              composerUnavailableState &&
+              !isCopilotPanelOpen &&
+              !showAudioRecorderEditor
+            "
+            class="flex items-start gap-2 py-3 text-sm"
+            :class="
+              composerUnavailableState.tone === 'danger'
+                ? 'text-n-ruby-11'
+                : 'text-n-slate-11'
+            "
+            data-testid="composer-unavailable-state"
+            :data-state-type="composerUnavailableState.type"
+            :data-test-id="
+              composerUnavailableState.type === 'whatsapp_template'
+                ? 'whatsapp-template-only-notice'
+                : undefined
+            "
+          >
+            <span
+              :class="[
+                composerUnavailableState.icon,
+                composerUnavailableState.tone === 'danger'
+                  ? 'text-n-ruby-11'
+                  : 'text-n-slate-10',
+              ]"
+              class="mt-0.5 size-4 flex-shrink-0"
+              aria-hidden="true"
+            />
+            <p class="mb-0 min-w-0 leading-snug">
+              {{ composerUnavailableState.message }}
+              <a
+                v-if="
+                  composerUnavailableState.linkUrl &&
+                  composerUnavailableState.linkText
+                "
+                :href="composerUnavailableState.linkUrl"
+                rel="noopener noreferrer nofollow"
+                target="_blank"
+                class="ml-1 underline text-n-slate-11 hover:text-n-slate-12"
+              >
+                {{ composerUnavailableState.linkText }}
+              </a>
+            </p>
+          </div>
+          <WootMessageEditor
+            v-else-if="!isCopilotPanelOpen && !showAudioRecorderEditor"
+            ref="messageEditor"
+            v-model="message"
+            :conversation-id="conversationId"
+            :copilot-conversation-id="copilotConversationId"
+            :editor-id="editorStateId"
+            :focus-on-mount="false"
+            class="input popover-prosemirror-menu"
+            :class="{ 'email-auto-grow-editor': isEmailComposerMode }"
+            compact
+            :is-private="isPrivate"
+            :placeholder="messagePlaceHolder"
+            :update-selection-with="updateEditorSelectionWith"
+            :min-height="4"
+            :disabled="isEditorDisabled"
+            enable-copilot-menu
+            enable-variables
+            :variables="messageVariables"
+            :signature="messageSignature"
+            :allow-signature="isAnEmailChannel"
+            :channel-type="channelType"
+            :medium="inbox.medium"
+            @typing-off="onTypingOff"
+            @typing-on="onTypingOn"
+            @focus="onFocus"
+            @blur="onBlur"
+            @toggle-user-mention="toggleUserMention"
+            @toggle-canned-menu="toggleCannedMenu"
+            @toggle-variables-menu="toggleVariablesMenu"
+            @clear-selection="clearEditorSelection"
+            @execute-copilot-action="executeCopilotAction"
+          />
+
+          <QuotedEmailPreview
+            v-if="shouldShowQuotedPreview && isDefaultEditorMode"
+            :quoted-email-text="quotedEmailText"
+            :preview-text="quotedEmailPreviewText"
+            class="mb-2"
+            @toggle="toggleQuotedReply"
+          />
+
+          <div
+            v-if="hasAttachments && isDefaultEditorMode"
+            class="bg-transparent py-0 mb-2"
+            @paste="onPaste"
+          >
+            <AttachmentPreview
+              class="mt-2"
+              :attachments="attachedFiles"
+              @remove-attachment="removeAttachment"
+            />
+          </div>
+          <MessageSignatureMissingAlert
+            v-if="
+              isSignatureEnabledForInbox &&
+              !isSignatureAvailable &&
+              isDefaultEditorMode
+            "
+            class="mb-2"
+          />
+        </div>
+      </Transition>
+
+      <Transition
+        mode="out-in"
+        enter-active-class="transition-all duration-300 ease-out"
+        enter-from-class="opacity-0 translate-y-2 scale-[0.98]"
+        enter-to-class="opacity-100 translate-y-0 scale-100"
+        leave-active-class="transition-all duration-200 ease-in"
+        leave-from-class="opacity-100 translate-y-0 scale-100"
+        leave-to-class="opacity-0 translate-y-2 scale-[0.98]"
+      >
+        <CopilotReplyBottomPanel
+          v-if="isCopilotPanelOpen"
+          key="copilot-bottom-panel"
+          :is-generating-content="copilot.isButtonDisabled.value"
+          :is-generating="copilot.isGenerating.value"
+          :actions-only="copilot.isActionsOnly.value"
+          :can-cancel="
+            copilot.isActionsOnly.value
+              ? copilot.openActions.value.length > 0
+              : copilot.canCancel.value
+          "
+          @submit="onSubmitCopilotReply"
+          @cancel="copilot.cancelGeneration"
+          @reject="copilot.dismiss"
+        />
+        <ReplyBottomPanel
+          v-else
+          key="reply-bottom-panel"
+          :conversation-id="conversationId"
+          :enable-multiple-file-upload="enableMultipleFileUpload"
+          :enable-whats-app-templates="
+            showWhatsappTemplates && !isEditingMessage
+          "
+          :enable-whats-app-flows="showWhatsappFlows && !isEditingMessage"
+          :enable-content-templates="showContentTemplates && !isEditingMessage"
+          :inbox="inbox"
+          :is-on-private-note="isOnPrivateNote"
+          :is-recording-audio="isRecordingAudio"
+          :is-send-disabled="isReplyButtonDisabled"
+          :is-note="isPrivate"
+          :is-editor-disabled="isEditorDisabled"
+          :is-template-only="isWhatsappTemplateOnly"
+          :unavailable-state-type="composerUnavailableState?.type || ''"
+          :on-file-upload="onFileUpload"
+          :on-send="onSendReply"
+          :contact-id="voiceCallContactId"
+          :contact-phone="voiceCallPhone"
+          :conversation-type="conversationType"
+          :recording-audio-duration-text="recordingAudioDurationText"
+          :recording-audio-state="recordingAudioState"
+          :send-button-text="replyButtonLabel"
+          :show-communication-channel-selector="
+            showCommunicationChannelSelector
+          "
+          :reserve-reply-channel-slot="reserveReplyChannelSlot"
+          :is-communication-thread="usesReplyChannels"
+          :communication-channels="communicationChannels"
+          :active-reply-channel="activeReplyChannel"
+          :direct-reply-action="selectedDirectReplyAction"
+          :show-audio-recorder="showAudioRecorder"
+          :show-emoji-picker="showEmojiPicker"
+          :show-file-upload="showFileUpload"
+          :show-quoted-reply-toggle="shouldShowQuotedReplyToggle"
+          :quoted-reply-enabled="quotedReplyPreference"
+          :clear-audio-recorder="resetAudioRecorderInput"
+          :toggle-audio-recorder-play-pause="toggleAudioRecorderPlayPause"
+          :toggle-audio-recorder="toggleAudioRecorder"
+          :toggle-emoji-picker="toggleEmojiPicker"
+          :message="message"
+          :new-conversation-modal-active="newConversationModalActive"
+          @call-initiated="onCallInitiated"
+          @select-whatsapp-template="openWhatsappTemplateModal"
+          @select-whatsapp-flow="openWhatsappFlowsModal"
+          @select-content-template="openContentTemplateModal"
+          @toggle-quoted-reply="toggleQuotedReply"
+          @select-reply-channel="selectReplyChannel"
+          @select-direct-reply-action="selectDirectReplyAction"
+          @edit-contact="showContactEditModal = true"
+          @switch-to-private-note="switchToPrivateNote"
+        />
+      </Transition>
+    </div>
 
     <WhatsappTemplates
-      :inbox-id="inbox.id"
-      :show="showWhatsAppTemplatesModal"
+      :key="whatsappTemplatesModalKey"
+      :inbox-id="whatsappTemplatesModalInboxId"
+      :session-token="whatsappTemplatesModalSessionToken"
+      :show="isWhatsappTemplatesModalVisible"
       @on-send="onSendWhatsAppReply"
       @cancel="hideWhatsappTemplatesModal"
     />
 
     <SendWhatsAppFlowModal
-      :inbox-id="inbox.id"
-      :show="showWhatsAppFlowsModal"
+      :key="whatsappFlowsModalKey"
+      :inbox-id="whatsappFlowsModalInboxId"
+      :session-token="whatsappFlowsModalSessionToken"
+      :show="isWhatsappFlowsModalVisible"
       @on-send="onSendWhatsAppFlow"
       @cancel="hideWhatsappFlowsModal"
     />
@@ -2408,8 +4326,10 @@ export default {
     />
 
     <ContentTemplates
-      :inbox-id="inbox.id"
-      :show="showContentTemplatesModal"
+      :key="contentTemplatesModalKey"
+      :inbox-id="contentTemplatesModalInboxId"
+      :session-token="contentTemplatesModalSessionToken"
+      :show="isContentTemplatesModalVisible"
       @on-send="onSendContentTemplateReply"
       @cancel="hideContentTemplatesModal"
     />
@@ -2432,6 +4352,15 @@ export default {
 
   &.is-private {
     @apply bg-n-solid-amber dark:border-n-amber-3/10 border-n-amber-12/5;
+  }
+
+  &.is-email-composer {
+    :deep(.email-auto-grow-editor .ProseMirror-woot-style) {
+      min-height: 2.75rem;
+      max-height: max(14rem, var(--editor-height, 14rem));
+      height: auto;
+      overflow-y: auto;
+    }
   }
 }
 

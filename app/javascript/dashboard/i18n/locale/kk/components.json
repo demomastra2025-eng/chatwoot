@@ -13,14 +13,14 @@
     "PLACEHOLDER": "Select an option...",
     "EMPTY_SEARCH_RESULTS": "No items found for the search term `{searchTerm}`",
     "EMPTY_STATE": "Ештеңе табылмады.",
-    "SEARCH_PLACEHOLDER": "Іздеу...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "MORE": "+{count} more",
     "LOAD_MORE": "Тағы көрсету",
     "LOAD_ERROR": "Тізімді жүктеу мүмкін болмады. Жауып, қайта ашыңыз.",
     "OPEN_IN_NEW_TAB": "Жаңа қойындыда ашу"
   },
   "DROPDOWN_MENU": {
-    "SEARCH_PLACEHOLDER": "Іздеу...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "EMPTY_STATE": "Ештеңе табылмады.",
     "SEARCHING": "Ізделуде..."
   },
@@ -32,7 +32,7 @@
     }
   },
   "PHONE_INPUT": {
-    "SEARCH_PLACEHOLDER": "Елді іздеу",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "ERROR": "Phone number should be empty or in E.164 format",
     "DIAL_CODE_ERROR": "Please select a dial code from the list"
   },

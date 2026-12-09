@@ -25,6 +25,7 @@ const isConversationRoute = computed(() => {
     'conversations_through_folders',
     'conversation_through_mentions',
     'conversation_through_unattended',
+
     'inbox_view_conversation',
     'communication_thread_conversation',
     'communication_thread_contact',

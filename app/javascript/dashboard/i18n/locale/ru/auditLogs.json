@@ -72,6 +72,36 @@
     },
     "CONVERSATION": {
       "DELETE": "{agentName} удалил диалог #{id}"
+    },
+    "SEARCH_PLACEHOLDER": "Поиск",
+    "FILTERS": {
+      "ALL_ACTIONS": "Все действия",
+      "ALL_ENTITIES": "Все разделы",
+      "DATE_FROM": "С даты",
+      "DATE_TO": "По дату",
+      "RESET": "Сбросить",
+      "ACTIONS": {
+        "create": "Создание",
+        "update": "Изменение",
+        "destroy": "Удаление",
+        "sign_in": "Вход",
+        "sign_out": "Выход"
+      },
+      "ENTITIES": {
+        "Account": "Аккаунт",
+        "AccountUser": "Сотрудники",
+        "AutomationRule": "Автоматизации",
+        "Conversation": "Диалоги",
+        "Inbox": "Каналы",
+        "InboxMember": "Участники канала",
+        "Macro": "Макросы",
+        "Team": "Команды",
+        "TeamMember": "Участники команды",
+        "User": "Пользователь",
+        "Webhook": "Вебхуки"
+      },
+      "PERIOD": "Период",
+      "CLEAR_PERIOD": "Очистить период"
     }
   }
 }

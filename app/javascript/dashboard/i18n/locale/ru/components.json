@@ -7,20 +7,20 @@
   },
   "PAGINATION_FOOTER": {
     "SHOWING": "Показаны {startItem}-{endItem} из {totalItems} элементов",
-    "CURRENT_PAGE_INFO": "{currentPage} из {totalPages} страниц"
+    "CURRENT_PAGE_INFO": "{currentPage} из {totalPages} страницы | {currentPage} из {totalPages} страниц"
   },
   "COMBOBOX": {
     "PLACEHOLDER": "Выбрать...",
     "EMPTY_SEARCH_RESULTS": "Не найдено элементов для поиска `{searchTerm}`",
     "EMPTY_STATE": "Результаты не найдены.",
-    "SEARCH_PLACEHOLDER": "Поиск...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "MORE": "+{count} еще",
     "LOAD_MORE": "Показать ещё",
     "LOAD_ERROR": "Не удалось загрузить список. Закройте и откройте его снова.",
     "OPEN_IN_NEW_TAB": "Открыть в новой вкладке"
   },
   "DROPDOWN_MENU": {
-    "SEARCH_PLACEHOLDER": "Поиск...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "EMPTY_STATE": "Результаты не найдены.",
     "SEARCHING": "Идёт поиск..."
   },
@@ -32,7 +32,7 @@
     }
   },
   "PHONE_INPUT": {
-    "SEARCH_PLACEHOLDER": "Поиск по стране",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "ERROR": "Введите корректный номер телефона",
     "DIAL_CODE_ERROR": "Пожалуйста, выберите код набора из списка"
   },

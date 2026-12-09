@@ -22,7 +22,7 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
-  // Editors that need the whole content area instead of the narrow column.
+  // Editors that manage their own outer padding instead of the standard px-6 gutter.
   fullWidth: {
     type: Boolean,
     default: false,
@@ -44,7 +44,6 @@ const isFeatureEnabledonAccount = useMapGetter(
 
 const settingsBackRoutes = {
   crm_settings_index: 'crm_deals_index',
-  crm_task_settings_index: 'crm_tasks_index',
 };
 
 const canShowTab = tab => {
@@ -95,6 +94,12 @@ const settingsBackRoute = computed(() => {
   };
 });
 
+const showTopControls = computed(
+  () =>
+    (props.showBackButton && Boolean(settingsBackRoute.value)) ||
+    (props.showTabs && translatedTabs.value.length > 1)
+);
+
 const switchTab = tab => {
   if (!tab?.routeName || tab.routeName === route.name) {
     return;
@@ -120,31 +125,38 @@ const onBack = () => {
 
 <template>
   <div
-    class="flex flex-col w-full h-full m-0 overflow-auto bg-n-surface-1"
-    :class="fullWidth ? 'p-0' : 'pb-8 pt-4 px-6'"
+    class="flex flex-col w-full h-full min-w-0 m-0 overflow-y-auto overflow-x-hidden bg-n-surface-1"
+    :class="fullWidth ? 'p-0' : 'pb-8 px-6'"
   >
-    <div
-      class="flex flex-col w-full mx-auto gap-6"
-      :class="fullWidth ? 'max-w-none' : 'max-w-5xl'"
-    >
-      <NextButton
-        v-if="showBackButton && settingsBackRoute"
-        :label="t('GENERAL_SETTINGS.BACK')"
-        icon="i-lucide-chevron-left"
-        faded
-        primary
-        sm
-        class="w-fit"
-        @click="onBack"
-      />
+    <div class="flex flex-col w-full min-w-0 mx-auto max-w-none gap-6">
+      <div
+        v-if="showTopControls"
+        class="flex flex-col gap-4 pt-4"
+        :class="fullWidth ? 'px-6' : ''"
+      >
+        <NextButton
+          v-if="showBackButton && settingsBackRoute"
+          :label="t('GENERAL_SETTINGS.BACK')"
+          icon="i-lucide-chevron-left"
+          faded
+          primary
+          sm
+          class="w-fit"
+          @click="onBack"
+        />
 
-      <TabBar
-        v-if="showTabs && translatedTabs.length > 1"
-        :tabs="translatedTabs"
-        :initial-active-tab="activeTabIndex"
-        class="flex-shrink-0"
-        @tab-changed="switchTab"
-      />
+        <div
+          v-if="showTabs && translatedTabs.length > 1"
+          class="overflow-x-auto"
+        >
+          <TabBar
+            :tabs="translatedTabs"
+            :initial-active-tab="activeTabIndex"
+            class="flex-shrink-0"
+            @tab-changed="switchTab"
+          />
+        </div>
+      </div>
 
       <router-view v-slot="{ Component }">
         <keep-alive v-if="keepAlive">

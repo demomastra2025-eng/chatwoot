@@ -22,7 +22,7 @@
       "TITLE": "Search messages",
       "RESULT_TITLE": "Search Results",
       "LOADING_MESSAGE": "Crunching data...",
-      "PLACEHOLDER": "Type any text to search messages",
+      "PLACEHOLDER": "Іздеу",
       "NO_MATCHING_RESULTS": "No results found."
     },
     "UNREAD_MESSAGES": "Unread Messages",
@@ -39,11 +39,11 @@
     "LOADING_INBOXES": "Loading inboxes",
     "LOADING_CONVERSATIONS": "Loading Conversations",
     "CANNOT_REPLY": "You cannot reply due to",
-    "24_HOURS_WINDOW": "24 hour message window restriction",
-    "48_HOURS_WINDOW": "48 hour message window restriction",
+    "24_HOURS_WINDOW": "24 сағаттық терезе шектеуі",
+    "48_HOURS_WINDOW": "48 сағаттық терезе шектеуі",
     "API_HOURS_WINDOW": "You can only reply to this conversation within {hours} hours",
     "NOT_ASSIGNED_TO_YOU": "This conversation is not assigned to you. Would you like to assign this conversation to yourself?",
-    "ASSIGN_TO_ME": "Assign to me",
+    "ASSIGN_TO_ME": "Өзіме тағайындау",
     "BOT_HANDOFF_MESSAGE": "You are responding to a conversation which is currently handled by an assistant or a bot.",
     "BOT_HANDOFF_ACTION": "Mark open and assign to you",
     "BOT_HANDOFF_REOPEN_ACTION": "Mark conversation open",
@@ -54,9 +54,11 @@
     "TWILIO_WHATSAPP_CAN_REPLY": "You can only reply to this conversation using a template message due to",
     "TWILIO_WHATSAPP_24_HOURS_WINDOW": "24 hour message window restriction",
     "OLD_INSTAGRAM_INBOX_REPLY_BANNER": "This Instagram account was migrated to the new Instagram channel inbox. All new messages will show up there. You won’t be able to send messages from this conversation anymore.",
+    "INSTAGRAM_HUMAN_AGENT_WINDOW_BANNER": "24 сағаттық стандартты терезе аяқталды — Human Agent режимі белсенді (7 күнге дейін, {until} дейін). ЖИ автожауаптары, автоматтандырулар және сыртқы API/MCP өшірілді. Тек тірі оператор ғана қолмен жауап бере алады.",
+    "INSTAGRAM_HUMAN_AGENT_EXPIRED_BANNER": "7 күндік Human Agent терезесі аяқталды. Клиент жаңа хабарлама жібергенге дейін Instagram-ға хабарлама жіберу жабық.",
     "REPLYING_TO": "You are replying to:",
     "REMOVE_SELECTION": "Remove Selection",
-    "DOWNLOAD": "Download",
+    "DOWNLOAD": "Жүктеп алу",
     "UNKNOWN_FILE_TYPE": "Unknown File",
     "SAVE_CONTACT": "Save Contact",
     "NO_CONTENT": "No content to display",
@@ -347,22 +349,30 @@
         "ACTION_REJECT_FAILED": "Әрекетке тыйым салу мүмкін болмады. Қайталап көріңіз"
       },
       "EMAIL_HEAD": {
-        "TO": "TO",
-        "ADD_BCC": "Add bcc",
+        "TO": "Кімге",
+        "ADD_BCC": "Жасырын",
         "CC": {
           "LABEL": "CC",
-          "PLACEHOLDER": "Emails separated by commas",
+          "PLACEHOLDER": "Үтірмен бөлінген email мекенжайлары",
           "ERROR": "Please enter valid email addresses"
         },
         "BCC": {
-          "LABEL": "BCC",
-          "PLACEHOLDER": "Emails separated by commas",
+          "LABEL": "Жасырын көшірме",
+          "PLACEHOLDER": "Үтірмен бөлінген email мекенжайлары",
           "ERROR": "Please enter valid email addresses"
         },
         "SUBJECT": {
           "LABEL": "Тақырып",
           "PLACEHOLDER": "Хат тақырыбын енгізіңіз"
-        }
+        },
+        "TO_ERROR": "Жарамды email мекенжайын енгізіңіз",
+        "REPLY_TO": "Жауап:",
+        "NO_RECIPIENTS": "Алушыны көрсетіңіз",
+        "TOGGLE_FIELDS": "Тақырып / Көшірме",
+        "CC_BADGE": "CC: {count}",
+        "BCC_BADGE": "BCC: {count}",
+        "REPLY": "Жауап беру",
+        "REPLYING_TO_EMAIL": "Таңдалған хатқа жауап"
       },
       "UNDEFINED_VARIABLES": {
         "TITLE": "Undefined variables",
@@ -378,13 +388,20 @@
         "REMOVE_PREVIEW": "Remove quoted email thread",
         "COLLAPSE": "Collapse preview",
         "EXPAND": "Expand preview"
+      },
+      "EMAIL_COMPOSER": {
+        "COLLAPSE": "Жауапты жию",
+        "EXPAND": "Жауапты ашу",
+        "COLLAPSED_PLACEHOLDER": "Жауап жазу...",
+        "DRAFT_PREFIX": "Жоба:",
+        "PRIVATE_NOTE_SHORT": "Ескертпе"
       }
     },
     "VISIBLE_TO_AGENTS": "Private Note: Only visible to you and your team",
     "CHANGE_STATUS": "Conversation status changed",
     "CHANGE_STATUS_FAILED": "Conversation status change failed",
-    "CHANGE_AGENT": "Conversation Assignee changed",
-    "CHANGE_AGENT_FAILED": "Assignee change failed",
+    "CHANGE_AGENT": "Жауапты қызметкер өзгертілді",
+    "CHANGE_AGENT_FAILED": "Жауапты қызметкерді өзгерту сәтсіз аяқталды",
     "ASSIGN_LABEL_SUCCESFUL": "Tag assigned successfully",
     "ASSIGN_LABEL_FAILED": "Tag assignment failed",
     "CHANGE_TEAM": "Conversation team changed",
@@ -413,7 +430,8 @@
       "ACTIVE_CHANNEL": "Белсенді арна: {channel}",
       "REPLY_RESTRICTED_SUFFIX": "(жауап шектелген)",
       "CALL_ACTION": "Қоңырау шалу",
-      "WRITE_ACTION": "Жазу"
+      "WRITE_ACTION": "Жазу",
+      "CHANNEL_REPLY_RESTRICTED_BANNER": "{channel} арнасына жіберу қазір қолжетімсіз (жауап терезесі жабық немесе клиенттің хабарламасын күтудеміз). Жеке жазба қалдырыңыз немесе төменнен басқа арнаны таңдаңыз."
     },
     "SEND_FAILED": "Couldn't send message! Try again",
     "TRY_AGAIN": "retry",
@@ -500,7 +518,7 @@
         "REQUIRED_DESCRIPTION": "Диалогты «{status}» статусына ауыстыру үшін себеп таңдау қажет.",
         "OPTIONAL_DESCRIPTION": "Диалогты «{status}» статусына ауыстыру себебін таңдаңыз.",
         "PLACEHOLDER": "Себепті таңдаңыз",
-        "SEARCH_PLACEHOLDER": "Себептерді іздеу",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "EMPTY_STATE": "Себептер бапталмаған",
         "REQUIRED_HINT": "Жалғастыру үшін себеп таңдаңыз"
       }
@@ -556,6 +574,25 @@
         }
       }
     },
+    "EMAIL_SYNC": {
+      "BUTTON_TOOLTIP": "Поштаны қазір тексеру",
+      "CHECKING": "Пошта тексерілуде…",
+      "COOLDOWN_TOOLTIP": "Қайта тексеру {seconds} с кейін",
+      "QUEUED": "Поштаны тексеру басталды",
+      "ALREADY_RUNNING": "Пошта синхрондауы қазірдің өзінде орындалуда",
+      "RATE_LIMITED": "Келесі тексеруден бұрын {seconds} с күтіңіз",
+      "ERROR": "Поштаны тексеруді бастау мүмкін болмады. Қайталап көріңіз."
+    },
+    "IN_CHAT_SEARCH": {
+      "OPEN_TOOLTIP": "Чат ішінде іздеу (Ctrl+F)",
+      "PLACEHOLDER": "Іздеу",
+      "PREV_MATCH": "Алдыңғы сәйкестік (Enter)",
+      "NEXT_MATCH": "Келесі сәйкестік (Shift+Enter)",
+      "CLOSE": "Іздеуді жабу (Esc)",
+      "ERROR": "Іздеу сәтсіз аяқталды. Қайта көріңіз.",
+      "ERROR_SHORT": "Қате",
+      "TRUNCATED_TOOLTIP": "{total} сәйкестіктің соңғы {shown} көрсетілді"
+    },
     "PDF_VIEWER": {
       "BADGE": "PDF",
       "VIEW": "Қарау",
@@ -582,6 +619,27 @@
       },
       "TOO_LARGE_ERROR": "PDF алдын ала қарау үшін тым үлкен. Қарау үшін файлды жүктеп алыңыз.",
       "PAGE_RENDER_ERROR": "Бетті көрсету мүмкін болмады"
+    },
+    "REPLY_BLOCKED": {
+      "CALL": "Бұл диалог қоңырау болды — жауап беру үшін арнаны таңдаңыз",
+      "NO_CHANNEL": "Жауап беретін арна жоқ. Телефон қосыңыз немесе WhatsApp қосыңыз"
+    },
+    "COMPOSER_STATE": {
+      "VOICE_CALL": "Тек қоңырау арнасы — клиентке қоңырау шалыңыз немесе басқа арнаны таңдаңыз",
+      "VOICE_CALL_WITH_PHONE": "Тек қоңырау арнасы ({phone}) — клиентке қоңырау шалыңыз немесе басқа арнаны таңдаңыз",
+      "VOICE_CALL_NO_ALTERNATIVE": "Тек қоңырау арнасы — клиентке қоңырау шалыңыз немесе жеке жазба қалдырыңыз",
+      "VOICE_CALL_WITH_PHONE_NO_ALTERNATIVE": "Тек қоңырау арнасы ({phone}) — клиентке қоңырау шалыңыз немесе жеке жазба қалдырыңыз",
+      "VOICE_CALL_NO_PHONE": "Тек қоңырау арнасы — қоңырау шалу үшін телефон нөмірін қосыңыз немесе басқа арнаны таңдаңыз",
+      "VOICE_CALL_NO_PHONE_NO_ALTERNATIVE": "Тек қоңырау арнасы — қоңырау шалу үшін телефон нөмірін қосыңыз немесе жеке жазба қалдырыңыз",
+      "VOICE_CALL_UNAVAILABLE": "Қоңырау арнасы қолжетімсіз — жауап беру үшін басқа арнаны таңдаңыз",
+      "VOICE_CALL_UNAVAILABLE_WITH_PHONE": "Қоңырау арнасы қолжетімсіз ({phone}) — жауап беру үшін басқа арнаны таңдаңыз",
+      "VOICE_CALL_UNAVAILABLE_NO_ALTERNATIVE": "Қоңырау арнасы қолжетімсіз — жеке жазба қалдырыңыз",
+      "VOICE_CALL_UNAVAILABLE_WITH_PHONE_NO_ALTERNATIVE": "Қоңырау арнасы қолжетімсіз ({phone}) — жеке жазба қалдырыңыз",
+      "REAUTHORIZATION_REQUIRED": "Арна ажыратылған — жауап беру үшін оны инбокс баптауларында қайта қосыңыз",
+      "REAUTHORIZATION_REQUIRED_CHANNEL": "{channel} арнасы ажыратылған — жауап беру үшін оны инбокс баптауларында қайта қосыңыз",
+      "PRIVATE_NOTE_UNAVAILABLE": "Жеке жазбаны сақтау мүмкін емес — диалогта байланыстырылған арна немесе хабарлама жоқ",
+      "CHANNEL_UNAVAILABLE_NO_ALTERNATIVE": "{channel} арнасына жіберу қазір қолжетімсіз. Жеке жазба қалдырыңыз.",
+      "SWITCH_CHANNEL": "Арнаны таңдау"
     }
   },
   "EMAIL_TRANSCRIPT": {
@@ -695,7 +753,7 @@
     },
     "ATTRIBUTE_SELECT": {
       "TITLE": "Add attributes",
-      "PLACEHOLDER": "Search attributes",
+      "PLACEHOLDER": "Іздеу",
       "NO_RESULT": "No attributes found"
     }
   },
@@ -705,7 +763,9 @@
     "BCC": "Bcc",
     "CC": "Cc",
     "SUBJECT": "Subject",
-    "EXPAND": "Expand email"
+    "EXPAND": "Хатты ашу",
+    "SHOW_FULL_EMAIL": "Хатты толық көрсету",
+    "COLLAPSE_EMAIL": "Жию"
   },
   "CONVERSATION_PARTICIPANTS": {
     "SIDEBAR_MENU_TITLE": "Қатысамын",
@@ -740,7 +800,7 @@
     "TRY_THESE_PROMPTS": "Try these prompts"
   },
   "GALLERY_VIEW": {
-    "ERROR_DOWNLOADING": "Unable to download attachment. Please try again"
+    "ERROR_DOWNLOADING": "Тіркемені жүктеп алу мүмкін болмады. Қайталап көріңіз"
   },
   "PERSON_DIALOG": {
     "WRITE": "Жазу",

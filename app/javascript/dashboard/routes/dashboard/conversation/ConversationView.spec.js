@@ -23,22 +23,26 @@ describe('ConversationView', () => {
   });
 
   describe('#setActiveChat', () => {
-    it('re-emits scroll intent when opening the already active conversation route', () => {
+    it('highlights a linked message once when opening the already active conversation', () => {
       const selectedConversation = { id: 42 };
       const context = {
         conversationId: 42,
         communicationThreadMode: false,
         currentChat: { id: 42 },
         findConversation: vi.fn(() => selectedConversation),
-        $route: { query: {} },
+        $route: { query: { messageId: '23' } },
         $store: { dispatch: vi.fn() },
       };
 
       ConversationView.methods.setActiveChat.call(context);
 
+      ConversationView.methods.setActiveChat.call(context);
+
       expect(context.$store.dispatch).not.toHaveBeenCalled();
+      expect(emitter.emit).toHaveBeenCalledTimes(1);
       expect(emitter.emit).toHaveBeenCalledWith(BUS_EVENTS.SCROLL_TO_MESSAGE, {
-        messageId: undefined,
+        messageId: '23',
+        highlight: true,
       });
     });
   });

@@ -1277,6 +1277,22 @@ export const actions = {
       throw new Error(error?.response?.data?.error || error.message);
     }
   },
+  updateWhatsAppTemplate: async (
+    { commit },
+    { inboxId, templateName, template }
+  ) => {
+    try {
+      const response = await InboxesAPI.updateWhatsAppTemplate(
+        inboxId,
+        templateName,
+        template
+      );
+      commit(types.default.EDIT_INBOXES, response.data);
+      return response.data;
+    } catch (error) {
+      throw new Error(error?.response?.data?.error || error.message);
+    }
+  },
   deleteWhatsAppTemplate: async ({ commit }, { inboxId, templateName }) => {
     try {
       const response = await InboxesAPI.deleteWhatsAppTemplate(

@@ -20,6 +20,9 @@ export default {
       path: frontendURL('accounts/:accountId'),
       component: AppContainer,
       children: [
+        // The former standalone AI manager page. The assistant now lives in the
+        // right drawer on every screen: open the account home with the drawer.
+
         ...captainRoutes,
         ...inboxRoutes,
         ...conversation.routes,

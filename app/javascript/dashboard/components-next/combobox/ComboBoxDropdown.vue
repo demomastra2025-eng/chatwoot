@@ -21,6 +21,7 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  showOptionDescription: { type: Boolean, default: false },
   options: {
     type: Array,
     required: true,
@@ -71,6 +72,10 @@ const props = defineProps({
     type: [String, Number, Array],
     default: () => [],
   },
+  hideSelectedCheck: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 const emit = defineEmits([
@@ -88,6 +93,8 @@ const searchValue = defineModel('searchValue', {
   default: '',
 });
 
+const rootRef = ref(null);
+const listRef = ref(null);
 const searchInput = ref(null);
 const activeIndex = ref(-1);
 const localOptions = computed(() => (props.localLoading ? [] : props.options));
@@ -129,6 +136,13 @@ const isSelected = option => {
   return option.value === props.selectedValues;
 };
 
+const selectedOptionStyle = option => {
+  if (!isSelected(option) || !option.accentColor) return undefined;
+  return {
+    backgroundColor: `${option.accentColor}14`,
+  };
+};
+
 const onInputSearch = event => {
   searchValue.value = event.target.value;
   emit('search', event.target.value);
@@ -136,8 +150,21 @@ const onInputSearch = event => {
 
 const createOption = () => emit('create', searchValue.value.trim());
 
+// Full height the dropdown needs without its own max-height limit.
+const contentHeight = () => {
+  if (!rootRef.value || !listRef.value) return 0;
+  return (
+    rootRef.value.offsetHeight -
+    listRef.value.clientHeight +
+    listRef.value.scrollHeight
+  );
+};
+
 defineExpose({
+  contentHeight,
   focus: () => searchInput.value?.focus(),
+  contains: element =>
+    Boolean(rootRef.value && element && rootRef.value.contains(element)),
 });
 </script>
 
@@ -145,7 +172,9 @@ defineExpose({
   <Teleport :to="teleportTarget" :disabled="inline">
     <div
       v-show="open"
+      ref="rootRef"
       data-modal-safe-interaction
+      :data-ds-overlay-menu="open ? 'true' : null"
       class="dashboard-combobox-dropdown flex flex-col overflow-hidden border border-n-weak bg-n-solid-2"
       :class="
         inline
@@ -189,6 +218,7 @@ defineExpose({
         </div>
       </div>
       <ul
+        ref="listRef"
         class="mb-0 min-h-0 flex-1 overflow-auto pt-2"
         role="listbox"
         :aria-multiselectable="multiple"
@@ -212,9 +242,10 @@ defineExpose({
           class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm transition-colors duration-150 hover:bg-n-alpha-2"
           :class="{
             'bg-n-alpha-2':
-              isSelected(option) ||
+              (isSelected(option) && !option.accentColor) ||
               activeIndex === localOptions.indexOf(option),
           }"
+          :style="selectedOptionStyle(option)"
           role="option"
           :aria-selected="isSelected(option)"
           @click="emit('select', option)"
@@ -236,7 +267,13 @@ defineExpose({
             <span
               v-if="option.icon"
               class="size-4 flex-shrink-0"
-              :class="[option.icon, option.iconClass || 'text-n-slate-11']"
+              :class="[
+                option.icon,
+                option.iconColor ? '' : option.iconClass || 'text-n-slate-11',
+              ]"
+              :style="
+                option.iconColor ? { color: option.iconColor } : undefined
+              "
               aria-hidden="true"
             />
             <span
@@ -244,14 +281,31 @@ defineExpose({
                 option.labelClass || 'text-n-slate-12',
                 {
                   'font-medium': isSelected(option),
-                  truncate: !option.wrapLabel,
-                  'whitespace-normal break-words': option.wrapLabel,
+                  truncate:
+                    !option.wrapLabel &&
+                    !(showOptionDescription && option.description),
+                  'whitespace-normal break-words':
+                    option.wrapLabel ||
+                    (showOptionDescription && option.description),
                 },
               ]"
               class="min-w-0 flex-1 text-left"
               :title="option.label"
             >
-              {{ option.label }}
+              <span
+                :class="{
+                  'block truncate': showOptionDescription && option.description,
+                }"
+              >
+                {{ option.label }}
+              </span>
+              <span
+                v-if="showOptionDescription && option.description"
+                class="block truncate text-xs leading-4 text-n-slate-11"
+                :title="option.description"
+              >
+                {{ option.description }}
+              </span>
             </span>
           </span>
           <a
@@ -265,8 +319,9 @@ defineExpose({
           >
             <span class="i-lucide-external-link size-3.5" aria-hidden="true" />
           </a>
+          <slot name="option-action" :option="option" />
           <span
-            v-if="isSelected(option)"
+            v-if="isSelected(option) && !hideSelectedCheck"
             class="flex-shrink-0 i-lucide-check size-4 text-n-slate-11"
           />
         </li>

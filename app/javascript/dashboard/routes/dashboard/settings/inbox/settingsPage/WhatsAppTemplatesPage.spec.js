@@ -48,25 +48,65 @@ const inbox = {
   ],
 };
 
+const ButtonStub = {
+  props: ['label', 'disabled', 'isLoading', 'title'],
+  emits: ['click'],
+  template:
+    '<button type="button" :disabled="disabled || isLoading" :title="title" @click="$emit(\'click\')">{{ label }}</button>',
+};
+
+const DialogStub = {
+  props: ['title', 'description'],
+  emits: ['confirm', 'close'],
+  setup(_props, { expose }) {
+    expose({ open: vi.fn(), close: vi.fn() });
+    return {};
+  },
+  template:
+    '<div data-test="dialog-stub"><span>{{ title }}</span><slot /><slot name="footer" /></div>',
+};
+
+const CreateDialogStub = {
+  setup(_props, { expose }) {
+    const open = vi.fn();
+    const openEdit = vi.fn();
+    expose({ open, openEdit });
+    return { open, openEdit };
+  },
+  template: '<div data-test="create-dialog-stub" />',
+};
+
+const InputStub = {
+  props: ['modelValue', 'placeholder', 'label'],
+  emits: ['update:modelValue'],
+  template:
+    '<input :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+};
+
 const mountComponent = (inboxProp = inbox) =>
   shallowMount(WhatsAppTemplatesPage, {
-    props: { inbox: inboxProp, embedded: true },
+    props: { inbox: inboxProp },
     global: {
+      directives: { tooltip: () => {} },
       stubs: {
-        Button: true,
-        CreateWhatsAppTemplateDialog: true,
-        Dialog: true,
-        Input: true,
+        Button: ButtonStub,
+        CreateWhatsAppTemplateDialog: CreateDialogStub,
+        Dialog: DialogStub,
+        DsPageHeader: false,
+        DsStatusDot: false,
+        DsTable: false,
+        Icon: true,
+        Input: InputStub,
+        PaginationFooter: true,
       },
     },
   });
 
-const switchFor = (wrapper, templateName) => {
-  const card = wrapper
-    .findAll('[data-test="whatsapp-template-card"]')
-    .find(node => node.text().includes(templateName));
-  return card.findComponent(Switch);
-};
+const rowFor = (wrapper, templateName) =>
+  wrapper.findAll('tbody tr').find(node => node.text().includes(templateName));
+
+const switchFor = (wrapper, templateName) =>
+  rowFor(wrapper, templateName).findComponent(Switch);
 
 describe('WhatsAppTemplatesPage', () => {
   beforeEach(() => {
@@ -84,7 +124,7 @@ describe('WhatsAppTemplatesPage', () => {
     );
   });
 
-  it('keeps compact copy and exposes every language variant', () => {
+  it('keeps compact copy and exposes every language variant', async () => {
     const wrapper = mountComponent({
       id: 7,
       csat_config: { template: { name: 'support_survey' } },
@@ -112,15 +152,15 @@ describe('WhatsAppTemplatesPage', () => {
         }),
       ],
     });
-    const card = wrapper.find('[data-test="whatsapp-template-card"]');
-    const details = card.find('[data-test="full-template-details"]');
+    const row = wrapper.find('tbody tr');
 
-    expect(
-      card.find('[data-test="template-body-preview"]').classes()
-    ).toContain('line-clamp-2');
-    expect(card.findAll('[data-test="template-variant"]')).toHaveLength(2);
-    expect(card.text()).toContain('WHATSAPP_TEMPLATES.MANAGEMENT.CSAT_BADGE');
-    expect(details.element.tagName).toBe('DETAILS');
+    expect(row.find('[data-test="template-body-preview"]').classes()).toContain(
+      'truncate'
+    );
+    expect(row.text()).toContain('WHATSAPP_TEMPLATES.MANAGEMENT.CSAT_BADGE');
+
+    await row.trigger('click');
+    const details = wrapper.find('[data-test="full-template-details"]');
     expect(
       details.findAll('[data-test="template-variant-details"]')
     ).toHaveLength(2);
@@ -133,7 +173,7 @@ describe('WhatsAppTemplatesPage', () => {
     expect(details.text()).toContain('Gracias por contactar con soporte.');
   });
 
-  it('shows native carousel components and keeps flat draft cards available', () => {
+  it('shows native carousel components and keeps flat draft cards available', async () => {
     const wrapper = mountComponent({
       id: 7,
       csat_config: {},
@@ -187,23 +227,10 @@ describe('WhatsAppTemplatesPage', () => {
         }),
       ],
     });
-    const templateCards = wrapper.findAll(
-      '[data-test="whatsapp-template-card"]'
-    );
-    const nativeTemplateCard = templateCards.find(card =>
-      card.text().includes('native_carousel')
-    );
-    const nativeDetails = nativeTemplateCard.find(
-      '[data-test="full-template-details"]'
-    );
+    await rowFor(wrapper, 'native_carousel').trigger('click');
+    const nativeDetails = wrapper.find('[data-test="full-template-details"]');
     const nativeCarouselCards = nativeDetails.findAll(
       '[data-test="template-carousel-card"]'
-    );
-    const flatTemplateCard = templateCards.find(card =>
-      card.text().includes('flat_carousel_draft')
-    );
-    const flatDetails = flatTemplateCard.find(
-      '[data-test="full-template-details"]'
     );
 
     expect(nativeCarouselCards).toHaveLength(2);
@@ -216,12 +243,15 @@ describe('WhatsAppTemplatesPage', () => {
     expect(nativeCarouselCards[1].text()).toContain('VIDEO');
     expect(nativeCarouselCards[1].text()).toContain('Second product card.');
     expect(nativeCarouselCards[1].text()).toContain('Ask about it');
+
+    await rowFor(wrapper, 'flat_carousel_draft').trigger('click');
+    const flatDetails = wrapper.find('[data-test="full-template-details"]');
     expect(flatDetails.text()).toContain('image');
     expect(flatDetails.text()).toContain('Flat draft card body.');
     expect(flatDetails.text()).toContain('Draft button');
   });
 
-  it('shows the category and the status of every language in Russian', () => {
+  it('shows the category and the status of every language in Russian', async () => {
     Object.assign(translations, {
       'WHATSAPP_TEMPLATES.MANAGEMENT.CATEGORY_OPTIONS.MARKETING': 'Маркетинг',
       'WHATSAPP_TEMPLATES.MANAGEMENT.CATEGORY_OPTIONS.AUTHENTICATION':
@@ -245,14 +275,14 @@ describe('WhatsAppTemplatesPage', () => {
         }),
       ],
     });
-    const card = name =>
-      wrapper
-        .findAll('[data-test="whatsapp-template-card"]')
-        .find(node => node.text().includes(name));
+    const card = name => rowFor(wrapper, name);
 
     expect(card('promo').text()).toContain('Маркетинг');
     expect(card('promo').text()).toContain('Приостановлен');
-    expect(card('promo').text()).toContain('На проверке');
+    await card('promo').trigger('click');
+    expect(
+      wrapper.find('[data-test="full-template-details"]').text()
+    ).toContain('На проверке');
     expect(card('login_code').text()).toContain('Код подтверждения');
     expect(card('login_code').text()).toContain('Одобрен');
     expect(card('broken').text()).toContain('Неверный формат шаблона');
@@ -275,7 +305,7 @@ describe('WhatsAppTemplatesPage', () => {
         template('odd', { status: 'LIMIT_EXCEEDED', category: 'SERVICE' }),
       ],
     });
-    const text = wrapper.find('[data-test="whatsapp-template-card"]').text();
+    const text = wrapper.find('tbody tr').text();
 
     expect(text).toContain('Limit exceeded');
     expect(text).toContain('Service');
@@ -336,7 +366,7 @@ describe('WhatsAppTemplatesPage', () => {
           template('refused', { status: 'REJECTED', rejected_reason: reason }),
         ],
       });
-      return wrapper.find('[data-test="whatsapp-template-card"]');
+      return wrapper.find('tbody tr');
     };
 
     beforeEach(() => {
@@ -374,10 +404,8 @@ describe('WhatsAppTemplatesPage', () => {
   });
 
   describe('languages', () => {
-    const variantsText = wrapper =>
-      wrapper
-        .findAll('[data-test="template-variant"]')
-        .map(node => node.text());
+    const languagesCellText = wrapper =>
+      wrapper.find('[data-test="template-languages"]').text();
 
     it('names the languages instead of showing codes', () => {
       const wrapper = mountComponent({
@@ -388,12 +416,11 @@ describe('WhatsAppTemplatesPage', () => {
           template('promo', { language: 'en' }),
         ],
       });
-      const chips = variantsText(wrapper);
+      const text = languagesCellText(wrapper);
 
-      expect(chips).toHaveLength(2);
-      expect(chips.join(' ')).toContain('Русский');
-      expect(chips.join(' ')).toContain('Английский');
-      chips.forEach(chip => expect(chip).not.toMatch(/\b(ru|en)\b/));
+      expect(text).toContain('Русский');
+      expect(text).toContain('Английский');
+      expect(text).not.toMatch(/\b(ru|en)\b/);
     });
 
     it('follows the interface language', () => {
@@ -404,7 +431,7 @@ describe('WhatsAppTemplatesPage', () => {
         message_templates: [template('promo', { language: 'ru' })],
       });
 
-      expect(variantsText(wrapper)[0]).toContain('Russian');
+      expect(languagesCellText(wrapper)).toContain('Russian');
     });
 
     it('keeps the code of a language it does not know', () => {
@@ -414,10 +441,10 @@ describe('WhatsAppTemplatesPage', () => {
         message_templates: [template('promo', { language: 'xx' })],
       });
 
-      expect(variantsText(wrapper)[0]).toContain('xx');
+      expect(languagesCellText(wrapper)).toContain('xx');
     });
 
-    it('names the language in the full view and in the rejection title', () => {
+    it('names the language in the full view and in the rejection title', async () => {
       Object.assign(translations, {
         'WHATSAPP_TEMPLATES.MANAGEMENT.REJECTION_REASON':
           'Причина отклонения для языка {language}',
@@ -433,6 +460,7 @@ describe('WhatsAppTemplatesPage', () => {
           }),
         ],
       });
+      await wrapper.find('tbody tr').trigger('click');
       const details = wrapper.find('[data-test="full-template-details"]');
 
       expect(details.text()).toContain('Русский');
@@ -440,55 +468,81 @@ describe('WhatsAppTemplatesPage', () => {
     });
   });
 
-  describe('toolbar', () => {
-    const toolbarFor = (overrides = {}) =>
-      mountComponent({
+  describe('Contacts-style header, display_name, and edit/delete in preview', () => {
+    it('renders bare title in DsPageHeader without last sync text, icon-only sync, and no eye/trash in table rows', () => {
+      const wrapper = mountComponent({
         id: 7,
         csat_config: {},
-        message_templates: [template('agent_reply')],
-        ...overrides,
-      }).find('[data-test="whatsapp-templates-toolbar"]');
-
-    beforeEach(() => {
-      Object.assign(translations, {
-        'WHATSAPP_TEMPLATES.MANAGEMENT.LAST_SYNC':
-          'Последняя синхронизация: {timestamp}',
-      });
-    });
-
-    it('formats the last sync date in the interface language, not the browser one', () => {
-      const date = '2026-10-23T09:17:00Z';
-      const expected = locale =>
-        new Intl.DateTimeFormat(locale, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        }).format(new Date(date));
-
-      expect(
-        toolbarFor({ message_templates_last_updated: date }).text()
-      ).toContain(expected('ru'));
-
-      uiLocale.value = 'en';
-      expect(
-        toolbarFor({ message_templates_last_updated: date }).text()
-      ).toContain(expected('en'));
-      expect(expected('ru')).not.toBe(expected('en'));
-    });
-
-    it('shows the whole last sync label and the whole search box', () => {
-      const toolbar = toolbarFor({
         message_templates_last_updated: '2026-10-23T09:17:00Z',
+        message_templates: [
+          template('agent_reply', { display_name: 'Ответ клиенту' }),
+        ],
       });
-      const label = toolbar
-        .findAll('span')
-        .find(node => node.text().startsWith('Последняя синхронизация'));
 
-      expect(label.exists()).toBe(true);
-      // A hidden or truncated label shows «…» instead of the date.
-      expect(label.classes()).not.toContain('truncate');
-      expect(label.classes()).not.toContain('hidden');
-      expect(toolbar.find('input, input-stub').exists()).toBe(true);
-      expect(toolbar.find('.shrink-0').classes()).toContain('max-w-md');
+      expect(wrapper.text()).not.toContain('LAST_SYNC');
+      expect(
+        wrapper.find('[data-test="whatsapp-templates-search"]').exists()
+      ).toBe(true);
+      const syncBtn = wrapper.find('[data-test="sync-templates-button"]');
+      expect(syncBtn.exists()).toBe(true);
+      expect(syncBtn.text()).toBe('');
+
+      const row = wrapper.find('tbody tr');
+      expect(row.text()).toContain('Ответ клиенту');
+      expect(row.text()).toContain('agent_reply');
+      expect(row.find('[data-test="preview-template-button"]').exists()).toBe(
+        false
+      );
+      expect(row.find('[data-test="delete-template-button"]').exists()).toBe(
+        false
+      );
+    });
+
+    it('saves display_name independently without Meta call and moves Delete + Edit into preview', async () => {
+      dispatch.mockResolvedValue({});
+      const wrapper = mountComponent({
+        id: 7,
+        csat_config: {},
+        message_templates: [
+          template('order_reminder', { id: 'meta-1', status: 'APPROVED' }),
+          template('reviewing_tpl', { id: 'meta-2', status: 'PENDING' }),
+        ],
+      });
+
+      await rowFor(wrapper, 'order_reminder').trigger('click');
+      expect(
+        wrapper.find('[data-test="delete-template-button"]').exists()
+      ).toBe(true);
+      const editBtn = wrapper.find('[data-test="edit-template-button"]');
+      expect(editBtn.exists()).toBe(true);
+      expect(editBtn.attributes('disabled')).toBeUndefined();
+
+      await wrapper
+        .find('[data-test="template-display-name-input"]')
+        .setValue('Напоминание о заказе');
+      await wrapper
+        .find('[data-test="save-display-name-button"]')
+        .trigger('click');
+      await flushPromises();
+
+      expect(dispatch).toHaveBeenCalledWith('inboxes/updateWhatsAppTemplate', {
+        inboxId: 7,
+        templateName: 'order_reminder',
+        template: {
+          display_name_only: true,
+          display_name: 'Напоминание о заказе',
+        },
+      });
+
+      await rowFor(wrapper, 'reviewing_tpl').trigger('click');
+      expect(
+        wrapper
+          .find('[data-test="edit-template-button"]')
+          .attributes('disabled')
+      ).toBeDefined();
+      expect(wrapper.find('[data-test="edit-disabled-hint"]').text()).toContain(
+        'WHATSAPP_TEMPLATES.MANAGEMENT.EDIT_DISABLED_REVIEW'
+      );
     });
   });
 });

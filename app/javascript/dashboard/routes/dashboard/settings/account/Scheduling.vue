@@ -14,6 +14,13 @@ import BaseSettingsHeader from '../components/BaseSettingsHeader.vue';
 import NextButton from 'dashboard/components-next/button/Button.vue';
 import Switch from 'dashboard/components-next/switch/Switch.vue';
 
+defineProps({
+  embedded: {
+    type: Boolean,
+    default: false,
+  },
+});
+
 const { t } = useI18n();
 const { currentAccount, updateAccount } = useAccount();
 const { checkPermissions } = usePolicy();
@@ -183,61 +190,74 @@ const saveSchedulingSettings = async () => {
 </script>
 
 <template>
-  <div class="flex flex-col w-full max-w-3xl ltr:mr-auto rtl:ml-auto">
+  <div class="flex flex-col w-full min-w-0">
     <BaseSettingsHeader
+      v-if="!embedded"
       :title="$t('GENERAL_SETTINGS.FORM.SCHEDULING.PAGE.TITLE')"
       :description="$t('GENERAL_SETTINGS.FORM.SCHEDULING.PAGE.NOTE')"
     />
-    <section class="mt-4 min-w-0">
+    <section class="min-w-0" :class="embedded ? '' : 'mt-2'">
       <form
         v-if="!uiFlags.isFetchingItem"
-        class="grid gap-6"
+        class="flex flex-col gap-6"
         @submit.prevent="saveSchedulingSettings"
       >
         <div
-          class="divide-y divide-n-weak rounded-xl outline outline-1 -outline-offset-1 outline-n-weak"
+          data-test="scheduling-settings-grid"
+          class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start min-w-0"
         >
-          <div class="flex flex-col gap-1 px-4 py-3">
-            <div class="flex items-center justify-between gap-3">
-              <span class="min-w-0 text-heading-3 text-n-slate-12">
+          <div
+            class="divide-y divide-n-weak rounded-xl border border-n-weak bg-n-solid-2 min-w-0"
+          >
+            <div class="flex flex-col gap-1.5 px-5 py-4">
+              <div class="flex items-center justify-between gap-3">
+                <span class="min-w-0 text-heading-3 text-n-slate-12">
+                  {{
+                    $t(
+                      'GENERAL_SETTINGS.FORM.SCHEDULING.CONTACT_REQUIRED.LABEL'
+                    )
+                  }}
+                </span>
+                <Switch v-model="schedulingContactRequired" />
+              </div>
+              <p class="mb-0 text-body-main text-n-slate-11">
                 {{
-                  $t('GENERAL_SETTINGS.FORM.SCHEDULING.CONTACT_REQUIRED.LABEL')
+                  $t('GENERAL_SETTINGS.FORM.SCHEDULING.CONTACT_REQUIRED.NOTE')
                 }}
-              </span>
-              <Switch v-model="schedulingContactRequired" />
+              </p>
             </div>
-            <p class="mb-0 text-body-main text-n-slate-11">
-              {{ $t('GENERAL_SETTINGS.FORM.SCHEDULING.CONTACT_REQUIRED.NOTE') }}
-            </p>
+
+            <div class="flex flex-col gap-1.5 px-5 py-4">
+              <div class="flex items-center justify-between gap-3">
+                <span class="min-w-0 text-heading-3 text-n-slate-12">
+                  {{
+                    $t('GENERAL_SETTINGS.FORM.SCHEDULING.COMPANY_ENABLED.LABEL')
+                  }}
+                </span>
+                <Switch v-model="schedulingCompanyEnabled" />
+              </div>
+              <p class="mb-0 text-body-main text-n-slate-11">
+                {{
+                  $t('GENERAL_SETTINGS.FORM.SCHEDULING.COMPANY_ENABLED.NOTE')
+                }}
+              </p>
+            </div>
           </div>
 
-          <div class="flex flex-col gap-1 px-4 py-3">
-            <div class="flex items-center justify-between gap-3">
-              <span class="min-w-0 text-heading-3 text-n-slate-12">
-                {{
-                  $t('GENERAL_SETTINGS.FORM.SCHEDULING.COMPANY_ENABLED.LABEL')
-                }}
-              </span>
-              <Switch v-model="schedulingCompanyEnabled" />
-            </div>
-            <p class="mb-0 text-body-main text-n-slate-11">
-              {{ $t('GENERAL_SETTINGS.FORM.SCHEDULING.COMPANY_ENABLED.NOTE') }}
-            </p>
-          </div>
+          <CrmAppointmentAutomationSettings
+            v-if="dealsEnabled && selectedPipeline"
+            ref="appointmentSettingsRef"
+            v-model="appointmentAutomationState"
+            :pipeline="selectedPipeline"
+            :pipelines="activePipelines"
+            :selected-pipeline-id="selectedPipeline.id"
+            :can-manage="canManageCrm"
+            :saving="uiFlags.isUpdating || isSavingAppointmentAutomation"
+            :medelement-installed="medelementInstalled"
+            class="min-w-0"
+            @update:selected-pipeline-id="selectPipeline"
+          />
         </div>
-
-        <CrmAppointmentAutomationSettings
-          v-if="dealsEnabled && selectedPipeline"
-          ref="appointmentSettingsRef"
-          v-model="appointmentAutomationState"
-          :pipeline="selectedPipeline"
-          :pipelines="activePipelines"
-          :selected-pipeline-id="selectedPipeline.id"
-          :can-manage="canManageCrm"
-          :saving="uiFlags.isUpdating || isSavingAppointmentAutomation"
-          :medelement-installed="medelementInstalled"
-          @update:selected-pipeline-id="selectPipeline"
-        />
 
         <div>
           <NextButton

@@ -114,11 +114,12 @@
           "TEAM": "No teams found"
         },
         "PLACEHOLDER": {
-          "AGENT": "Қызметкерлерді іздеу",
-          "TEAM": "Командаларды іздеу",
-          "INPUT": "Қызметкерлерді іздеу"
+          "AGENT": "Іздеу",
+          "TEAM": "Іздеу",
+          "INPUT": "Іздеу"
         }
       }
-    }
+    },
+    "SEARCH_PLACEHOLDER": "Іздеу"
   }
 }

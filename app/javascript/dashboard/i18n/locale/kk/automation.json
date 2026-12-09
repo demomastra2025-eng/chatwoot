@@ -6,7 +6,7 @@
     "COUNT": "{n} automation | {n} automations",
     "HEADER_BTN_TXT": "Add Automation Rule",
     "LOADING": "Fetching automation rules",
-    "SEARCH_PLACEHOLDER": "Search automation rules...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "NO_RESULTS": "No automation rules found matching your search",
     "ADD": {
       "TITLE": "Add Automation Rule",
@@ -44,11 +44,11 @@
     },
     "LIST": {
       "TABLE_HEADER": {
-        "NAME": "Name",
-        "ACTIVE": "Active",
-        "CREATED_ON": "Created on",
-        "ACTIONS": "Actions",
-        "DESCRIPTION": "Description"
+        "NAME": "Атауы",
+        "ACTIVE": "Белсенді",
+        "CREATED_ON": "Құрылған күні",
+        "ACTIONS": "Әрекеттер",
+        "DESCRIPTION": "Сипаттама"
       },
       "404": "No automation rules found"
     },
@@ -77,7 +77,7 @@
       }
     },
     "CLONE": {
-      "TOOLTIP": "Clone",
+      "TOOLTIP": "Көшіру",
       "API": {
         "SUCCESS_MESSAGE": "Automation cloned successfully",
         "ERROR_MESSAGE": "Could not clone automation rule, Please try again later"
@@ -86,7 +86,7 @@
     "FORM": {
       "EDIT": "Edit",
       "CREATE": "Create",
-      "DELETE": "Delete",
+      "DELETE": "Жою",
       "CANCEL": "Cancel",
       "RESET_MESSAGE": "Changing event type will reset the conditions and events you have added below"
     },
@@ -101,7 +101,7 @@
     "CONTACT_CONDITION": {
       "OPERATOR_IS": "болып табылады",
       "OPERATOR_IS_NOT": "болып табылмайды",
-      "SEARCH_PLACEHOLDER": "Аты немесе телефоны",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "DELETED": "Контакт жойылған (№ {id})"
     },
     "ACTION": {

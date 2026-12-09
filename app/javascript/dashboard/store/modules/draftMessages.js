@@ -7,6 +7,7 @@ import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
 const state = {
   records: LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES) || {},
   replyEditorMode: REPLY_EDITOR_MODES.REPLY,
+  activeDraftContext: null,
 };
 
 export const getters = {
@@ -19,6 +20,7 @@ export const getters = {
     return typeof record === 'string' ? { message: record } : record || null;
   },
   getReplyEditorMode: _state => _state.replyEditorMode,
+  getActiveDraftContext: _state => _state.activeDraftContext,
 };
 
 export const actions = {
@@ -30,6 +32,9 @@ export const actions = {
   },
   setReplyEditorMode: ({ commit }, { mode }) => {
     commit(types.SET_REPLY_EDITOR_MODE, { mode });
+  },
+  setActiveDraftContext: ({ commit }, context = null) => {
+    commit(types.SET_ACTIVE_DRAFT_CONTEXT, context);
   },
 };
 
@@ -54,7 +59,18 @@ export const mutations = {
     LocalStorage.set(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES, $state.records);
   },
   [types.SET_REPLY_EDITOR_MODE]($state, { mode }) {
+    const previousMode = $state.replyEditorMode;
     $state.replyEditorMode = mode;
+    if (
+      $state.activeDraftContext &&
+      previousMode !== mode &&
+      $state.activeDraftContext.replyType !== mode
+    ) {
+      $state.activeDraftContext = null;
+    }
+  },
+  [types.SET_ACTIVE_DRAFT_CONTEXT]($state, context) {
+    $state.activeDraftContext = context ? { ...context } : null;
   },
 };
 

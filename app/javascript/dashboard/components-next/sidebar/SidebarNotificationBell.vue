@@ -28,11 +28,11 @@ const unreadCount = computed(() => {
       type="button"
       data-notification-panel-trigger
       data-testid="sidebar-notification-bell"
-      class="relative flex items-center rounded-lg text-n-slate-11 hover:bg-n-alpha-2 hover:text-n-slate-12"
+      class="relative flex items-center rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-n-violet-9/70"
       :class="
         props.isCollapsed
-          ? 'size-9 justify-center'
-          : 'h-8 w-full gap-2 px-2 text-sm'
+          ? 'size-9 justify-center text-n-rail-muted hover:bg-n-rail-hover hover:text-n-rail-text'
+          : 'h-8 w-full gap-2 px-2 text-sm text-n-slate-11 hover:bg-n-alpha-2 hover:text-n-slate-12'
       "
       :aria-label="props.label || undefined"
       :title="props.label"

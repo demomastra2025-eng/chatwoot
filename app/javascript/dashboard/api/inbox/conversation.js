@@ -34,6 +34,7 @@ class ConversationApi extends ApiClient {
     unread,
     waitingForCallback,
     callsOnly,
+    awaitingReply,
     includeMeta = true,
   }) {
     return axios.get(this.url, {
@@ -55,6 +56,7 @@ class ConversationApi extends ApiClient {
         unread,
         waiting_for_callback: waitingForCallback,
         calls_only: callsOnly,
+        awaiting_reply: awaitingReply,
         include_meta: includeMeta ? undefined : false,
       },
     });
@@ -74,6 +76,7 @@ class ConversationApi extends ApiClient {
         waiting_for_callback:
           payload.waitingForCallback || payload.waiting_for_callback,
         calls_only: payload.callsOnly || payload.calls_only,
+        awaiting_reply: payload.awaitingReply || payload.awaiting_reply,
         include_meta: includeMeta ? undefined : false,
       },
     });
@@ -167,6 +170,7 @@ class ConversationApi extends ApiClient {
     unread,
     waitingForCallback,
     callsOnly,
+    awaitingReply,
   } = {}) {
     const url = `${this.url}/meta`;
     const params = {
@@ -184,6 +188,7 @@ class ConversationApi extends ApiClient {
       unread,
       waiting_for_callback: waitingForCallback,
       calls_only: callsOnly,
+      awaiting_reply: awaitingReply,
     };
     // Identical requests that overlap (stats and sidebar counters ask for the same /meta) share one call.
     const requestKey = JSON.stringify([url, params]);

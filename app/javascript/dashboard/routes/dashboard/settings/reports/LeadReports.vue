@@ -387,7 +387,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section
-      class="min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+      class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
     >
       <div class="border-b border-n-weak px-5 py-4">
         <h2 class="m-0 text-heading-2 text-n-slate-12">
@@ -398,22 +398,28 @@ onBeforeUnmount(() => {
         </p>
       </div>
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[46rem] text-left text-sm">
-          <thead class="bg-n-surface-2 text-xs text-n-slate-10">
-            <tr>
-              <th class="px-5 py-2.5 font-medium">
+        <table class="w-full min-w-[46rem] border-collapse text-left text-sm">
+          <thead
+            class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+          >
+            <tr class="h-9">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.CREATIVE') }}
               </th>
-              <th class="px-4 py-2.5 font-medium">
+              <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.FORMAT') }}
               </th>
-              <th class="px-4 py-2.5 text-right font-medium">
+              <th
+                class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+              >
                 {{ t('REPORTS.LEADS.META_ADS.CHATS') }}
               </th>
-              <th class="px-4 py-2.5 text-right font-medium">
+              <th
+                class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+              >
                 {{ t('REPORTS.LEADS.EVENT_COUNT') }}
               </th>
-              <th class="px-5 py-2.5 font-medium">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.SOURCES') }}
               </th>
             </tr>
@@ -422,7 +428,7 @@ onBeforeUnmount(() => {
             <tr
               v-for="creative in creativesRows"
               :key="creative.ad_id"
-              class="text-n-slate-11"
+              class="h-11 text-n-slate-11 transition-colors hover:bg-n-alpha-1"
             >
               <td class="px-5 py-2.5">
                 <div class="flex flex-col gap-0.5">
@@ -433,7 +439,7 @@ onBeforeUnmount(() => {
                     v-if="creative.ad_id && creative.ad_id !== 'unknown'"
                     class="text-xs tabular-nums text-n-slate-10"
                   >
-                    Ad ID: {{ creative.ad_id }}
+                    {{ `Ad ID: ${creative.ad_id}` }}
                   </span>
                 </div>
               </td>
@@ -444,7 +450,9 @@ onBeforeUnmount(() => {
                     .join(' / ') || '—'
                 }}
               </td>
-              <td class="px-4 py-2.5 text-right font-medium text-n-slate-12 tabular-nums">
+              <td
+                class="px-4 py-2.5 text-right font-medium text-n-slate-12 tabular-nums"
+              >
                 {{ number(creative.chats_count) }}
               </td>
               <td class="px-4 py-2.5 text-right tabular-nums">
@@ -463,7 +471,9 @@ onBeforeUnmount(() => {
                     rel="noopener noreferrer"
                     class="text-xs font-medium text-n-brand hover:underline"
                   >
-                    {{ t('REPORTS.LEADS.META_ADS.SOURCE_LINK', { n: idx + 1 }) }}
+                    {{
+                      t('REPORTS.LEADS.META_ADS.SOURCE_LINK', { n: idx + 1 })
+                    }}
                   </a>
                 </div>
                 <span v-else class="text-n-slate-10">—</span>
@@ -480,7 +490,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section
-      class="min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+      class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
     >
       <div class="border-b border-n-weak px-5 py-4">
         <h2 class="m-0 text-heading-2 text-n-slate-12">
@@ -491,31 +501,39 @@ onBeforeUnmount(() => {
         </p>
       </div>
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[60rem] text-left text-sm">
-          <thead class="bg-n-surface-2 text-xs text-n-slate-10">
-            <tr>
-              <th class="px-5 py-2.5 font-medium">
+        <table class="w-full min-w-[60rem] border-collapse text-left text-sm">
+          <thead
+            class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+          >
+            <tr class="h-9">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.FIRST_CONTACT') }}
               </th>
-              <th class="px-4 py-2.5 font-medium">
+              <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.CONTACT') }}
               </th>
-              <th class="px-4 py-2.5 font-medium">
+              <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.CREATIVE') }}
               </th>
-              <th class="px-4 py-2.5 text-right font-medium">
+              <th
+                class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+              >
                 {{ t('REPORTS.LEADS.EVENT_COUNT') }}
               </th>
-              <th class="px-4 py-2.5 text-right font-medium">
+              <th
+                class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium"
+              >
                 {{ t('REPORTS.LEADS.META_ADS.IN_OUT_MESSAGES') }}
               </th>
-              <th class="px-4 py-2.5 font-medium">
+              <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
                 {{ t('REPORTS.LEADS.META_ADS.ANSWERED') }}
               </th>
-              <th class="px-4 py-2.5 font-medium">
+              <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
                 {{ t('REPORTS.LEADS.STATUS') }}
               </th>
-              <th class="px-5 py-2.5 text-right font-medium">
+              <th
+                class="h-9 whitespace-nowrap px-5 py-0 text-right font-medium"
+              >
                 {{ t('REPORTS.LEADS.META_ADS.CONVERSATION') }}
               </th>
             </tr>
@@ -524,7 +542,7 @@ onBeforeUnmount(() => {
             <tr
               v-for="chat in referralConversations"
               :key="chat.conversation_id"
-              class="text-n-slate-11"
+              class="h-11 text-n-slate-11 transition-colors hover:bg-n-alpha-1"
             >
               <td class="whitespace-nowrap px-5 py-2.5 tabular-nums">
                 {{ formatDateTime(chat.first_at) }}
@@ -591,11 +609,11 @@ onBeforeUnmount(() => {
               <td class="whitespace-nowrap px-4 py-2.5">
                 {{ formatConversationStatus(chat.status) }}
               </td>
-              <td class="whitespace-nowrap px-5 py-2.5 text-right">
+              <td class="whitespace-nowrap px-5 py-2.5 text-right tabular-nums">
                 <router-link
                   v-if="conversationUrl(chat)"
                   :to="conversationUrl(chat)"
-                  class="font-medium text-n-brand hover:underline"
+                  class="font-medium tabular-nums text-n-brand hover:underline"
                 >
                   #{{ chat.display_id || chat.conversation_id }}
                 </router-link>
@@ -617,7 +635,7 @@ onBeforeUnmount(() => {
     </section>
 
     <section
-      class="min-w-0 overflow-hidden rounded-xl bg-n-solid-2 p-0 shadow outline outline-1 outline-n-container"
+      class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2 p-0"
     >
       <div class="border-b border-n-weak px-5 py-4">
         <h2 class="m-0 text-heading-2 text-n-slate-12">
@@ -625,22 +643,26 @@ onBeforeUnmount(() => {
         </h2>
       </div>
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[42rem] text-left text-sm">
-          <thead class="bg-n-surface-2 text-xs text-n-slate-10">
-            <tr>
-              <th class="px-5 py-2 font-medium">
+        <table class="w-full min-w-[42rem] border-collapse text-left text-sm">
+          <thead
+            class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+          >
+            <tr class="h-9">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.PROVIDER') }}
               </th>
-              <th class="px-5 py-2 font-medium">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.ATTRIBUTION') }}
               </th>
-              <th class="px-5 py-2 font-medium">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.SOURCE_TYPE') }}
               </th>
-              <th class="px-5 py-2 font-medium">
+              <th class="h-9 whitespace-nowrap px-5 py-0 font-medium">
                 {{ t('REPORTS.LEADS.REFERRAL_TYPE') }}
               </th>
-              <th class="px-5 py-2 text-right font-medium">
+              <th
+                class="h-9 whitespace-nowrap px-5 py-0 text-right font-medium"
+              >
                 {{ t('REPORTS.LEADS.EVENT_COUNT') }}
               </th>
             </tr>
@@ -649,7 +671,7 @@ onBeforeUnmount(() => {
             <tr
               v-for="(row, index) in referralRows"
               :key="`${row.provider}-${row.attribution_type}-${row.source_type}-${index}`"
-              class="text-n-slate-11"
+              class="h-11 text-n-slate-11 transition-colors hover:bg-n-alpha-1"
             >
               <td class="px-5 py-2.5">
                 {{ localizedValue('REPORTS.LEADS.PROVIDERS', row.provider) }}
@@ -675,7 +697,7 @@ onBeforeUnmount(() => {
                   )
                 }}
               </td>
-              <td class="px-5 py-2.5 text-right">
+              <td class="px-5 py-2.5 text-right tabular-nums">
                 {{ number(row.event_count) }}
               </td>
             </tr>

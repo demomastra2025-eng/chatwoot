@@ -22,6 +22,12 @@ import { downloadFile } from '@chatwoot/utils';
 import { useAlert } from 'dashboard/composables';
 import { useEmitter } from 'dashboard/composables/emitter';
 import { useAttachmentAvailability } from 'dashboard/composables/useAttachmentAvailability';
+import { useInChatSearch } from 'dashboard/composables/useInChatSearch';
+import {
+  hasSearchQueryMatch,
+  splitTextBySearchQuery,
+} from 'dashboard/helper/highlightSearchText';
+import { useOptionalMessageContext } from '../provider.js';
 import { emitter } from 'shared/helpers/mitt';
 import {
   clearAudioPlaybackState,
@@ -156,6 +162,46 @@ const isTranscriptVisible = computed(
 const toggleTranscript = () => {
   isTranscriptOpen.value = !isTranscriptOpen.value;
 };
+
+const optionalMessageContext = useOptionalMessageContext();
+const { inChatSearchQuery, activeSearchMatchId } = useInChatSearch();
+const audioMessageId = computed(
+  () =>
+    optionalMessageContext?.id?.value ??
+    attachmentRef.value.messageId ??
+    attachmentRef.value.message_id ??
+    null
+);
+const isActiveSearchMatch = computed(
+  () =>
+    audioMessageId.value !== null &&
+    activeSearchMatchId.value === String(audioMessageId.value)
+);
+const transcriptSegments = computed(() =>
+  splitTextBySearchQuery(
+    guardedTranscript.value.text || '',
+    inChatSearchQuery.value
+  )
+);
+
+watch(
+  [
+    isActiveSearchMatch,
+    inChatSearchQuery,
+    () => attachmentRef.value.transcribedText,
+  ],
+  ([isActive, query, transcript]) => {
+    if (
+      isActive &&
+      props.collapseTranscript &&
+      query &&
+      hasSearchQueryMatch(transcript, query)
+    ) {
+      isTranscriptOpen.value = true;
+    }
+  },
+  { immediate: true }
+);
 
 const playbackSpeedLabel = computed(() => `${playbackSpeed.value}x`);
 
@@ -708,11 +754,24 @@ watchEffect(() => {
         class="text-ds-caption italic text-n-slate-11 w-full break-words"
         data-testid="audio-transcript"
       >
-        {{
-          guardedTranscript.isCorrupted
-            ? t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE')
-            : guardedTranscript.text
-        }}
+        <template v-if="guardedTranscript.isCorrupted">
+          {{ t('CONVERSATION.VOICE_CALL.TRANSCRIPT_UNAVAILABLE') }}
+        </template>
+        <template v-else>
+          <template
+            v-for="(segment, segmentIndex) in transcriptSegments"
+            :key="segmentIndex"
+          >
+            <mark
+              v-if="segment.match"
+              data-in-chat-search-mark="true"
+              class="onelink-search-mark"
+              :class="{ 'onelink-search-mark--active': isActiveSearchMatch }"
+              >{{ segment.text }}</mark
+            >
+            <template v-else>{{ segment.text }}</template>
+          </template>
+        </template>
       </div>
     </div>
   </div>

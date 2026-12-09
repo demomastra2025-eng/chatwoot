@@ -7,7 +7,7 @@
     "LEARN_MORE": "Узнать больше о SLA",
     "COUNT": "{n} SLA | {n} SLA",
     "LOADING": "Загрузка SLA",
-    "SEARCH_PLACEHOLDER": "Поиск SLA...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "SEARCH": {
       "NO_RESULTS": "SLA по вашему запросу не найдено"
     },

@@ -18,6 +18,8 @@ import { getSidebarChildDisplayLabel } from './sidebarDisplayLabels';
 import { preloadRouteComponents } from './routeChunkPreloader';
 
 const props = defineProps({
+  count: { type: Number, default: null },
+  countClass: { type: String, default: '' },
   name: { type: String, required: true },
   label: { type: String, required: true },
   icon: { type: [String, Object, Function], default: null },
@@ -96,6 +98,38 @@ const closePopover = () => {
   }
 };
 
+const accessibleItems = computed(() => {
+  if (!hasChildren.value) return [];
+  return props.children.filter(child => {
+    // If a item has no link, it means it's just a subgroup header
+    // So we don't need to check for permissions here, because there's nothing to
+    // access here anyway
+    return child.to && isAllowed(child.to);
+  });
+});
+
+const hasAccessibleChildren = computed(() => {
+  return accessibleItems.value.length > 0;
+});
+
+const defaultCollapsedRouteItem = computed(() => {
+  if (props.defaultChildName) {
+    const defaultItem = accessibleItems.value.find(
+      child => child.name === props.defaultChildName
+    );
+
+    if (defaultItem) return defaultItem;
+  }
+
+  return accessibleItems.value[0];
+});
+
+const collapsedNavigationTarget = computed(() => {
+  if (!props.navigateOnCollapsedClick) return null;
+
+  return props.to || defaultCollapsedRouteItem.value?.to || null;
+});
+
 const preloadGroupTarget = () => {
   const target =
     collapsedNavigationTarget.value ||
@@ -132,38 +166,6 @@ const handlePopoverMouseLeave = () => {
 const handleWindowBlur = () => {
   closeActivePopover();
 };
-
-const accessibleItems = computed(() => {
-  if (!hasChildren.value) return [];
-  return props.children.filter(child => {
-    // If a item has no link, it means it's just a subgroup header
-    // So we don't need to check for permissions here, because there's nothing to
-    // access here anyway
-    return child.to && isAllowed(child.to);
-  });
-});
-
-const hasAccessibleChildren = computed(() => {
-  return accessibleItems.value.length > 0;
-});
-
-const defaultCollapsedRouteItem = computed(() => {
-  if (props.defaultChildName) {
-    const defaultItem = accessibleItems.value.find(
-      child => child.name === props.defaultChildName
-    );
-
-    if (defaultItem) return defaultItem;
-  }
-
-  return accessibleItems.value[0];
-});
-
-const collapsedNavigationTarget = computed(() => {
-  if (!props.navigateOnCollapsedClick) return null;
-
-  return props.to || defaultCollapsedRouteItem.value?.to || null;
-});
 
 const headerActionItem = computed(() => {
   if (props.actionTo && props.actionIcon) {
@@ -470,16 +472,30 @@ watch(hasActiveChild, hasNewActiveChild => {
           ref="triggerRef"
           :to="collapsedNavigationTarget || undefined"
           :type="collapsedNavigationTarget ? undefined : 'button'"
-          class="flex items-center justify-center size-9 rounded-lg"
+          class="relative flex w-full flex-col items-center justify-center gap-1 rounded-lg px-0.5 py-1.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-n-violet-9/70"
           :class="{
-            'bg-n-brand-solid text-n-brand-contrast hover:!bg-n-brand-solid':
+            'bg-n-brand-solid dark:bg-n-violet-9 text-n-brand-contrast hover:!bg-n-brand-solid dark:hover:!bg-n-violet-9':
               isActive || hasActiveChild,
-            'text-n-slate-11 hover:bg-n-alpha-2': !isActive && !hasActiveChild,
+            'text-n-rail-muted hover:bg-n-rail-hover hover:text-n-rail-text':
+              !isActive && !hasActiveChild,
           }"
           :title="label"
+          :aria-label="label"
           @click="handleCollapsedClick"
         >
-          <Icon v-if="icon" :icon="icon" class="size-4" />
+          <Icon v-if="icon" :icon="icon" class="size-[18px] shrink-0" />
+          <span
+            class="max-w-full truncate text-center text-[10px] font-medium leading-3 tracking-[0.01em]"
+          >
+            {{ label }}
+          </span>
+          <div
+            v-if="count"
+            class="absolute right-1 top-1 min-w-4 text-center text-[10px] leading-4"
+            :class="countClass"
+          >
+            {{ count > 99 ? '99+' : count }}
+          </div>
         </component>
         <SidebarCollapsedPopover
           v-if="showCollapsedPopover && hasChildren && isPopoverOpen"
@@ -500,6 +516,8 @@ watch(hasActiveChild, hasNewActiveChild => {
         :name
         :label
         :to
+        :task-count="count"
+        :task-count-class="countClass"
         :getter-keys="getterKeys"
         :is-active="isActive"
         :has-active-child="hasActiveChild"
@@ -544,6 +562,7 @@ watch(hasActiveChild, hasNewActiveChild => {
             :header-active="isSubGroupHeaderActive(child)"
             :badge="child.badge"
             :count="child.count"
+            :count-class="child.countClass"
             :action-label="child.actionLabel"
             :action-to="child.actionTo"
             :action-title="child.actionTitle"

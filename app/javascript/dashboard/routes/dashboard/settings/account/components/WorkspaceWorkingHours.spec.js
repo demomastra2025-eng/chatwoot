@@ -1,6 +1,9 @@
 import { shallowMount } from '@vue/test-utils';
 
 import WorkspaceWorkingHours from './WorkspaceWorkingHours.vue';
+import ru from 'dashboard/i18n/locale/ru/generalSettings.json';
+import en from 'dashboard/i18n/locale/en/generalSettings.json';
+import kk from 'dashboard/i18n/locale/kk/generalSettings.json';
 
 const dispatch = vi.fn();
 const useAlert = vi.fn();
@@ -48,6 +51,7 @@ const mountComponent = (locale = 'ru') =>
       mocks: {
         $i18n: { locale },
         $t: key => key,
+        $tm: () => ({ ru, en, kk })[locale].GENERAL_SETTINGS.WORKING_HOURS,
         $store: {
           dispatch,
           getters: { 'accounts/getUIFlags': { isUpdating: false } },
@@ -107,15 +111,15 @@ describe('WorkspaceWorkingHours', () => {
     expect(useAlert).toHaveBeenCalledWith('Рабочие часы компании обновлены.');
   });
 
-  it('keeps the new settings in Russian for the current release', () => {
+  it('uses the selected language for company working hours', () => {
     expect(mountComponent('ru').vm.workingHoursMessages.BREAKS.TITLE).toBe(
       'Перерывы'
     );
     expect(mountComponent('en').vm.workingHoursMessages.DAYS_OFF.TITLE).toBe(
-      'Выходные и праздники'
+      en.GENERAL_SETTINGS.WORKING_HOURS.DAYS_OFF.TITLE
     );
     expect(mountComponent('kk').vm.workingHoursMessages.BREAKS.ADD).toBe(
-      'Добавить перерыв'
+      kk.GENERAL_SETTINGS.WORKING_HOURS.BREAKS.ADD
     );
   });
 

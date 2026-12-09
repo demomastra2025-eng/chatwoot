@@ -100,7 +100,7 @@
         "ERROR_MESSAGE": "Could not connect to Onelink Server, Please try again later"
       }
     },
-    "SEARCH_PLACEHOLDER": "Search employees...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No employees found matching your search",
     "SEARCH": {
       "NO_RESULTS": "No results found."
@@ -120,9 +120,9 @@
           "TEAM": "No teams found"
         },
         "PLACEHOLDER": {
-          "AGENT": "Search employees",
-          "TEAM": "Search teams",
-          "INPUT": "Search for employees"
+          "AGENT": "Search",
+          "TEAM": "Search",
+          "INPUT": "Search"
         }
       }
     }

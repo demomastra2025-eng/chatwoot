@@ -101,13 +101,13 @@ onMounted(() => {
               {{ $t('OUTBOUND_WORKSPACE.AUDIENCES.SUBTITLE') }}
             </p>
           </div>
-          <div class="shrink-0 rounded-xl bg-n-brand/8 px-4 py-3 text-center">
+          <div class="shrink-0 rounded-xl bg-n-brand/10 px-4 py-3 text-center">
             <p
               class="mb-1 text-xs font-medium uppercase tracking-[0.08em] text-n-brand"
             >
               {{ $t('SIDEBAR.AUDIENCES') }}
             </p>
-            <p class="mb-0 text-2xl font-semibold text-n-brand">
+            <p class="mb-0 text-2xl font-semibold tabular-nums text-n-brand">
               {{ audienceSegments.length }}
             </p>
           </div>
@@ -141,7 +141,7 @@ onMounted(() => {
                   </div>
                 </BaseTableCell>
 
-                <BaseTableCell class="w-32 text-n-slate-11">
+                <BaseTableCell class="w-32 tabular-nums text-n-slate-11">
                   {{ getFilterCount(segment) }}
                 </BaseTableCell>
 

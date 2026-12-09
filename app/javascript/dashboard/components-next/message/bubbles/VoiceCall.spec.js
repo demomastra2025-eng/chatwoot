@@ -1039,4 +1039,10 @@ describe('VoiceCall bubble', () => {
       ).toBe('');
     });
   });
+
+  it('passes inset footer padding to BaseBubble so reactions never sit flush against edges', () => {
+    const wrapper = buildWrapper();
+
+    expect(wrapper.attributes('footer-class')).toBe('mt-0 px-3 pb-2.5');
+  });
 });

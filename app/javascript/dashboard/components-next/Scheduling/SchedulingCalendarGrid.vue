@@ -5,6 +5,10 @@ import { utcToZonedTime } from 'date-fns-tz';
 
 import CrmCustomFieldsSummary from 'dashboard/components-next/CRM/CrmCustomFieldsSummary.vue';
 import {
+  APPOINTMENT_STATUS_ICONS,
+  APPOINTMENT_STATUS_PILL_CLASSES,
+} from 'dashboard/routes/dashboard/scheduling/constants';
+import {
   buildDayListForView,
   formatDateKey,
   isAppointmentProviderOwned,
@@ -192,6 +196,22 @@ const appointmentMedelementMeta = appointment =>
     ),
   });
 
+const appointmentStatusKey = appointment =>
+  APPOINTMENT_STATUS_PILL_CLASSES[appointment?.status]
+    ? appointment.status
+    : 'scheduled';
+
+const appointmentStatusLabel = appointment =>
+  t(`SCHEDULING.APPOINTMENT_STATUS.${appointmentStatusKey(appointment)}`);
+
+const appointmentStatusIcon = appointment =>
+  APPOINTMENT_STATUS_ICONS[appointmentStatusKey(appointment)] ||
+  APPOINTMENT_STATUS_ICONS.scheduled;
+
+const appointmentStatusPillClass = appointment =>
+  APPOINTMENT_STATUS_PILL_CLASSES[appointmentStatusKey(appointment)] ||
+  APPOINTMENT_STATUS_PILL_CLASSES.scheduled;
+
 const handleStatusChange = payload => {
   if (isAppointmentProviderOwned(payload.appointment)) return;
 
@@ -325,6 +345,19 @@ const handleStatusChange = payload => {
                     handleStatusChange({ appointment, status: $event })
                   "
                 />
+                <span
+                  v-else
+                  :data-testid="`list-appointment-status-badge-${appointment.id}`"
+                  class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium ring-1 ring-inset"
+                  :class="appointmentStatusPillClass(appointment)"
+                >
+                  <span
+                    class="size-3.5 shrink-0"
+                    :class="appointmentStatusIcon(appointment)"
+                    aria-hidden="true"
+                  />
+                  <span>{{ appointmentStatusLabel(appointment) }}</span>
+                </span>
               </div>
             </div>
           </div>

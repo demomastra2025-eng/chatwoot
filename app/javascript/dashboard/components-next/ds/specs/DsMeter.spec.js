@@ -64,4 +64,18 @@ describe('DsMeter', () => {
     expect(localizedMeter.attributes('aria-valuenow')).toBe('33.33');
     expect(localizedMeter.attributes('aria-valuetext')).toBe('33,33%');
   });
+
+  it('supports tone="slate", align="end", and custom formattedValue', () => {
+    const wrapper = mount(DsMeter, {
+      props: {
+        value: 42.5,
+        tone: 'slate',
+        align: 'end',
+        formattedValue: '42,5%',
+      },
+    });
+
+    expect(wrapper.attributes('data-tone')).toBe('slate');
+    expect(wrapper.text()).toContain('42,5%');
+  });
 });

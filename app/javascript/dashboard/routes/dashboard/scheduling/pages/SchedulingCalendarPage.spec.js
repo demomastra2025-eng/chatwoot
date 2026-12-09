@@ -43,6 +43,7 @@ vi.mock('dashboard/composables', async importOriginal => ({
 }));
 vi.mock('dashboard/composables/useAccount', () => ({
   useAccount: () => ({
+    accountId: { value: 74 },
     currentAccount: {
       value: { id: 74, settings: { scheduling_company_enabled: false } },
     },
@@ -74,7 +75,7 @@ vi.mock('dashboard/api/contacts', () => ({
   default: { show: vi.fn() },
 }));
 vi.mock('dashboard/api/scheduling/resources', () => ({
-  default: { get: vi.fn() },
+  default: { get: vi.fn(), update: vi.fn() },
 }));
 vi.mock('dashboard/api/scheduling/contacts', () => ({
   default: {
@@ -277,6 +278,7 @@ const stubs = {
   SchedulingErrorState: true,
   SchedulingMultiSelectFilter: true,
   SchedulingResourceFilter: true,
+  SchedulingSpecialistEditorDrawer: true,
   SchedulingToolbar: true,
   SchedulingViewSwitcher: true,
   Spinner: true,
@@ -417,9 +419,11 @@ describe('SchedulingCalendarPage pending local booking', () => {
       activeResources: [resource],
       services: [],
       activeServices: [],
+      ui: { isLoadingResources: false, isSaving: false },
       clearCalendarReferences: vi.fn(),
       loadResources: vi.fn(() => Promise.resolve()),
       loadServices: vi.fn(() => Promise.resolve()),
+      saveResource: vi.fn(() => Promise.resolve()),
     });
     mocks.crm = reactive({
       appointmentFieldDefinitions: fieldDefinitions,
@@ -529,7 +533,7 @@ describe('SchedulingCalendarPage pending local booking', () => {
     );
   });
 
-  it('keeps the mounted calendar during refresh and explains an empty specialist selection', async () => {
+  it('keeps the mounted calendar during refresh and shows all active specialists when specialist filter is cleared', async () => {
     await mountPage();
     const grid = wrapper.findComponent({ name: 'SchedulingCalendarGrid' });
     const instance = grid.vm;
@@ -539,11 +543,11 @@ describe('SchedulingCalendarPage pending local booking', () => {
       instance
     );
     mocks.calendar.selectedResourceIds = [];
-    mocks.calendar.visibleResources = [];
     await flushPromises();
-    expect(grid.props('emptyMessage')).toBe(
-      'SCHEDULING.CALENDAR.SELECT_RESOURCES'
-    );
+    expect(grid.props('resources').map(item => item.id)).toEqual([3]);
+    mocks.references.resources = [];
+    await flushPromises();
+    expect(grid.props('emptyMessage')).toBe('SCHEDULING.CALENDAR.NO_RESOURCES');
   });
 
   it('removes unavailable saved specialist IDs without selecting every specialist', async () => {
@@ -734,6 +738,7 @@ describe('SchedulingCalendarPage pending local booking', () => {
     );
     mocks.references = useSchedulingReferencesStore();
     vi.spyOn(mocks.references, 'loadServices').mockResolvedValue([]);
+    mocks.calendar.selectedResourceIds = [];
     const vuex = createStore({
       getters: { getCurrentUser: () => ({ id: 9 }) },
     });
@@ -756,11 +761,18 @@ describe('SchedulingCalendarPage pending local booking', () => {
     expect(SchedulingResourcesAPI.get).toHaveBeenCalledWith({
       include_inactive: true,
     });
-    const filter = wrapper.findComponent({ name: 'SchedulingResourceFilter' });
-    expect(filter.props('resources').map(item => item.id)).toEqual([3]);
-    await filter.get('button').trigger('click');
-    await filter
-      .get('button[data-label="SCHEDULING.GENERAL.SELECT_ALL"]')
+    expect(
+      wrapper.findComponent({ name: 'SchedulingResourceFilter' }).exists()
+    ).toBe(false);
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+    expect(sidebar.props('activeResources').map(item => item.id)).toEqual([3]);
+    expect(sidebar.props('archivedResources').map(item => item.id)).toEqual([
+      5,
+    ]);
+    await sidebar
+      .get('[data-testid="specialist-filter-button"]')
       .trigger('click');
     await flushPromises();
 
@@ -1507,5 +1519,1110 @@ describe('SchedulingCalendarPage pending local booking', () => {
     expect(
       wrapper.find('[data-testid="scheduling-appointment-card"]').exists()
     ).toBe(false);
+  });
+
+  it('removes desktop specialist dropdown, shows top-right gear button for admins, and navigates to unified settings', async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const vuex = createStore({
+      getters: {
+        getCurrentUser: () => ({
+          id: 9,
+          accounts: [
+            { id: 74, role: 'administrator', permissions: ['administrator'] },
+          ],
+        }),
+      },
+    });
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs: {
+          ...stubs,
+          SchedulingToolbar: {
+            template:
+              '<div><div data-testid="desktop-actions"><slot name="actions" /></div><div data-testid="mobile-filters"><slot name="mobile-filters" /></div></div>',
+          },
+        },
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    // Desktop actions must NOT contain SchedulingResourceFilter dropdown
+    expect(
+      wrapper
+        .get('[data-testid="desktop-actions"]')
+        .findComponent({ name: 'SchedulingResourceFilter' })
+        .exists()
+    ).toBe(false);
+
+    // Mobile fallback MUST retain SchedulingResourceFilter with singleSelect
+    const mobileFilter = wrapper
+      .get('[data-testid="mobile-filters"]')
+      .findComponent({ name: 'SchedulingResourceFilter' });
+    expect(mobileFilter.exists()).toBe(true);
+    expect(mobileFilter.props('singleSelect')).toBe(true);
+
+    // Top-right settings gear opens unified Settings & Notifications route
+    const settingsBtn = wrapper.get(
+      '[data-testid="scheduling-settings-button"]'
+    );
+    await settingsBtn.trigger('click');
+    expect(mocks.router.push).toHaveBeenCalledWith({
+      name: 'scheduling_settings_index',
+      params: { accountId: '74' },
+    });
+  });
+
+  it('hides settings gear button and sidebar admin controls for non-admin agents', async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const vuex = createStore({
+      getters: {
+        getCurrentUser: () => ({
+          id: 9,
+          accounts: [{ id: 74, role: 'agent', permissions: ['agent'] }],
+        }),
+      },
+    });
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs: {
+          ...stubs,
+          SchedulingToolbar: {
+            template: '<div><slot name="actions" /></div>',
+          },
+        },
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    expect(
+      wrapper.find('[data-testid="scheduling-settings-button"]').exists()
+    ).toBe(false);
+    expect(wrapper.find('[data-testid="add-specialist-button"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('defaults to first active specialist on open, switches specialists with URL resourceId sync, keeps selection on repeat click, and opens editor without switching specialist', async () => {
+    const secondDoctor = {
+      id: 4,
+      active: true,
+      name: 'Second Doctor',
+      customAttributes: {},
+    };
+    const archivedDoctor = {
+      id: 5,
+      active: false,
+      name: 'Archived Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [resource, secondDoctor, archivedDoctor];
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const vuex = createStore({
+      getters: {
+        getCurrentUser: () => ({
+          id: 9,
+          accounts: [
+            { id: 74, role: 'administrator', permissions: ['administrator'] },
+          ],
+        }),
+      },
+    });
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    // Automatically selects first active specialist (id=3) on open
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+    expect(mocks.router.replace).toHaveBeenCalledWith({
+      query: { resourceId: '3' },
+    });
+
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+    expect(sidebar.find('[data-testid="all-specialists-item"]').exists()).toBe(
+      false
+    );
+    const filterButtons = sidebar.findAll(
+      '[data-testid="specialist-filter-button"]'
+    );
+
+    // Repeat click on already-selected specialist keeps it selected (no "All specialists" reset)
+    await filterButtons[0].trigger('click');
+    await flushPromises();
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+
+    // Clicking edit icon on second specialist opens editor drawer WITHOUT switching selection
+    const editButtons = sidebar.findAll(
+      '[data-testid="edit-specialist-button"]'
+    );
+    await editButtons[1].trigger('click');
+    await flushPromises();
+    const drawer = wrapper.findComponent({
+      name: 'SchedulingSpecialistEditorDrawer',
+    });
+    expect(drawer.props('modelValue')).toBe(true);
+    expect(drawer.props('resource')).toEqual(secondDoctor);
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+
+    // 1-click switches to Second Doctor (id=4) and updates query resourceId
+    await filterButtons[1].trigger('click');
+    await flushPromises();
+    expect(mocks.calendar.selectedResourceIds).toEqual([4]);
+    expect(mocks.router.replace).toHaveBeenLastCalledWith({
+      query: { resourceId: '4' },
+    });
+
+    // Restoring archived specialist calls saveResource({ id: 5, active: true }) and refreshes calendar
+    const fetchCallsBeforeRestore =
+      mocks.calendar.fetchCalendar.mock.calls.length;
+    sidebar.vm.$emit('restoreSpecialist', archivedDoctor);
+    await flushPromises();
+    expect(mocks.references.saveResource).toHaveBeenCalledWith(
+      {
+        id: 5,
+        active: true,
+      },
+      expect.objectContaining({
+        isCurrent: expect.any(Function),
+        workspaceId: '74',
+      })
+    );
+    expect(mocks.calendar.fetchCalendar.mock.calls.length).toBeGreaterThan(
+      fetchCallsBeforeRestore
+    );
+  });
+
+  it('hydrates specialist filter from URL ?resourceId query on page load', async () => {
+    mocks.route.query.resourceId = '3';
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    await mountPage();
+    expect(mocks.calendar.setSelectedResources).toHaveBeenCalledWith([3]);
+  });
+
+  it('closes the open specialist editor drawer immediately when switching workspace', async () => {
+    mocks.references.resources = [resource];
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const vuex = createStore({
+      getters: {
+        getCurrentUser: () => ({
+          id: 9,
+          accounts: [
+            { id: 74, role: 'administrator', permissions: ['administrator'] },
+            { id: 75, role: 'administrator', permissions: ['administrator'] },
+          ],
+        }),
+      },
+    });
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+    await sidebar
+      .get('[data-testid="edit-specialist-button"]')
+      .trigger('click');
+    await flushPromises();
+
+    const drawer = wrapper.findComponent({
+      name: 'SchedulingSpecialistEditorDrawer',
+    });
+    expect(drawer.props('modelValue')).toBe(true);
+    expect(drawer.props('resource')).toEqual(resource);
+
+    // Switch workspace in-app
+    mocks.route.params.accountId = '75';
+    await flushPromises();
+
+    expect(drawer.props('modelValue')).toBe(false);
+    expect(drawer.props('resource')).toBeNull();
+  });
+
+  it('prevents a stale restore from leaking an old workspace specialist into the new workspace list', async () => {
+    const workspaceAArchived = {
+      id: 50,
+      active: false,
+      name: 'Old Workspace Archived',
+      custom_attributes: {},
+    };
+    const workspaceBActive = {
+      id: 751,
+      active: true,
+      name: 'New Workspace Doctor',
+      custom_attributes: {},
+    };
+
+    let resolveOldRestore;
+    SchedulingResourcesAPI.get
+      .mockResolvedValueOnce({ data: { payload: [workspaceAArchived] } })
+      .mockResolvedValueOnce({ data: { payload: [workspaceBActive] } });
+    SchedulingResourcesAPI.update.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveOldRestore = resolve;
+      })
+    );
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const { useSchedulingReferencesStore } = await vi.importActual(
+      'dashboard/stores/scheduling/references'
+    );
+    mocks.references = useSchedulingReferencesStore();
+    vi.spyOn(mocks.references, 'loadServices').mockResolvedValue([]);
+
+    const vuex = createStore({
+      getters: {
+        getCurrentUser: () => ({
+          id: 9,
+          accounts: [
+            { id: 74, role: 'administrator', permissions: ['administrator'] },
+            { id: 75, role: 'administrator', permissions: ['administrator'] },
+          ],
+        }),
+      },
+    });
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+    expect(sidebar.props('archivedResources').map(item => item.id)).toEqual([
+      50,
+    ]);
+
+    // Trigger restore in workspace 74 (in flight)
+    sidebar.vm.$emit(
+      'restoreSpecialist',
+      sidebar.props('archivedResources')[0]
+    );
+    await flushPromises();
+
+    // Switch to workspace 75 and wait for workspace 75 resources to load
+    mocks.route.params.accountId = '75';
+    await flushPromises();
+    expect(mocks.references.resources.map(item => item.id)).toEqual([751]);
+
+    // Stale restore from workspace 74 resolves AFTER workspace 75 loaded
+    resolveOldRestore({
+      data: { payload: { ...workspaceAArchived, active: true } },
+    });
+    await flushPromises();
+
+    expect(mocks.references.resources.map(item => item.id)).toEqual([751]);
+    expect(sidebar.props('activeResources').map(item => item.id)).toEqual([
+      751,
+    ]);
+    expect(mocks.alert).not.toHaveBeenCalledWith(
+      'SCHEDULING.SIDEBAR.RESTORE_SUCCESS'
+    );
+  });
+
+  it('handles rapid specialist switch before async router.replace finishes without snapping back to the previous specialist', async () => {
+    const secondDoctor = {
+      id: 4,
+      active: true,
+      name: 'Second Doctor',
+      customAttributes: {},
+    };
+    const thirdDoctor = {
+      id: 6,
+      active: true,
+      name: 'Third Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [resource, secondDoctor, thirdDoctor];
+    mocks.calendar.selectedResourceIds = [3];
+    mocks.route.query = { resourceId: '3' };
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+
+    const pendingNavigations = [];
+    mocks.router.replace.mockImplementation(
+      ({ query }) =>
+        new Promise(resolve => {
+          pendingNavigations.push(() => {
+            mocks.route.query = { ...(query || {}) };
+            resolve();
+          });
+        })
+    );
+
+    await mountPage();
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+    const specialistButtons = sidebar.findAll(
+      '[data-testid="specialist-filter-button"]'
+    );
+
+    // Click 1: switch to specialist 4 (router.replace is still pending)
+    await specialistButtons[1].trigger('click');
+    expect(mocks.calendar.selectedResourceIds).toEqual([4]);
+    expect(pendingNavigations).toHaveLength(1);
+
+    // Rapid Click 2: switch to specialist 6 BEFORE first router.replace commits
+    await specialistButtons[2].trigger('click');
+    expect(mocks.calendar.selectedResourceIds).toEqual([6]);
+    expect(pendingNavigations).toHaveLength(2);
+
+    // Even when the first navigation commits first, specialist 6 must stay selected
+    pendingNavigations[0]();
+    await flushPromises();
+    expect(mocks.calendar.selectedResourceIds).toEqual([6]);
+
+    // Second navigation settles URL to specialist 6
+    pendingNavigations[1]();
+    await flushPromises();
+    expect(mocks.calendar.selectedResourceIds).toEqual([6]);
+    expect(mocks.route.query.resourceId).toBe('6');
+  });
+
+  it('replaces ?resourceId=invalid with the first active specialist on load and supports ?specialist_id deep links', async () => {
+    const secondDoctor = {
+      id: 4,
+      active: true,
+      name: 'Second Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [resource, secondDoctor];
+    mocks.route.query = { resourceId: 'invalid', date: '2026-11-03' };
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    await mountPage();
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+    expect(mocks.route.query).toEqual({
+      date: '2026-11-03',
+      resourceId: '3',
+    });
+
+    // Deep-link via ?specialist_id=4 selects specialist 4 and canonicalizes URL
+    mocks.route.query = { specialist_id: '4', date: '2026-11-03' };
+    await flushPromises();
+    expect(mocks.calendar.selectedResourceIds).toEqual([4]);
+    expect(mocks.route.query).toEqual({
+      date: '2026-11-03',
+      resourceId: '4',
+    });
+  });
+
+  it('selects an explicit archived specialist ID placed in the URL after load and falls back to active only for unknown IDs', async () => {
+    const archivedDoctor = {
+      id: 5,
+      active: false,
+      name: 'Archived Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [resource, archivedDoctor];
+    mocks.calendar.selectedResourceIds = [3];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    await mountPage();
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+    expect(mocks.route.query.resourceId).toBe('3');
+
+    // Navigate to explicit archived specialist ID after load -> respects archived specialist 5
+    mocks.route.query = { specialist_id: '5' };
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([5]);
+    expect(mocks.route.query.resourceId).toBe('5');
+
+    // Navigate to nonexistent specialist ID -> falls back to first active specialist 3
+    mocks.route.query = { resourceId: '999' };
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+    expect(mocks.route.query.resourceId).toBe('3');
+  });
+
+  it('normalizes legacy multi-select saved preferences to the first active specialist and syncs URL', async () => {
+    const secondDoctor = {
+      id: 4,
+      active: true,
+      name: 'Second Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [resource, secondDoctor];
+    mocks.calendar.selectedResourceIds = [3, 4];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    await mountPage();
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+    expect(mocks.route.query.resourceId).toBe('3');
+  });
+
+  it('respects explicit archived ?resourceId=109 on load even when active specialist 101 also exists', async () => {
+    const savedActiveDoctor = {
+      id: 101,
+      active: true,
+      name: 'Saved Active Doctor',
+      customAttributes: {},
+    };
+    const archivedDoctor = {
+      id: 109,
+      active: false,
+      name: 'Archived Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [savedActiveDoctor, archivedDoctor];
+    mocks.calendar.selectedResourceIds = [101];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.route.query = { resourceId: '109', date: '2026-11-03' };
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    await mountPage();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([109]);
+    expect(mocks.route.query).toEqual({
+      date: '2026-11-03',
+      resourceId: '109',
+    });
+  });
+
+  it('waits for delayed fetchCalendar response on ?action=new before opening form with resolved specialist', async () => {
+    mocks.references.resources = [resource];
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.visibleResources = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.route.query = { action: 'new' };
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    let resolveCalendarFetch;
+    mocks.calendar.fetchCalendar.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveCalendarFetch = resolve;
+        })
+    );
+
+    const pinia = createPinia();
+    const vuex = createStore({
+      getters: { getCurrentUser: () => ({ id: 9 }) },
+    });
+    setActivePinia(pinia);
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    const formStore = useSchedulingAppointmentFormStore();
+
+    // Default resourceId query sync happened, but calendar has not responded yet -> form MUST stay closed
+    expect(mocks.route.query).toEqual({ action: 'new', resourceId: '3' });
+    expect(formStore.isOpen).toBe(false);
+
+    // Populate calendar payload and resolve delayed fetchCalendar
+    mocks.calendar.visibleResources = [resource];
+    resolveCalendarFetch();
+    await flushPromises();
+
+    expect(formStore.isOpen).toBe(true);
+    expect(formStore.form.resourceId).toBe(3);
+    expect(mocks.route.query).toEqual({ resourceId: '3' });
+  });
+
+  it('falls back to the first inactive specialist when 0 active specialists exist, and to safe empty state when 0 specialists exist', async () => {
+    const firstInactive = {
+      id: 201,
+      active: false,
+      name: 'Inactive One',
+      customAttributes: {},
+    };
+    const secondInactive = {
+      id: 202,
+      active: false,
+      name: 'Inactive Two',
+      customAttributes: {},
+    };
+    mocks.references.resources = [firstInactive, secondInactive];
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    await mountPage();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([201]);
+    expect(mocks.route.query.resourceId).toBe('201');
+    const grid = wrapper.findComponent({ name: 'SchedulingCalendarGrid' });
+    expect(grid.props('resources').map(item => item.id)).toEqual([201]);
+
+    // When all specialists disappear, falls back gracefully to safe empty state
+    mocks.references.resources = [];
+    const editorDrawer = wrapper.findComponent({
+      name: 'SchedulingSpecialistEditorDrawer',
+    });
+    editorDrawer.vm.$emit('deleted');
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([]);
+    expect(mocks.route.query.resourceId).toBeUndefined();
+    expect(grid.props('resources')).toEqual([]);
+    expect(grid.props('emptyMessage')).toBe('SCHEDULING.CALENDAR.NO_RESOURCES');
+  });
+
+  it('falls back to the first active specialist when the currently selected specialist is archived/removed', async () => {
+    const secondDoctor = {
+      id: 4,
+      active: true,
+      name: 'Second Doctor',
+      customAttributes: {},
+    };
+    mocks.references.resources = [resource, secondDoctor];
+    mocks.calendar.selectedResourceIds = [4];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    await mountPage();
+    expect(mocks.calendar.selectedResourceIds).toEqual([4]);
+
+    // Specialist 4 becomes inactive -> refreshAfterSpecialistChange falls back to active specialist 3
+    mocks.references.resources = [resource, { ...secondDoctor, active: false }];
+    const editorDrawer = wrapper.findComponent({
+      name: 'SchedulingSpecialistEditorDrawer',
+    });
+    editorDrawer.vm.$emit('saved');
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([3]);
+    expect(mocks.route.query.resourceId).toBe('3');
+  });
+
+  it('keeps newly clicked specialist 102 when delayed restore settles before pending router navigation finishes', async () => {
+    const doctor101 = {
+      id: 101,
+      active: true,
+      name: 'Doctor 101',
+      customAttributes: {},
+    };
+    const doctor102 = {
+      id: 102,
+      active: true,
+      name: 'Doctor 102',
+      customAttributes: {},
+    };
+    const archived109 = {
+      id: 109,
+      active: false,
+      name: 'Archived 109',
+      customAttributes: {},
+    };
+
+    mocks.references.resources = [doctor101, doctor102, archived109];
+    mocks.calendar.selectedResourceIds = [101];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.route.query = { resourceId: '101' };
+
+    let resolveRestore;
+    mocks.references.saveResource.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRestore = resolve;
+        })
+    );
+
+    const pendingNavigations = [];
+    mocks.router.replace.mockImplementation(
+      ({ query }) =>
+        new Promise(resolve => {
+          pendingNavigations.push(() => {
+            mocks.route.query = { ...(query || {}) };
+            resolve();
+          });
+        })
+    );
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const vuex = createStore({
+      getters: {
+        getCurrentUser: () => ({
+          id: 9,
+          accounts: [
+            { id: 74, role: 'administrator', permissions: ['administrator'] },
+          ],
+        }),
+      },
+    });
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+    expect(mocks.calendar.selectedResourceIds).toEqual([101]);
+    expect(mocks.route.query.resourceId).toBe('101');
+
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+
+    // Trigger restore of archived 109 (remains in-flight)
+    sidebar.vm.$emit('restoreSpecialist', archived109);
+    await flushPromises();
+
+    // User clicks specialist 102 while router navigation is still pending
+    const filterButtons = sidebar.findAll(
+      '[data-testid="specialist-filter-button"]'
+    );
+    await filterButtons[1].trigger('click');
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([102]);
+    expect(pendingNavigations).toHaveLength(1);
+    expect(mocks.route.query.resourceId).toBe('101');
+
+    // Delayed restore settles BEFORE router finishes navigating to 102
+    mocks.references.resources = [
+      doctor101,
+      doctor102,
+      { ...archived109, active: true },
+    ];
+    resolveRestore({ ...archived109, active: true });
+    await flushPromises();
+
+    // Filter must stay on 102 and must not issue a rollback navigation to 101
+    expect(mocks.calendar.selectedResourceIds).toEqual([102]);
+    expect(pendingNavigations).toHaveLength(1);
+
+    // Pending router navigation to 102 resolves
+    pendingNavigations[0]();
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([102]);
+    expect(mocks.route.query.resourceId).toBe('102');
+  });
+
+  it('waits for specialist 102 fetch when navigating to ?action=new&resourceId=102 over loaded specialist 101 grid (M2a)', async () => {
+    const doctor101 = {
+      id: 101,
+      active: true,
+      name: 'Doctor 101',
+      slotDurationMin: 30,
+      customAttributes: {},
+    };
+    const doctor102 = {
+      id: 102,
+      active: true,
+      name: 'Doctor 102',
+      slotDurationMin: 30,
+      customAttributes: {},
+    };
+    const slot102 = {
+      resourceId: 102,
+      startsAt: '2099-12-01T10:00:00.000Z',
+      endsAt: '2099-12-01T10:30:00.000Z',
+    };
+
+    mocks.references.resources = [doctor101, doctor102];
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.visibleResources = [doctor101];
+    mocks.calendar.slots = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    const pinia = createPinia();
+    const vuex = createStore({
+      getters: { getCurrentUser: () => ({ id: 9 }) },
+    });
+    setActivePinia(pinia);
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    expect(mocks.calendar.selectedResourceIds).toEqual([101]);
+    const formStore = useSchedulingAppointmentFormStore();
+    expect(formStore.isOpen).toBe(false);
+
+    // Next fetch (for specialist 102) stays pending while route switches to ?action=new&resourceId=102
+    let resolve102Fetch;
+    mocks.calendar.fetchCalendar.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolve102Fetch = resolve;
+        })
+    );
+    // Simulate real store visibleResources becoming empty once selectedResourceIds switches to 102 before payload arrives
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+      mocks.calendar.visibleResources = mocks.calendar.visibleResources.filter(
+        item => ids.includes(item.id)
+      );
+    });
+
+    mocks.route.query = { action: 'new', resourceId: '102' };
+    await flushPromises();
+
+    // While specialist 102 fetch is still pending, form MUST remain closed and action=new preserved
+    expect(mocks.calendar.selectedResourceIds).toEqual([102]);
+    expect(formStore.isOpen).toBe(false);
+    expect(mocks.route.query).toEqual({ action: 'new', resourceId: '102' });
+
+    // Once specialist 102 fetch resolves with its payload, form opens with specialist 102 and its slot
+    mocks.calendar.visibleResources = [doctor102];
+    mocks.calendar.slots = [slot102];
+    resolve102Fetch();
+    await flushPromises();
+
+    expect(formStore.isOpen).toBe(true);
+    expect(formStore.form.resourceId).toBe(102);
+    expect(mocks.route.query).toEqual({ resourceId: '102' });
+  });
+
+  it('opens form for specialist 102 when switching specialists while initial ?action=new&resourceId=101 fetch is still in flight (M2b)', async () => {
+    const doctor101 = {
+      id: 101,
+      active: true,
+      name: 'Doctor 101',
+      slotDurationMin: 30,
+      customAttributes: {},
+    };
+    const doctor102 = {
+      id: 102,
+      active: true,
+      name: 'Doctor 102',
+      slotDurationMin: 30,
+      customAttributes: {},
+    };
+    const slot102 = {
+      resourceId: 102,
+      startsAt: '2099-12-02T09:00:00.000Z',
+      endsAt: '2099-12-02T09:30:00.000Z',
+    };
+
+    mocks.references.resources = [doctor101, doctor102];
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.visibleResources = [];
+    mocks.calendar.slots = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.route.query = { action: 'new', resourceId: '101' };
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    const pendingFetches = [];
+    mocks.calendar.fetchCalendar.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          pendingFetches.push(resolve);
+        })
+    );
+
+    const pinia = createPinia();
+    const vuex = createStore({
+      getters: { getCurrentUser: () => ({ id: 9 }) },
+    });
+    setActivePinia(pinia);
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    const formStore = useSchedulingAppointmentFormStore();
+    expect(pendingFetches).toHaveLength(1);
+    expect(mocks.calendar.selectedResourceIds).toEqual([101]);
+    expect(formStore.isOpen).toBe(false);
+
+    // Operator switches to specialist 102 while specialist 101 fetch is still in flight
+    const sidebar = wrapper.findComponent({
+      name: 'SchedulingSpecialistsSidebar',
+    });
+    sidebar.vm.$emit('toggleSpecialist', 102);
+    await flushPromises();
+
+    expect(pendingFetches).toHaveLength(2);
+    expect(mocks.calendar.selectedResourceIds).toEqual([102]);
+    expect(mocks.route.query).toEqual({ action: 'new', resourceId: '102' });
+    expect(formStore.isOpen).toBe(false);
+
+    // First fetch (specialist 101) resolves -> stale, form MUST stay closed
+    mocks.calendar.visibleResources = [doctor101];
+    pendingFetches[0]();
+    await flushPromises();
+
+    expect(formStore.isOpen).toBe(false);
+    expect(mocks.route.query).toEqual({ action: 'new', resourceId: '102' });
+
+    // Latest fetch (specialist 102) resolves -> form opens with specialist 102
+    mocks.calendar.visibleResources = [doctor102];
+    mocks.calendar.slots = [slot102];
+    pendingFetches[1]();
+    await flushPromises();
+
+    expect(formStore.isOpen).toBe(true);
+    expect(formStore.form.resourceId).toBe(102);
+    expect(mocks.route.query).toEqual({ resourceId: '102' });
+  });
+
+  it('opens form once retry succeeds after initial ?action=new calendar fetch fails (M2c)', async () => {
+    const doctor101 = {
+      id: 101,
+      active: true,
+      name: 'Doctor 101',
+      slotDurationMin: 30,
+      customAttributes: {},
+    };
+    const slot101 = {
+      resourceId: 101,
+      startsAt: '2099-12-03T11:00:00.000Z',
+      endsAt: '2099-12-03T11:30:00.000Z',
+    };
+
+    mocks.references.resources = [doctor101];
+    mocks.calendar.selectedResourceIds = [];
+    mocks.calendar.visibleResources = [];
+    mocks.calendar.slots = [];
+    mocks.calendar.setSelectedResources.mockImplementation(ids => {
+      mocks.calendar.selectedResourceIds = [...ids];
+    });
+    mocks.route.query = { action: 'new', resourceId: '101' };
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    mocks.calendar.fetchCalendar
+      .mockImplementationOnce(() => {
+        mocks.calendar.ui.error = 'Network error';
+        return Promise.reject(new Error('Network error'));
+      })
+      .mockImplementationOnce(() => {
+        mocks.calendar.ui.error = null;
+        mocks.calendar.visibleResources = [doctor101];
+        mocks.calendar.slots = [slot101];
+        return Promise.resolve();
+      });
+
+    const pinia = createPinia();
+    const vuex = createStore({
+      getters: { getCurrentUser: () => ({ id: 9 }) },
+    });
+    setActivePinia(pinia);
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    const formStore = useSchedulingAppointmentFormStore();
+    expect(mocks.calendar.ui.error).toBe('Network error');
+    expect(formStore.isOpen).toBe(false);
+    expect(mocks.route.query).toEqual({ action: 'new', resourceId: '101' });
+
+    // User clicks Retry on SchedulingErrorState -> succeeds -> form opens with specialist 101
+    const errorState = wrapper.findComponent({ name: 'SchedulingErrorState' });
+    expect(errorState.exists()).toBe(true);
+    errorState.vm.$emit('retry');
+    await flushPromises();
+
+    expect(mocks.calendar.ui.error).toBeNull();
+    expect(formStore.isOpen).toBe(true);
+    expect(formStore.form.resourceId).toBe(101);
+    expect(mocks.route.query).toEqual({ resourceId: '101' });
+  });
+
+  it('supersedes in-flight ?action=new contact prefill when a newer create link arrives and ignores stale response or error (M4)', async () => {
+    const doctor101 = {
+      id: 101,
+      active: true,
+      name: 'Doctor 101',
+      slotDurationMin: 30,
+      customAttributes: {},
+    };
+
+    mocks.references.resources = [doctor101];
+    mocks.calendar.selectedResourceIds = [101];
+    mocks.calendar.visibleResources = [doctor101];
+    mocks.calendar.slots = [];
+    mocks.route.query = { resourceId: '101' };
+    mocks.router.replace.mockImplementation(({ query }) => {
+      mocks.route.query = { ...(query || {}) };
+    });
+
+    const pendingContacts = {};
+    SchedulingContactsAPI.get.mockImplementation(
+      ({ contact_id: id }) =>
+        new Promise((resolve, reject) => {
+          pendingContacts[id] = { resolve, reject };
+        })
+    );
+
+    const pinia = createPinia();
+    const vuex = createStore({
+      getters: { getCurrentUser: () => ({ id: 9 }) },
+    });
+    setActivePinia(pinia);
+    wrapper = mount(SchedulingCalendarPage, {
+      global: {
+        plugins: [pinia, vuex],
+        stubs,
+        mocks: { $t: key => key },
+      },
+    });
+    await flushPromises();
+
+    const formStore = useSchedulingAppointmentFormStore();
+
+    // Link #1: contactId=9001, conversationId=8001
+    mocks.route.query = {
+      action: 'new',
+      resourceId: '101',
+      contactId: '9001',
+      conversationId: '8001',
+    };
+    await flushPromises();
+
+    expect(formStore.isOpen).toBe(true);
+    expect(formStore.form.conversationId).toBe(8001);
+
+    // Link #2 arrives while 9001 is still in flight
+    mocks.route.query = {
+      action: 'new',
+      resourceId: '101',
+      contactId: '9002',
+      conversationId: '8002',
+    };
+    await flushPromises();
+
+    expect(
+      SchedulingContactsAPI.get.mock.calls.map(([params]) => params.contact_id)
+    ).toEqual([9001, 9002]);
+    expect(formStore.form.contactId).toBe(9002);
+    expect(formStore.form.conversationId).toBe(8002);
+
+    // Resolve 9002 first
+    pendingContacts[9002].resolve({
+      data: {
+        payload: [
+          {
+            id: 9002,
+            first_name: 'Second',
+            full_name: 'Second Contact',
+            phone: '+77009002002',
+          },
+        ],
+      },
+    });
+    await flushPromises();
+
+    expect(formStore.selectedContact?.id).toBe(9002);
+    expect(formStore.form.conversationId).toBe(8002);
+    expect(mocks.route.query).toEqual({ resourceId: '101' });
+
+    // Stale 9001 resolves after 9002 -> completely ignored
+    pendingContacts[9001].resolve({
+      data: {
+        payload: [
+          {
+            id: 9001,
+            first_name: 'First',
+            full_name: 'First Contact',
+            phone: '+77009001001',
+          },
+        ],
+      },
+    });
+    await flushPromises();
+
+    expect(formStore.selectedContact?.id).toBe(9002);
+    expect(formStore.form.contactId).toBe(9002);
+    expect(formStore.form.conversationId).toBe(8002);
+    expect(formStore.form.clientPhone).toBe('+77009002002');
+    expect(mocks.alert).not.toHaveBeenCalled();
   });
 });

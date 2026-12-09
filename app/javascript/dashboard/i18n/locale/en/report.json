@@ -3,7 +3,7 @@
     "HEADER": "Conversations",
     "LOADING_CHART": "Loading chart data...",
     "NO_ENOUGH_DATA": "We've not received enough data points to generate report, Please try again later.",
-    "DOWNLOAD_CONVERSATION_REPORTS": "Download conversation reports",
+    "DOWNLOAD_AGENT_REPORTS": "Download agent reports",
     "DATA_FETCHING_FAILED": "Failed to fetch data, please try again later.",
     "SUMMARY_FETCHING_FAILED": "Failed to fetch summary, please try again later.",
     "METRICS": {
@@ -124,7 +124,8 @@
     "PAGINATION": {
       "RESULTS": "Showing {start} to {end} of {total} results",
       "PER_PAGE_TEMPLATE": "{size} / page"
-    }
+    },
+    "DOWNLOAD_CONVERSATION_REPORTS": "Download conversation reports"
   },
   "AGENT_REPORTS": {
     "HEADER": "Agents Overview",
@@ -133,11 +134,6 @@
     "NO_ENOUGH_DATA": "We've not received enough data points to generate report, Please try again later.",
     "DOWNLOAD_AGENT_REPORTS": "Download agent reports",
     "FILTER_DROPDOWN_LABEL": "Select Agent",
-    "FILTERS": {
-      "INPUT_PLACEHOLDER": {
-        "AGENTS": "Search agents"
-      }
-    },
     "METRICS": {
       "CONVERSATIONS": {
         "NAME": "Conversations",
@@ -197,6 +193,11 @@
     "CUSTOM_DATE_RANGE": {
       "CONFIRM": "Apply",
       "PLACEHOLDER": "Select date range"
+    },
+    "FILTERS": {
+      "INPUT_PLACEHOLDER": {
+        "AGENTS": "Search"
+      }
     }
   },
   "LABEL_REPORTS": {
@@ -206,11 +207,6 @@
     "NO_ENOUGH_DATA": "We've not received enough data points to generate report, Please try again later.",
     "DOWNLOAD_LABEL_REPORTS": "Download tag reports",
     "FILTER_DROPDOWN_LABEL": "Select Tag",
-    "FILTERS": {
-      "INPUT_PLACEHOLDER": {
-        "LABELS": "Search tags"
-      }
-    },
     "METRICS": {
       "CONVERSATIONS": {
         "NAME": "Conversations",
@@ -270,6 +266,11 @@
     "CUSTOM_DATE_RANGE": {
       "CONFIRM": "Apply",
       "PLACEHOLDER": "Select date range"
+    },
+    "FILTERS": {
+      "INPUT_PLACEHOLDER": {
+        "LABELS": "Search"
+      }
     },
     "DAILY_RESPONSE": {
       "TITLE": "Daily response & wait time summary",
@@ -318,12 +319,7 @@
     "DOWNLOAD_INBOX_REPORTS": "Download inbox reports",
     "FILTER_DROPDOWN_LABEL": "Select Inbox",
     "ALL_INBOXES": "All Inboxes",
-    "SEARCH_INBOX": "Search Inbox",
-    "FILTERS": {
-      "INPUT_PLACEHOLDER": {
-        "INBOXES": "Search inboxes"
-      }
-    },
+    "SEARCH_INBOX": "Search",
     "METRICS": {
       "CONVERSATIONS": {
         "NAME": "Conversations",
@@ -383,6 +379,11 @@
     "CUSTOM_DATE_RANGE": {
       "CONFIRM": "Apply",
       "PLACEHOLDER": "Select date range"
+    },
+    "FILTERS": {
+      "INPUT_PLACEHOLDER": {
+        "INBOXES": "Search"
+      }
     }
   },
   "TEAM_REPORTS": {
@@ -392,14 +393,6 @@
     "NO_ENOUGH_DATA": "We've not received enough data points to generate report, Please try again later.",
     "DOWNLOAD_TEAM_REPORTS": "Download team reports",
     "FILTER_DROPDOWN_LABEL": "Select Team",
-    "FILTERS": {
-      "ADD_FILTER": "Add filter",
-      "CLEAR_ALL": "Clear all",
-      "NO_FILTER": "No filters available",
-      "INPUT_PLACEHOLDER": {
-        "TEAMS": "Search teams"
-      }
-    },
     "METRICS": {
       "CONVERSATIONS": {
         "NAME": "Conversations",
@@ -459,26 +452,34 @@
     "CUSTOM_DATE_RANGE": {
       "CONFIRM": "Apply",
       "PLACEHOLDER": "Select date range"
-    }
-  },
-  "CSAT_REPORTS": {
-    "HEADER": "CSAT Reports",
-    "NO_RECORDS": "No responses yet",
-    "NO_RECORDS_DESCRIPTION": "CSAT survey responses will appear here once customers start providing feedback.",
-    "DOWNLOAD": "Download CSAT Reports",
-    "DOWNLOAD_FAILED": "Failed to download CSAT Reports",
+    },
     "FILTERS": {
       "ADD_FILTER": "Add filter",
       "CLEAR_ALL": "Clear all",
       "NO_FILTER": "No filters available",
       "INPUT_PLACEHOLDER": {
-        "AGENTS": "Search agents",
-        "INBOXES": "Search inboxes",
-        "TEAMS": "Search teams",
-        "RATINGS": "Search ratings"
-      },
+        "TEAMS": "Search"
+      }
+    }
+  },
+  "CSAT_REPORTS": {
+    "HEADER": "CSAT Reports",
+    "NO_RECORDS": "No responses yet",
+    "DOWNLOAD": "Download CSAT Reports",
+    "DOWNLOAD_FAILED": "Failed to download CSAT Reports",
+    "FILTERS": {
       "AGENTS": {
+        "PLACEHOLDER": "Select agents",
         "LABEL": "Agent"
+      },
+      "ADD_FILTER": "Add filter",
+      "CLEAR_ALL": "Clear all",
+      "NO_FILTER": "No filters available",
+      "INPUT_PLACEHOLDER": {
+        "AGENTS": "Search",
+        "INBOXES": "Search",
+        "TEAMS": "Search",
+        "RATINGS": "Search"
       },
       "INBOXES": {
         "LABEL": "Inbox"
@@ -503,8 +504,6 @@
       },
       "UNKNOWN_CUSTOMER": "Unknown customer"
     },
-    "NO_AGENT": "No assigned agent",
-    "NO_FEEDBACK": "No feedback provided",
     "METRIC": {
       "TOTAL_RESPONSES": {
         "LABEL": "Total responses",
@@ -520,6 +519,9 @@
       },
       "RATING_DISTRIBUTION": "Rating distribution"
     },
+    "NO_RECORDS_DESCRIPTION": "CSAT survey responses will appear here once customers start providing feedback.",
+    "NO_AGENT": "No assigned agent",
+    "NO_FEEDBACK": "No feedback provided",
     "REVIEW_NOTES": {
       "TITLE": "Review notes",
       "PLACEHOLDER": "Add review notes about this rating...",
@@ -636,7 +638,7 @@
       "CLEAR_FILTER": "Clear filter",
       "EMPTY_LIST": "No results found",
       "NO_FILTER": "No filters available",
-      "SEARCH": "Search filter",
+      "SEARCH": "Search",
       "INPUT_PLACEHOLDER": {
         "SLA": "SLA name",
         "AGENTS": "Agent name",
@@ -872,7 +874,7 @@
     },
     "MANAGER_EFFECTIVENESS": {
       "TABLE_TITLE": "Manager effectiveness",
-      "TABLE_DESCRIPTION": "Native sales report from deals, telephony, appointments, CRM meeting tasks, and scheduling payments.",
+      "TABLE_DESCRIPTION": "Native sales report from deals, telephony, bookings, CRM meeting tasks, and scheduling payments.",
       "LOAD_ERROR": "The main deal report loaded, but manager efficiency metrics could not be calculated. The existing deal report is still available.",
       "EXPORT": "Export",
       "EXPORT_CSV": "CSV",
@@ -882,7 +884,7 @@
       "CARDS": {
         "LEADS": "Leads",
         "LONG_CALLS": "Calls ≥ {seconds}s",
-        "MEETINGS": "Meetings",
+        "MEETINGS": "Meetings & bookings",
         "WON": "Won deals"
       },
       "COLUMNS": {
@@ -1152,5 +1154,459 @@
     },
     "REASON_CONTEXT": "{agent} · {type}",
     "HISTORY_NOTE": "Messages from previously deleted agents may be missing because their authorship was cleared on deletion."
+  },
+  "REPORTS_V2": {
+    "COMPARISON_RANGE": "Compared to previous period: {range}",
+    "VS_PREVIOUS_SHORT": "vs prev.",
+    "DELTA_NO_CHANGE": "No change",
+    "EXPORT_CSV": "Export CSV",
+    "PERIODS": {
+      "ARIA_LABEL": "Report period",
+      "TODAY": "Today",
+      "LAST_7_DAYS": "7 days",
+      "LAST_30_DAYS": "30 days",
+      "CUSTOM": "Custom",
+      "FROM": "From",
+      "TO": "To"
+    },
+    "FILTERS": {
+      "ALL_CHANNELS": "All channels"
+    },
+    "UNITS": {
+      "DAY_SHORT": "d",
+      "HOUR_SHORT": "h",
+      "MIN_SHORT": "m",
+      "SEC_SHORT": "s",
+      "PP_SHORT": "pp"
+    },
+    "CHART": {
+      "MODE_ARIA": "Chart mode",
+      "FUNNEL": "Funnel",
+      "DYNAMICS": "Trend",
+      "STAGE_COLUMN": "Stage",
+      "CURRENT_PERIOD": "Current period",
+      "PREVIOUS_PERIOD": "Previous period",
+      "TOTAL_CONVERSION": "Total conversion",
+      "TOTAL_AUTONOMY": "Autonomous resolution rate",
+      "TOTAL_ANSWER_RATE": "Answered call rate",
+      "TOTAL_RESOLUTION_RATE": "Total resolution rate",
+      "COHORT_UNAVAILABLE_TITLE": "Cohort data unavailable",
+      "COHORT_UNAVAILABLE_DESCRIPTION": "Linked cohort fields are required to calculate end-to-end funnel conversion for this period.",
+      "ANSWERED_RATE": "Response rate",
+      "VISIT_RATE": "Attendance rate",
+      "WIN_RATE": "Win rate",
+      "TARGET_CALL_SHARE": "Target calls share"
+    },
+    "SOURCES": {
+      "META_ADS": "Meta Ads",
+      "WHATSAPP_CTWA": "Click-to-WhatsApp Ads",
+      "INSTAGRAM_DIRECT_AD": "Instagram Direct Ads",
+      "MESSENGER_AD": "Messenger Ads",
+      "META_POST": "Meta post / referral",
+      "CONVERSATION": "Inbound chat",
+      "MANUAL": "Manual entry",
+      "AI": "AI assistant",
+      "LEAD_FORM": "Lead form",
+      "WEBSITE": "Website widget",
+      "WHATSAPP": "WhatsApp",
+      "INSTAGRAM": "Instagram",
+      "TELEGRAM": "Telegram",
+      "MESSENGER": "Messenger",
+      "VOICE": "Phone call",
+      "MEDELEMENT": "Clinic schedule",
+      "EMAIL": "Email",
+      "DIRECT": "Direct inquiry"
+    },
+    "OVERVIEW": {
+      "TITLE": "Overview",
+      "SLA_STANDARD_NOTE": "Target {frt}/{nrt} min",
+      "FIRST_RESPONSE_NOTE": "Average first response time",
+      "TREND_TITLE": "Conversation volume over period",
+      "STATS": {
+        "INQUIRIES": "Conversations",
+        "BOOKINGS": "Appointments",
+        "WON_DEALS": "Won deals",
+        "RESOLVED_DIALOGS": "Resolved dialogs",
+        "CONVERSION": "Conversion",
+        "RESOLUTION_RATE": "Resolution rate",
+        "REVENUE": "Revenue",
+        "FIRST_RESPONSE": "First response",
+        "VISITS": "Visits",
+        "DEALS": "Deals",
+        "SALES": "Sales"
+      },
+      "FUNNEL": {
+        "SERIES_LABEL": "Count",
+        "TITLE_CLINIC": "End-to-end booking & visit funnel",
+        "TITLE_CRM": "End-to-end inquiry & deal funnel",
+        "TITLE_CHATS": "Conversation resolution funnel",
+        "SUBTITLE_REVENUE": "Completed revenue in period: {revenue}",
+        "SUBTITLE_AI": "Resolved with AI: {count}",
+        "SUBTITLE_CHATS": "Inbound and resolved conversations in selected period",
+        "INQUIRIES": "Inquiries",
+        "BOOKINGS": "Appointments",
+        "COMPLETED_VISITS": "Completed visits",
+        "DEALS_IN_WORK": "Deals in progress",
+        "WON_DEALS": "Won deals",
+        "INBOUND": "Inbound",
+        "IN_PROGRESS": "In progress",
+        "RESOLVED_WITH_AI": "Resolved (incl. AI)",
+        "DEALS": "Deals",
+        "SALES": "Sales",
+        "ANSWERED": "Handled"
+      },
+      "TABLE": {
+        "TITLE": "Channel contribution in period",
+        "CHANNEL": "Channel",
+        "INQUIRIES": "Conversations",
+        "TARGET_BOOKINGS": "Appointments",
+        "TARGET_DEALS": "Won deals",
+        "TARGET_RESOLVED": "Resolved",
+        "CONVERSION": "Conversion",
+        "SLA": "SLA",
+        "REVENUE": "Revenue",
+        "EMPTY": "No channel conversations in the selected period."
+      },
+      "KASPI_PAID_NOTE": "Kaspi paid: {amount}",
+      "NET_ATTENDANCE_NOTE": "Net attendance: {rate}",
+      "RESOLVED_SECONDARY": "Resolved dialogs",
+      "PREVIOUS_VALUE": "Previous period: {value}"
+    },
+    "SALES": {
+      "TITLE": "Sales and advertising",
+      "ALL_PIPELINES": "All pipelines",
+      "UNASSIGNED_OWNER": "Unassigned",
+      "STUCK_DEALS_NOTE": "Without next step: {count}",
+      "STUCK_DEALS_BADGE": "Stuck without next step: {count}",
+      "STATS": {
+        "INQUIRIES_LEADS": "Inquiries & leads",
+        "DEALS": "Deals",
+        "BOOKINGS": "Appointments",
+        "ANSWERED_LEADS": "Answered chats",
+        "WON_DEALS": "Payments / Won",
+        "VISITS": "Completed visits",
+        "CONVERSION": "Conversion",
+        "REVENUE": "Revenue",
+        "INQUIRIES_ACCOUNT_WIDE": "Inquiries (all account)"
+      },
+      "CHART": {
+        "DEAL_STAGES_TITLE": "Deal stages funnel",
+        "DEAL_STAGES_SUBTITLE": "Open pipeline value: {pipelineAmount}",
+        "BOOKING_FUNNEL_TITLE": "Inquiry to booking & visit funnel",
+        "DYNAMICS_TITLE": "Deals & sales dynamics",
+        "DYNAMICS_TITLE_CLINIC": "Inquiries & bookings dynamics",
+        "DEALS_SERIES": "New deals",
+        "WON_SERIES": "Sales",
+        "INQUIRIES_SERIES": "Inquiries",
+        "PIPELINES_SUMMARY_TITLE": "Sales pipelines summary",
+        "COMBINED_WIN_RATE": "Combined win rate",
+        "BOOKINGS_SERIES": "Bookings"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Sales table mode",
+        "MODE_SOURCES": "Sources & ads",
+        "MODE_DISCIPLINE": "Pipeline discipline",
+        "SOURCES_TITLE": "Sources and advertising",
+        "DISCIPLINE_TITLE": "Pipeline discipline",
+        "SOURCE": "Source / campaign",
+        "INQUIRIES": "Inquiries",
+        "CONVERSION": "Conversion",
+        "REVENUE": "Revenue",
+        "STAGE_AND_OWNER": "Stage & owner",
+        "DEALS_WITHOUT_NEXT_STEP": "Without next step",
+        "AVG_STAGE_DURATION": "Avg. stage time",
+        "AT_RISK_AMOUNT": "Amount at risk",
+        "EMPTY": "No source or deal records in the selected period.",
+        "MODE_CLINIC": "Specialists and services",
+        "MODE_REASONS": "Loss reasons",
+        "CLINIC_TITLE": "Attendance and revenue by specialist and service",
+        "REASONS_TITLE": "Lost deal reasons",
+        "SPECIALIST_OR_SERVICE": "Specialist / service",
+        "APPOINTMENTS": "Bookings",
+        "COMPLETED_VISITS": "Visits",
+        "NET_ATTENDANCE": "Net attendance",
+        "LOST_REVENUE": "Lost revenue",
+        "REASON": "Loss reason",
+        "LOST_DEALS": "Deals",
+        "SHARE": "Share",
+        "UNSPECIFIED_REASON": "Unspecified reason",
+        "SLICE_ARIA": "Clinic breakdown slice",
+        "SLICE_DOCTORS": "Specialists",
+        "SLICE_SERVICES": "Services"
+      },
+      "KASPI_PAID_NOTE": "Kaspi paid: {amount}",
+      "LOST_REVENUE_NOTE": "No-show and lost deal losses: {amount}",
+      "NET_ATTENDANCE_SUBTITLE": "Net attendance: {rate} · Lost: {lost}"
+    },
+    "CONVERSATIONS": {
+      "TITLE": "Conversations and calls",
+      "MODE_ARIA": "Conversations and calls view",
+      "STATS": {
+        "INQUIRIES": "Inquiries",
+        "SLA_ON_TIME": "Replied on time (SLA)",
+        "SLA_OVERDUE_NOTE": "Overdue in period: {count}",
+        "FIRST_RESPONSE": "First response",
+        "FIRST_RESPONSE_NOTE": "Average wait for first reply",
+        "RESOLVED": "Resolved dialogs",
+        "RESOLVED_SHARE_NOTE": "Resolution share: {rate}"
+      },
+      "CHART": {
+        "TITLE": "Inquiries and response trend",
+        "SUBTITLE": "Daily inbound dialogs, answered dialogs and unanswered backlog",
+        "INCOMING_SERIES": "Total inquiries",
+        "ANSWERED_SERIES": "Answered",
+        "UNANSWERED_SECONDARY": "Unanswered"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Conversations table breakdown",
+        "MODE_DAILY": "By day",
+        "MODE_CHANNELS": "By channel",
+        "DAILY_TITLE": "Daily response discipline",
+        "CHANNELS_TITLE": "SLA compliance by channel",
+        "DATE": "Date",
+        "TOTAL": "Inquiries",
+        "ANSWERED": "Answered",
+        "UNANSWERED": "Unanswered",
+        "ANSWERED_SHARE": "Answered share",
+        "AVG_FIRST_RESPONSE": "First response",
+        "CHANNEL": "Channel",
+        "REPLIES": "Evaluated replies",
+        "SLA_COMPLIANCE": "Within SLA",
+        "OVERDUE": "Overdue",
+        "STATUS_CLEAR": "0 unanswered",
+        "STATUS_UNANSWERED": "Unanswered: {count}",
+        "STATUS_OVERDUE": "Overdue: {count}",
+        "EMPTY_DAILY": "No daily inquiries in the selected period.",
+        "EMPTY_CHANNELS": "No channel data in the selected period."
+      },
+      "CALLS": {
+        "TITLE": "Calls",
+        "STATS": {
+          "TOTAL": "Total calls",
+          "DIRECTION_NOTE": "Inbound: {inbound} · Outbound: {outbound}",
+          "ANSWERED": "Answered calls",
+          "ANSWER_RATE_NOTE": "Answer rate: {rate}",
+          "MISSED": "Missed inbound",
+          "CALLBACK_NOTE": "Called back within 24h: {rate}",
+          "AVG_DURATION": "Average duration",
+          "AFTER_HOURS_NOTE": "Missed after hours: {count}"
+        },
+        "CHART": {
+          "MODE_ARIA": "Calls chart mode",
+          "MODE_DAILY": "By day",
+          "MODE_HOURLY": "By hour",
+          "DAILY_TITLE": "Daily call volume",
+          "HOURLY_TITLE": "Hourly call distribution",
+          "ANSWERED_SERIES": "Answered",
+          "TOTAL_SERIES": "Total calls",
+          "MISSED_SECONDARY": "Missed",
+          "HOUR_COLUMN": "Hour"
+        },
+        "TABLE": {
+          "TITLE": "Call and callback log",
+          "COVERAGE_NOTE": "Showing sample of {sampled} calls",
+          "TIME": "Date and time",
+          "CONTACT": "Contact",
+          "DIRECTION": "Direction",
+          "STATUS": "Status",
+          "CALLBACK": "24h callback",
+          "CHANNEL": "Channel and provider",
+          "DURATION": "Duration",
+          "INBOUND": "Inbound",
+          "OUTBOUND": "Outbound",
+          "CALLBACK_DONE": "Called back",
+          "CALLBACK_MISSED": "No callback",
+          "EMPTY": "No calls in the selected period.",
+          "STATUSES": {
+            "COMPLETED": "Answered",
+            "ANSWERED": "Answered",
+            "NO_ANSWER": "No answer",
+            "BUSY": "Busy",
+            "CANCELLED": "Cancelled",
+            "FAILED": "Line failed",
+            "RINGING": "Ringing",
+            "IN_PROGRESS": "In call",
+            "UNKNOWN": "Unknown"
+          },
+          "LOG_PREVIEW_NOTE": "Showing latest {shown} of {total} calls",
+          "TOTAL_PERIOD": "Period total"
+        },
+        "FUNNEL": {
+          "TITLE": "Call handling funnel",
+          "TOTAL": "Total calls",
+          "ANSWERED": "Answered calls",
+          "TARGET": "Qualified calls"
+        }
+      },
+      "FUNNEL": {
+        "TITLE": "Conversation handling funnel",
+        "INQUIRIES": "All inquiries",
+        "ANSWERED": "Answered conversations",
+        "RESOLVED": "Resolved conversations"
+      }
+    },
+    "TEAM": {
+      "TITLE": "Team",
+      "BACK_TO_TEAM": "Back to team",
+      "SELECT_AGENT_ARIA": "Select team member",
+      "STATS": {
+        "SLA_COMPLIANCE": "Within SLA",
+        "SLA_TARGET_NOTE": "Target {frt}/{nrt} min",
+        "OVERDUE": "SLA overdue",
+        "OVERDUE_NOTE": "Replies past target",
+        "TARGET_CALLS": "Target calls (>{seconds}s)",
+        "CALLS_TOTAL_NOTE": "Total calls: {total}",
+        "BOOKINGS_VISITS": "Completed visits",
+        "BOOKINGS_NOTE": "Bookings: {bookings} · Visit rate: {rate}",
+        "WON_DEALS": "Won deals",
+        "DEALS_NOTE": "Deals: {deals} · Win rate: {rate}",
+        "REVENUE": "Confirmed revenue",
+        "KASPI_NOTE": "Kaspi paid: {amount}",
+        "TALK_TIME": "Talk time",
+        "ANSWERED_CALLS_NOTE": "Answered calls: {count}"
+      },
+      "CHART": {
+        "REVENUE_TITLE": "Revenue contribution by agent",
+        "CALLS_TITLE": "Target calls by agent",
+        "SERIES_REVENUE": "Revenue",
+        "SERIES_CALLS": "Target calls",
+        "AGENT_COLUMN": "Agent"
+      },
+      "TABLE": {
+        "TITLE": "End-to-end team performance",
+        "AGENT": "Agent",
+        "SLA": "SLA",
+        "OVERDUE": "Overdue",
+        "CALLS": "Calls >{seconds}s",
+        "VISITS": "Visits / Bookings",
+        "DEALS": "Won / Deals",
+        "REVENUE": "Revenue",
+        "STATUS_OK": "0 overdue",
+        "STATUS_OVERDUE": "{count} overdue",
+        "EMPTY": "No team activity in the selected period.",
+        "UNASSIGNED_ROW": "Unassigned"
+      },
+      "SHOW": {
+        "DEFAULT_TITLE": "Agent report",
+        "CHART_TITLE": "Agent conversation trend",
+        "CONVERSATIONS_SERIES": "Dialogs",
+        "RESOLVED_SECONDARY": "Resolved",
+        "DETAIL_TITLE": "End-to-end agent breakdown",
+        "CATEGORY": "Area",
+        "RESULT": "Outcome",
+        "RATE": "Compliance / Conversion",
+        "STATUS": "Status",
+        "ROWS": {
+          "SLA": "SLA compliance",
+          "SLA_RESULT": "Overdue: {overdue}",
+          "CALLS": "Calls over {seconds}s",
+          "CALLS_RESULT": "{over} of {total} (in {inbound} · out {outbound})",
+          "CLINIC": "Bookings and visits",
+          "CLINIC_RESULT": "{visits} visits of {bookings} · No-shows: {noShows}",
+          "CRM": "CRM deals",
+          "CRM_RESULT": "{won} won of {total} · Lost: {lost}",
+          "PAYMENTS": "Revenue and Kaspi payments",
+          "PAYMENTS_RESULT": "{revenue} · Kaspi: {kaspi}",
+          "STATUS_GOOD": "On track",
+          "STATUS_WARN": "Needs attention",
+          "STATUS_LOSS": "Lost: {amount}"
+        }
+      },
+      "FUNNEL": {
+        "TITLE_CLINIC": "Team funnel: bookings & visits",
+        "TITLE_CRM": "Team funnel: deals & sales",
+        "TITLE_CALLS": "Team call funnel",
+        "CALLS_TOTAL": "Total calls",
+        "CALLS_TARGET": "Qualified calls (>{seconds}s)",
+        "BOOKINGS": "Client bookings",
+        "VISITS": "Completed visits",
+        "DEALS": "Team deals",
+        "WON_DEALS": "Won deals"
+      }
+    },
+    "AI": {
+      "TITLE": "AI impact",
+      "ALL_AGENTS": "All AI assistants",
+      "AGENT_FILTER_ARIA": "Filter by AI assistant",
+      "DELETED_AGENT": "Assistant #{id}",
+      "COUNTING_NOTE": "Counts actual AI replies, autonomous resolutions, and human handoffs in the selected period.",
+      "STATS": {
+        "CLOSED_BY_AI": "Closed by AI without human",
+        "CLOSED_NOTE": "Closed: {resolved} · Messages: {messages}",
+        "AFTER_HOURS": "Night and weekend dialogs",
+        "AFTER_HOURS_NOTE": "Off-shift: {share} · Weekend: {weekend}",
+        "SAVED_TIME": "Team time saved",
+        "SAVED_TIME_NOTE": "{minutes} min across {conversations} dialogs",
+        "AI_REVENUE": "AI-assisted revenue",
+        "AI_OUTCOMES_NOTE": "Bookings: {bookings} · Deals: {deals}",
+        "HANDOFFS": "Handed off to human",
+        "HANDOFFS_NOTE": "Total dialogs: {conversations}"
+      },
+      "CHART": {
+        "TITLE": "AI closures and human handoffs",
+        "SUBTITLE": "Autonomous AI closures, escalations to agents, and daily AI message volume",
+        "RESOLVED_SERIES": "Closed by AI",
+        "HANDOFF_SERIES": "Handed off to human",
+        "MESSAGES_SECONDARY": "AI messages",
+        "TOTAL_SERIES": "Total AI outcomes"
+      },
+      "TABLE": {
+        "MODE_ARIA": "AI report breakdown",
+        "MODE_AGENTS": "Assistants",
+        "MODE_REASONS": "Handoff reasons",
+        "MODE_QUALITY": "Classification",
+        "AGENTS_TITLE": "Performance by AI assistant",
+        "REASONS_TITLE": "Handoff and closure reasons",
+        "QUALITY_TITLE": "AI dialog classification health",
+        "AGENT": "AI assistant",
+        "CONVERSATIONS": "Dialogs",
+        "MESSAGES": "Messages",
+        "RESOLVED": "Closed by AI",
+        "HANDOFFS": "Handed off",
+        "CLOSURE_RATE": "AI closure share",
+        "REASON": "Reason",
+        "OUTCOME_TYPE": "Outcome type",
+        "COUNT": "Count",
+        "SHARE": "Share",
+        "TYPE_HANDOFF": "Human handoff",
+        "TYPE_COMPLETION": "Closed by AI",
+        "CLASSIFICATION_STATE": "Classifier state",
+        "STATE_STATUS": "Status",
+        "EMPTY_AGENTS": "No AI assistant activity in the selected period.",
+        "EMPTY_REASONS": "No recorded reasons in the selected period.",
+        "STATES": {
+          "COMPLETED": "Classified",
+          "PENDING": "Pending",
+          "PROCESSING": "Processing",
+          "FAILED": "Classifier failed",
+          "INSUFFICIENT_CONTEXT": "Insufficient context",
+          "UNCLASSIFIED": "Before classifier enabled"
+        }
+      },
+      "FUNNEL": {
+        "TITLE": "AI autonomy funnel",
+        "DIALOGS": "AI-assisted conversations",
+        "CLASSIFIED": "Processed outcomes",
+        "RESOLVED": "Resolved by AI autonomously"
+      }
+    },
+    "TABLE": {
+      "TOTAL": "Total"
+    },
+    "ERRORS": {
+      "PARTIAL_BANNER": "Some data failed to load: {sources}. Metrics from these sources are temporarily hidden.",
+      "CHANNELS_UNAVAILABLE_TITLE": "Could not load channel breakdown",
+      "CHANNELS_UNAVAILABLE_DESCRIPTION": "Conversation and resolution metrics by channel are temporarily unavailable. Please retry.",
+      "SOURCES": {
+        "SUMMARY": "conversation summary",
+        "CHANNELS": "channel breakdown",
+        "SLA": "SLA",
+        "DAILY_RESPONSE": "response dynamics",
+        "DYNAMICS": "conversation dynamics",
+        "END_TO_END": "end-to-end analytics",
+        "CLINIC": "clinic data",
+        "CRM": "CRM data"
+      }
+    }
   }
 }

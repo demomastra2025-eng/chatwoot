@@ -13,7 +13,11 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['saveAutomation']);
+const emit = defineEmits([
+  'saveAutomation',
+  'cloneAutomation',
+  'deleteAutomation',
+]);
 
 const allCustomAttributes = useMapGetter('attributes/getAttributes');
 const formRef = ref(null);
@@ -57,6 +61,14 @@ const onSave = (payload, mode) => {
   emit('saveAutomation', payload, mode);
 };
 
+const onClone = () => {
+  emit('cloneAutomation', props.selectedResponse);
+};
+
+const onDelete = () => {
+  emit('deleteAutomation', props.selectedResponse);
+};
+
 watch(
   () => props.selectedResponse,
   async value => {
@@ -93,5 +105,7 @@ defineExpose({ open, close });
     :reset-action="resetAction"
     :on-event-change="onEventChange"
     @save="onSave"
+    @clone="onClone"
+    @delete="onDelete"
   />
 </template>

@@ -251,7 +251,7 @@
       "AGE_MANY": "{age} лет",
       "AGE_OTHER": "{age} лет",
       "CHANGE_PATIENT": "Сменить",
-      "SEARCH_PATIENT": "Имя, фамилия, телефон или ИИН",
+      "SEARCH_PATIENT": "Поиск",
       "PATIENT_CARD": "Карточка",
       "MEDELEMENT_CARD": "МедЭлемент",
       "CARD_LINKED": "карта привязана",
@@ -399,7 +399,7 @@
       "RESET_FILTERS": "Сбросить фильтры",
       "RESOURCES": "Специалисты",
       "RESOURCES_SELECTED": "Выбрано: {count}",
-      "RESOURCE_SEARCH": "Поиск специалиста",
+      "RESOURCE_SEARCH": "Поиск",
       "SHOW_INACTIVE_APPOINTMENTS": "Показывать завершённые, отменённые и неявки",
       "STATUS": "Статус записи",
       "HIDE_CANCELLED_APPOINTMENTS": "Не показывать отменённые"
@@ -424,7 +424,7 @@
     "DIALOGS": {
       "CLIENT": "Клиент",
       "DATE_TIME": "Дата и время",
-      "EMPTY": "По этому диалогу записей нет",
+      "EMPTY": "Пока нет записей",
       "ERROR": "Не удалось загрузить записи",
       "OPEN_CALENDAR": "Открыть календарь",
       "PANEL_TITLE": "Записи",
@@ -436,7 +436,8 @@
         "scheduled": "Назначен",
         "confirmed": "Подтвержден",
         "completed": "Прошло"
-      }
+      },
+      "NEW_APPOINTMENT": "Новая запись"
     },
     "CONVERSATION_PLACEHOLDER": {
       "ADD_CONTACT": "Добавить контакт",
@@ -489,10 +490,10 @@
       "CONTACT_OPTIONAL_DESCRIPTION": "При необходимости привяжите существующий контакт или заполните данные клиента вручную.",
       "CONTACT_EMPTY": "Контакты не найдены",
       "CONTACT_REQUIRED": "Контакт",
-      "CONTACT_SEARCH": "Поиск контактов",
+      "CONTACT_SEARCH": "Поиск",
       "CONTACT_TITLE": "Контакт",
       "COMPANY_EMPTY": "Организации не найдены",
-      "COMPANY_SEARCH": "Поиск организаций",
+      "COMPANY_SEARCH": "Поиск",
       "CREATE_TITLE": "Создать запись",
       "CUSTOM_FIELDS_DESCRIPTION": "Фиксируйте дополнительные данные по записи через управляемые пользовательские поля.",
       "CUSTOM_FIELDS_TITLE": "Пользовательские поля",
@@ -508,7 +509,7 @@
       "SERVICE": "Услуга",
       "SERVICE_EMPTY": "Услуги не найдены",
       "SERVICE_AMOUNT": "Стоимость услуги",
-      "SERVICE_SEARCH": "Поиск услуг",
+      "SERVICE_SEARCH": "Поиск",
       "STARTS_AT": "Начало",
       "STATUS": "Статус",
       "SUCCESS_CANCEL": "Запись отменена",
@@ -682,7 +683,20 @@
       "PRICING_TITLE": "Цены по специалистам",
       "SUCCESS_DELETE": "Услуга удалена",
       "SUCCESS_SAVE": "Услуга сохранена",
-      "TYPE": "Тип услуги"
+      "TYPE": "Тип услуги",
+      "SEARCH_PLACEHOLDER": "Поиск",
+      "FILTERS": {
+        "BUTTON": "Фильтры",
+        "STATUS": "Статус",
+        "ALL": "Все",
+        "ACTIVE": "Активные",
+        "INACTIVE": "Неактивные",
+        "RESET": "Сбросить",
+        "DONE": "Готово",
+        "REMOVE": "Убрать фильтр",
+        "EMPTY_FILTERED_TITLE": "Ничего не найдено",
+        "EMPTY_FILTERED_DESCRIPTION": "Измените поисковый запрос или сбросьте выбранные фильтры."
+      }
     },
     "EXCEPTIONS": {
       "ADD_HOLIDAY": "Добавить праздник",
@@ -952,16 +966,17 @@
       "SAVE_ERROR": "Не удалось сохранить сценарий напоминания"
     },
     "PRODUCTS": {
+      "CURRENCY_SYMBOL": "₸",
       "TITLE": "Товары",
       "ADD": "Добавить товар",
       "EDIT": "Редактировать товар",
       "EMPTY_TITLE": "Товары пока не добавлены",
       "EMPTY_DESCRIPTION": "Добавьте товары вручную или синхронизируйте каталог и остатки из МойСклад в один клик.",
-      "SEARCH_PLACEHOLDER": "Поиск по названию, коду, артикулу, категории...",
+      "SEARCH_PLACEHOLDER": "Поиск",
       "NAME_COLUMN": "Наименование",
       "CATEGORY_COLUMN": "Категория",
       "PRICE_COLUMN": "Цена",
-      "STOCK_COLUMN": "Остатки и резерв",
+      "STOCK_COLUMN": "Остаток",
       "MAIN_GROUP": "Основная информация",
       "PRICES_GROUP": "Цены (₸)",
       "STOCK_GROUP": "Остатки на складе",
@@ -989,12 +1004,22 @@
         "BUNDLE": "Комплект"
       },
       "FILTERS": {
-        "ALL_TYPES": "Все типы",
+        "ALL_TYPES": "Все",
         "ALL_SOURCES": "Все источники",
         "MOYSKLAD_ONLY": "Только МойСклад",
         "LOCAL_ONLY": "Только локальные",
         "ALL_CATEGORIES": "Все категории",
-        "SHOW_INACTIVE": "Показать неактивные"
+        "SHOW_INACTIVE": "Показывать неактивные",
+        "PRODUCTS": "Товары",
+        "VARIANTS": "Модификации",
+        "BUNDLES": "Комплекты",
+        "BUTTON": "Фильтры",
+        "CATEGORIES": "Категории",
+        "RESET": "Сбросить",
+        "DONE": "Готово",
+        "REMOVE": "Убрать фильтр",
+        "EMPTY_FILTERED_TITLE": "Ничего не найдено",
+        "EMPTY_FILTERED_DESCRIPTION": "Измените поисковый запрос или сбросьте выбранные фильтры."
       },
       "SUMMARY": {
         "TOTAL": "Всего позиций",
@@ -1030,12 +1055,88 @@
         "NAME": "Наименование",
         "CATEGORY": "Категория",
         "PRICE": "Цена",
-        "STOCK": "Остатки и резерв"
-      }
+        "STOCK": "Остаток"
+      },
+      "HIDDEN_BADGE": "Скрыт",
+      "WHOLESALE_SHORT": "Опт"
     },
     "APPOINTMENT_PAGE": {
       "CHAT_TAB": "Чат",
       "OPEN_PAGE": "Открыть приём"
+    },
+    "SIDEBAR": {
+      "TITLE": "Специалисты",
+      "ALL_SPECIALISTS": "Все специалисты",
+      "SEARCH_PLACEHOLDER": "Поиск",
+      "ADD_SPECIALIST": "Добавить специалиста",
+      "EDIT_SPECIALIST": "Редактировать специалиста {name}",
+      "RESTORE_SPECIALIST": "Восстановить специалиста {name}",
+      "ARCHIVED_TITLE": "Неактивные",
+      "EMPTY": "Нет активных специалистов",
+      "NO_MATCHES": "Специалисты не найдены",
+      "RESTORE_SUCCESS": "Специалист возвращён в активный список",
+      "ARCHIVE_SUCCESS": "Специалист перенесён в неактивные",
+      "ARCHIVE_ACTION": "Перенести в неактивные",
+      "RESTORE_ACTION": "Вернуть в активные",
+      "STATUS_LABEL": "Статус специалиста",
+      "STATUS_ACTIVE_HINT": "Активный специалист отображается в календаре и доступен для записи.",
+      "STATUS_INACTIVE_HINT": "Неактивный специалист скрыт в разделе «Неактивные» и недоступен для новых записей.",
+      "TAB_PROFILE": "Основное",
+      "TAB_SCHEDULE": "График",
+      "TAB_SERVICES": "Услуги",
+      "SERVICES_EMPTY": "Активные услуги пока не добавлены.",
+      "SERVICES_OPEN_CATALOG": "Открыть каталог услуг",
+      "SERVICES_DESCRIPTION": "Услуги, доступные для записи к этому специалисту.",
+      "SETTINGS_BUTTON": "Настройки"
+    },
+    "SETTINGS_HUB": {
+      "TITLE": "Настройки записей",
+      "BACK_TO_CALENDAR": "К календарю",
+      "TAB_SETTINGS": "Настройки",
+      "TAB_NOTIFICATIONS": "Уведомления"
+    },
+    "WEEKDAYS_SHORT": {
+      "0": "Вс",
+      "1": "Пн",
+      "2": "Вт",
+      "3": "Ср",
+      "4": "Чт",
+      "5": "Пт",
+      "6": "Сб"
+    },
+    "UNIFIED_SCHEDULE": {
+      "WEEKLY_TITLE": "Обычная неделя (Пн–Вс)",
+      "FOLLOW_COMPANY": "По графику компании",
+      "FOLLOW_COMPANY_HINT": "Рабочие дни и часы берутся из общих настроек компании. Отключите, чтобы задать личный график.",
+      "DAY_OFF": "Выходной",
+      "ADD_BREAK": "+ перерыв",
+      "BREAK_LABEL": "Перерыв",
+      "REMOVE_BREAK": "Удалить перерыв",
+      "EXCEPTIONS_TITLE": "Исключения по датам",
+      "EXCEPTIONS_SUBTITLE": "Отпуска, выходные и дни с особыми часами работы.",
+      "ADD_EXCEPTION": "Добавить дату / период",
+      "EDIT_EXCEPTION": "Редактировать исключение",
+      "MODE_TIME_OFF": "Выходной / Отпуск",
+      "MODE_SPECIAL_HOURS": "Особые часы",
+      "DATE_FROM": "Дата / с",
+      "DATE_TO": "По (необязательно)",
+      "REASON": "Причина / заметка",
+      "REASON_PLACEHOLDER": "Например: отпуск, обучение, сокращённый день",
+      "EXCEPTIONS_EMPTY": "Исключений пока нет. Добавьте выходной, отпуск или особые часы.",
+      "SAVE_EXCEPTION": "Добавить",
+      "BADGE_TIME_OFF": "Выходной / Отпуск",
+      "BADGE_SPECIAL_HOURS": "Особые часы",
+      "DATE_REQUIRED": "Укажите дату начала",
+      "DATE_RANGE_INVALID": "Дата окончания не может быть раньше даты начала",
+      "DATE_RANGE_TOO_LONG": "Для особых часов можно выбрать диапазон не более 31 дня",
+      "PHOTO_URL": "Фото (URL)",
+      "PHOTO_URL_PLACEHOLDER": "https://..."
+    },
+    "CATALOG_SORT": {
+      "SORT_BY": "Сортировка",
+      "ORDER": "Порядок",
+      "ASCENDING": "По возрастанию",
+      "DESCENDING": "По убыванию"
     }
   }
 }

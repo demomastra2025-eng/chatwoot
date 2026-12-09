@@ -1,651 +1,691 @@
 {
   "REPORT": {
-    "HEADER": "Conversations",
-    "LOADING_CHART": "Loading chart data...",
+    "HEADER": "Диалогтар",
+    "LOADING_CHART": "График деректері жүктелуде...",
     "NO_ENOUGH_DATA": "Есеп құру үшін дерек жеткіліксіз. Кейінірек қайта көріңіз.",
-    "DOWNLOAD_CONVERSATION_REPORTS": "Download conversation reports",
-    "DATA_FETCHING_FAILED": "Failed to fetch data, please try again later.",
-    "SUMMARY_FETCHING_FAILED": "Failed to fetch summary, please try again later.",
+    "DOWNLOAD_AGENT_REPORTS": "Қызметкерлер бойынша есепті жүктеп алу",
+    "DATA_FETCHING_FAILED": "Деректерді жүктеу мүмкін болмады, кейінірек қайта көріңіз.",
+    "SUMMARY_FETCHING_FAILED": "Жиынтық деректерді жүктеу мүмкін болмады.",
     "METRICS": {
       "CONVERSATIONS": {
-        "NAME": "Conversations",
-        "DESC": "( Total )"
+        "NAME": "Диалогтар",
+        "DESC": "( Барлығы )"
       },
       "INCOMING_MESSAGES": {
-        "NAME": "Messages received",
-        "DESC": "( Total )"
+        "NAME": "Кіріс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "OUTGOING_MESSAGES": {
-        "NAME": "Messages sent",
-        "DESC": "( Total )"
+        "NAME": "Шығыс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "FIRST_RESPONSE_TIME": {
-        "NAME": "First Response Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "First Response Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Алғашқы жауап уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Алғашқы жауап уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_TIME": {
-        "NAME": "Resolution Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "Resolution Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Шешу уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Шешу уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_COUNT": {
-        "NAME": "Resolution Count",
-        "DESC": "( Total )"
+        "NAME": "Шешілген диалогтар",
+        "DESC": "( Барлығы )"
       },
       "BOT_RESOLUTION_COUNT": {
-        "NAME": "Resolution Count",
-        "DESC": "( Total )"
+        "NAME": "ЖИ шешкен диалогтар",
+        "DESC": "( Барлығы )"
       },
       "BOT_HANDOFF_COUNT": {
-        "NAME": "Handoff Count",
-        "DESC": "( Total )"
+        "NAME": "Операторға берілгендер",
+        "DESC": "( Барлығы )"
       },
       "REPLY_TIME": {
-        "NAME": "Customer waiting time",
-        "TOOLTIP_TEXT": "Waiting time is {metricValue} (based on {conversationCount} replies)",
+        "NAME": "Клиенттің күту уақыты",
+        "TOOLTIP_TEXT": "Күту уақыты — {metricValue} ({conversationCount} жауап негізінде)",
         "DESC": ""
       }
     },
     "DATE_RANGE_OPTIONS": {
-      "LAST_7_DAYS": "Last 7 days",
-      "LAST_14_DAYS": "Last 14 days",
-      "LAST_30_DAYS": "Last 30 days",
-      "THIS_MONTH": "This month",
-      "LAST_MONTH": "Last month",
-      "LAST_3_MONTHS": "Last 3 months",
-      "LAST_6_MONTHS": "Last 6 months",
-      "LAST_YEAR": "Last year",
-      "CUSTOM_DATE_RANGE": "Custom date range"
+      "LAST_7_DAYS": "Соңғы 7 күн",
+      "LAST_14_DAYS": "Соңғы 14 күн",
+      "LAST_30_DAYS": "Соңғы 30 күн",
+      "THIS_MONTH": "Осы ай",
+      "LAST_MONTH": "Өткен ай",
+      "LAST_3_MONTHS": "Соңғы 3 ай",
+      "LAST_6_MONTHS": "Соңғы 6 ай",
+      "LAST_YEAR": "Соңғы жыл",
+      "CUSTOM_DATE_RANGE": "Еркін кезең"
     },
     "CUSTOM_DATE_RANGE": {
-      "CONFIRM": "Apply",
-      "PLACEHOLDER": "Select date range"
+      "CONFIRM": "Қолдану",
+      "PLACEHOLDER": "Күндер аралығын таңдаңыз"
     },
-    "GROUP_BY_FILTER_DROPDOWN_LABEL": "Group By",
-    "DURATION_FILTER_LABEL": "Duration",
+    "GROUP_BY_FILTER_DROPDOWN_LABEL": "Топтастыру",
+    "DURATION_FILTER_LABEL": "Кезең",
     "GROUPING_OPTIONS": {
-      "DAY": "Day",
-      "WEEK": "Week",
-      "MONTH": "Month",
-      "YEAR": "Year"
+      "DAY": "Күн",
+      "WEEK": "Апта",
+      "MONTH": "Ай",
+      "YEAR": "Жыл"
     },
     "GROUP_BY_DAY_OPTIONS": [
       {
         "id": 1,
-        "groupBy": "Day"
+        "groupBy": "Күн"
       }
     ],
     "GROUP_BY_WEEK_OPTIONS": [
       {
         "id": 1,
-        "groupBy": "Day"
+        "groupBy": "Күн"
       },
       {
         "id": 2,
-        "groupBy": "Week"
+        "groupBy": "Апта"
       }
     ],
     "GROUP_BY_MONTH_OPTIONS": [
       {
         "id": 1,
-        "groupBy": "Day"
+        "groupBy": "Күн"
       },
       {
         "id": 2,
-        "groupBy": "Week"
+        "groupBy": "Апта"
       },
       {
         "id": 3,
-        "groupBy": "Month"
+        "groupBy": "Ай"
       }
     ],
     "GROUP_BY_YEAR_OPTIONS": [
       {
         "id": 2,
-        "groupBy": "Week"
+        "groupBy": "Апта"
       },
       {
         "id": 3,
-        "groupBy": "Month"
+        "groupBy": "Ай"
       },
       {
         "id": 4,
-        "groupBy": "Year"
+        "groupBy": "Жыл"
       }
     ],
-    "BUSINESS_HOURS": "Business Hours",
+    "BUSINESS_HOURS": "Жұмыс уақытында",
     "FILTER_ACTIONS": {
-      "CLEAR_FILTER": "Clear filter",
+      "CLEAR_FILTER": "Сүзгіні тазарту",
       "EMPTY_LIST": "Ештеңе табылмады"
     },
     "PAGINATION": {
-      "RESULTS": "Showing {start} to {end} of {total} results",
-      "PER_PAGE_TEMPLATE": "{size} / page"
-    }
+      "RESULTS": "{total} нәтиженің {start}–{end} көрсетілуде",
+      "PER_PAGE_TEMPLATE": "{size} / бет"
+    },
+    "DOWNLOAD_CONVERSATION_REPORTS": "Диалогтар есебін жүктеп алу"
   },
   "AGENT_REPORTS": {
-    "HEADER": "Employees Overview",
-    "DESCRIPTION": "Easily track agent performance with key metrics such as conversations, response times, resolution times, and resolved cases. Click an agent's name to learn more.",
-    "LOADING_CHART": "Loading chart data...",
+    "HEADER": "Команда тиімділігі",
+    "DESCRIPTION": "Қызметкерлердің диалогтар саны, жауап беру жылдамдығы және шешілген өтініштер бойынша көрсеткіштері.",
+    "LOADING_CHART": "График деректері жүктелуде...",
     "NO_ENOUGH_DATA": "Есеп құру үшін дерек жеткіліксіз. Кейінірек қайта көріңіз.",
-    "DOWNLOAD_AGENT_REPORTS": "Download agent reports",
-    "FILTER_DROPDOWN_LABEL": "Select Agent",
-    "FILTERS": {
-      "INPUT_PLACEHOLDER": {
-        "AGENTS": "Қызметкерлерді іздеу"
-      }
-    },
+    "DOWNLOAD_AGENT_REPORTS": "Қызметкерлер есебін жүктеп алу",
+    "FILTER_DROPDOWN_LABEL": "Қызметкерді таңдау",
     "METRICS": {
       "CONVERSATIONS": {
-        "NAME": "Conversations",
-        "DESC": "( Total )"
+        "NAME": "Диалогтар",
+        "DESC": "( Барлығы )"
       },
       "INCOMING_MESSAGES": {
-        "NAME": "Incoming Messages",
-        "DESC": "( Total )"
+        "NAME": "Кіріс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "OUTGOING_MESSAGES": {
-        "NAME": "Outgoing Messages",
-        "DESC": "( Total )"
+        "NAME": "Шығыс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "FIRST_RESPONSE_TIME": {
-        "NAME": "First Response Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "First Response Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Алғашқы жауап уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Алғашқы жауап уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_TIME": {
-        "NAME": "Resolution Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "Resolution Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Шешу уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Шешу уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_COUNT": {
-        "NAME": "Resolution Count",
-        "DESC": "( Total )"
+        "NAME": "Шешілген диалогтар",
+        "DESC": "( Барлығы )"
       }
     },
     "DATE_RANGE": [
       {
         "id": 0,
-        "name": "Last 7 days"
+        "name": "Соңғы 7 күн"
       },
       {
         "id": 1,
-        "name": "Last 30 days"
+        "name": "Соңғы 30 күн"
       },
       {
         "id": 2,
-        "name": "Last 3 months"
+        "name": "Соңғы 3 ай"
       },
       {
         "id": 3,
-        "name": "Last 6 months"
+        "name": "Соңғы 6 ай"
       },
       {
         "id": 4,
-        "name": "Last year"
+        "name": "Соңғы жыл"
       },
       {
         "id": 5,
-        "name": "Custom date range"
+        "name": "Еркін кезең"
       }
     ],
     "CUSTOM_DATE_RANGE": {
-      "CONFIRM": "Apply",
-      "PLACEHOLDER": "Select date range"
+      "CONFIRM": "Қолдану",
+      "PLACEHOLDER": "Күндер аралығын таңдаңыз"
+    },
+    "FILTERS": {
+      "INPUT_PLACEHOLDER": {
+        "AGENTS": "Іздеу"
+      }
     }
   },
   "LABEL_REPORTS": {
-    "HEADER": "Tags Overview",
-    "DESCRIPTION": "Track tag performance with key metrics including conversations, response times, resolution times, and resolved cases. Click a tag name for detailed insights.",
-    "LOADING_CHART": "Loading chart data...",
+    "HEADER": "Белгілер шолуы",
+    "DESCRIPTION": "Белгілер бойынша өтініштер мен шешу көрсеткіштері.",
+    "LOADING_CHART": "График деректері жүктелуде...",
     "NO_ENOUGH_DATA": "Есеп құру үшін дерек жеткіліксіз. Кейінірек қайта көріңіз.",
-    "DOWNLOAD_LABEL_REPORTS": "Download tag reports",
-    "FILTER_DROPDOWN_LABEL": "Select Tag",
-    "FILTERS": {
-      "INPUT_PLACEHOLDER": {
-        "LABELS": "Белгілерді іздеу"
-      }
-    },
+    "DOWNLOAD_LABEL_REPORTS": "Белгілер есебін жүктеп алу",
+    "FILTER_DROPDOWN_LABEL": "Белгіні таңдау",
     "METRICS": {
       "CONVERSATIONS": {
-        "NAME": "Conversations",
-        "DESC": "( Total )"
+        "NAME": "Диалогтар",
+        "DESC": "( Барлығы )"
       },
       "INCOMING_MESSAGES": {
-        "NAME": "Incoming Messages",
-        "DESC": "( Total )"
+        "NAME": "Кіріс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "OUTGOING_MESSAGES": {
-        "NAME": "Outgoing Messages",
-        "DESC": "( Total )"
+        "NAME": "Шығыс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "FIRST_RESPONSE_TIME": {
-        "NAME": "First Response Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "First Response Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Алғашқы жауап уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Алғашқы жауап уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_TIME": {
-        "NAME": "Resolution Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "Resolution Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Шешу уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Шешу уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_COUNT": {
-        "NAME": "Resolution Count",
-        "DESC": "( Total )"
+        "NAME": "Шешілген диалогтар",
+        "DESC": "( Барлығы )"
       }
     },
     "DATE_RANGE": [
       {
         "id": 0,
-        "name": "Last 7 days"
+        "name": "Соңғы 7 күн"
       },
       {
         "id": 1,
-        "name": "Last 30 days"
+        "name": "Соңғы 30 күн"
       },
       {
         "id": 2,
-        "name": "Last 3 months"
+        "name": "Соңғы 3 ай"
       },
       {
         "id": 3,
-        "name": "Last 6 months"
+        "name": "Соңғы 6 ай"
       },
       {
         "id": 4,
-        "name": "Last year"
+        "name": "Соңғы жыл"
       },
       {
         "id": 5,
-        "name": "Custom date range"
+        "name": "Еркін кезең"
       }
     ],
     "CUSTOM_DATE_RANGE": {
-      "CONFIRM": "Apply",
-      "PLACEHOLDER": "Select date range"
+      "CONFIRM": "Қолдану",
+      "PLACEHOLDER": "Күндер аралығын таңдаңыз"
+    },
+    "FILTERS": {
+      "INPUT_PLACEHOLDER": {
+        "LABELS": "Іздеу"
+      }
+    },
+    "DAILY_RESPONSE": {
+      "TITLE": "Жауаптар мен күту уақытының күнделікті жиынтығы",
+      "DESCRIPTION": "Жауап берілген диалогтар ретінде сол күні құрылған және сол күні алғашқы жауап алған диалогтар есептеледі. Барлық деректер таңдалған кезеңнің күндері бойынша берілген.",
+      "EXPORT_CSV": "CSV экспорттау",
+      "EXPORT_EXCEL": "Excel (.xls) экспорттау",
+      "UNIT_HOUR": "сағ",
+      "UNIT_MIN": "мин",
+      "UNIT_SEC": "сек",
+      "WEEKDAYS": {
+        "1": "Дс",
+        "2": "Сс",
+        "3": "Ср",
+        "4": "Бс",
+        "5": "Жм",
+        "6": "Сб",
+        "7": "Жс"
+      },
+      "SUMMARY": {
+        "TOTAL": "Барлық диалогтар",
+        "TOTAL_INFO": "Таңдалған кезеңде құрылған жаңа диалогтардың жалпы саны.",
+        "ANSWERED": "Жауап берілді",
+        "ANSWERED_INFO": "Сол күні құрылып, сол күні қызметкердің алғашқы жауабын алған диалогтар.",
+        "UNANSWERED": "Жауап берілмеді",
+        "UNANSWERED_INFO": "Өтініш түскен күні алғашқы жауап алмаған диалогтар.",
+        "ANSWERED_SHARE": "Жауап берілгендер үлесі",
+        "ANSWERED_SHARE_INFO": "Құрылған диалогтардың жалпы санынан өтініш күні жауап алған диалогтар пайызы."
+      },
+      "COLUMNS": {
+        "DATE": "Күні",
+        "DAY": "Апта күні",
+        "TOTAL": "Барлығы",
+        "ANSWERED": "Жауап берілді",
+        "UNANSWERED": "Жауап берілмеді",
+        "ANSWERED_SHARE": "Жауап үлесі",
+        "AVG_FIRST_RESPONSE": "Алғашқы жауаптың орташа уақыты",
+        "AVG_REPLY_WAIT": "Жауап күту уақыты"
+      }
     }
   },
   "INBOX_REPORTS": {
-    "HEADER": "Inbox Overview",
-    "DESCRIPTION": "Quickly view your inbox performance with key metrics like conversations, response times, resolution times, and resolved cases—all in one place. Click an inbox name for more details.",
-    "LOADING_CHART": "Loading chart data...",
+    "HEADER": "Арналар шолуы",
+    "DESCRIPTION": "Арналар бойынша диалогтар, жауап беру жылдамдығы және шешілген өтініштер көрсеткіштері.",
+    "LOADING_CHART": "График деректері жүктелуде...",
     "NO_ENOUGH_DATA": "Есеп құру үшін дерек жеткіліксіз. Кейінірек қайта көріңіз.",
-    "DOWNLOAD_INBOX_REPORTS": "Download inbox reports",
+    "DOWNLOAD_INBOX_REPORTS": "Арналар есебін жүктеп алу",
     "FILTER_DROPDOWN_LABEL": "Арнаны таңдау",
-    "ALL_INBOXES": "All Channels",
-    "SEARCH_INBOX": "Арналарды іздеу",
-    "FILTERS": {
-      "INPUT_PLACEHOLDER": {
-        "INBOXES": "Арналарды іздеу"
-      }
-    },
+    "ALL_INBOXES": "Барлық арналар",
+    "SEARCH_INBOX": "Іздеу",
     "METRICS": {
       "CONVERSATIONS": {
-        "NAME": "Conversations",
-        "DESC": "( Total )"
+        "NAME": "Диалогтар",
+        "DESC": "( Барлығы )"
       },
       "INCOMING_MESSAGES": {
-        "NAME": "Incoming Messages",
-        "DESC": "( Total )"
+        "NAME": "Кіріс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "OUTGOING_MESSAGES": {
-        "NAME": "Outgoing Messages",
-        "DESC": "( Total )"
+        "NAME": "Шығыс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "FIRST_RESPONSE_TIME": {
-        "NAME": "First Response Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "First Response Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Алғашқы жауап уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Алғашқы жауап уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_TIME": {
-        "NAME": "Resolution Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "Resolution Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Шешу уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Шешу уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_COUNT": {
-        "NAME": "Resolution Count",
-        "DESC": "( Total )"
+        "NAME": "Шешілген диалогтар",
+        "DESC": "( Барлығы )"
       }
     },
     "DATE_RANGE": [
       {
         "id": 0,
-        "name": "Last 7 days"
+        "name": "Соңғы 7 күн"
       },
       {
         "id": 1,
-        "name": "Last 30 days"
+        "name": "Соңғы 30 күн"
       },
       {
         "id": 2,
-        "name": "Last 3 months"
+        "name": "Соңғы 3 ай"
       },
       {
         "id": 3,
-        "name": "Last 6 months"
+        "name": "Соңғы 6 ай"
       },
       {
         "id": 4,
-        "name": "Last year"
+        "name": "Соңғы жыл"
       },
       {
         "id": 5,
-        "name": "Custom date range"
+        "name": "Еркін кезең"
       }
     ],
     "CUSTOM_DATE_RANGE": {
-      "CONFIRM": "Apply",
-      "PLACEHOLDER": "Select date range"
+      "CONFIRM": "Қолдану",
+      "PLACEHOLDER": "Күндер аралығын таңдаңыз"
+    },
+    "FILTERS": {
+      "INPUT_PLACEHOLDER": {
+        "INBOXES": "Іздеу"
+      }
     }
   },
   "TEAM_REPORTS": {
-    "HEADER": "Team Overview",
-    "DESCRIPTION": "Get a snapshot of your team's performance with essential metrics, including conversations, response times, resolution times, and resolved cases. Click a team name for more details.",
-    "LOADING_CHART": "Loading chart data...",
+    "HEADER": "Команда шолуы",
+    "DESCRIPTION": "Командалардың негізгі көрсеткіштері мен жүктемесі.",
+    "LOADING_CHART": "График деректері жүктелуде...",
     "NO_ENOUGH_DATA": "Есеп құру үшін дерек жеткіліксіз. Кейінірек қайта көріңіз.",
-    "DOWNLOAD_TEAM_REPORTS": "Download team reports",
-    "FILTER_DROPDOWN_LABEL": "Select Team",
-    "FILTERS": {
-      "ADD_FILTER": "Add filter",
-      "CLEAR_ALL": "Clear all",
-      "NO_FILTER": "No filters available",
-      "INPUT_PLACEHOLDER": {
-        "TEAMS": "Командаларды іздеу"
-      }
-    },
+    "DOWNLOAD_TEAM_REPORTS": "Команда есебін жүктеп алу",
+    "FILTER_DROPDOWN_LABEL": "Команданы таңдау",
     "METRICS": {
       "CONVERSATIONS": {
-        "NAME": "Conversations",
-        "DESC": "( Total )"
+        "NAME": "Диалогтар",
+        "DESC": "( Барлығы )"
       },
       "INCOMING_MESSAGES": {
-        "NAME": "Incoming Messages",
-        "DESC": "( Total )"
+        "NAME": "Кіріс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "OUTGOING_MESSAGES": {
-        "NAME": "Outgoing Messages",
-        "DESC": "( Total )"
+        "NAME": "Шығыс хабарламалар",
+        "DESC": "( Барлығы )"
       },
       "FIRST_RESPONSE_TIME": {
-        "NAME": "First Response Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "First Response Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Алғашқы жауап уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Алғашқы жауап уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_TIME": {
-        "NAME": "Resolution Time",
-        "DESC": "( Avg )",
-        "INFO_TEXT": "Total number of conversations used for computation:",
-        "TOOLTIP_TEXT": "Resolution Time is {metricValue} (based on {conversationCount} conversations)"
+        "NAME": "Шешу уақыты",
+        "DESC": "( Орт. )",
+        "INFO_TEXT": "Есептеу үшін пайдаланылған диалогтар саны:",
+        "TOOLTIP_TEXT": "Шешу уақыты — {metricValue} ({conversationCount} диалог негізінде)"
       },
       "RESOLUTION_COUNT": {
-        "NAME": "Resolution Count",
-        "DESC": "( Total )"
+        "NAME": "Шешілген диалогтар",
+        "DESC": "( Барлығы )"
       }
     },
     "DATE_RANGE": [
       {
         "id": 0,
-        "name": "Last 7 days"
+        "name": "Соңғы 7 күн"
       },
       {
         "id": 1,
-        "name": "Last 30 days"
+        "name": "Соңғы 30 күн"
       },
       {
         "id": 2,
-        "name": "Last 3 months"
+        "name": "Соңғы 3 ай"
       },
       {
         "id": 3,
-        "name": "Last 6 months"
+        "name": "Соңғы 6 ай"
       },
       {
         "id": 4,
-        "name": "Last year"
+        "name": "Соңғы жыл"
       },
       {
         "id": 5,
-        "name": "Custom date range"
+        "name": "Еркін кезең"
       }
     ],
     "CUSTOM_DATE_RANGE": {
-      "CONFIRM": "Apply",
-      "PLACEHOLDER": "Select date range"
+      "CONFIRM": "Қолдану",
+      "PLACEHOLDER": "Күндер аралығын таңдаңыз"
+    },
+    "FILTERS": {
+      "ADD_FILTER": "Сүзгі қосу",
+      "CLEAR_ALL": "Барлығын тазарту",
+      "NO_FILTER": "Сүзгілер жоқ",
+      "INPUT_PLACEHOLDER": {
+        "TEAMS": "Іздеу"
+      }
     }
   },
   "CSAT_REPORTS": {
-    "HEADER": "CSAT Reports",
-    "NO_RECORDS": "No responses yet",
-    "NO_RECORDS_DESCRIPTION": "CSAT survey responses will appear here once customers start providing feedback.",
-    "DOWNLOAD": "Download CSAT Reports",
-    "DOWNLOAD_FAILED": "Failed to download CSAT Reports",
+    "HEADER": "CSAT есептері",
+    "NO_RECORDS": "Әзірге жауаптар жоқ",
+    "DOWNLOAD": "CSAT есебін жүктеп алу",
+    "DOWNLOAD_FAILED": "CSAT есебін жүктеу мүмкін болмады",
     "FILTERS": {
-      "ADD_FILTER": "Add filter",
-      "CLEAR_ALL": "Clear all",
-      "NO_FILTER": "No filters available",
-      "INPUT_PLACEHOLDER": {
-        "AGENTS": "Қызметкерлерді іздеу",
-        "INBOXES": "Арналарды іздеу",
-        "TEAMS": "Командаларды іздеу",
-        "RATINGS": "Бағаларды іздеу"
-      },
       "AGENTS": {
-        "LABEL": "Agent"
+        "PLACEHOLDER": "Қызметкерлерді таңдаңыз",
+        "LABEL": "Қызметкер"
+      },
+      "ADD_FILTER": "Сүзгі қосу",
+      "CLEAR_ALL": "Барлығын тазалау",
+      "NO_FILTER": "Қолжетімді сүзгілер жоқ",
+      "INPUT_PLACEHOLDER": {
+        "AGENTS": "Іздеу",
+        "INBOXES": "Іздеу",
+        "TEAMS": "Іздеу",
+        "RATINGS": "Іздеу"
       },
       "INBOXES": {
-        "LABEL": "Inbox"
+        "LABEL": "Арна"
       },
       "TEAMS": {
-        "LABEL": "Team"
+        "LABEL": "Команда"
       },
       "RATINGS": {
-        "LABEL": "Rating"
+        "LABEL": "Баға"
       }
     },
     "TABLE": {
       "HEADER": {
-        "CONTACT_NAME": "Contact",
-        "AGENT_NAME": "Agent",
-        "RATING": "Rating",
-        "FEEDBACK_TEXT": "Feedback comment",
-        "CONVERSATION": "Conversation",
-        "CUSTOMER": "Customer",
-        "RESPONSE": "Response",
-        "HANDLED_BY": "Handled by"
+        "CONTACT_NAME": "Контакт",
+        "AGENT_NAME": "Қызметкер",
+        "RATING": "Баға",
+        "FEEDBACK_TEXT": "Пікір мәтіні",
+        "CONVERSATION": "Диалог",
+        "CUSTOMER": "Клиент",
+        "RESPONSE": "Жауап",
+        "HANDLED_BY": "Қабылдаған қызметкер"
       },
-      "UNKNOWN_CUSTOMER": "Unknown customer"
+      "UNKNOWN_CUSTOMER": "Белгісіз клиент"
     },
-    "NO_AGENT": "No assigned agent",
-    "NO_FEEDBACK": "No feedback provided",
     "METRIC": {
       "TOTAL_RESPONSES": {
-        "LABEL": "Total responses",
-        "TOOLTIP": "Total number of responses collected"
+        "LABEL": "Жалпы жауаптар",
+        "TOOLTIP": "Жиналған жауаптардың жалпы саны"
       },
       "SATISFACTION_SCORE": {
-        "LABEL": "Satisfaction score",
-        "TOOLTIP": "Total number of positive responses / Total number of responses * 100"
+        "LABEL": "Қанағаттану деңгейі",
+        "TOOLTIP": "Оң жауаптар саны / Барлық жауаптар саны * 100"
       },
       "RESPONSE_RATE": {
-        "LABEL": "Response rate",
-        "TOOLTIP": "Total number of responses / Total number of CSAT survey messages sent * 100"
+        "LABEL": "Жауап беру үлесі",
+        "TOOLTIP": "Жауаптар саны / Жіберілген CSAT сұрауларының жалпы саны * 100"
       },
-      "RATING_DISTRIBUTION": "Rating distribution"
+      "RATING_DISTRIBUTION": "Бағалардың бөлінісі"
     },
+    "NO_RECORDS_DESCRIPTION": "Клиенттер пікір қалдыра бастағанда CSAT сауалнамасының жауаптары осында көрсетіледі.",
+    "NO_AGENT": "Тағайындалған қызметкер жоқ",
+    "NO_FEEDBACK": "Пікір қалдырылмаған",
     "REVIEW_NOTES": {
-      "TITLE": "Review notes",
-      "PLACEHOLDER": "Add review notes about this rating...",
-      "SAVE": "Save",
-      "CANCEL": "Cancel",
-      "SAVING": "Saving...",
-      "SAVED": "Notes saved successfully",
-      "SAVE_ERROR": "Failed to save notes",
-      "UPDATED_BY": "Updated by {name} {time}",
-      "UPDATED_BY_LABEL": "Updated by",
+      "TITLE": "Талдау жазбалары",
+      "PLACEHOLDER": "Осы баға бойынша ішкі ескертпе жазыңыз...",
+      "SAVE": "Сақтау",
+      "CANCEL": "Бас тарту",
+      "SAVING": "Сақталуда...",
+      "SAVED": "Жазба сәтті сақталды",
+      "SAVE_ERROR": "Жазбаны сақтау мүмкін болмады",
+      "UPDATED_BY": "Жаңартқан: {name} ({time})",
+      "UPDATED_BY_LABEL": "Жаңартқан",
       "PAYWALL": {
-        "TITLE": "Upgrade to add review notes",
-        "AVAILABLE_ON": "The review notes feature is only available in the Business and Enterprise plans.",
-        "UPGRADE_PROMPT": "Add internal context to every CSAT response with review notes. Capture what really happened, spot patterns faster, and make better decisions from your feedback.",
-        "UPGRADE_NOW": "Upgrade now",
-        "CANCEL_ANYTIME": "You can change or cancel your plan anytime"
+        "TITLE": "Талдау жазбаларын қосу үшін тарифті жаңартыңыз",
+        "AVAILABLE_ON": "Талдау жазбалары тек Business және Enterprise жоспарларында қолжетімді.",
+        "UPGRADE_PROMPT": "Әрбір CSAT жауабына ішкі түсініктеме қосып, жағдайды тезірек талдаңыз.",
+        "UPGRADE_NOW": "Тарифті жаңарту",
+        "CANCEL_ANYTIME": "Жоспарды кез келген уақытта өзгертуге болады"
       }
     }
   },
   "BOT_REPORTS": {
-    "HEADER": "Bot Reports",
+    "HEADER": "ЖИ есебі",
     "METRIC": {
       "TOTAL_CONVERSATIONS": {
-        "LABEL": "No. of Conversations",
-        "TOOLTIP": "Total number of conversations handled by the bot"
+        "LABEL": "Диалогтар саны",
+        "TOOLTIP": "Бот өңдеген барлық диалогтар саны"
       },
       "TOTAL_RESPONSES": {
-        "LABEL": "Total Responses",
-        "TOOLTIP": "Total number of responses sent by the bot"
+        "LABEL": "Жауаптар саны",
+        "TOOLTIP": "Бот жіберген барлық жауаптар саны"
       },
       "RESOLUTION_RATE": {
-        "LABEL": "Resolution Rate",
-        "TOOLTIP": "Total number of conversations resolved by the bot / Total number of conversations handled by the bot * 100"
+        "LABEL": "Шешу үлесі",
+        "TOOLTIP": "Бот өздігінен шешкен диалогтар үлесі (%)"
       },
       "HANDOFF_RATE": {
-        "LABEL": "Handoff Rate",
-        "TOOLTIP": "Total number of conversations handed off to agents / Total number of conversations handled by the bot * 100"
+        "LABEL": "Операторға беру үлесі",
+        "TOOLTIP": "Операторға берілген диалогтар үлесі (%)"
       }
     }
   },
   "OVERVIEW_REPORTS": {
-    "HEADER": "Overview",
-    "LIVE": "Live",
+    "HEADER": "Жиынтық",
+    "LIVE": "Тікелей эфир",
     "ACCOUNT_CONVERSATIONS": {
-      "HEADER": "Open Conversations",
-      "LOADING_MESSAGE": "Loading conversation metrics...",
-      "OPEN": "Open",
-      "UNATTENDED": "Unattended",
-      "UNASSIGNED": "Unassigned",
-      "PENDING": "Pending"
+      "HEADER": "Ашық диалогтар",
+      "LOADING_MESSAGE": "Диалог көрсеткіштері жүктелуде...",
+      "OPEN": "Ашық",
+      "UNATTENDED": "Жауапсыз",
+      "UNASSIGNED": "Тағайындалмаған",
+      "PENDING": "Күтуде"
     },
     "CONVERSATION_HEATMAP": {
-      "HEADER": "Conversation Traffic",
-      "NO_CONVERSATIONS": "No conversations",
-      "CONVERSATION": "{count} conversation",
-      "CONVERSATIONS": "{count} conversations",
-      "DOWNLOAD_REPORT": "Download report"
+      "HEADER": "Диалогтар жүктемесі",
+      "NO_CONVERSATIONS": "Диалогтар жоқ",
+      "CONVERSATION": "{count} диалог",
+      "CONVERSATIONS": "{count} диалог",
+      "DOWNLOAD_REPORT": "Есепті жүктеп алу"
     },
     "RESOLUTION_HEATMAP": {
-      "HEADER": "Resolutions",
-      "NO_CONVERSATIONS": "No conversations",
-      "CONVERSATION": "{count} conversation",
-      "CONVERSATIONS": "{count} conversations",
-      "DOWNLOAD_REPORT": "Download report"
+      "HEADER": "Шешілген диалогтар",
+      "NO_CONVERSATIONS": "Диалогтар жоқ",
+      "CONVERSATION": "{count} диалог",
+      "CONVERSATIONS": "{count} диалог",
+      "DOWNLOAD_REPORT": "Есепті жүктеп алу"
     },
     "AGENT_CONVERSATIONS": {
-      "HEADER": "Conversations by agents",
-      "LOADING_MESSAGE": "Loading agent metrics...",
-      "NO_AGENTS": "There are no conversations by agents",
+      "HEADER": "Қызметкерлер бойынша диалогтар",
+      "LOADING_MESSAGE": "Қызметкер көрсеткіштері жүктелуде...",
+      "NO_AGENTS": "Қызметкерлер бойынша диалогтар жоқ",
       "TABLE_HEADER": {
-        "AGENT": "Agent",
-        "OPEN": "Open",
-        "UNATTENDED": "Unattended",
-        "STATUS": "Status"
+        "AGENT": "Қызметкер",
+        "OPEN": "Ашық",
+        "UNATTENDED": "Жауапсыз",
+        "STATUS": "Күйі"
       }
     },
     "TEAM_CONVERSATIONS": {
-      "ALL_TEAMS": "All Teams",
-      "HEADER": "Conversations by teams",
-      "LOADING_MESSAGE": "Loading team metrics...",
-      "NO_TEAMS": "There is no data available",
+      "ALL_TEAMS": "Барлық командалар",
+      "HEADER": "Командалар бойынша диалогтар",
+      "LOADING_MESSAGE": "Команда көрсеткіштері жүктелуде...",
+      "NO_TEAMS": "Деректер жоқ",
       "TABLE_HEADER": {
-        "TEAM": "Team",
-        "OPEN": "Open",
-        "UNATTENDED": "Unattended",
-        "STATUS": "Status"
+        "TEAM": "Команда",
+        "OPEN": "Ашық",
+        "UNATTENDED": "Жауапсыз",
+        "STATUS": "Күйі"
       }
     },
     "AGENT_STATUS": {
-      "HEADER": "Agent status",
-      "ONLINE": "Online",
-      "BUSY": "Busy",
-      "OFFLINE": "Offline"
+      "HEADER": "Қызметкер мәртебесі",
+      "ONLINE": "Желіде",
+      "BUSY": "Бос емес",
+      "OFFLINE": "Желіде емес"
     }
   },
   "DAYS_OF_WEEK": {
-    "SUNDAY": "Sunday",
-    "MONDAY": "Monday",
-    "TUESDAY": "Tuesday",
-    "WEDNESDAY": "Wednesday",
-    "THURSDAY": "Thursday",
-    "FRIDAY": "Friday",
-    "SATURDAY": "Saturday"
+    "SUNDAY": "Жексенбі",
+    "MONDAY": "Дүйсенбі",
+    "TUESDAY": "Сейсенбі",
+    "WEDNESDAY": "Сәрсенбі",
+    "THURSDAY": "Бейсенбі",
+    "FRIDAY": "Жұма",
+    "SATURDAY": "Сенбі"
   },
   "SLA_REPORTS": {
-    "HEADER": "SLA Reports",
-    "NO_RECORDS": "SLA applied conversations are not available.",
-    "LOADING": "Loading SLA data...",
-    "DOWNLOAD_SLA_REPORTS": "Download SLA reports",
-    "DOWNLOAD_FAILED": "Failed to download SLA Reports",
+    "HEADER": "SLA есептері",
+    "NO_RECORDS": "SLA қолданылған диалогтар әзірге жоқ.",
+    "LOADING": "SLA деректері жүктелуде...",
+    "DOWNLOAD_SLA_REPORTS": "SLA есебін жүктеп алу",
+    "DOWNLOAD_FAILED": "SLA есебін жүктеу мүмкін болмады",
     "DROPDOWN": {
-      "ADD_FIlTER": "Add filter",
-      "CLEAR_ALL": "Clear all",
-      "CLEAR_FILTER": "Clear filter",
+      "ADD_FIlTER": "Сүзгі қосу",
+      "CLEAR_ALL": "Барлығын тазалау",
+      "CLEAR_FILTER": "Сүзгіні тазалау",
       "EMPTY_LIST": "Ештеңе табылмады",
-      "NO_FILTER": "No filters available",
-      "SEARCH": "Сүзгіні іздеу",
+      "NO_FILTER": "Қолжетімді сүзгілер жоқ",
+      "SEARCH": "Іздеу",
       "INPUT_PLACEHOLDER": {
-        "SLA": "SLA name",
-        "AGENTS": "Agent name",
-        "INBOXES": "Inbox name",
-        "LABELS": "Tag name",
-        "TEAMS": "Team name"
+        "SLA": "SLA атауы",
+        "AGENTS": "Қызметкер аты",
+        "INBOXES": "Арна атауы",
+        "LABELS": "Белгі атауы",
+        "TEAMS": "Команда атауы"
       },
-      "SLA": "SLA Policy",
-      "INBOXES": "Inbox",
-      "AGENTS": "Agent",
-      "LABELS": "Tag",
-      "TEAMS": "Team"
+      "SLA": "SLA ережесі",
+      "INBOXES": "Арна",
+      "AGENTS": "Қызметкер",
+      "LABELS": "Белгі",
+      "TEAMS": "Команда"
     },
-    "WITH": "with",
+    "WITH": "параметрімен:",
     "METRICS": {
       "HIT_RATE": {
-        "LABEL": "Hit Rate",
-        "TOOLTIP": "Percentage of SLAs created were completed successfully"
+        "LABEL": "Орындалу үлесі",
+        "TOOLTIP": "Уақтылы орындалған SLA нормативтерінің пайызы"
       },
       "NO_OF_MISSES": {
-        "LABEL": "Number of Misses",
-        "TOOLTIP": "Total SLA misses in a certain period"
+        "LABEL": "Мерзімі өткендер саны",
+        "TOOLTIP": "Таңдалған кезеңдегі SLA мерзімі өткен жағдайлар саны"
       },
       "NO_OF_CONVERSATIONS": {
-        "LABEL": "Number of Conversations",
-        "TOOLTIP": "Total number of conversations with SLA"
+        "LABEL": "Диалогтар саны",
+        "TOOLTIP": "SLA қолданылған диалогтардың жалпы саны"
       }
     },
     "TABLE": {
       "HEADER": {
-        "POLICY": "Policy",
-        "CONVERSATION": "Conversation",
-        "AGENT": "Agent"
+        "POLICY": "Ереже",
+        "CONVERSATION": "Диалог",
+        "AGENT": "Қызметкер"
       },
-      "VIEW_DETAILS": "View Details"
+      "VIEW_DETAILS": "Толығырақ көру"
     }
   },
   "SUMMARY_REPORTS": {
-    "INBOX": "Inbox",
-    "AGENT": "Agent",
-    "TEAM": "Team",
-    "LABEL": "Tag",
-    "AVG_RESOLUTION_TIME": "Avg. Resolution Time",
-    "AVG_FIRST_RESPONSE_TIME": "Avg. First Response Time",
-    "AVG_REPLY_TIME": "Avg. Customer Waiting Time",
-    "RESOLUTION_COUNT": "Resolution Count",
-    "CONVERSATIONS": "No. of conversations"
+    "INBOX": "Арна",
+    "AGENT": "Қызметкер",
+    "TEAM": "Команда",
+    "LABEL": "Белгі",
+    "AVG_RESOLUTION_TIME": "Орт. шешу уақыты",
+    "AVG_FIRST_RESPONSE_TIME": "Орт. алғашқы жауап уақыты",
+    "AVG_REPLY_TIME": "Орт. клиент күту уақыты",
+    "RESOLUTION_COUNT": "Шешілгендер саны",
+    "CONVERSATIONS": "Диалогтар саны"
   },
   "CRM_DEAL_REPORTS": {
     "HEADER": "Мәмілелер",
@@ -773,7 +813,7 @@
       "PIPELINE_AMOUNT_HELPER": "Ашық мәмілелердің әлеуетті сомасы.",
       "WEIGHTED_PIPELINE": "Ықтималдықпен болжам",
       "WEIGHTED_PIPELINE_HELPER": "Win probability ескерілген сома.",
-      "WIN_RATE": "Win rate",
+      "WIN_RATE": "Жеңіс үлесі",
       "WIN_RATE_HELPER": "Won: {won}, Lost: {lost} таңдалған кезеңде."
     },
     "CHARTS": {
@@ -795,18 +835,18 @@
         "DATASET": "Ықтималдықпен"
       },
       "WON_LOST": {
-        "TITLE": "Won / Lost",
-        "DESCRIPTION": "Кезеңде ұтылған және жоғалған мәмілелер.",
-        "WON": "Won",
-        "LOST": "Lost"
+        "TITLE": "Ұтылды / Жоғалды",
+        "DESCRIPTION": "Таңдалған кезеңде қанша мәміле ұтылғаны және жоғалтылғаны.",
+        "WON": "Ұтылды",
+        "LOST": "Жоғалды"
       },
       "SOURCE": {
         "TITLE": "Көздер конверсиясы",
         "DESCRIPTION": "Көздер бойынша ашық, won және lost мәмілелер.",
         "DATASET": "Мәмілелер",
         "OPEN": "Ашық",
-        "WON": "Won",
-        "LOST": "Lost"
+        "WON": "Ұтылды",
+        "LOST": "Жоғалды"
       },
       "SOURCE_MIX": {
         "TITLE": "Көздер құрылымы",
@@ -826,7 +866,7 @@
     "TABLES": {
       "SOURCE": {
         "TITLE": "Көз сапасы",
-        "ROW_HELPER": "Won {won} · Lost {lost} · Win rate {winRate}"
+        "ROW_HELPER": "Ұтылды {won} · Жоғалды {lost} · Конверсия {winRate}"
       },
       "TEAM": {
         "ROW_HELPER": "Мәмілелер {deals} · Won {won} · Win rate {winRate}"
@@ -834,7 +874,7 @@
     },
     "MANAGER_EFFECTIVENESS": {
       "TABLE_TITLE": "Менеджерлер тиімділігі",
-      "TABLE_DESCRIPTION": "Мәмілелерден, телефониядан, жазбалардан, CRM кездесулерінен және Scheduling төлемдерінен жиналған native сату есебі.",
+      "TABLE_DESCRIPTION": "Мәмілелерден, телефониядан, жазбалардан, CRM кездесулерінен және Scheduling төлемдерінен жиналған сату есебі.",
       "LOAD_ERROR": "Негізгі мәмілелер есебі жүктелді, бірақ менеджер тиімділігі метрикаларын есептеу мүмкін болмады. Қолданыстағы мәміле есебі қолжетімді.",
       "EXPORT": "Экспорт",
       "EXPORT_CSV": "CSV",
@@ -844,7 +884,7 @@
       "CARDS": {
         "LEADS": "Лидтер",
         "LONG_CALLS": "Қоңыраулар ≥ {seconds}с",
-        "MEETINGS": "Кездесулер",
+        "MEETINGS": "Кездесулер мен жазбалар",
         "WON": "Мәмілелер"
       },
       "COLUMNS": {
@@ -881,7 +921,7 @@
     "SOURCES": {
       "MANUAL": "Қолмен",
       "CONVERSATION": "Диалогтан",
-      "AI": "AI",
+      "AI": "ЖИ",
       "IMPORT": "Импорт",
       "OTHER": "Басқа"
     },
@@ -917,6 +957,7 @@
       "ROWS_TITLE": "Соңғы логикалық қоңыраулар",
       "ROWS_LIMIT_NOTE": "Кестеде соңғы 100 логикалық қоңырау көрсетілген.",
       "DATE": "Басталған уақыты",
+      "CONTACT": "Контакт / Нөмір",
       "DIRECTION": "Бағыты",
       "STATUS": "Күйі",
       "INBOX": "Арна",
@@ -929,6 +970,7 @@
         "ringing": "Қоңырау шалуда",
         "connecting": "Қосылуда",
         "in_progress": "Жалғасуда",
+        "answered": "Қабылданды",
         "completed": "Аяқталды",
         "missed": "Қабылданбады",
         "no_answer": "Жауап жоқ",
@@ -973,6 +1015,36 @@
       "FORM": "Пішін",
       "EVENT_COUNT": "Оқиғалар",
       "UNKNOWN": "Белгісіз",
+      "PROVIDERS": {
+        "unknown": "Көрсетілмеген",
+        "meta": "Meta",
+        "whatsapp": "WhatsApp",
+        "whatsapp_cloud": "WhatsApp Cloud",
+        "waba": "WhatsApp Business",
+        "instagram": "Instagram",
+        "facebook": "Facebook Messenger",
+        "telegram": "Telegram",
+        "tiktok": "TikTok",
+        "api": "API",
+        "web": "Веб-виджет"
+      },
+      "SOURCE_TYPES": {
+        "unknown": "Көрсетілмеген",
+        "ad": "Жарнама хабарландыруы",
+        "post": "Жарияланым / пост",
+        "story": "Тарих (Story)",
+        "reel": "Reels",
+        "referral": "Рефералдық сілтеме",
+        "organic": "Органикалық"
+      },
+      "REFERRAL_TYPES": {
+        "unknown": "Көрсетілмеген",
+        "ad": "Жарнама",
+        "organic": "Органикалық",
+        "post": "Жазба",
+        "ctwa": "Click-to-WhatsApp",
+        "referral": "Сілтеме арқылы өту"
+      },
       "SOURCE_KINDS": {
         "api": "API пішіні",
         "meta": "Meta пішіні",
@@ -984,10 +1056,64 @@
         "failed": "Қате"
       },
       "ATTRIBUTIONS": {
+        "unknown": "Көрсетілмеген",
+        "other": "Басқа дереккөз",
         "click_to_whatsapp_ad": "WhatsApp жарнамасы",
         "click_to_messenger_ad": "Facebook Messenger жарнамасы",
         "click_to_direct_ad": "Instagram жарнамасы",
         "messaging_referral": "Хабарлама сілтемесі"
+      },
+      "META_ADS": {
+        "UNIQUE_CHATS": "Бірегей чаттар",
+        "UNIQUE_AD_IDS": "Meta Ad ID креативтері",
+        "ANSWERED_CHATS": "Жауап алғандар",
+        "EXPORT_CSV": "CSV экспорттау",
+        "EXPORT_EXCEL": "Excel (.xls) экспорттау",
+        "CREATIVES_TITLE": "Креативтер бойынша статистика (Meta Ads)",
+        "CREATIVES_DESC": "Жарнама тақырыптары, Meta Ad ID және жазба/креатив сілтемелері бойынша бөлініс.",
+        "CREATIVE": "Креатив / Тақырып",
+        "FORMAT": "Формат",
+        "CHATS": "Чаттар",
+        "SOURCES": "Дереккөз сілтемелері",
+        "SOURCE_LINK": "Дереккөз",
+        "CONVERSATIONS_TITLE": "Жарнамадан келген контактілер мен чат сілтемелері",
+        "CONVERSATIONS_DESC": "Контактілері, алғашқы жауап уақыты және чатқа тікелей сілтемелері бар жарнамалық өтініштер тізімі.",
+        "FIRST_CONTACT": "Алғашқы өтініш",
+        "CONTACT": "Контакт / Телефон",
+        "IN_OUT_MESSAGES": "Кіріс / шығыс хабарламалар",
+        "ANSWERED": "Жауап берілді",
+        "CONVERSATION": "Хат алмасу сілтемесі",
+        "YES": "Иә",
+        "NO": "Жоқ",
+        "MEDIA_TYPES": {
+          "image": "Сурет",
+          "video": "Бейне",
+          "unknown": "—"
+        },
+        "CHAT_STATUSES": {
+          "open": "Ашық",
+          "resolved": "Шешілді",
+          "pending": "Күтуде",
+          "snoozed": "Кейінге қалдырылды"
+        },
+        "EXPORT_COLUMNS": {
+          "FIRST_REFERRAL_AT": "Алғашқы жарнамалық өтініш",
+          "LAST_REFERRAL_AT": "Соңғы жарнамалық өтініш",
+          "CONVERSATION_URL": "Хат алмасу сілтемесі",
+          "DISPLAY_ID": "OneLink диалог нөмірі",
+          "CONTACT_NAME": "Контакт аты",
+          "PHONE": "Телефон",
+          "HEADLINE": "Креатив / тақырып",
+          "AD_ID": "Meta Ad ID",
+          "MEDIA_TYPE": "Креатив форматы",
+          "SOURCE_URL": "Жарнама дереккөзінің сілтемесі",
+          "EVENT_COUNT": "Жарнамалық оқиғалар",
+          "INCOMING_COUNT": "Кіріс хабарламалар",
+          "OUTGOING_COUNT": "Шығыс хабарламалар",
+          "ANSWERED": "Жауап берілді",
+          "RESPONSE_MINUTES": "Алғашқы жауапқа дейінгі минут",
+          "STATUS": "Чат күйі"
+        }
       },
       "EMPTY": "Бұл кезеңде сілтеме немесе лид-пішін белсенділігі жоқ.",
       "ERROR": "Лидтер есебін жүктеу мүмкін болмады. Қайталап көріңіз."
@@ -1028,5 +1154,459 @@
     },
     "REASON_CONTEXT": "{agent} · {type}",
     "HISTORY_NOTE": "Бұрын жойылған агенттердің хабарламалары болмауы мүмкін: жою кезінде авторлық деректері тазартылған."
+  },
+  "REPORTS_V2": {
+    "COMPARISON_RANGE": "Алдыңғы кезеңмен салыстыру: {range}",
+    "VS_PREVIOUS_SHORT": "алд. кезеңге",
+    "DELTA_NO_CHANGE": "Өзгеріссіз",
+    "EXPORT_CSV": "CSV экспорттау",
+    "PERIODS": {
+      "ARIA_LABEL": "Есеп кезеңі",
+      "TODAY": "Бүгін",
+      "LAST_7_DAYS": "7 күн",
+      "LAST_30_DAYS": "30 күн",
+      "CUSTOM": "Кезең",
+      "FROM": "Бастап",
+      "TO": "Дейін"
+    },
+    "FILTERS": {
+      "ALL_CHANNELS": "Барлық арналар"
+    },
+    "UNITS": {
+      "DAY_SHORT": "күн",
+      "HOUR_SHORT": "сағ",
+      "MIN_SHORT": "мин",
+      "SEC_SHORT": "сек",
+      "PP_SHORT": "п.т."
+    },
+    "CHART": {
+      "MODE_ARIA": "График түрі",
+      "FUNNEL": "Воронка",
+      "DYNAMICS": "Динамика",
+      "STAGE_COLUMN": "Кезең",
+      "CURRENT_PERIOD": "Ағымдағы кезең",
+      "PREVIOUS_PERIOD": "Алдыңғы кезең",
+      "TOTAL_CONVERSION": "Жалпы конверсия",
+      "TOTAL_AUTONOMY": "Автономды жабу үлесі",
+      "TOTAL_ANSWER_RATE": "Қабылданған қоңырау үлесі",
+      "TOTAL_RESOLUTION_RATE": "Шешілген диалогтар үлесі",
+      "COHORT_UNAVAILABLE_TITLE": "Когорта деректері қолжетімсіз",
+      "COHORT_UNAVAILABLE_DESCRIPTION": "Осы кезеңдегі сквозной конверсияны есептеу үшін байланысқан когорта деректері қажет.",
+      "ANSWERED_RATE": "Жауап берілгендер үлесі",
+      "VISIT_RATE": "Келу деңгейі",
+      "WIN_RATE": "Сату конверсиясы",
+      "TARGET_CALL_SHARE": "Мақсатты қоңыраулар үлесі"
+    },
+    "SOURCES": {
+      "META_ADS": "Meta жарнамасы",
+      "WHATSAPP_CTWA": "Click-to-WhatsApp жарнамасы",
+      "INSTAGRAM_DIRECT_AD": "Instagram Direct жарнамасы",
+      "MESSENGER_AD": "Messenger жарнамасы",
+      "META_POST": "Meta жазбасы / сілтемесі",
+      "CONVERSATION": "Кіріс чат",
+      "MANUAL": "Қолмен енгізілген",
+      "AI": "ЖИ-ассистент",
+      "LEAD_FORM": "Өтінім формасы",
+      "WEBSITE": "Сайт виджеті",
+      "WHATSAPP": "WhatsApp",
+      "INSTAGRAM": "Instagram",
+      "TELEGRAM": "Telegram",
+      "MESSENGER": "Messenger",
+      "VOICE": "Телефония / Қоңырау",
+      "MEDELEMENT": "МАЖ кестесі",
+      "EMAIL": "Электрондық пошта",
+      "DIRECT": "Тікелей өтініш"
+    },
+    "OVERVIEW": {
+      "TITLE": "Жиынтық",
+      "SLA_STANDARD_NOTE": "Норматив {frt}/{nrt} мин",
+      "FIRST_RESPONSE_NOTE": "Алғашқы жауаптың орташа уақыты",
+      "TREND_TITLE": "Кезеңдегі өтініштер динамикасы",
+      "STATS": {
+        "INQUIRIES": "Өтініштер",
+        "BOOKINGS": "Жазылулар",
+        "WON_DEALS": "Ұтылған мәмілелер",
+        "RESOLVED_DIALOGS": "Шешілген диалогтар",
+        "CONVERSION": "Конверсия",
+        "RESOLUTION_RATE": "Шешілген үлесі",
+        "REVENUE": "Түсім",
+        "FIRST_RESPONSE": "Алғашқы жауап",
+        "VISITS": "Қабылдаулар",
+        "DEALS": "Мәмілелер",
+        "SALES": "Сатылымдар"
+      },
+      "FUNNEL": {
+        "SERIES_LABEL": "Саны",
+        "TITLE_CLINIC": "Жазылу мен қабылдаудың өтпелі воронкасы",
+        "TITLE_CRM": "Өтініштер мен мәмілелер воронкасы",
+        "TITLE_CHATS": "Өтініштерді өңдеу воронкасы",
+        "SUBTITLE_REVENUE": "Кезеңдегі расталған түсім: {revenue}",
+        "SUBTITLE_AI": "ЖИ қатысуымен жабылды: {count}",
+        "SUBTITLE_CHATS": "Таңдалған кезеңдегі кіріс және шешілген диалогтар",
+        "INQUIRIES": "Өтініштер",
+        "BOOKINGS": "Жазылулар",
+        "COMPLETED_VISITS": "Өткен қабылдаулар",
+        "DEALS_IN_WORK": "Жұмыстағы мәмілелер",
+        "WON_DEALS": "Ұтылған мәмілелер",
+        "INBOUND": "Кіріс",
+        "IN_PROGRESS": "Жұмыста",
+        "RESOLVED_WITH_AI": "Жабылды (оның ішінде ЖИ)",
+        "DEALS": "Мәмілелер",
+        "SALES": "Сатылымдар",
+        "ANSWERED": "Жұмысқа алынды"
+      },
+      "TABLE": {
+        "TITLE": "Кезеңдегі арналар үлесі",
+        "CHANNEL": "Арна",
+        "INQUIRIES": "Өтініштер",
+        "TARGET_BOOKINGS": "Жазылулар",
+        "TARGET_DEALS": "Ұтылған мәмілелер",
+        "TARGET_RESOLVED": "Шешілді",
+        "CONVERSION": "Конверсия",
+        "SLA": "Авто-SLA",
+        "REVENUE": "Түсім",
+        "EMPTY": "Таңдалған кезеңде арналар бойынша өтініштер жоқ."
+      },
+      "KASPI_PAID_NOTE": "Kaspi төленді: {amount}",
+      "NET_ATTENDANCE_NOTE": "Таза келу үлесі: {rate}",
+      "RESOLVED_SECONDARY": "Шешілген диалогтар",
+      "PREVIOUS_VALUE": "Өткен кезең: {value}"
+    },
+    "SALES": {
+      "TITLE": "Сату және жарнама",
+      "ALL_PIPELINES": "Барлық воронкалар",
+      "UNASSIGNED_OWNER": "Жауаптысыз",
+      "STUCK_DEALS_NOTE": "Келесі қадамсыз: {count}",
+      "STUCK_DEALS_BADGE": "Келесі қадамсыз тұрып қалған: {count}",
+      "STATS": {
+        "INQUIRIES_LEADS": "Өтініштер мен лидтер",
+        "DEALS": "Мәмілелер",
+        "BOOKINGS": "Жазылулар",
+        "ANSWERED_LEADS": "Жауап берілген чаттар",
+        "WON_DEALS": "Төлемдер / Ұтылды",
+        "VISITS": "Қабылдаулар",
+        "CONVERSION": "Конверсия",
+        "REVENUE": "Түсім",
+        "INQUIRIES_ACCOUNT_WIDE": "Өтініштер (бүкіл аккаунт)"
+      },
+      "CHART": {
+        "DEAL_STAGES_TITLE": "Мәміле кезеңдерінің воронкасы",
+        "DEAL_STAGES_SUBTITLE": "Белсенді воронка сомасы: {pipelineAmount}",
+        "BOOKING_FUNNEL_TITLE": "Өтініштердің жазылу мен қабылдауға конверсиясы",
+        "DYNAMICS_TITLE": "Мәмілелер мен сатылымдар динамикасы",
+        "DYNAMICS_TITLE_CLINIC": "Өтініштер мен жазылулар динамикасы",
+        "DEALS_SERIES": "Жаңа мәмілелер",
+        "WON_SERIES": "Сатылымдар",
+        "INQUIRIES_SERIES": "Өтініштер",
+        "PIPELINES_SUMMARY_TITLE": "Сату воронкалары бойынша қорытынды",
+        "COMBINED_WIN_RATE": "Воронкалар бойынша жалпы конверсия",
+        "BOOKINGS_SERIES": "Жазылымдар"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Сату кестесінің режимі",
+        "MODE_SOURCES": "Дереккөздер мен жарнама",
+        "MODE_DISCIPLINE": "Воронка тәртібі",
+        "SOURCES_TITLE": "Дереккөздер мен жарнама",
+        "DISCIPLINE_TITLE": "Воронка тәртібі",
+        "SOURCE": "Дереккөз / науқан",
+        "INQUIRIES": "Өтініштер",
+        "CONVERSION": "Конверсия",
+        "REVENUE": "Түсім",
+        "STAGE_AND_OWNER": "Кезең және жауапты",
+        "DEALS_WITHOUT_NEXT_STEP": "Келесі қадамсыз",
+        "AVG_STAGE_DURATION": "Кезеңдегі орташа уақыт",
+        "AT_RISK_AMOUNT": "Тәуекелдегі сома",
+        "EMPTY": "Таңдалған кезеңде дереккөздер немесе мәмілелер бойынша дерек жоқ.",
+        "MODE_CLINIC": "Мамандар мен қызметтер",
+        "MODE_REASONS": "Бас тарту себептері",
+        "CLINIC_TITLE": "Мамандар мен қызметтер бойынша келу және түсім",
+        "REASONS_TITLE": "Мәмілелердің ұтылу себептері",
+        "SPECIALIST_OR_SERVICE": "Маман / қызмет",
+        "APPOINTMENTS": "Жазылулар",
+        "COMPLETED_VISITS": "Келулер",
+        "NET_ATTENDANCE": "Таза келу үлесі",
+        "LOST_REVENUE": "Шығын",
+        "REASON": "Бас тарту себебі",
+        "LOST_DEALS": "Мәмілелер",
+        "SHARE": "Үлесі",
+        "UNSPECIFIED_REASON": "Себебі көрсетілмеген",
+        "SLICE_ARIA": "Клиника кесіндісі",
+        "SLICE_DOCTORS": "Мамандар",
+        "SLICE_SERVICES": "Қызметтер"
+      },
+      "KASPI_PAID_NOTE": "Kaspi төленді: {amount}",
+      "LOST_REVENUE_NOTE": "Келмеу мен бас тарту шығыны: {amount}",
+      "NET_ATTENDANCE_SUBTITLE": "Таза келу үлесі: {rate} · Жоғалған: {lost}"
+    },
+    "CONVERSATIONS": {
+      "TITLE": "Өтініштер мен қоңыраулар",
+      "MODE_ARIA": "Өтініштер мен қоңыраулар бөлімі",
+      "STATS": {
+        "INQUIRIES": "Өтініштер",
+        "SLA_ON_TIME": "Уақытылы жауап берілді (SLA)",
+        "SLA_OVERDUE_NOTE": "Кезеңдегі кешігулер: {count}",
+        "FIRST_RESPONSE": "Алғашқы жауап",
+        "FIRST_RESPONSE_NOTE": "Алғашқы жауапты орташа күту",
+        "RESOLVED": "Шешілген диалогтар",
+        "RESOLVED_SHARE_NOTE": "Шешілген үлесі: {rate}"
+      },
+      "CHART": {
+        "TITLE": "Өтініштер мен жауаптар динамикасы",
+        "SUBTITLE": "Күнделікті кіріс диалогтар, жауап берілгендер және жауапсыздар",
+        "INCOMING_SERIES": "Барлық өтініштер",
+        "ANSWERED_SERIES": "Жауап берілді",
+        "UNANSWERED_SECONDARY": "Жауапсыз"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Өтініштер кестесінің тілігі",
+        "MODE_DAILY": "Күндер бойынша",
+        "MODE_CHANNELS": "Арналар бойынша",
+        "DAILY_TITLE": "Күнделікті жауап тәртібі",
+        "CHANNELS_TITLE": "Арналар бойынша Авто-SLA орындалуы",
+        "DATE": "Күні",
+        "TOTAL": "Өтініштер",
+        "ANSWERED": "Жауап берілді",
+        "UNANSWERED": "Жауапсыз",
+        "ANSWERED_SHARE": "Жауап үлесі",
+        "AVG_FIRST_RESPONSE": "Алғашқы жауап",
+        "CHANNEL": "Арна",
+        "REPLIES": "Есептегі жауаптар",
+        "SLA_COMPLIANCE": "SLA нормасында",
+        "OVERDUE": "Кешігулер",
+        "STATUS_CLEAR": "0 жауапсыз",
+        "STATUS_UNANSWERED": "Жауапсыз: {count}",
+        "STATUS_OVERDUE": "Кешігулер: {count}",
+        "EMPTY_DAILY": "Таңдалған кезеңде күндер бойынша өтініштер жоқ.",
+        "EMPTY_CHANNELS": "Таңдалған кезеңде арналар бойынша деректер жоқ."
+      },
+      "CALLS": {
+        "TITLE": "Қоңыраулар",
+        "STATS": {
+          "TOTAL": "Барлық қоңыраулар",
+          "DIRECTION_NOTE": "Кіріс: {inbound} · Шығыс: {outbound}",
+          "ANSWERED": "Қабылданған қоңыраулар",
+          "ANSWER_RATE_NOTE": "Қабылдау үлесі: {rate}",
+          "MISSED": "Қабылданбаған кіріс",
+          "CALLBACK_NOTE": "24 сағ ішінде қайта қоңырау: {rate}",
+          "AVG_DURATION": "Орташа ұзақтығы",
+          "AFTER_HOURS_NOTE": "Ауысымнан тыс қабылданбаған: {count}"
+        },
+        "CHART": {
+          "MODE_ARIA": "Қоңыраулар графигінің түрі",
+          "MODE_DAILY": "Күндер бойынша",
+          "MODE_HOURLY": "Сағаттар бойынша",
+          "DAILY_TITLE": "Күндер бойынша қоңыраулар динамикасы",
+          "HOURLY_TITLE": "Тәулік сағаттары бойынша қоңыраулар үлестірімі",
+          "ANSWERED_SERIES": "Қабылданған",
+          "TOTAL_SERIES": "Барлық қоңыраулар",
+          "MISSED_SECONDARY": "Қабылданбаған",
+          "HOUR_COLUMN": "Сағат"
+        },
+        "TABLE": {
+          "TITLE": "Қоңыраулар мен қайта қоңыраулар журналы",
+          "COVERAGE_NOTE": "{sampled} қоңырау іріктемесі көрсетілген",
+          "TIME": "Күні мен уақыты",
+          "CONTACT": "Контакт",
+          "DIRECTION": "Бағыты",
+          "STATUS": "Күйі",
+          "CALLBACK": "24 сағ қайта қоңырау",
+          "CHANNEL": "Арна мен провайдер",
+          "DURATION": "Ұзақтығы",
+          "INBOUND": "Кіріс",
+          "OUTBOUND": "Шығыс",
+          "CALLBACK_DONE": "Қайта қоңырау шалынды",
+          "CALLBACK_MISSED": "Қайта қоңырау жоқ",
+          "EMPTY": "Таңдалған кезеңде қоңыраулар жоқ.",
+          "STATUSES": {
+            "COMPLETED": "Қабылданды",
+            "ANSWERED": "Қабылданды",
+            "NO_ANSWER": "Жауапсыз",
+            "BUSY": "Бос емес",
+            "CANCELLED": "Тоқтатылды",
+            "FAILED": "Желі ақауы",
+            "RINGING": "Шақыру",
+            "IN_PROGRESS": "Сөйлесуде",
+            "UNKNOWN": "Белгісіз"
+          },
+          "LOG_PREVIEW_NOTE": "Соңғы {shown} / {total} қоңырау көрсетілген",
+          "TOTAL_PERIOD": "Кезең қорытындысы"
+        },
+        "FUNNEL": {
+          "TITLE": "Қоңырауларды өңдеу воронкасы",
+          "TOTAL": "Барлық қоңыраулар",
+          "ANSWERED": "Қабылданған қоңыраулар",
+          "TARGET": "Мақсатты қоңыраулар"
+        }
+      },
+      "FUNNEL": {
+        "TITLE": "Өтініштерді өңдеу воронкасы",
+        "INQUIRIES": "Барлық өтініштер",
+        "ANSWERED": "Жауап берілген диалогтар",
+        "RESOLVED": "Шешілген диалогтар"
+      }
+    },
+    "TEAM": {
+      "TITLE": "Команда",
+      "BACK_TO_TEAM": "Барлық командаға оралу",
+      "SELECT_AGENT_ARIA": "Қызметкерді таңдау",
+      "STATS": {
+        "SLA_COMPLIANCE": "Авто-SLA нормасында",
+        "SLA_TARGET_NOTE": "Норматив {frt}/{nrt} мин",
+        "OVERDUE": "SLA кешігулері",
+        "OVERDUE_NOTE": "Нормативтен кеш жауаптар",
+        "TARGET_CALLS": "Мақсатты қоңыраулар (>{seconds}с)",
+        "CALLS_TOTAL_NOTE": "Барлық қоңыраулар: {total}",
+        "BOOKINGS_VISITS": "Келген клиенттер",
+        "BOOKINGS_NOTE": "Жазылулар: {bookings} · Келуі: {rate}",
+        "WON_DEALS": "Ұтылған мәмілелер",
+        "DEALS_NOTE": "Мәмілелер: {deals} · Конверсия: {rate}",
+        "REVENUE": "Расталған түсім",
+        "KASPI_NOTE": "Kaspi төленді: {amount}",
+        "TALK_TIME": "Сөйлесу уақыты",
+        "ANSWERED_CALLS_NOTE": "Қабылданған қоңыраулар: {count}"
+      },
+      "CHART": {
+        "REVENUE_TITLE": "Қызметкерлердің түсімге үлесі",
+        "CALLS_TITLE": "Қызметкерлер бойынша мақсатты қоңыраулар",
+        "SERIES_REVENUE": "Түсім",
+        "SERIES_CALLS": "Мақсатты қоңыраулар",
+        "AGENT_COLUMN": "Қызметкер"
+      },
+      "TABLE": {
+        "TITLE": "Команданың өтпелі нәтижелілігі",
+        "AGENT": "Қызметкер",
+        "SLA": "Авто-SLA",
+        "OVERDUE": "Кешігулер",
+        "CALLS": "Қоңыраулар >{seconds}с",
+        "VISITS": "Келулер / Жазылулар",
+        "DEALS": "Ұтылды / Мәмілелер",
+        "REVENUE": "Түсім",
+        "STATUS_OK": "Кешігу жоқ",
+        "STATUS_OVERDUE": "{count} кешігу",
+        "EMPTY": "Таңдалған кезеңде қызметкерлер белсенділігі жоқ.",
+        "UNASSIGNED_ROW": "Жауаптысыз"
+      },
+      "SHOW": {
+        "DEFAULT_TITLE": "Қызметкер карточкасы",
+        "CHART_TITLE": "Қызметкер диалогтарының динамикасы",
+        "CONVERSATIONS_SERIES": "Диалогтар",
+        "RESOLVED_SECONDARY": "Шешілді",
+        "DETAIL_TITLE": "Кезеңдегі қызметкердің өтпелі көрсеткіштері",
+        "CATEGORY": "Бағыт",
+        "RESULT": "Нәтиже",
+        "RATE": "Орындалуы / Конверсия",
+        "STATUS": "Күйі",
+        "ROWS": {
+          "SLA": "Авто-SLA сақталуы",
+          "SLA_RESULT": "Кешігулер: {overdue}",
+          "CALLS": "{seconds} сек ұзақ қоңыраулар",
+          "CALLS_RESULT": "{total} ішінен {over} (кір. {inbound} · шығ. {outbound})",
+          "CLINIC": "Жазылулар мен келулер",
+          "CLINIC_RESULT": "{bookings} жазылудан {visits} келді · Келмеді: {noShows}",
+          "CRM": "CRM мәмілелері",
+          "CRM_RESULT": "{total} ішінен {won} ұтылды · Бас тарту: {lost}",
+          "PAYMENTS": "Түсім мен Kaspi төлемдері",
+          "PAYMENTS_RESULT": "{revenue} · Kaspi: {kaspi}",
+          "STATUS_GOOD": "Қалыпты",
+          "STATUS_WARN": "Назар аудару қажет",
+          "STATUS_LOSS": "Шығын: {amount}"
+        }
+      },
+      "FUNNEL": {
+        "TITLE_CLINIC": "Команда воронкасы: жазылу және қабылдау",
+        "TITLE_CRM": "Команда воронкасы: мәміле және сатылым",
+        "TITLE_CALLS": "Команда қоңырауларының воронкасы",
+        "CALLS_TOTAL": "Барлық қоңыраулар",
+        "CALLS_TARGET": "Мақсатты қоңыраулар (>{seconds}с)",
+        "BOOKINGS": "Клиент жазылулары",
+        "VISITS": "Өткен қабылдаулар",
+        "DEALS": "Команда мәмілелері",
+        "WON_DEALS": "Сәтті мәмілелер"
+      }
+    },
+    "AI": {
+      "TITLE": "ЖИ пайдасы",
+      "ALL_AGENTS": "Барлық ЖИ-ассистенттер",
+      "AGENT_FILTER_ARIA": "ЖИ-ассистент бойынша сүзгі",
+      "DELETED_AGENT": "Ассистент #{id}",
+      "COUNTING_NOTE": "Кезеңдегі ЖИ нақты жауаптары, дербес жабулар және операторға берулер есептеледі.",
+      "STATS": {
+        "CLOSED_BY_AI": "Операторсыз ЖИ жапты",
+        "CLOSED_NOTE": "Жабылды: {resolved} · Хабарламалар: {messages}",
+        "AFTER_HOURS": "Түнгі және демалыс диалогтары",
+        "AFTER_HOURS_NOTE": "Ауысымнан тыс: {share} · Демалыс: {weekend}",
+        "SAVED_TIME": "Үнемделген команда уақыты",
+        "SAVED_TIME_NOTE": "{conversations} диалогқа {minutes} минуттан",
+        "AI_REVENUE": "ЖИ қатысқан диалогтар түсімі",
+        "AI_OUTCOMES_NOTE": "Жазылулар: {bookings} · Мәмілелер: {deals}",
+        "HANDOFFS": "Операторға берілді",
+        "HANDOFFS_NOTE": "Барлық диалогтар: {conversations}"
+      },
+      "CHART": {
+        "TITLE": "ЖИ жабулары мен берулерінің динамикасы",
+        "SUBTITLE": "Дербес шешілген диалогтар, операторға берулер және ЖИ хабарламалар көлемі",
+        "RESOLVED_SERIES": "ЖИ жапты",
+        "HANDOFF_SERIES": "Операторға берілді",
+        "MESSAGES_SECONDARY": "ЖИ хабарламалары",
+        "TOTAL_SERIES": "ЖИ өңдеген барлығы"
+      },
+      "TABLE": {
+        "MODE_ARIA": "ЖИ есебінің бөлімі",
+        "MODE_AGENTS": "Ассистенттер",
+        "MODE_REASONS": "Беру себептері",
+        "MODE_QUALITY": "Жіктеу",
+        "AGENTS_TITLE": "ЖИ-ассистенттер бойынша нәтижелілік",
+        "REASONS_TITLE": "Операторға беру және жабу себептері",
+        "QUALITY_TITLE": "ЖИ диалогтарын жіктеу күйі",
+        "AGENT": "ЖИ-ассистент",
+        "CONVERSATIONS": "Диалогтар",
+        "MESSAGES": "Хабарламалар",
+        "RESOLVED": "ЖИ жапты",
+        "HANDOFFS": "Берілді",
+        "CLOSURE_RATE": "ЖИ жабу үлесі",
+        "REASON": "Себебі",
+        "OUTCOME_TYPE": "Нәтиже түрі",
+        "COUNT": "Саны",
+        "SHARE": "Үлесі",
+        "TYPE_HANDOFF": "Операторға беру",
+        "TYPE_COMPLETION": "ЖИ жапты",
+        "CLASSIFICATION_STATE": "Жіктеуші күйі",
+        "STATE_STATUS": "Жағдайы",
+        "EMPTY_AGENTS": "Таңдалған кезеңде ЖИ-ассистенттер белсенділігі жоқ.",
+        "EMPTY_REASONS": "Таңдалған кезеңде тіркелген себептер жоқ.",
+        "STATES": {
+          "COMPLETED": "Жіктелген",
+          "PENDING": "Есептеуді күтуде",
+          "PROCESSING": "Өңделуде",
+          "FAILED": "Жіктеуші қатесі",
+          "INSUFFICIENT_CONTEXT": "Контекст жеткіліксіз",
+          "UNCLASSIFIED": "Жіктеуші қосылғанға дейін"
+        }
+      },
+      "FUNNEL": {
+        "TITLE": "ЖИ автономдылық воронкасы",
+        "DIALOGS": "ЖИ қатысқан диалогтар",
+        "CLASSIFIED": "Өңделген нәтижелер",
+        "RESOLVED": "Операторсыз ЖИ жапқан"
+      }
+    },
+    "TABLE": {
+      "TOTAL": "Барлығы"
+    },
+    "ERRORS": {
+      "PARTIAL_BANNER": "Деректердің бір бөлігі жүктелмеді: {sources}. Осы дереккөздердің көрсеткіштері уақытша жасырылды.",
+      "CHANNELS_UNAVAILABLE_TITLE": "Арналар бойынша статистика жүктелмеді",
+      "CHANNELS_UNAVAILABLE_DESCRIPTION": "Арналар бойынша өтініштер мен жабылулар көрсеткіштері уақытша қолжетімсіз. Қайталап көріңіз.",
+      "SOURCES": {
+        "SUMMARY": "өтініштер жиынтығы",
+        "CHANNELS": "арналар статистикасы",
+        "SLA": "Авто-SLA",
+        "DAILY_RESPONSE": "жауаптар динамикасы",
+        "DYNAMICS": "өтініштер динамикасы",
+        "END_TO_END": "толассыз аналитика",
+        "CLINIC": "клиника деректері",
+        "CRM": "CRM деректері"
+      }
+    }
   }
 }

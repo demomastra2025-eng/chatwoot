@@ -18,6 +18,10 @@ import {
 } from 'd3-force';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
+import {
+  resolveGraphLabel,
+  resolveGraphTopicLabel,
+} from './knowledgeGraphTopics';
 
 const props = defineProps({
   responses: {
@@ -43,7 +47,9 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['navigate']);
-const { t } = useI18n();
+const { t, te } = useI18n();
+const graphLabel = (subKey, fallback) =>
+  resolveGraphLabel(subKey, fallback, t, te);
 
 const UI_LABELS = {
   clinicPairs: count => `Врачи ↔ Услуги (${count})`,
@@ -793,7 +799,7 @@ const normalizedFaqs = computed(() =>
       shortQuestion: truncateText(question, 42),
       answer,
       clusterKey: cluster.key,
-      clusterLabel: t(`CAPTAIN.KNOWLEDGE_BASE.GRAPH.TOPICS.${cluster.i18nKey}`),
+      clusterLabel: resolveGraphTopicLabel(cluster.i18nKey, t, te),
       clusterIcon: cluster.icon,
       palette: cluster.palette,
       docName: docName ? truncateText(docName, 26) : null,
@@ -2368,8 +2374,8 @@ onBeforeUnmount(() => {
     :class="[
       isDarkTheme ? 'bg-[#0a0a0c]' : 'bg-white',
       isFullscreen
-        ? 'fixed inset-0 z-50 h-screen w-screen'
-        : 'h-[calc(100vh-3.5rem)] min-h-[640px]',
+        ? 'fixed inset-0 z-50 h-dvh w-screen'
+        : 'h-full min-h-[360px]',
     ]"
   >
     <!-- Hermes Starmap 2-Layer 2D Canvas -->
@@ -2409,15 +2415,15 @@ onBeforeUnmount(() => {
         :class="
           activeClusterKey === 'all'
             ? isDarkTheme
-              ? 'border-white/80 bg-white text-black'
+              ? 'border-white/80 bg-white text-n-black'
               : 'border-slate-900 bg-slate-900 text-white'
             : isDarkTheme
-              ? 'border-white/10 bg-black/60 text-neutral-400 hover:border-white/25 hover:text-white'
-              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-slate-950'
+              ? 'border-white/10 bg-n-black/60 text-n-slate-10 hover:border-white/25 hover:text-white'
+              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-n-slate-12'
         "
         @click="selectCluster('all')"
       >
-        <span>{{ t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.ALL_TOPICS') }}</span>
+        <span>{{ graphLabel('ALL_TOPICS', 'Все темы') }}</span>
       </button>
 
       <button
@@ -2430,11 +2436,11 @@ onBeforeUnmount(() => {
         :class="
           activeClusterKey === 'clinic'
             ? isDarkTheme
-              ? 'border-white/80 bg-white text-black'
+              ? 'border-white/80 bg-white text-n-black'
               : 'border-slate-900 bg-slate-900 text-white'
             : isDarkTheme
-              ? 'border-white/10 bg-black/60 text-neutral-400 hover:border-white/25 hover:text-white'
-              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-slate-950'
+              ? 'border-white/10 bg-n-black/60 text-n-slate-10 hover:border-white/25 hover:text-white'
+              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-n-slate-12'
         "
         data-testid="knowledge-clinic-links-chip"
         @click="selectCluster('clinic')"
@@ -2449,11 +2455,11 @@ onBeforeUnmount(() => {
         :class="
           activeClusterKey === 'only_doctors'
             ? isDarkTheme
-              ? 'border-white/80 bg-white text-black'
+              ? 'border-white/80 bg-white text-n-black'
               : 'border-slate-900 bg-slate-900 text-white'
             : isDarkTheme
-              ? 'border-white/10 bg-black/60 text-neutral-400 hover:border-white/25 hover:text-white'
-              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-slate-950'
+              ? 'border-white/10 bg-n-black/60 text-n-slate-10 hover:border-white/25 hover:text-white'
+              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-n-slate-12'
         "
         @click="selectCluster('only_doctors')"
       >
@@ -2468,11 +2474,11 @@ onBeforeUnmount(() => {
         :class="
           activeClusterKey === 'only_services'
             ? isDarkTheme
-              ? 'border-white/80 bg-white text-black'
+              ? 'border-white/80 bg-white text-n-black'
               : 'border-slate-900 bg-slate-900 text-white'
             : isDarkTheme
-              ? 'border-white/10 bg-black/60 text-neutral-400 hover:border-white/25 hover:text-white'
-              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-slate-950'
+              ? 'border-white/10 bg-n-black/60 text-n-slate-10 hover:border-white/25 hover:text-white'
+              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-n-slate-12'
         "
         @click="selectCluster('only_services')"
       >
@@ -2490,11 +2496,11 @@ onBeforeUnmount(() => {
         :class="
           activeClusterKey === cluster.key
             ? isDarkTheme
-              ? 'border-white/80 bg-white text-black'
+              ? 'border-white/80 bg-white text-n-black'
               : 'border-slate-900 bg-slate-900 text-white'
             : isDarkTheme
-              ? 'border-white/10 bg-black/60 text-neutral-400 hover:border-white/25 hover:text-white'
-              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-slate-950'
+              ? 'border-white/10 bg-n-black/60 text-n-slate-10 hover:border-white/25 hover:text-white'
+              : 'border-slate-200 bg-white/85 text-slate-600 hover:border-slate-300 hover:text-n-slate-12'
         "
         data-testid="knowledge-cluster-chip"
         @click="selectCluster(cluster.key)"
@@ -2509,7 +2515,7 @@ onBeforeUnmount(() => {
       class="pointer-events-auto absolute right-4 top-4 z-10 flex items-center gap-1 rounded-xl border p-1 shadow-sm backdrop-blur-md"
       :class="
         isDarkTheme
-          ? 'border-white/10 bg-black/60'
+          ? 'border-white/10 bg-n-black/60'
           : 'border-slate-200/90 bg-white/90'
       "
     >
@@ -2518,7 +2524,7 @@ onBeforeUnmount(() => {
         size="xs"
         variant="ghost"
         color="slate"
-        :title="t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.ZOOM_OUT')"
+        :title="graphLabel('ZOOM_OUT', 'Отдалить')"
         @click="zoomCamera(0.85)"
       />
       <Button
@@ -2526,7 +2532,7 @@ onBeforeUnmount(() => {
         size="xs"
         variant="ghost"
         color="slate"
-        :title="t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.RESET_3D_CAMERA')"
+        :title="graphLabel('RESET_3D_CAMERA', 'Сбросить масштаб')"
         @click="resetCamera"
       />
       <Button
@@ -2534,7 +2540,7 @@ onBeforeUnmount(() => {
         size="xs"
         variant="ghost"
         color="slate"
-        :title="t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.ZOOM_IN')"
+        :title="graphLabel('ZOOM_IN', 'Приблизить')"
         @click="zoomCamera(1.18)"
       />
       <Button
@@ -2544,8 +2550,8 @@ onBeforeUnmount(() => {
         color="slate"
         :title="
           isFullscreen
-            ? t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.EXIT_FULLSCREEN')
-            : t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.FULLSCREEN')
+            ? graphLabel('EXIT_FULLSCREEN', 'Свернуть')
+            : graphLabel('FULLSCREEN', 'Во весь экран')
         "
         @click="isFullscreen = !isFullscreen"
       />
@@ -2554,7 +2560,7 @@ onBeforeUnmount(() => {
     <!-- Bottom-Left Hermes Starmap Key Legend -->
     <div
       class="pointer-events-none absolute bottom-3 left-4 z-10 flex flex-col gap-1 text-[10px]"
-      :class="isDarkTheme ? 'text-neutral-400' : 'text-slate-500'"
+      :class="isDarkTheme ? 'text-n-slate-10' : 'text-slate-500'"
     >
       <span class="flex items-center gap-1.5">
         <span class="inline-block size-2 rounded-full bg-[#c4b5a6]" />
@@ -2572,12 +2578,18 @@ onBeforeUnmount(() => {
     <!-- Compact Inspector Card (shown when a node is selected; also keeps text in DOM for screen readers/specs) -->
     <div
       v-if="selectedNode"
+      data-testid="knowledge-graph-inspector"
       :class="[
         inspectorOpen
-          ? 'pointer-events-auto absolute bottom-4 right-4 z-20 flex max-h-[calc(100%-5rem)] w-80 flex-col gap-3 overflow-y-auto rounded-xl border p-4 shadow-2xl backdrop-blur-xl sm:w-96'
+          ? [
+              'pointer-events-auto absolute left-4 right-4 z-20 flex w-auto flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border p-4 shadow-2xl backdrop-blur-xl transition-opacity duration-150 ease-out sm:left-auto sm:w-96',
+              isFullscreen
+                ? 'bottom-6 max-h-[calc(100%-6.5rem)] sm:right-6'
+                : 'bottom-[5.5rem] max-h-[calc(100%-9.5rem)] sm:right-4',
+            ]
           : 'sr-only',
         isDarkTheme
-          ? 'border-white/15 bg-[#111114]/95 text-neutral-100'
+          ? 'border-white/15 bg-[#111114]/95 text-n-slate-12'
           : 'border-slate-200 bg-white/95 text-slate-900',
       ]"
     >
@@ -2586,7 +2598,7 @@ onBeforeUnmount(() => {
           class="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider"
           :class="
             isDarkTheme
-              ? 'bg-white/10 text-neutral-300'
+              ? 'bg-white/10 text-n-slate-11'
               : 'bg-slate-100 text-slate-700'
           "
         >
@@ -2705,7 +2717,7 @@ onBeforeUnmount(() => {
           <span
             class="text-[11px] font-medium uppercase tracking-wide text-n-slate-10"
           >
-            {{ t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.ANSWER_LABEL') }}
+            {{ graphLabel('ANSWER_LABEL', 'Ответ ИИ') }}
           </span>
           <button
             type="button"
@@ -2719,8 +2731,8 @@ onBeforeUnmount(() => {
             <span>
               {{
                 copiedAnswer
-                  ? t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.COPIED')
-                  : t('CAPTAIN.KNOWLEDGE_BASE.GRAPH.COPY_ANSWER')
+                  ? graphLabel('COPIED', 'Скопировано')
+                  : graphLabel('COPY_ANSWER', 'Скопировать ответ')
               }}
             </span>
           </button>

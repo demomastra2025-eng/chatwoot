@@ -207,7 +207,7 @@ onBeforeUnmount(() => {
     <template v-if="!canInspectPrompts" />
     <div
       v-else-if="isLoading"
-      class="rounded-2xl border border-n-weak bg-n-solid-1 px-4 py-6 text-sm text-n-slate-11"
+      class="rounded-xl border border-n-weak bg-n-solid-1 px-4 py-6 text-sm text-n-slate-11"
     >
       <div class="flex items-center gap-3">
         <Spinner />
@@ -219,7 +219,7 @@ onBeforeUnmount(() => {
 
     <div
       v-else-if="loadError"
-      class="rounded-2xl border border-n-weak bg-n-solid-1 px-4 py-4 text-sm text-n-slate-11"
+      class="rounded-xl border border-n-weak bg-n-solid-1 px-4 py-4 text-sm text-n-slate-11"
     >
       <div class="flex flex-col gap-3">
         <span>
@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
 
     <div
       v-else-if="!preview"
-      class="rounded-2xl border border-n-weak bg-n-solid-1 px-4 py-4 text-sm text-n-slate-11"
+      class="rounded-xl border border-n-weak bg-n-solid-1 px-4 py-4 text-sm text-n-slate-11"
     >
       {{ t('CAPTAIN.ASSISTANTS.SETTINGS.PROMPT_INSPECTOR.EMPTY') }}
     </div>

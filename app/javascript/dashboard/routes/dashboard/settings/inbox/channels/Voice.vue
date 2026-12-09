@@ -631,7 +631,7 @@ async function createTwilioChannel() {
     />
 
     <div v-if="showProviderSelection" class="mt-6">
-      <div class="grid gap-6 md:grid-cols-2 lg:grid-cols-3 max-w-5xl">
+      <div class="grid gap-6 md:grid-cols-2 lg:grid-cols-3 w-full">
         <ChannelSelector
           v-for="provider in availableProviders"
           :key="provider.key"

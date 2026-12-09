@@ -1,4 +1,6 @@
 <script setup>
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
+
 defineProps({
   title: {
     type: String,
@@ -13,43 +15,36 @@ defineProps({
 
 <template>
   <section
-    class="flex flex-col w-full h-full min-h-0 overflow-hidden bg-n-background"
+    class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-n-background"
   >
-    <header
-      class="sticky top-0 z-10 border-b border-n-weak bg-n-background/95 backdrop-blur px-6 py-3"
+    <DsPageHeader
+      :title="title"
+      :description="description"
+      :bordered="!$slots.tabs"
     >
-      <div class="flex flex-wrap items-center justify-between gap-3 w-full">
-        <div class="flex items-center gap-3 min-w-0">
-          <h1
-            v-if="title"
-            class="text-base font-semibold tracking-tight text-n-slate-12 truncate mb-0"
-          >
-            {{ title }}
-          </h1>
-          <div
-            v-if="$slots.meta || $slots['header-meta']"
-            class="inline-flex items-center gap-1.5 rounded-full bg-n-alpha-2 px-2.5 py-0.5 text-xs font-medium text-n-slate-11"
-          >
-            <slot name="meta" />
-            <slot name="header-meta" />
-          </div>
-        </div>
+      <template v-if="$slots.meta || $slots['header-meta']" #title-actions>
         <div
-          v-if="$slots.actions || $slots['header-actions']"
-          class="flex items-center gap-2 shrink-0"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-n-alpha-2 px-2.5 py-0.5 text-xs font-medium tabular-nums text-n-slate-11"
         >
-          <slot name="actions" />
-          <slot name="header-actions" />
+          <slot name="meta" />
+          <slot name="header-meta" />
         </div>
-      </div>
+      </template>
+      <template v-if="$slots.actions || $slots['header-actions']" #actions>
+        <slot name="actions" />
+        <slot name="header-actions" />
+      </template>
+    </DsPageHeader>
 
-      <div v-if="$slots.tabs" class="mt-3">
-        <slot name="tabs" />
-      </div>
-    </header>
+    <div
+      v-if="$slots.tabs"
+      class="shrink-0 border-b border-n-weak bg-n-surface-1 px-6 pb-3"
+    >
+      <slot name="tabs" />
+    </div>
 
-    <div class="flex-1 min-h-0 overflow-y-auto px-6 py-4">
-      <div class="flex flex-col gap-4 w-full">
+    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+      <div class="flex w-full flex-col gap-4">
         <slot />
       </div>
     </div>

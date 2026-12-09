@@ -316,6 +316,13 @@ class ActionCableConnector extends BaseActionCableConnector {
       this.app.$store.dispatch('updateConversationContact', {
         conversationId,
         ...sender,
+        conversationUpdatedAt: payload.updated_at,
+        ...(Array.isArray(payload.channels) && {
+          replyChannels: payload.channels,
+          ...(payload.channels_snapshot_at != null && {
+            channelsSnapshotAt: payload.channels_snapshot_at,
+          }),
+        }),
       });
     }
   };
@@ -357,7 +364,15 @@ class ActionCableConnector extends BaseActionCableConnector {
       lastActivityAt,
       conversationId,
     });
-    this.fetchSidebarUnreadCounts();
+    const isActivity =
+      data?.message_type === 2 || data?.message_type === 'activity';
+    const isTemplate =
+      data?.message_type === 3 || data?.message_type === 'template';
+    if (!data?.private && !isActivity && !isTemplate) {
+      this.fetchConversationStats();
+    } else {
+      this.fetchSidebarUnreadCounts();
+    }
   };
 
   // eslint-disable-next-line class-methods-use-this

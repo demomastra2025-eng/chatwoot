@@ -6,7 +6,7 @@
     "DESCRIPTION": "Tags help you categorize and prioritize conversations and leads. You can assign a tag to a conversation or contact using the side panel.",
     "LEARN_MORE": "Learn more about tags",
     "COUNT": "{n} tag | {n} tags",
-    "SEARCH_PLACEHOLDER": "Search tags...",
+    "SEARCH_PLACEHOLDER": "Search",
     "NO_RESULTS": "No tags found matching your search",
     "SEARCH_404": "There are no items matching this query",
     "LIST": {

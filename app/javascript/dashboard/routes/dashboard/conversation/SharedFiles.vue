@@ -17,6 +17,10 @@ import {
   ATTACHMENT_TYPES,
   MEDIA_TYPES,
 } from 'dashboard/components-next/message/constants';
+import {
+  isHtmlContentType,
+  shouldRenderInstagramEmbed,
+} from 'dashboard/components-next/message/helpers/instagramReelHelper';
 
 import GalleryView from 'dashboard/components/widgets/conversation/components/GalleryView.vue';
 import Icon from 'next/icon/Icon.vue';
@@ -81,12 +85,41 @@ const loadAttachments = async () => {
   }
 };
 
-watch(
-  attachmentTarget,
-  target => {
-    if (!target) return;
+const resolveThreadRawIds = chat => {
+  if (Array.isArray(chat.conversation_ids)) return chat.conversation_ids;
+  if (Array.isArray(chat.channels)) {
+    return chat.channels
+      .map(channel => channel?.conversation_id)
+      .filter(id => id !== undefined && id !== null);
+  }
+  return null;
+};
 
-    loadAttachments();
+const threadChannelSignature = computed(() => {
+  const chat = selectedChat.value;
+  if (!chat?.is_communication_thread) return '';
+  const rawIds = resolveThreadRawIds(chat);
+  if (!rawIds) return '';
+  return [...new Set(rawIds.map(id => String(id)))].sort().join(',');
+});
+
+watch(
+  [attachmentTarget, threadChannelSignature],
+  ([target, nextSig], prev) => {
+    if (!target) return;
+    const [prevTarget, prevSig] = prev || [];
+    if (target !== prevTarget) {
+      loadAttachments();
+      return;
+    }
+    if (
+      selectedChat.value?.is_communication_thread &&
+      nextSig &&
+      prevSig !== undefined &&
+      nextSig !== prevSig
+    ) {
+      loadAttachments();
+    }
   },
   { immediate: true }
 );
@@ -159,6 +192,7 @@ const onDownloadFile = async attachment => {
     await downloadFile({ url, type, extension });
   } catch (error) {
     await attachmentAvailability(attachment).refreshAfterMediaFailure();
+    // eslint-disable-next-line @intlify/vue-i18n/no-missing-keys
     useAlert(t('CONVERSATION_SIDEBAR.SHARED_FILES.DOWNLOAD_ERROR'));
   } finally {
     downloadingId.value = null;
@@ -242,6 +276,8 @@ const hasPreview = attachment =>
 const hasVideoPreview = attachment =>
   isVideoType(attachment.file_type) &&
   attachment.data_url &&
+  !shouldRenderInstagramEmbed(attachment) &&
+  !isHtmlContentType(attachment.content_type || attachment.contentType) &&
   !failedPreviews.value.has(attachment.id);
 
 const fallbackIcon = type => {
@@ -252,6 +288,7 @@ const fallbackIcon = type => {
 
 const displayName = attachment =>
   fileNameFromUrl(attachment.data_url) ||
+  // eslint-disable-next-line @intlify/vue-i18n/no-missing-keys
   t('CONVERSATION_SIDEBAR.SHARED_FILES.UNTITLED_FILE');
 
 const displaySize = attachment => {
@@ -272,6 +309,7 @@ const displayFileMeta = attachment => {
 </script>
 
 <template>
+  <!-- eslint-disable @intlify/vue-i18n/no-missing-keys -->
   <div class="flex flex-col gap-5 p-2">
     <div v-if="!attachmentsLoaded" class="flex justify-center p-3">
       <Spinner class="size-5" />
@@ -361,12 +399,12 @@ const displayFileMeta = attachment => {
             />
 
             <div
-              class="absolute inset-0 transition-opacity duration-200 opacity-0 pointer-events-none group-hover:opacity-100 bg-gradient-to-t from-black/40 via-transparent to-transparent"
+              class="absolute inset-0 transition-opacity duration-200 opacity-0 pointer-events-none group-hover:opacity-100 bg-gradient-to-t from-n-black/40 via-transparent to-transparent"
             />
 
             <div
               v-if="hasVideoPreview(attachment)"
-              class="absolute inset-0 flex items-center justify-center pointer-events-none bg-gradient-to-t from-black/30 via-transparent to-transparent"
+              class="absolute inset-0 flex items-center justify-center pointer-events-none bg-gradient-to-t from-n-black/30 via-transparent to-transparent"
             >
               <div
                 class="flex items-center justify-center rounded-full size-7 bg-white/95 shadow-md"

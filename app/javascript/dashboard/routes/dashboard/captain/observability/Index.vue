@@ -341,29 +341,29 @@ onMounted(() => {
         </section>
 
         <section
-          class="overflow-x-auto rounded-xl border border-n-weak bg-n-alpha-1"
+          class="overflow-x-auto rounded-xl border border-n-weak bg-n-surface-1"
         >
-          <table class="w-full min-w-[960px] border-collapse text-left">
+          <table class="w-full min-w-[960px] border-collapse text-left text-sm">
             <thead
-              class="border-b border-n-weak bg-n-alpha-2 text-xs font-medium text-n-slate-11"
+              class="border-b border-n-weak bg-n-solid-2 text-label-small font-medium uppercase tracking-wide text-n-slate-11"
             >
-              <tr>
-                <th class="px-4 py-3">
+              <tr class="h-9">
+                <th class="h-9 px-4 py-0 font-medium">
                   {{ t('CAPTAIN.OBSERVABILITY.LOGS.COLUMNS.DATETIME') }}
                 </th>
-                <th class="px-4 py-3">
+                <th class="h-9 px-4 py-0 font-medium">
                   {{ t('CAPTAIN.OBSERVABILITY.LOGS.COLUMNS.MODEL') }}
                 </th>
-                <th class="px-4 py-3 text-right">
+                <th class="h-9 px-4 py-0 text-right font-medium">
                   {{ t('CAPTAIN.OBSERVABILITY.LOGS.COLUMNS.INPUT_TOKENS') }}
                 </th>
-                <th class="px-4 py-3 text-right">
+                <th class="h-9 px-4 py-0 text-right font-medium">
                   {{ t('CAPTAIN.OBSERVABILITY.LOGS.COLUMNS.OUTPUT_TOKENS') }}
                 </th>
-                <th class="px-4 py-3 text-right">
+                <th class="h-9 px-4 py-0 text-right font-medium">
                   {{ t('CAPTAIN.OBSERVABILITY.LOGS.COLUMNS.COST') }}
                 </th>
-                <th class="px-4 py-3 text-right">
+                <th class="h-9 px-4 py-0 text-right font-medium">
                   {{ t('CAPTAIN.OBSERVABILITY.LOGS.COLUMNS.DURATION') }}
                 </th>
               </tr>
@@ -372,10 +372,10 @@ onMounted(() => {
               <tr
                 v-for="event in events"
                 :key="event.id"
-                class="cursor-pointer hover:bg-n-alpha-2"
+                class="h-11 cursor-pointer transition-colors hover:bg-n-alpha-1"
                 @click="detailsDialogRef?.open(event)"
               >
-                <td class="whitespace-nowrap px-4 py-3">
+                <td class="whitespace-nowrap px-4 py-2.5 tabular-nums">
                   {{ formatTimestamp(event.created_at) }}
                 </td>
                 <td class="max-w-72 truncate px-4 py-3 font-medium">

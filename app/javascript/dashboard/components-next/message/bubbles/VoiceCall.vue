@@ -19,6 +19,11 @@ import BaseBubble from 'next/message/bubbles/Base.vue';
 import AudioChip from 'next/message/chips/Audio.vue';
 import { formatToolTraceDetail } from 'dashboard/components-next/message/helpers/captainToolTrace';
 import { guardCallTranscript } from 'dashboard/components-next/message/helpers/callTranscriptGuard';
+import { useInChatSearch } from 'dashboard/composables/useInChatSearch';
+import {
+  hasSearchQueryMatch,
+  splitTextBySearchQuery,
+} from 'dashboard/helper/highlightSearchText';
 
 const LABEL_MAP = {
   [VOICE_CALL_STATUS.IN_PROGRESS]: 'CONVERSATION.VOICE_CALL.CALL_IN_PROGRESS',
@@ -65,7 +70,7 @@ const UNANSWERED_STATUSES = [
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
-const { contentAttributes, messageType, createdAt } = useMessageContext();
+const { id, contentAttributes, messageType, createdAt } = useMessageContext();
 
 // NOTE: contentAttributes.data keys are camelCase because MessageList.vue
 // applies useCamelCase(messages, { deep: true }) before rendering.
@@ -91,7 +96,19 @@ const normalizeVoiceCallDirection = value => {
   return '';
 };
 
-const data = computed(() => contentAttributes.value?.data);
+const parsedContentAttributes = computed(() => {
+  const raw = contentAttributes.value;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw && typeof raw === 'object' ? raw : {};
+});
+const data = computed(() => parsedContentAttributes.value?.data);
 const status = computed(() => normalizeVoiceCallStatus(data.value?.status));
 const meta = computed(() => data.value?.meta || {});
 
@@ -146,25 +163,53 @@ const rawRecordingUrl = computed(
 const signedRecordingUrl = ref('');
 const signedRecordingCallRef = ref('');
 const accountId = computed(() => route.params?.accountId?.toString?.() || '');
-const transcript = computed(
-  () => data.value?.transcript || data.value?.recording?.transcription?.text
+const aiVoiceTranscriptRaw = computed(
+  () => data.value?.aiVoice?.transcript ?? data.value?.ai_voice?.transcript
 );
 const recordingTranscription = computed(
   () => data.value?.recording?.transcription || {}
 );
-const transcriptItems = computed(() =>
-  data.value?.transcriptItems?.length
-    ? data.value.transcriptItems
-    : recordingTranscription.value?.transcriptItems || []
-);
+const transcript = computed(() => {
+  const direct = data.value?.transcript || recordingTranscription.value?.text;
+  return (
+    direct ||
+    (typeof aiVoiceTranscriptRaw.value === 'string'
+      ? aiVoiceTranscriptRaw.value
+      : '')
+  );
+});
+const transcriptItems = computed(() => {
+  const topLevel =
+    data.value?.transcriptItems || data.value?.transcript_items || [];
+  if (topLevel.length) return topLevel;
+  const nested =
+    recordingTranscription.value?.transcriptItems ||
+    recordingTranscription.value?.transcript_items ||
+    [];
+  if (nested.length) return nested;
+  if (Array.isArray(aiVoiceTranscriptRaw.value)) {
+    return aiVoiceTranscriptRaw.value.map(item =>
+      typeof item === 'string'
+        ? { text: item }
+        : {
+            ...item,
+            text: item?.text ?? item?.content ?? '',
+          }
+    );
+  }
+  return [];
+});
 const guardedTranscript = computed(() =>
   guardCallTranscript({
     transcript: transcript.value,
     transcriptItems: transcriptItems.value,
     summary:
-      data.value?.transcriptSummary || recordingTranscription.value?.summary,
+      data.value?.transcriptSummary ||
+      data.value?.transcript_summary ||
+      recordingTranscription.value?.summary,
     topics:
       data.value?.transcriptTopics ||
+      data.value?.transcript_topics ||
       recordingTranscription.value?.topics ||
       [],
     isOutbound: isOutbound.value,
@@ -232,7 +277,9 @@ const speakerName = turn => {
   if (key.endsWith('CLIENT')) return 'Клиент';
   return t(key, turnLabelParams(turn));
 };
-const aiVoice = computed(() => data.value?.aiVoice || {});
+const aiVoice = computed(
+  () => data.value?.aiVoice || data.value?.ai_voice || {}
+);
 const callRefs = computed(() =>
   [
     callId.value,
@@ -836,6 +883,57 @@ const copyVoiceToolTrace = async value => {
   }
 };
 
+const recordingAccordionRef = ref(null);
+const { inChatSearchQuery, activeSearchMatchId } = useInChatSearch();
+const isActiveSearchMatch = computed(
+  () =>
+    activeSearchMatchId.value !== null &&
+    id?.value !== undefined &&
+    id?.value !== null &&
+    String(id.value) === activeSearchMatchId.value
+);
+
+const highlightCallText = text =>
+  splitTextBySearchQuery(text || '', inChatSearchQuery.value);
+
+const hasTranscriptContent = computed(
+  () =>
+    !timelineMessagesEnabled.value &&
+    Boolean(
+      transcriptSummary.value ||
+        transcriptTopics.value.length ||
+        dialogueTurns.value.length ||
+        plainTranscript.value
+    )
+);
+
+const showRecordingAccordion = computed(
+  () =>
+    hasRenderableRecordingStatus.value &&
+    Boolean(recordingAttachment.value || hasTranscriptContent.value)
+);
+
+const hasTranscriptSearchMatch = computed(() => {
+  const query = inChatSearchQuery.value;
+  if (!query || timelineMessagesEnabled.value) return false;
+  return (
+    hasSearchQueryMatch(transcriptSummary.value, query) ||
+    hasSearchQueryMatch(plainTranscript.value, query) ||
+    hasSearchQueryMatch(recordingTranscribedText.value, query) ||
+    dialogueTurns.value.some(turn => hasSearchQueryMatch(turn.text, query))
+  );
+});
+
+watch(
+  [isActiveSearchMatch, hasTranscriptSearchMatch, recordingAccordionRef],
+  ([isActive, hasMatch, accordionEl]) => {
+    if (isActive && hasMatch && accordionEl) {
+      accordionEl.open = true;
+    }
+  },
+  { immediate: true, flush: 'post' }
+);
+
 const handleJoinCall = async () => {
   if (isJoining.value) return;
   isJoining.value = true;
@@ -867,6 +965,8 @@ const handleJoinCall = async () => {
 <template>
   <BaseBubble
     class="p-0 overflow-hidden border-none !max-w-[min(48rem,calc(100vw-8rem))]"
+    header-class="px-3 pt-2.5 mb-0"
+    footer-class="mt-0 px-3 pb-2.5"
     hide-meta
   >
     <div
@@ -943,7 +1043,8 @@ const handleJoinCall = async () => {
       </div>
 
       <details
-        v-if="recordingAttachment && hasRenderableRecordingStatus"
+        v-if="showRecordingAccordion"
+        ref="recordingAccordionRef"
         class="voice-call-recording-accordion mx-3 mb-2 rounded-xl border border-n-weak"
         data-testid="voice-call-recording-accordion"
       >
@@ -978,6 +1079,7 @@ const handleJoinCall = async () => {
         </summary>
         <div class="px-2 pb-2">
           <AudioChip
+            v-if="recordingAttachment"
             :attachment="recordingAttachment"
             :show-transcribed-text="
               !dialogueTurns.length &&
@@ -985,7 +1087,7 @@ const handleJoinCall = async () => {
               !isTranscriptCorrupted
             "
             :collapse-transcript="false"
-            class="!w-full rounded-xl px-2 py-2 text-n-slate-12 skip-context-menu"
+            class="!w-full rounded-xl px-2 py-2 text-n-slate-12"
           />
           <div
             v-if="
@@ -995,10 +1097,26 @@ const handleJoinCall = async () => {
             class="px-2 py-2 text-xs text-n-slate-12"
           >
             <div v-if="transcriptSummary" class="mb-2">
-              <span class="font-semibold"
+              <span class="mr-1 font-semibold"
                 >{{ $t('CONVERSATION.VOICE_CALL.SUMMARY') }}:</span
               >
-              {{ transcriptSummary }}
+              <template
+                v-for="(segment, segIdx) in highlightCallText(
+                  transcriptSummary
+                )"
+                :key="segIdx"
+              >
+                <mark
+                  v-if="segment.match"
+                  data-in-chat-search-mark="true"
+                  class="onelink-search-mark"
+                  :class="{
+                    'onelink-search-mark--active': isActiveSearchMatch,
+                  }"
+                  >{{ segment.text }}</mark
+                >
+                <template v-else>{{ segment.text }}</template>
+              </template>
             </div>
             <div v-if="transcriptTopics.length" class="flex flex-wrap gap-1">
               <span
@@ -1102,7 +1220,21 @@ const handleJoinCall = async () => {
               <div
                 class="mt-0.5 whitespace-pre-wrap break-words text-n-slate-12"
               >
-                {{ turn.text }}
+                <template
+                  v-for="(segment, segIdx) in highlightCallText(turn.text)"
+                  :key="segIdx"
+                >
+                  <mark
+                    v-if="segment.match"
+                    data-in-chat-search-mark="true"
+                    class="onelink-search-mark"
+                    :class="{
+                      'onelink-search-mark--active': isActiveSearchMatch,
+                    }"
+                    >{{ segment.text }}</mark
+                  >
+                  <template v-else>{{ segment.text }}</template>
+                </template>
               </div>
             </div>
           </div>
@@ -1110,7 +1242,21 @@ const handleJoinCall = async () => {
             v-else-if="!timelineMessagesEnabled && plainTranscript"
             class="whitespace-pre-wrap break-words px-2 pb-2 text-xs text-n-slate-12"
           >
-            {{ plainTranscript }}
+            <template
+              v-for="(segment, segIdx) in highlightCallText(plainTranscript)"
+              :key="segIdx"
+            >
+              <mark
+                v-if="segment.match"
+                data-in-chat-search-mark="true"
+                class="onelink-search-mark"
+                :class="{
+                  'onelink-search-mark--active': isActiveSearchMatch,
+                }"
+                >{{ segment.text }}</mark
+              >
+              <template v-else>{{ segment.text }}</template>
+            </template>
           </div>
           <div
             v-else-if="!timelineMessagesEnabled && isTranscriptCorrupted"

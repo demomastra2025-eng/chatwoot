@@ -1533,9 +1533,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="isWhatsappWebSetupFlow" class="mt-8 w-full">
-          <div class="mx-auto flex w-full max-w-4xl flex-col gap-5 text-left">
+          <div class="mx-auto flex w-full max-w-none flex-col gap-5 text-left">
             <div
-              class="rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+              class="rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
             >
               <div
                 class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
@@ -1582,7 +1582,7 @@ onBeforeUnmount(() => {
 
             <div
               v-if="shouldShowWhatsappWebSuccessCard"
-              class="flex w-full flex-col items-start gap-2 rounded-2xl bg-n-teal-3 px-6 py-5 outline outline-1 -outline-offset-1 outline-n-teal-6"
+              class="flex w-full flex-col items-start gap-2 rounded-xl bg-n-teal-3 px-6 py-5 outline outline-1 -outline-offset-1 outline-n-teal-6"
             >
               <div
                 class="flex size-10 items-center justify-center rounded-full bg-n-teal-9 text-white"
@@ -1611,7 +1611,7 @@ onBeforeUnmount(() => {
               class="grid grid-cols-1 gap-5 md:grid-cols-2 items-stretch"
             >
               <div
-                class="flex flex-col justify-between rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+                class="flex flex-col justify-between rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
               >
                 <div>
                   <p
@@ -1668,7 +1668,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div
-                class="flex flex-col justify-between rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+                class="flex flex-col justify-between rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
               >
                 <div>
                   <p
@@ -1713,7 +1713,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="isWeixinSetupFlow" class="mt-8 w-full">
-          <div class="mx-auto flex w-full max-w-5xl flex-col gap-6 text-left">
+          <div class="mx-auto flex w-full max-w-none flex-col gap-6 text-left">
             <div
               class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,20rem)] lg:items-start"
             >
@@ -1863,9 +1863,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div v-if="isTelegramPersonalSetupFlow" class="mt-8 w-full">
-          <div class="mx-auto flex w-full max-w-4xl flex-col gap-5 text-left">
+          <div class="mx-auto flex w-full max-w-none flex-col gap-5 text-left">
             <div
-              class="rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+              class="rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
             >
               <div
                 class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
@@ -1941,7 +1941,7 @@ onBeforeUnmount(() => {
 
             <div
               v-if="isTelegramPersonalConnected"
-              class="flex w-full flex-col items-start gap-2 rounded-2xl bg-n-blue-3 px-6 py-5 outline outline-1 -outline-offset-1 outline-n-blue-6"
+              class="flex w-full flex-col items-start gap-2 rounded-xl bg-n-blue-3 px-6 py-5 outline outline-1 -outline-offset-1 outline-n-blue-6"
             >
               <div
                 class="flex size-10 items-center justify-center rounded-full bg-n-blue-9 text-white"
@@ -1963,7 +1963,7 @@ onBeforeUnmount(() => {
             <div class="flex w-full flex-col gap-4">
               <div
                 v-if="!currentInbox?.id"
-                class="flex min-h-[18rem] w-full flex-col items-center justify-center gap-3 rounded-2xl border border-n-weak bg-n-solid-1 px-6 py-8"
+                class="flex min-h-[18rem] w-full flex-col items-center justify-center gap-3 rounded-xl border border-n-weak bg-n-solid-1 px-6 py-8"
               >
                 <Spinner class="text-n-blue-10" :size="28" />
                 <p class="text-sm font-medium text-n-slate-11">
@@ -1973,7 +1973,7 @@ onBeforeUnmount(() => {
 
               <form
                 v-else-if="isTelegramPersonalPasswordRequired"
-                class="mx-auto w-full max-w-lg space-y-4 rounded-2xl border border-n-weak bg-n-solid-1 p-6 shadow-sm"
+                class="mx-auto w-full max-w-lg space-y-4 rounded-xl border border-n-weak bg-n-solid-1 p-6 shadow-sm"
                 @submit.prevent="verifyTelegramPersonalPassword"
               >
                 <div>
@@ -2026,7 +2026,7 @@ onBeforeUnmount(() => {
                   class="grid grid-cols-1 gap-5 md:grid-cols-2 items-stretch"
                 >
                   <div
-                    class="flex flex-col justify-between rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+                    class="flex flex-col justify-between rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
                   >
                     <div>
                       <p class="text-sm font-semibold text-n-slate-12">
@@ -2088,7 +2088,7 @@ onBeforeUnmount(() => {
 
                   <div
                     v-if="shouldShowTelegramPersonalCodeRequest"
-                    class="flex flex-col justify-between rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+                    class="flex flex-col justify-between rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
                   >
                     <div>
                       <p class="text-sm font-semibold text-n-slate-12">
@@ -2128,7 +2128,7 @@ onBeforeUnmount(() => {
 
                   <form
                     v-else-if="shouldShowTelegramPersonalCodeVerify"
-                    class="flex flex-col justify-between rounded-2xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
+                    class="flex flex-col justify-between rounded-xl border border-n-weak bg-n-solid-1 p-5 shadow-sm"
                     @submit.prevent="verifyTelegramPersonalCode"
                   >
                     <div class="space-y-3">

@@ -54,3 +54,49 @@ describe('DsStatGroup', () => {
     expect(wrapper.text()).toContain('of 600 GB');
   });
 });
+
+it('reserves report labels, wrapping values and notes without clipping content', () => {
+  const wrapper = mount(DsStatGroup, { props: { items, reserveSpace: true } });
+  const [caption, value, note] = wrapper
+    .find('[data-test-id="ds-stat"]')
+    .findAll('dt, dd');
+  expect(caption.classes()).toContain('min-h-[2lh]');
+  expect(value.classes()).toContain('min-h-[2lh]');
+  expect(note.classes()).toContain('min-h-[3lh]');
+  expect(wrapper.text()).toContain('Active accounts');
+});
+
+it('renders variant="cards" with uniform hairline borders (zero colored accent stripes), delta badge, and previous caption', () => {
+  const wrapper = mount(DsStatGroup, {
+    props: {
+      variant: 'cards',
+      items: [
+        {
+          key: 'leads',
+          label: 'Обращения',
+          value: '120',
+          delta: { label: '+20%', tone: 'up' },
+          note: 'Прошлый период: 100',
+        },
+        {
+          key: 'rev',
+          label: 'Выручка',
+          value: '950 000 ₸',
+          delta: { label: '-5%', tone: 'down' },
+          note: 'Прошлый период: 1 000 000 ₸',
+        },
+      ],
+    },
+  });
+
+  const cards = wrapper.findAll('[data-test-id="ds-stat"]');
+  expect(cards).toHaveLength(2);
+  cards.forEach(card => {
+    expect(card.classes()).toContain('border-n-weak');
+    expect(card.classes().join(' ')).not.toMatch(
+      /border-(t|l)-n-brand|border-(t|l)-purple|border-(t|l)-violet/
+    );
+  });
+  expect(wrapper.text()).toContain('+20%');
+  expect(wrapper.text()).toContain('Прошлый период: 100');
+});

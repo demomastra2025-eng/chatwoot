@@ -48,7 +48,7 @@ const showForwardingAddress = computed(() => {
           name: getInboxFlowRouteName(route, 'show'),
           params: { inboxId: inboxId, tab: 'configuration' },
         }"
-        class="text-n-woot-600 hover:text-n-woot-700 underline"
+        class="text-n-brand hover:text-n-blue-11 underline"
       >
         {{ $t('INBOX_MGMT.ADD.EMAIL_CHANNEL.CONFIGURE_SMTP_IMAP_LINK') }}
       </router-link>

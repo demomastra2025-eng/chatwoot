@@ -6,10 +6,12 @@ class StandaloneReportsAPI extends ApiClient {
     super('reports', { accountScoped: true, apiVersion: 'v1' });
   }
 
-  getCalls({ fromDate, toDate } = {}) {
-    return axios.get(`${this.url}/calls`, {
-      params: { from_date: fromDate, to_date: toDate },
-    });
+  getCalls({ fromDate, toDate, inboxId } = {}) {
+    const params = { from_date: fromDate, to_date: toDate };
+    if (inboxId !== undefined && inboxId !== null && inboxId !== '') {
+      params.inbox_id = inboxId;
+    }
+    return axios.get(`${this.url}/calls`, { params });
   }
 
   getLeads({ fromDate, toDate } = {}) {
@@ -18,20 +20,24 @@ class StandaloneReportsAPI extends ApiClient {
     });
   }
 
-  getAiAgents({ fromDate, toDate, assistantId } = {}) {
-    return axios.get(`${this.url}/ai_agents`, {
-      params: {
-        from_date: fromDate,
-        to_date: toDate,
-        assistant_id: assistantId,
-      },
-    });
+  getAiAgents({ fromDate, toDate, assistantId, includeBenefit } = {}) {
+    const params = {
+      from_date: fromDate,
+      to_date: toDate,
+      assistant_id: assistantId,
+    };
+    if (includeBenefit) {
+      params.include_benefit = true;
+    }
+    return axios.get(`${this.url}/ai_agents`, { params });
   }
 
-  getDailyResponse({ fromDate, toDate } = {}) {
-    return axios.get(`${this.url}/daily_response`, {
-      params: { from_date: fromDate, to_date: toDate },
-    });
+  getDailyResponse({ fromDate, toDate, inboxId } = {}) {
+    const params = { from_date: fromDate, to_date: toDate };
+    if (inboxId !== undefined && inboxId !== null && inboxId !== '') {
+      params.inbox_id = inboxId;
+    }
+    return axios.get(`${this.url}/daily_response`, { params });
   }
 }
 

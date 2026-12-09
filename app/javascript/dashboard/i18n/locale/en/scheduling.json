@@ -245,7 +245,7 @@
       "AGE_MANY": "{age} years old",
       "AGE_OTHER": "{age} years old",
       "CHANGE_PATIENT": "Change",
-      "SEARCH_PATIENT": "First name, last name, phone or IIN",
+      "SEARCH_PATIENT": "Search",
       "PATIENT_CARD": "Profile",
       "MEDELEMENT_CARD": "MedElement",
       "CARD_LINKED": "card linked",
@@ -393,7 +393,7 @@
       "RESET_FILTERS": "Reset filters",
       "RESOURCES": "Specialists",
       "RESOURCES_SELECTED": "{count} selected",
-      "RESOURCE_SEARCH": "Search specialists",
+      "RESOURCE_SEARCH": "Search",
       "SHOW_INACTIVE_APPOINTMENTS": "Show completed, cancelled and missed visits",
       "STATUS": "Appointment status",
       "HIDE_CANCELLED_APPOINTMENTS": "Hide cancelled appointments"
@@ -418,7 +418,7 @@
     "DIALOGS": {
       "CLIENT": "Client",
       "DATE_TIME": "Date and time",
-      "EMPTY": "No appointments linked to this dialog",
+      "EMPTY": "No appointments yet",
       "ERROR": "Unable to load appointments",
       "OPEN_CALENDAR": "Open calendar",
       "PANEL_TITLE": "Appointments",
@@ -430,7 +430,8 @@
         "scheduled": "Assigned",
         "confirmed": "Confirmed",
         "completed": "Done"
-      }
+      },
+      "NEW_APPOINTMENT": "New appointment"
     },
     "CONVERSATION_PLACEHOLDER": {
       "ADD_CONTACT": "Add contact",
@@ -483,10 +484,10 @@
       "CONTACT_OPTIONAL_DESCRIPTION": "Link an existing contact when needed, or fill in the client details manually.",
       "CONTACT_EMPTY": "No contacts found",
       "CONTACT_REQUIRED": "Contact",
-      "CONTACT_SEARCH": "Search contacts",
+      "CONTACT_SEARCH": "Search",
       "CONTACT_TITLE": "Contact",
       "COMPANY_EMPTY": "No organizations found",
-      "COMPANY_SEARCH": "Search organizations",
+      "COMPANY_SEARCH": "Search",
       "CREATE_TITLE": "Create appointment",
       "CUSTOM_FIELDS_DESCRIPTION": "Capture additional appointment-specific details using managed custom fields.",
       "CUSTOM_FIELDS_TITLE": "Custom fields",
@@ -502,7 +503,7 @@
       "SERVICE": "Service",
       "SERVICE_EMPTY": "No services found",
       "SERVICE_AMOUNT": "Service amount",
-      "SERVICE_SEARCH": "Search services",
+      "SERVICE_SEARCH": "Search",
       "STARTS_AT": "Starts at",
       "STATUS": "Status",
       "SUCCESS_CANCEL": "Appointment cancelled",
@@ -676,7 +677,20 @@
       "PRICING_TITLE": "Specialist pricing",
       "SUCCESS_DELETE": "Service deleted",
       "SUCCESS_SAVE": "Service saved",
-      "TYPE": "Service type"
+      "TYPE": "Service type",
+      "SEARCH_PLACEHOLDER": "Search",
+      "FILTERS": {
+        "BUTTON": "Filters",
+        "STATUS": "Status",
+        "ALL": "All",
+        "ACTIVE": "Active",
+        "INACTIVE": "Inactive",
+        "RESET": "Reset",
+        "DONE": "Done",
+        "REMOVE": "Remove filter",
+        "EMPTY_FILTERED_TITLE": "No matching services",
+        "EMPTY_FILTERED_DESCRIPTION": "Adjust your search query or reset active filters."
+      }
     },
     "EXCEPTIONS": {
       "ADD_HOLIDAY": "Add holiday",
@@ -930,16 +944,17 @@
       "SAVE_ERROR": "Failed to save reminder scenario"
     },
     "PRODUCTS": {
+      "CURRENCY_SYMBOL": "₸",
       "TITLE": "Products",
       "ADD": "Add product",
       "EDIT": "Edit product",
       "EMPTY_TITLE": "No products added yet",
       "EMPTY_DESCRIPTION": "Add products manually or synchronize your catalog and stock balances from MoySklad in one click.",
-      "SEARCH_PLACEHOLDER": "Search by name, SKU, article, category...",
+      "SEARCH_PLACEHOLDER": "Search",
       "NAME_COLUMN": "Product",
       "CATEGORY_COLUMN": "Category",
       "PRICE_COLUMN": "Price",
-      "STOCK_COLUMN": "Stock & Reserve",
+      "STOCK_COLUMN": "Stock",
       "MAIN_GROUP": "General information",
       "PRICES_GROUP": "Prices (₸)",
       "STOCK_GROUP": "Inventory balances",
@@ -967,12 +982,22 @@
         "BUNDLE": "Bundle"
       },
       "FILTERS": {
-        "ALL_TYPES": "All types",
+        "ALL_TYPES": "All",
         "ALL_SOURCES": "All sources",
         "MOYSKLAD_ONLY": "MoySklad only",
         "LOCAL_ONLY": "Local only",
         "ALL_CATEGORIES": "All categories",
-        "SHOW_INACTIVE": "Show inactive"
+        "SHOW_INACTIVE": "Show inactive",
+        "PRODUCTS": "Products",
+        "VARIANTS": "Variants",
+        "BUNDLES": "Bundles",
+        "BUTTON": "Filters",
+        "CATEGORIES": "Categories",
+        "RESET": "Reset",
+        "DONE": "Done",
+        "REMOVE": "Remove filter",
+        "EMPTY_FILTERED_TITLE": "No matching products",
+        "EMPTY_FILTERED_DESCRIPTION": "Adjust your search query or reset active filters."
       },
       "SUMMARY": {
         "TOTAL": "Total items",
@@ -1008,12 +1033,88 @@
         "NAME": "Product",
         "CATEGORY": "Category",
         "PRICE": "Price",
-        "STOCK": "Stock & Reserve"
-      }
+        "STOCK": "Stock"
+      },
+      "HIDDEN_BADGE": "Hidden",
+      "WHOLESALE_SHORT": "Wholesale"
     },
     "APPOINTMENT_PAGE": {
       "CHAT_TAB": "Chat",
       "OPEN_PAGE": "Open appointment"
+    },
+    "SIDEBAR": {
+      "TITLE": "Specialists",
+      "ALL_SPECIALISTS": "All specialists",
+      "SEARCH_PLACEHOLDER": "Search",
+      "ADD_SPECIALIST": "Add specialist",
+      "EDIT_SPECIALIST": "Edit specialist {name}",
+      "RESTORE_SPECIALIST": "Restore specialist {name}",
+      "ARCHIVED_TITLE": "Inactive",
+      "EMPTY": "No active specialists",
+      "NO_MATCHES": "No matching specialists",
+      "RESTORE_SUCCESS": "Specialist restored to active list",
+      "ARCHIVE_SUCCESS": "Specialist moved to inactive",
+      "ARCHIVE_ACTION": "Move to inactive",
+      "RESTORE_ACTION": "Restore to active",
+      "STATUS_LABEL": "Specialist status",
+      "STATUS_ACTIVE_HINT": "Active specialists appear in the calendar and accept bookings.",
+      "STATUS_INACTIVE_HINT": "Inactive specialists stay under Inactive and cannot receive new bookings.",
+      "TAB_PROFILE": "General",
+      "TAB_SCHEDULE": "Schedule",
+      "TAB_SERVICES": "Services",
+      "SERVICES_EMPTY": "No active services yet.",
+      "SERVICES_OPEN_CATALOG": "Open services catalog",
+      "SERVICES_DESCRIPTION": "Services available for booking with this specialist.",
+      "SETTINGS_BUTTON": "Settings"
+    },
+    "SETTINGS_HUB": {
+      "TITLE": "Scheduling settings",
+      "BACK_TO_CALENDAR": "Back to calendar",
+      "TAB_SETTINGS": "Settings",
+      "TAB_NOTIFICATIONS": "Notifications"
+    },
+    "WEEKDAYS_SHORT": {
+      "0": "Sun",
+      "1": "Mon",
+      "2": "Tue",
+      "3": "Wed",
+      "4": "Thu",
+      "5": "Fri",
+      "6": "Sat"
+    },
+    "UNIFIED_SCHEDULE": {
+      "WEEKLY_TITLE": "Regular week (Mon–Sun)",
+      "FOLLOW_COMPANY": "Follow company schedule",
+      "FOLLOW_COMPANY_HINT": "Working days and hours come from workspace settings. Turn off to set a personal schedule.",
+      "DAY_OFF": "Day off",
+      "ADD_BREAK": "+ break",
+      "BREAK_LABEL": "Break",
+      "REMOVE_BREAK": "Remove break",
+      "EXCEPTIONS_TITLE": "Date exceptions",
+      "EXCEPTIONS_SUBTITLE": "Vacations, days off, and days with special working hours.",
+      "ADD_EXCEPTION": "Add date / period",
+      "EDIT_EXCEPTION": "Edit exception",
+      "MODE_TIME_OFF": "Day off / Vacation",
+      "MODE_SPECIAL_HOURS": "Special hours",
+      "DATE_FROM": "Date / from",
+      "DATE_TO": "To (optional)",
+      "REASON": "Reason / note",
+      "REASON_PLACEHOLDER": "e.g. vacation, training, short day",
+      "EXCEPTIONS_EMPTY": "No exceptions yet. Add a day off, vacation, or special hours.",
+      "SAVE_EXCEPTION": "Add",
+      "BADGE_TIME_OFF": "Day off / Vacation",
+      "BADGE_SPECIAL_HOURS": "Special hours",
+      "DATE_REQUIRED": "Please select a start date",
+      "DATE_RANGE_INVALID": "End date cannot be earlier than start date",
+      "DATE_RANGE_TOO_LONG": "Special hours range cannot exceed 31 days",
+      "PHOTO_URL": "Photo (URL)",
+      "PHOTO_URL_PLACEHOLDER": "https://..."
+    },
+    "CATALOG_SORT": {
+      "SORT_BY": "Sort by",
+      "ORDER": "Order",
+      "ASCENDING": "Ascending",
+      "DESCENDING": "Descending"
     }
   }
 }

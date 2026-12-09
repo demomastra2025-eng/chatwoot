@@ -4,6 +4,7 @@ import { OnClickOutside } from '@vueuse/components';
 import { useEventListener } from '@vueuse/core';
 
 import Button from 'dashboard/components-next/button/Button.vue';
+import { hasBlockingTopLayer } from 'dashboard/components-next/ds/overlayLayer';
 
 const props = defineProps({
   closeOnClickOutside: {
@@ -108,9 +109,15 @@ const handleClickOutside = () => {
 };
 
 useEventListener(document, 'keydown', event => {
-  if (event.key === 'Escape' && props.modelValue) {
-    close();
+  if (
+    event.key !== 'Escape' ||
+    event.defaultPrevented ||
+    !props.modelValue ||
+    hasBlockingTopLayer()
+  ) {
+    return;
   }
+  close();
 });
 </script>
 
@@ -125,7 +132,7 @@ useEventListener(document, 'keydown', event => {
   >
     <div
       v-if="modelValue"
-      class="fixed inset-0 z-[110] flex justify-end bg-black/35 p-2 backdrop-blur-[4px] sm:p-3 md:hidden"
+      class="fixed inset-0 z-[110] flex justify-end bg-n-black/35 p-2 backdrop-blur-[4px] sm:p-3 md:hidden"
     >
       <Transition
         enter-active-class="transition-transform duration-200 ease-out"

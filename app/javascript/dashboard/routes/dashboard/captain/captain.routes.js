@@ -1,10 +1,7 @@
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import { INSTALLATION_TYPES } from 'dashboard/constants/installationTypes';
 import { frontendURL } from '../../../helper/URLHelper';
-import {
-  redirectHiddenAssistant,
-  redirectPlatformOnly,
-} from './assistantRouteGuard';
+import { redirectAgentPage, redirectPlatformOnly } from './assistantRouteGuard';
 import {
   AGENT_PAGE_TABS,
   AI_SETTINGS_SECTION_HASHES,
@@ -50,8 +47,9 @@ const adminMeta = {
   installationTypes,
 };
 
-// The «ИИ-агенты» section: the gallery, one page per agent and the global
-// pages (channels, settings, logs).
+// The «ИИ-агент» section: the one AI agent screen (with the roles gallery in
+// engineering mode), one page per role and the global pages (channels,
+// settings, logs).
 const agentRoutes = [
   {
     // No feature flag: without Captain the gallery shows the paywall.
@@ -68,7 +66,7 @@ const agentRoutes = [
     component: AgentPage,
     name: 'captain_agent_show',
     meta,
-    beforeEnter: redirectHiddenAssistant,
+    beforeEnter: redirectAgentPage,
   },
   {
     path: frontendURL('accounts/:accountId/captain/playground'),

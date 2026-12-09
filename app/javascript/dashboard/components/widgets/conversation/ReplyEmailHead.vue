@@ -1,11 +1,13 @@
 <script>
 import { validEmailsByComma } from './helpers/emailHeadHelper';
 import { useVuelidate } from '@vuelidate/core';
+import NextInput from 'dashboard/components-next/input/Input.vue';
 import ButtonV4 from 'dashboard/components-next/button/Button.vue';
 
 export default {
   components: {
     ButtonV4,
+    NextInput,
   },
   props: {
     ccEmails: {
@@ -24,6 +26,10 @@ export default {
       type: String,
       default: '',
     },
+    conversationId: {
+      type: [Number, String],
+      default: null,
+    },
   },
   emits: [
     'update:bccEmails',
@@ -36,17 +42,37 @@ export default {
   },
   data() {
     return {
-      showBcc: false,
-      ccEmailsVal: '',
-      bccEmailsVal: '',
-      toEmailsVal: '',
-      subjectVal: '',
+      showCc: Boolean((this.ccEmails || '').trim()),
+      showBcc: Boolean((this.bccEmails || '').trim()),
+      ccEmailsVal: this.ccEmails,
+      bccEmailsVal: this.bccEmails,
+      toEmailsVal: this.toEmails,
+      subjectVal: this.subject,
     };
+  },
+  computed: {
+    shouldShowCcField() {
+      return (
+        this.showCc ||
+        Boolean((this.ccEmailsVal || '').trim()) ||
+        Boolean(this.v$?.ccEmailsVal?.$error)
+      );
+    },
+    shouldShowBccField() {
+      return (
+        this.showBcc ||
+        Boolean((this.bccEmailsVal || '').trim()) ||
+        Boolean(this.v$?.bccEmailsVal?.$error)
+      );
+    },
   },
   watch: {
     bccEmails(newVal) {
       if (newVal !== this.bccEmailsVal) {
         this.bccEmailsVal = newVal;
+      }
+      if ((newVal || '').trim()) {
+        this.showBcc = true;
       }
     },
     ccEmails(newVal) {
@@ -64,12 +90,18 @@ export default {
         this.subjectVal = newVal;
       }
     },
+    conversationId() {
+      this.showCc = Boolean((this.ccEmails || '').trim());
+      this.showBcc = Boolean((this.bccEmails || '').trim());
+      this.v$.$reset();
+    },
   },
   mounted() {
     this.ccEmailsVal = this.ccEmails;
     this.bccEmailsVal = this.bccEmails;
     this.toEmailsVal = this.toEmails;
     this.subjectVal = this.subject;
+    this.showBcc = Boolean((this.bccEmails || '').trim());
   },
   validations: {
     ccEmailsVal: {
@@ -92,103 +124,211 @@ export default {
     handleAddBcc() {
       this.showBcc = true;
     },
-    onSubjectInput() {
-      this.$emit('update:subject', this.subjectVal);
+    emitAll() {
+      if (this.bccEmailsVal !== this.bccEmails) {
+        this.$emit('update:bccEmails', this.bccEmailsVal);
+      }
+      if (this.ccEmailsVal !== this.ccEmails) {
+        this.$emit('update:ccEmails', this.ccEmailsVal);
+      }
+      if (this.toEmailsVal !== this.toEmails) {
+        this.$emit('update:toEmails', this.toEmailsVal);
+      }
+      if (this.subjectVal !== this.subject) {
+        this.$emit('update:subject', this.subjectVal);
+      }
+    },
+    resolveInputValue(payload, fallback) {
+      if (typeof payload === 'string') {
+        return payload;
+      }
+      if (payload && typeof payload === 'object' && payload.target) {
+        return payload.target.value ?? '';
+      }
+      return fallback;
+    },
+    onToInput(payload) {
+      const value = this.resolveInputValue(payload, this.toEmailsVal);
+      if (value === this.toEmailsVal) return;
+      this.v$.toEmailsVal.$model = value;
+      this.$emit('update:toEmails', value);
+    },
+    onCcInput(payload) {
+      const value = this.resolveInputValue(payload, this.ccEmailsVal);
+      if (value === this.ccEmailsVal) return;
+      this.v$.ccEmailsVal.$model = value;
+      this.$emit('update:ccEmails', value);
+    },
+    onBccInput(payload) {
+      const value = this.resolveInputValue(payload, this.bccEmailsVal);
+      if (value === this.bccEmailsVal) return;
+      this.v$.bccEmailsVal.$model = value;
+      this.$emit('update:bccEmails', value);
+    },
+    onSubjectInput(payload) {
+      const value = this.resolveInputValue(payload, this.subjectVal);
+      if (value === this.subjectVal) return;
+      this.subjectVal = value;
+      this.$emit('update:subject', value);
     },
     onBlur() {
       this.v$.$touch();
-      this.$emit('update:bccEmails', this.bccEmailsVal);
-      this.$emit('update:ccEmails', this.ccEmailsVal);
-      this.$emit('update:toEmails', this.toEmailsVal);
-      this.$emit('update:subject', this.subjectVal);
+      this.emitAll();
+      if (this.v$.$invalid) {
+        this.showCc = true;
+        if (this.v$?.bccEmailsVal?.$invalid) {
+          this.showBcc = true;
+        }
+      }
+    },
+    validate() {
+      this.v$.$touch();
+      this.emitAll();
+      if (this.v$.$invalid) {
+        this.showCc = true;
+        if (this.v$?.bccEmailsVal?.$invalid) {
+          this.showBcc = true;
+        }
+        return false;
+      }
+      return true;
     },
   },
 };
 </script>
 
 <template>
-  <div>
-    <div class="input-group small">
-      <label class="input-group-label">
-        {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.SUBJECT.LABEL') }}
-      </label>
-      <div class="flex-1 min-w-0 m-0 rounded-none whitespace-nowrap">
-        <woot-input
-          v-model="subjectVal"
+  <div class="email-head" data-test-id="email-head-fields">
+    <div class="email-field-wrap">
+      <div class="email-field-row">
+        <label :for="'email-to-' + conversationId" class="email-field-label">
+          {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.TO') }}
+        </label>
+        <NextInput
+          :id="'email-to-' + conversationId"
+          :model-value="v$.toEmailsVal.$model"
+          variant="flat"
+          size="sm"
           type="text"
-          class="[&>input]:!mb-0 [&>input]:border-transparent [&>input]:!outline-none [&>input]:h-8 [&>input]:!text-sm [&>input]:!border-0 [&>input]:border-none [&>input]:!bg-transparent dark:[&>input]:!bg-transparent"
+          class="flex-1 min-w-0"
+          :placeholder="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.PLACEHOLDER')"
+          data-test-id="email-head-to-input"
+          @update:model-value="onToInput"
+          @input="onToInput"
+          @blur="onBlur"
+        />
+
+        <ButtonV4
+          v-if="!shouldShowCcField"
+          type="button"
+          variant="link"
+          color="slate"
+          size="xs"
+          :label="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.LABEL')"
+          data-test-id="email-head-add-cc"
+          @click="showCc = true"
+        />
+        <ButtonV4
+          v-if="!shouldShowBccField"
+          type="button"
+          variant="link"
+          color="slate"
+          size="xs"
+          :label="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.ADD_BCC')"
+          data-test-id="email-head-add-bcc"
+          @click="handleAddBcc"
+        />
+      </div>
+
+      <span
+        v-if="v$.toEmailsVal.$error"
+        class="text-xs text-n-ruby-9"
+        data-test-id="email-head-to-error"
+      >
+        {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.TO_ERROR') }}
+      </span>
+    </div>
+
+    <div class="email-field-wrap">
+      <div class="email-field-row">
+        <label
+          :for="'email-subject-' + conversationId"
+          class="email-field-label"
+        >
+          {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.SUBJECT.LABEL') }}
+        </label>
+        <NextInput
+          :id="'email-subject-' + conversationId"
+          :model-value="subjectVal"
+          variant="flat"
+          size="sm"
+          type="text"
+          class="flex-1 min-w-0"
           :placeholder="
             $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.SUBJECT.PLACEHOLDER')
           "
+          data-test-id="email-head-subject-input"
+          @update:model-value="onSubjectInput"
           @input="onSubjectInput"
           @blur="onBlur"
         />
       </div>
     </div>
-    <div v-if="toEmails">
-      <div class="input-group small" :class="{ error: v$.toEmailsVal.$error }">
-        <label class="input-group-label">
-          {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.TO') }}
-        </label>
-        <div class="flex-1 min-w-0 m-0 rounded-none whitespace-nowrap">
-          <woot-input
-            v-model="v$.toEmailsVal.$model"
-            type="text"
-            class="[&>input]:!mb-0 [&>input]:border-transparent [&>input]:!outline-none [&>input]:h-8 [&>input]:!text-sm [&>input]:!border-0 [&>input]:border-none [&>input]:!bg-transparent dark:[&>input]:!bg-transparent"
-            :class="{ error: v$.toEmailsVal.$error }"
-            :placeholder="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.PLACEHOLDER')"
-            @blur="onBlur"
-          />
-        </div>
-      </div>
-    </div>
-    <div class="input-group-wrap">
-      <div class="input-group small" :class="{ error: v$.ccEmailsVal.$error }">
-        <label class="input-group-label">
+
+    <div v-if="shouldShowCcField" class="email-field-wrap">
+      <div class="email-field-row">
+        <label :for="'email-cc-' + conversationId" class="email-field-label">
           {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.LABEL') }}
         </label>
-        <div class="flex-1 min-w-0 m-0 rounded-none whitespace-nowrap">
-          <woot-input
-            v-model="v$.ccEmailsVal.$model"
-            class="[&>input]:!mb-0 [&>input]:border-transparent [&>input]:!outline-none [&>input]:h-8 [&>input]:!text-sm [&>input]:!border-0 [&>input]:border-none [&>input]:!bg-transparent dark:[&>input]:!bg-transparent"
-            type="text"
-            :class="{ error: v$.ccEmailsVal.$error }"
-            :placeholder="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.PLACEHOLDER')"
-            @blur="onBlur"
-          />
-        </div>
-        <ButtonV4
-          v-if="!showBcc"
-          :label="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.ADD_BCC')"
-          ghost
-          xs
-          primary
-          @click="handleAddBcc"
+        <NextInput
+          :id="'email-cc-' + conversationId"
+          :model-value="v$.ccEmailsVal.$model"
+          variant="flat"
+          size="sm"
+          type="text"
+          class="flex-1 min-w-0"
+          :placeholder="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.PLACEHOLDER')"
+          data-test-id="email-head-cc-input"
+          @update:model-value="onCcInput"
+          @input="onCcInput"
+          @blur="onBlur"
         />
       </div>
-      <span v-if="v$.ccEmailsVal.$error" class="message">
+
+      <span
+        v-if="v$.ccEmailsVal.$error"
+        class="text-xs text-n-ruby-9"
+        data-test-id="email-head-cc-error"
+      >
         {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.CC.ERROR') }}
       </span>
     </div>
-    <div v-if="showBcc" class="input-group-wrap">
-      <div class="input-group small" :class="{ error: v$.bccEmailsVal.$error }">
-        <label class="input-group-label">
+
+    <div v-if="shouldShowBccField" class="email-field-wrap">
+      <div class="email-field-row">
+        <label :for="'email-bcc-' + conversationId" class="email-field-label">
           {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.BCC.LABEL') }}
         </label>
-        <div class="flex-1 min-w-0 m-0 rounded-none whitespace-nowrap">
-          <woot-input
-            v-model="v$.bccEmailsVal.$model"
-            type="text"
-            class="[&>input]:!mb-0 [&>input]:border-transparent [&>input]:!outline-none [&>input]:h-8 [&>input]:!text-sm [&>input]:!border-0 [&>input]:border-none [&>input]:!bg-transparent dark:[&>input]:!bg-transparent"
-            :class="{ error: v$.bccEmailsVal.$error }"
-            :placeholder="
-              $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.BCC.PLACEHOLDER')
-            "
-            @blur="onBlur"
-          />
-        </div>
+        <NextInput
+          :id="'email-bcc-' + conversationId"
+          :model-value="v$.bccEmailsVal.$model"
+          variant="flat"
+          size="sm"
+          type="text"
+          class="flex-1 min-w-0"
+          :placeholder="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.BCC.PLACEHOLDER')"
+          data-test-id="email-head-bcc-input"
+          @update:model-value="onBccInput"
+          @input="onBccInput"
+          @blur="onBlur"
+        />
       </div>
-      <span v-if="v$.bccEmailsVal.$error" class="message">
+
+      <span
+        v-if="v$.bccEmailsVal.$error"
+        class="text-xs text-n-ruby-9"
+        data-test-id="email-head-bcc-error"
+      >
         {{ $t('CONVERSATION.REPLYBOX.EMAIL_HEAD.BCC.ERROR') }}
       </span>
     </div>
@@ -196,21 +336,10 @@ export default {
 </template>
 
 <style lang="scss" scoped>
-.input-group-wrap .message {
-  @apply text-sm text-n-ruby-8;
+.email-field-row {
+  @apply flex min-h-[34px] items-center gap-2 border-b border-solid border-n-weak focus-within:border-n-brand;
 }
-.input-group {
-  @apply border-b border-solid border-n-weak my-1 flex items-center gap-2;
-
-  .input-group-label {
-    @apply border-transparent bg-transparent text-xs font-semibold pl-0;
-  }
-}
-
-.input-group.error {
-  @apply border-n-ruby-8;
-  .input-group-label {
-    @apply text-n-ruby-8;
-  }
+.email-field-label {
+  @apply text-xs font-medium text-n-slate-11 shrink-0 mb-0;
 }
 </style>

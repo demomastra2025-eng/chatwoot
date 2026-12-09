@@ -1,31 +1,30 @@
 <script setup>
+import {
+  computed,
+  onMounted,
+  ref,
+  watch,
+  defineExpose,
+  defineOptions,
+} from 'vue';
+import { useI18n } from 'vue-i18n';
+import { picoSearch } from '@scmmishra/pico-search';
 import { useAlert } from 'dashboard/composables';
+import { useStoreGetters, useStore } from 'dashboard/composables/store';
+import { useMessageFormatter } from 'shared/composables/useMessageFormatter';
 import AddCanned from './AddCanned.vue';
 import EditCanned from './EditCanned.vue';
-import SettingsLayout from '../SettingsLayout.vue';
-import BaseSettingsHeader from '../components/BaseSettingsHeader.vue';
-import { computed, onMounted, ref, defineExpose, defineOptions } from 'vue';
-import { useI18n } from 'vue-i18n';
-import { useStoreGetters, useStore } from 'dashboard/composables/store';
-import { picoSearch } from '@scmmishra/pico-search';
-import { useMessageFormatter } from 'shared/composables/useMessageFormatter';
-
 import Button from 'dashboard/components-next/button/Button.vue';
 import Icon from 'dashboard/components-next/icon/Icon.vue';
-import {
-  BaseTable,
-  BaseTableRow,
-  BaseTableCell,
-} from 'dashboard/components-next/table';
+import Input from 'dashboard/components-next/input/Input.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
+import DsTable from 'dashboard/components-next/ds/DsTable.vue';
+import PaginationFooter from 'dashboard/components-next/pagination/PaginationFooter.vue';
 
 const props = defineProps({
-  hideHeader: {
-    type: Boolean,
-    default: false,
-  },
-  embedded: {
-    type: Boolean,
-    default: false,
+  title: {
+    type: String,
+    default: '',
   },
 });
 
@@ -33,10 +32,11 @@ defineOptions({
   name: 'CannedResponseSettings',
 });
 
+const ITEMS_PER_PAGE = 20;
+
 const getters = useStoreGetters();
 const store = useStore();
 const { t } = useI18n();
-
 const { getPlainText } = useMessageFormatter();
 
 const showAddPopup = ref(false);
@@ -44,10 +44,11 @@ const loading = ref({});
 const showEditPopup = ref(false);
 const showDeleteConfirmationPopup = ref(false);
 const activeResponse = ref({});
-const cannedResponseAPI = ref({ message: '' });
-
 const sortOrder = ref('asc');
 const searchQuery = ref('');
+const currentPage = ref(1);
+
+const headerTitle = computed(() => props.title || t('CANNED_MGMT.HEADER'));
 
 const records = computed(() =>
   getters.getSortedCannedResponses.value(sortOrder.value)
@@ -61,6 +62,22 @@ const filteredRecords = computed(() => {
     'content',
   ]);
 });
+
+watch([searchQuery, () => filteredRecords.value.length], () => {
+  const maxPage = Math.max(
+    1,
+    Math.ceil(filteredRecords.value.length / ITEMS_PER_PAGE)
+  );
+  if (currentPage.value > maxPage) {
+    currentPage.value = 1;
+  }
+});
+
+const paginatedRecords = computed(() => {
+  const start = (currentPage.value - 1) * ITEMS_PER_PAGE;
+  return filteredRecords.value.slice(start, start + ITEMS_PER_PAGE);
+});
+
 const uiFlags = computed(() => getters.getUIFlags.value);
 
 const deleteConfirmText = computed(
@@ -73,9 +90,7 @@ const deleteRejectText = computed(
     `${t('CANNED_MGMT.DELETE.CONFIRM.NO')} ${activeResponse.value.short_code}`
 );
 
-const deleteMessage = computed(() => {
-  return ` ${activeResponse.value.short_code} ? `;
-});
+const deleteMessage = computed(() => ` ${activeResponse.value.short_code} ? `);
 
 const toggleSort = () => {
   sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc';
@@ -94,9 +109,8 @@ onMounted(() => {
 });
 
 const showAlertMessage = message => {
-  loading[activeResponse.value.id] = false;
+  loading.value[activeResponse.value.id] = false;
   activeResponse.value = {};
-  cannedResponseAPI.value.message = message;
   useAlert(message);
 };
 
@@ -136,17 +150,30 @@ const deleteCannedResponse = async id => {
 };
 
 const confirmDeletion = () => {
-  loading[activeResponse.value.id] = true;
+  loading.value[activeResponse.value.id] = true;
   closeDeletePopup();
   deleteCannedResponse(activeResponse.value.id);
 };
 
-const tableHeaders = computed(() => {
-  return [
-    t('CANNED_MGMT.LIST.TABLE_HEADER.SHORT_CODE'),
-    t('CANNED_MGMT.LIST.TABLE_HEADER.ACTIONS'),
-  ];
-});
+const tableColumns = computed(() => [
+  {
+    key: 'short_code',
+    label: t('CANNED_MGMT.LIST.TABLE_HEADER.SHORT_CODE'),
+    sortable: true,
+    headerClass: 'w-[24%]',
+  },
+  {
+    key: 'content',
+    label: t('CANNED_MGMT.LIST.TABLE_HEADER.CONTENT'),
+    headerClass: 'w-[64%]',
+  },
+  {
+    key: 'actions',
+    label: t('CANNED_MGMT.LIST.TABLE_HEADER.ACTIONS'),
+    align: 'end',
+    headerClass: 'w-[12%]',
+  },
+]);
 
 defineExpose({
   openAddPopup,
@@ -154,264 +181,110 @@ defineExpose({
 </script>
 
 <template>
-  <SettingsLayout
-    v-if="!props.embedded"
-    :is-loading="uiFlags.fetchingList"
-    :loading-message="$t('CANNED_MGMT.LOADING')"
-    :no-records-found="!records.length"
-    :no-records-message="$t('CANNED_MGMT.LIST.404')"
-  >
-    <template v-if="!props.hideHeader" #header>
-      <BaseSettingsHeader
-        v-model:search-query="searchQuery"
-        :title="$t('CANNED_MGMT.HEADER')"
-        :description="$t('CANNED_MGMT.DESCRIPTION')"
-        :link-text="$t('CANNED_MGMT.LEARN_MORE')"
-        :search-placeholder="$t('CANNED_MGMT.SEARCH_PLACEHOLDER')"
-        feature-name="canned_responses"
-      >
-        <template v-if="records?.length" #count>
-          <span class="text-body-main text-n-slate-11">
-            {{ $t('CANNED_MGMT.COUNT', { n: records.length }) }}
-          </span>
-        </template>
-        <template #actions>
-          <Button
-            :label="$t('CANNED_MGMT.HEADER_BTN_TXT')"
-            size="sm"
-            @click="openAddPopup"
-          />
-        </template>
-      </BaseSettingsHeader>
-    </template>
-
-    <template #body>
-      <div
-        v-if="props.hideHeader"
-        class="flex items-center justify-between gap-3 mb-4"
-      >
-        <div class="min-w-0">
-          <p class="text-heading-3 text-n-slate-12">
-            {{ $t('CANNED_MGMT.HEADER') }}
-          </p>
-          <p class="mt-1 text-body-main text-n-slate-11">
-            {{ $t('CANNED_MGMT.DESCRIPTION') }}
-          </p>
-        </div>
+  <section class="flex h-full w-full flex-col overflow-hidden bg-n-surface-1">
+    <DsPageHeader :title="headerTitle">
+      <template #actions>
+        <Input
+          v-model="searchQuery"
+          type="search"
+          size="sm"
+          :placeholder="$t('CANNED_MGMT.SEARCH_PLACEHOLDER')"
+          :custom-input-class="[
+            '!h-8 bg-n-solid-1 ltr:!pl-3 ltr:!pr-8 !py-1 rtl:!pr-3 rtl:!pl-8',
+          ]"
+          class="w-56 min-w-0"
+          data-test="canned-search-input"
+        >
+          <template #suffix>
+            <Icon
+              icon="i-lucide-search"
+              class="pointer-events-none absolute top-1/2 size-4 -translate-y-1/2 text-n-slate-10 dark:text-n-slate-11 ltr:right-2 rtl:left-2"
+            />
+          </template>
+        </Input>
         <Button
           :label="$t('CANNED_MGMT.HEADER_BTN_TXT')"
           size="sm"
-          class="flex-shrink-0"
+          icon="i-lucide-plus"
+          data-test="canned-add-button"
           @click="openAddPopup"
         />
-      </div>
+      </template>
+    </DsPageHeader>
 
-      <BaseTable
-        :show-header-top-border="!props.embedded"
-        :headers="tableHeaders"
-        :items="filteredRecords"
-        :no-data-message="
-          !records.length
-            ? $t('CANNED_MGMT.LIST.404')
-            : searchQuery
-              ? $t('CANNED_MGMT.NO_RESULTS')
-              : ''
-        "
-      >
-        <template #header-0>
-          <button
-            class="flex items-center gap-2 p-0 cursor-pointer"
-            @click="toggleSort"
-          >
-            <span class="mb-0">
-              {{ tableHeaders[0] }}
-            </span>
-            <Icon
-              class="size-5 text-n-slate-11 flex-shrink-0"
-              :icon="
-                sortOrder === 'desc'
-                  ? 'i-woot-sort-descending'
-                  : 'i-woot-sort-ascending'
+    <div class="relative flex min-h-0 flex-1 overflow-hidden">
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main class="min-h-0 flex-1 overflow-auto bg-n-surface-1">
+          <div class="w-full">
+            <DsTable
+              variant="workspace"
+              :columns="tableColumns"
+              :rows="paginatedRecords"
+              row-key="id"
+              sort-key="short_code"
+              :sort-order="sortOrder"
+              :loading="uiFlags.fetchingList"
+              :loading-text="$t('CANNED_MGMT.LOADING')"
+              :empty-text="
+                !records.length
+                  ? $t('CANNED_MGMT.LIST.404')
+                  : $t('CANNED_MGMT.NO_RESULTS')
               "
-            />
-          </button>
-        </template>
-        <template #header-1>
-          {{ tableHeaders[1] }}
-        </template>
+              @sort="toggleSort"
+            >
+              <template #cell-short_code="{ row }">
+                <span class="block truncate font-medium text-n-slate-12">
+                  {{ row.short_code }}
+                </span>
+              </template>
 
-        <template #row="{ items }">
-          <BaseTableRow
-            v-for="cannedItem in items"
-            :key="cannedItem.short_code"
-            :item="cannedItem"
-          >
-            <template #default>
-              <BaseTableCell class="max-w-0">
-                <div class="flex flex-col gap-2 min-w-0">
-                  <span class="text-heading-3 text-n-slate-12 truncate block">
-                    {{ cannedItem.short_code }}
-                  </span>
-                  <p class="text-body-main text-n-slate-11 line-clamp-5">
-                    {{ getPlainText(cannedItem.content) }}
-                  </p>
-                </div>
-              </BaseTableCell>
+              <template #cell-content="{ row }">
+                <p
+                  class="mb-0 line-clamp-2 text-body-main text-n-slate-11"
+                  :title="getPlainText(row.content)"
+                >
+                  {{ getPlainText(row.content) }}
+                </p>
+              </template>
 
-              <BaseTableCell align="end" class="w-24">
-                <div class="flex gap-3 justify-end flex-shrink-0">
+              <template #cell-actions="{ row }">
+                <div class="inline-flex items-center justify-end gap-1.5">
                   <Button
                     v-tooltip.top="$t('CANNED_MGMT.EDIT.BUTTON_TEXT')"
                     icon="i-woot-edit-pen"
-                    slate
-                    sm
-                    @click="openEditPopup(cannedItem)"
+                    variant="ghost"
+                    color="slate"
+                    size="xs"
+                    @click="openEditPopup(row)"
                   />
                   <Button
                     v-tooltip.top="$t('CANNED_MGMT.DELETE.BUTTON_TEXT')"
                     icon="i-woot-bin"
-                    slate
-                    sm
+                    variant="ghost"
+                    color="slate"
+                    size="xs"
                     class="hover:enabled:text-n-ruby-11 hover:enabled:bg-n-ruby-2"
-                    :is-loading="loading[cannedItem.id]"
-                    @click="openDeletePopup(cannedItem)"
+                    :is-loading="loading[row.id]"
+                    @click="openDeletePopup(row)"
                   />
                 </div>
-              </BaseTableCell>
-            </template>
-          </BaseTableRow>
-        </template>
-      </BaseTable>
-    </template>
-    <woot-modal v-model:show="showAddPopup" @close="hideAddPopup">
-      <AddCanned :on-close="hideAddPopup" />
-    </woot-modal>
+              </template>
+            </DsTable>
+          </div>
+        </main>
 
-    <woot-modal v-model:show="showEditPopup" @close="hideEditPopup">
-      <EditCanned
-        v-if="showEditPopup"
-        :id="activeResponse.id"
-        :edshort-code="activeResponse.short_code"
-        :edcontent="activeResponse.content"
-        :on-close="hideEditPopup"
-      />
-    </woot-modal>
-
-    <woot-delete-modal
-      v-model:show="showDeleteConfirmationPopup"
-      :on-close="closeDeletePopup"
-      :on-confirm="confirmDeletion"
-      :title="$t('CANNED_MGMT.DELETE.CONFIRM.TITLE')"
-      :message="$t('CANNED_MGMT.DELETE.CONFIRM.MESSAGE')"
-      :message-value="deleteMessage"
-      :confirm-text="deleteConfirmText"
-      :reject-text="deleteRejectText"
-    />
-  </SettingsLayout>
-
-  <section v-else class="flex flex-col gap-4">
-    <div
-      v-if="props.hideHeader"
-      class="flex items-center justify-between gap-3"
-    >
-      <div class="min-w-0">
-        <p class="text-heading-3 text-n-slate-12">
-          {{ $t('CANNED_MGMT.HEADER') }}
-        </p>
-        <p class="mt-1 text-body-main text-n-slate-11">
-          {{ $t('CANNED_MGMT.DESCRIPTION') }}
-        </p>
-      </div>
-      <Button
-        :label="$t('CANNED_MGMT.HEADER_BTN_TXT')"
-        size="sm"
-        class="flex-shrink-0"
-        @click="openAddPopup"
-      />
-    </div>
-
-    <woot-loading-state
-      v-if="uiFlags.fetchingList"
-      :message="$t('CANNED_MGMT.LOADING')"
-    />
-
-    <BaseTable
-      v-else
-      :show-header-top-border="!props.embedded"
-      :headers="tableHeaders"
-      :items="filteredRecords"
-      :no-data-message="
-        !records.length
-          ? $t('CANNED_MGMT.LIST.404')
-          : searchQuery
-            ? $t('CANNED_MGMT.NO_RESULTS')
-            : ''
-      "
-    >
-      <template #header-0>
-        <button
-          class="flex items-center gap-2 p-0 cursor-pointer"
-          @click="toggleSort"
-        >
-          <span class="mb-0">
-            {{ tableHeaders[0] }}
-          </span>
-          <Icon
-            class="size-5 text-n-slate-11 flex-shrink-0"
-            :icon="
-              sortOrder === 'desc'
-                ? 'i-woot-sort-descending'
-                : 'i-woot-sort-ascending'
-            "
+        <footer v-if="filteredRecords.length > 0" class="shrink-0">
+          <PaginationFooter
+            compact
+            :current-page="currentPage"
+            :total-items="filteredRecords.length"
+            :items-per-page="ITEMS_PER_PAGE"
+            class="w-full"
+            @update:current-page="currentPage = $event"
           />
-        </button>
-      </template>
-      <template #header-1>
-        {{ tableHeaders[1] }}
-      </template>
-
-      <template #row="{ items }">
-        <BaseTableRow
-          v-for="cannedItem in items"
-          :key="cannedItem.short_code"
-          :item="cannedItem"
-        >
-          <template #default>
-            <BaseTableCell class="max-w-0">
-              <div class="flex flex-col gap-2 min-w-0">
-                <span class="text-heading-3 text-n-slate-12 truncate block">
-                  {{ cannedItem.short_code }}
-                </span>
-                <p class="text-body-main text-n-slate-11 line-clamp-5">
-                  {{ getPlainText(cannedItem.content) }}
-                </p>
-              </div>
-            </BaseTableCell>
-
-            <BaseTableCell align="end" class="w-24">
-              <div class="flex gap-3 justify-end flex-shrink-0">
-                <Button
-                  v-tooltip.top="$t('CANNED_MGMT.EDIT.BUTTON_TEXT')"
-                  icon="i-woot-edit-pen"
-                  slate
-                  sm
-                  @click="openEditPopup(cannedItem)"
-                />
-                <Button
-                  v-tooltip.top="$t('CANNED_MGMT.DELETE.BUTTON_TEXT')"
-                  icon="i-woot-bin"
-                  slate
-                  sm
-                  class="hover:enabled:text-n-ruby-11 hover:enabled:bg-n-ruby-2"
-                  :is-loading="loading[cannedItem.id]"
-                  @click="openDeletePopup(cannedItem)"
-                />
-              </div>
-            </BaseTableCell>
-          </template>
-        </BaseTableRow>
-      </template>
-    </BaseTable>
+        </footer>
+      </div>
+    </div>
 
     <woot-modal v-model:show="showAddPopup" @close="hideAddPopup">
       <AddCanned :on-close="hideAddPopup" />

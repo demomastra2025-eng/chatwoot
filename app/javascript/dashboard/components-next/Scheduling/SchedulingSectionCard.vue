@@ -18,11 +18,7 @@ const props = defineProps({
 <template>
   <section
     class="flex flex-col divide-y divide-n-weak overflow-hidden rounded-xl bg-n-solid-2"
-    :class="
-      props.borderless
-        ? ''
-        : 'outline outline-1 -outline-offset-1 outline-n-container'
-    "
+    :class="props.borderless ? '' : 'border border-n-weak'"
   >
     <header
       v-if="title || description || $slots.headerActions"

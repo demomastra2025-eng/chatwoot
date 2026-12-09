@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import CrmReportsAPI from 'dashboard/api/crm/reports';
@@ -17,6 +17,10 @@ import CRMActivityReports from './components/CRMActivityReports.vue';
 import ReportFilters from './components/ReportFilters.vue';
 import ReportHeader from './components/ReportHeader.vue';
 import ReportMetricCard from './components/ReportMetricCard.vue';
+import {
+  observeThemeChange,
+  resolveCssRgbToken,
+} from './helpers/chartThemeColors';
 
 const { t, locale } = useI18n();
 
@@ -30,16 +34,49 @@ const isExportMenuOpen = ref(false);
 const isLoading = ref(false);
 const activeSection = ref('overview');
 
-const palette = [
-  '#2563EB',
-  '#10B981',
-  '#F97316',
-  '#7C3AED',
-  '#06B6D4',
-  '#E11D48',
-  '#84CC16',
-  '#F59E0B',
+const PALETTE_TOKENS = [
+  '--blue-9',
+  '--teal-9',
+  '--amber-9',
+  '--iris-9',
+  '--blue-11',
+  '--ruby-9',
+  '--teal-11',
+  '--amber-11',
 ];
+
+const themeRevision = ref(0);
+let stopObservingTheme = null;
+
+onMounted(() => {
+  stopObservingTheme = observeThemeChange(() => {
+    themeRevision.value += 1;
+  });
+});
+
+onBeforeUnmount(() => {
+  stopObservingTheme?.();
+  stopObservingTheme = null;
+});
+
+const resolveThemeChartColor = (tokenName, alpha) =>
+  themeRevision.value >= 0
+    ? resolveCssRgbToken(tokenName, alpha)
+    : resolveCssRgbToken(tokenName, alpha);
+
+const palette = computed(() =>
+  PALETTE_TOKENS.map(token => resolveThemeChartColor(token))
+);
+
+const chartColors = computed(() => ({
+  blue: resolveThemeChartColor('--blue-9'),
+  blueArea: resolveThemeChartColor('--blue-9', 0.12),
+  teal: resolveThemeChartColor('--teal-9'),
+  tealArea: resolveThemeChartColor('--teal-9', 0.12),
+  ruby: resolveThemeChartColor('--ruby-9'),
+  iris: resolveThemeChartColor('--iris-9'),
+  surfaceBorder: resolveThemeChartColor('--solid-2'),
+}));
 
 const localeCode = computed(
   () => locale.value?.replace(/_/g, '-') || undefined
@@ -259,7 +296,7 @@ const stageRows = computed(() =>
     ...stage,
     amountLabel: formatMoney(stage.amountMinor),
     amountWidth: widthPercent(stage.amountMinor, maxStageAmount.value),
-    color: stage.stageColor || palette[index % palette.length],
+    color: stage.stageColor || palette.value[index % palette.value.length],
     countLabel: formatNumber(stage.dealCount),
     countWidth: widthPercent(stage.dealCount, maxStageCount.value),
     label: stageLabel(stage),
@@ -269,7 +306,7 @@ const stageRows = computed(() =>
 const sourceRows = computed(() =>
   sourcePerformance.value.map((source, index) => ({
     ...source,
-    color: palette[index % palette.length],
+    color: palette.value[index % palette.value.length],
     label: sourceLabel(source.source),
     share: percentage(source.dealCount, totalSourceDeals.value),
     shareWidth: widthPercent(source.dealCount, totalSourceDeals.value),
@@ -400,7 +437,8 @@ const stageAmountCollection = computed(() => ({
   datasets: [
     {
       backgroundColor: stageDistribution.value.map(
-        (stage, index) => stage.stageColor || palette[index % palette.length]
+        (stage, index) =>
+          stage.stageColor || palette.value[index % palette.value.length]
       ),
       borderRadius: 8,
       data: stageDistribution.value.map(stage =>
@@ -415,16 +453,16 @@ const forecastCollection = computed(() => ({
   labels: forecastByPeriod.value.map(item => formatPeriod(item.period)),
   datasets: [
     {
-      backgroundColor: 'rgba(37, 99, 235, 0.12)',
-      borderColor: '#2563EB',
+      backgroundColor: chartColors.value.blueArea,
+      borderColor: chartColors.value.blue,
       data: forecastByPeriod.value.map(item => minorToMajor(item.amountMinor)),
       fill: true,
       label: t('CRM_DEAL_REPORTS.CHARTS.FORECAST_AMOUNT.DATASET'),
       tension: 0.35,
     },
     {
-      backgroundColor: 'rgba(16, 185, 129, 0.1)',
-      borderColor: '#10B981',
+      backgroundColor: chartColors.value.tealArea,
+      borderColor: chartColors.value.teal,
       data: forecastByPeriod.value.map(item =>
         minorToMajor(item.weightedAmountMinor)
       ),
@@ -449,13 +487,13 @@ const wonLostCollection = computed(() => {
     labels: wonLostPeriods.value.map(formatPeriod),
     datasets: [
       {
-        backgroundColor: '#16A34A',
+        backgroundColor: chartColors.value.teal,
         borderRadius: 8,
         data: wonLostPeriods.value.map(period => valueFor(period, 'won')),
         label: t('CRM_DEAL_REPORTS.CHARTS.WON_LOST.WON'),
       },
       {
-        backgroundColor: '#DC2626',
+        backgroundColor: chartColors.value.ruby,
         borderRadius: 8,
         data: wonLostPeriods.value.map(period => valueFor(period, 'lost')),
         label: t('CRM_DEAL_REPORTS.CHARTS.WON_LOST.LOST'),
@@ -469,7 +507,7 @@ const sourceDoughnutCollection = computed(() => ({
   datasets: [
     {
       backgroundColor: sourceRows.value.map(source => source.color),
-      borderColor: '#FFFFFF',
+      borderColor: chartColors.value.surfaceBorder,
       borderWidth: 2,
       data: sourceRows.value.map(source => source.dealCount),
       hoverOffset: 8,
@@ -482,19 +520,19 @@ const sourceOutcomeCollection = computed(() => ({
   labels: sourceRows.value.map(source => source.label),
   datasets: [
     {
-      backgroundColor: '#2563EB',
+      backgroundColor: chartColors.value.blue,
       borderRadius: 8,
       data: sourceRows.value.map(item => item.openCount),
       label: t('CRM_DEAL_REPORTS.CHARTS.SOURCE.OPEN'),
     },
     {
-      backgroundColor: '#16A34A',
+      backgroundColor: chartColors.value.teal,
       borderRadius: 8,
       data: sourceRows.value.map(item => item.wonCount),
       label: t('CRM_DEAL_REPORTS.CHARTS.SOURCE.WON'),
     },
     {
-      backgroundColor: '#DC2626',
+      backgroundColor: chartColors.value.ruby,
       borderRadius: 8,
       data: sourceRows.value.map(item => item.lostCount),
       label: t('CRM_DEAL_REPORTS.CHARTS.SOURCE.LOST'),
@@ -506,7 +544,7 @@ const ownerCollection = computed(() => ({
   labels: ownerRows.value.map(owner => owner.label),
   datasets: [
     {
-      backgroundColor: '#7C3AED',
+      backgroundColor: chartColors.value.iris,
       borderRadius: 8,
       data: ownerRows.value.map(owner => minorToMajor(owner.amountMinor)),
       label: t('CRM_DEAL_REPORTS.CHARTS.OWNER_AMOUNT.DATASET'),
@@ -840,7 +878,7 @@ const onFilterChange = payload => {
         :key="section.key"
         :aria-pressed="activeSection === section.key"
         type="button"
-        class="inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition hover:bg-n-surface-2"
+        class="inline-flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition hover:bg-n-alpha-2"
         :class="
           activeSection === section.key
             ? 'bg-n-surface-2 text-n-slate-12'
@@ -1054,7 +1092,7 @@ const onFilterChange = payload => {
             </div>
 
             <section
-              class="min-w-0 rounded-xl bg-n-solid-2 shadow outline outline-1 outline-n-container"
+              class="min-w-0 overflow-hidden rounded-xl border border-n-weak bg-n-solid-2"
             >
               <div
                 class="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-start lg:justify-between"
@@ -1135,11 +1173,15 @@ const onFilterChange = payload => {
                 v-if="managerRows.length"
                 class="overflow-x-auto rounded-b-xl border-t border-n-weak"
               >
-                <table class="w-full min-w-[108rem] text-left text-sm">
-                  <thead class="bg-n-background text-xs text-n-slate-10">
-                    <tr>
+                <table
+                  class="w-full min-w-[108rem] border-collapse text-left text-sm"
+                >
+                  <thead
+                    class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+                  >
+                    <tr class="h-9">
                       <th
-                        class="sticky left-0 z-10 bg-n-background px-5 py-3 font-medium"
+                        class="sticky left-0 z-10 h-9 whitespace-nowrap bg-n-solid-2 px-5 py-0 font-medium"
                       >
                         {{
                           $t(
@@ -1150,25 +1192,29 @@ const onFilterChange = payload => {
                       <th
                         v-for="column in effectivenessNumberColumns"
                         :key="column.key"
-                        class="px-3 py-3 text-right font-medium"
+                        class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
                       >
                         {{ column.label }}
                       </th>
                       <th
                         v-for="column in effectivenessPercentColumns"
                         :key="column.key"
-                        class="px-3 py-3 text-right font-medium"
+                        class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
                       >
                         {{ column.label }}
                       </th>
-                      <th class="px-3 py-3 text-right font-medium">
+                      <th
+                        class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                      >
                         {{
                           $t(
                             'CRM_DEAL_REPORTS.MANAGER_EFFECTIVENESS.COLUMNS.DEAL_AMOUNT'
                           )
                         }}
                       </th>
-                      <th class="px-3 py-3 text-right font-medium">
+                      <th
+                        class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium"
+                      >
                         {{
                           $t(
                             'CRM_DEAL_REPORTS.MANAGER_EFFECTIVENESS.COLUMNS.WON_AMOUNT'
@@ -1181,7 +1227,7 @@ const onFilterChange = payload => {
                     <tr
                       v-for="row in managerRows"
                       :key="row.ownerId || 'unassigned'"
-                      class="bg-n-solid-2 align-top text-n-slate-11"
+                      class="h-11 bg-n-solid-2 align-middle text-n-slate-11 transition-colors hover:bg-n-alpha-1"
                     >
                       <td class="sticky left-0 z-10 bg-n-solid-2 px-5 py-3">
                         <div class="flex flex-col">
@@ -1226,7 +1272,7 @@ const onFilterChange = payload => {
                     </tr>
                   </tbody>
                   <tfoot
-                    class="border-t border-n-container bg-n-background font-semibold text-n-slate-12"
+                    class="border-t border-n-weak bg-n-alpha-1 font-semibold text-n-slate-12"
                   >
                     <tr>
                       <td class="sticky left-0 z-10 bg-n-background px-5 py-3">
@@ -1544,7 +1590,7 @@ const onFilterChange = payload => {
                   </div>
                   <div class="mt-3 h-2 rounded-full bg-n-slate-4">
                     <div
-                      class="h-2 rounded-full bg-n-purple-9"
+                      class="h-2 rounded-full bg-n-iris-9"
                       :style="{ width: `${owner.amountWidth}%` }"
                     />
                   </div>
@@ -1577,7 +1623,7 @@ const onFilterChange = payload => {
                   </div>
                   <div class="mt-3 h-2 rounded-full bg-n-slate-4">
                     <div
-                      class="h-2 rounded-full bg-n-orange-9"
+                      class="h-2 rounded-full bg-n-amber-9"
                       :style="{ width: `${bucket.width}%` }"
                     />
                   </div>

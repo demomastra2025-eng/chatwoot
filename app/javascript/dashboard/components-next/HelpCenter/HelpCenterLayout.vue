@@ -58,54 +58,68 @@ const togglePortalSwitcher = () => {
 </script>
 
 <template>
-  <section class="flex flex-col w-full h-full overflow-hidden bg-n-surface-1">
-    <header class="sticky top-0 z-10 px-6 pb-3">
-      <div class="w-full max-w-5xl mx-auto">
+  <section class="flex h-full w-full flex-col overflow-hidden bg-n-surface-1">
+    <header
+      class="sticky top-0 z-20 shrink-0 border-b border-n-weak bg-n-surface-1 px-6"
+    >
+      <div class="w-full">
         <div
           v-if="showHeaderTitle"
-          class="flex items-center justify-start h-20 gap-2"
+          class="flex min-h-14 w-full flex-wrap items-center justify-between gap-2 py-2"
         >
-          <span
-            v-if="activePortalName"
-            class="text-xl font-medium text-n-slate-12"
-          >
-            {{ activePortalName }}
-          </span>
-          <div v-if="activePortalName" class="relative group">
-            <OnClickOutside @trigger="showPortalSwitcher = false">
-              <Button
-                icon="i-lucide-chevron-down"
-                variant="ghost"
-                color="slate"
-                size="xs"
-                class="rounded-md group-hover:bg-n-slate-3 hover:bg-n-slate-3"
-                @click="togglePortalSwitcher"
-              />
+          <div class="flex min-w-0 items-center gap-2">
+            <h1
+              v-if="activePortalName"
+              class="m-0 truncate text-heading-1 text-n-slate-12"
+            >
+              {{ activePortalName }}
+            </h1>
+            <div v-if="activePortalName" class="relative group">
+              <OnClickOutside @trigger="showPortalSwitcher = false">
+                <Button
+                  icon="i-lucide-chevron-down"
+                  variant="ghost"
+                  color="slate"
+                  size="xs"
+                  class="rounded-md group-hover:bg-n-slate-3 hover:bg-n-slate-3"
+                  @click="togglePortalSwitcher"
+                />
 
-              <PortalSwitcher
-                v-if="showPortalSwitcher"
-                class="absolute ltr:left-0 rtl:right-0 top-9"
-                @close="showPortalSwitcher = false"
-                @create-portal="createPortalDialogRef.dialogRef.open()"
-              />
-            </OnClickOutside>
-            <CreatePortalDialog ref="createPortalDialogRef" />
+                <PortalSwitcher
+                  v-if="showPortalSwitcher"
+                  class="absolute ltr:left-0 rtl:right-0 top-9"
+                  @close="showPortalSwitcher = false"
+                  @create-portal="createPortalDialogRef.dialogRef.open()"
+                />
+              </OnClickOutside>
+              <CreatePortalDialog ref="createPortalDialogRef" />
+            </div>
           </div>
         </div>
-        <slot name="header-actions" />
+        <div
+          v-if="$slots['header-actions']"
+          :class="
+            showHeaderTitle
+              ? 'w-full pb-3'
+              : 'flex min-h-14 w-full items-center py-2 [&>*]:w-full'
+          "
+        >
+          <slot name="header-actions" />
+        </div>
       </div>
     </header>
-    <main class="flex-1 px-6 overflow-y-auto">
-      <div class="w-full max-w-5xl mx-auto py-3">
+    <main class="flex-1 overflow-y-auto px-6">
+      <div class="w-full py-4">
         <slot name="content" />
       </div>
     </main>
-    <footer v-if="showPaginationFooter" class="sticky bottom-0 z-10">
+    <footer v-if="showPaginationFooter" class="sticky bottom-0 z-10 shrink-0">
       <PaginationFooter
+        compact
         :current-page="currentPage"
         :total-items="totalItems"
         :items-per-page="itemsPerPage"
-        class="max-w-[67rem]"
+        class="w-full"
         @update:current-page="updateCurrentPage"
       />
     </footer>

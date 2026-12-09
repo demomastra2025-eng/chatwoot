@@ -1,6 +1,7 @@
 <script setup>
+import Button from 'dashboard/components-next/button/Button.vue';
 import { onMounted, computed, ref, toRefs } from 'vue';
-import { useTimeoutFn } from '@vueuse/core';
+import { useMessageHighlight } from 'dashboard/composables/useMessageHighlight';
 import { provideMessageContext } from './provider.js';
 import { useTrack } from 'dashboard/composables';
 import { useMapGetter } from 'dashboard/composables/store';
@@ -35,6 +36,7 @@ import {
   isCaptainAssistantSender,
 } from './helpers/captainSender';
 import { isAttachmentConfirmedPurged } from 'dashboard/composables/useAttachmentAvailability';
+import { isDownloadableAttachment } from './helpers/downloadableAttachment';
 
 import AgentMessageFeedback from 'dashboard/components-next/captain/agent/AgentMessageFeedback.vue';
 import Avatar from 'next/avatar/Avatar.vue';
@@ -47,7 +49,9 @@ import FileBubble from './bubbles/File.vue';
 import AudioBubble from './bubbles/Audio.vue';
 import VideoBubble from './bubbles/Video.vue';
 import EmbedBubble from './bubbles/Embed.vue';
+import InstagramReelBubble from './bubbles/InstagramReel.vue';
 import InstagramStoryBubble from './bubbles/InstagramStory.vue';
+import { shouldRenderInstagramEmbed } from './helpers/instagramReelHelper';
 import EmailBubble from './bubbles/Email/Index.vue';
 import UnsupportedBubble from './bubbles/Unsupported.vue';
 import ContactBubble from './bubbles/Contact.vue';
@@ -58,6 +62,7 @@ import FormBubble from './bubbles/Form.vue';
 import VoiceCallBubble from './bubbles/VoiceCall.vue';
 
 import MessageError from './MessageError.vue';
+
 import ContextMenu from 'dashboard/modules/conversations/components/MessageContextMenu.vue';
 import { useBranding } from 'shared/composables/useBranding';
 
@@ -144,6 +149,7 @@ const props = defineProps({
   inboxSupportsReplyTo: { type: Object, default: () => ({}) },
   inReplyTo: { type: Object, default: null }, // eslint-disable-line vue/no-unused-properties
   isEmailInbox: { type: Boolean, default: false },
+  isLastMessage: { type: Boolean, default: false }, // eslint-disable-line vue/no-unused-properties
   private: { type: Boolean, default: false },
   additionalAttributes: { type: Object, default: () => ({}) }, // eslint-disable-line vue/no-unused-properties
   sender: { type: Object, default: null },
@@ -155,7 +161,11 @@ const props = defineProps({
 const emit = defineEmits(['retry']);
 
 const contextMenuPosition = ref({});
-const showBackgroundHighlight = ref(false);
+const {
+  isHighlighted: showBackgroundHighlight,
+  highlightedMessageId,
+  triggerMessageHighlight,
+} = useMessageHighlight(computed(() => props.id));
 const showContextMenu = ref(false);
 const { t } = useI18n();
 const route = useRoute();
@@ -215,10 +225,14 @@ const externalEchoPlatformName = computed(() => {
  * Computes the message variant based on props
  * @type {import('vue').ComputedRef<'user'|'agent'|'activity'|'private'|'bot'|'template'>}
  */
+const isEmailMessage = computed(
+  () => props.isEmailInbox || Boolean(props.contentAttributes?.email)
+);
+
 const variant = computed(() => {
   if (props.private) return MESSAGE_VARIANTS.PRIVATE;
 
-  if (props.isEmailInbox) {
+  if (isEmailMessage.value) {
     const emailInboxTypes = [MESSAGE_TYPES.INCOMING, MESSAGE_TYPES.OUTGOING];
     if (emailInboxTypes.includes(props.messageType)) {
       return MESSAGE_VARIANTS.EMAIL;
@@ -385,7 +399,7 @@ const isVoiceNote = computed(() => {
 });
 
 const componentToRender = computed(() => {
-  if (props.isEmailInbox && !props.private) {
+  if (isEmailMessage.value && !props.private) {
     const emailInboxTypes = [MESSAGE_TYPES.INCOMING, MESSAGE_TYPES.OUTGOING];
     if (emailInboxTypes.includes(props.messageType)) return EmailBubble;
   }
@@ -414,6 +428,26 @@ const componentToRender = computed(() => {
 
   if (props.contentAttributes.type === 'dyte') {
     return DyteBubble;
+  }
+
+  const isSingleAttachment =
+    Array.isArray(props.attachments) && props.attachments.length === 1;
+  const singleAttachment = isSingleAttachment ? props.attachments[0] : null;
+  const isSingleAttachmentPurged =
+    singleAttachment &&
+    (singleAttachment.filePurged === true ||
+      singleAttachment.file_purged === true ||
+      isAttachmentConfirmedPurged(singleAttachment, {
+        accountId: route.params.accountId,
+        conversationId: props.conversationId,
+      }));
+
+  if (
+    singleAttachment &&
+    !isSingleAttachmentPurged &&
+    shouldRenderInstagramEmbed(singleAttachment)
+  ) {
+    return InstagramReelBubble;
   }
 
   const instagramSharedTypes = [
@@ -490,6 +524,7 @@ const payloadForContextMenu = computed(() => {
     content: props.content,
     conversation_id: props.conversationId,
     currentUserId: props.currentUserId,
+    attachments: props.attachments,
   };
 });
 
@@ -497,7 +532,22 @@ const contextMenuEnabledOptions = computed(() => {
   const hasText = !!props.content;
   const hasAttachments = !!(props.attachments && props.attachments.length > 0);
   const hasContent = hasText || hasAttachments;
-  const firstAttachmentType = props.attachments?.[0]?.fileType;
+  const firstAttachment = props.attachments?.[0];
+  const firstAttachmentType =
+    firstAttachment?.fileType ?? firstAttachment?.file_type;
+  const isFirstAttachmentPurged = Boolean(
+    firstAttachment &&
+      (firstAttachment.filePurged === true ||
+        firstAttachment.file_purged === true ||
+        isAttachmentConfirmedPurged(firstAttachment, {
+          accountId: route.params.accountId,
+          conversationId: props.conversationId,
+        }))
+  );
+  const hasDownloadableAttachment =
+    props.attachments?.length === 1 &&
+    !isFirstAttachmentPurged &&
+    isDownloadableAttachment(firstAttachment);
   const createdAt =
     Number(props.createdAt) > 1000000000000
       ? Math.floor(Number(props.createdAt) / 1000)
@@ -544,6 +594,10 @@ const contextMenuEnabledOptions = computed(() => {
       !isMessageDeleted.value &&
       isEditableAttachment,
     copy: hasText,
+    download:
+      !isFailedOrProcessing &&
+      !isMessageDeleted.value &&
+      hasDownloadableAttachment,
     delete:
       !isFailedOrProcessing &&
       !isMessageDeleted.value &&
@@ -553,7 +607,7 @@ const contextMenuEnabledOptions = computed(() => {
     translate: !isFailedOrProcessing && !isMessageDeleted.value && hasText,
     replyTo:
       !props.private &&
-      props.inboxSupportsReplyTo.outgoing &&
+      (isEmailMessage.value || props.inboxSupportsReplyTo.outgoing) &&
       !isFailedOrProcessing,
     react:
       canReactOnChannel &&
@@ -595,9 +649,11 @@ const shouldRenderMessage = computed(() => {
 });
 
 function openContextMenu(e) {
+  const isLinkTarget =
+    e.target?.tagName?.toLowerCase() === 'a' ||
+    Boolean(e.target?.closest?.('a'));
   const shouldSkipContextMenu =
-    e.target?.classList.contains('skip-context-menu') ||
-    ['a', 'img'].includes(e.target?.tagName.toLowerCase());
+    e.target?.classList?.contains('skip-context-menu') || isLinkTarget;
   if (shouldSkipContextMenu || getSelection().toString()) {
     return;
   }
@@ -737,11 +793,9 @@ const setupHighlightTimer = () => {
     return;
   }
 
-  showBackgroundHighlight.value = true;
-  const HIGHLIGHT_TIMER = 1000;
-  useTimeoutFn(() => {
-    showBackgroundHighlight.value = false;
-  }, HIGHLIGHT_TIMER);
+  if (highlightedMessageId.value !== String(props.id)) {
+    triggerMessageHighlight(props.id);
+  }
 };
 
 onMounted(setupHighlightTimer);
@@ -765,11 +819,12 @@ provideMessageContext({
     :id="`message${props.id}`"
     class="flex w-full mb-2 message-bubble-container"
     :data-message-id="props.id"
+    :data-highlighted="showBackgroundHighlight ? 'true' : undefined"
     :class="[
       flexOrientationClass,
       {
         'group-with-next': shouldGroupWithNext,
-        'bg-n-alpha-1': showBackgroundHighlight,
+        'message-jump-highlighted': showBackgroundHighlight,
       },
     ]"
   >
@@ -825,7 +880,25 @@ provideMessageContext({
         >
           <span class="i-lucide-smile-plus size-3.5 skip-context-menu" />
         </button>
-        <Component :is="componentToRender" />
+        <Component :is="componentToRender">
+          <template #actions>
+            <Button
+              v-if="isEmailMessage && contextMenuEnabledOptions.replyTo"
+              type="button"
+              variant="ghost"
+              color="slate"
+              size="sm"
+              icon="i-lucide-reply"
+              :label="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.REPLY')"
+              :aria-label="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.REPLY')"
+              :title="$t('CONVERSATION.REPLYBOX.EMAIL_HEAD.REPLY')"
+              class="shrink-0"
+              data-testid="email-reply-trigger"
+              @click.stop="handleReplyTo"
+            />
+          </template>
+        </Component>
+
         <button
           v-if="
             contextMenuEnabledOptions.react &&
@@ -881,6 +954,41 @@ provideMessageContext({
 
   .right-bubble {
     @apply ltr:rounded-tr-sm rtl:rounded-tl-sm;
+  }
+}
+
+@keyframes message-bubble-jump-contour {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.message-jump-highlighted {
+  .message-bubble-card,
+  [data-bubble-name] {
+    position: relative;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      @apply ring-2 ring-n-brand/45;
+      animation: message-bubble-jump-contour 2.3s ease-out forwards;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-jump-highlighted {
+    .message-bubble-card::after,
+    [data-bubble-name]::after {
+      animation: none;
+    }
   }
 }
 </style>

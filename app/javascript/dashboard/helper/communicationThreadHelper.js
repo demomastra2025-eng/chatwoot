@@ -146,7 +146,17 @@ const isCommunicationMessageActionable = channel =>
     channel?.can_reply || channel?.can_send_text || channel?.requires_template
   );
 
+export const isLinkedCommunicationChannel = channel =>
+  channel?.conversation_id !== undefined && channel?.conversation_id !== null;
+
 export const isCommunicationChannelReplyable = channel => {
+  if (
+    channel?.reauthorization_required === true ||
+    channel?.disabled_reason === 'reauthorization_required'
+  ) {
+    return false;
+  }
+
   const canCall =
     (isCommunicationVoiceChannel(channel) ||
       isCommunicationMessengerCallAvailable(channel) ||
@@ -159,6 +169,38 @@ export const isCommunicationChannelReplyable = channel => {
       channel?.requires_template ||
       canCall
   );
+};
+
+// Keep every replyable channel plus every existing linked conversation inbox
+// (even when its reply window is currently closed) so the switcher never drops
+// the thread's own channel. Older closed duplicates in an inbox that already
+// has a replyable linked conversation stay collapsed into that inbox.
+const filterSelectableCommunicationChannels = channels => {
+  const replyableLinkedInboxIds = new Set(
+    channels
+      .filter(
+        channel =>
+          isLinkedCommunicationChannel(channel) &&
+          isCommunicationChannelReplyable(channel) &&
+          channel?.inbox_id
+      )
+      .map(channel => String(channel.inbox_id))
+  );
+  const keptRestrictedLinkedInboxIds = new Set();
+
+  return channels.filter(channel => {
+    if (isCommunicationChannelReplyable(channel)) return true;
+    if (!isLinkedCommunicationChannel(channel)) return false;
+
+    const inboxKey = channel?.inbox_id ? String(channel.inbox_id) : null;
+    if (inboxKey) {
+      if (replyableLinkedInboxIds.has(inboxKey)) return false;
+      if (keptRestrictedLinkedInboxIds.has(inboxKey)) return false;
+      keptRestrictedLinkedInboxIds.add(inboxKey);
+    }
+
+    return true;
+  });
 };
 
 const communicationChannelIdentity = channel => {
@@ -211,15 +253,20 @@ export const getUniqueCommunicationChannels = (channels = []) => {
   );
 };
 
-export const getCommunicationReplyChannels = (channels = []) => {
+export const getCommunicationReplyChannels = (
+  channels = [],
+  { includeRestricted = false } = {}
+) => {
   const sourceChannels = Array.isArray(channels) ? channels : [];
+  const select = includeRestricted
+    ? filterSelectableCommunicationChannels
+    : candidates => candidates.filter(isCommunicationChannelReplyable);
   if (sourceChannels.some(channel => channel?.communication_action)) {
-    return sourceChannels.filter(isCommunicationChannelReplyable);
+    return select(sourceChannels);
   }
 
-  return getUniqueCommunicationChannels(sourceChannels)
-    .filter(isCommunicationChannelReplyable)
-    .flatMap(channel => {
+  return select(getUniqueCommunicationChannels(sourceChannels)).flatMap(
+    channel => {
       if (isCommunicationVoiceChannel(channel)) return [channel];
       if (!isCommunicationMessengerCallAvailable(channel)) return [channel];
 
@@ -254,7 +301,8 @@ export const getCommunicationReplyChannels = (channels = []) => {
       }
 
       return actionChannels;
-    });
+    }
+  );
 };
 
 const normalizeChannelStatus = status => String(status || '').trim();
@@ -395,7 +443,7 @@ const channelForMessage = (channels, message) => {
 
 // The channel of the last activity of the person, whoever made it: a message of the person or of the staff. A private note is
 // not a conversation with the person and a call card is not a channel to write in, so neither one decides it.
-const getLatestActivityReplyableChannel = (channels, messages = []) => {
+const getLatestActivityChannel = (channels, messages = []) => {
   const latestMessage = [...messages]
     .filter(message => {
       if (message?.private || message?.content_type === 'voice_call') {
@@ -418,16 +466,29 @@ export const getPrimaryCommunicationChannel = channels => {
   return uniqueChannels.find(channel => channel.primary) || uniqueChannels[0];
 };
 
-export const getDefaultReplyChannel = (channels, messages = []) => {
+export const getDefaultReplyChannel = (
+  channels,
+  messages = [],
+  options = {}
+) => {
   const uniqueChannels = getUniqueCommunicationChannels(channels);
   if (!uniqueChannels.length) return null;
 
-  const replyChannels = getCommunicationReplyChannels(uniqueChannels);
-  const latestActivityChannel = getLatestActivityReplyableChannel(
+  const replyChannels = getCommunicationReplyChannels(uniqueChannels, options);
+  const latestActivityChannel = getLatestActivityChannel(
     replyChannels,
     messages
   );
   if (latestActivityChannel) return latestActivityChannel;
+
+  // Never silently auto-switch away from an existing thread conversation to an
+  // unrelated unlinked capability (e.g. Channel::Api with conversation_id: null).
+  if (options?.includeRestricted) {
+    const latestLinkedChannel = replyChannels.find(
+      isLinkedCommunicationChannel
+    );
+    if (latestLinkedChannel) return latestLinkedChannel;
+  }
 
   if (replyChannels.length) {
     return replyChannels[0];
@@ -529,12 +590,16 @@ const sameCommunicationInbox = (leftChannel, rightChannel) => {
   return String(leftChannel.inbox_id) === String(rightChannel.inbox_id);
 };
 
-export const getCommunicationReplyChannel = (chat, conversationId = null) => {
+export const getCommunicationReplyChannel = (
+  chat,
+  conversationId = null,
+  options = {}
+) => {
   const rawChannels = Array.isArray(chat?.channels) ? chat.channels : [];
   const channels = getUniqueCommunicationChannels(rawChannels);
   if (!channels.length) return null;
 
-  const replyChannels = getCommunicationReplyChannels(channels);
+  const replyChannels = getCommunicationReplyChannels(channels, options);
   const selectableChannels = replyChannels.length ? replyChannels : channels;
 
   if (conversationId) {
@@ -570,7 +635,7 @@ export const getCommunicationReplyChannel = (chat, conversationId = null) => {
     }
   }
 
-  return getDefaultReplyChannel(channels, chat?.messages || []);
+  return getDefaultReplyChannel(channels, chat?.messages || [], options);
 };
 
 const CHANNEL_LABELS = {
@@ -598,6 +663,98 @@ export const getCommunicationChannelLabel = channel => {
     channel.channel?.replace('Channel::', '') ||
     `#${channel.inbox_id}`
   );
+};
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RAW_NUMERIC_ID_PATTERN = /^\d{6,}$/;
+const TECHNICAL_JID_PATTERN =
+  /@(?:s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)$/i;
+const LONG_HEX_ID_PATTERN = /^[0-9a-f]{16,}$/i;
+const PREFIXED_TECHNICAL_ID_PATTERN =
+  /^(?:ig|fb|wa|tg|psid|igsid|scid|cid|uid|user|contact)[_-]?[0-9a-f]{6,}$/i;
+
+export const isTechnicalContactIdentity = value => {
+  const normalized = String(value || '').trim();
+  if (!normalized) return true;
+  if (UUID_PATTERN.test(normalized)) return true;
+  if (TECHNICAL_JID_PATTERN.test(normalized)) return true;
+  if (RAW_NUMERIC_ID_PATTERN.test(normalized)) return true;
+  if (LONG_HEX_ID_PATTERN.test(normalized)) return true;
+  if (PREFIXED_TECHNICAL_ID_PATTERN.test(normalized)) return true;
+  return false;
+};
+
+const normalizePhoneIdentity = value => {
+  const trimmed = String(value || '').trim();
+  if (!trimmed || isTechnicalContactIdentity(trimmed)) return '';
+  if (!/^\+\d[\d*\s()-]{5,}$/.test(trimmed)) return '';
+  return trimmed;
+};
+
+const normalizeUsernameIdentity = value => {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return '';
+  const withoutUrl = trimmed
+    .replace(
+      /^https?:\/\/(?:www\.)?(?:instagram\.com|t\.me|telegram\.me|x\.com|twitter\.com|tiktok\.com)\//i,
+      ''
+    )
+    .replace(/\/.*$/, '')
+    .replace(/^@+/, '')
+    .trim();
+  if (!withoutUrl || isTechnicalContactIdentity(withoutUrl)) return '';
+  if (/\s/.test(withoutUrl)) return '';
+  return `@${withoutUrl}`;
+};
+
+const normalizeEmailIdentity = value => {
+  const trimmed = String(value || '').trim();
+  if (!trimmed || isTechnicalContactIdentity(trimmed)) return '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return '';
+  return trimmed;
+};
+
+export const getPrimaryContactIdentity = ({
+  contact = {},
+  channels = [],
+  contactInbox = null,
+} = {}) => {
+  const channelProfiles = [
+    ...(Array.isArray(channels) ? channels : []),
+    ...(contactInbox ? [contactInbox] : []),
+  ].map(item => item?.channel_profile || item?.channelProfile || {});
+
+  const phone = [
+    contact?.phone_number,
+    ...channelProfiles.map(profile => profile.phone_number),
+    ...(Array.isArray(channels) ? channels.map(ch => ch?.source_id) : []),
+    contactInbox?.source_id,
+  ]
+    .map(normalizePhoneIdentity)
+    .find(Boolean);
+  if (phone) return phone;
+
+  const socialProfiles = contact?.additional_attributes?.social_profiles || {};
+  const socialKeys = ['instagram', 'telegram', 'twitter', 'tiktok', 'facebook'];
+  const username = [
+    ...socialKeys.map(key => socialProfiles[key]),
+    ...Object.entries(socialProfiles)
+      .filter(([key]) => !socialKeys.includes(key))
+      .map(([, val]) => val),
+    ...channelProfiles.map(profile => profile.username),
+  ]
+    .map(normalizeUsernameIdentity)
+    .find(Boolean);
+  if (username) return username;
+
+  const email = [
+    contact?.email,
+    ...channelProfiles.map(profile => profile.email),
+  ]
+    .map(normalizeEmailIdentity)
+    .find(Boolean);
+  return email || '';
 };
 
 export const getCommunicationContactIdentityLabel = channel => {
@@ -729,10 +886,18 @@ export const decoratePayloadWithCommunicationThread = (
 ) => {
   if (!isCommunicationThread(chat)) return payload;
 
-  const replyChannel = getCommunicationReplyChannel(
-    chat,
-    selectedChannelIdentifier || payload.channelKey || payload.conversationId
-  );
+  const selectedChannel =
+    selectedChannelIdentifier || payload.channelKey || payload.conversationId;
+  const ownedNoteChannel =
+    payload.private && payload.conversationId
+      ? chat.channels?.find(
+          channel =>
+            !isUnlinkedCommunicationChannel(channel) &&
+            String(channel.conversation_id) === String(payload.conversationId)
+        )
+      : null;
+  const replyChannel =
+    ownedNoteChannel || getCommunicationReplyChannel(chat, selectedChannel);
   if (!replyChannel) {
     // Without a channel the server refuses it in plain words; it must not fall through to a conversation endpoint.
     return isDraftDialog(chat)
@@ -871,4 +1036,14 @@ export const buildPersonDialogChat = personDialog => {
       sender: personDialog.contact || {},
     },
   };
+};
+
+export const isDelegatedChannelForChat = (channel, chat) => {
+  if (!channel?.target_contact_id) return false;
+  const chatContactId =
+    chat?.person_contact_id ||
+    chat?.contact_id ||
+    chat?.meta?.sender?.id ||
+    null;
+  return String(channel.target_contact_id) !== String(chatContactId || '');
 };

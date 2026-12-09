@@ -20,6 +20,7 @@ export default {
           component: Automation,
           meta: {
             featureFlag: FEATURE_FLAGS.AUTOMATIONS,
+            fullBleed: true,
             permissions: ['administrator'],
           },
         },

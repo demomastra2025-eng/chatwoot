@@ -1,12 +1,12 @@
 {
   "WHATSAPP_TEMPLATES": {
     "MODAL": {
-      "TITLE": "Шаблоны Whatsapp",
+      "TITLE": "Шаблоны WhatsApp",
       "SUBTITLE": "Выберите шаблон whatsapp, который вы хотите отправить",
       "TEMPLATE_SELECTED_SUBTITLE": "Настройка шаблона: {templateName}"
     },
     "PICKER": {
-      "SEARCH_PLACEHOLDER": "Найти шаблоны",
+      "SEARCH_PLACEHOLDER": "Поиск",
       "NO_TEMPLATES_FOUND": "Не найдено шаблонов для",
       "SELECT_LANGUAGE": "Выберите языковую версию шаблона перед продолжением.",
       "HEADER": "Заголовок",
@@ -27,6 +27,11 @@
         "LANGUAGE": "Язык",
         "TEMPLATE_BODY": "Тело шаблона",
         "CATEGORY": "Категория"
+      },
+      "CATEGORY_LABELS": {
+        "MARKETING": "Маркетинг",
+        "UTILITY": "Сервисный",
+        "AUTHENTICATION": "Авторизация"
       }
     },
     "PARSER": {
@@ -59,7 +64,7 @@
       "INSERT_ATTRIBUTE": "Вставить атрибут",
       "CHANGE_ATTRIBUTE": "Изменить атрибут",
       "CLEAR_ATTRIBUTE": "Очистить атрибут",
-      "FIELD_PICKER_SEARCH_PLACEHOLDER": "Найти атрибуты",
+      "FIELD_PICKER_SEARCH_PLACEHOLDER": "Поиск",
       "FIELD_PICKER_EMPTY": "Подходящие атрибуты не найдены",
       "FIELD_PICKER_LOADING": "Загружаем атрибуты...",
       "FIELD_PICKER_DEFAULT": "Атрибуты"
@@ -72,7 +77,7 @@
       "PARAMETERS_TITLE": "Параметры",
       "LAST_SYNC": "Последняя синхронизация: {timestamp}",
       "NOT_SYNCED_YET": "Синхронизация ещё не выполнялась",
-      "SEARCH_PLACEHOLDER": "Поиск: имя, статус, язык, текст",
+      "SEARCH_PLACEHOLDER": "Поиск",
       "EMPTY_TITLE": "Шаблонов пока нет",
       "EMPTY_DESCRIPTION": "Создайте первый шаблон или синхронизируйте библиотеку из WhatsApp.",
       "NO_RESULTS_TITLE": "По этому запросу шаблоны не найдены",
@@ -245,7 +250,35 @@
         "FLOW_BUTTON_TEXT_LENGTH": "Текст кнопки Flow {index} может содержать до 25 символов.",
         "FLOW_SINGLE_BUTTON": "В одном шаблоне допускается только одна кнопка Flow.",
         "FLOW_SCREEN_REQUIRED": "Для перехода кнопке Flow {index} нужен ID первого экрана."
-      }
+      },
+      "COLUMNS": {
+        "NAME": "Название",
+        "CATEGORY": "Категория",
+        "LANGUAGE": "Язык",
+        "STATUS": "Статус",
+        "PREVIEW": "Предпросмотр",
+        "ACTIONS": "Действия",
+        "IN_CONVERSATIONS": "В диалогах"
+      },
+      "DISPLAY_NAME": {
+        "LABEL": "Альтернативное название",
+        "PLACEHOLDER": "Например, Напоминание о записи",
+        "HINT": "Показывается в списке и в диалогах. В Meta всегда уходит системное имя.",
+        "SAVE": "Сохранить",
+        "SAVE_SUCCESS": "Альтернативное название сохранено.",
+        "SYSTEM_NAME": "Системное имя"
+      },
+      "EDIT_ACTION": "Редактировать",
+      "EDIT_TITLE": "Редактировать шаблон WhatsApp",
+      "EDIT_DESCRIPTION": "Изменения отправятся на повторную модерацию в Meta.",
+      "EDIT_SUBMIT": "Сохранить изменения",
+      "EDIT_SUCCESS": "Шаблон обновлён и отправлен на модерацию в Meta.",
+      "EDIT_APPROVED_NOTICE": "По правилам Meta одобренный шаблон можно редактировать не чаще 1 раза в 24 часа и до 10 раз за 30 дней. Категорию менять нельзя, после сохранения шаблон уйдёт на повторную модерацию.",
+      "EDIT_REJECTED_NOTICE": "После сохранения шаблон отправится на повторную модерацию в Meta.",
+      "EDIT_DISABLED_REVIEW": "Шаблон на модерации в Meta, редактирование пока недоступно.",
+      "EDIT_DISABLED_STATUS": "Редактирование недоступно для этого статуса шаблона в Meta.",
+      "EDIT_DISABLED_CSAT": "Системный шаблон CSAT нельзя редактировать в библиотеке.",
+      "EDIT_VARIANT_LABEL": "Вариант языка"
     }
   }
 }

@@ -73,6 +73,55 @@ describe('companies pinia store', () => {
     });
   });
 
+  it('switches active company context cleanly and ignores out-of-order responses', async () => {
+    let resolveA;
+    let resolveB;
+    const promiseA = new Promise(resolve => {
+      resolveA = resolve;
+    });
+    const promiseB = new Promise(resolve => {
+      resolveB = resolve;
+    });
+
+    CompanyAPI.listContacts.mockImplementation(id =>
+      id === 4 ? promiseA : promiseB
+    );
+
+    const store = useCompaniesStore();
+    store.setActiveCompanyContext(4);
+    const reqA = store.getCompanyContacts(4, 1);
+
+    store.setActiveCompanyContext(9);
+    expect(store.activeCompanyId).toBe(9);
+    expect(store.companyContacts).toEqual([]);
+    const reqB = store.getCompanyContacts(9, 1);
+    expect(store.uiFlags.fetchingContacts).toBe(true);
+
+    resolveA({
+      data: {
+        meta: { total_count: 1, page: 1 },
+        payload: [{ id: 1, name: 'Company 4 Contact', company_id: 4 }],
+      },
+    });
+    await reqA;
+
+    expect(store.activeCompanyId).toBe(9);
+    expect(store.companyContacts).toEqual([]);
+    expect(store.uiFlags.fetchingContacts).toBe(true);
+
+    resolveB({
+      data: {
+        meta: { total_count: 1, page: 1 },
+        payload: [{ id: 2, name: 'Company 9 Contact', company_id: 9 }],
+      },
+    });
+    await reqB;
+
+    expect(store.uiFlags.fetchingContacts).toBe(false);
+    expect(store.companyContacts).toHaveLength(1);
+    expect(store.companyContacts[0].name).toBe('Company 9 Contact');
+  });
+
   it('resets company detail state without clearing list loading flag', () => {
     const store = useCompaniesStore();
     store.activeCompanyId = 4;

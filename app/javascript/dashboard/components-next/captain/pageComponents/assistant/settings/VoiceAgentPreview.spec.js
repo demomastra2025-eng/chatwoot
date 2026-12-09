@@ -123,7 +123,7 @@ describe('VoiceAgentPreview', () => {
 
     expect(microphone().attributes('aria-pressed')).toBe('true');
     expect(microphone().classes()).toEqual(
-      expect.arrayContaining(['bg-n-ruby-9', 'text-white'])
+      expect.arrayContaining(['bg-n-ruby-9', 'text-n-brand-contrast'])
     );
     expect(microphone().attributes('aria-label')).toBe(
       'CAPTAIN.ASSISTANTS.FORM.VOICE_PREVIEW.MICROPHONE_MUTED'

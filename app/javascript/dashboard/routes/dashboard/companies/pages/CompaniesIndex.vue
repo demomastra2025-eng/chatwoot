@@ -7,11 +7,16 @@ import { useAlert } from 'dashboard/composables';
 import { debounce } from '@chatwoot/utils';
 import { useCompaniesStore } from 'dashboard/stores/companies';
 import CompaniesListLayout from 'dashboard/components-next/Companies/CompaniesListLayout.vue';
-import CompaniesCard from 'dashboard/components-next/Companies/CompaniesCard/CompaniesCard.vue';
+import CompaniesTable from 'dashboard/components-next/Companies/CompaniesTable.vue';
+import CompanyPreviewDrawer from 'dashboard/components-next/Companies/CompanyPreviewDrawer.vue';
 import CreateCompanyDialog from 'dashboard/components-next/Companies/CompanyForm/CreateCompanyDialog.vue';
+import ConfirmCompanyDeleteDialog from 'dashboard/components-next/Companies/CompanyDetail/ConfirmCompanyDeleteDialog.vue';
+import Button from 'dashboard/components-next/button/Button.vue';
+import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 
 const DEFAULT_SORT_FIELD = 'name';
 const DEBOUNCE_DELAY = 300;
+const COMPANIES_PER_PAGE = 25;
 
 const companiesStore = useCompaniesStore();
 
@@ -19,6 +24,11 @@ const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const createCompanyDialogRef = ref(null);
+const confirmDeleteDialogRef = ref(null);
+const companyPendingDelete = ref(null);
+const activeCompanyId = ref(null);
+const drawerReturnFocusElement = ref(null);
+const selectedCompanyIds = ref([]);
 
 const { updateUISettings, uiSettings } = useUISettings();
 
@@ -55,6 +65,69 @@ const activeSort = computed(() => sortState.activeSort);
 const activeOrdering = computed(() => sortState.activeOrdering);
 
 const isFetchingList = computed(() => uiFlags.value.fetchingList);
+const isDeletingCompany = computed(() => uiFlags.value.deletingItem);
+
+const activeCompany = computed(() => {
+  if (!activeCompanyId.value) return null;
+  return (
+    companies.value.find(
+      company => Number(company.id) === Number(activeCompanyId.value)
+    ) || null
+  );
+});
+
+const visibleCompanyIds = computed(() =>
+  companies.value.map(company => company.id)
+);
+
+const clearSelection = () => {
+  selectedCompanyIds.value = [];
+};
+
+const toggleSelectAll = shouldSelect => {
+  const current = new Set(selectedCompanyIds.value);
+  if (shouldSelect) {
+    visibleCompanyIds.value.forEach(id => current.add(id));
+  } else {
+    visibleCompanyIds.value.forEach(id => current.delete(id));
+  }
+  selectedCompanyIds.value = Array.from(current);
+};
+
+const toggleCompanySelection = ({ id, value }) => {
+  const isSelected = selectedCompanyIds.value.includes(id);
+  const shouldSelect = value ?? !isSelected;
+
+  if (shouldSelect && !isSelected) {
+    selectedCompanyIds.value = [...selectedCompanyIds.value, id];
+  } else if (!shouldSelect && isSelected) {
+    selectedCompanyIds.value = selectedCompanyIds.value.filter(
+      companyId => companyId !== id
+    );
+  }
+};
+
+const closeCompanyDrawer = () => {
+  activeCompanyId.value = null;
+};
+
+const handleSelectCompany = company => {
+  if (!company?.id) return;
+  const rowTrigger = document.querySelector(
+    `[data-company-row-trigger="${company.id}"]`
+  );
+  const activeElement = document.activeElement;
+  const fallbackTrigger =
+    activeElement instanceof HTMLElement &&
+    activeElement !== document.body &&
+    activeElement !== document.documentElement &&
+    !activeElement.closest('[data-test-id="ds-preview-drawer"]')
+      ? activeElement
+      : null;
+  drawerReturnFocusElement.value =
+    rowTrigger instanceof HTMLElement ? rowTrigger : fallbackTrigger;
+  activeCompanyId.value = company.id;
+};
 
 const buildSortAttr = () =>
   `${sortState.activeOrdering}${sortState.activeSort}`;
@@ -108,10 +181,13 @@ const fetchCompanies = async (page, search, sort) => {
 
 const onSearch = debounce(query => {
   searchValue.value = query;
+  clearSelection();
+  closeCompanyDrawer();
   fetchCompanies(1, query, sortParam.value);
 }, DEBOUNCE_DELAY);
 
 const onPageChange = page => {
+  closeCompanyDrawer();
   fetchCompanies(page, searchValue.value, sortParam.value);
 };
 
@@ -141,8 +217,52 @@ const createCompany = async company => {
   }
 };
 
+const openDeleteCompanyDialog = company => {
+  if (!company?.id) return;
+  companyPendingDelete.value = company;
+  confirmDeleteDialogRef.value?.dialogRef?.open?.();
+};
+
+const handleDeleteCompany = async () => {
+  const target = companyPendingDelete.value;
+  if (!target?.id) return;
+
+  try {
+    await companiesStore.delete(target.id);
+    if (Number(activeCompanyId.value) === Number(target.id)) {
+      closeCompanyDrawer();
+    }
+    selectedCompanyIds.value = selectedCompanyIds.value.filter(
+      id => Number(id) !== Number(target.id)
+    );
+    useAlert(t('COMPANIES.DETAIL.DELETE.MESSAGES.SUCCESS'));
+    confirmDeleteDialogRef.value?.dialogRef?.close?.();
+    companyPendingDelete.value = null;
+    const remainingCount = Math.max(0, Number(meta.value?.totalCount || 0) - 1);
+    const maxPage = Math.max(1, Math.ceil(remainingCount / COMPANIES_PER_PAGE));
+    const targetPage = Math.min(pageNumber.value, maxPage);
+    await fetchCompanies(targetPage, searchValue.value, sortParam.value);
+    if (
+      companies.value.length === 0 &&
+      Number(meta.value?.totalCount || 0) > 0 &&
+      targetPage > 1
+    ) {
+      const fallbackPage = Math.max(
+        1,
+        Math.ceil(Number(meta.value.totalCount) / COMPANIES_PER_PAGE)
+      );
+      if (fallbackPage < targetPage) {
+        await fetchCompanies(fallbackPage, searchValue.value, sortParam.value);
+      }
+    }
+  } catch {
+    useAlert(t('COMPANIES.DETAIL.DELETE.MESSAGES.ERROR'));
+  }
+};
+
 const handleSort = async ({ sort, order }) => {
   Object.assign(sortState, { activeSort: sort, activeOrdering: order });
+  closeCompanyDrawer();
 
   await updateUISettings({
     companies_sort_by: buildSortAttr(),
@@ -219,6 +339,15 @@ onMounted(async () => {
   companyUiActionQueriesReady.value = true;
 });
 
+watch(companies, list => {
+  if (
+    activeCompanyId.value &&
+    !list.some(company => Number(company.id) === Number(activeCompanyId.value))
+  ) {
+    closeCompanyDrawer();
+  }
+});
+
 watch(
   () => [
     route.query?.companyId,
@@ -245,39 +374,78 @@ watch(
     :total-items="Number(meta.totalCount || 0)"
     :active-sort="activeSort"
     :active-ordering="activeOrdering"
-    :is-fetching-list="isFetchingList"
     :show-pagination-footer="!!companies.length"
     @update:current-page="onPageChange"
     @update:sort="handleSort"
     @search="onSearch"
     @create="openCreateCompanyDialog"
   >
-    <div v-if="isFetchingList" class="flex items-center justify-center p-8">
-      <span class="text-n-slate-11 text-base">{{
-        t('COMPANIES.LOADING')
-      }}</span>
+    <template #toolbar>
+      <div
+        v-if="selectedCompanyIds.length"
+        data-test-id="companies-selection-bar"
+        class="flex shrink-0 items-center justify-between gap-3 border-b border-n-weak bg-n-blue-2/70 px-6 py-2"
+      >
+        <span class="text-heading-3 tabular-nums text-n-slate-12">
+          {{
+            t('COMPANIES.TABLE.SELECTED_COUNT', {
+              count: selectedCompanyIds.length,
+            })
+          }}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          color="slate"
+          :label="t('COMPANIES.TABLE.CLEAR_SELECTION')"
+          @click="clearSelection"
+        />
+      </div>
+    </template>
+
+    <div
+      v-if="isFetchingList && !companies.length"
+      class="flex items-center justify-center py-12 text-n-slate-11"
+    >
+      <Spinner />
     </div>
     <div
       v-else-if="companies.length === 0"
-      class="flex items-center justify-center p-8"
+      class="flex items-center justify-center py-12"
     >
-      <span class="text-n-slate-11 text-base">{{
+      <span class="text-body-main text-n-slate-11">{{
         t('COMPANIES.EMPTY_STATE.TITLE')
       }}</span>
     </div>
-    <div v-else class="flex flex-col gap-4">
-      <CompaniesCard
-        v-for="company in companies"
-        :id="company.id"
-        :key="company.id"
-        :name="company.name"
-        :domain="company.domain"
-        :contacts-count="company.contactsCount || 0"
-        :avatar-url="company.avatarUrl"
-        :last-activity-at="company.lastActivityAt"
-        @show-company="showCompany"
+    <CompaniesTable
+      v-else
+      :companies="companies"
+      :selected-company-ids="selectedCompanyIds"
+      :active-company-id="activeCompanyId"
+      :active-sort="activeSort"
+      :active-ordering="activeOrdering"
+      :is-loading="isFetchingList"
+      @toggle-company="toggleCompanySelection"
+      @toggle-all="toggleSelectAll"
+      @select-company="handleSelectCompany"
+      @sort="handleSort"
+    />
+
+    <template #drawer>
+      <CompanyPreviewDrawer
+        :company="activeCompany"
+        :return-focus-element="drawerReturnFocusElement"
+        @close="closeCompanyDrawer"
+        @open-profile="showCompany"
+        @delete-company="openDeleteCompanyDialog"
       />
-    </div>
+    </template>
   </CompaniesListLayout>
   <CreateCompanyDialog ref="createCompanyDialogRef" @create="createCompany" />
+  <ConfirmCompanyDeleteDialog
+    ref="confirmDeleteDialogRef"
+    :company="companyPendingDelete || {}"
+    :is-loading="isDeletingCompany"
+    @confirm="handleDeleteCompany"
+  />
 </template>

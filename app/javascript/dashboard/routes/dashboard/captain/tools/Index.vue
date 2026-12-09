@@ -20,6 +20,26 @@ import CaptainToolsAPI from 'dashboard/api/captain/tools';
 
 const store = useStore();
 const { t } = useI18n();
+const currentAccountId = useMapGetter('getCurrentAccountId');
+const isFeatureEnabledonAccount = useMapGetter(
+  'accounts/isFeatureEnabledonAccount'
+);
+const isCustomToolsEnabled = computed(() =>
+  Boolean(
+    isFeatureEnabledonAccount.value?.(
+      currentAccountId.value,
+      FEATURE_FLAGS.CAPTAIN_CUSTOM_TOOLS_ACCESS
+    )
+  )
+);
+const isMcpServersEnabled = computed(() =>
+  Boolean(
+    isFeatureEnabledonAccount.value?.(
+      currentAccountId.value,
+      FEATURE_FLAGS.CAPTAIN_MCP_SERVERS
+    )
+  )
+);
 
 const customToolFlags = useMapGetter('captainCustomTools/getUIFlags');
 const customTools = useMapGetter('captainCustomTools/getRecords');
@@ -49,7 +69,9 @@ const dialogType = ref('');
 const serverDialogType = ref('');
 
 const isFetching = computed(
-  () => customToolFlags.value.fetchingList || mcpServerFlags.value.fetchingList
+  () =>
+    (isCustomToolsEnabled.value && customToolFlags.value.fetchingList) ||
+    (isMcpServersEnabled.value && mcpServerFlags.value.fetchingList)
 );
 
 const activeDialogType = computed(() => dialogType.value || 'create');
@@ -142,15 +164,31 @@ const fetchCatalogTools = async () => {
 const onPageChange = page => fetchCustomTools(page);
 
 const openCreateDialog = () => {
+  if (!isCustomToolsEnabled.value) return;
   dialogType.value = 'create';
   selectedTool.value = null;
-  nextTick(() => createDialogRef.value.dialogRef.open());
+  nextTick(() => createDialogRef.value?.dialogRef?.open());
 };
 
 const openCreateMcpDialog = () => {
+  if (!isMcpServersEnabled.value) return;
   serverDialogType.value = 'create';
   selectedServer.value = null;
-  nextTick(() => createMcpDialogRef.value.dialogRef.open());
+  nextTick(() => createMcpDialogRef.value?.dialogRef?.open());
+};
+
+const headerButtonLabel = computed(() => {
+  if (isCustomToolsEnabled.value) return t('CAPTAIN.CUSTOM_TOOLS.ADD_NEW');
+  if (isMcpServersEnabled.value) return t('CAPTAIN.MCP_SERVERS.ADD_NEW');
+  return '';
+});
+
+const handleHeaderAction = () => {
+  if (isCustomToolsEnabled.value) {
+    openCreateDialog();
+  } else if (isMcpServersEnabled.value) {
+    openCreateMcpDialog();
+  }
 };
 
 const handleEdit = tool => {
@@ -267,60 +305,77 @@ const notifyOAuthRedirectStatus = () => {
 onMounted(() => {
   notifyOAuthRedirectStatus();
   fetchCatalogTools();
-  fetchCustomTools();
-  fetchMcpServers();
+  if (isCustomToolsEnabled.value) fetchCustomTools();
+  if (isMcpServersEnabled.value) fetchMcpServers();
 });
 </script>
 
 <template>
   <PageLayout
     :header-title="$t('CAPTAIN.CUSTOM_TOOLS.HEADER')"
-    :button-label="$t('CAPTAIN.CUSTOM_TOOLS.ADD_NEW')"
+    :button-label="headerButtonLabel"
     :button-policy="['administrator']"
-    :total-count="customToolsMeta.totalCount"
+    :total-count="isCustomToolsEnabled ? customToolsMeta.totalCount : 0"
     :current-page="customToolsMeta.page"
     :show-pagination-footer="
-      !customToolFlags.fetchingList && !!customTools.length
+      isCustomToolsEnabled &&
+      !customToolFlags.fetchingList &&
+      !!customTools.length
     "
     :is-fetching="isFetching"
-    :is-empty="!customTools.length && !mcpServers.length && !publicTools.length"
+    :is-empty="
+      (!isCustomToolsEnabled || !customTools.length) &&
+      (!isMcpServersEnabled || !mcpServers.length) &&
+      !publicTools.length
+    "
     :feature-flag="FEATURE_FLAGS.CAPTAIN_V2"
     :show-know-more="false"
     @update:current-page="onPageChange"
-    @click="openCreateDialog"
+    @click="handleHeaderAction"
   >
     <template #paywall>
       <CaptainPaywall />
     </template>
 
     <template #emptyState>
-      <CustomToolsPageEmptyState @click="openCreateDialog" />
+      <CustomToolsPageEmptyState
+        :show-custom-tools="isCustomToolsEnabled"
+        :show-mcp-servers="isMcpServersEnabled"
+        @click="openCreateDialog"
+        @add-mcp="openCreateMcpDialog"
+      />
     </template>
 
     <template #body>
       <div class="flex flex-col gap-6">
         <section class="grid gap-3 md:grid-cols-2">
-          <div class="rounded-2xl border border-n-weak bg-n-solid-1 p-4">
+          <div
+            v-if="isCustomToolsEnabled"
+            class="rounded-xl border border-n-weak bg-n-solid-1 p-4"
+          >
             <p
               class="text-xs font-medium uppercase tracking-[0.08em] text-n-slate-10"
             >
               {{ $t('CAPTAIN.CUSTOM_TOOLS.CATEGORIES.CUSTOM') }}
             </p>
-            <p class="mt-2 text-2xl font-semibold text-n-slate-12">
+            <p class="mt-2 text-2xl font-semibold tabular-nums text-n-slate-12">
               {{ customTools.length }}
             </p>
             <p class="mt-1 text-sm text-n-slate-11">
               {{ $t('CAPTAIN.CUSTOM_TOOLS.CATEGORIES.CUSTOM_DESCRIPTION') }}
             </p>
           </div>
-          <div class="rounded-2xl border border-n-weak bg-n-solid-1 p-4">
+          <div class="rounded-xl border border-n-weak bg-n-solid-1 p-4">
             <p
               class="text-xs font-medium uppercase tracking-[0.08em] text-n-slate-10"
             >
               {{ $t('CAPTAIN.CUSTOM_TOOLS.CATEGORIES.PUBLIC') }}
             </p>
-            <p class="mt-2 text-2xl font-semibold text-n-slate-12">
-              {{ publicTools.length + mcpServers.length }}
+            <p class="mt-2 text-2xl font-semibold tabular-nums text-n-slate-12">
+              {{
+                publicTools.length +
+                (isMcpServersEnabled ? mcpServers.length : 0)
+              }}
             </p>
             <p class="mt-1 text-sm text-n-slate-11">
               {{ $t('CAPTAIN.CUSTOM_TOOLS.CATEGORIES.PUBLIC_DESCRIPTION') }}
@@ -358,7 +413,7 @@ onMounted(() => {
           </div>
         </section>
 
-        <section class="flex flex-col gap-3">
+        <section v-if="isMcpServersEnabled" class="flex flex-col gap-3">
           <div class="flex items-center justify-between gap-2 px-1">
             <div class="flex items-center gap-2">
               <span
@@ -396,7 +451,7 @@ onMounted(() => {
         </section>
 
         <section
-          v-for="group in groupedCustomTools"
+          v-for="group in isCustomToolsEnabled ? groupedCustomTools : []"
           :key="group.key"
           class="flex flex-col gap-3"
         >
@@ -434,6 +489,7 @@ onMounted(() => {
   </PageLayout>
 
   <CreateCustomToolDialog
+    v-if="isCustomToolsEnabled"
     ref="createDialogRef"
     :type="activeDialogType"
     :selected-tool="dialogSelectedTool"
@@ -441,6 +497,7 @@ onMounted(() => {
   />
 
   <CreateMcpServerDialog
+    v-if="isMcpServersEnabled"
     ref="createMcpDialogRef"
     :type="activeServerDialogType"
     :selected-server="dialogSelectedServer"
@@ -448,6 +505,7 @@ onMounted(() => {
   />
 
   <McpServerSurfaceDialog
+    v-if="isMcpServersEnabled"
     ref="mcpSurfaceDialogRef"
     :server="dialogSelectedServer"
     @oauth-started="fetchMcpServers"

@@ -89,7 +89,7 @@
       },
       "LABEL_SELECT": {
         "TITLE": "Add Tags",
-        "PLACEHOLDER": "Search tags",
+        "PLACEHOLDER": "Search",
         "NO_RESULT": "No tags found",
         "CREATE_LABEL": "Create new tag"
       }
@@ -291,13 +291,13 @@
       },
       "ATTRIBUTE_SELECT": {
         "TITLE": "Add attributes",
-        "PLACEHOLDER": "Search attributes",
+        "PLACEHOLDER": "Search",
         "NO_RESULT": "No attributes found"
       },
       "ATTRIBUTE_TYPE": {
         "LIST": {
           "PLACEHOLDER": "Select value",
-          "SEARCH_INPUT_PLACEHOLDER": "Search value",
+          "SEARCH_INPUT_PLACEHOLDER": "Search",
           "NO_RESULT": "No result found"
         }
       }
@@ -317,7 +317,7 @@
     },
     "PARENT": {
       "TITLE": "Contact to merge",
-      "PLACEHOLDER": "Search for a contact",
+      "PLACEHOLDER": "Search",
       "HELP_LABEL": "To be kept"
     },
     "SUMMARY": {
@@ -346,10 +346,10 @@
       "TITLE": "Contacts",
       "SEARCH_TITLE": "Search contacts",
       "ACTIVE_TITLE": "Active contacts",
-      "SEARCH_PLACEHOLDER": "Search...",
+      "SEARCH_PLACEHOLDER": "Search",
       "COMPANY_FILTER": {
         "PLACEHOLDER": "All organizations",
-        "SEARCH_PLACEHOLDER": "Search organizations"
+        "SEARCH_PLACEHOLDER": "Search"
       },
       "MESSAGE_BUTTON": "Message",
       "SEND_MESSAGE": "Message",
@@ -568,7 +568,8 @@
         "ATTRIBUTES": "Additional Fields",
         "HISTORY": "History",
         "NOTES": "Notes",
-        "MERGE": "Merge"
+        "MERGE": "Merge",
+        "TASKS": "Tasks"
       },
       "HISTORY": {
         "EMPTY_STATE": "There are no previous conversations associated to this contact"
@@ -603,7 +604,7 @@
         "PROMOTION_DISABLED": "The number cannot be made primary yet: the administrator has switched this off."
       },
       "ATTRIBUTES": {
-        "SEARCH_PLACEHOLDER": "Search fields",
+        "SEARCH_PLACEHOLDER": "Search",
         "UNUSED_ATTRIBUTES": "{count} used field | {count} unused fields",
         "EMPTY_STATE": "No additional fields are available for contacts. Create them in contact settings.",
         "YES": "Yes",
@@ -636,8 +637,8 @@
         "PARENT": "To be merged",
         "PARENT_HELP_LABEL": "To be deleted",
         "EMPTY_STATE": "No contacts found",
-        "PLACEHOLDER": "Search for primary contact",
-        "SEARCH_PLACEHOLDER": "Search for a contact",
+        "PLACEHOLDER": "Search",
+        "SEARCH_PLACEHOLDER": "Search",
         "SEARCH_ERROR_MESSAGE": "Could not search for contacts. Please try again later.",
         "SUCCESS_MESSAGE": "Contact merged successfully",
         "ERROR_MESSAGE": "Could not merge contacts, try again!",
@@ -669,7 +670,60 @@
       "LIST_EMPTY_STATE_TITLE": "No contacts available in this view 📋",
       "ACTIVE_EMPTY_STATE_TITLE": "No contacts are active at the moment 🌙"
     },
-    "LOAD_MORE": "Load more"
+    "LOAD_MORE": "Load more",
+    "TABLE": {
+      "COLUMNS": {
+        "CONTACT": "Contact",
+        "PHONE": "Phone",
+        "EMAIL": "Email",
+        "COMPANY": "Company",
+        "CHANNELS": "Channels",
+        "OWNER": "Owner",
+        "ACTIVITY": "Activity"
+      },
+      "COPY_PHONE": "Copy phone number",
+      "PHONE_COPIED": "Phone number copied",
+      "EMAIL_COPIED": "Email copied",
+      "UNNAMED": "Unnamed contact"
+    },
+    "DRAWER": {
+      "TABS": {
+        "OVERVIEW": "Properties",
+        "CONVERSATIONS": "Conversations",
+        "NOTES": "Notes"
+      },
+      "FIELDS": {
+        "PHONE": "Phone",
+        "EMAIL": "Email",
+        "COMPANY": "Company",
+        "LOCATION": "Location",
+        "CHANNELS": "Channels",
+        "OWNER": "Owner",
+        "LAST_ACTIVITY": "Activity",
+        "CREATED_AT": "Created",
+        "DESCRIPTION": "About"
+      },
+      "OPEN_FULL_PROFILE": "Open profile",
+      "OPEN_CONVERSATION": "Open conversation",
+      "EMPTY_CONVERSATIONS": "No conversations yet",
+      "EMPTY_NOTES": "No notes yet",
+      "CUSTOM_ATTRIBUTES": "Additional fields",
+      "SOCIAL_PROFILES": "Social profiles",
+      "OPEN_CHAT": "Open chat"
+    },
+    "DETAIL": {
+      "PROFILE_TAB": "Profile",
+      "CHAT_TAB": "Chat",
+      "EDIT_BUTTON": "Edit",
+      "MERGE_DUPLICATES": "Merge duplicates",
+      "EMPTY_CHAT_TITLE": "No messages yet",
+      "EMPTY_CHAT_DESC": "Start a conversation with this contact right here",
+      "START_DIALOG": "Start conversation",
+      "SHOW_MORE_FIELDS": "Show {count} more",
+      "SHOW_LESS_FIELDS": "Show less",
+      "LOAD_CHAT_ERROR": "Could not load conversation",
+      "RETRY": "Retry"
+    }
   },
   "CONTACTS_BULK_ACTIONS": {
     "ASSIGN_LABELS": "Assign Tags",
@@ -699,7 +753,7 @@
     "FORM": {
       "CONTACT_SELECTOR": {
         "LABEL": "To:",
-        "TAG_INPUT_PLACEHOLDER": "Enter at least 2 characters to search by name, email, or phone number",
+        "TAG_INPUT_PLACEHOLDER": "Search",
         "CONTACT_CREATING": "Creating contact..."
       },
       "INBOX_SELECTOR": {
@@ -711,7 +765,7 @@
   "CONTACTS_DUPLICATES": {
     "TITLE": "Duplicate contacts",
     "DESCRIPTION": "Detected contact pairs that belong to the same person. Merge duplicates into a single card or mark them as separate people.",
-    "SEARCH_PLACEHOLDER": "Search by name, phone, ID, or card code...",
+    "SEARCH_PLACEHOLDER": "Search",
     "REFRESH": "Refresh",
     "EMPTY_TITLE": "No duplicate contacts found",
     "EMPTY_DESCRIPTION": "All contact cards look clean — there are no duplicate pairs to review right now.",
@@ -721,7 +775,12 @@
       "same_iin": "Matching ID / IIN",
       "shared_phone": "Shared phone",
       "same_full_name": "Matching full name",
-      "same_birth_date": "Matching birth date"
+      "same_birth_date": "Matching birth date",
+      "same_email": "Email",
+      "name_birth_date": "Name + birth date",
+      "name_patient_code": "Name + patient code",
+      "name_company": "Name + company",
+      "short_name": "Name"
     },
     "FIELDS": {
       "PHONE": "Phone",
@@ -749,7 +808,12 @@
     },
     "KEEP_BADGE": "Keep",
     "MERGE_INTO_BADGE": "Merge",
-    "SWAP_DIRECTION": "Swap primary contact"
+    "SWAP_DIRECTION": "Swap primary contact",
+    "FILTER_ALL": "All",
+    "FILTER_EXACT": "Exact (95%+)",
+    "FILTER_REVIEW": "Review",
+    "BULK_MERGE": "Merge all exact ({count})",
+    "BULK_CONFIRM": "Review the selected pairs. Merging cannot be undone."
   },
   "CONTACT_PHONES": {
     "TITLE": "Phone numbers",
@@ -785,6 +849,10 @@
     "MODAL_TITLE": "New family card",
     "MODAL_DESCRIPTION": "This card will appear as a tab above this chat without creating an empty duplicate dialog.",
     "OWN_PHONE_OPTIONAL": "Personal phone (optional, if they have their own)",
-    "CREATE_SUCCESS": "Family card created"
+    "CREATE_SUCCESS": "Family card created",
+    "LINKED_CONTACTS_ONE": "{count} contact",
+    "LINKED_CONTACTS_FEW": "{count} contacts",
+    "LINKED_CONTACTS_MANY": "{count} contacts",
+    "LINK_CONTACT": "Link contact"
   }
 }

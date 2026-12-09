@@ -4,7 +4,8 @@ import { reactive, ref } from 'vue';
 
 import ChatList from './ChatList.vue';
 import ChatListHeader from './ChatListHeader.vue';
-import { buildCommunicationThreadConversation } from 'dashboard/helper/communicationThreadHelper';
+import CallJournalItem from './widgets/conversation/CallJournalItem.vue';
+import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 
 const mocks = vi.hoisted(() => ({
   route: null,
@@ -12,6 +13,13 @@ const mocks = vi.hoisted(() => ({
   uiSettings: null,
   updateUISettings: null,
   bulkActions: null,
+  callsJournalGet: vi.fn(),
+}));
+
+vi.mock('dashboard/api/callsJournal', () => ({
+  default: {
+    get: (...args) => mocks.callsJournalGet(...args),
+  },
 }));
 
 vi.mock('vue-router', async importOriginal => ({
@@ -71,10 +79,16 @@ vi.mock('dashboard/stores/crm/references', async importOriginal => ({
   }),
 }));
 
-const buildStore = ({ chats = [] } = {}) => ({
+const buildStore = ({
+  chats = [],
+  stats = {},
+  inboxes = [],
+  enabledFeatures = [FEATURE_FLAGS.COMMUNICATION_THREADS],
+} = {}) => ({
   state: {},
   getters: reactive({
     getCurrentUser: { id: 1, name: 'Agent' },
+    getSelectedChat: {},
     getFilteredConversations: [],
     getMineChats: () => chats,
     getAllStatusChats: () => chats,
@@ -83,20 +97,22 @@ const buildStore = ({ chats = [] } = {}) => ({
     getChatListLoadingStatus: false,
     getChatListLoadingError: false,
     getSelectedInbox: null,
-    'conversationStats/getStats': {},
+    'conversationStats/getStats': stats,
     getAppliedConversationFiltersV2: [],
     'customViews/getConversationCustomViews': [],
     'agents/getAgents': [],
     'teams/getTeams': [],
-    'inboxes/getInboxes': [],
+    'inboxes/getInboxes': inboxes,
     'campaigns/getAllCampaigns': [],
     'labels/getLabels': [],
     getCurrentAccountId: 1,
     'accounts/getAccount': () => ({ id: 1, settings: {} }),
-    'accounts/isFeatureEnabledonAccount': () => false,
+    'accounts/isFeatureEnabledonAccount': (_accountId, flag) =>
+      enabledFeatures.includes(flag),
     'contacts/getContact': () => ({}),
     'teams/getTeam': () => ({}),
     getConversationById: () => null,
+
     'inboxes/getInbox': () => ({}),
     'conversationPage/getCurrentPageFilter': () => 0,
     'conversationPage/getHasEndReached': () => false,
@@ -123,16 +139,52 @@ const storePlugin = store => ({
 const mountChatList = ({ store, props = {} }) =>
   shallowMount(ChatList, {
     props,
-    global: { plugins: [storePlugin(store)] },
+    global: {
+      plugins: [storePlugin(store)],
+      mocks: { $t: key => key },
+    },
   });
 
-const lastListFilters = store =>
-  store.dispatch.mock.calls
-    .filter(([action]) => action === 'updateChatListFilters')
-    .at(-1)?.[1];
-
-describe('ChatList calls_only quick filter orchestration', () => {
+describe('ChatList Honest Calls Event Journal & All/Missed sub-filter', () => {
   beforeEach(() => {
+    mocks.callsJournalGet.mockReset();
+    mocks.callsJournalGet.mockResolvedValue({
+      data: {
+        payload: [
+          {
+            id: 14785,
+            message_id: 14785,
+            conversation_id: 1250,
+            communication_thread_id: 115,
+            direction: 'outbound',
+            status: 'cancelled',
+            missed: false,
+            duration_seconds: 26,
+            called_at: 1791388973,
+            contact: { id: 1, name: 'Amina', phone_number: '+77071112233' },
+          },
+          {
+            id: 14629,
+            message_id: 14629,
+            conversation_id: 1295,
+            communication_thread_id: 195,
+            direction: 'inbound',
+            status: 'no_answer',
+            missed: true,
+            duration_seconds: 0,
+            called_at: 1791017091,
+            contact: { id: 2, name: 'Timur', phone_number: '+77019998877' },
+          },
+        ],
+        meta: {
+          count: 2,
+          missed_count: 1,
+          page: 1,
+          per_page: 25,
+          has_more: false,
+        },
+      },
+    });
     mocks.router = {
       push: vi.fn(() => Promise.resolve()),
       replace: vi.fn(() => Promise.resolve()),
@@ -163,11 +215,13 @@ describe('ChatList calls_only quick filter orchestration', () => {
     };
   });
 
-  it('toggles calls_only in route query when ChatListHeader emits callsOnlyFilterToggle', async () => {
+  it('toggles Calls journal via header button, fetches CallsJournalAPI, supports All | Missed, and opens target thread at messageId', async () => {
     setRoute({
       query: { status: 'open', assignee_type: 'all' },
     });
-    const store = buildStore();
+    const store = buildStore({
+      stats: { hasCallsStream: true, missedCallsCount: 4 },
+    });
     const wrapper = mountChatList({
       store,
       props: { communicationThreadMode: true },
@@ -175,10 +229,14 @@ describe('ChatList calls_only quick filter orchestration', () => {
     await flushPromises();
 
     const header = wrapper.findComponent(ChatListHeader);
-    expect(header.props('activeCallsOnly')).toBe(false);
-    expect(lastListFilters(store)?.callsOnly).toBeUndefined();
+    expect(header.props('showCallsAction')).toBe(true);
+    expect(header.props('missedCallsCount')).toBe(4);
+    expect(wrapper.find('[data-testid="calls-subfilter-tabs"]').exists()).toBe(
+      false
+    );
 
-    header.vm.$emit('callsOnlyFilterToggle');
+    // Click Calls icon in header
+    header.vm.$emit('toggleCalls');
     expect(mocks.router.push).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'communication_threads_dashboard',
@@ -190,6 +248,7 @@ describe('ChatList calls_only quick filter orchestration', () => {
       })
     );
 
+    // Activate calls_only=true
     mocks.router.push.mockClear();
     mocks.route.query = {
       status: 'open',
@@ -198,47 +257,45 @@ describe('ChatList calls_only quick filter orchestration', () => {
     };
     await flushPromises();
 
-    expect(header.props('activeCallsOnly')).toBe(true);
-    expect(lastListFilters(store)).toMatchObject({
-      callsOnly: true,
-    });
-    const lastSelectionContext = JSON.parse(
-      mocks.bulkActions.setSelectionContext.mock.calls.at(-1)[0]
+    expect(wrapper.find('[data-testid="calls-subfilter-tabs"]').exists()).toBe(
+      true
     );
-    expect(lastSelectionContext.filters).toMatchObject({
-      calls_only: true,
-    });
+    expect(wrapper.find('[data-testid="calls-journal-list"]').exists()).toBe(
+      true
+    );
+    expect(mocks.callsJournalGet).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1 })
+    );
 
-    header.vm.$emit('callsOnlyFilterToggle');
-    const pushedQuery = mocks.router.push.mock.calls.at(-1)[0].query;
-    expect(pushedQuery.calls_only).toBeUndefined();
-  });
+    const items = wrapper.findAllComponents(CallJournalItem);
+    expect(items).toHaveLength(2);
 
-  it('excludes text-only dialogs from conversationList while calls_only=true is active', async () => {
-    const callThread = buildCommunicationThreadConversation({
-      id: 11,
-      record_id: 1011,
-      status: 'open',
-      has_calls: true,
-      unread_count: 0,
-    });
-    const textOnlyThread = buildCommunicationThreadConversation({
-      id: 22,
-      record_id: 1022,
-      status: 'open',
-      has_calls: false,
-      unread_count: 0,
-    });
-    setRoute({
-      query: { status: 'open', assignee_type: 'all', calls_only: 'true' },
-    });
-    const store = buildStore({ chats: [callThread, textOnlyThread] });
-    const wrapper = mountChatList({
-      store,
-      props: { communicationThreadMode: true },
-    });
+    // Clicking a call row navigates to unified thread with ?messageId=<call.message_id>
+    items[0].vm.$emit('select', items[0].props('call'));
+    expect(mocks.router.push).toHaveBeenCalledWith(
+      '/app/accounts/1/communication_threads/115?status=open&calls_only=true&messageId=14785'
+    );
+
+    // Switch to Missed sub-filter
+    mocks.router.push.mockClear();
+    await wrapper
+      .get('[data-testid="calls-subfilter-missed"]')
+      .trigger('click');
+    const missedQuery = mocks.router.push.mock.calls.at(-1)[0].query;
+    expect(missedQuery.waiting_for_callback).toBe('true');
+    expect(missedQuery.calls_only).toBeUndefined();
+
+    mocks.callsJournalGet.mockClear();
+    mocks.route.query = missedQuery;
     await flushPromises();
+    expect(mocks.callsJournalGet).toHaveBeenCalledWith(
+      expect.objectContaining({ missedOnly: true, page: 1 })
+    );
 
-    expect(wrapper.vm.conversationList.map(item => item.id)).toEqual([11]);
+    // Toggle Calls off via header button returns to Chats
+    header.vm.$emit('toggleCalls');
+    const chatsQuery = mocks.router.push.mock.calls.at(-1)[0].query;
+    expect(chatsQuery.calls_only).toBeUndefined();
+    expect(chatsQuery.waiting_for_callback).toBeUndefined();
   });
 });

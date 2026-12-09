@@ -111,6 +111,15 @@ class Inboxes extends CacheEnabledApiClient {
     });
   }
 
+  updateWhatsAppTemplate(inboxId, templateName, template) {
+    return axios.patch(
+      `${this.url}/${inboxId}/whatsapp_templates/${encodeURIComponent(
+        templateName
+      )}`,
+      { template }
+    );
+  }
+
   deleteWhatsAppTemplate(inboxId, templateName) {
     return axios.delete(
       `${this.url}/${inboxId}/whatsapp_templates/${encodeURIComponent(
@@ -182,6 +191,10 @@ class Inboxes extends CacheEnabledApiClient {
 
   resetSecret(inboxId) {
     return axios.post(`${this.url}/${inboxId}/reset_secret`);
+  }
+
+  syncEmails(inboxId) {
+    return axios.post(`${this.url}/${inboxId}/sync_emails`);
   }
 }
 

@@ -9,6 +9,7 @@ const props = defineProps({
   isFiltered: { type: Boolean, default: true },
   // The search found more than it returns (it only reads the newest matches): shown as "100+".
   isCountApproximate: { type: Boolean, default: false },
+  inline: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['clearSearch']);
@@ -33,11 +34,22 @@ const formattedConversationCount = computed(
     <span
       v-if="shouldShowCount"
       data-test-id="conversation-count"
-      class="inline-flex min-w-0 items-center gap-1 rounded-md bg-n-alpha-2 px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums text-n-slate-11"
-      :title="String(conversationCount || 0)"
+      class="inline-flex min-w-0 items-center gap-1 rounded-md bg-n-alpha-2 px-1.5 py-0.5 text-[11px] leading-none font-medium whitespace-nowrap tabular-nums text-n-slate-11"
+      :title="
+        isSearchResult
+          ? $t('CHAT_LIST.LOCAL_SEARCH.RESULT_COUNT', {
+              count: formattedConversationCount,
+            })
+          : $t('CHAT_LIST.TOTAL_COUNT', {
+              count: formattedConversationCount,
+            })
+      "
     >
       <span class="truncate">
-        <template v-if="isSearchResult">
+        <template v-if="inline">
+          {{ formattedConversationCount }}
+        </template>
+        <template v-else-if="isSearchResult">
           {{
             $t('CHAT_LIST.LOCAL_SEARCH.RESULT_COUNT', {
               count: formattedConversationCount,
@@ -53,7 +65,7 @@ const formattedConversationCount = computed(
         </template>
       </span>
       <button
-        v-if="isSearchResult"
+        v-if="isSearchResult && !inline"
         type="button"
         data-test-id="clear-local-search-button"
         class="relative inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm text-n-slate-10 transition-colors after:absolute after:-inset-1.5 hover:bg-n-alpha-3 hover:text-n-slate-12"

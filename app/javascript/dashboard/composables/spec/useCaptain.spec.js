@@ -1,9 +1,14 @@
 import { useCaptain } from '../useCaptain';
-import {
-  useFunctionGetter,
-  useMapGetter,
-  useStore,
-} from 'dashboard/composables/store';
+import { computed, ref } from 'vue';
+import { createStore } from 'vuex';
+import { useMapGetter, useStore } from 'dashboard/composables/store';
+import conversationsModule from 'dashboard/store/modules/conversations';
+import draftMessages from 'dashboard/store/modules/draftMessages';
+import types from 'dashboard/store/mutation-types';
+import { REPLY_EDITOR_MODES } from 'dashboard/components/widgets/WootWriter/constants';
+import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
+import { LocalStorage } from 'shared/helpers/localStorage';
+import { buildDraftContext, buildDraftKey } from 'dashboard/helper/draftHelper';
 import { useAccount } from 'dashboard/composables/useAccount';
 import { useConfig } from 'dashboard/composables/useConfig';
 import { useI18n } from 'vue-i18n';
@@ -40,12 +45,25 @@ describe('useCaptain', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useStore.mockReturnValue(mockStore);
-    useFunctionGetter.mockReturnValue({ value: 'Draft message' });
     useMapGetter.mockImplementation(getter => {
       const mockValues = {
         'accounts/getUIFlags': { isFetchingLimits: false },
         getSelectedChat: { id: '123' },
-        'draftMessages/getReplyEditorMode': 'reply',
+        getCurrentAccountId: 1,
+        getCurrentUser: { id: 7 },
+        getCurrentUserID: 7,
+        'draftMessages/getReplyEditorMode': REPLY_EDITOR_MODES.REPLY,
+        'draftMessages/getRecord': () => ({
+          message: 'Draft message',
+          context: buildDraftContext({
+            accountId: 1,
+            userId: 7,
+            conversationId: '123',
+            replyType: REPLY_EDITOR_MODES.REPLY,
+            entityKind: 'conversation',
+          }),
+        }),
+        'draftMessages/get': () => 'Draft message',
       };
       return { value: mockValues[getter] };
     });
@@ -413,5 +431,424 @@ describe('useCaptain', () => {
     // Test rewrite (improve)
     await processEvent('improve', 'content', {});
     expect(TasksAPI.rewrite).toHaveBeenCalled();
+  });
+
+  describe('scoped draft isolation with real Vuex draftMessages store', () => {
+    const setupRealStore = ({
+      records = {},
+      chat,
+      replyMode = REPLY_EDITOR_MODES.REPLY,
+      accountId = 1,
+      userId = 7,
+    }) => {
+      const realStore = createStore({
+        modules: {
+          draftMessages: {
+            ...draftMessages,
+            state: () => ({
+              records: { ...records },
+              replyEditorMode: replyMode,
+              activeDraftContext: null,
+            }),
+          },
+        },
+      });
+      const currentChatRef = ref(chat);
+      useStore.mockReturnValue(realStore);
+      useAccount.mockReturnValue({
+        accountId: computed(() => accountId),
+        isCloudFeatureEnabled: vi.fn().mockReturnValue(true),
+        currentAccount: computed(() => ({
+          id: accountId,
+          limits: { captain: {} },
+        })),
+      });
+      useMapGetter.mockImplementation(getter => {
+        if (getter === 'getSelectedChat') {
+          return computed(() => currentChatRef.value);
+        }
+        if (getter === 'getCurrentAccountId') {
+          return computed(() => accountId);
+        }
+        if (getter === 'getCurrentUser') {
+          return computed(() => ({ id: userId }));
+        }
+        if (getter === 'getCurrentUserID') {
+          return computed(() => userId);
+        }
+        if (getter === 'accounts/getUIFlags') {
+          return computed(() => ({ isFetchingLimits: false }));
+        }
+        return computed(() => realStore.getters[getter]);
+      });
+
+      return { realStore, currentChatRef };
+    };
+
+    afterEach(() => {
+      LocalStorage.remove(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES);
+    });
+
+    it('never reads or sends legacy draft-42-REPLY or draft-42-NOTE from another contact thread', async () => {
+      const regularConversation = {
+        id: 42,
+        is_communication_thread: false,
+        meta: { sender: { id: 20 } },
+      };
+      const { realStore } = setupRealStore({
+        chat: regularConversation,
+        replyMode: REPLY_EDITOR_MODES.REPLY,
+        records: {
+          'draft-42-REPLY': {
+            message: 'Foreign thread reply secret',
+            context: buildDraftContext({
+              accountId: 1,
+              userId: 7,
+              conversationId: 42,
+              replyType: REPLY_EDITOR_MODES.REPLY,
+              entityKind: 'thread',
+              contactId: 10,
+            }),
+          },
+          'draft-42-NOTE': 'Foreign raw legacy note secret',
+        },
+      });
+
+      const { draftMessage, rewriteContent } = useCaptain();
+
+      expect(draftMessage.value).toBe('');
+      expect(await rewriteContent('', 'fix_spelling_grammar')).toEqual({
+        message: '',
+      });
+      expect(TasksAPI.rewrite).not.toHaveBeenCalled();
+
+      await realStore.dispatch('draftMessages/setReplyEditorMode', {
+        mode: REPLY_EDITOR_MODES.NOTE,
+      });
+
+      expect(draftMessage.value).toBe('');
+      expect(await rewriteContent('', 'fix_spelling_grammar')).toEqual({
+        message: '',
+      });
+      expect(TasksAPI.rewrite).not.toHaveBeenCalled();
+    });
+
+    it('rejects a scoped record owned by a different account or user', async () => {
+      const regularConversation = {
+        id: 42,
+        is_communication_thread: false,
+        meta: { sender: { id: 20 } },
+      };
+      const scopedKey = buildDraftKey({
+        conversationId: 42,
+        replyType: REPLY_EDITOR_MODES.REPLY,
+        entityKind: 'conversation',
+        contactId: 20,
+      });
+      setupRealStore({
+        chat: regularConversation,
+        replyMode: REPLY_EDITOR_MODES.REPLY,
+        accountId: 1,
+        userId: 7,
+        records: {
+          [scopedKey]: {
+            message: 'Another agent draft',
+            context: buildDraftContext({
+              accountId: 1,
+              userId: 99,
+              conversationId: 42,
+              replyType: REPLY_EDITOR_MODES.REPLY,
+              entityKind: 'conversation',
+              contactId: 20,
+            }),
+          },
+        },
+      });
+
+      const { draftMessage, rewriteContent } = useCaptain();
+
+      expect(draftMessage.value).toBe('');
+      expect(await rewriteContent('', 'fix_spelling_grammar')).toEqual({
+        message: '',
+      });
+      expect(TasksAPI.rewrite).not.toHaveBeenCalled();
+    });
+
+    it('reads and passes valid scoped drafts to TasksAPI.rewrite for regular conversation and thread in REPLY and NOTE modes', async () => {
+      TasksAPI.rewrite.mockResolvedValue({
+        data: { message: 'Fixed text' },
+      });
+
+      const regularConversation = {
+        id: 42,
+        is_communication_thread: false,
+        meta: { sender: { id: 20 } },
+      };
+      const threadConversation = {
+        id: 42,
+        is_communication_thread: true,
+        person_contact_id: 10,
+        active_reply_channel_conversation_id: 501,
+        meta: { sender: { id: 10 } },
+      };
+
+      const { realStore, currentChatRef } = setupRealStore({
+        chat: regularConversation,
+        replyMode: REPLY_EDITOR_MODES.REPLY,
+      });
+
+      await realStore.dispatch('draftMessages/set', {
+        key: buildDraftKey({
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+        message: 'Regular reply draft',
+        context: buildDraftContext({
+          accountId: 1,
+          userId: 7,
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+      });
+      await realStore.dispatch('draftMessages/set', {
+        key: buildDraftKey({
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.NOTE,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+        message: 'Regular note draft',
+        context: buildDraftContext({
+          accountId: 1,
+          userId: 7,
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.NOTE,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+      });
+      await realStore.dispatch('draftMessages/set', {
+        key: buildDraftKey({
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'thread',
+          contactId: 10,
+        }),
+        message: 'Thread reply draft',
+        context: buildDraftContext({
+          accountId: 1,
+          userId: 7,
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'thread',
+          contactId: 10,
+        }),
+      });
+      await realStore.dispatch('draftMessages/set', {
+        key: buildDraftKey({
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.NOTE,
+          entityKind: 'thread',
+          contactId: 10,
+        }),
+        message: 'Thread note draft',
+        context: buildDraftContext({
+          accountId: 1,
+          userId: 7,
+          conversationId: 42,
+          replyType: REPLY_EDITOR_MODES.NOTE,
+          entityKind: 'thread',
+          contactId: 10,
+        }),
+      });
+
+      const { draftMessage, rewriteContent } = useCaptain();
+
+      expect(draftMessage.value).toBe('Regular reply draft');
+      await rewriteContent('', 'fix_spelling_grammar');
+      expect(TasksAPI.rewrite).toHaveBeenLastCalledWith(
+        {
+          content: 'Regular reply draft',
+          operation: 'fix_spelling_grammar',
+          conversationId: 42,
+        },
+        undefined
+      );
+
+      await realStore.dispatch('draftMessages/setReplyEditorMode', {
+        mode: REPLY_EDITOR_MODES.NOTE,
+      });
+      expect(draftMessage.value).toBe('Regular note draft');
+      await rewriteContent('', 'fix_spelling_grammar');
+      expect(TasksAPI.rewrite).toHaveBeenLastCalledWith(
+        {
+          content: 'Regular note draft',
+          operation: 'fix_spelling_grammar',
+          conversationId: 42,
+        },
+        undefined
+      );
+
+      currentChatRef.value = threadConversation;
+      await realStore.dispatch('draftMessages/setReplyEditorMode', {
+        mode: REPLY_EDITOR_MODES.REPLY,
+      });
+      expect(draftMessage.value).toBe('Thread reply draft');
+      await rewriteContent('', 'fix_spelling_grammar');
+      expect(TasksAPI.rewrite).toHaveBeenLastCalledWith(
+        {
+          content: 'Thread reply draft',
+          operation: 'fix_spelling_grammar',
+          conversationId: 501,
+        },
+        undefined
+      );
+
+      await realStore.dispatch('draftMessages/setReplyEditorMode', {
+        mode: REPLY_EDITOR_MODES.NOTE,
+      });
+      expect(draftMessage.value).toBe('Thread note draft');
+      await rewriteContent('', 'fix_spelling_grammar');
+      expect(TasksAPI.rewrite).toHaveBeenLastCalledWith(
+        {
+          content: 'Thread note draft',
+          operation: 'fix_spelling_grammar',
+          conversationId: 501,
+        },
+        undefined
+      );
+    });
+
+    it('immediately rejects stale activeDraftContext right at real Vuex SET_CURRENT_CHAT_WINDOW and UPDATE_CONVERSATION_CONTACT mutations', async () => {
+      const multiChannelThread = {
+        id: 42,
+        account_id: 1,
+        is_communication_thread: true,
+        person_contact_id: 10,
+        active_reply_channel_conversation_id: 501,
+        conversation_ids: [501, 702],
+        meta: { sender: { id: 10, name: 'Client 10' } },
+      };
+      const conv84 = {
+        id: 84,
+        account_id: 1,
+        is_communication_thread: false,
+        meta: { sender: { id: 20, name: 'Client 84' } },
+      };
+      const conv702 = {
+        id: 702,
+        account_id: 1,
+        is_communication_thread: false,
+
+        meta: { sender: { id: 10, name: 'Client 10' } },
+      };
+
+      const realStore = createStore({
+        getters: {
+          getCurrentAccountId: () => 1,
+          getCurrentUser: () => ({ id: 7 }),
+          getCurrentUserID: () => 7,
+        },
+        modules: {
+          conversations: {
+            ...conversationsModule,
+            state: () => ({
+              ...conversationsModule.state,
+              allConversations: [multiChannelThread, conv84, conv702],
+            }),
+          },
+          draftMessages: {
+            ...draftMessages,
+            state: () => ({
+              records: {},
+              replyEditorMode: REPLY_EDITOR_MODES.REPLY,
+              activeDraftContext: null,
+            }),
+          },
+        },
+      });
+
+      realStore.commit(types.SET_CURRENT_CHAT_WINDOW, multiChannelThread);
+      useStore.mockReturnValue(realStore);
+      useMapGetter.mockImplementation(getter =>
+        computed(() => realStore.getters[getter])
+      );
+
+      await realStore.dispatch('draftMessages/set', {
+        key: buildDraftKey({
+          conversationId: 84,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+        message: 'Conv 84 own draft',
+        context: buildDraftContext({
+          accountId: 1,
+          userId: 7,
+          conversationId: 84,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+      });
+      await realStore.dispatch('draftMessages/set', {
+        key: buildDraftKey({
+          conversationId: 702,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+        message: 'Conv 702 new contact draft',
+        context: buildDraftContext({
+          accountId: 1,
+          userId: 7,
+          conversationId: 702,
+          replyType: REPLY_EDITOR_MODES.REPLY,
+          entityKind: 'conversation',
+          contactId: 20,
+        }),
+      });
+
+      const { conversationId, draftMessage } = useCaptain();
+
+      await realStore.dispatch('draftMessages/setActiveDraftContext', {
+        chatId: 42,
+        targetConversationId: 702,
+
+        entityKind: 'thread',
+        contactId: 10,
+        replyType: REPLY_EDITOR_MODES.REPLY,
+      });
+      expect(conversationId.value).toBe(702);
+
+      // 1. Real Vuex SET_CURRENT_CHAT_WINDOW switch: stale activeDraftContext is rejected synchronously
+      realStore.commit(types.SET_CURRENT_CHAT_WINDOW, conv84);
+      expect(conversationId.value).toBe(84);
+      expect(draftMessage.value).toBe('Conv 84 own draft');
+
+      // 2. Real Vuex UPDATE_CONVERSATION_CONTACT in-place mutation: stale contactId context is rejected synchronously
+      realStore.commit(types.SET_CURRENT_CHAT_WINDOW, conv702);
+      await realStore.dispatch('draftMessages/setActiveDraftContext', {
+        chatId: 702,
+        targetConversationId: 702,
+
+        entityKind: 'conversation',
+        contactId: 10,
+        replyType: REPLY_EDITOR_MODES.REPLY,
+      });
+      expect(draftMessage.value).toBe('');
+
+      realStore.commit(types.UPDATE_CONVERSATION_CONTACT, {
+        conversationId: 702,
+        id: 20,
+        name: 'Client 20',
+      });
+      expect(conversationId.value).toBe(702);
+      expect(draftMessage.value).toBe('Conv 702 new contact draft');
+    });
   });
 });

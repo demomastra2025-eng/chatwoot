@@ -238,19 +238,20 @@ onBeforeUnmount(() => {
 
       <Policy :permissions="['administrator']">
         <section
-          class="flex flex-col items-start w-full gap-4 pt-6 border-t border-n-weak"
+          class="flex flex-col items-start w-full gap-4 rounded-xl border border-n-weak bg-n-solid-2 p-6"
         >
-          <div class="flex flex-col gap-2">
-            <h6 class="text-base font-medium text-n-slate-12">
+          <div class="flex flex-col gap-1.5">
+            <h6 class="m-0 text-heading-3 text-n-slate-12">
               {{ t('COMPANIES.DETAIL.DELETE.SECTION_TITLE') }}
             </h6>
-            <span class="text-sm text-n-slate-11">
+            <span class="text-body-main text-n-slate-11">
               {{ t('COMPANIES.DETAIL.DELETE.SECTION_DESCRIPTION') }}
             </span>
           </div>
           <Button
             :label="t('COMPANIES.DETAIL.DELETE.BUTTON')"
             color="ruby"
+            size="sm"
             :disabled="isDeletingCompany"
             @click="openDeleteCompanyDialog"
           />
@@ -263,7 +264,7 @@ onBeforeUnmount(() => {
         <TabBar
           :tabs="sidebarTabs"
           :initial-active-tab="activeSidebarTabIndex"
-          class="w-full [&>button]:w-full bg-n-alpha-black2"
+          class="w-full [&>button]:w-full bg-n-alpha-black2 tabular-nums"
           @tab-changed="handleSidebarTabChange"
         />
       </div>

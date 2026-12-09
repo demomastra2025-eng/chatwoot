@@ -115,6 +115,7 @@ const state = (overrides = {}) => ({
   status: 'no_reply',
   engine: 'agent',
   conversation_id: 42,
+  contact_id: 5,
   stale: false,
   progress: null,
   result: {
@@ -958,7 +959,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
     };
 
     await wrapper.vm.sendMessage(
-      { message: 'Edited staff reply', private: false },
+      { conversationId: 42, message: 'Edited staff reply', private: false },
       'Edited staff reply',
       'Original AI draft',
       meta
@@ -1000,7 +1001,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
     };
     const retry = () =>
       wrapper.vm.sendMessage(
-        { message: 'Edited reply', private: false },
+        { conversationId: 42, message: 'Edited reply', private: false },
         'Edited reply',
         'AI draft',
         meta
@@ -1024,6 +1025,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
       .spyOn(wrapper.vm.$store, 'dispatch')
       .mockResolvedValue({ id: 773 });
     const segments = Array.from({ length: 7 }, (_, index) => ({
+      conversationId: 42,
       message: `Part ${index + 1}`,
       private: false,
     }));
@@ -1051,7 +1053,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
     wrapper = await mountReplyBox(buildStore(true));
     wrapper.vm.onSubmitCopilotReply();
     const record = LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)[
-      'draft-42-REPLY'
+      'draft-conversation-42-contact-5-REPLY'
     ];
     expect(record.aiIdentity).toEqual({ suggestionRequestId: 'sr-42' });
     expect(Object.keys(record)).toEqual(['message', 'context', 'aiIdentity']);
@@ -1068,7 +1070,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
       .spyOn(wrapper.vm.$store, 'dispatch')
       .mockResolvedValue({ id: 774 });
     await wrapper.vm.sendMessage(
-      { message: wrapper.vm.message, private: false },
+      { conversationId: 42, message: wrapper.vm.message, private: false },
       wrapper.vm.message,
       '',
       wrapper.vm.getCopilotAcceptedMeta()
@@ -1089,13 +1091,15 @@ describe('ReplyBox reply suggestion outcomes', () => {
   it('retains the restored identity and durable draft across save failure, then retries with the same identity and removes the whole draft only on success', async () => {
     const store = buildStore(true);
     await store.dispatch('draftMessages/set', {
-      key: 'draft-42-REPLY',
+      key: 'draft-conversation-42-contact-5-REPLY',
       message: 'Restored draft',
       context: {
         accountId: 1,
         userId: 7,
         conversationId: 42,
         replyType: 'REPLY',
+        entityKind: 'conversation',
+        contactId: 5,
       },
       aiIdentity: { suggestionRequestId: 'sr-reload-retry' },
     });
@@ -1114,15 +1118,16 @@ describe('ReplyBox reply suggestion outcomes', () => {
       });
     const send = () =>
       wrapper.vm.sendMessage(
-        { message: wrapper.vm.message, private: false },
+        { conversationId: 42, message: wrapper.vm.message, private: false },
         wrapper.vm.message,
         '',
         wrapper.vm.getCopilotAcceptedMeta()
       );
     await send();
     expect(
-      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)['draft-42-REPLY']
-        .aiIdentity.suggestionRequestId
+      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)[
+        'draft-conversation-42-contact-5-REPLY'
+      ].aiIdentity.suggestionRequestId
     ).toBe('sr-reload-retry');
     await send();
     expect(
@@ -1134,7 +1139,9 @@ describe('ReplyBox reply suggestion outcomes', () => {
         )
     ).toEqual(['sr-reload-retry', 'sr-reload-retry']);
     expect(
-      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)['draft-42-REPLY']
+      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)[
+        'draft-conversation-42-contact-5-REPLY'
+      ]
     ).toBeUndefined();
   });
 
@@ -1148,13 +1155,15 @@ describe('ReplyBox reply suggestion outcomes', () => {
     async mismatch => {
       const store = buildStore(true);
       await store.dispatch('draftMessages/set', {
-        key: 'draft-42-REPLY',
+        key: 'draft-conversation-42-contact-5-REPLY',
         message: 'Other context draft',
         context: {
           accountId: 1,
           userId: 7,
           conversationId: 42,
           replyType: 'REPLY',
+          entityKind: 'conversation',
+          contactId: 5,
           ...mismatch,
         },
         aiIdentity: { suggestionRequestId: 'other-context-request' },
@@ -1167,7 +1176,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
 
   it('restores legacy text-only and ordinary human drafts without an AI marker', async () => {
     LocalStorage.set(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES, {
-      'draft-42-REPLY': 'Human typed legacy text',
+      'draft-conversation-42-contact-5-REPLY': 'Human typed legacy text',
     });
     wrapper = await mountReplyBox(buildStore(true));
     expect(wrapper.vm.message).toBe('Human typed legacy text');
@@ -1180,7 +1189,7 @@ describe('ReplyBox reply suggestion outcomes', () => {
       .spyOn(wrapper.vm.$store, 'dispatch')
       .mockResolvedValue({ id: 776 });
     await wrapper.vm.sendMessage(
-      { message: wrapper.vm.message, private: false },
+      { conversationId: 42, message: wrapper.vm.message, private: false },
       wrapper.vm.message,
       '',
       wrapper.vm.getCopilotAcceptedMeta()
@@ -1203,8 +1212,9 @@ describe('ReplyBox reply suggestion outcomes', () => {
     wrapper.vm.message = 'Edit an existing message';
     wrapper.vm.saveDraft(42, 'REPLY');
     expect(
-      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)['draft-42-REPLY']
-        .message
+      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)[
+        'draft-conversation-42-contact-5-REPLY'
+      ].message
     ).toBe('Accepted public draft');
     wrapper.vm.editingMessage = null;
     wrapper.vm.message = 'Internal staff note';
@@ -1214,12 +1224,14 @@ describe('ReplyBox reply suggestion outcomes', () => {
     });
     wrapper.vm.saveDraft(42, 'NOTE');
     expect(
-      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)['draft-42-NOTE']
-        .aiIdentity
+      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)[
+        'draft-conversation-42-contact-5-NOTE'
+      ].aiIdentity
     ).toBeNull();
     expect(
-      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)['draft-42-REPLY']
-        .aiIdentity.suggestionRequestId
+      LocalStorage.get(LOCAL_STORAGE_KEYS.DRAFT_MESSAGES)[
+        'draft-conversation-42-contact-5-REPLY'
+      ].aiIdentity.suggestionRequestId
     ).toBe('sr-public');
   });
 

@@ -7,6 +7,9 @@ import { useAlert } from 'dashboard/composables';
 import ContactAPI from 'dashboard/api/contacts';
 
 import Button from 'dashboard/components-next/button/Button.vue';
+import Input from 'dashboard/components-next/input/Input.vue';
+import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
+import TabBar from 'dashboard/components-next/tabbar/TabBar.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
 
 const { t } = useI18n();
@@ -14,10 +17,30 @@ const route = useRoute();
 const router = useRouter();
 const store = useStore();
 
+const duplicatePairs = ref([]);
 const isLoading = ref(false);
+const bulkDialog = ref(null);
+const isBulkMerging = ref(false);
+const activeFilter = ref(0);
+const exactPairs = computed(() =>
+  duplicatePairs.value.filter(pair => pair.confidence_score >= 95)
+);
+const filterTabs = computed(() => [
+  {
+    label: t('CONTACTS_DUPLICATES.FILTER_ALL'),
+    count: duplicatePairs.value.length,
+  },
+  {
+    label: t('CONTACTS_DUPLICATES.FILTER_EXACT'),
+    count: exactPairs.value.length,
+  },
+  {
+    label: t('CONTACTS_DUPLICATES.FILTER_REVIEW'),
+    count: duplicatePairs.value.length - exactPairs.value.length,
+  },
+]);
 const activePairId = ref(null);
 const searchQuery = ref('');
-const duplicatePairs = ref([]);
 const swappedPairIds = reactive({});
 
 const fetchDuplicates = async () => {
@@ -52,13 +75,20 @@ const matchesContactQuery = (contact, query) => {
 
 const filteredPairs = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
-  if (!query) return duplicatePairs.value;
-
-  return duplicatePairs.value.filter(
-    pair =>
-      matchesContactQuery(pair.primary_contact, query) ||
-      matchesContactQuery(pair.conflicting_contact, query)
-  );
+  return [...duplicatePairs.value]
+    .sort((a, b) => (b.confidence_score || 0) - (a.confidence_score || 0))
+    .filter(
+      pair =>
+        activeFilter.value === 0 ||
+        (activeFilter.value === 1
+          ? pair.confidence_score >= 95
+          : !(pair.confidence_score >= 95))
+    )
+    .filter(
+      pair =>
+        matchesContactQuery(pair.primary_contact, query) ||
+        matchesContactQuery(pair.conflicting_contact, query)
+    );
 });
 
 const reasonLabel = reason => t(`CONTACTS_DUPLICATES.REASONS.${reason}`);
@@ -69,10 +99,6 @@ const contactTitle = contact => {
 };
 
 const isRightSelected = pairId => Boolean(swappedPairIds[pairId]);
-
-const selectPrimarySide = (pairId, side) => {
-  swappedPairIds[pairId] = side === 'right';
-};
 
 const togglePrimarySide = pairId => {
   swappedPairIds[pairId] = !swappedPairIds[pairId];
@@ -153,7 +179,7 @@ const openContact = contact => {
 
 const mergePair = async pair => {
   const { baseContact, mergeeContact } = resolvePairContacts(pair);
-  if (!baseContact?.id || !mergeeContact?.id) return;
+  if (!baseContact?.id || !mergeeContact?.id) return false;
   activePairId.value = pair.id;
   try {
     await store.dispatch('contacts/merge', {
@@ -166,13 +192,16 @@ const mergePair = async pair => {
         item.primary_contact?.id !== mergeeContact.id &&
         item.conflicting_contact?.id !== mergeeContact.id
     );
-    useAlert(t('CONTACTS_DUPLICATES.ACTIONS.MERGE_SUCCESS'));
+    if (!isBulkMerging.value)
+      useAlert(t('CONTACTS_DUPLICATES.ACTIONS.MERGE_SUCCESS'));
+    return true;
   } catch (error) {
     const message =
       error?.response?.data?.error ||
       error?.message ||
       t('CONTACTS_DUPLICATES.ACTIONS.MERGE_ERROR');
     useAlert(message);
+    return false;
   } finally {
     activePairId.value = null;
   }
@@ -197,278 +226,213 @@ const dismissPair = async pair => {
   }
 };
 
+const mergeExact = async () => {
+  if (isBulkMerging.value || activePairId.value) return;
+  isBulkMerging.value = true;
+  const snapshot = [...exactPairs.value];
+  const mergedInto = new Map();
+  const survivingId = id => mergedInto.get(id) || id;
+  await snapshot.reduce(async (previous, pair) => {
+    if (!(await previous)) return false;
+    const mappedPair = {
+      ...pair,
+      primary_contact: {
+        ...pair.primary_contact,
+        id: survivingId(pair.primary_contact.id),
+      },
+      conflicting_contact: {
+        ...pair.conflicting_contact,
+        id: survivingId(pair.conflicting_contact.id),
+      },
+    };
+    const { baseContact, mergeeContact } = resolvePairContacts(mappedPair);
+    if (baseContact.id === mergeeContact.id) return true;
+    if (!(await mergePair(mappedPair))) return false;
+    mergedInto.forEach((target, id) => {
+      if (target === mergeeContact.id) mergedInto.set(id, baseContact.id);
+    });
+    mergedInto.set(mergeeContact.id, baseContact.id);
+    return true;
+  }, Promise.resolve(true));
+  isBulkMerging.value = false;
+  bulkDialog.value.close();
+  await fetchDuplicates();
+};
+
 onMounted(fetchDuplicates);
 </script>
 
 <template>
   <section class="flex h-full w-full flex-col overflow-hidden bg-n-background">
     <header
-      class="flex flex-wrap items-center justify-between gap-4 border-b border-n-weak px-6 py-3.5"
+      class="flex flex-wrap items-center justify-between gap-3 border-b border-n-weak px-6 py-3"
     >
       <div>
-        <div class="flex items-center gap-2">
-          <h1 class="text-base font-semibold text-n-slate-12">
-            {{ t('CONTACTS_DUPLICATES.TITLE') }}
-          </h1>
-          <span
-            class="rounded-full bg-n-alpha-2 px-2 py-0.5 text-xs font-medium text-n-slate-11"
-          >
-            {{ filteredPairs.length }}
-          </span>
-        </div>
-        <p class="mt-0.5 text-xs text-n-slate-11">
-          {{ t('CONTACTS_DUPLICATES.DESCRIPTION') }}
-        </p>
+        <h1 class="text-base font-semibold text-n-slate-12">
+          {{ t('CONTACTS_DUPLICATES.TITLE') }}
+        </h1>
       </div>
-
-      <div class="flex items-center gap-2.5">
-        <input
+      <div class="flex items-center gap-2">
+        <Input
           v-model="searchQuery"
           type="search"
+          size="sm"
           :placeholder="t('CONTACTS_DUPLICATES.SEARCH_PLACEHOLDER')"
-          class="h-8 w-64 rounded-lg border border-n-weak bg-n-alpha-1 px-3 text-xs text-n-slate-12 placeholder:text-n-slate-10 focus:border-n-brand focus:outline-none"
         />
         <Button
-          variant="faded"
+          type="button"
+          variant="ghost"
           color="slate"
-          size="xs"
+          size="sm"
           icon="i-lucide-refresh-cw"
-          :label="t('CONTACTS_DUPLICATES.REFRESH')"
+          :aria-label="t('CONTACTS_DUPLICATES.REFRESH')"
+          :title="t('CONTACTS_DUPLICATES.REFRESH')"
           :is-loading="isLoading"
+          :disabled="isBulkMerging || !!activePairId"
           @click="fetchDuplicates"
         />
       </div>
     </header>
-
-    <div class="flex-1 overflow-y-auto px-6 py-4">
-      <div
-        v-if="isLoading && !duplicatePairs.length"
-        class="flex h-64 items-center justify-center"
-      >
-        <Spinner class="text-n-brand" />
-      </div>
-
-      <div
+    <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-3">
+      <TabBar
+        :tabs="filterTabs"
+        :initial-active-tab="activeFilter"
+        @tab-changed="activeFilter = filterTabs.indexOf($event)"
+      />
+      <Button
+        v-if="exactPairs.length"
+        type="button"
+        size="sm"
+        :label="
+          t('CONTACTS_DUPLICATES.BULK_MERGE', { count: exactPairs.length })
+        "
+        :disabled="isBulkMerging || !!activePairId || isLoading"
+        @click="bulkDialog.open()"
+      />
+    </div>
+    <div class="flex-1 overflow-y-auto px-6">
+      <Spinner v-if="isLoading" />
+      <p
         v-else-if="!filteredPairs.length"
-        class="flex h-56 flex-col items-center justify-center rounded-xl border border-dashed border-n-weak bg-n-alpha-1 p-6 text-center"
+        class="py-12 text-center text-n-slate-11"
       >
-        <p class="text-sm font-medium text-n-slate-12">
-          {{ t('CONTACTS_DUPLICATES.EMPTY_TITLE') }}
-        </p>
-        <p class="mt-1 max-w-md text-xs text-n-slate-11">
-          {{ t('CONTACTS_DUPLICATES.EMPTY_DESCRIPTION') }}
-        </p>
-      </div>
-
-      <div v-else class="flex flex-col gap-2">
-        <article
-          v-for="pair in filteredPairs"
-          :key="pair.id"
-          data-testid="duplicate-pair-row"
-          class="flex flex-col gap-2.5 rounded-xl border border-n-weak bg-n-solid-2 px-3.5 py-2.5 transition-colors hover:border-n-slate-6 lg:flex-row lg:items-center lg:justify-between"
+        {{ t('CONTACTS_DUPLICATES.EMPTY_TITLE') }}
+      </p>
+      <article
+        v-for="pair in filteredPairs"
+        :key="pair.id"
+        data-testid="duplicate-pair-row"
+        class="flex min-w-0 flex-col gap-3 border-b border-n-weak py-4 lg:flex-row lg:items-center"
+      >
+        <div
+          data-testid="duplicate-contacts"
+          class="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start"
         >
-          <!-- Left + Center + Right contacts in one compact horizontal strip -->
           <div
-            class="grid flex-1 grid-cols-1 items-center gap-2 lg:grid-cols-[1fr_auto_1fr]"
+            v-for="(contact, index) in [
+              resolvePairContacts(pair).baseContact,
+              resolvePairContacts(pair).mergeeContact,
+            ]"
+            :key="contact.id"
+            class="min-w-0 flex-1"
+            :data-testid="
+              index === 0 ? 'duplicate-contact-left' : 'duplicate-contact-right'
+            "
           >
-            <!-- Left Contact -->
-            <div
-              data-testid="duplicate-contact-left"
-              role="button"
-              tabindex="0"
-              class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer"
-              :class="
-                !isRightSelected(pair.id)
-                  ? 'border-n-teal-9/40 bg-n-teal-9/5'
-                  : 'border-n-weak bg-n-alpha-1 opacity-80 hover:opacity-100'
-              "
-              @click="selectPrimarySide(pair.id, 'left')"
-              @keydown.enter.prevent="selectPrimarySide(pair.id, 'left')"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span
-                    class="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                    :class="
-                      !isRightSelected(pair.id)
-                        ? 'bg-n-teal-9/15 text-n-teal-11'
-                        : 'bg-n-alpha-2 text-n-slate-10'
-                    "
-                  >
-                    {{
-                      !isRightSelected(pair.id)
-                        ? t('CONTACTS_DUPLICATES.KEEP_BADGE')
-                        : t('CONTACTS_DUPLICATES.MERGE_INTO_BADGE')
-                    }}
-                  </span>
-                  <span class="truncate text-xs font-semibold text-n-slate-12">
-                    {{ contactTitle(pair.primary_contact) }}
-                  </span>
-                  <span class="font-mono text-xs text-n-slate-11">
-                    {{ pair.primary_contact?.phone_number || '—' }}
-                  </span>
-                </div>
-
-                <div
-                  v-if="
-                    buildActivitySummary(pair.primary_contact) ||
-                    buildSecondaryMeta(pair.primary_contact).length
-                  "
-                  class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-n-slate-11"
-                >
-                  <span
-                    v-if="buildActivitySummary(pair.primary_contact)"
-                    data-testid="contact-activity-pill"
-                    class="rounded bg-n-alpha-2 px-1.5 py-0.5 font-medium text-n-slate-12"
-                  >
-                    {{ buildActivitySummary(pair.primary_contact) }}
-                  </span>
-                  <span
-                    v-for="metaItem in buildSecondaryMeta(pair.primary_contact)"
-                    :key="metaItem"
-                    class="truncate text-n-slate-10"
-                  >
-                    {{ metaItem }}
-                  </span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                class="shrink-0 rounded p-1 text-n-slate-10 hover:bg-n-alpha-2 hover:text-n-slate-12"
-                :title="t('CONTACTS_DUPLICATES.ACTIONS.OPEN_CONTACT')"
-                @click.stop="openContact(pair.primary_contact)"
-              >
-                <span class="i-lucide-external-link size-3.5 block" />
-              </button>
+            <div class="text-xs text-n-slate-11">
+              {{
+                t(
+                  index === 0
+                    ? 'CONTACTS_DUPLICATES.KEEP_BADGE'
+                    : 'CONTACTS_DUPLICATES.MERGE_INTO_BADGE'
+                )
+              }}
             </div>
-
-            <!-- Center: match reason + 1-click direction toggle -->
-            <div class="flex flex-row items-center justify-center gap-1.5 px-1 lg:flex-col">
-              <div class="flex flex-wrap justify-center gap-1">
-                <span
-                  v-for="reason in pair.match_reasons"
-                  :key="reason"
-                  class="rounded-full bg-n-amber-3 px-2 py-0.5 text-[10px] font-medium text-n-amber-11 whitespace-nowrap"
-                >
-                  {{ reasonLabel(reason) }}
-                </span>
-              </div>
-              <button
-                type="button"
-                data-testid="swap-primary-btn"
-                class="inline-flex items-center gap-1 rounded-md border border-n-weak bg-n-alpha-1 px-1.5 py-0.5 text-[11px] text-n-slate-11 transition-colors hover:border-n-brand hover:text-n-brand"
-                :title="t('CONTACTS_DUPLICATES.SWAP_DIRECTION')"
-                @click="togglePrimarySide(pair.id)"
-              >
-                <span
-                  :class="
-                    isRightSelected(pair.id)
-                      ? 'i-lucide-arrow-right size-3'
-                      : 'i-lucide-arrow-left size-3'
-                  "
-                />
-                <span class="i-lucide-arrow-left-right size-3 opacity-70" />
-              </button>
-            </div>
-
-            <!-- Right Contact -->
-            <div
-              data-testid="duplicate-contact-right"
-              role="button"
-              tabindex="0"
-              class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer"
-              :class="
-                isRightSelected(pair.id)
-                  ? 'border-n-teal-9/40 bg-n-teal-9/5'
-                  : 'border-n-weak bg-n-alpha-1 opacity-80 hover:opacity-100'
-              "
-              @click="selectPrimarySide(pair.id, 'right')"
-              @keydown.enter.prevent="selectPrimarySide(pair.id, 'right')"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span
-                    class="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                    :class="
-                      isRightSelected(pair.id)
-                        ? 'bg-n-teal-9/15 text-n-teal-11'
-                        : 'bg-n-alpha-2 text-n-slate-10'
-                    "
-                  >
-                    {{
-                      isRightSelected(pair.id)
-                        ? t('CONTACTS_DUPLICATES.KEEP_BADGE')
-                        : t('CONTACTS_DUPLICATES.MERGE_INTO_BADGE')
-                    }}
-                  </span>
-                  <span class="truncate text-xs font-semibold text-n-slate-12">
-                    {{ contactTitle(pair.conflicting_contact) }}
-                  </span>
-                  <span class="font-mono text-xs text-n-slate-11">
-                    {{ pair.conflicting_contact?.phone_number || '—' }}
-                  </span>
-                </div>
-
-                <div
-                  v-if="
-                    buildActivitySummary(pair.conflicting_contact) ||
-                    buildSecondaryMeta(pair.conflicting_contact).length
-                  "
-                  class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-n-slate-11"
-                >
-                  <span
-                    v-if="buildActivitySummary(pair.conflicting_contact)"
-                    data-testid="contact-activity-pill"
-                    class="rounded bg-n-alpha-2 px-1.5 py-0.5 font-medium text-n-slate-12"
-                  >
-                    {{ buildActivitySummary(pair.conflicting_contact) }}
-                  </span>
-                  <span
-                    v-for="metaItem in buildSecondaryMeta(
-                      pair.conflicting_contact
-                    )"
-                    :key="metaItem"
-                    class="truncate text-n-slate-10"
-                  >
-                    {{ metaItem }}
-                  </span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                class="shrink-0 rounded p-1 text-n-slate-10 hover:bg-n-alpha-2 hover:text-n-slate-12"
-                :title="t('CONTACTS_DUPLICATES.ACTIONS.OPEN_CONTACT')"
-                @click.stop="openContact(pair.conflicting_contact)"
-              >
-                <span class="i-lucide-external-link size-3.5 block" />
-              </button>
-            </div>
-          </div>
-
-          <!-- Compact Actions on the right -->
-          <div class="flex shrink-0 items-center justify-end gap-1.5 lg:pl-2">
             <Button
-              data-testid="merge-pair-btn"
-              size="xs"
-              :is-loading="activePairId === pair.id"
-              :disabled="activePairId === pair.id"
-              :label="t('CONTACTS_DUPLICATES.ACTIONS.MERGE')"
-              @click="mergePair(pair)"
+              type="button"
+              variant="link"
+              color="slate"
+              class="max-w-full"
+              :label="contactTitle(contact)"
+              @click="openContact(contact)"
             />
+            <p class="text-sm text-n-slate-12">
+              {{ contact.phone_number || '—' }}
+            </p>
+            <p class="break-words text-xs text-n-slate-11">
+              {{ buildSecondaryMeta(contact).join(' · ') }}
+            </p>
+            <p
+              v-if="buildActivitySummary(contact)"
+              data-testid="contact-activity-pill"
+              class="break-words text-xs text-n-slate-11"
+            >
+              {{ buildActivitySummary(contact) }}
+            </p>
             <Button
-              data-testid="dismiss-pair-btn"
+              v-if="index === 0"
+              type="button"
               variant="ghost"
               color="slate"
-              size="xs"
-              :disabled="activePairId === pair.id"
-              :label="t('CONTACTS_DUPLICATES.ACTIONS.DISMISS_SHORT')"
-              @click="dismissPair(pair)"
+              size="sm"
+              icon="i-lucide-arrow-left-right"
+              data-testid="swap-primary-btn"
+              :aria-label="t('CONTACTS_DUPLICATES.SWAP_DIRECTION')"
+              :title="t('CONTACTS_DUPLICATES.SWAP_DIRECTION')"
+              :disabled="isBulkMerging || !!activePairId"
+              @click="togglePrimarySide(pair.id)"
             />
           </div>
-        </article>
-      </div>
+        </div>
+        <span
+          class="w-fit shrink-0 rounded px-2 py-1 text-xs"
+          :class="
+            pair.confidence_score >= 95
+              ? 'bg-n-teal-3 text-n-teal-11'
+              : pair.confidence_score >= 70
+                ? 'bg-n-amber-3 text-n-amber-11'
+                : 'bg-n-alpha-2 text-n-slate-11'
+          "
+          >{{ pair.confidence_score }}% ·
+          {{
+            reasonLabel(pair.primary_match_reason || pair.match_reasons[0])
+          }}</span
+        >
+        <div
+          data-testid="duplicate-pair-actions"
+          class="flex shrink-0 items-center gap-2"
+        >
+          <Button
+            type="button"
+            data-testid="merge-pair-btn"
+            size="sm"
+            :is-loading="activePairId === pair.id"
+            :disabled="isBulkMerging || !!activePairId"
+            :label="t('CONTACTS_DUPLICATES.ACTIONS.MERGE')"
+            @click="mergePair(pair)"
+          />
+          <Button
+            type="button"
+            data-testid="dismiss-pair-btn"
+            variant="ghost"
+            color="slate"
+            size="sm"
+            :disabled="isBulkMerging || !!activePairId"
+            :label="t('CONTACTS_DUPLICATES.ACTIONS.DISMISS_SHORT')"
+            @click="dismissPair(pair)"
+          />
+        </div>
+      </article>
     </div>
+    <Dialog
+      ref="bulkDialog"
+      type="alert"
+      :title="t('CONTACTS_DUPLICATES.BULK_MERGE', { count: exactPairs.length })"
+      :description="t('CONTACTS_DUPLICATES.BULK_CONFIRM')"
+      :confirm-button-label="t('CONTACTS_DUPLICATES.ACTIONS.MERGE')"
+      :is-loading="isBulkMerging"
+      :disable-confirm-button="isBulkMerging"
+      @confirm="mergeExact"
+    />
   </section>
 </template>

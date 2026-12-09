@@ -709,7 +709,7 @@ const sampleJsonFor = form => {
       <!-- Create new form bound to the current pipeline -->
       <section
         v-if="showCreateForm"
-        class="grid gap-4 rounded-2xl border border-n-weak bg-n-solid-2 p-5"
+        class="grid gap-4 rounded-xl border border-n-weak bg-n-solid-2 p-5"
         data-testid="create-lead-form-section"
       >
         <div class="flex items-center justify-between gap-3">

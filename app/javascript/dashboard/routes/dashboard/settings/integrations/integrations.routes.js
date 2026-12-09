@@ -1,3 +1,4 @@
+import { platformSettingsGuard } from '../platformSettingsGuard';
 import { FEATURE_FLAGS } from '../../../../featureFlags';
 import { frontendURL } from '../../../../helper/URLHelper';
 const SettingsWrapper = () => import('../SettingsWrapper.vue');
@@ -30,6 +31,7 @@ export default {
           path: 'dashboard_apps',
           component: DashboardApps,
           name: 'settings_integrations_dashboard_apps',
+          beforeEnter: platformSettingsGuard,
           meta: {
             featureFlag: FEATURE_FLAGS.INTEGRATIONS,
             permissions: ['administrator'],

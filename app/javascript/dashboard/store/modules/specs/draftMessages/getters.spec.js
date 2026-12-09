@@ -22,4 +22,17 @@ describe('#getters', () => {
     };
     expect(getters.getReplyEditorMode(state)).toEqual('reply');
   });
+
+  it('return activeDraftContext', () => {
+    const activeDraftContext = {
+      chatId: 42,
+      targetConversationId: 702,
+
+      entityKind: 'thread',
+      contactId: 10,
+      replyType: 'reply',
+    };
+    const state = { activeDraftContext };
+    expect(getters.getActiveDraftContext(state)).toEqual(activeDraftContext);
+  });
 });

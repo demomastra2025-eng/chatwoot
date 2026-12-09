@@ -220,7 +220,10 @@ onMounted(handleBillingPageLogic);
       />
     </template>
     <template #body>
-      <section class="grid gap-4">
+      <section
+        data-test="billing-settings-grid"
+        class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start min-w-0"
+      >
         <BillingCard
           :title="$t('BILLING_SETTINGS.MANAGE_SUBSCRIPTION.TITLE')"
           :description="$t('BILLING_SETTINGS.MANAGE_SUBSCRIPTION.DESCRIPTION')"

@@ -245,7 +245,7 @@
       "AGE_MANY": "{age} жас",
       "AGE_OTHER": "{age} жас",
       "CHANGE_PATIENT": "Ауыстыру",
-      "SEARCH_PATIENT": "Аты, тегі, телефоны немесе ЖСН",
+      "SEARCH_PATIENT": "Іздеу",
       "PATIENT_CARD": "Карта",
       "MEDELEMENT_CARD": "МедЭлемент",
       "CARD_LINKED": "карта байланыстырылған",
@@ -315,7 +315,8 @@
       "PREVIOUS": "Алдыңғы кезең",
       "NEXT": "Келесі кезең",
       "SHOW_INACTIVE_APPOINTMENTS": "Аяқталған, тоқтатылған және пациент келмеген қабылдауларды көрсету",
-      "HIDE_CANCELLED_APPOINTMENTS": "Тоқтатылған қабылдауларды көрсетпеу"
+      "HIDE_CANCELLED_APPOINTMENTS": "Тоқтатылған қабылдауларды көрсетпеу",
+      "RESOURCE_SEARCH": "Іздеу"
     },
     "APPOINTMENT_STATUS": {
       "PROVIDER_REVIEW": "MedElement жүйесінде расталмады — тексеру қажет",
@@ -394,7 +395,10 @@
       "APPOINTMENT_DESCRIPTION": "Маманды, қызметті және жазылу уақытын таңдаңыз.",
       "MOVE_PENDING": "Көшіру MedElement жүйесіне жіберілді. Жазба MedElement растағанша бұрынғы уақытта қалады.",
       "SAVED_WITHOUT_DEAL": "Жазба мәмілесіз сақталды. Мәміле талаптарын тексеріңіз немесе бар мәмілені таңдаңыз. Қайта жазылудың қажеті жоқ.",
-      "SAVED_WITHOUT_DEAL_REQUIRED_FIELDS": "Жазба мәмілесіз сақталды: кезеңнің міндетті өрістері толтырылмаған. Оларды толтырыңыз немесе бар мәмілені таңдаңыз."
+      "SAVED_WITHOUT_DEAL_REQUIRED_FIELDS": "Жазба мәмілесіз сақталды: кезеңнің міндетті өрістері толтырылмаған. Оларды толтырыңыз немесе бар мәмілені таңдаңыз.",
+      "CONTACT_SEARCH": "Іздеу",
+      "COMPANY_SEARCH": "Іздеу",
+      "SERVICE_SEARCH": "Іздеу"
     },
     "CONTACT": {
       "IIN_REQUIRED": "ЖСН көрсетіңіз",
@@ -585,16 +589,17 @@
       "SAVE_ERROR": "Еске салғыш сценарийін сақтау мүмкін болмады"
     },
     "PRODUCTS": {
+      "CURRENCY_SYMBOL": "₸",
       "TITLE": "Тауарлар",
       "ADD": "Тауар қосу",
       "EDIT": "Тауарды өңдеу",
       "EMPTY_TITLE": "Тауарлар әлі қосылмаған",
       "EMPTY_DESCRIPTION": "Тауарларды қолмен қосыңыз немесе МойСклад-тан каталог пен қалдықтарды синхрондаңыз.",
-      "SEARCH_PLACEHOLDER": "Атауы, коды, артикулы, санаты бойынша іздеу...",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "NAME_COLUMN": "Атауы",
       "CATEGORY_COLUMN": "Санат",
       "PRICE_COLUMN": "Бағасы",
-      "STOCK_COLUMN": "Қалдық пен резерв",
+      "STOCK_COLUMN": "Қалдық",
       "MAIN_GROUP": "Негізгі ақпарат",
       "PRICES_GROUP": "Бағалар (₸)",
       "STOCK_GROUP": "Қоймадағы қалдық",
@@ -622,12 +627,22 @@
         "BUNDLE": "Жиынтық"
       },
       "FILTERS": {
-        "ALL_TYPES": "Барлық түрлер",
+        "ALL_TYPES": "Барлығы",
         "ALL_SOURCES": "Барлық көздер",
         "MOYSKLAD_ONLY": "Тек МойСклад",
         "LOCAL_ONLY": "Тек жергілікті",
         "ALL_CATEGORIES": "Барлық санаттар",
-        "SHOW_INACTIVE": "Белсенді еместерін көрсету"
+        "SHOW_INACTIVE": "Белсенді еместерін көрсету",
+        "PRODUCTS": "Тауарлар",
+        "VARIANTS": "Модификациялар",
+        "BUNDLES": "Жиынтықтар",
+        "BUTTON": "Сүзгілер",
+        "CATEGORIES": "Санаттар",
+        "RESET": "Тазарту",
+        "DONE": "Дайын",
+        "REMOVE": "Сүзгіні алып тастау",
+        "EMPTY_FILTERED_TITLE": "Ештеңе табылмады",
+        "EMPTY_FILTERED_DESCRIPTION": "Іздеу сұрауын өзгертіңіз немесе таңдалған сүзгілерді тазартыңыз."
       },
       "SUMMARY": {
         "TOTAL": "Барлық позиция",
@@ -663,8 +678,10 @@
         "NAME": "Атауы",
         "CATEGORY": "Санат",
         "PRICE": "Бағасы",
-        "STOCK": "Қалдық пен резерв"
-      }
+        "STOCK": "Қалдық"
+      },
+      "HIDDEN_BADGE": "Жасырын",
+      "WHOLESALE_SHORT": "Көтерме"
     },
     "GENERAL": {
       "ACTIONS": "Әрекеттер",
@@ -673,6 +690,100 @@
     "APPOINTMENT_PAGE": {
       "CHAT_TAB": "Чат",
       "OPEN_PAGE": "Қабылдауды ашу"
+    },
+    "SIDEBAR": {
+      "TITLE": "Мамандар",
+      "ALL_SPECIALISTS": "Барлық мамандар",
+      "SEARCH_PLACEHOLDER": "Іздеу",
+      "ADD_SPECIALIST": "Маман қосу",
+      "EDIT_SPECIALIST": "{name} маманын өңдеу",
+      "RESTORE_SPECIALIST": "{name} маманын қалпына келтіру",
+      "ARCHIVED_TITLE": "Белсенді емес",
+      "EMPTY": "Белсенді мамандар жоқ",
+      "NO_MATCHES": "Мамандар табылмады",
+      "RESTORE_SUCCESS": "Маман белсенді тізімге қайтарылды",
+      "ARCHIVE_SUCCESS": "Маман белсенді емес тізімге ауыстырылды",
+      "ARCHIVE_ACTION": "Белсенді емеске ауыстыру",
+      "RESTORE_ACTION": "Белсендіге қайтару",
+      "STATUS_LABEL": "Маман мәртебесі",
+      "STATUS_ACTIVE_HINT": "Белсенді маман күнтізбеде көрінеді және жазылуға ашық.",
+      "STATUS_INACTIVE_HINT": "Белсенді емес маман «Белсенді емес» бөлімінде сақталады және жаңа жазбаларға қолжетімсіз.",
+      "TAB_PROFILE": "Негізгі",
+      "TAB_SCHEDULE": "Кесте",
+      "TAB_SERVICES": "Қызметтер",
+      "SERVICES_EMPTY": "Белсенді қызметтер әлі қосылмаған.",
+      "SERVICES_OPEN_CATALOG": "Қызметтер каталогын ашу",
+      "SERVICES_DESCRIPTION": "Осы маманға жазылуға қолжетімді қызметтер.",
+      "SETTINGS_BUTTON": "Баптаулар"
+    },
+    "SETTINGS_HUB": {
+      "TITLE": "Жазбалар баптаулары",
+      "BACK_TO_CALENDAR": "Күнтізбеге оралу",
+      "TAB_SETTINGS": "Баптаулар",
+      "TAB_NOTIFICATIONS": "Хабарламалар"
+    },
+    "WEEKDAYS_SHORT": {
+      "0": "Жс",
+      "1": "Дс",
+      "2": "Сс",
+      "3": "Ср",
+      "4": "Бс",
+      "5": "Жм",
+      "6": "Сб"
+    },
+    "UNIFIED_SCHEDULE": {
+      "WEEKLY_TITLE": "Қалыпты апта (Дс–Жс)",
+      "FOLLOW_COMPANY": "Компания кестесі бойынша",
+      "FOLLOW_COMPANY_HINT": "Жұмыс күндері мен сағаттары компания баптауларынан алынады. Жеке кесте үшін өшіріңіз.",
+      "DAY_OFF": "Демалыс",
+      "ADD_BREAK": "+ үзіліс",
+      "BREAK_LABEL": "Үзіліс",
+      "REMOVE_BREAK": "Үзілісті өшіру",
+      "EXCEPTIONS_TITLE": "Күндер бойынша ерекшеліктер",
+      "EXCEPTIONS_SUBTITLE": "Демалыстар, бос күндер және ерекше жұмыс сағаттары.",
+      "ADD_EXCEPTION": "Күн / кезең қосу",
+      "EDIT_EXCEPTION": "Ерекшелікті өңдеу",
+      "MODE_TIME_OFF": "Демалыс / Еңбек демалысы",
+      "MODE_SPECIAL_HOURS": "Ерекше сағаттар",
+      "DATE_FROM": "Күн / басталуы",
+      "DATE_TO": "Аяқталуы (міндетті емес)",
+      "REASON": "Себеп / ескертпе",
+      "REASON_PLACEHOLDER": "Мысалы: демалыс, оқу, қысқартылған күн",
+      "EXCEPTIONS_EMPTY": "Ерекшеліктер әлі жоқ. Демалыс немесе ерекше сағаттар қосыңыз.",
+      "SAVE_EXCEPTION": "Қосу",
+      "BADGE_TIME_OFF": "Демалыс",
+      "BADGE_SPECIAL_HOURS": "Ерекше сағаттар",
+      "DATE_REQUIRED": "Басталу күнін таңдаңыз",
+      "DATE_RANGE_INVALID": "Аяқталу күні басталу күнінен бұрын болмауы керек",
+      "DATE_RANGE_TOO_LONG": "Ерекше сағаттар аралығы 31 күннен аспауы керек",
+      "PHOTO_URL": "Фото (URL)",
+      "PHOTO_URL_PLACEHOLDER": "https://..."
+    },
+    "DIALOGS": {
+      "PANEL_TITLE": "Жазбалар",
+      "EMPTY": "Әзірге жазбалар жоқ",
+      "NEW_APPOINTMENT": "Жаңа жазба"
+    },
+    "CATALOG_SORT": {
+      "SORT_BY": "Сұрыптау",
+      "ORDER": "Реттілік",
+      "ASCENDING": "Өсу ретімен",
+      "DESCENDING": "Кему ретімен"
+    },
+    "SERVICES": {
+      "SEARCH_PLACEHOLDER": "Іздеу",
+      "FILTERS": {
+        "BUTTON": "Сүзгілер",
+        "STATUS": "Мәртебе",
+        "ALL": "Барлығы",
+        "ACTIVE": "Белсенді",
+        "INACTIVE": "Белсенді емес",
+        "RESET": "Тазалау",
+        "DONE": "Дайын",
+        "REMOVE": "Сүзгіні алып тастау",
+        "EMPTY_FILTERED_TITLE": "Ештеңе табылмады",
+        "EMPTY_FILTERED_DESCRIPTION": "Іздеу сұрауын өзгертіңіз немесе сүзгілерді тазалаңыз."
+      }
     }
   }
 }

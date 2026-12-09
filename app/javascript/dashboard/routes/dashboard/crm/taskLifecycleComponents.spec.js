@@ -28,6 +28,7 @@ const { referencesStore, runtime, taskFieldDefinitions, actionCableRuntime } =
       routerReplace: vi.fn(),
       settingsAccess: true,
       renderTranslationParams: false,
+      isAdmin: true,
     },
     taskFieldDefinitions: [],
   }));
@@ -40,6 +41,9 @@ vi.mock('vue-i18n', () => ({
         ? key + ' ' + Object.values(params).join(' · ')
         : key,
   }),
+}));
+vi.mock('dashboard/composables/useAdmin', () => ({
+  useAdmin: () => ({ isAdmin: ref(runtime.isAdmin) }),
 }));
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: runtime.routeQuery, params: { accountId: 1 } }),
@@ -65,6 +69,19 @@ vi.mock('dashboard/api/crm/tasks', () => ({
   ),
 }));
 vi.mock('dashboard/api/crm/deals', () => ({ default: { get: vi.fn() } }));
+vi.mock('dashboard/api/contacts', () => ({
+  default: {
+    get: vi.fn().mockResolvedValue({ data: { payload: [] } }),
+    search: vi.fn().mockResolvedValue({ data: { payload: [] } }),
+    show: vi.fn().mockResolvedValue({ data: { payload: null } }),
+  },
+}));
+vi.mock('dashboard/api/scheduling/appointments', () => ({
+  default: {
+    get: vi.fn().mockResolvedValue({ data: { payload: [] } }),
+    show: vi.fn().mockResolvedValue({ data: { payload: null } }),
+  },
+}));
 vi.mock('dashboard/composables', () => ({ useAlert: vi.fn() }));
 vi.mock('dashboard/composables/usePolicy', () => ({
   usePolicy: () => ({
@@ -211,11 +228,18 @@ const mountEditor = async (kind, extraProps = {}) => {
       global: {
         mocks: { $t: key => key },
         stubs: {
+          OnClickOutside: { template: '<div><slot /></div>' },
           CrmTaskCompletionDialog: {
             name: 'CrmTaskCompletionDialog',
             emits: ['close', 'confirm'],
             template: '<div />',
             methods: { open() {}, close() {} },
+          },
+          SchedulingDrawer: {
+            name: 'SchedulingDrawer',
+            props: ['placement', 'width', 'panelClass', 'contentClass'],
+            template:
+              '<div><slot /><footer><slot name="footer" /></footer></div>',
           },
           Dialog: {
             name: 'Dialog',
@@ -297,38 +321,16 @@ afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount());
 });
 
-it('places the Tasks settings gear after create with the Deals gear styling', async () => {
+it('has no Tasks settings gear: types and results are managed in the forms', async () => {
   const { state, wrapper } = await mountEditor('page');
   const header = wrapper.findComponent({ name: 'SchedulingPageHeader' });
   const buttons = header.vm.$slots.actions().filter(node => node.props?.icon);
-  const gear = buttons.at(-1);
 
-  expect(buttons.at(-2).props.icon).toBe('i-lucide-plus');
-  expect(gear.props).toMatchObject({
-    icon: 'i-lucide-settings',
-    size: 'sm',
-    color: 'slate',
-    variant: 'ghost',
-    class: '!size-8 !text-n-slate-11 hover:!text-n-slate-12',
-    'aria-label': 'SIDEBAR.SETTINGS',
-    title: 'SIDEBAR.SETTINGS',
-  });
-  state.openTaskSettings();
-  expect(runtime.routerPush).toHaveBeenCalledWith({
-    name: 'crm_task_settings_index',
-    params: { accountId: 1 },
-  });
-});
-
-it('hides the Tasks gear without CRM settings access', async () => {
-  runtime.settingsAccess = false;
-  const { wrapper } = await mountEditor('page');
-  const header = wrapper.findComponent({ name: 'SchedulingPageHeader' });
-  const buttons = header.vm.$slots.actions().filter(node => node.props?.icon);
-
+  expect(buttons.at(-1).props.icon).toBe('i-lucide-plus');
   expect(
     buttons.some(button => button.props.icon === 'i-lucide-settings')
   ).toBe(false);
+  expect(state.openTaskSettings).toBeUndefined();
 });
 
 it.each(['page', 'panel'])(
@@ -1779,6 +1781,46 @@ describe.each(['page', 'panel'])('%s task concurrency', kind => {
 });
 
 describe('page async drawer scope', () => {
+  it('renders a single history accordion without outer details, hides comments, and loads on toggle', async () => {
+    const { wrapper, state } = await mountEditor('page');
+    await state.openEditDrawer(initialTask);
+    await flushPromises();
+    expect(wrapper.find('details').exists()).toBe(false);
+    const feed = wrapper.getComponent({ name: 'CrmTimelineFeed' });
+    expect(feed.props('canManageComments')).toBe(false);
+    expect(CrmTasksAPI.timeline).not.toHaveBeenCalled();
+    CrmTasksAPI.timeline.mockRejectedValueOnce(new Error('unavailable'));
+    await feed.vm.$emit('toggle', true);
+    await flushPromises();
+    expect(CrmTasksAPI.timeline).toHaveBeenCalledWith(initialTask.id, {
+      limit: 50,
+      exclude_comments: true,
+    });
+    expect(feed.props('error')).toBeTruthy();
+    CrmTasksAPI.timeline.mockResolvedValueOnce(
+      response([
+        { id: 'event-1', item_type: 'event' },
+        { id: 'comment-1', item_type: 'comment' },
+      ])
+    );
+    await feed.vm.$emit('retry');
+    await flushPromises();
+    expect(feed.props('items')).toEqual([{ id: 'event-1', itemType: 'event' }]);
+  });
+
+  it('ignores pending history after closing the drawer', async () => {
+    const { state } = await mountEditor('page');
+    await state.openEditDrawer(initialTask);
+    const pending = deferred();
+    CrmTasksAPI.timeline.mockReturnValueOnce(pending.promise);
+    const loading = state.loadTimeline(initialTask.id);
+    state.closeDrawer();
+    pending.resolve(response([{ id: 'obsolete' }]));
+    await loading;
+    expect(state.timelineItems).toEqual([]);
+    expect(state.ui.isTimelineLoading).toBe(false);
+  });
+
   it('keeps the source display ID with 50 newer history entries and clears it on task switch', async () => {
     const { state } = await mountEditor('page');
     const conversation = { id: 98765, display_id: 12, account_id: 1 };
@@ -1802,6 +1844,8 @@ describe('page async drawer scope', () => {
       originatingConversationId: 98765,
     });
 
+    expect(CrmTasksAPI.timeline).not.toHaveBeenCalled();
+    await state.loadTimeline(initialTask.id);
     expect(state.timelineItems).toHaveLength(50);
     expect(state.originatingConversation).toEqual({
       id: 98765,
@@ -1854,9 +1898,11 @@ describe('page async drawer scope', () => {
     CrmTasksAPI.timeline
       .mockReturnValueOnce(previous.promise)
       .mockReturnValueOnce(current.promise);
-    const first = state.openEditDrawer(initialTask);
+    await state.openEditDrawer(initialTask);
+    const first = state.loadTimeline(initialTask.id);
     await flushPromises();
-    const second = state.openEditDrawer({ ...initialTask, id: 8 });
+    await state.openEditDrawer({ ...initialTask, id: 8 });
+    const second = state.loadTimeline(8);
     await flushPromises();
 
     previous.resolve(response([{ id: 'old-task-history' }]));
@@ -1876,6 +1922,7 @@ describe('page async drawer scope', () => {
     );
 
     await state.openEditDrawer(initialTask);
+    await state.loadTimeline(initialTask.id);
 
     expect(state.timelineItems).toEqual([]);
     expect(state.ui.timelineError).toBe('task history unavailable');
@@ -1894,7 +1941,8 @@ describe('page async drawer scope', () => {
     const { state } = await mountEditor('page');
     const previous = deferred();
     CrmTasksAPI.timeline.mockReturnValueOnce(previous.promise);
-    const first = state.openEditDrawer(initialTask);
+    await state.openEditDrawer(initialTask);
+    const first = state.loadTimeline(initialTask.id);
     await flushPromises();
     state.accountId = 2;
     await flushPromises();
@@ -1931,7 +1979,8 @@ describe('page async drawer scope', () => {
     const options = deferred();
     const timeline = deferred();
     CrmTasksAPI.timeline.mockReturnValueOnce(timeline.promise);
-    const opening = state.openEditDrawer(initialTask);
+    await state.openEditDrawer(initialTask);
+    const opening = state.loadTimeline(initialTask.id);
     await flushPromises();
     CrmDealsAPI.get.mockReturnValueOnce(options.promise);
     const loading = state.loadDealOptions();
@@ -2402,4 +2451,195 @@ it('renders Task summary with a canonical Kazakh month in stripped ICU', async (
   } finally {
     spy.mockRestore();
   }
+});
+
+it('keeps Save and teal Complete followed by overflow in the task footer', async () => {
+  const { wrapper, state } = await mountEditor('page');
+  state.selectedTask = { ...initialTask };
+  state.drawerOpen = true;
+  await flushPromises();
+  const footer = wrapper.find('footer');
+  const buttons = footer.findAllComponents({ name: 'Button' });
+  expect(
+    buttons.some(button => button.props('label') === 'CRM.TASKS.FORM.CLOSE')
+  ).toBe(false);
+  expect(
+    buttons.some(button => button.props('label') === 'CRM.GENERAL.SAVE')
+  ).toBe(true);
+  const completeIndex = buttons.findIndex(
+    button => button.props('icon') === 'i-lucide-check'
+  );
+  expect(completeIndex).toBeGreaterThanOrEqual(0);
+  expect(buttons[completeIndex].props()).toMatchObject({
+    color: 'teal',
+    variant: 'faded',
+    label: 'CRM.TASKS.RESULT_DIALOG.ACTION',
+  });
+  expect(buttons[completeIndex + 1].props('icon')).toBe('i-lucide-ellipsis');
+  expect(buttons.every(button => button.attributes('type') === 'button')).toBe(
+    true
+  );
+});
+
+it('hides task overflow for regular agents while keeping completion', async () => {
+  runtime.isAdmin = false;
+  try {
+    const { wrapper, state } = await mountEditor('page');
+    state.selectedTask = { ...initialTask };
+    state.drawerOpen = true;
+    await flushPromises();
+    const buttons = wrapper
+      .find('footer')
+      .findAllComponents({ name: 'Button' });
+    expect(
+      buttons.some(button => button.props('icon') === 'i-lucide-ellipsis')
+    ).toBe(false);
+    expect(
+      buttons.some(button => button.props('icon') === 'i-lucide-check')
+    ).toBe(true);
+  } finally {
+    runtime.isAdmin = true;
+  }
+});
+
+describe('task page centered modal', () => {
+  afterEach(() => {
+    runtime.isAdmin = true;
+  });
+
+  it('opens the task editor as a centered two-column modal', async () => {
+    const { state, wrapper } = await mountEditor('page');
+    await open('page', state);
+    await flushPromises();
+    const drawer = wrapper.findComponent({ name: 'SchedulingDrawer' });
+    expect(drawer.props()).toMatchObject({
+      placement: 'center',
+      width: 'xl',
+      contentClass: 'p-0',
+    });
+    expect(drawer.props('panelClass')).toContain('sm:max-w-3xl');
+    expect(drawer.props('panelClass')).toContain('sm:h-auto');
+  });
+
+  it('shows the more-actions menu to administrators only', async () => {
+    const admin = await mountEditor('page');
+    await open('page', admin.state);
+    await flushPromises();
+    const moreActions = wrapper =>
+      wrapper
+        .findAll('footer button-stub, footer button')
+        .filter(
+          button =>
+            button.attributes('aria-label') === 'CRM.TASKS.FORM.MORE_ACTIONS'
+        );
+    expect(moreActions(admin.wrapper)).toHaveLength(1);
+
+    runtime.isAdmin = false;
+    const agent = await mountEditor('page');
+    await open('page', agent.state);
+    await flushPromises();
+    expect(moreActions(agent.wrapper)).toHaveLength(0);
+
+    agent.state.taskActionsOpen = true;
+    agent.state.handleTaskAction({ action: 'archive' });
+    expect(agent.state.taskActionsOpen).toBe(true);
+  });
+
+  it('collapses more details when switching from task A to task B in the open modal', async () => {
+    const { state, wrapper } = await mountEditor('page');
+    CrmTasksAPI.show.mockResolvedValueOnce(
+      response({ ...initialTask, startAt: '2026-11-30T10:00:00Z' })
+    );
+    await state.openEditDrawer({
+      ...initialTask,
+      startAt: '2026-11-30T10:00:00Z',
+    });
+    await flushPromises();
+    const fields = () => wrapper.findComponent({ name: 'CrmTaskFormFields' });
+    const firstUid = fields().vm.$.uid;
+    expect(fields().vm.$.vnode.key).toBe(initialTask.id);
+
+    CrmTasksAPI.show.mockResolvedValueOnce(
+      response({ ...initialTask, id: 8, startAt: null })
+    );
+    await state.openEditDrawer({ ...initialTask, id: 8, startAt: null });
+    await flushPromises();
+    expect(fields().vm.$.vnode.key).toBe(8);
+    expect(fields().vm.$.uid).not.toBe(firstUid);
+  });
+
+  it('passes timeline error directly to CrmTimelineFeed without a nested details wrapper', async () => {
+    const { state, wrapper } = await mountEditor('page');
+    await open('page', state);
+    await flushPromises();
+    state.ui.timelineError = 'unavailable';
+    await flushPromises();
+    expect(wrapper.find('details').exists()).toBe(false);
+    const feed = wrapper.getComponent({ name: 'CrmTimelineFeed' });
+    expect(feed.props('error')).toBe('unavailable');
+    expect(feed.props('canManageComments')).toBe(false);
+  });
+
+  it('loads appointments lazily with bounded params and ignores stale contact search responses', async () => {
+    const ContactsAPI = (await import('dashboard/api/contacts')).default;
+    const SchedulingAppointmentsAPI = (
+      await import('dashboard/api/scheduling/appointments')
+    ).default;
+    ContactsAPI.search.mockReset();
+    SchedulingAppointmentsAPI.get.mockReset().mockResolvedValue({
+      data: { payload: [] },
+    });
+
+    let resolveFirst;
+    let resolveSecond;
+    const signals = [];
+    ContactsAPI.search
+      .mockImplementationOnce((_q, _p, _s, _l, opts) => {
+        signals.push(opts.signal);
+        return new Promise(resolve => {
+          resolveFirst = resolve;
+        });
+      })
+      .mockImplementationOnce((_q, _p, _s, _l, opts) => {
+        signals.push(opts.signal);
+        return new Promise(resolve => {
+          resolveSecond = resolve;
+        });
+      });
+
+    const { state, wrapper } = await mountEditor('page');
+    await state.openCreateDrawer();
+    await flushPromises();
+
+    expect(SchedulingAppointmentsAPI.get).not.toHaveBeenCalled();
+
+    const fields = wrapper.getComponent({ name: 'CrmTaskFormFields' });
+    fields.vm.$emit('openSecondary');
+    await flushPromises();
+    expect(SchedulingAppointmentsAPI.get).toHaveBeenCalledWith(
+      { page: 1, per_page: 25, sort: 'recent' },
+      { signal: expect.any(AbortSignal) }
+    );
+
+    fields.vm.$emit('searchContacts', 'alpha');
+    fields.vm.$emit('searchContacts', 'beta');
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+
+    resolveSecond({
+      data: { payload: [{ id: 22, name: 'Beta Contact' }] },
+    });
+    await flushPromises();
+    expect(fields.props('contactOptions')).toEqual([
+      { value: 22, label: 'Beta Contact' },
+    ]);
+
+    resolveFirst({
+      data: { payload: [{ id: 11, name: 'Alpha Contact' }] },
+    });
+    await flushPromises();
+    expect(fields.props('contactOptions')).toEqual([
+      { value: 22, label: 'Beta Contact' },
+    ]);
+  });
 });

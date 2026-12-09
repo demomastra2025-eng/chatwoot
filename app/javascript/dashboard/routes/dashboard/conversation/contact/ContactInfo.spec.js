@@ -491,4 +491,50 @@ describe('ContactInfo', () => {
       notifications_muted: true,
     });
   });
+
+  it('renders location, owner, and collapsible extra custom attributes in parity with Lists', async () => {
+    const wrapper = buildWrapper({
+      contact: {
+        owner_id: 7,
+        additional_attributes: {
+          city: 'Almaty',
+          country_code: 'KZ',
+        },
+        custom_attributes: {
+          attr_1: 'Val 1',
+          attr_2: 'Val 2',
+          attr_3: 'Val 3',
+          attr_4: 'Val 4',
+          attr_5: 'Val 5',
+        },
+      },
+      contactAttributes: [
+        { attribute_key: 'attr_1', attribute_display_name: 'Field 1' },
+        { attribute_key: 'attr_2', attribute_display_name: 'Field 2' },
+        { attribute_key: 'attr_3', attribute_display_name: 'Field 3' },
+        { attribute_key: 'attr_4', attribute_display_name: 'Field 4' },
+        { attribute_key: 'attr_5', attribute_display_name: 'Field 5' },
+      ],
+    });
+
+    expect(
+      wrapper.get('[data-testid="contact-dossier-location"]').text()
+    ).toContain('Almaty, Kazakhstan');
+    expect(
+      wrapper.get('[data-testid="contact-dossier-owner"]').text()
+    ).toContain('Aigerim Agent');
+    expect(
+      wrapper.find('[data-testid="contact-dossier-attr-attr_4"]').exists()
+    ).toBe(true);
+    expect(
+      wrapper.find('[data-testid="contact-dossier-attr-attr_5"]').exists()
+    ).toBe(false);
+
+    await wrapper
+      .get('[data-testid="contact-dossier-toggle-more"]')
+      .trigger('click');
+    expect(
+      wrapper.find('[data-testid="contact-dossier-attr-attr_5"]').exists()
+    ).toBe(true);
+  });
 });

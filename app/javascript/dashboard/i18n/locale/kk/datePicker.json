@@ -1,13 +1,13 @@
 {
   "DATE_PICKER": {
-    "PREVIOUS_PERIOD": "Previous period",
-    "NEXT_PERIOD": "Next period",
-    "WEEK_NUMBER": "Week #{weekNumber}",
-    "APPLY_BUTTON": "Apply",
-    "CLEAR_BUTTON": "Clear",
+    "PREVIOUS_PERIOD": "Алдыңғы кезең",
+    "NEXT_PERIOD": "Келесі кезең",
+    "WEEK_NUMBER": "Апта #{weekNumber}",
+    "APPLY_BUTTON": "Қолдану",
+    "CLEAR_BUTTON": "Тазарту",
     "DATE_RANGE_INPUT": {
-      "START": "Start Date",
-      "END": "End Date"
+      "START": "Басталу күні",
+      "END": "Аяқталу күні"
     },
     "DATE_RANGE_OPTIONS": {
       "TITLE": "КҮН АРАЛЫҒЫ",
@@ -15,14 +15,14 @@
       "TODAY": "Бүгін",
       "YESTERDAY": "Кеше",
       "LAST_24_HOURS": "Соңғы 24 сағат",
-      "LAST_7_DAYS": "Last 7 days",
-      "LAST_30_DAYS": "Last 30 days",
-      "LAST_3_MONTHS": "Last 3 months",
-      "LAST_6_MONTHS": "Last 6 months",
-      "LAST_YEAR": "Last year",
-      "THIS_WEEK": "This week",
-      "MONTH_TO_DATE": "This month",
-      "CUSTOM_RANGE": "Custom date range"
+      "LAST_7_DAYS": "Соңғы 7 күн",
+      "LAST_30_DAYS": "Соңғы 30 күн",
+      "LAST_3_MONTHS": "Соңғы 3 ай",
+      "LAST_6_MONTHS": "Соңғы 6 ай",
+      "LAST_YEAR": "Соңғы жыл",
+      "THIS_WEEK": "Осы апта",
+      "MONTH_TO_DATE": "Осы ай",
+      "CUSTOM_RANGE": "Еркін кезең"
     }
   }
 }

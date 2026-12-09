@@ -21,7 +21,7 @@
       "TELEPHONY_HEALTHY_HINT": "байланысы мен Janus шлюзі бар желілер"
     },
     "TOOLBAR": {
-      "SEARCH_PLACEHOLDER": "Аккаунтты атауы немесе ID бойынша іздеу...",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "FILTER_OFF": "Сүзгі: мәселесі бар аккаунттар",
       "FILTER_ON": "Мәселесі бар аккаунттар көрсетілуде",
       "SHOWING": "Көрсетілгені: {shown} / {total}"

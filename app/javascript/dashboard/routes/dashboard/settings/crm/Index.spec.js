@@ -24,6 +24,7 @@ const testState = vi.hoisted(() => ({
     Promise.resolve({ id: 12, name: 'New stage', pipelineId: 1 })
   ),
   route: { query: { pipelineId: '1' } },
+  openUnsavedChangesDialog: vi.fn(),
   pipelineList: [],
   routeLeaveGuard: null,
   routeUpdateGuard: null,
@@ -165,8 +166,14 @@ const DialogStub = {
     title: { type: String, default: '' },
   },
   emits: ['close', 'confirm'],
-  setup(_, { expose }) {
-    expose({ close: vi.fn(), open: vi.fn() });
+  setup(props, { expose }) {
+    expose({
+      close: vi.fn(),
+      open:
+        props.title === 'CRM.SETTINGS.STAGES.UNSAVED.TITLE'
+          ? testState.openUnsavedChangesDialog
+          : vi.fn(),
+    });
   },
   template: '<aside><slot /><slot name="footer" /></aside>',
 };
@@ -318,6 +325,48 @@ describe('CRM pipeline settings', () => {
       position: 3,
     });
     testState.router.replace.mockClear();
+  });
+
+  it('opens bare CRM settings without treating pipeline hydration as an edit', async () => {
+    const originalRoute = testState.route;
+    const params = { accountId: '1' };
+    testState.route = reactive({ params, query: {} });
+    testState.pipelineList = reactive([]);
+    testState.loadPipelines.mockImplementationOnce(async () => {
+      testState.pipelineList.push({
+        ...pipeline,
+        stages: [...pipeline.stages],
+      });
+    });
+    testState.router.replace.mockImplementationOnce(async ({ query }) => {
+      // A newer store response supplies the terminal stage while navigation is pending.
+      testState.pipelineList[0].stages.push({
+        id: 14,
+        name: 'Won',
+        outcome: 'won',
+        pipelineId: 1,
+      });
+      await nextTick();
+      const navigate = await testState.routeUpdateGuard(
+        { params, query },
+        { params, query: testState.route.query }
+      );
+      if (navigate) testState.route.query = query;
+    });
+
+    const wrapper = mountComponent();
+    try {
+      await flushPromises();
+
+      expect(testState.openUnsavedChangesDialog).not.toHaveBeenCalled();
+      expect(testState.route.query).toEqual({ pipelineId: '1' });
+      expect(
+        wrapper.get('[data-testid="save-settings-button"]').attributes()
+      ).toHaveProperty('disabled');
+    } finally {
+      wrapper.unmount();
+      testState.route = originalRoute;
+    }
   });
 
   it('shows unsorted as the fixed first stage with its own switch', async () => {
@@ -646,7 +695,7 @@ describe('CRM pipeline settings', () => {
     expect(selector.attributes('data-options').split(',')).not.toContain('14');
     expect(selector.attributes('data-options').split(',')).not.toContain('15');
     const sourcesBlock = wrapper.get('[data-testid="crm-channel-entry-block"]');
-    expect(wrapper.get('aside').classes()).toContain('rounded-2xl');
+    expect(wrapper.get('aside').classes()).toContain('rounded-xl');
     expect(sourcesBlock.element.contains(selector.element)).toBe(true);
     expect(nestedFrames(sourcesBlock)).toEqual([]);
     expect(

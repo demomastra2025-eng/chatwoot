@@ -259,8 +259,8 @@ const toggleTaskType = async taskType => {
               class="relative flex size-10 items-center justify-center rounded-lg border p-0 text-n-slate-11 transition-colors hover:bg-n-alpha-2"
               :class="
                 typeForm.icon === icon
-                  ? 'border-n-brand bg-n-brand-alpha-2 text-n-brand'
-                  : 'border-n-weak bg-n-alpha-white1'
+                  ? 'border-n-brand bg-n-brand/10 text-n-brand'
+                  : 'border-n-weak bg-n-alpha-1'
               "
               :aria-label="
                 t('CRM.SETTINGS.TASK_CATALOGS.ICON_OPTION', {

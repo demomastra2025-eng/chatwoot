@@ -1,12 +1,12 @@
 {
   "WHATSAPP_TEMPLATES": {
     "MODAL": {
-      "TITLE": "WhatsApp шаблондары",
+      "TITLE": "WhatsApp үлгілері",
       "SUBTITLE": "Жібергіңіз келетін WhatsApp шаблонын таңдаңыз",
       "TEMPLATE_SELECTED_SUBTITLE": "Configure template: {templateName}"
     },
     "PICKER": {
-      "SEARCH_PLACEHOLDER": "Шаблондарды іздеу",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "NO_TEMPLATES_FOUND": "No templates found for",
       "SELECT_LANGUAGE": "Choose a language version before continuing.",
       "HEADER": "Header",
@@ -27,6 +27,11 @@
         "LANGUAGE": "Language",
         "TEMPLATE_BODY": "Template Body",
         "CATEGORY": "Category"
+      },
+      "CATEGORY_LABELS": {
+        "MARKETING": "Маркетинг",
+        "UTILITY": "Сервистік",
+        "AUTHENTICATION": "Авторизация"
       }
     },
     "PARSER": {
@@ -50,7 +55,7 @@
       "INSERT_ATTRIBUTE": "Insert attribute",
       "CHANGE_ATTRIBUTE": "Change attribute",
       "CLEAR_ATTRIBUTE": "Clear attribute",
-      "FIELD_PICKER_SEARCH_PLACEHOLDER": "Search attributes",
+      "FIELD_PICKER_SEARCH_PLACEHOLDER": "Іздеу",
       "FIELD_PICKER_EMPTY": "No matching attributes found",
       "FIELD_PICKER_LOADING": "Loading attributes...",
       "FIELD_PICKER_DEFAULT": "Attributes",
@@ -67,7 +72,7 @@
       "SUPPORTED_DESCRIPTION": "This builder supports body text, text or media headers, footer text, quick reply buttons, URL buttons, copy code buttons, and phone number buttons.",
       "LAST_SYNC": "Last sync: {timestamp}",
       "NOT_SYNCED_YET": "Not synced yet",
-      "SEARCH_PLACEHOLDER": "Search templates by name, status, language, or text",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "EMPTY_TITLE": "No templates yet",
       "EMPTY_DESCRIPTION": "Create your first template or sync from WhatsApp to load the existing library.",
       "NO_RESULTS_TITLE": "No templates match this search",
@@ -223,7 +228,35 @@
         "FLOW_BUTTON_TEXT_LENGTH": "{index} Flow түймесінің мәтіні 25 таңбаға дейін болуы мүмкін.",
         "FLOW_SINGLE_BUTTON": "Бір үлгіде тек бір Flow түймесі рұқсат етіледі.",
         "FLOW_SCREEN_REQUIRED": "Өту әрекеті үшін {index} Flow түймесіне бастапқы экран ID қажет."
-      }
+      },
+      "COLUMNS": {
+        "NAME": "Атауы",
+        "CATEGORY": "Санат",
+        "LANGUAGE": "Тіл",
+        "STATUS": "Мәртебе",
+        "PREVIEW": "Алдын ала қарау",
+        "ACTIONS": "Әрекеттер",
+        "IN_CONVERSATIONS": "Диалогтарда"
+      },
+      "DISPLAY_NAME": {
+        "LABEL": "Балама атауы",
+        "PLACEHOLDER": "Мысалы, Жазылуды еске салу",
+        "HINT": "Тізімде және диалогтарда көрсетіледі. Meta-ға әрқашан жүйелік атау жіберіледі.",
+        "SAVE": "Сақтау",
+        "SAVE_SUCCESS": "Балама атау сақталды.",
+        "SYSTEM_NAME": "Жүйелік атау"
+      },
+      "EDIT_ACTION": "Өңдеу",
+      "EDIT_TITLE": "WhatsApp шаблонын өңдеу",
+      "EDIT_DESCRIPTION": "Өзгерістер Meta-ға қайта модерацияға жіберіледі.",
+      "EDIT_SUBMIT": "Өзгерістерді сақтау",
+      "EDIT_SUCCESS": "Шаблон жаңартылды және Meta модерациясына жіберілді.",
+      "EDIT_APPROVED_NOTICE": "Meta ережелері бойынша мақұлданған шаблонды 24 сағатта 1 реттен және 30 күнде 10 реттен артық өңдеуге болмайды. Санатты өзгертуге болмайды, сақтағаннан кейін шаблон қайта модерацияға жіберіледі.",
+      "EDIT_REJECTED_NOTICE": "Сақтағаннан кейін шаблон Meta-ға қайта модерацияға жіберіледі.",
+      "EDIT_DISABLED_REVIEW": "Шаблон Meta модерациясында, өңдеу әзірше қолжетімсіз.",
+      "EDIT_DISABLED_STATUS": "Шаблонның Meta-дағы ағымдағы мәртебесі үшін өңдеу қолжетімсіз.",
+      "EDIT_DISABLED_CSAT": "Жүйелік CSAT шаблонын кітапханада өңдеуге болмайды.",
+      "EDIT_VARIANT_LABEL": "Тіл нұсқасы"
     }
   }
 }

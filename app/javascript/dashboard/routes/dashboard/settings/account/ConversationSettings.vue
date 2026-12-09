@@ -38,15 +38,38 @@ onMounted(() => {
     </template>
 
     <template #body>
-      <!-- Flat sections: each one owns its pt-8/pb-8 and divider. -->
-      <div class="flex flex-col">
-        <WorkspaceAssignmentPolicySettings class="!pt-0" />
-        <WorkspaceGreetingSettings
-          :account="currentAccount || {}"
-          :disabled="isWorkspaceReadOnly"
-        />
-        <CaptainAiEditorSettings :disabled="isWorkspaceReadOnly" />
-        <MediaTranscription :disabled="isWorkspaceReadOnly" />
+      <div
+        data-test="conversation-settings-grid"
+        class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start min-w-0"
+      >
+        <div class="flex flex-col gap-6 min-w-0">
+          <div class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0">
+            <WorkspaceAssignmentPolicySettings
+              class="!pt-0 !pb-0 !border-t-0"
+            />
+          </div>
+          <div class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0">
+            <WorkspaceGreetingSettings
+              :account="currentAccount || {}"
+              :disabled="isWorkspaceReadOnly"
+              class="!pt-0 !pb-0 !border-t-0"
+            />
+          </div>
+        </div>
+        <div class="flex flex-col gap-6 min-w-0">
+          <div class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0">
+            <CaptainAiEditorSettings
+              :disabled="isWorkspaceReadOnly"
+              class="!pt-0 !pb-0 !border-t-0"
+            />
+          </div>
+          <div class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0">
+            <MediaTranscription
+              :disabled="isWorkspaceReadOnly"
+              class="!pt-0 !pb-0 !border-t-0"
+            />
+          </div>
+        </div>
       </div>
     </template>
   </SettingsLayout>

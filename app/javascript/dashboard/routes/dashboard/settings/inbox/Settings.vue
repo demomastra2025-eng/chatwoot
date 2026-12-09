@@ -731,9 +731,9 @@ export default {
     bannerMaxWidth() {
       const narrowTabs = [];
       const wideIfWebWidget = ['configuration', 'inbox-settings'];
-      if (narrowTabs.includes(this.selectedTabKey)) return 'max-w-4xl';
+      if (narrowTabs.includes(this.selectedTabKey)) return 'max-w-none';
       if (wideIfWebWidget.includes(this.selectedTabKey)) {
-        return this.isAWebWidgetInbox ? 'max-w-7xl' : 'max-w-4xl';
+        return this.isAWebWidgetInbox ? 'max-w-7xl' : 'max-w-none';
       }
       return 'max-w-7xl';
     },
@@ -2298,7 +2298,7 @@ export default {
             class="flex-1 flex flex-col min-w-0"
             :class="{
               'max-w-2xl': isAWebWidgetInbox,
-              'max-w-4xl': !isAWebWidgetInbox,
+              'max-w-none': !isAWebWidgetInbox,
             }"
           >
             <SettingsFieldSection :label="inboxNameLabel">
@@ -4340,7 +4340,7 @@ export default {
         <div
           v-if="configurationSection"
           class="mx-6"
-          :class="isAWebWidgetInbox ? 'max-w-7xl' : 'max-w-4xl'"
+          :class="isAWebWidgetInbox ? 'max-w-7xl' : 'max-w-none'"
         >
           <ConfigurationPage :inbox="inbox" :section="configurationSection" />
         </div>

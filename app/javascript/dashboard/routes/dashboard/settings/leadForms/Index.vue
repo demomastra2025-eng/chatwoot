@@ -564,8 +564,8 @@ onMounted(loadPage);
 </script>
 
 <template>
-  <main class="flex h-full min-h-0 flex-col overflow-y-auto bg-n-surface-1 p-6">
-    <section class="w-full max-w-6xl mx-auto space-y-6">
+  <main class="flex min-h-0 flex-col bg-n-surface-1">
+    <section class="w-full min-w-0 space-y-6">
       <header class="flex flex-col gap-4">
         <BaseSettingsHeader
           :title="$t('LEAD_FORMS.TITLE')"

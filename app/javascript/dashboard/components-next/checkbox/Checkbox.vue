@@ -85,7 +85,7 @@ const handleChange = event => {
       :value="value"
       :name="name || undefined"
       :disabled="disabled"
-      class="peer absolute inset-0 z-10 h-4 w-4 appearance-none rounded border border-n-strong bg-transparent ring-transparent transition-all duration-200 hover:enabled:border-n-slate-7 dark:hover:enabled:border-n-slate-8 hover:enabled:bg-n-slate-4 dark:hover:enabled:bg-n-slate-6 checked:border-n-brand-solid checked:bg-n-brand-solid indeterminate:border-n-brand-solid indeterminate:bg-n-brand-solid disabled:opacity-50 cursor-pointer"
+      class="peer absolute inset-0 z-10 h-4 w-4 appearance-none rounded border border-n-strong dark:[&:not(:checked):not(:indeterminate)]:border-n-slate-8 bg-transparent ring-transparent transition-all duration-200 hover:enabled:[&:not(:checked):not(:indeterminate)]:border-n-slate-7 dark:hover:enabled:[&:not(:checked):not(:indeterminate)]:border-n-slate-9 hover:enabled:bg-n-slate-4 dark:hover:enabled:bg-n-slate-6 checked:border-n-brand-solid checked:bg-n-brand-solid indeterminate:border-n-brand-solid indeterminate:bg-n-brand-solid disabled:opacity-50 cursor-pointer"
       @change="handleChange"
     />
     <!-- Checkmark SVG -->

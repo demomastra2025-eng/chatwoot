@@ -57,8 +57,8 @@ describe('Captain PageLayout', () => {
   });
 
   it.each([
-    [undefined, 'max-w-5xl'],
-    ['default', 'max-w-5xl'],
+    [undefined, 'max-w-none'],
+    ['default', 'max-w-none'],
     ['form', 'max-w-3xl'],
     ['full', 'max-w-none'],
   ])('uses the %s content width', (contentWidth, widthClass) => {

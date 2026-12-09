@@ -98,7 +98,7 @@
     "CONTACT_CONDITION": {
       "OPERATOR_IS": "является",
       "OPERATOR_IS_NOT": "не является",
-      "SEARCH_PLACEHOLDER": "Имя или телефон",
+      "SEARCH_PLACEHOLDER": "Поиск",
       "DELETED": "Контакт удалён (№ {id})"
     },
     "ACTION": {
@@ -325,7 +325,7 @@
       "LABELS": "Теги"
     },
     "COUNT": "{n} автоматизация | {n} автоматизаций",
-    "SEARCH_PLACEHOLDER": "Поиск правил автоматизации...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "NO_RESULTS": "Не найдено правил автоматизации, соответствующих вашему запросу"
   }
 }

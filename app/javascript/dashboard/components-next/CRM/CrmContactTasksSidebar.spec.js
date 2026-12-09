@@ -81,16 +81,45 @@ it('loads only this contact and lists open tasks before completed tasks', async 
   expect(wrapper.text()).toContain('Operator');
 });
 
-it('opens the full task drawer with the contact and dialog', async () => {
+it('opens the full task drawer from the unified header plus button', async () => {
   const wrapper = mountPanel();
   await flushPromises();
-  await wrapper
-    .find('[data-test="contact-tasks-panel"] button')
-    .trigger('click');
+  const header = wrapper.findComponent({ name: 'SidebarActionsHeader' });
+  expect(header.props('buttons')).toEqual([
+    {
+      icon: 'i-lucide-plus',
+      key: 'new_task',
+      tooltip: 'CRM.TASKS.NEW_TASK',
+    },
+  ]);
+  header.vm.$emit('click', 'new_task');
+  await flushPromises();
   const drawer = wrapper.findComponent({ name: 'CrmContactTaskDrawer' });
   expect(drawer.props('contact')).toEqual(contact);
   expect(drawer.props('currentChat')).toEqual(currentChat);
   expect(drawer.props('modelValue')).toBe(true);
+});
+
+it('renders the unified empty state with muted text and primary create button when contact has no tasks', async () => {
+  CrmTasksAPI.get.mockResolvedValue({ data: { payload: [] } });
+  const wrapper = mountPanel();
+  await flushPromises();
+
+  const emptyState = wrapper.find('[data-testid="crm-empty-tasks-state"]');
+  expect(emptyState.exists()).toBe(true);
+  expect(emptyState.text()).toContain('CRM.TASKS.PANEL_EMPTY');
+
+  const createBtn = wrapper.find('[data-testid="crm-empty-create-task"]');
+  expect(createBtn.exists()).toBe(true);
+  expect(createBtn.attributes('icon')).toBe('i-lucide-plus');
+  expect(createBtn.attributes('color')).toBe('blue');
+  expect(createBtn.attributes('label')).toBe('CRM.TASKS.NEW_TASK');
+
+  await createBtn.trigger('click');
+  await flushPromises();
+  expect(
+    wrapper.findComponent({ name: 'CrmContactTaskDrawer' }).props('modelValue')
+  ).toBe(true);
 });
 
 it('completes a task through the existing completion dialog', async () => {

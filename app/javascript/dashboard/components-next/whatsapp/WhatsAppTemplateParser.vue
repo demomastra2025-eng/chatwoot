@@ -470,9 +470,17 @@ defineExpose({
   <div>
     <div class="flex flex-col gap-4 p-4 mb-4 rounded-lg bg-n-alpha-black2">
       <div class="flex justify-between items-center">
-        <h3 class="text-sm font-medium text-n-slate-12">
-          {{ template.name }}
-        </h3>
+        <div class="flex min-w-0 items-baseline gap-2">
+          <h3 class="truncate text-sm font-medium text-n-slate-12">
+            {{ template.display_name || template.name }}
+          </h3>
+          <span
+            v-if="template.display_name"
+            class="truncate font-mono text-xs text-n-slate-10"
+          >
+            {{ template.name }}
+          </span>
+        </div>
         <span class="text-xs text-n-slate-11">
           {{ languageLabel }}
         </span>

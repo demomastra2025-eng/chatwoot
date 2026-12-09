@@ -68,7 +68,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['save']);
+const emit = defineEmits(['save', 'clone', 'delete']);
 const automation = defineModel('automation', { type: Object, default: null });
 
 const INPUT_TYPE_MAP = {
@@ -619,22 +619,48 @@ defineExpose({ open, close });
       </section>
       <!-- Actions End -->
       <div class="w-full mt-8">
-        <div class="flex flex-row justify-end w-full gap-2 px-0 py-4">
-          <NextButton
-            faded
-            slate
-            type="reset"
-            :label="cancelLabel"
-            @click.prevent="close"
-          />
-          <NextButton
-            solid
-            blue
-            type="button"
-            :label="submitLabel"
-            :disabled="fieldFillLoading || fieldSaveBlocked"
-            @click.prevent="emitSaveAutomation"
-          />
+        <div
+          class="flex flex-row flex-wrap items-center justify-between w-full gap-2 px-0 py-4"
+        >
+          <div v-if="isEditMode" class="flex items-center gap-2">
+            <NextButton
+              variant="ghost"
+              color="slate"
+              size="sm"
+              type="button"
+              icon="i-lucide-copy"
+              data-test="edit-automation-clone-button"
+              :label="$t('AUTOMATION.CLONE.TOOLTIP')"
+              @click.prevent="emit('clone')"
+            />
+            <NextButton
+              variant="ghost"
+              color="ruby"
+              size="sm"
+              type="button"
+              icon="i-lucide-trash-2"
+              data-test="edit-automation-delete-button"
+              :label="$t('AUTOMATION.FORM.DELETE')"
+              @click.prevent="emit('delete')"
+            />
+          </div>
+          <div class="flex flex-row justify-end gap-2 ms-auto">
+            <NextButton
+              faded
+              slate
+              type="reset"
+              :label="cancelLabel"
+              @click.prevent="close"
+            />
+            <NextButton
+              solid
+              blue
+              type="button"
+              :label="submitLabel"
+              :disabled="fieldFillLoading || fieldSaveBlocked"
+              @click.prevent="emitSaveAutomation"
+            />
+          </div>
         </div>
       </div>
     </div>

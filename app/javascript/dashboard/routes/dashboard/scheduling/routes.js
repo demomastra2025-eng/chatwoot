@@ -11,8 +11,6 @@ const SchedulingProductsPage = () =>
   import('./pages/SchedulingProductsPage.vue');
 const SchedulingExceptionsPage = () =>
   import('./pages/SchedulingExceptionsPage.vue');
-const SchedulingNotificationsPage = () =>
-  import('./pages/SchedulingNotificationsPage.vue');
 
 const schedulingMeta = {
   featureFlag: FEATURE_FLAGS.SCHEDULING,
@@ -100,13 +98,13 @@ export const routes = [
   },
   {
     path: frontendURL('accounts/:accountId/scheduling/reminders'),
-    redirect: to => ({ name: 'scheduling_notifications', params: to.params }),
+    redirect: to => ({ name: 'automation_list', params: to.params }),
     meta: schedulingAdminMeta,
   },
   {
     path: frontendURL('accounts/:accountId/scheduling/notifications'),
     name: 'scheduling_notifications',
-    component: SchedulingNotificationsPage,
+    redirect: to => ({ name: 'automation_list', params: to.params }),
     meta: schedulingAdminMeta,
   },
 ];

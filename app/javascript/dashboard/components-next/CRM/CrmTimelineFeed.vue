@@ -50,7 +50,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['createComment', 'deleteComment', 'retry']);
+const emit = defineEmits(['createComment', 'deleteComment', 'retry', 'toggle']);
 
 const { t, locale } = useI18n();
 const store = useStore();
@@ -185,6 +185,7 @@ const toggleExpanded = () => {
   if (!props.collapsible) return;
 
   isExpanded.value = !isExpanded.value;
+  emit('toggle', isExpanded.value);
 };
 
 const formatTimestamp = value =>

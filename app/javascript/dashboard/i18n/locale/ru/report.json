@@ -104,16 +104,16 @@
     ],
     "GROUP_BY_YEAR_OPTIONS": [
       {
-        "id": 1,
-        "groupBy": "День"
-      },
-      {
         "id": 2,
         "groupBy": "Неделя"
       },
       {
         "id": 3,
         "groupBy": "Месяц"
+      },
+      {
+        "id": 4,
+        "groupBy": "Год"
       }
     ],
     "BUSINESS_HOURS": "Время работы",
@@ -196,7 +196,7 @@
     },
     "FILTERS": {
       "INPUT_PLACEHOLDER": {
-        "AGENTS": "Поиск сотрудников"
+        "AGENTS": "Поиск"
       }
     }
   },
@@ -269,7 +269,7 @@
     },
     "FILTERS": {
       "INPUT_PLACEHOLDER": {
-        "LABELS": "Поиск меток"
+        "LABELS": "Поиск"
       }
     },
     "DAILY_RESPONSE": {
@@ -319,7 +319,7 @@
     "DOWNLOAD_INBOX_REPORTS": "Скачать отчет по входящим",
     "FILTER_DROPDOWN_LABEL": "Выбрать \"Входящий\" канал",
     "ALL_INBOXES": "Все входящие",
-    "SEARCH_INBOX": "Поиск входящих",
+    "SEARCH_INBOX": "Поиск",
     "METRICS": {
       "CONVERSATIONS": {
         "NAME": "Диалоги",
@@ -382,7 +382,7 @@
     },
     "FILTERS": {
       "INPUT_PLACEHOLDER": {
-        "INBOXES": "Поиск каналов"
+        "INBOXES": "Поиск"
       }
     }
   },
@@ -458,7 +458,7 @@
       "CLEAR_ALL": "Очистить все",
       "NO_FILTER": "Фильтры недоступны",
       "INPUT_PLACEHOLDER": {
-        "TEAMS": "Поиск команд"
+        "TEAMS": "Поиск"
       }
     }
   },
@@ -476,10 +476,10 @@
       "CLEAR_ALL": "Очистить все",
       "NO_FILTER": "Фильтры недоступны",
       "INPUT_PLACEHOLDER": {
-        "AGENTS": "Поиск сотрудников",
-        "INBOXES": "Поиск каналов",
-        "TEAMS": "Поиск команд",
-        "RATINGS": "Поиск оценок"
+        "AGENTS": "Поиск",
+        "INBOXES": "Поиск",
+        "TEAMS": "Поиск",
+        "RATINGS": "Поиск"
       },
       "INBOXES": {
         "LABEL": "Канал"
@@ -638,7 +638,7 @@
       "CLEAR_FILTER": "Очистить фильтр",
       "EMPTY_LIST": "Результаты не найдены",
       "NO_FILTER": "Нет доступных фильтров",
-      "SEARCH": "Поиск по фильтру",
+      "SEARCH": "Поиск",
       "INPUT_PLACEHOLDER": {
         "SLA": "Название SLA",
         "AGENTS": "Имя сотрудника",
@@ -874,7 +874,7 @@
     },
     "MANAGER_EFFECTIVENESS": {
       "TABLE_TITLE": "Эффективность менеджеров",
-      "TABLE_DESCRIPTION": "Сводный отчёт продаж по сделкам, телефонии, записям на приём, CRM-встречам и оплатам.",
+      "TABLE_DESCRIPTION": "Сводный отчёт продаж по сделкам, телефонии, записям клиентов, CRM-встречам и оплатам.",
       "LOAD_ERROR": "Основной отчёт по сделкам загрузился, но метрики эффективности менеджеров не удалось рассчитать. Основной отчёт по сделкам доступен.",
       "EXPORT": "Экспорт",
       "EXPORT_CSV": "CSV",
@@ -884,7 +884,7 @@
       "CARDS": {
         "LEADS": "Лиды",
         "LONG_CALLS": "Звонки ≥ {seconds} с",
-        "MEETINGS": "Встречи / приёмы",
+        "MEETINGS": "Встречи и записи",
         "WON": "Выигранные сделки"
       },
       "COLUMNS": {
@@ -1154,5 +1154,459 @@
     },
     "REASON_CONTEXT": "{agent} · {type}",
     "HISTORY_NOTE": "Сообщения ранее удалённых агентов могут отсутствовать: при удалении авторство сообщений очищалось."
+  },
+  "REPORTS_V2": {
+    "COMPARISON_RANGE": "Сравнение с прошлым периодом: {range}",
+    "VS_PREVIOUS_SHORT": "к прошл. периоду",
+    "DELTA_NO_CHANGE": "Без изменений",
+    "EXPORT_CSV": "Экспорт CSV",
+    "PERIODS": {
+      "ARIA_LABEL": "Период отчёта",
+      "TODAY": "Сегодня",
+      "LAST_7_DAYS": "7 дней",
+      "LAST_30_DAYS": "30 дней",
+      "CUSTOM": "Период",
+      "FROM": "С",
+      "TO": "По"
+    },
+    "FILTERS": {
+      "ALL_CHANNELS": "Все каналы"
+    },
+    "UNITS": {
+      "DAY_SHORT": "дн",
+      "HOUR_SHORT": "ч",
+      "MIN_SHORT": "мин",
+      "SEC_SHORT": "сек",
+      "PP_SHORT": "п.п."
+    },
+    "CHART": {
+      "MODE_ARIA": "Вид графика",
+      "FUNNEL": "Воронка",
+      "DYNAMICS": "Динамика",
+      "STAGE_COLUMN": "Этап",
+      "CURRENT_PERIOD": "Текущий период",
+      "PREVIOUS_PERIOD": "Прошлый период",
+      "TOTAL_CONVERSION": "Итоговая конверсия",
+      "TOTAL_AUTONOMY": "Доля автономного закрытия",
+      "TOTAL_ANSWER_RATE": "Доля принятых звонков",
+      "TOTAL_RESOLUTION_RATE": "Итоговая доля решённых",
+      "COHORT_UNAVAILABLE_TITLE": "Когортные данные недоступны",
+      "COHORT_UNAVAILABLE_DESCRIPTION": "Для расчёта сквозной конверсии по периоду не хватает связанных данных когорты.",
+      "ANSWERED_RATE": "Доля отвеченных",
+      "VISIT_RATE": "Доходимость",
+      "WIN_RATE": "Конверсия в продажу",
+      "TARGET_CALL_SHARE": "Доля целевых звонков"
+    },
+    "SOURCES": {
+      "META_ADS": "Реклама Meta",
+      "WHATSAPP_CTWA": "Реклама Click-to-WhatsApp",
+      "INSTAGRAM_DIRECT_AD": "Реклама Instagram Direct",
+      "MESSENGER_AD": "Реклама Messenger",
+      "META_POST": "Публикация / ссылка Meta",
+      "CONVERSATION": "Входящий чат",
+      "MANUAL": "Вручную",
+      "AI": "ИИ-ассистент",
+      "LEAD_FORM": "Форма заявки",
+      "WEBSITE": "Виджет на сайте",
+      "WHATSAPP": "WhatsApp",
+      "INSTAGRAM": "Instagram",
+      "TELEGRAM": "Telegram",
+      "MESSENGER": "Messenger",
+      "VOICE": "Телефония / Звонок",
+      "MEDELEMENT": "Расписание МИС",
+      "EMAIL": "Электронная почта",
+      "DIRECT": "Прямое обращение"
+    },
+    "OVERVIEW": {
+      "TITLE": "Сводка",
+      "SLA_STANDARD_NOTE": "Норматив {frt}/{nrt} мин",
+      "FIRST_RESPONSE_NOTE": "Среднее время первого ответа",
+      "TREND_TITLE": "Динамика обращений за период",
+      "STATS": {
+        "INQUIRIES": "Обращения",
+        "BOOKINGS": "Записи",
+        "WON_DEALS": "Выигранные сделки",
+        "RESOLVED_DIALOGS": "Решённые диалоги",
+        "CONVERSION": "Конверсия",
+        "RESOLUTION_RATE": "Доля решённых",
+        "REVENUE": "Выручка",
+        "FIRST_RESPONSE": "Первый ответ",
+        "VISITS": "Визиты",
+        "DEALS": "Сделки",
+        "SALES": "Продажи"
+      },
+      "FUNNEL": {
+        "SERIES_LABEL": "Количество",
+        "TITLE_CLINIC": "Сквозная воронка записей и визитов",
+        "TITLE_CRM": "Сквозная воронка обращений и сделок",
+        "TITLE_CHATS": "Воронка обработки обращений",
+        "SUBTITLE_REVENUE": "Подтверждённая выручка за период: {revenue}",
+        "SUBTITLE_AI": "Закрыто с участием ИИ: {count}",
+        "SUBTITLE_CHATS": "Входящие и решённые диалоги за выбранный период",
+        "INQUIRIES": "Обращения",
+        "BOOKINGS": "Записи",
+        "COMPLETED_VISITS": "Состоявшиеся визиты",
+        "DEALS_IN_WORK": "Сделки в работе",
+        "WON_DEALS": "Выигранные сделки",
+        "INBOUND": "Входящие",
+        "IN_PROGRESS": "В работе",
+        "RESOLVED_WITH_AI": "Закрыты (в т.ч. ИИ)",
+        "DEALS": "Сделки",
+        "SALES": "Продажи",
+        "ANSWERED": "Взято в работу"
+      },
+      "TABLE": {
+        "TITLE": "Вклад каналов за период",
+        "CHANNEL": "Канал",
+        "INQUIRIES": "Обращения",
+        "TARGET_BOOKINGS": "Записи",
+        "TARGET_DEALS": "Выиграно сделок",
+        "TARGET_RESOLVED": "Решено",
+        "CONVERSION": "Конверсия",
+        "SLA": "Авто-SLA",
+        "REVENUE": "Выручка",
+        "EMPTY": "За выбранный период по каналам ещё нет обращений."
+      },
+      "KASPI_PAID_NOTE": "Kaspi оплачено: {amount}",
+      "NET_ATTENDANCE_NOTE": "Чистая доходимость: {rate}",
+      "RESOLVED_SECONDARY": "Решено диалогов",
+      "PREVIOUS_VALUE": "Прошлый период: {value}"
+    },
+    "SALES": {
+      "TITLE": "Продажи и реклама",
+      "ALL_PIPELINES": "Все воронки",
+      "UNASSIGNED_OWNER": "Без ответственного",
+      "STUCK_DEALS_NOTE": "Без след. шага: {count}",
+      "STUCK_DEALS_BADGE": "Зависших без след. шага: {count}",
+      "STATS": {
+        "INQUIRIES_LEADS": "Обращения и лиды",
+        "DEALS": "Сделки",
+        "BOOKINGS": "Записи",
+        "ANSWERED_LEADS": "Отвеченные чаты",
+        "WON_DEALS": "Оплаты / Выиграно",
+        "VISITS": "Визиты",
+        "CONVERSION": "Конверсия",
+        "REVENUE": "Выручка",
+        "INQUIRIES_ACCOUNT_WIDE": "Обращения (весь аккаунт)"
+      },
+      "CHART": {
+        "DEAL_STAGES_TITLE": "Воронка этапов сделок",
+        "DEAL_STAGES_SUBTITLE": "Сумма активной воронки: {pipelineAmount}",
+        "BOOKING_FUNNEL_TITLE": "Конверсия обращений в запись и визит",
+        "DYNAMICS_TITLE": "Динамика сделок и продаж",
+        "DYNAMICS_TITLE_CLINIC": "Динамика обращений и записей",
+        "DEALS_SERIES": "Новые сделки",
+        "WON_SERIES": "Продажи",
+        "INQUIRIES_SERIES": "Обращения",
+        "PIPELINES_SUMMARY_TITLE": "Сводка по воронкам продаж",
+        "COMBINED_WIN_RATE": "Общая конверсия по воронкам",
+        "BOOKINGS_SERIES": "Записи"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Режим таблицы продаж",
+        "MODE_SOURCES": "Источники и реклама",
+        "MODE_DISCIPLINE": "Дисциплина воронки",
+        "SOURCES_TITLE": "Источники и реклама",
+        "DISCIPLINE_TITLE": "Дисциплина воронки",
+        "SOURCE": "Источник / кампания",
+        "INQUIRIES": "Обращения",
+        "CONVERSION": "Конверсия",
+        "REVENUE": "Выручка",
+        "STAGE_AND_OWNER": "Этап и ответственный",
+        "DEALS_WITHOUT_NEXT_STEP": "Без следующего шага",
+        "AVG_STAGE_DURATION": "Среднее время на этапе",
+        "AT_RISK_AMOUNT": "Сумма под риском",
+        "EMPTY": "За выбранный период нет данных по источникам или сделкам.",
+        "MODE_CLINIC": "Специалисты и услуги",
+        "MODE_REASONS": "Причины отказов",
+        "CLINIC_TITLE": "Доходимость и выручка по специалистам и услугам",
+        "REASONS_TITLE": "Причины проигрыша сделок",
+        "SPECIALIST_OR_SERVICE": "Специалист / услуга",
+        "APPOINTMENTS": "Записи",
+        "COMPLETED_VISITS": "Визиты",
+        "NET_ATTENDANCE": "Чистая доходимость",
+        "LOST_REVENUE": "Потери",
+        "REASON": "Причина отказа",
+        "LOST_DEALS": "Сделок",
+        "SHARE": "Доля",
+        "UNSPECIFIED_REASON": "Причина не указана",
+        "SLICE_ARIA": "Разрез клиники",
+        "SLICE_DOCTORS": "Специалисты",
+        "SLICE_SERVICES": "Услуги"
+      },
+      "KASPI_PAID_NOTE": "Kaspi оплачено: {amount}",
+      "LOST_REVENUE_NOTE": "Потери неявок и отказов: {amount}",
+      "NET_ATTENDANCE_SUBTITLE": "Чистая доходимость: {rate} · Потери: {lost}"
+    },
+    "CONVERSATIONS": {
+      "TITLE": "Обращения и звонки",
+      "MODE_ARIA": "Раздел обращений и звонки",
+      "STATS": {
+        "INQUIRIES": "Обращения",
+        "SLA_ON_TIME": "Отвечено вовремя (SLA)",
+        "SLA_OVERDUE_NOTE": "Просрочек за период: {count}",
+        "FIRST_RESPONSE": "Первый ответ",
+        "FIRST_RESPONSE_NOTE": "Среднее ожидание первого ответа",
+        "RESOLVED": "Решённые диалоги",
+        "RESOLVED_SHARE_NOTE": "Доля решённых: {rate}"
+      },
+      "CHART": {
+        "TITLE": "Динамика обращений и ответов",
+        "SUBTITLE": "Входящие диалоги, отвеченные вовремя и пропущенные за день",
+        "INCOMING_SERIES": "Всего обращений",
+        "ANSWERED_SERIES": "Отвечено",
+        "UNANSWERED_SECONDARY": "Без ответа"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Разрез таблицы обращений",
+        "MODE_DAILY": "По дням",
+        "MODE_CHANNELS": "По каналам",
+        "DAILY_TITLE": "Ежедневная дисциплина ответов",
+        "CHANNELS_TITLE": "Соблюдение Авто-SLA по каналам",
+        "DATE": "Дата",
+        "TOTAL": "Обращения",
+        "ANSWERED": "Отвечено",
+        "UNANSWERED": "Без ответа",
+        "ANSWERED_SHARE": "Доля ответа",
+        "AVG_FIRST_RESPONSE": "Первый ответ",
+        "CHANNEL": "Канал",
+        "REPLIES": "Ответов в расчёте",
+        "SLA_COMPLIANCE": "В нормативе SLA",
+        "OVERDUE": "Просрочки",
+        "STATUS_CLEAR": "0 без ответа",
+        "STATUS_UNANSWERED": "Без ответа: {count}",
+        "STATUS_OVERDUE": "Просрочек: {count}",
+        "EMPTY_DAILY": "За выбранный период нет обращений по дням.",
+        "EMPTY_CHANNELS": "За выбранный период нет данных по каналам."
+      },
+      "CALLS": {
+        "TITLE": "Звонки",
+        "STATS": {
+          "TOTAL": "Всего звонков",
+          "DIRECTION_NOTE": "Входящие: {inbound} · Исходящие: {outbound}",
+          "ANSWERED": "Принятые звонки",
+          "ANSWER_RATE_NOTE": "Доля принятых: {rate}",
+          "MISSED": "Пропущенные входящие",
+          "CALLBACK_NOTE": "Перезвонили за 24ч: {rate}",
+          "AVG_DURATION": "Средняя длительность",
+          "AFTER_HOURS_NOTE": "Пропущено вне смены: {count}"
+        },
+        "CHART": {
+          "MODE_ARIA": "Вид графика звонков",
+          "MODE_DAILY": "По дням",
+          "MODE_HOURLY": "По часам",
+          "DAILY_TITLE": "Динамика звонков по дням",
+          "HOURLY_TITLE": "Распределение звонков по часам суток",
+          "ANSWERED_SERIES": "Принятые",
+          "TOTAL_SERIES": "Все звонки",
+          "MISSED_SECONDARY": "Пропущенные",
+          "HOUR_COLUMN": "Час"
+        },
+        "TABLE": {
+          "TITLE": "Журнал звонков и перезвонов",
+          "COVERAGE_NOTE": "Показана выборка из {sampled} звонков",
+          "TIME": "Дата и время",
+          "CONTACT": "Контакт",
+          "DIRECTION": "Направление",
+          "STATUS": "Статус",
+          "CALLBACK": "Перезвон за 24ч",
+          "CHANNEL": "Канал и провайдер",
+          "DURATION": "Длительность",
+          "INBOUND": "Входящий",
+          "OUTBOUND": "Исходящий",
+          "CALLBACK_DONE": "Перезвонили",
+          "CALLBACK_MISSED": "Не перезвонили",
+          "EMPTY": "За выбранный период звонков нет.",
+          "STATUSES": {
+            "COMPLETED": "Принят",
+            "ANSWERED": "Принят",
+            "NO_ANSWER": "Без ответа",
+            "BUSY": "Занято",
+            "CANCELLED": "Отменён",
+            "FAILED": "Сбой линии",
+            "RINGING": "Вызов",
+            "IN_PROGRESS": "В разговоре",
+            "UNKNOWN": "Неизвестно"
+          },
+          "LOG_PREVIEW_NOTE": "Показаны последние {shown} из {total} звонков",
+          "TOTAL_PERIOD": "Итого за период"
+        },
+        "FUNNEL": {
+          "TITLE": "Воронка обработки звонков",
+          "TOTAL": "Всего звонков",
+          "ANSWERED": "Принятые звонки",
+          "TARGET": "Целевые звонки"
+        }
+      },
+      "FUNNEL": {
+        "TITLE": "Воронка обработки обращений",
+        "INQUIRIES": "Все обращения",
+        "ANSWERED": "Отвеченные диалоги",
+        "RESOLVED": "Решённые диалоги"
+      }
+    },
+    "TEAM": {
+      "TITLE": "Команда",
+      "BACK_TO_TEAM": "Ко всей команде",
+      "SELECT_AGENT_ARIA": "Выбрать сотрудника",
+      "STATS": {
+        "SLA_COMPLIANCE": "В нормативе Авто-SLA",
+        "SLA_TARGET_NOTE": "Норматив {frt}/{nrt} мин",
+        "OVERDUE": "Просрочки SLA",
+        "OVERDUE_NOTE": "Ответов позже норматива",
+        "TARGET_CALLS": "Целевые звонки (>{seconds}с)",
+        "CALLS_TOTAL_NOTE": "Всего звонков: {total}",
+        "BOOKINGS_VISITS": "Дошедшие визиты",
+        "BOOKINGS_NOTE": "Записей: {bookings} · Доходимость: {rate}",
+        "WON_DEALS": "Выигранные сделки",
+        "DEALS_NOTE": "Сделок: {deals} · Конверсия: {rate}",
+        "REVENUE": "Подтверждённая выручка",
+        "KASPI_NOTE": "Kaspi оплачено: {amount}",
+        "TALK_TIME": "Время в разговорах",
+        "ANSWERED_CALLS_NOTE": "Принято звонков: {count}"
+      },
+      "CHART": {
+        "REVENUE_TITLE": "Вклад сотрудников в выручку",
+        "CALLS_TITLE": "Целевые звонки по сотрудникам",
+        "SERIES_REVENUE": "Выручка",
+        "SERIES_CALLS": "Целевые звонки",
+        "AGENT_COLUMN": "Сотрудник"
+      },
+      "TABLE": {
+        "TITLE": "Сквозная результативность команды",
+        "AGENT": "Сотрудник",
+        "SLA": "Авто-SLA",
+        "OVERDUE": "Просрочки",
+        "CALLS": "Звонки >{seconds}с",
+        "VISITS": "Визиты / Записи",
+        "DEALS": "Выиграно / Сделки",
+        "REVENUE": "Выручка",
+        "STATUS_OK": "Без просрочек",
+        "STATUS_OVERDUE": "{count} проср.",
+        "EMPTY": "За выбранный период нет активности сотрудников.",
+        "UNASSIGNED_ROW": "Без ответственного"
+      },
+      "SHOW": {
+        "DEFAULT_TITLE": "Карточка сотрудника",
+        "CHART_TITLE": "Динамика диалогов сотрудника",
+        "CONVERSATIONS_SERIES": "Диалоги",
+        "RESOLVED_SECONDARY": "Решено",
+        "DETAIL_TITLE": "Сквозные показатели сотрудника за период",
+        "CATEGORY": "Направление",
+        "RESULT": "Результат",
+        "RATE": "Выполнение / Конверсия",
+        "STATUS": "Статус",
+        "ROWS": {
+          "SLA": "Соблюдение Авто-SLA",
+          "SLA_RESULT": "Просрочек: {overdue}",
+          "CALLS": "Звонки длиннее {seconds} сек",
+          "CALLS_RESULT": "{over} из {total} (вх. {inbound} · исх. {outbound})",
+          "CLINIC": "Записи и визиты",
+          "CLINIC_RESULT": "Визитов {visits} из {bookings} · Неявок: {noShows}",
+          "CRM": "Сделки в CRM",
+          "CRM_RESULT": "Выиграно {won} из {total} · Отказов: {lost}",
+          "PAYMENTS": "Выручка и оплаты Kaspi",
+          "PAYMENTS_RESULT": "{revenue} · Kaspi: {kaspi}",
+          "STATUS_GOOD": "В норме",
+          "STATUS_WARN": "Требует внимания",
+          "STATUS_LOSS": "Потери: {amount}"
+        }
+      },
+      "FUNNEL": {
+        "TITLE_CLINIC": "Воронка команды: записи и визиты",
+        "TITLE_CRM": "Воронка команды: сделки и продажи",
+        "TITLE_CALLS": "Воронка звонков команды",
+        "CALLS_TOTAL": "Всего звонков",
+        "CALLS_TARGET": "Целевые звонки (>{seconds}с)",
+        "BOOKINGS": "Записи клиентов",
+        "VISITS": "Состоявшиеся визиты",
+        "DEALS": "Сделки команды",
+        "WON_DEALS": "Выигранные сделки"
+      }
+    },
+    "AI": {
+      "TITLE": "Польза ИИ",
+      "ALL_AGENTS": "Все ИИ-ассистенты",
+      "AGENT_FILTER_ARIA": "Фильтр по ИИ-ассистенту",
+      "DELETED_AGENT": "Ассистент #{id}",
+      "COUNTING_NOTE": "Учитываются фактические ответы ИИ, самостоятельные закрытия и передачи оператору за период.",
+      "STATS": {
+        "CLOSED_BY_AI": "Закрыто ИИ без оператора",
+        "CLOSED_NOTE": "Закрыто: {resolved} · Сообщений: {messages}",
+        "AFTER_HOURS": "Ночные и выходные диалоги",
+        "AFTER_HOURS_NOTE": "Вне смены: {share} · Выходные: {weekend}",
+        "SAVED_TIME": "Сэкономлено времени команды",
+        "SAVED_TIME_NOTE": "По {minutes} мин на {conversations} диалогов",
+        "AI_REVENUE": "Выручка диалогов с ИИ",
+        "AI_OUTCOMES_NOTE": "Записей: {bookings} · Сделок: {deals}",
+        "HANDOFFS": "Передано оператору",
+        "HANDOFFS_NOTE": "Диалогов всего: {conversations}"
+      },
+      "CHART": {
+        "TITLE": "Динамика закрытий и передач ИИ",
+        "SUBTITLE": "Самостоятельно решённые диалоги, эскалации на оператора и объём сообщений ИИ",
+        "RESOLVED_SERIES": "Закрыто ИИ",
+        "HANDOFF_SERIES": "Передано оператору",
+        "MESSAGES_SECONDARY": "Сообщений ИИ",
+        "TOTAL_SERIES": "Всего обработано ИИ"
+      },
+      "TABLE": {
+        "MODE_ARIA": "Раздел отчёта по ИИ",
+        "MODE_AGENTS": "Ассистенты",
+        "MODE_REASONS": "Причины передач",
+        "MODE_QUALITY": "Классификация",
+        "AGENTS_TITLE": "Результативность по ИИ-ассистентам",
+        "REASONS_TITLE": "Причины передач оператору и закрытий",
+        "QUALITY_TITLE": "Статус классификации диалогов ИИ",
+        "AGENT": "ИИ-ассистент",
+        "CONVERSATIONS": "Диалоги",
+        "MESSAGES": "Сообщения",
+        "RESOLVED": "Закрыто ИИ",
+        "HANDOFFS": "Передано",
+        "CLOSURE_RATE": "Доля закрытия ИИ",
+        "REASON": "Причина",
+        "OUTCOME_TYPE": "Тип исхода",
+        "COUNT": "Количество",
+        "SHARE": "Доля",
+        "TYPE_HANDOFF": "Передача оператору",
+        "TYPE_COMPLETION": "Закрыто ИИ",
+        "CLASSIFICATION_STATE": "Статус классификатора",
+        "STATE_STATUS": "Состояние",
+        "EMPTY_AGENTS": "За выбранный период нет активности ИИ-ассистентов.",
+        "EMPTY_REASONS": "За выбранный период нет зафиксированных причин.",
+        "STATES": {
+          "COMPLETED": "Классифицировано",
+          "PENDING": "Ожидает расчёта",
+          "PROCESSING": "Обрабатывается",
+          "FAILED": "Ошибка классификатора",
+          "INSUFFICIENT_CONTEXT": "Мало контекста",
+          "UNCLASSIFIED": "До включения классификатора"
+        }
+      },
+      "FUNNEL": {
+        "TITLE": "Воронка автономности ИИ",
+        "DIALOGS": "Диалоги с участием ИИ",
+        "CLASSIFIED": "Обработано исходов",
+        "RESOLVED": "Закрыто ИИ без оператора"
+      }
+    },
+    "TABLE": {
+      "TOTAL": "Итого"
+    },
+    "ERRORS": {
+      "PARTIAL_BANNER": "Не удалось загрузить часть данных: {sources}. Показатели этих источников временно скрыты.",
+      "CHANNELS_UNAVAILABLE_TITLE": "Не удалось загрузить статистику по каналам",
+      "CHANNELS_UNAVAILABLE_DESCRIPTION": "Показатели обращений и закрытий по каналам временно недоступны. Повторите запрос.",
+      "SOURCES": {
+        "SUMMARY": "сводка обращений",
+        "CHANNELS": "статистика по каналам",
+        "SLA": "Авто-SLA",
+        "DAILY_RESPONSE": "динамика ответов",
+        "DYNAMICS": "динамика обращений",
+        "END_TO_END": "сквозная аналитика",
+        "CLINIC": "данные клиники",
+        "CRM": "данные CRM"
+      }
+    }
   }
 }

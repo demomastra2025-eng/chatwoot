@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { vOnClickOutside } from '@vueuse/components';
 
-import BulkSelectBar from 'dashboard/components-next/captain/assistant/BulkSelectBar.vue';
+import Checkbox from 'dashboard/components-next/checkbox/Checkbox.vue';
 import Button from 'dashboard/components-next/button/Button.vue';
 import LabelActions from 'dashboard/components/widgets/conversation/conversationBulkActions/LabelActions.vue';
 import Policy from 'dashboard/components/policy.vue';
@@ -36,6 +36,18 @@ const selectedCount = computed(() => props.selectedContactIds.length);
 const totalVisibleContacts = computed(() => props.visibleContactIds.length);
 const showLabelSelector = ref(false);
 
+const selectedSet = computed(() => new Set(props.selectedContactIds));
+const allVisibleSelected = computed(
+  () =>
+    totalVisibleContacts.value > 0 &&
+    props.visibleContactIds.every(id => selectedSet.value.has(id))
+);
+const someVisibleSelected = computed(
+  () =>
+    !allVisibleSelected.value &&
+    props.visibleContactIds.some(id => selectedSet.value.has(id))
+);
+
 const selectAllLabel = computed(() => {
   if (!totalVisibleContacts.value) {
     return '';
@@ -52,24 +64,9 @@ const selectedCountLabel = computed(() =>
   })
 );
 
-const allItems = computed(() =>
-  props.visibleContactIds.map(id => ({
-    id,
-  }))
-);
-
-const selectionModel = computed({
-  get: () => new Set(props.selectedContactIds),
-  set: newSet => {
-    if (!props.visibleContactIds.length) {
-      emit('toggleAll', false);
-      return;
-    }
-
-    const shouldSelectAll = props.visibleContactIds.every(id => newSet.has(id));
-    emit('toggleAll', shouldSelectAll);
-  },
-});
+const handleToggleAll = event => {
+  emit('toggleAll', Boolean(event.target.checked));
+};
 
 const emitClearSelection = () => {
   showLabelSelector.value = false;
@@ -93,74 +90,74 @@ const handleAssignLabels = labels => {
 
 <template>
   <div
-    class="sticky top-0 z-10 bg-gradient-to-b from-n-surface-1 from-90% to-transparent pt-1 pb-2"
+    data-test-id="contacts-bulk-bar"
+    class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-n-weak bg-n-blue-2/70 px-6 py-2"
   >
-    <BulkSelectBar
-      v-model="selectionModel"
-      :all-items="allItems"
-      :select-all-label="selectAllLabel"
-      :selected-count-label="selectedCountLabel"
-      class="py-2 ltr:!pr-3 rtl:!pl-3 justify-between"
-    >
-      <template #secondary-actions>
-        <Button
-          sm
-          ghost
-          slate
-          :label="t('CONTACTS_BULK_ACTIONS.CLEAR_SELECTION')"
-          class="!px-1.5"
-          @click="emitClearSelection"
+    <div class="flex items-center gap-3">
+      <label class="mb-0 inline-flex cursor-pointer items-center gap-2">
+        <Checkbox
+          :model-value="allVisibleSelected"
+          :indeterminate="someVisibleSelected"
+          :aria-label="selectAllLabel"
+          @change="handleToggleAll"
         />
-      </template>
-      <template #actions>
-        <div class="flex items-center gap-2 ml-auto">
-          <div
-            v-on-click-outside="closeLabelSelector"
-            class="relative flex items-center"
-          >
-            <Button
-              sm
-              faded
-              slate
-              icon="i-lucide-tags"
-              :label="t('CONTACTS_BULK_ACTIONS.ASSIGN_LABELS')"
-              :disabled="!selectedCount || isLoading"
-              :is-loading="isLoading"
-              class="[&>span:nth-child(2)]:hidden sm:[&>span:nth-child(2)]:inline w-fit"
-              @click="toggleLabelSelector"
-            />
-            <transition
-              enter-active-class="transition ease-out duration-100"
-              enter-from-class="transform opacity-0 scale-95"
-              enter-to-class="transform opacity-100 scale-100"
-              leave-active-class="transition ease-in duration-75"
-              leave-from-class="transform opacity-100 scale-100"
-              leave-to-class="transform opacity-0 scale-95"
-            >
-              <LabelActions
-                v-if="showLabelSelector"
-                class="[&>.triangle]:!hidden [&>div>button]:!hidden ltr:!right-0 rtl:!left-0 top-8 mt-0.5"
-                @assign="handleAssignLabels"
-              />
-            </transition>
-          </div>
-          <Policy :permissions="['administrator']">
-            <Button
-              v-tooltip.bottom="t('CONTACTS_BULK_ACTIONS.DELETE_CONTACTS')"
-              sm
-              faded
-              ruby
-              icon="i-lucide-trash"
-              :label="t('CONTACTS_BULK_ACTIONS.DELETE_CONTACTS')"
-              :aria-label="t('CONTACTS_BULK_ACTIONS.DELETE_CONTACTS')"
-              :disabled="!selectedCount || isLoading"
-              :is-loading="isLoading"
-              class="!px-1.5 [&>span:nth-child(2)]:hidden"
-              @click="emit('deleteSelected')"
-            />
-          </Policy>
-        </div>
-      </template>
-    </BulkSelectBar>
+        <span class="text-heading-3 text-n-slate-12 tabular-nums">
+          {{ selectedCountLabel }}
+        </span>
+      </label>
+      <Button
+        size="sm"
+        variant="ghost"
+        color="slate"
+        :label="t('CONTACTS_BULK_ACTIONS.CLEAR_SELECTION')"
+        @click="emitClearSelection"
+      />
+    </div>
+
+    <div class="flex items-center gap-2">
+      <div
+        v-on-click-outside="closeLabelSelector"
+        class="relative flex items-center"
+      >
+        <Button
+          size="sm"
+          variant="faded"
+          color="slate"
+          icon="i-lucide-tags"
+          :label="t('CONTACTS_BULK_ACTIONS.ASSIGN_LABELS')"
+          :disabled="!selectedCount || isLoading"
+          :is-loading="isLoading"
+          @click="toggleLabelSelector"
+        />
+        <transition
+          enter-active-class="transition ease-out duration-150"
+          enter-from-class="transform opacity-0 scale-95"
+          enter-to-class="transform opacity-100 scale-100"
+          leave-active-class="transition ease-in duration-100"
+          leave-from-class="transform opacity-100 scale-100"
+          leave-to-class="transform opacity-0 scale-95"
+        >
+          <LabelActions
+            v-if="showLabelSelector"
+            class="z-30 [&>.triangle]:!hidden [&>div>button]:!hidden ltr:!right-0 rtl:!left-0 top-9"
+            @assign="handleAssignLabels"
+          />
+        </transition>
+      </div>
+      <Policy :permissions="['administrator']">
+        <Button
+          v-tooltip.bottom="t('CONTACTS_BULK_ACTIONS.DELETE_CONTACTS')"
+          size="sm"
+          variant="faded"
+          color="ruby"
+          icon="i-lucide-trash"
+          :label="t('CONTACTS_BULK_ACTIONS.DELETE_CONTACTS')"
+          :aria-label="t('CONTACTS_BULK_ACTIONS.DELETE_CONTACTS')"
+          :disabled="!selectedCount || isLoading"
+          :is-loading="isLoading"
+          @click="emit('deleteSelected')"
+        />
+      </Policy>
+    </div>
   </div>
 </template>

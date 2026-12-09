@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { utcToZonedTime, zonedTimeToUtc } from 'date-fns-tz';
 
 import SchedulingVueCalCalendar from 'dashboard/components-next/Scheduling/SchedulingVueCalCalendar.vue';
+import { buildTaskTypeResolver } from 'dashboard/components-next/CRM/taskTypeMetadata';
 import { taskDueDate } from 'dashboard/routes/dashboard/crm/taskTimeBuckets';
 
 const props = defineProps({
@@ -36,6 +37,10 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  taskTypes: {
+    type: Array,
+    default: () => [],
+  },
   taskState: {
     type: String,
     default: 'active',
@@ -58,17 +63,12 @@ const emit = defineEmits([
 ]);
 const { t } = useI18n();
 
-const activityTypeLabelByValue = computed(() => ({
-  call: t('CRM.TASKS.ACTIVITY_TYPE.call'),
-  meeting: t('CRM.TASKS.ACTIVITY_TYPE.meeting'),
-  message: t('CRM.TASKS.ACTIVITY_TYPE.message'),
-  task: t('CRM.TASKS.ACTIVITY_TYPE.task'),
-  touch: t('CRM.TASKS.ACTIVITY_TYPE.touch'),
-}));
+const taskTypeResolver = computed(() =>
+  buildTaskTypeResolver(props.taskTypes, t)
+);
 
-const activityTypeLabel = task =>
-  activityTypeLabelByValue.value[task.activityType || 'task'] ||
-  task.activityType;
+const activityTypeMeta = task => taskTypeResolver.value(task);
+const activityTypeLabel = task => activityTypeMeta(task).label;
 
 const resolveTaskRange = task => {
   if (task.allDay) {
@@ -166,7 +166,7 @@ const calendarTasks = computed(() =>
         clientName: task.title,
         customAttributes: task.customAttributes,
         serviceNameSnapshot: buildTaskSubtitle(task),
-        resourceColor: '#2563EB',
+        resourceColor: activityTypeMeta(task).color,
         resourceName: '',
         muted: false,
         cancelled: false,

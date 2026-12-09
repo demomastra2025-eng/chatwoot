@@ -8,6 +8,7 @@ import { usePolicy } from 'dashboard/composables/usePolicy';
 import assignmentPoliciesAPI from 'dashboard/api/assignmentPolicies';
 import Button from 'dashboard/components-next/button/Button.vue';
 import Select from 'dashboard/components-next/select/Select.vue';
+import Switch from 'dashboard/components-next/switch/Switch.vue';
 import SectionLayout from './SectionLayout.vue';
 
 const { t } = useI18n();
@@ -26,6 +27,7 @@ const isWorkspaceAdmin = computed(() => checkPermissions(['administrator']));
 const savedPolicyId = computed(
   () => currentAccount.value?.settings?.conversation_assignment_policy_id
 );
+
 watch(
   () => currentAccount.value?.settings?.conversation_auto_assignment_enabled,
   value => {
@@ -50,15 +52,25 @@ watch(
   },
   { immediate: true }
 );
+
+const enabledPolicies = computed(() =>
+  availablePolicies.value.filter(item => item.enabled)
+);
+
+const formatPolicyLabel = name => {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return '';
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+};
+
 const hasUnavailableSavedPolicy = computed(
   () =>
     !isFetching.value &&
     !fetchFailed.value &&
     savedPolicyId.value !== null &&
     savedPolicyId.value !== undefined &&
-    !availablePolicies.value.some(
-      policy =>
-        String(policy.id) === String(savedPolicyId.value) && policy.enabled
+    !enabledPolicies.value.some(
+      policy => String(policy.id) === String(savedPolicyId.value)
     )
 );
 const isDirty = computed(
@@ -151,16 +163,18 @@ const savePolicy = async () => {
   }
 };
 
-const saveAutoAssignment = async () => {
+const saveAutoAssignment = async nextValue => {
   if (!isWorkspaceAdmin.value || isSaving.value) return;
+  const previous = !nextValue;
+  autoAssignmentEnabled.value = nextValue;
   isSaving.value = true;
   try {
     await updateAccount(
-      { conversation_auto_assignment_enabled: autoAssignmentEnabled.value },
+      { conversation_auto_assignment_enabled: nextValue },
       { silent: true }
     );
   } catch {
-    autoAssignmentEnabled.value = !autoAssignmentEnabled.value;
+    autoAssignmentEnabled.value = previous;
     useAlert(
       t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_UPDATE_ERROR')
     );
@@ -169,19 +183,20 @@ const saveAutoAssignment = async () => {
   }
 };
 
-const saveAssignOnFirstReply = async () => {
+const saveAssignOnFirstReply = async nextValue => {
   if (!isWorkspaceAdmin.value || isSaving.value) return;
+  const previous = !nextValue;
+  assignOnFirstReplyEnabled.value = nextValue;
   isSaving.value = true;
   try {
     await updateAccount(
       {
-        conversation_assign_on_first_reply_enabled:
-          assignOnFirstReplyEnabled.value,
+        conversation_assign_on_first_reply_enabled: nextValue,
       },
       { silent: true }
     );
   } catch {
-    assignOnFirstReplyEnabled.value = !assignOnFirstReplyEnabled.value;
+    assignOnFirstReplyEnabled.value = previous;
     useAlert(
       t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_UPDATE_ERROR')
     );
@@ -190,19 +205,20 @@ const saveAssignOnFirstReply = async () => {
   }
 };
 
-const saveAssignOnNoteOrResolve = async () => {
+const saveAssignOnNoteOrResolve = async nextValue => {
   if (!isWorkspaceAdmin.value || isSaving.value) return;
+  const previous = !nextValue;
+  assignOnNoteOrResolveEnabled.value = nextValue;
   isSaving.value = true;
   try {
     await updateAccount(
       {
-        conversation_assign_on_note_or_resolve_enabled:
-          assignOnNoteOrResolveEnabled.value,
+        conversation_assign_on_note_or_resolve_enabled: nextValue,
       },
       { silent: true }
     );
   } catch {
-    assignOnNoteOrResolveEnabled.value = !assignOnNoteOrResolveEnabled.value;
+    assignOnNoteOrResolveEnabled.value = previous;
     useAlert(
       t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_UPDATE_ERROR')
     );
@@ -219,121 +235,148 @@ const saveAssignOnNoteOrResolve = async () => {
       t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_DESCRIPTION')
     "
   >
-    <div class="flex flex-col gap-4">
-      <label class="flex items-center gap-3 text-sm text-n-slate-12">
-        <input
-          v-model="autoAssignmentEnabled"
-          data-test="workspace-auto-assignment"
-          type="checkbox"
-          :disabled="!isWorkspaceAdmin || isSaving"
-          @change="saveAutoAssignment"
-        />
-        {{ t('GENERAL_SETTINGS.CONVERSATIONS.AUTO_ASSIGNMENT_ENABLED') }}
-      </label>
-      <label class="flex flex-col gap-1 text-sm text-n-slate-12">
-        <span class="flex items-center gap-3">
-          <input
-            v-model="assignOnFirstReplyEnabled"
-            data-test="workspace-assign-on-first-reply"
-            type="checkbox"
-            :disabled="!isWorkspaceAdmin || isSaving"
-            @change="saveAssignOnFirstReply"
-          />
-          {{
-            t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_FIRST_REPLY_ENABLED')
-          }}
-        </span>
-        <span class="pl-6 text-xs text-n-slate-11">
-          {{
-            t(
-              'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_FIRST_REPLY_DESCRIPTION'
-            )
-          }}
-        </span>
-      </label>
-      <label class="flex flex-col gap-1 text-sm text-n-slate-12">
-        <span class="flex items-center gap-3">
-          <input
-            v-model="assignOnNoteOrResolveEnabled"
-            data-test="workspace-assign-on-note-or-resolve"
-            type="checkbox"
-            :disabled="!isWorkspaceAdmin || isSaving"
-            @change="saveAssignOnNoteOrResolve"
-          />
-          {{
-            t(
-              'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_NOTE_OR_RESOLVE_ENABLED'
-            )
-          }}
-        </span>
-        <span class="pl-6 text-xs text-n-slate-11">
-          {{
-            t(
-              'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_NOTE_OR_RESOLVE_DESCRIPTION'
-            )
-          }}
-        </span>
-      </label>
-      <label class="flex flex-col gap-2 text-sm font-medium text-n-slate-12">
-        {{ t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_LABEL') }}
-        <Select
-          v-model="selectedPolicyId"
-          data-test="workspace-assignment-policy-select"
-          :disabled="!isWorkspaceAdmin || isFetching || isSaving"
-        >
-          <option value="">
-            {{
-              t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_PLACEHOLDER')
-            }}
-          </option>
-          <option
-            v-if="hasUnavailableSavedPolicy || (fetchFailed && savedPolicyId)"
-            :value="String(savedPolicyId)"
-          >
+    <div class="flex flex-col gap-5">
+      <div class="divide-y divide-n-weak border-y border-n-weak">
+        <div class="flex flex-col gap-1 py-3">
+          <div class="flex items-center justify-between gap-3">
+            <span class="min-w-0 text-heading-3 text-n-slate-12">
+              {{ t('GENERAL_SETTINGS.CONVERSATIONS.AUTO_ASSIGNMENT_ENABLED') }}
+            </span>
+            <Switch
+              data-test="workspace-auto-assignment"
+              :model-value="autoAssignmentEnabled"
+              :disabled="!isWorkspaceAdmin || isSaving"
+              @update:model-value="saveAutoAssignment"
+            />
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1 py-3">
+          <div class="flex items-center justify-between gap-3">
+            <span class="min-w-0 text-heading-3 text-n-slate-12">
+              {{
+                t(
+                  'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_FIRST_REPLY_ENABLED'
+                )
+              }}
+            </span>
+            <Switch
+              data-test="workspace-assign-on-first-reply"
+              :model-value="assignOnFirstReplyEnabled"
+              :disabled="!isWorkspaceAdmin || isSaving"
+              @update:model-value="saveAssignOnFirstReply"
+            />
+          </div>
+          <p class="mb-0 text-body-main text-n-slate-11">
             {{
               t(
-                'GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_UNAVAILABLE_OPTION'
+                'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_FIRST_REPLY_DESCRIPTION'
               )
             }}
-          </option>
-          <option
-            v-for="policy in availablePolicies.filter(item => item.enabled)"
-            :key="policy.id"
-            :value="String(policy.id)"
-          >
-            {{ policy.name }}
-          </option>
-        </Select>
-      </label>
+          </p>
+        </div>
 
-      <p class="m-0 text-sm text-n-slate-11" role="status">
-        {{ statusMessage }}
-      </p>
-      <p class="m-0 text-sm text-n-slate-11">
-        {{
-          t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_PHONE_LINE_NOTE')
-        }}
-      </p>
-      <div v-if="fetchFailed" class="flex items-center gap-3">
-        <p class="m-0 text-sm text-n-ruby-11" role="alert">
-          {{ t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_LOAD_ERROR') }}
-        </p>
-        <Button
-          sm
-          slate
-          faded
-          :label="t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_RETRY')"
-          @click="retryLoadPolicies"
-        />
+        <div class="flex flex-col gap-1 py-3">
+          <div class="flex items-center justify-between gap-3">
+            <span class="min-w-0 text-heading-3 text-n-slate-12">
+              {{
+                t(
+                  'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_NOTE_OR_RESOLVE_ENABLED'
+                )
+              }}
+            </span>
+            <Switch
+              data-test="workspace-assign-on-note-or-resolve"
+              :model-value="assignOnNoteOrResolveEnabled"
+              :disabled="!isWorkspaceAdmin || isSaving"
+              @update:model-value="saveAssignOnNoteOrResolve"
+            />
+          </div>
+          <p class="mb-0 text-body-main text-n-slate-11">
+            {{
+              t(
+                'GENERAL_SETTINGS.CONVERSATIONS.ASSIGN_ON_NOTE_OR_RESOLVE_DESCRIPTION'
+              )
+            }}
+          </p>
+        </div>
       </div>
-      <div v-if="isWorkspaceAdmin" class="flex justify-end">
-        <Button
-          data-test="workspace-assignment-policy-save"
-          :label="t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_SAVE')"
-          :disabled="!isDirty || isFetching || isSaving"
-          :is-loading="isSaving"
-          @click="savePolicy"
-        />
+
+      <div class="flex flex-col gap-3">
+        <div class="flex flex-col gap-1.5">
+          <label
+            for="workspace-assignment-policy-select"
+            class="text-heading-3 text-n-slate-12"
+          >
+            {{ t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_LABEL') }}
+          </label>
+          <Select
+            id="workspace-assignment-policy-select"
+            v-model="selectedPolicyId"
+            data-test="workspace-assignment-policy-select"
+            :disabled="!isWorkspaceAdmin || isFetching || isSaving"
+          >
+            <option value="">
+              {{
+                t(
+                  'GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_PLACEHOLDER'
+                )
+              }}
+            </option>
+            <option
+              v-if="hasUnavailableSavedPolicy || (fetchFailed && savedPolicyId)"
+              :value="String(savedPolicyId)"
+            >
+              {{
+                t(
+                  'GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_UNAVAILABLE_OPTION'
+                )
+              }}
+            </option>
+            <option
+              v-for="policy in enabledPolicies"
+              :key="policy.id"
+              :value="String(policy.id)"
+            >
+              {{ formatPolicyLabel(policy.name) }}
+            </option>
+          </Select>
+        </div>
+
+        <p class="m-0 text-xs text-n-slate-11" role="status">
+          {{ statusMessage }}
+          {{
+            t(
+              'GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_PHONE_LINE_NOTE'
+            )
+          }}
+        </p>
+
+        <div v-if="fetchFailed" class="flex items-center gap-3">
+          <p class="m-0 text-sm text-n-ruby-11" role="alert">
+            {{
+              t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_LOAD_ERROR')
+            }}
+          </p>
+          <Button
+            sm
+            slate
+            faded
+            :label="t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_RETRY')"
+            @click="retryLoadPolicies"
+          />
+        </div>
+
+        <div v-if="isWorkspaceAdmin" class="flex justify-end pt-1">
+          <Button
+            data-test="workspace-assignment-policy-save"
+            size="sm"
+            :label="t('GENERAL_SETTINGS.CONVERSATIONS.ASSIGNMENT_POLICY_SAVE')"
+            :disabled="!isDirty || isFetching || isSaving"
+            :is-loading="isSaving"
+            @click="savePolicy"
+          />
+        </div>
       </div>
     </div>
   </SectionLayout>

@@ -23,6 +23,9 @@ vi.mock('dashboard/composables/useUISettings', () => ({
 vi.mock('dashboard/composables/useAccount', () => ({
   useAccount: () => ({ accountId: ref(1) }),
 }));
+vi.mock('dashboard/composables/usePolicy', () => ({
+  usePolicy: () => ({ shouldShow: () => false }),
+}));
 vi.mock('dashboard/stores/whatsappCalls', () => ({
   useWhatsappCallsStore: () => ({
     hasActiveCall: false,
@@ -41,6 +44,7 @@ vi.mock('dashboard/components/app/AddAccountModal.vue', () => ({
 vi.mock('dashboard/components-next/sidebar/MobileSidebarLauncher.vue', () => ({
   default: { name: 'MobileSidebarLauncher', template: '<div />' },
 }));
+
 vi.mock('./commands/commandbar.vue', () => ({
   __esModule: true,
   default: { name: 'CommandBar', template: '<div />' },

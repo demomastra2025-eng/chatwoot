@@ -19,7 +19,7 @@
     "DESCRIPTION": "Интеграциялар OneLink-ті сыртқы сервистермен және модульдермен байланыстырады. Қажетті интеграцияларды төменде баптаңыз.",
     "LEARN_MORE": "Интеграциялар туралы толығырақ",
     "LOADING": "Интеграциялар жүктелуде",
-    "SEARCH_PLACEHOLDER": "Интеграцияларды іздеу...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "NO_RESULTS": "Сұрау бойынша интеграциялар табылмады",
     "CAPTAIN": {
       "DISABLED": "Captain is not enabled on your account.",
@@ -105,7 +105,7 @@
         }
       },
       "COUNT": "{n} вебхук | {n} вебхук",
-      "SEARCH_PLACEHOLDER": "Вебхуктарды іздеу...",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "NO_RESULTS": "Сұрау бойынша вебхуктар табылмады",
       "DESCRIPTION": "Шығыс вебхуктар OneLink оқиғаларын сыртқы URL-ға жібереді. Endpoint пен жіберілетін оқиғаларды баптаңыз.",
       "SECRET": {
@@ -285,7 +285,7 @@
         "API_ERROR": "Плагинді жою мүмкін болмады. Кейінірек қайталаңыз"
       },
       "COUNT": "{n} плагин | {n} плагин",
-      "SEARCH_PLACEHOLDER": "Интеграцияларды іздеу...",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "NO_RESULTS": "Сұрау бойынша интеграциялар табылмады"
     },
     "LINEAR": {
@@ -294,7 +294,7 @@
       "LOADING_ERROR": "There was an error fetching the linear issues, please try again",
       "CREATE": "Create",
       "LINK": {
-        "SEARCH": "Search issues",
+        "SEARCH": "Іздеу",
         "SELECT": "Select issue",
         "TITLE": "Link",
         "EMPTY_LIST": "No linear issues found",
@@ -320,33 +320,33 @@
           "TEAM": {
             "LABEL": "Team",
             "PLACEHOLDER": "Select team",
-            "SEARCH": "Search team",
+            "SEARCH": "Іздеу",
             "REQUIRED_ERROR": "Team is required"
           },
           "ASSIGNEE": {
             "LABEL": "Assignee",
             "PLACEHOLDER": "Select assignee",
-            "SEARCH": "Search assignee"
+            "SEARCH": "Іздеу"
           },
           "PRIORITY": {
             "LABEL": "Priority",
             "PLACEHOLDER": "Select priority",
-            "SEARCH": "Search priority"
+            "SEARCH": "Іздеу"
           },
           "LABEL": {
             "LABEL": "Tag",
             "PLACEHOLDER": "Select tag",
-            "SEARCH": "Search tag"
+            "SEARCH": "Іздеу"
           },
           "STATUS": {
             "LABEL": "Status",
             "PLACEHOLDER": "Select status",
-            "SEARCH": "Search status"
+            "SEARCH": "Іздеу"
           },
           "PROJECT": {
             "LABEL": "Project",
             "PLACEHOLDER": "Select project",
-            "SEARCH": "Search project"
+            "SEARCH": "Іздеу"
           }
         },
         "CREATE": "Create",
@@ -1335,7 +1335,7 @@
       },
       "SKILLS": {
         "TITLE": "Skills",
-        "SEARCH_PLACEHOLDER": "Search skills or files...",
+        "SEARCH_PLACEHOLDER": "Іздеу",
         "INSERT": "Insert",
         "USED": "Used",
         "SCRIPTS": "Scripts",
@@ -1508,7 +1508,7 @@
           }
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Іздеу"
         },
         "EMPTY_MESSAGE": "No guardrails found. Create or add examples to begin.",
         "SEARCH_EMPTY_MESSAGE": "No guardrails found for this search.",
@@ -1578,7 +1578,7 @@
           "DIAGNOSIS": "Deflect requests where the assistant is asked for legal or medical diagnosis or treatment."
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Іздеу"
         },
         "EMPTY_MESSAGE": "No rules yet. Add examples or create your own.",
         "SEARCH_EMPTY_MESSAGE": "No rules found for this search.",
@@ -1623,7 +1623,7 @@
           }
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Іздеу"
         },
         "EMPTY_MESSAGE": "No response guidelines found. Create or add examples to begin.",
         "SEARCH_EMPTY_MESSAGE": "No response guidelines found for this search.",
@@ -1706,7 +1706,7 @@
           "UPDATE": "Update changes"
         },
         "LIST": {
-          "SEARCH_PLACEHOLDER": "Search..."
+          "SEARCH_PLACEHOLDER": "Іздеу"
         },
         "EMPTY_MESSAGE": "No scenarios found. Create or add examples to begin.",
         "SEARCH_EMPTY_MESSAGE": "No scenarios found for this search.",
@@ -1839,8 +1839,10 @@
           "PRICING": "Бағалар мен прайс",
           "DOCTORS": "Мамандар мен дәрігерлер",
           "BOOKING": "Жазылу және кесте",
+          "DIAGNOSTICS": "Диагностика және талдаулар",
           "PREPARATION": "Дайындық және талдаулар",
           "LOCATION": "Мекенжай мен кабинеттер",
+          "DOCUMENTS": "Құжаттар мен анықтамалар",
           "GENERAL": "Жалпы білім"
         },
         "REHEAT_PHYSICS": "Граф серпіні",
@@ -1953,6 +1955,27 @@
           "TITLE": "Captain Document",
           "NOTE": "A document in Captain serves as a knowledge resource for the assistant. By connecting your help center or guides, Captain can analyze the content and provide accurate responses for customer inquiries."
         }
+      },
+      "SEARCH_PLACEHOLDER": "Іздеу",
+      "PREVIEW_ACTION": "Мәтін",
+      "FILTER_EMPTY": "Таңдалған сүзгі бойынша құжаттар табылмады",
+      "FILTERS": {
+        "ALL": "Барлығы",
+        "COMPLETED": "Дайын",
+        "PROCESSING": "Өңделуде",
+        "FAILED": "Қатемен"
+      },
+      "DROPZONE": {
+        "TITLE": "Файлдарды осында сүйреңіз немесе таңдау үшін басыңыз",
+        "SUBTITLE": "PDF, Word, Excel, TXT, Markdown, CSV және суреттер · 10 МБ дейін",
+        "OVERLAY_TITLE": "Білім базасына жүктеу үшін файлдарды босатыңыз",
+        "ADD_URL": "Сілтеме арқылы қосу",
+        "UNSUPPORTED_TYPE": "«{name}» файл пішімі қолдау таппайды",
+        "TOO_LARGE": "«{name}» файлы 10 МБ шегінен асады",
+        "UPLOADING": "Жүктелуде…",
+        "UPLOADED": "Жүктелді",
+        "UPLOAD_FAILED": "Жүктеу қатесі",
+        "UPLOAD_SUCCESS_COUNT": "Жүктелген файлдар: {count}"
       }
     },
     "CUSTOM_TOOLS": {
@@ -2066,7 +2089,8 @@
           "API_KEY_QUERY_NAME": "Query параметрінің атауы",
           "API_KEY_QUERY_NAME_PLACEHOLDER": "api_key",
           "API_VALUE": "API кілтінің мәні",
-          "API_VALUE_PLACEHOLDER": "API кілтінің мәнін енгізіңіз"
+          "API_VALUE_PLACEHOLDER": "API кілтінің мәнін енгізіңіз",
+          "SECRET_SAVED_PLACEHOLDER": "Құпия сақталды — ауыстыру үшін жаңасын енгізіңіз"
         },
         "PARAMETERS": {
           "LABEL": "Параметрлер",
@@ -2277,6 +2301,10 @@
       "HEADER": "MCP серверлері",
       "ADD_NEW": "MCP серверін қосу",
       "FORM_DESCRIPTION": "MCP серверін қосып, оның табылған құралдарын Captain ішінде пайдаланыңыз.",
+      "EMPTY_STATE": {
+        "TITLE": "MCP-серверлерді қосыңыз",
+        "SUBTITLE": "ЖИ-агентке құралдарды ашу үшін сыртқы MCP-серверді қосыңыз."
+      },
       "SCOPES": {
         "AGENT": "Агент",
         "ASSISTANT": "Ассистент",
@@ -2340,7 +2368,8 @@
           "ADVANCED_JSON": "Кеңейтілген баптаулар (JSON)",
           "PLACEHOLDER": "{\n  \"url\": \"https://example.com/mcp\"\n}",
           "HELP_TEXT": "Мұнда ruby_llm-mcp client config объектісі беріледі. stdio үшін command/args/env пайдаланыңыз. streamable немесе sse үшін url және қажет болса headers не oauth config көрсетіңіз.",
-          "ERROR": "Сервер конфигі жарамды JSON болуы керек"
+          "ERROR": "Сервер конфигі жарамды JSON болуы керек",
+          "SECRET_SAVED_HELP_TEXT": "Сақталған құпиялар [FILTERED] ретінде жасырылған. Ағымдағы мәндерді сақтау үшін өзгертпеңіз немесе ауыстыру үшін жаңаларын енгізіңіз."
         },
         "VALIDATION_ERROR": "Құралдарды табар алдында форма қателерін түзетіңіз."
       },
@@ -2869,7 +2898,7 @@
       "SELECTED": "{count} selected",
       "SELECT_ALL": "Select all ({count})",
       "UNSELECT_ALL": "Unselect all ({count})",
-      "SEARCH_PLACEHOLDER": "Search FAQs...",
+      "SEARCH_PLACEHOLDER": "Іздеу",
       "BULK_APPROVE_BUTTON": "Approve",
       "BULK_DELETE_BUTTON": "Delete",
       "BULK_APPROVE": {
@@ -3089,7 +3118,7 @@
     },
     "AI_SETTINGS": {
       "TITLE": "Баптаулар",
-      "DESCRIPTION": "Бұл баптаулар жұмыс кеңістігіндегі барлық ЖИ-агенттерге қолданылады.",
+      "DESCRIPTION": "AI хабарламаларды түсіну және қорғау параметрлерін өзі таңдайды. Сіз тек клиенттерге автоматты жауап беруді басқарасыз.",
       "SAVE": "Сақтау",
       "SAVED": "Баптаулар сақталды",
       "SAVE_ERROR": "Баптауларды сақтау мүмкін болмады. Белгіленген өрістерді тексеріңіз.",
@@ -3171,6 +3200,8 @@
         "RULES_LIMIT": "Ережелердің ең көп саны: {count}"
       },
       "ROUTING": {
+        "ENABLED": "Клиенттерге AI автоматты жауабы",
+        "ENABLED_DESCRIPTION": "AI қосылған арналарда клиенттерге жауап беруі үшін қосыңыз.",
         "MASTER": "ЖИ клиенттерге жауап береді",
         "REPLY_TIME": "Жауап беру уақыты",
         "ALWAYS": "Әрқашан",
@@ -3200,7 +3231,7 @@
     },
     "GALLERY": {
       "EMPTY": "Әзірге ЖИ-агенттер жоқ.",
-      "NEW_TILE": "Жаңа агент",
+      "NEW_TILE": "Жаңа субагент",
       "CARD": {
         "NO_DESCRIPTION": "Сипаттама қосыңыз",
         "NO_CARD_HINT": "AI бұл агентті таңдамайды: «Агент не істейді» өрісін толтырыңыз."
@@ -3211,7 +3242,7 @@
         "NAME_PLACEHOLDER": "Мысалы, Әкімші",
         "NAME_ERROR": "Агенттің атын енгізіңіз",
         "DESCRIPTION_LABEL": "Агент не істейді",
-        "DESCRIPTION_PLACEHOLDER": "Мысалы: пациенттерді қабылдауға жазады және бағалар туралы сұрақтарға жауап береді",
+        "DESCRIPTION_PLACEHOLDER": "Мысалы: клиенттерді жазады және бағалар туралы сұрақтарға жауап береді",
         "DESCRIPTION_ERROR_REQUIRED": "Агент не істейтінін және диалогты оған қашан беру керектігін сипаттаңыз",
         "DESCRIPTION_ERROR_MAX": "Сипаттама тым ұзын. Ең көп таңба саны: {max}",
         "AVATAR_LABEL": "Аватар",
@@ -3235,8 +3266,8 @@
       "CONFIRM_DELETE_VOICE": "Агент {numbers} нөміріне келген қоңырауларға жауап береді: жойсаңыз, қоңыраулар қызметкерлерге түседі."
     },
     "NAV": {
-      "GROUP": "ЖИ-агенттер",
-      "AGENTS": "Агенттер",
+      "GROUP": "ЖИ-агент",
+      "AGENTS": "Шолу",
       "CHANNELS": "Арналар",
       "KNOWLEDGE": "Білім",
       "TOOLS": "Құралдар",
@@ -3269,7 +3300,7 @@
       "STOPPED_BY": "Тоқтатқан: {id}",
       "CATEGORIES": {
         "price": "Баға немесе қызмет қате",
-        "scheduling": "Дәрігер немесе уақыт қате",
+        "scheduling": "Маман немесе уақыт қате",
         "tone": "Үн қате",
         "critical": "Маңызды қате"
       },
@@ -3290,6 +3321,98 @@
       "NO_VERIFIABLE": "Тексерілетін жауаптар әзірге жоқ",
       "VERIFIABLE_BASE": "Көлеңкеде тексерілгені: {equivalent} / {verifiable}",
       "UNCERTAIN_EXCLUDED": "Есептен алынды: {count}"
+    },
+    "WORKSPACE": {
+      "TITLE": "ЖИ-агент",
+      "STATUS_ACTIVE": "Қосулы",
+      "STATUS_PAUSED": "Кідіртілген",
+      "MASTER_TOGGLE": "ЖИ-агент қосулы",
+      "EDIT_NAME": "Атын өзгерту",
+      "NAME_PLACEHOLDER": "Мысалы, Айлин",
+      "NAME_REQUIRED": "ЖИ-агенттің атын енгізіңіз",
+      "NAME_SAVED": "Аты сақталды",
+      "NAME_ERROR": "Атын сақтау мүмкін болмады. Қайталап көріңіз.",
+      "SAVE": "Сақтау",
+      "CANCEL": "Бас тарту",
+      "AVATAR_UPLOAD_ERROR": "Аватарды жүктеу мүмкін болмады. Қайталап көріңіз.",
+      "AVATAR_DELETE_ERROR": "Аватарды жою мүмкін болмады. Қайталап көріңіз.",
+      "TOGGLE_ERROR": "ЖИ-агенттің күйін өзгерту мүмкін болмады. Қайталап көріңіз.",
+      "CONFIRM_OFF_TITLE": "ЖИ-агентті өшіру керек пе?",
+      "CONFIRM_OFF_ACTION": "Өшіру",
+      "CONFIRM_OFF_CHANNELS": "ЖИ клиенттерге мына арналарда жауап береді: {channels}. Өшіргеннен кейін қызметкерлер жауап береді.",
+      "CONFIRM_OFF_VOICE": "ЖИ {numbers} нөмірлерінің қоңырауларына жауап береді. Өшіргеннен кейін қоңыраулар қызметкерлерге барады.",
+      "PAUSE_HINT": "OneLink қолдау қызметіне жазыңыз: диалогтарды тексеріп, ЖИ-ді қайта қосамыз.",
+      "EMPTY": "ЖИ-агент әлі қосылмаған. OneLink қолдау қызметіне жазыңыз.",
+      "SUMMARY": {
+        "TITLE": "Жұмыс қорытындысы",
+        "ANALYTICS_LINK": "Толық аналитика →",
+        "ACCURACY": "Жауап дәлдігі",
+        "EVALUATED": "{count} диалог тексерілді",
+        "COLLECTING": "Статистика жиналуда",
+        "SUCCESS": "Өзі шешті",
+        "BOOKING": "Клиентті жазды",
+        "TAKEOVER": "Қызметкерге берді",
+        "DIALOGS_NOTE": "барлық уақыттағы диалог",
+        "FAILED": "Қорытындыны жүктеу мүмкін болмады.",
+        "RETRY": "Қайталау"
+      },
+      "FOLLOW_UPS": {
+        "TITLE": "Автоматты еске салулар",
+        "DESCRIPTION": "ЖИ жауап бермеген клиентке еске салады. Еске салу тізбегін осы жерде баптаңыз."
+      },
+      "LINKS": {
+        "ARIA": "ЖИ-агент бөлімдері",
+        "CHANNELS_TITLE": "Қосылу арналары",
+        "CHANNELS_DESCRIPTION": "ЖИ қайда жауап береді",
+        "KNOWLEDGE_TITLE": "Білім базасы",
+        "KNOWLEDGE_DESCRIPTION": "Сұрақтар мен жауаптар",
+        "DOCUMENTS_TITLE": "Құжаттар мен прайс-листер",
+        "DOCUMENTS_DESCRIPTION": "ЖИ жауап беретін файлдар"
+      },
+      "ENGINEER": {
+        "TOGGLE": "Инженерлік режим",
+        "TITLE": "Ішкі рөлдер (субагенттер) және іске қосу",
+        "DESCRIPTION": "Платформа командасына ғана көрінеді. Толық дайындық пен сатылар — субагент бетінде.",
+        "STATUS_LINE": "Саты {stage}% · Дәлдік {accuracy}% · Маңызды қателер: {critical}",
+        "EMPTY": "Субагенттер әлі жоқ."
+      },
+      "REPLY_TIME": {
+        "TITLE": "Жауап беру уақыты",
+        "DESCRIPTION": "ЖИ клиенттерге қашан жауап беретінін таңдаңыз: әрқашан, жұмыс уақытында немесе жұмыс уақытынан тыс.",
+        "CONFIGURE_HOURS": "Жұмыс уақытын баптау",
+        "HIDE_HOURS": "Жұмыс уақытын жасыру"
+      },
+      "COMMAND": {
+        "STATUS_ACTIVE": "ЖИ-агент белсенді",
+        "STATUS_INACTIVE": "ЖИ-агент өшірулі",
+        "STATUS_ENABLING": "ЖИ-агент қосылуда",
+        "STATUS_DISABLING": "ЖИ-агент өшірілуде",
+        "ENABLE_ARIA": "ЖИ-агентті қосу",
+        "DISABLE_ARIA": "ЖИ-агентті өшіру",
+        "FEED_ARIA": "ЖИ-агентті ауыстыру барысы",
+        "STEPS": {
+          "STOP_AGENT": "ЖИ-агентті тоқтату",
+          "TRANSFER_CONVERSATIONS": "Белсенді диалогтарды ЖИ күйінен Ашық күйіне ауыстыру",
+          "TRANSFER_ZERO": "ЖИ күйінде белсенді диалог жоқ",
+          "TRANSFER_ONE": "{count} диалог ауыстырылды",
+          "TRANSFER_FEW": "{count} диалог ауыстырылды",
+          "TRANSFER_MANY": "{count} диалог ауыстырылды",
+          "HANDOFF_CHANNELS": "Қосылған арналарды операторларға беру",
+          "HANDOFF_ZERO": "ЖИ қосылған арна жоқ",
+          "HANDOFF_ONE": "{count} арна берілді",
+          "HANDOFF_FEW": "{count} арна берілді",
+          "HANDOFF_MANY": "{count} арна берілді",
+          "AGENT_DISABLED": "ЖИ-агент өшірулі",
+          "CHECK_CHANNELS": "Қосылған арналар мен жауап беру режимін тексеру",
+          "CHECK_ZERO": "Қосылған арна жоқ. Режим {mode}",
+          "CHECK_ONE": "{count} арна қосылған. Режим {mode}",
+          "CHECK_FEW": "{count} арна қосылған. Режим {mode}",
+          "CHECK_MANY": "{count} арна қосылған. Режим {mode}",
+          "START_AGENT": "ЖИ-агентті іске қосу",
+          "ENABLE_INTAKE": "Жаңа өтініштерді қабылдау қосылды. Қызметкерлердің ашық диалогтары өздерінде қалады",
+          "AGENT_ENABLED": "ЖИ-агент белсенді"
+        }
+      }
     }
   }
 }

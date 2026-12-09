@@ -123,4 +123,75 @@ describe('TemplatesPicker', () => {
       'WHATSAPP_TEMPLATES.PICKER.TEMPLATES_IN_REVIEW'
     );
   });
+  it('filters by body and selects a keyboard result', async () => {
+    const first = template('first', {
+      components: [{ type: 'BODY', text: 'Appointment reminder' }],
+    });
+    const second = template('second', {
+      components: [{ type: 'BODY', text: 'Payment received' }],
+    });
+    const wrapper = mountPicker(buildStore([first, second]));
+    const search = wrapper.get('input[type="search"]');
+    await search.setValue('Payment');
+    expect(
+      wrapper.findAll('[data-testid="whatsapp-template-item"]')
+    ).toHaveLength(1);
+    await search.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('onSelect')[0][0].name).toBe('second');
+    await search.setValue('');
+    await search.trigger('keydown', { key: 'ArrowDown' });
+    await search.trigger('keydown', { key: 'ArrowUp' });
+    await search.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('onSelect')[1][0].name).toBe('first');
+    wrapper.unmount();
+  });
+  it('leaves Enter on the sync control to its own button', () => {
+    const wrapper = mountPicker(buildStore([template('first')]));
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    wrapper
+      .get('[data-testid="whatsapp-templates-refresh"]')
+      .element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(wrapper.emitted('onSelect')).toBeUndefined();
+    wrapper.unmount();
+  });
+  it('selects the row reached through keyboard focus', async () => {
+    const wrapper = mountPicker(
+      buildStore([template('first'), template('second')])
+    );
+    const second = wrapper.findAll('[data-testid="whatsapp-template-item"]')[1];
+    await second.trigger('focus');
+    await second.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('onSelect')[0][0].name).toBe('second');
+    wrapper.unmount();
+  });
+
+  it('displays display_name as primary title, filters by it, and emits original system template name', async () => {
+    const aliased = template('booking_confirmation_v2', {
+      display_name: 'Подтверждение записи',
+    });
+    const plain = template('order_update');
+    const wrapper = mountPicker(buildStore([aliased, plain]));
+
+    expect(wrapper.text()).toContain('Подтверждение записи');
+    expect(wrapper.text()).toContain('booking_confirmation_v2');
+
+    const search = wrapper.get('input[type="search"]');
+    await search.setValue('Подтверждение');
+    const items = wrapper.findAll('[data-testid="whatsapp-template-item"]');
+    expect(items).toHaveLength(1);
+
+    await items[0].trigger('click');
+    expect(wrapper.emitted('onSelect')[0][0].name).toBe(
+      'booking_confirmation_v2'
+    );
+    expect(wrapper.emitted('onSelect')[0][0].display_name).toBe(
+      'Подтверждение записи'
+    );
+    wrapper.unmount();
+  });
 });

@@ -132,7 +132,7 @@ const handleManualLinkClick = () => {
     </div>
 
     <div v-else-if="showConfiguration">
-      <div class="px-6 py-5 rounded-2xl border border-n-weak">
+      <div class="px-6 py-5 rounded-xl border border-n-weak">
         <!-- Show embedded signup if app ID is configured -->
         <div
           v-if="

@@ -1,7 +1,8 @@
-import { mergeLocaleParts } from '../mergeLocaleParts';
+import { mergeLocaleParts, withReportAliases } from '../mergeLocaleParts';
 import en from '../en';
 import advancedFilters from './advancedFilters.json';
 import agentMgmt from './agentMgmt.json';
+
 import attributesMgmt from './attributesMgmt.json';
 import auditLogs from './auditLogs.json';
 import automation from './automation.json';
@@ -68,9 +69,18 @@ const scheduling = {
         ...kkScheduling.SCHEDULING.APPOINTMENT_FORM.ERRORS,
       },
     },
+    SIDEBAR: {
+      ...ruScheduling.SCHEDULING.SIDEBAR,
+      ...kkScheduling.SCHEDULING.SIDEBAR,
+    },
+    SETTINGS_HUB: {
+      ...ruScheduling.SCHEDULING.SETTINGS_HUB,
+      ...kkScheduling.SCHEDULING.SETTINGS_HUB,
+    },
   },
 };
 import settings from './settings.json';
+
 import whatsappUsage from './whatsappUsage.json';
 import signup from './signup.json';
 import sla from './sla.json';
@@ -81,51 +91,53 @@ import contentTemplates from './contentTemplates.json';
 import mfa from './mfa.json';
 import yearInReview from './yearInReview.json';
 
-export default mergeLocaleParts(
-  en,
-  advancedFilters,
-  agentMgmt,
-  attributesMgmt,
-  auditLogs,
-  automation,
-  bulkActions,
-  campaign,
-  cannedMgmt,
-  chatlist,
-  companies,
-  components,
-  contact,
-  contactFilters,
-  crm,
-  conversation,
-  csatMgmt,
-  customRole,
-  datePicker,
-  designSystem,
-  emoji,
-  general,
-  generalSettings,
-  helpCenter,
-  inbox,
-  inboxMgmt,
-  integrationApps,
-  integrations,
-  labelsMgmt,
-  login,
-  macros,
-  report,
-  resetPassword,
-  search,
-  scheduling,
-  setNewPassword,
-  settings,
-  whatsappUsage,
-  signup,
-  sla,
-  teamsSettings,
-  whatsappCall,
-  whatsappTemplates,
-  contentTemplates,
-  mfa,
-  yearInReview
+export default withReportAliases(
+  mergeLocaleParts(
+    en,
+    advancedFilters,
+    agentMgmt,
+    attributesMgmt,
+    auditLogs,
+    automation,
+    bulkActions,
+    campaign,
+    cannedMgmt,
+    chatlist,
+    companies,
+    components,
+    contact,
+    contactFilters,
+    crm,
+    conversation,
+    csatMgmt,
+    customRole,
+    datePicker,
+    designSystem,
+    emoji,
+    general,
+    generalSettings,
+    helpCenter,
+    inbox,
+    inboxMgmt,
+    integrationApps,
+    integrations,
+    labelsMgmt,
+    login,
+    macros,
+    report,
+    resetPassword,
+    search,
+    scheduling,
+    setNewPassword,
+    settings,
+    whatsappUsage,
+    signup,
+    sla,
+    teamsSettings,
+    whatsappCall,
+    whatsappTemplates,
+    contentTemplates,
+    mfa,
+    yearInReview
+  )
 );

@@ -1756,5 +1756,55 @@ describe('ActionCableConnector', () => {
         expect.any(Object)
       );
     });
+
+    it('uses normal debounced conversationStats/get (not realtime) on public message.created and skips template messages', () => {
+      store.$store.state.conversations.conversationFilters = {
+        status: 'open',
+        inboxId: 12,
+      };
+
+      actionCable.onReceived({
+        event: 'message.created',
+        data: {
+          id: 101,
+          account_id: 1,
+          conversation_id: 42,
+          message_type: 0,
+          private: false,
+          conversation: { last_activity_at: 1712345678 },
+        },
+      });
+
+      expect(mockDispatch).toHaveBeenCalledWith(
+        'conversationStats/get',
+        { status: 'open', inboxId: 12 },
+        { root: true }
+      );
+      expect(mockDispatch).not.toHaveBeenCalledWith(
+        'conversationStats/get',
+        expect.objectContaining({ refreshPriority: 'realtime' }),
+        { root: true }
+      );
+
+      mockDispatch.mockClear();
+
+      actionCable.onReceived({
+        event: 'message.created',
+        data: {
+          id: 102,
+          account_id: 1,
+          conversation_id: 42,
+          message_type: 3,
+          private: false,
+          conversation: { last_activity_at: 1712345679 },
+        },
+      });
+
+      expect(mockDispatch).not.toHaveBeenCalledWith(
+        'conversationStats/get',
+        expect.anything(),
+        { root: true }
+      );
+    });
   });
 });

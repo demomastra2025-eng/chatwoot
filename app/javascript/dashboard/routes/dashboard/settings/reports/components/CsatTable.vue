@@ -141,33 +141,33 @@ const table = useVueTable({
 </script>
 
 <template>
-  <div
-    class="shadow outline-1 outline outline-n-container rounded-xl bg-n-solid-2 overflow-hidden"
-  >
+  <div class="overflow-hidden rounded-xl border border-n-weak bg-n-solid-2">
     <CsatTableLoader v-if="isLoading" />
 
     <div v-else-if="tableData.length" class="overflow-x-auto">
-      <table class="w-full">
-        <thead class="bg-n-solid-2 border-b border-n-container">
-          <tr>
+      <table class="w-full border-collapse">
+        <thead
+          class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+        >
+          <tr class="h-9">
             <th
               v-for="header in table.getFlatHeaders()"
               :key="header.id"
               :style="{
                 width: header.getSize() ? `${header.getSize()}px` : 'auto',
               }"
-              class="text-left py-3 px-5 font-medium text-sm text-n-slate-12"
+              class="h-9 whitespace-nowrap px-5 py-0 text-left font-medium"
             >
               {{ header.column.columnDef.header }}
             </th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-n-container">
+        <tbody class="divide-y divide-n-weak">
           <template v-for="row in tableData" :key="row.id">
             <tr
-              class="group hover:bg-n-slate-2 dark:hover:bg-n-solid-3 transition-colors"
+              class="group h-11 transition-colors hover:bg-n-alpha-1"
               :class="{
-                'bg-n-slate-2 dark:bg-n-solid-3': isRowExpanded(row.id),
+                'bg-n-alpha-1': isRowExpanded(row.id),
                 'cursor-pointer': showExpandableRows,
               }"
               @click="showExpandableRows && toggleRow(row.id)"
@@ -187,7 +187,9 @@ const table = useVueTable({
                     backgroundColor: `${getRatingData(row.rating).color}20`,
                   }"
                 >
-                  <span class="text-sm font-medium text-n-slate-12 truncate">
+                  <span
+                    class="text-sm font-medium tabular-nums text-n-slate-12 truncate"
+                  >
                     {{ $t(getRatingData(row.rating).translationKey) }}
                   </span>
                 </div>

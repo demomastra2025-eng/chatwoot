@@ -146,7 +146,7 @@ const rows = computed(() => props.report.attribution_breakdown || []);
         class="flex items-center justify-between gap-3 text-xs"
       >
         <dt class="text-n-slate-11">{{ count.label }}</dt>
-        <dd class="m-0 font-semibold text-n-slate-12">
+        <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
           {{ number(count.value) }}
         </dd>
       </div>
@@ -161,30 +161,49 @@ const rows = computed(() => props.report.attribution_breakdown || []);
         class="rounded-lg bg-n-solid-1 p-4 outline outline-1 outline-n-weak"
         data-testid="all-contacts-funnel"
       >
-        <h3 class="m-0 mb-2 text-xs font-semibold uppercase tracking-wider text-n-slate-10">
+        <h3
+          class="m-0 mb-2 text-xs font-semibold uppercase tracking-wider text-n-slate-10"
+        >
           {{ $t('CRM.LEAD_CONVERSION.ALL_FUNNEL_TITLE') }}
         </h3>
         <dl class="m-0 flex flex-col gap-1.5 text-xs">
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.ALL_CONTACTS') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">{{ number(allFunnel.contacts_count) }}</dd>
-          </div>
-          <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.ALL_BOOKED') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">
-              {{ number(allFunnel.booked_contacts_count) }} ({{ percent(allFunnel.booking_conversion_percent) }})
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.ALL_CONTACTS') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(allFunnel.contacts_count) }}
             </dd>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.ALL_ATTENDED') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">
-              {{ number(allFunnel.attended_contacts_count) }} ({{ percent(allFunnel.attendance_conversion_percent) }})
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.ALL_BOOKED') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(allFunnel.booked_contacts_count) }} ({{
+                percent(allFunnel.booking_conversion_percent)
+              }})
             </dd>
           </div>
-          <div class="flex items-center justify-between gap-2 border-t border-n-weak pt-1.5">
-            <dt class="text-n-slate-10">{{ $t('CRM.LEAD_CONVERSION.PRIMARY_VS_REPEAT') }}</dt>
-            <dd class="m-0 text-n-slate-11">
-              {{ number(allFunnel.primary_contacts_count) }} / {{ number(allFunnel.repeat_contacts_count) }}
+          <div class="flex items-center justify-between gap-2">
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.ALL_ATTENDED') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(allFunnel.attended_contacts_count) }} ({{
+                percent(allFunnel.attendance_conversion_percent)
+              }})
+            </dd>
+          </div>
+          <div
+            class="flex items-center justify-between gap-2 border-t border-n-weak pt-1.5"
+          >
+            <dt class="text-n-slate-10">
+              {{ $t('CRM.LEAD_CONVERSION.PRIMARY_VS_REPEAT') }}
+            </dt>
+            <dd class="m-0 tabular-nums text-n-slate-11">
+              {{ number(allFunnel.primary_contacts_count) }} /
+              {{ number(allFunnel.repeat_contacts_count) }}
             </dd>
           </div>
         </dl>
@@ -195,25 +214,45 @@ const rows = computed(() => props.report.attribution_breakdown || []);
         class="rounded-lg bg-n-solid-1 p-4 outline outline-1 outline-n-weak"
         data-testid="schedule-finance-breakdown"
       >
-        <h3 class="m-0 mb-2 text-xs font-semibold uppercase tracking-wider text-n-slate-10">
+        <h3
+          class="m-0 mb-2 text-xs font-semibold uppercase tracking-wider text-n-slate-10"
+        >
           {{ $t('CRM.LEAD_CONVERSION.FINANCE_TITLE') }}
         </h3>
         <dl class="m-0 flex flex-col gap-1.5 text-xs">
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.COMPLETED_REVENUE') }}</dt>
-            <dd class="m-0 font-semibold text-n-teal-11">{{ kzt(scheduleBreakdown.completed_revenue_kzt) }}</dd>
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.COMPLETED_REVENUE') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-teal-11">
+              {{ kzt(scheduleBreakdown.completed_revenue_kzt) }}
+            </dd>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.RESCHEDULED_REVENUE') }}</dt>
-            <dd class="m-0 font-semibold text-n-blue-11">{{ kzt(scheduleBreakdown.rescheduled_saved_revenue_kzt) }}</dd>
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.RESCHEDULED_REVENUE') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-blue-11">
+              {{ kzt(scheduleBreakdown.rescheduled_saved_revenue_kzt) }}
+            </dd>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.LOST_NO_SHOW_REVENUE') }}</dt>
-            <dd class="m-0 font-semibold text-n-ruby-11">{{ kzt(scheduleBreakdown.true_no_show_lost_revenue_kzt) }}</dd>
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.LOST_NO_SHOW_REVENUE') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-ruby-11">
+              {{ kzt(scheduleBreakdown.true_no_show_lost_revenue_kzt) }}
+            </dd>
           </div>
-          <div class="flex items-center justify-between gap-2 border-t border-n-weak pt-1.5">
-            <dt class="text-n-slate-10">{{ $t('CRM.LEAD_CONVERSION.NET_ATTENDANCE_RATE') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">{{ percent(scheduleBreakdown.net_attendance_rate_percent) }}</dd>
+          <div
+            class="flex items-center justify-between gap-2 border-t border-n-weak pt-1.5"
+          >
+            <dt class="text-n-slate-10">
+              {{ $t('CRM.LEAD_CONVERSION.NET_ATTENDANCE_RATE') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ percent(scheduleBreakdown.net_attendance_rate_percent) }}
+            </dd>
           </div>
         </dl>
       </div>
@@ -223,27 +262,47 @@ const rows = computed(() => props.report.attribution_breakdown || []);
         class="rounded-lg bg-n-solid-1 p-4 outline outline-1 outline-n-weak"
         data-testid="whatsapp-touches-summary"
       >
-        <h3 class="m-0 mb-2 text-xs font-semibold uppercase tracking-wider text-n-slate-10">
+        <h3
+          class="m-0 mb-2 text-xs font-semibold uppercase tracking-wider text-n-slate-10"
+        >
           {{ $t('CRM.LEAD_CONVERSION.TOUCHES_TITLE') }}
         </h3>
         <dl class="m-0 flex flex-col gap-1.5 text-xs">
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.REMINDER_1D') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">
-              {{ number(whatsappTouches.reminder_1d_sent_count) }} ({{ percent(whatsappTouches.reminder_1d_confirmation_rate_percent) }})
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.REMINDER_1D') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(whatsappTouches.reminder_1d_sent_count) }} ({{
+                percent(whatsappTouches.reminder_1d_confirmation_rate_percent)
+              }})
             </dd>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.REMINDER_2H') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">{{ number(whatsappTouches.reminder_2h_sent_count) }}</dd>
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.REMINDER_2H') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(whatsappTouches.reminder_2h_sent_count) }}
+            </dd>
           </div>
           <div class="flex items-center justify-between gap-2">
-            <dt class="text-n-slate-11">{{ $t('CRM.LEAD_CONVERSION.REVIEW_REQUEST') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">{{ number(whatsappTouches.review_request_sent_count) }}</dd>
+            <dt class="text-n-slate-11">
+              {{ $t('CRM.LEAD_CONVERSION.REVIEW_REQUEST') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(whatsappTouches.review_request_sent_count) }}
+            </dd>
           </div>
-          <div class="flex items-center justify-between gap-2 border-t border-n-weak pt-1.5">
-            <dt class="text-n-slate-10">{{ $t('CRM.LEAD_CONVERSION.TOUCHES_TOTAL') }}</dt>
-            <dd class="m-0 font-semibold text-n-slate-12">{{ number(whatsappTouches.total_sent_count) }}</dd>
+          <div
+            class="flex items-center justify-between gap-2 border-t border-n-weak pt-1.5"
+          >
+            <dt class="text-n-slate-10">
+              {{ $t('CRM.LEAD_CONVERSION.TOUCHES_TOTAL') }}
+            </dt>
+            <dd class="m-0 tabular-nums font-semibold text-n-slate-12">
+              {{ number(whatsappTouches.total_sent_count) }}
+            </dd>
           </div>
         </dl>
       </div>
@@ -278,26 +337,31 @@ const rows = computed(() => props.report.attribution_breakdown || []);
     >
       {{ $t('CRM.LEAD_CONVERSION.SCHEDULING_OFF') }}
     </p>
-    <div v-if="rows.length" class="mt-4 overflow-x-auto">
-      <table class="w-full text-left text-xs">
-        <thead class="border-b border-n-weak text-n-slate-10">
-          <tr>
-            <th class="p-2 font-medium">
+    <div
+      v-if="rows.length"
+      class="mt-4 overflow-x-auto rounded-xl border border-n-weak bg-n-surface-1"
+    >
+      <table class="w-full border-collapse text-left text-sm">
+        <thead
+          class="border-b border-n-weak bg-n-solid-2 text-label-small uppercase tracking-wide text-n-slate-11"
+        >
+          <tr class="h-9">
+            <th class="h-9 whitespace-nowrap px-4 py-0 font-medium">
               {{ $t('CRM.LEAD_CONVERSION.ORIGIN') }}
             </th>
-            <th class="p-2 font-medium">
+            <th class="h-9 whitespace-nowrap px-3 py-0 font-medium">
               {{ $t('CRM.LEAD_CONVERSION.SOURCE') }}
             </th>
-            <th class="p-2 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium">
               {{ $t('CRM.LEAD_CONVERSION.LEADS') }}
             </th>
-            <th class="p-2 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium">
               {{ $t('CRM.LEAD_CONVERSION.BOOKED_LEADS') }}
             </th>
-            <th class="p-2 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-3 py-0 text-right font-medium">
               {{ $t('CRM.LEAD_CONVERSION.ATTENDED_LEADS') }}
             </th>
-            <th class="p-2 text-right font-medium">
+            <th class="h-9 whitespace-nowrap px-4 py-0 text-right font-medium">
               {{ $t('CRM.LEAD_CONVERSION.APPOINTMENTS') }}
             </th>
           </tr>
@@ -306,21 +370,28 @@ const rows = computed(() => props.report.attribution_breakdown || []);
           <tr
             v-for="(row, index) in rows"
             :key="`${row.inbox_id}-${row.source}-${index}`"
+            class="h-11 transition-colors hover:bg-n-alpha-1"
           >
-            <td class="p-2">{{ row.inbox_name }}</td>
-            <td class="p-2">
+            <td class="px-4 py-2.5 text-n-slate-12">{{ row.inbox_name }}</td>
+            <td class="px-3 py-2.5">
               {{
                 row.source === 'unknown'
                   ? $t('CRM.LEAD_CONVERSION.UNKNOWN_SOURCE')
                   : row.source
               }}
             </td>
-            <td class="p-2 text-right">{{ number(row.leads_count) }}</td>
-            <td class="p-2 text-right">{{ number(row.booked_leads_count) }}</td>
-            <td class="p-2 text-right">
+            <td class="px-3 py-2.5 text-right tabular-nums">
+              {{ number(row.leads_count) }}
+            </td>
+            <td class="px-3 py-2.5 text-right tabular-nums">
+              {{ number(row.booked_leads_count) }}
+            </td>
+            <td class="px-3 py-2.5 text-right tabular-nums">
               {{ number(row.attended_leads_count) }}
             </td>
-            <td class="p-2 text-right">{{ number(row.appointments_count) }}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums">
+              {{ number(row.appointments_count) }}
+            </td>
           </tr>
         </tbody>
       </table>

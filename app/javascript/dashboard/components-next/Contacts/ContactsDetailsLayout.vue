@@ -5,7 +5,7 @@ import { useRoute } from 'vue-router';
 import { vOnClickOutside } from '@vueuse/components';
 
 import Button from 'dashboard/components-next/button/Button.vue';
-import Breadcrumb from 'dashboard/components-next/breadcrumb/Breadcrumb.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 import PersonDialogActions from 'dashboard/components-next/Contacts/PersonDialogActions.vue';
 
 const props = defineProps({
@@ -26,31 +26,18 @@ const slots = useSlots();
 const route = useRoute();
 
 const isContactSidebarOpen = ref(false);
+const activeMobilePane = ref('profile');
 
 const contactId = computed(() => route.params.contactId);
+const hasChatPane = computed(() => Boolean(slots.chat));
 
-const selectedContactName = computed(() => {
-  return props.selectedContact?.name;
-});
+const selectedContactName = computed(
+  () =>
+    props.selectedContact?.name ||
+    t('CONTACTS_LAYOUT.HEADER.BREADCRUMB.CONTACTS')
+);
 
-const breadcrumbItems = computed(() => {
-  const items = [
-    {
-      label: t('CONTACTS_LAYOUT.HEADER.BREADCRUMB.CONTACTS'),
-      link: '#',
-    },
-  ];
-  if (props.selectedContact) {
-    items.push({
-      label: selectedContactName.value,
-    });
-  }
-  return items;
-});
-
-const isContactBlocked = computed(() => {
-  return props.selectedContact?.blocked;
-});
+const isContactBlocked = computed(() => props.selectedContact?.blocked);
 
 const effectiveContactPhone = computed(() => {
   if (props.selectedContact?.phoneNumber) {
@@ -66,7 +53,7 @@ const effectiveContactPhone = computed(() => {
   return list[0]?.phoneNumber || list[0]?.phone_number || '';
 });
 
-const handleBreadcrumbClick = () => {
+const handleBackToContacts = () => {
   emit('goToContactsList');
 };
 
@@ -85,108 +72,157 @@ const closeMobileSidebar = () => {
 </script>
 
 <template>
-  <section
-    class="flex w-full h-full overflow-hidden justify-evenly bg-n-surface-1"
-  >
-    <div
-      class="flex flex-col w-full h-full transition-all duration-300 ltr:2xl:ml-56 rtl:2xl:mr-56"
-    >
-      <header class="sticky top-0 z-10 px-6 3xl:px-0">
-        <div class="w-full mx-auto max-w-[40.625rem]">
+  <section class="flex w-full h-full min-w-0 overflow-hidden bg-n-surface-1">
+    <div class="flex flex-col flex-1 min-w-0 h-full overflow-hidden">
+      <DsPageHeader :title="selectedContactName" :sticky="false">
+        <template #back>
+          <Button
+            size="sm"
+            variant="faded"
+            color="slate"
+            icon="i-lucide-chevron-left"
+            data-testid="contact-detail-back"
+            :label="t('CONTACTS_LAYOUT.HEADER.BREADCRUMB.CONTACTS')"
+            @click="handleBackToContacts"
+          />
+        </template>
+
+        <template #actions>
           <div
-            class="flex flex-col xs:flex-row items-start xs:items-center justify-between w-full py-7 gap-2"
+            v-if="hasChatPane"
+            class="flex items-center rounded-lg border border-n-weak bg-n-alpha-1 p-0.5 lg:hidden"
+            role="tablist"
           >
-            <Breadcrumb
-              :items="breadcrumbItems"
-              @click="handleBreadcrumbClick"
-            />
-            <div class="flex items-center gap-2">
-              <Button
-                :label="
-                  !isContactBlocked
-                    ? $t('CONTACTS_LAYOUT.HEADER.BLOCK_CONTACT')
-                    : $t('CONTACTS_LAYOUT.HEADER.UNBLOCK_CONTACT')
-                "
-                size="sm"
-                slate
-                :is-loading="isUpdating"
-                :disabled="isUpdating"
-                @click="toggleBlock"
-              />
-              <PersonDialogActions
-                :contact-id="contactId"
-                :phone="effectiveContactPhone"
-              />
-            </div>
+            <button
+              type="button"
+              role="tab"
+              data-testid="contact-mobile-tab-profile"
+              :aria-selected="activeMobilePane === 'profile'"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="
+                activeMobilePane === 'profile'
+                  ? 'bg-n-solid-2 text-n-slate-12 shadow-sm'
+                  : 'text-n-slate-11 hover:text-n-slate-12'
+              "
+              @click="activeMobilePane = 'profile'"
+            >
+              {{ t('CONTACTS_LAYOUT.DETAIL.PROFILE_TAB') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="contact-mobile-tab-chat"
+              :aria-selected="activeMobilePane === 'chat'"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="
+                activeMobilePane === 'chat'
+                  ? 'bg-n-solid-2 text-n-slate-12 shadow-sm'
+                  : 'text-n-slate-11 hover:text-n-slate-12'
+              "
+              @click="activeMobilePane = 'chat'"
+            >
+              {{ t('CONTACTS_LAYOUT.DETAIL.CHAT_TAB') }}
+            </button>
           </div>
-        </div>
-      </header>
-      <main class="flex-1 px-6 overflow-y-auto 3xl:px-px">
-        <div class="w-full py-4 mx-auto max-w-[40.625rem]">
+          <Button
+            :label="
+              !isContactBlocked
+                ? $t('CONTACTS_LAYOUT.HEADER.BLOCK_CONTACT')
+                : $t('CONTACTS_LAYOUT.HEADER.UNBLOCK_CONTACT')
+            "
+            size="sm"
+            slate
+            :is-loading="isUpdating"
+            :disabled="isUpdating"
+            @click="toggleBlock"
+          />
+          <PersonDialogActions
+            v-if="!hasChatPane"
+            :contact-id="contactId"
+            :phone="effectiveContactPhone"
+          />
+          <Button
+            v-if="slots.sidebar && !hasChatPane"
+            class="lg:hidden"
+            variant="faded"
+            color="slate"
+            size="sm"
+            :icon="
+              isContactSidebarOpen
+                ? 'i-lucide-panel-right-close'
+                : 'i-lucide-panel-right-open'
+            "
+            data-contact-sidebar-toggle
+            @click="handleConversationSidebarToggle"
+          />
+        </template>
+      </DsPageHeader>
+
+      <div
+        v-if="hasChatPane"
+        data-testid="contact-two-column-layout"
+        class="flex flex-1 min-h-0 min-w-0 overflow-hidden"
+      >
+        <aside
+          data-testid="contact-dossier-column"
+          class="min-h-0 overflow-y-auto px-5 py-5 bg-n-surface-1 onelink-scrollbar lg:block lg:w-[34%] lg:min-w-[340px] lg:max-w-[440px] lg:shrink-0 lg:ltr:border-r lg:rtl:border-l border-n-weak"
+          :class="activeMobilePane === 'profile' ? 'block w-full' : 'hidden'"
+        >
+          <slot name="default" />
+        </aside>
+
+        <main
+          data-testid="contact-chat-column"
+          class="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-n-surface-1 lg:flex"
+          :class="activeMobilePane === 'chat' ? 'flex w-full' : 'hidden'"
+        >
+          <slot name="chat" />
+        </main>
+      </div>
+
+      <main v-else class="flex-1 min-w-0 overflow-y-auto px-6 py-6">
+        <div class="w-full min-w-0">
           <slot name="default" />
         </div>
       </main>
     </div>
 
-    <!-- Desktop sidebar -->
-    <div
-      v-if="slots.sidebar"
-      class="hidden lg:block overflow-y-auto justify-end min-w-52 w-full py-6 max-w-md border-l border-n-weak bg-n-solid-2"
+    <!-- Legacy desktop sidebar when no #chat slot is provided -->
+    <aside
+      v-if="slots.sidebar && !hasChatPane"
+      class="hidden lg:block shrink-0 overflow-y-auto w-[24rem] xl:w-[26rem] py-6 ltr:border-l rtl:border-r border-n-weak bg-n-solid-2"
     >
       <slot name="sidebar" />
-    </div>
+    </aside>
 
-    <!-- Mobile sidebar container -->
-    <div
-      v-if="slots.sidebar"
-      class="lg:hidden fixed top-0 ltr:right-0 rtl:left-0 h-full z-50 flex justify-end transition-all duration-200 ease-in-out"
-      :class="isContactSidebarOpen ? 'w-full' : 'w-16'"
+    <!-- Legacy mobile sidebar drawer -->
+    <Transition
+      enter-active-class="transition-opacity duration-200 ease-out"
+      leave-active-class="transition-opacity duration-150 ease-in"
+      enter-from-class="opacity-0"
+      leave-to-class="opacity-0"
     >
-      <!-- Toggle button -->
       <div
-        v-on-click-outside="[
-          closeMobileSidebar,
-          { ignore: ['#contact-sidebar-content'] },
-        ]"
-        class="flex items-start p-1 w-fit h-fit relative order-1 xs:top-24 top-28 transition-all bg-n-solid-2 border border-n-weak duration-500 ease-in-out"
-        :class="[
-          isContactSidebarOpen
-            ? 'justify-end ltr:rounded-l-full rtl:rounded-r-full ltr:rounded-r-none rtl:rounded-l-none'
-            : 'justify-center rounded-full ltr:mr-6 rtl:ml-6',
-        ]"
-      >
-        <Button
-          ghost
-          slate
-          sm
-          class="!rounded-full rtl:rotate-180"
-          :class="{ 'bg-n-alpha-2': isContactSidebarOpen }"
-          :icon="
-            isContactSidebarOpen
-              ? 'i-lucide-panel-right-close'
-              : 'i-lucide-panel-right-open'
-          "
-          data-contact-sidebar-toggle
-          @click="handleConversationSidebarToggle"
-        />
-      </div>
-
-      <Transition
-        enter-active-class="transition-transform duration-200 ease-in-out"
-        leave-active-class="transition-transform duration-200 ease-in-out"
-        enter-from-class="ltr:translate-x-full rtl:-translate-x-full"
-        enter-to-class="ltr:translate-x-0 rtl:-translate-x-0"
-        leave-from-class="ltr:translate-x-0 rtl:-translate-x-0"
-        leave-to-class="ltr:translate-x-full rtl:-translate-x-full"
+        v-if="slots.sidebar && !hasChatPane && isContactSidebarOpen"
+        class="lg:hidden fixed inset-0 z-50 flex justify-end bg-n-alpha-black1 backdrop-blur-[2px]"
       >
         <div
-          v-if="isContactSidebarOpen"
           id="contact-sidebar-content"
-          class="order-2 w-[85%] sm:w-[50%] bg-n-solid-2 ltr:border-l rtl:border-r border-n-weak overflow-y-auto py-6 shadow-lg"
+          v-on-click-outside="closeMobileSidebar"
+          class="flex h-full w-[88%] max-w-md flex-col bg-n-solid-2 ltr:border-l rtl:border-r border-n-weak overflow-y-auto py-4 shadow-lg"
         >
+          <div class="flex justify-end px-4 pb-2">
+            <Button
+              ghost
+              slate
+              sm
+              icon="i-lucide-x"
+              @click="closeMobileSidebar"
+            />
+          </div>
           <slot name="sidebar" />
         </div>
-      </Transition>
-    </div>
+      </div>
+    </Transition>
   </section>
 </template>

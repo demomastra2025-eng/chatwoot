@@ -2,26 +2,21 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
-
-import { useMapGetter, useStoreGetters } from 'dashboard/composables/store';
-import Button from 'dashboard/components-next/button/Button.vue';
+import { useMapGetter } from 'dashboard/composables/store';
+import { INBOX_TYPES, TWILIO_CHANNEL_MEDIUM } from 'dashboard/helper/inbox';
 import ComboBox from 'dashboard/components-next/combobox/ComboBox.vue';
+import DsPageHeader from 'dashboard/components-next/ds/DsPageHeader.vue';
 import OutboundWorkspaceLayout from 'dashboard/components-next/Outbound/OutboundWorkspaceLayout.vue';
-import { INBOX_TYPES, TWILIO_CHANNEL_MEDIUM } from 'dashboard/helper/inbox.js';
-import { groupWhatsAppTemplates } from 'dashboard/helper/whatsappTemplateLibrary';
 import CannedHome from '../../settings/canned/Index.vue';
 import WhatsAppTemplatesPage from '../../settings/inbox/settingsPage/WhatsAppTemplatesPage.vue';
 import WhatsAppFlowsPage from '../../settings/inbox/settingsPage/WhatsAppFlowsPage.vue';
 
 const { t } = useI18n();
 const route = useRoute();
-const getters = useStoreGetters();
 const getOutboundCampaignInboxes = useMapGetter(
   'inboxes/getOutboundCampaignInboxes'
 );
-const getFilteredWhatsAppTemplates = useMapGetter(
-  'inboxes/getFilteredWhatsAppTemplates'
-);
+
 const cannedHomeRef = ref(null);
 // Quick replies, WhatsApp templates, and WhatsApp Flows are separate entries
 // of the settings hub, so the route decides which one this page shows.
@@ -32,9 +27,6 @@ const activeTabId = computed(() => {
 });
 const selectedWhatsAppInboxId = ref(null);
 
-const recordsCount = computed(() => {
-  return getters.getSortedCannedResponses.value('asc')?.length || 0;
-});
 const whatsAppInboxes = computed(() =>
   (getOutboundCampaignInboxes.value || []).filter(
     inbox =>
@@ -56,28 +48,7 @@ const whatsAppInboxOptions = computed(() =>
     label: inbox.name,
   }))
 );
-const whatsAppTemplateCount = computed(() => {
-  if (!selectedWhatsAppInboxId.value) {
-    return 0;
-  }
 
-  return groupWhatsAppTemplates(
-    getFilteredWhatsAppTemplates.value(selectedWhatsAppInboxId.value) || []
-  ).length;
-});
-const whatsAppFlowsCount = computed(() => {
-  const flows =
-    selectedWhatsAppInbox.value?.provider_config?.whatsapp_flows?.flows ||
-    selectedWhatsAppInbox.value?.whatsapp_flows?.flows ||
-    [];
-  return Array.isArray(flows) ? flows.length : 0;
-});
-
-const activeRecordsCount = computed(() => {
-  if (activeTabId.value === 'free_text') return recordsCount.value;
-  if (activeTabId.value === 'whatsapp_flows') return whatsAppFlowsCount.value;
-  return whatsAppTemplateCount.value;
-});
 const pageTitle = computed(() => {
   if (activeTabId.value === 'whatsapp') {
     return t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.TITLE');
@@ -88,18 +59,11 @@ const pageTitle = computed(() => {
   return t('OUTBOUND_WORKSPACE.TEMPLATES.FREE_TEXT.TITLE');
 });
 const pageDescription = computed(() => {
-  if (activeTabId.value === 'whatsapp') {
-    return t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.DESCRIPTION');
-  }
   if (activeTabId.value === 'whatsapp_flows') {
     return t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP_FLOWS.DESCRIPTION');
   }
-  return t('OUTBOUND_WORKSPACE.TEMPLATES.FREE_TEXT.DESCRIPTION');
+  return '';
 });
-
-const openCreateDialog = () => {
-  cannedHomeRef.value?.openAddPopup();
-};
 
 watch(
   whatsAppInboxes,
@@ -125,46 +89,51 @@ watch(
 </script>
 
 <template>
-  <OutboundWorkspaceLayout :title="pageTitle" :description="pageDescription">
-    <template #meta>
-      <span>
-        {{
-          t('OUTBOUND_WORKSPACE.TOUCHES.COUNT', {
-            n: activeRecordsCount,
-          })
-        }}
-      </span>
-    </template>
+  <CannedHome
+    v-if="activeTabId === 'free_text'"
+    ref="cannedHomeRef"
+    :title="pageTitle"
+  />
 
-    <template #actions>
-      <Button
-        v-if="activeTabId === 'free_text'"
-        :label="$t('CANNED_MGMT.HEADER_BTN_TXT')"
-        size="sm"
-        @click="openCreateDialog"
-      />
-    </template>
+  <WhatsAppTemplatesPage
+    v-else-if="activeTabId === 'whatsapp' && selectedWhatsAppInbox"
+    :inbox="selectedWhatsAppInbox"
+    :title="pageTitle"
+    :inbox-options="whatsAppInboxOptions"
+    :selected-inbox-id="selectedWhatsAppInboxId"
+    @update:selected-inbox-id="selectedWhatsAppInboxId = $event"
+  />
 
-    <div v-if="activeTabId === 'free_text'" class="pt-2">
-      <CannedHome ref="cannedHomeRef" embedded />
+  <section
+    v-else-if="activeTabId === 'whatsapp'"
+    class="flex h-full w-full flex-col overflow-hidden bg-n-surface-1"
+  >
+    <DsPageHeader :title="pageTitle" />
+    <div
+      class="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center"
+    >
+      <p class="mb-1 text-base font-medium text-n-slate-12">
+        {{ $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.EMPTY_TITLE') }}
+      </p>
+      <p class="mb-0 text-sm text-n-slate-11">
+        {{ $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.EMPTY_DESCRIPTION') }}
+      </p>
     </div>
+  </section>
 
-    <div v-else class="grid gap-4 pt-2">
+  <OutboundWorkspaceLayout
+    v-else
+    :title="pageTitle"
+    :description="pageDescription"
+  >
+    <div class="grid gap-4 pt-2">
       <div v-if="!whatsAppInboxes.length" class="py-12 text-center">
         <p class="mb-1 text-base font-medium text-n-slate-12">
-          {{
-            activeTabId === 'whatsapp_flows'
-              ? $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP_FLOWS.EMPTY_TITLE')
-              : $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.EMPTY_TITLE')
-          }}
+          {{ $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP_FLOWS.EMPTY_TITLE') }}
         </p>
         <p class="mb-0 text-sm text-n-slate-11">
           {{
-            activeTabId === 'whatsapp_flows'
-              ? $t(
-                  'OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP_FLOWS.EMPTY_DESCRIPTION'
-                )
-              : $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP.EMPTY_DESCRIPTION')
+            $t('OUTBOUND_WORKSPACE.TEMPLATES.WHATSAPP_FLOWS.EMPTY_DESCRIPTION')
           }}
         </p>
       </div>
@@ -194,12 +163,7 @@ watch(
         </div>
 
         <WhatsAppFlowsPage
-          v-if="activeTabId === 'whatsapp_flows' && selectedWhatsAppInbox"
-          :inbox="selectedWhatsAppInbox"
-          embedded
-        />
-        <WhatsAppTemplatesPage
-          v-else-if="selectedWhatsAppInbox"
+          v-if="selectedWhatsAppInbox"
           :inbox="selectedWhatsAppInbox"
           embedded
         />

@@ -68,8 +68,20 @@ export const createEmptyCarouselCard = () => ({
   buttons: [],
 });
 
+export const WHATSAPP_TEMPLATE_EDITABLE_STATUSES = [
+  'APPROVED',
+  'REJECTED',
+  'PAUSED',
+];
+
+export const canEditWhatsAppTemplateStatus = status =>
+  WHATSAPP_TEMPLATE_EDITABLE_STATUSES.includes(
+    String(status || '').toUpperCase()
+  );
+
 export const createEmptyWhatsAppTemplateForm = () => ({
   name: '',
+  displayName: '',
   language: DEFAULT_TEMPLATE_LANGUAGE,
   category: DEFAULT_TEMPLATE_CATEGORY,
   headerType: 'none',
@@ -231,11 +243,122 @@ const normalizeCarouselCard = card => ({
   buttons: card.buttons.map(normalizeTemplateButton),
 });
 
-export const buildWhatsAppTemplatePayload = form => {
+const arrayToExampleMap = values => {
+  const list = Array.isArray(values) ? values : [];
+  return Object.fromEntries(
+    list.map((value, index) => [String(index + 1), String(value ?? '')])
+  );
+};
+
+const extractButtonFromComponent = button => {
+  const type = String(button?.type || 'QUICK_REPLY').toUpperCase();
+  const exampleVal = Array.isArray(button?.example)
+    ? button.example[0] || ''
+    : button?.example || '';
+
+  return {
+    type,
+    text: button?.text || '',
+    url: button?.url || '',
+    example: String(exampleVal || ''),
+    phoneNumber: button?.phone_number || '',
+    flowId: button?.flow_id ? String(button.flow_id) : '',
+    flowAction: button?.flow_action || 'data_exchange',
+    navigateScreen: button?.navigate_screen || '',
+  };
+};
+
+export const buildFormFromWhatsAppTemplate = (variant, displayName = '') => {
+  const form = createEmptyWhatsAppTemplateForm();
+  if (!variant) return form;
+
+  const components = Array.isArray(variant.components)
+    ? variant.components
+    : [];
+  const header = components.find(c => c?.type === 'HEADER');
+  const body = components.find(c => c?.type === 'BODY');
+  const footer = components.find(c => c?.type === 'FOOTER');
+  const buttonsComp = components.find(c => c?.type === 'BUTTONS');
+  const carouselComp = components.find(c => c?.type === 'CAROUSEL');
+
+  form.name = variant.name || '';
+  form.displayName = displayName || variant.display_name || '';
+  form.language = variant.language || DEFAULT_TEMPLATE_LANGUAGE;
+  form.category = String(
+    variant.category || DEFAULT_TEMPLATE_CATEGORY
+  ).toUpperCase();
+
+  if (form.category === 'AUTHENTICATION') {
+    form.addSecurityRecommendation =
+      body?.add_security_recommendation !== false;
+    form.codeExpirationMinutes = Number(footer?.code_expiration_minutes || 10);
+    return form;
+  }
+
+  form.bodyText = body?.text || '';
+  const bodyExampleRow = Array.isArray(body?.example?.body_text?.[0])
+    ? body.example.body_text[0]
+    : body?.example?.body_text;
+  form.bodyExamples = arrayToExampleMap(bodyExampleRow);
+
+  if (carouselComp && Array.isArray(carouselComp.cards)) {
+    form.isCarousel = true;
+    form.carouselCards = carouselComp.cards.map(card => {
+      const cardComponents = Array.isArray(card?.components)
+        ? card.components
+        : [];
+      const cardHeader = cardComponents.find(c => c?.type === 'HEADER');
+      const cardBody = cardComponents.find(c => c?.type === 'BODY');
+      const cardButtons = cardComponents.find(c => c?.type === 'BUTTONS');
+      const cardExamples = Array.isArray(cardBody?.example?.body_text?.[0])
+        ? cardBody.example.body_text[0]
+        : cardBody?.example?.body_text;
+
+      return {
+        headerType: String(cardHeader?.format || 'image').toLowerCase(),
+        sampleMediaUrl: '',
+        sampleMediaBlobId: '',
+        bodyText: cardBody?.text || '',
+        bodyExamples: arrayToExampleMap(cardExamples),
+        buttons: Array.isArray(cardButtons?.buttons)
+          ? cardButtons.buttons.map(extractButtonFromComponent)
+          : [],
+      };
+    });
+    return form;
+  }
+
+  if (header) {
+    const format = String(header.format || 'none').toLowerCase();
+    form.headerType = ['text', 'image', 'video', 'document'].includes(format)
+      ? format
+      : 'none';
+    if (form.headerType === 'text') {
+      form.headerText = header.text || '';
+      form.headerExamples = arrayToExampleMap(header?.example?.header_text);
+    }
+  }
+
+  form.footerText = footer?.text || '';
+  form.buttons = Array.isArray(buttonsComp?.buttons)
+    ? buttonsComp.buttons.map(extractButtonFromComponent)
+    : [];
+
+  return form;
+};
+
+export const buildWhatsAppTemplatePayload = (
+  form,
+  { includeEmptyDisplayName = false } = {}
+) => {
+  const displayName = compactString(form.displayName);
   const basePayload = {
     name: compactString(form.name),
     language: form.language,
     category: form.category,
+    ...(displayName || includeEmptyDisplayName
+      ? { display_name: displayName }
+      : {}),
   };
 
   if (form.category === 'AUTHENTICATION') {
@@ -314,8 +437,16 @@ export const groupWhatsAppTemplates = templates => {
           variant => String(variant?.status || '').toUpperCase() === 'APPROVED'
         ) || sortedVariants[0];
 
+      const displayName =
+        compactString(primaryVariant?.display_name) ||
+        compactString(
+          sortedVariants.find(variant => compactString(variant?.display_name))
+            ?.display_name
+        );
+
       return {
         name,
+        displayName,
         category: primaryVariant?.category || sortedVariants[0]?.category || '',
         primaryVariant,
         variants: sortedVariants,
@@ -361,7 +492,9 @@ export const matchesWhatsAppTemplateSearch = (
 
   const searchHaystack = [
     template.name,
+    template.displayName,
     ...variants.flatMap(variant => [
+      variant.display_name,
       variant.language,
       variant.category,
       variant.status,

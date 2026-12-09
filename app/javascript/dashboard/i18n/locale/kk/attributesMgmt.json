@@ -6,7 +6,7 @@
     "DESCRIPTION": "Диалогтар, контактілер, компаниялар, мәмілелер, міндеттер және жазбалар үшін қосымша өрістерді баптаңыз.",
     "LEARN_MORE": "Қосымша өрістер туралы толығырақ",
     "COUNT": "{n} өріс | {n} өріс",
-    "SEARCH_PLACEHOLDER": "Өрістерді іздеу...",
+    "SEARCH_PLACEHOLDER": "Іздеу",
     "NO_RESULTS": "Іздеу бойынша өрістер табылмады",
     "EMPTY_STATE": {
       "NO_ACCESS": "No қосымша өрістер or CRM fields are available for your access level."

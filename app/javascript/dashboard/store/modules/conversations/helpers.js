@@ -3,6 +3,7 @@ import {
   MESSAGE_STATUS,
   MESSAGE_TYPE,
 } from 'shared/constants/messages';
+import { isImportedHistoryMessage } from 'dashboard/helper/conversationHelper';
 import { timestampInSeconds } from 'dashboard/helper/timestampHelper';
 import {
   isCommunicationThread,
@@ -264,54 +265,6 @@ export const filterByUnattended = (
   return conversationType === 'unattended'
     ? (!firstReplyOn || !!waitingSince) && shouldFilter
     : shouldFilter;
-};
-
-export const applyPageFilters = (conversation, filters) => {
-  const {
-    inboxId,
-    status,
-    labels = [],
-    teamId,
-    conversationType,
-    unread,
-    callsOnly,
-    calls_only: snakeCallsOnly,
-  } = filters;
-  const {
-    status: chatStatus,
-    inbox_id: chatInboxId,
-    unread_count: unreadCount,
-    labels: chatLabels = [],
-    meta = {},
-    first_reply_created_at: firstReplyOn,
-    waiting_since: waitingSince,
-  } = conversation;
-  const team = meta.team || {};
-  const { id: chatTeamId } = team;
-
-  const isThread = Boolean(conversation?.is_communication_thread);
-  let shouldFilter = isThread
-    ? communicationThreadMatchesPageScope(conversation, { status, inboxId })
-    : filterByStatus(chatStatus, status);
-  shouldFilter = isThread
-    ? shouldFilter
-    : filterByInbox(shouldFilter, inboxId, chatInboxId);
-  shouldFilter = filterByTeam(shouldFilter, teamId, chatTeamId);
-  shouldFilter = filterByLabel(shouldFilter, labels, chatLabels);
-  shouldFilter = filterByUnread(shouldFilter, unread, unreadCount);
-  shouldFilter = filterByCallsOnly(
-    shouldFilter,
-    callsOnly ?? snakeCallsOnly,
-    conversation
-  );
-  shouldFilter = filterByUnattended(
-    shouldFilter,
-    conversationType,
-    firstReplyOn,
-    waitingSince
-  );
-
-  return shouldFilter;
 };
 
 /**
@@ -1025,4 +978,174 @@ export const readScopedAttachmentEntry = (map, id, conversationType = null) => {
     return map[id];
   }
   return undefined;
+};
+
+const isIncomingMessage = message =>
+  message?.message_type === MESSAGE_TYPE.INCOMING ||
+  message?.message_type === 'incoming' ||
+  message?.messageType === MESSAGE_TYPE.INCOMING ||
+  message?.messageType === 'incoming';
+
+const isOutgoingHumanMessage = message => {
+  if (!message || message.private) return false;
+  const isOutgoing =
+    message?.message_type === MESSAGE_TYPE.OUTGOING ||
+    message?.message_type === 'outgoing' ||
+    message?.messageType === MESSAGE_TYPE.OUTGOING ||
+    message?.messageType === 'outgoing';
+  if (!isOutgoing) return false;
+  const senderType = message?.sender_type ?? message?.sender?.type ?? '';
+  return String(senderType).toLowerCase() === 'user';
+};
+
+const isConversationReplyTurnMessage = message =>
+  Boolean(
+    message &&
+      !message.private &&
+      !isImportedHistoryMessage(message) &&
+      (isIncomingMessage(message) ||
+        message.message_type === MESSAGE_TYPE.OUTGOING ||
+        message.message_type === 'outgoing')
+  );
+
+export const isConversationAwaitingReply = conversation => {
+  if (!conversation) return false;
+  if (conversation.status && conversation.status !== 'open') return false;
+
+  const hasServerAwaitingReply =
+    typeof conversation.awaiting_reply === 'boolean';
+  const handoffAt = timestampInSeconds(
+    conversation.captain_handoff_applied_at ??
+      conversation.captainHandoffAppliedAt
+  );
+
+  const replyTurnMessages = [
+    conversation.lastNonActivityMessage,
+    conversation.last_non_activity_message,
+    ...(Array.isArray(conversation.messages) ? conversation.messages : []),
+  ].filter(isConversationReplyTurnMessage);
+
+  const lastMessage = getLastNonActivityMessage(
+    {
+      ...conversation,
+      lastNonActivityMessage: undefined,
+      last_non_activity_message: undefined,
+    },
+    replyTurnMessages
+  );
+
+  if (lastMessage) {
+    if (isIncomingMessage(lastMessage)) {
+      return true;
+    }
+
+    if (handoffAt) {
+      const hasHumanReplySinceHandoff = replyTurnMessages.some(message => {
+        if (!isOutgoingHumanMessage(message)) return false;
+        const msgTs = timestampInSeconds(
+          message.created_at ?? message.createdAt
+        );
+        return msgTs !== null && msgTs >= handoffAt;
+      });
+      if (hasHumanReplySinceHandoff) {
+        return false;
+      }
+      if (hasServerAwaitingReply && conversation.awaiting_reply === false) {
+        return false;
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  if (hasServerAwaitingReply) {
+    return conversation.awaiting_reply;
+  }
+
+  const sessionStartedAt = timestampInSeconds(
+    conversation.session_started_at ?? conversation.sessionStartedAt
+  );
+  const lastIncomingAt = timestampInSeconds(
+    conversation.last_incoming_message_at ?? conversation.lastIncomingMessageAt
+  );
+  const lastOutgoingAt = timestampInSeconds(
+    conversation.last_outgoing_message_at ?? conversation.lastOutgoingMessageAt
+  );
+  const incomingInSession =
+    lastIncomingAt !== null &&
+    (!sessionStartedAt || lastIncomingAt >= sessionStartedAt);
+  if (
+    incomingInSession &&
+    (lastOutgoingAt === null || lastIncomingAt > lastOutgoingAt)
+  ) {
+    return true;
+  }
+
+  return Boolean(handoffAt);
+};
+
+export const filterByAwaitingReply = (
+  shouldFilter,
+  awaitingReply,
+  conversation
+) => {
+  return truthyFilterValue(awaitingReply)
+    ? isConversationAwaitingReply(conversation) && shouldFilter
+    : shouldFilter;
+};
+
+export const applyPageFilters = (conversation, filters) => {
+  const {
+    inboxId,
+    status,
+    labels = [],
+    teamId,
+    conversationType,
+    unread,
+    callsOnly,
+    calls_only: snakeCallsOnly,
+    awaitingReply,
+    awaiting_reply: snakeAwaitingReply,
+  } = filters;
+  const {
+    status: chatStatus,
+    inbox_id: chatInboxId,
+    unread_count: unreadCount,
+    labels: chatLabels = [],
+    meta = {},
+    first_reply_created_at: firstReplyOn,
+    waiting_since: waitingSince,
+  } = conversation;
+  const team = meta.team || {};
+  const { id: chatTeamId } = team;
+
+  const isThread = Boolean(conversation?.is_communication_thread);
+  let shouldFilter = isThread
+    ? communicationThreadMatchesPageScope(conversation, { status, inboxId })
+    : filterByStatus(chatStatus, status);
+  shouldFilter = isThread
+    ? shouldFilter
+    : filterByInbox(shouldFilter, inboxId, chatInboxId);
+  shouldFilter = filterByTeam(shouldFilter, teamId, chatTeamId);
+  shouldFilter = filterByLabel(shouldFilter, labels, chatLabels);
+  shouldFilter = filterByUnread(shouldFilter, unread, unreadCount);
+  shouldFilter = filterByCallsOnly(
+    shouldFilter,
+    callsOnly ?? snakeCallsOnly,
+    conversation
+  );
+  shouldFilter = filterByAwaitingReply(
+    shouldFilter,
+    awaitingReply ?? snakeAwaitingReply,
+    conversation
+  );
+  shouldFilter = filterByUnattended(
+    shouldFilter,
+    conversationType,
+    firstReplyOn,
+    waitingSince
+  );
+
+  return shouldFilter;
 };

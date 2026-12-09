@@ -435,7 +435,10 @@
     },
     "MEDIA": {
       "IMAGE_UNAVAILABLE": "Это изображение больше недоступно.",
-      "LOADING_FAILED": "Не удалось загрузить"
+      "LOADING_FAILED": "Не удалось загрузить",
+      "OPEN_ON_INSTAGRAM": "Открыть в Instagram",
+      "INSTAGRAM_REELS": "Instagram Reels",
+      "INSTAGRAM_POST": "Instagram"
     }
   },
   "CONFIRM_EMAIL": "Проверка...",
@@ -469,12 +472,11 @@
     "DEFAULT_PIPELINE": "Основная",
     "CRM_DEALS": "Сделки",
     "CRM_TASKS": "Задачи",
-    "CRM_TASK_SETTINGS": "Задачи",
     "ACTIVE": "Активные",
     "CONTACT_DUPLICATES": "Дубликаты",
     "COMPANIES": "Организации",
     "ALL_COMPANIES": "Все организации",
-    "SCHEDULING": "Записи",
+    "SCHEDULING": "Календарь",
     "SCHEDULING_CALENDAR": "Календарь",
     "SCHEDULING_RESOURCES": "Специалисты",
     "SCHEDULING_SERVICES": "Услуги",
@@ -516,8 +518,8 @@
     "BILLING": "Тариф и оплата",
     "CUSTOM_VIEWS_FOLDER": "Папки",
     "CUSTOM_VIEWS_SEGMENTS": "Сегменты",
-    "ALL_CONTACTS": "Все контакты",
-    "TAGGED_WITH": "С тегом",
+    "ALL_CONTACTS": "Контакты",
+    "TAGGED_WITH": "Теги контактов",
     "NEW_LABEL": "Новый тег",
     "NEW_TEAM": "Новая команда",
     "NEW_INBOX": "Новые канал",
@@ -603,13 +605,14 @@
     "STORAGE": "Хранилище",
     "SCHEDULING_REMINDERS": "Напоминания",
     "WORKING_HOURS": "График работы",
-    "CATALOG": "Товары и Услуги",
+    "CATALOG": "Товары и услуги",
     "CATALOG_PRODUCTS": "Товары",
     "CATALOG_SERVICES": "Услуги",
     "REPORTS_WHATSAPP": "WhatsApp",
     "OWNER_FINANCE": "Финансы и сроки",
     "TELEPHONY": "Телефония",
-    "WHATSAPP_FLOWS": "Формы WhatsApp Flows"
+    "WHATSAPP_FLOWS": "Формы WhatsApp Flows",
+    "CLIENTS": "Списки"
   },
   "LEAD_FORMS": {
     "KICKER": "Прием заявок",
@@ -1059,7 +1062,7 @@
             "LABEL": "Исключить диалоги с тегами",
             "ADD_TAG": "добавить тег",
             "DROPDOWN": {
-              "SEARCH_PLACEHOLDER": "Поиск и выбор тегов для добавления"
+              "SEARCH_PLACEHOLDER": "Поиск"
             },
             "EMPTY_STATE": "Нет добавленных тегов в этой политике."
           },
@@ -1103,7 +1106,7 @@
           "DESCRIPTION": "Добавьте каналы, для которых будет применяться эта политика.",
           "ADD_BUTTON": "Добавить канал",
           "DROPDOWN": {
-            "SEARCH_PLACEHOLDER": "Поиск и выбор каналов для добавления",
+            "SEARCH_PLACEHOLDER": "Поиск",
             "ADD_BUTTON": "Добавить"
           },
           "EMPTY_STATE": "Нет каналов в этой политике, добавьте канал для начала",
@@ -1215,7 +1218,7 @@
             "LABEL": "Исключить диалоги со специальными тегами",
             "ADD_TAG": "добавить тег",
             "DROPDOWN": {
-              "SEARCH_PLACEHOLDER": "Поиск и выбор тегов для добавления"
+              "SEARCH_PLACEHOLDER": "Поиск"
             },
             "EMPTY_STATE": "Нет добавленных тегов в этой политике."
           },
@@ -1229,7 +1232,7 @@
           "DESCRIPTION": "Добавьте сотрудников, для которых будет применяться эта политика.",
           "ADD_BUTTON": "Добавить сотрудника",
           "DROPDOWN": {
-            "SEARCH_PLACEHOLDER": "Поиск и выбор сотрудников для добавления",
+            "SEARCH_PLACEHOLDER": "Поиск",
             "ADD_BUTTON": "Добавить"
           },
           "EMPTY_STATE": "Сотрудники не добавлены",
@@ -1292,7 +1295,7 @@
       "MODEL_DIALOG_DESCRIPTION": "Выберите одну из моделей, которые разрешил администратор платформы.",
       "CURRENT_MODEL": "текущая модель",
       "MANAGED_GLOBALLY": "Модель выбирает платформа: здесь настраивается только включение и выключение.",
-      "MODEL_SEARCH_PLACEHOLDER": "Поиск по модели, провайдеру или возможности",
+      "MODEL_SEARCH_PLACEHOLDER": "Поиск",
       "CREDITS_PER_MESSAGE": "{credits} кредит/сообщение",
       "COMING_SOON": "Скоро",
       "NOT_AVAILABLE_FOR_FEATURE": "Недоступна для этой функции",
@@ -1606,7 +1609,7 @@
       "NO_ATTRIBUTES": "Дополнительные поля пока не добавлены",
       "ADD": {
         "TITLE": "Добавить поля",
-        "SEARCH_PLACEHOLDER": "Поиск полей"
+        "SEARCH_PLACEHOLDER": "Поиск"
       },
       "SAVE": {
         "SUCCESS": "Обязательные атрибуты обновлены",
@@ -1698,7 +1701,11 @@
       "NORMAL": "В норме",
       "WARNING": "Внимание (>80%)",
       "CRITICAL": "Критично (>95%)",
-      "LAST_UPDATED": "Последнее обновление"
+      "LAST_UPDATED": "Последнее обновление",
+      "USED": "Использовано",
+      "LIMIT": "Лимит тарифа",
+      "IN_TRASH": "В корзине",
+      "FILES": "Файлы"
     },
     "TYPES": {
       "TITLE": "Детализация по типам данных",

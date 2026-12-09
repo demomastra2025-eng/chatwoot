@@ -302,6 +302,7 @@ describe('whatsappTemplateLibrary', () => {
       ).toEqual([
         {
           name: 'invoice_ready',
+          displayName: '',
           category: '',
           primaryVariant: {
             name: 'invoice_ready',
@@ -319,6 +320,7 @@ describe('whatsappTemplateLibrary', () => {
         },
         {
           name: 'order_update',
+          displayName: '',
           category: '',
           primaryVariant: {
             name: 'order_update',

@@ -3,6 +3,7 @@ import MessagePreview from 'dashboard/components/widgets/conversation/MessagePre
 import Button from 'dashboard/components-next/button/Button.vue';
 
 defineProps({
+  email: { type: Boolean, default: false },
   message: {
     type: Object,
     required: true,
@@ -14,12 +15,20 @@ const emit = defineEmits(['dismiss']);
 
 <template>
   <div
-    class="reply-editor bg-n-slate-9/10 rounded-md py-1 pl-2 pr-1 text-xs tracking-wide mt-2 flex items-center gap-1.5"
+    class="reply-editor py-1 text-xs mt-1 flex items-center gap-1.5 text-n-slate-11"
+    :class="{ 'bg-n-slate-9/10 rounded-md pl-2 pr-1': !email }"
   >
     <fluent-icon class="flex-shrink-0 icon" icon="arrow-reply" size="14" />
     <div class="flex-grow gap-1 mt-px text-xs truncate">
-      {{ $t('CONVERSATION.REPLYBOX.REPLYING_TO') }}
+      {{
+        $t(
+          email
+            ? 'CONVERSATION.REPLYBOX.EMAIL_HEAD.REPLYING_TO_EMAIL'
+            : 'CONVERSATION.REPLYBOX.REPLYING_TO'
+        )
+      }}
       <MessagePreview
+        v-if="!email"
         :message="message"
         :show-message-type="false"
         :default-empty-message="$t('CONVERSATION.REPLY_MESSAGE_NOT_FOUND')"
@@ -28,22 +37,14 @@ const emit = defineEmits(['dismiss']);
     </div>
     <Button
       v-tooltip="$t('CONVERSATION.REPLYBOX.DISMISS_REPLY')"
-      ghost
-      xs
-      slate
+      :aria-label="$t('CONVERSATION.REPLYBOX.DISMISS_REPLY')"
+      type="button"
+      variant="ghost"
+      size="xs"
+      color="slate"
       icon="i-lucide-x"
       class="flex-shrink-0"
       @click.stop="emit('dismiss')"
     />
   </div>
 </template>
-
-<style lang="scss">
-// TODO: Remove this
-// override for dashboard/assets/scss/widgets/_reply-box.scss
-.reply-editor {
-  .icon {
-    margin-right: 0px !important;
-  }
-}
-</style>

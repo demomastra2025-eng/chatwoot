@@ -263,7 +263,7 @@ const mountChatList = async (query, componentProps = {}) => {
             'showStatusFilter',
             'showAiStatus',
           ],
-          template: '<div><slot /></div>',
+          template: '<div><slot name="search-count" /><slot /></div>',
         },
       },
     },

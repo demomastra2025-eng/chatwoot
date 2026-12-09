@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import TemplatesPicker from './ContentTemplatesPicker.vue';
 import TemplateParser from '../../../../components-next/content-templates/ContentTemplateParser.vue';
@@ -14,13 +14,27 @@ const props = defineProps({
     type: Number,
     default: undefined,
   },
+  sessionToken: {
+    type: [Number, String],
+    default: null,
+  },
 });
 
 const emit = defineEmits(['onSend', 'cancel', 'update:show']);
 
 const { t } = useI18n();
 
+const originatingSessionToken = props.sessionToken;
 const selectedContentTemplate = ref(null);
+
+watch(
+  () => [props.show, props.inboxId],
+  ([isVisible], [, prevInboxId]) => {
+    if (!isVisible || props.inboxId !== prevInboxId) {
+      selectedContentTemplate.value = null;
+    }
+  }
+);
 
 const localShow = computed({
   get() {
@@ -48,7 +62,7 @@ const onResetTemplate = () => {
 };
 
 const onSendMessage = message => {
-  emit('onSend', message);
+  emit('onSend', message, originatingSessionToken);
 };
 
 const onClose = () => {

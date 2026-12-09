@@ -1,4 +1,5 @@
 import reportsAPI from '../reports';
+import standaloneReportsAPI from '../standaloneReports';
 import ApiClient from '../ApiClient';
 
 describe('#Reports API', () => {
@@ -46,7 +47,10 @@ describe('#Reports API', () => {
           since: 1621103400,
           until: 1621621800,
           type: 'account',
-          timezone_offset: -0,
+          business_hours: undefined,
+          group_by: undefined,
+          id: undefined,
+          timezone_offset: -new Date().getTimezoneOffset() / 60,
         },
       });
     });
@@ -59,7 +63,7 @@ describe('#Reports API', () => {
           group_by: undefined,
           id: undefined,
           since: 1621103400,
-          timezone_offset: -0,
+          timezone_offset: -new Date().getTimezoneOffset() / 60,
           type: 'account',
           until: 1621621800,
         },
@@ -153,6 +157,60 @@ describe('#Reports API', () => {
           params: {
             type: 'account',
             page: 1,
+          },
+        }
+      );
+    });
+    it('#standaloneReports forwards inbox_id in getCalls and getDailyResponse when inboxId is provided', () => {
+      vi.spyOn(
+        standaloneReportsAPI,
+        'accountIdFromRoute',
+        'get'
+      ).mockReturnValue('7');
+
+      standaloneReportsAPI.getCalls({
+        fromDate: '2026-10-01',
+        toDate: '2026-10-10',
+        inboxId: 12,
+      });
+      expect(axiosMock.get).toHaveBeenCalledWith(
+        '/api/v1/accounts/7/reports/calls',
+        {
+          params: {
+            from_date: '2026-10-01',
+            to_date: '2026-10-10',
+            inbox_id: 12,
+          },
+        }
+      );
+
+      standaloneReportsAPI.getDailyResponse({
+        fromDate: '2026-10-01',
+        toDate: '2026-10-10',
+        inboxId: 12,
+      });
+      expect(axiosMock.get).toHaveBeenCalledWith(
+        '/api/v1/accounts/7/reports/daily_response',
+        {
+          params: {
+            from_date: '2026-10-01',
+            to_date: '2026-10-10',
+            inbox_id: 12,
+          },
+        }
+      );
+
+      standaloneReportsAPI.getDailyResponse({
+        fromDate: '2026-10-01',
+        toDate: '2026-10-10',
+        inboxId: '',
+      });
+      expect(axiosMock.get).toHaveBeenLastCalledWith(
+        '/api/v1/accounts/7/reports/daily_response',
+        {
+          params: {
+            from_date: '2026-10-01',
+            to_date: '2026-10-10',
           },
         }
       );

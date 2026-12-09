@@ -58,7 +58,7 @@ function onClick(emailProvider) {
 <template>
   <div v-if="!provider" class="h-full w-full p-6 col-span-6">
     <PageHeader
-      class="max-w-4xl"
+      class="w-full"
       :header-title="$t('INBOX_MGMT.ADD.EMAIL_PROVIDER.TITLE')"
       :header-content="$t('INBOX_MGMT.ADD.EMAIL_PROVIDER.DESCRIPTION')"
     />

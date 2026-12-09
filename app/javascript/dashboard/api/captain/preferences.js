@@ -7,7 +7,7 @@ class CaptainPreferences extends ApiClient {
   }
 
   get(params) {
-    return axios.get(this.url, { params });
+    return axios.get(this.url, { params, timeout: 10000 });
   }
 
   updatePreferences(data) {

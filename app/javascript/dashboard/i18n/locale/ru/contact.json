@@ -89,7 +89,7 @@
       },
       "LABEL_SELECT": {
         "TITLE": "Добавить теги",
-        "PLACEHOLDER": "Поиск тегов",
+        "PLACEHOLDER": "Поиск",
         "NO_RESULT": "Теги не найдены",
         "CREATE_LABEL": "Создать новый тег"
       }
@@ -291,13 +291,13 @@
       },
       "ATTRIBUTE_SELECT": {
         "TITLE": "Добавить атрибуты",
-        "PLACEHOLDER": "Поиск по атрибутам",
+        "PLACEHOLDER": "Поиск",
         "NO_RESULT": "Атрибуты не найдены"
       },
       "ATTRIBUTE_TYPE": {
         "LIST": {
           "PLACEHOLDER": "Выберите значение",
-          "SEARCH_INPUT_PLACEHOLDER": "Поиск значения",
+          "SEARCH_INPUT_PLACEHOLDER": "Поиск",
           "NO_RESULT": "Результаты не найдены"
         }
       }
@@ -317,7 +317,7 @@
     },
     "PARENT": {
       "TITLE": "Контакт для слияния",
-      "PLACEHOLDER": "Поиск по контактам",
+      "PLACEHOLDER": "Поиск",
       "HELP_LABEL": "Оставлять"
     },
     "SUMMARY": {
@@ -346,10 +346,10 @@
       "TITLE": "Контакты",
       "SEARCH_TITLE": "Поиск контактов",
       "ACTIVE_TITLE": "Активные контакты",
-      "SEARCH_PLACEHOLDER": "Поиск...",
+      "SEARCH_PLACEHOLDER": "Поиск",
       "COMPANY_FILTER": {
         "PLACEHOLDER": "Все организации",
-        "SEARCH_PLACEHOLDER": "Поиск организаций"
+        "SEARCH_PLACEHOLDER": "Поиск"
       },
       "MESSAGE_BUTTON": "Сообщение",
       "SEND_MESSAGE": "Написать",
@@ -568,7 +568,8 @@
         "ATTRIBUTES": "Дополнительные поля",
         "HISTORY": "История",
         "NOTES": "Заметки",
-        "MERGE": "Объединить"
+        "MERGE": "Объединить",
+        "TASKS": "Задачи"
       },
       "HISTORY": {
         "EMPTY_STATE": "Нет предыдущих диалогов, связанных с этим контактом"
@@ -603,7 +604,7 @@
         "PROMOTION_DISABLED": "Сделать номер основным пока нельзя: функция отключена администратором."
       },
       "ATTRIBUTES": {
-        "SEARCH_PLACEHOLDER": "Поиск по полям",
+        "SEARCH_PLACEHOLDER": "Поиск",
         "UNUSED_ATTRIBUTES": "{count} используемое поле | {count} неиспользуемых полей",
         "EMPTY_STATE": "Для контактов пока нет дополнительных полей. Создайте их в настройках контактов.",
         "YES": "Да",
@@ -636,8 +637,8 @@
         "PARENT": "Будет объединено",
         "PARENT_HELP_LABEL": "Удалять",
         "EMPTY_STATE": "Контакты не найдены",
-        "PLACEHOLDER": "Поиск основного контакта",
-        "SEARCH_PLACEHOLDER": "Поиск по контактам",
+        "PLACEHOLDER": "Поиск",
+        "SEARCH_PLACEHOLDER": "Поиск",
         "SEARCH_ERROR_MESSAGE": "Не удалось найти контакты. Пожалуйста, повторите попытку позже.",
         "SUCCESS_MESSAGE": "Контакт успешно объединён",
         "ERROR_MESSAGE": "Невозможно объединить контакты, попробуйте еще раз!",
@@ -669,7 +670,60 @@
       "LIST_EMPTY_STATE_TITLE": "Нет контактов в этом виде 📋",
       "ACTIVE_EMPTY_STATE_TITLE": "В данный момент нет активных контактов 🌙"
     },
-    "LOAD_MORE": "Загрузить еще"
+    "LOAD_MORE": "Загрузить еще",
+    "TABLE": {
+      "COLUMNS": {
+        "CONTACT": "Контакт",
+        "PHONE": "Телефон",
+        "EMAIL": "Email",
+        "COMPANY": "Компания",
+        "CHANNELS": "Каналы",
+        "OWNER": "Ответственный",
+        "ACTIVITY": "Активность"
+      },
+      "COPY_PHONE": "Скопировать телефон",
+      "PHONE_COPIED": "Телефон скопирован",
+      "EMAIL_COPIED": "Email скопирован",
+      "UNNAMED": "Контакт без имени"
+    },
+    "DRAWER": {
+      "TABS": {
+        "OVERVIEW": "Свойства",
+        "CONVERSATIONS": "Диалоги",
+        "NOTES": "Заметки"
+      },
+      "FIELDS": {
+        "PHONE": "Телефон",
+        "EMAIL": "Email",
+        "COMPANY": "Компания",
+        "LOCATION": "Локация",
+        "CHANNELS": "Каналы",
+        "OWNER": "Ответственный",
+        "LAST_ACTIVITY": "Активность",
+        "CREATED_AT": "Создан",
+        "DESCRIPTION": "Описание"
+      },
+      "OPEN_FULL_PROFILE": "Открыть карточку",
+      "OPEN_CONVERSATION": "Открыть диалог",
+      "EMPTY_CONVERSATIONS": "Диалогов пока нет",
+      "EMPTY_NOTES": "Заметок пока нет",
+      "CUSTOM_ATTRIBUTES": "Дополнительные поля",
+      "SOCIAL_PROFILES": "Соцсети",
+      "OPEN_CHAT": "Перейти в чат"
+    },
+    "DETAIL": {
+      "PROFILE_TAB": "Профиль",
+      "CHAT_TAB": "Чат",
+      "EDIT_BUTTON": "Изменить",
+      "MERGE_DUPLICATES": "Объединить дубли",
+      "EMPTY_CHAT_TITLE": "Пока нет переписки",
+      "EMPTY_CHAT_DESC": "Начните диалог с контактом прямо из карточки",
+      "START_DIALOG": "Начать диалог",
+      "SHOW_MORE_FIELDS": "Показать ещё {count}",
+      "SHOW_LESS_FIELDS": "Свернуть",
+      "LOAD_CHAT_ERROR": "Не удалось загрузить переписку",
+      "RETRY": "Повторить"
+    }
   },
   "CONTACTS_BULK_ACTIONS": {
     "ASSIGN_LABELS": "Назначить теги",
@@ -699,7 +753,7 @@
     "FORM": {
       "CONTACT_SELECTOR": {
         "LABEL": "Кому:",
-        "TAG_INPUT_PLACEHOLDER": "Поиск контакта с именем, email или номером телефона",
+        "TAG_INPUT_PLACEHOLDER": "Поиск",
         "CONTACT_CREATING": "Создание контакта..."
       },
       "INBOX_SELECTOR": {
@@ -711,7 +765,7 @@
   "CONTACTS_DUPLICATES": {
     "TITLE": "Дубликаты контактов",
     "DESCRIPTION": "Найденные пары контактов одного и того же человека. Объедините дубликаты в одну карточку или отметьте их как разных людей.",
-    "SEARCH_PLACEHOLDER": "Поиск по имени, телефону, ИИН или коду карты...",
+    "SEARCH_PLACEHOLDER": "Поиск",
     "REFRESH": "Обновить",
     "EMPTY_TITLE": "Дубликатов не найдено",
     "EMPTY_DESCRIPTION": "Все карточки контактов в порядке — совпадений, требующих слияния, сейчас нет.",
@@ -721,7 +775,12 @@
       "same_iin": "Совпадает ИИН",
       "shared_phone": "Общий телефон",
       "same_full_name": "Совпадает ФИО",
-      "same_birth_date": "Совпадает дата рождения"
+      "same_birth_date": "Совпадает дата рождения",
+      "same_email": "Email",
+      "name_birth_date": "ФИО + ДР",
+      "name_patient_code": "ФИО + код пациента",
+      "name_company": "ФИО + компания",
+      "short_name": "Имя"
     },
     "FIELDS": {
       "PHONE": "Телефон",
@@ -749,7 +808,12 @@
     },
     "KEEP_BADGE": "Останется",
     "MERGE_INTO_BADGE": "Вольётся",
-    "SWAP_DIRECTION": "Поменять основной контакт"
+    "SWAP_DIRECTION": "Поменять основной контакт",
+    "FILTER_ALL": "Все",
+    "FILTER_EXACT": "Точные (95%+)",
+    "FILTER_REVIEW": "Проверить",
+    "BULK_MERGE": "Объединить все точные ({count})",
+    "BULK_CONFIRM": "Проверьте выбранные пары. Объединение нельзя отменить."
   },
   "CONTACT_PHONES": {
     "TITLE": "Телефоны",
@@ -785,6 +849,10 @@
     "MODAL_TITLE": "Новая семейная карточка",
     "MODAL_DESCRIPTION": "Карточка будет доступна вкладкой над этим чатом без создания пустого дублирующего диалога.",
     "OWN_PHONE_OPTIONAL": "Личный телефон (необязательно, если есть свой)",
-    "CREATE_SUCCESS": "Семейная карточка создана"
+    "CREATE_SUCCESS": "Семейная карточка создана",
+    "LINKED_CONTACTS_ONE": "{count} контакт",
+    "LINKED_CONTACTS_FEW": "{count} контакта",
+    "LINKED_CONTACTS_MANY": "{count} контактов",
+    "LINK_CONTACT": "Связать контакт"
   }
 }

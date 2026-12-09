@@ -18,12 +18,9 @@ import AccountId from './components/AccountId.vue';
 import AccountDelete from './components/AccountDelete.vue';
 import SectionLayout from './components/SectionLayout.vue';
 import WorkspaceLogo from './components/WorkspaceLogo.vue';
+import WorkspaceWorkingHours from './components/WorkspaceWorkingHours.vue';
+import WorkspaceOutOfOfficeSettings from './components/WorkspaceOutOfOfficeSettings.vue';
 import { setDashboardLocale } from 'dashboard/i18n';
-import {
-  WHATSAPP_SUPPORTED_CLIENT_LANGUAGES,
-  getClientLanguageLabel,
-  normalizeClientLanguagesList,
-} from 'dashboard/helper/appointmentTemplatePresets';
 
 export default {
   components: {
@@ -33,6 +30,8 @@ export default {
     AccountDelete,
     SectionLayout,
     WorkspaceLogo,
+    WorkspaceWorkingHours,
+    WorkspaceOutOfOfficeSettings,
     WithLabel,
     NextInput,
     NextSelect,
@@ -77,9 +76,6 @@ export default {
       id: '',
       name: '',
       locale: 'ru',
-      clientLanguages: ['ru', 'kk'],
-      bilingualTemplatesEnabled: false,
-      languageToAdd: '',
       features: {},
       logoFile: null,
       logoUrl: '',
@@ -105,11 +101,6 @@ export default {
         l1.iso_639_1_code.localeCompare(l2.iso_639_1_code)
       );
     },
-    availableWhatsAppLanguages() {
-      return WHATSAPP_SUPPORTED_CLIENT_LANGUAGES.filter(
-        item => !this.clientLanguages.includes(item.code)
-      );
-    },
     isUpdating() {
       return this.uiFlags.isUpdating;
     },
@@ -123,19 +114,11 @@ export default {
       const account = this.accountRecord;
       if (!account?.id || Number(this.id) !== Number(account.id)) return false;
 
-      const savedClientLangs = this.extractAccountClientLanguages(account);
-      const savedBilingual = Boolean(
-        account.settings?.bilingual_templates_enabled ??
-          account.bilingual_templates_enabled
-      );
-
       return (
         Boolean(this.logoFile) ||
         this.normalizeTextField(this.name) !==
           this.normalizeTextField(account.name) ||
-        this.locale !== account.locale ||
-        this.clientLanguages.join(',') !== savedClientLangs.join(',') ||
-        Boolean(this.bilingualTemplatesEnabled) !== savedBilingual
+        this.locale !== account.locale
       );
     },
   },
@@ -155,51 +138,16 @@ export default {
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
   },
   methods: {
-    getClientLanguageLabel,
-    extractAccountClientLanguages(account) {
-      const raw =
-        account?.settings?.client_languages || account?.client_languages;
-      return normalizeClientLanguagesList(raw, ['ru', 'kk']);
-    },
-    toggleClientLanguage(rawCode) {
-  const code = String(rawCode || '').trim();
-  if (!code) return;
-  if (this.clientLanguages.includes(code)) {
-    this.removeClientLanguage(code);
-  } else {
-    this.clientLanguages = [...this.clientLanguages, code];
-  }
-},
-addClientLanguage(event) {
-      const code = event?.target?.value || this.languageToAdd;
-      if (!code) return;
-      this.clientLanguages = normalizeClientLanguagesList([
-        ...this.clientLanguages,
-        code,
-      ]);
-      this.languageToAdd = '';
-      if (event?.target) event.target.value = '';
-    },
-    removeClientLanguage(code) {
-      if (this.clientLanguages.length <= 1) return;
-      this.clientLanguages = this.clientLanguages.filter(item => item !== code);
-    },
-    makePrimaryClientLanguage(code) {
-      this.clientLanguages = [
-        code,
-        ...this.clientLanguages.filter(item => item !== code),
-      ];
-    },
     normalizeTextField(value) {
       return String(value || '').trim();
     },
+    // Omit client_languages and bilingual_templates_enabled so saving Company
+    // Profile never overwrites or clears existing DB language settings.
     normalizedFormPayload() {
       return {
         id: this.id,
         locale: this.locale,
         name: this.normalizeTextField(this.name),
-        client_languages: this.clientLanguages,
-        bilingual_templates_enabled: Boolean(this.bilingualTemplatesEnabled),
         logo: this.logoFile,
       };
     },
@@ -217,11 +165,6 @@ addClientLanguage(event) {
       this.name = name || '';
       this.locale = locale;
       this.id = id;
-      this.clientLanguages = this.extractAccountClientLanguages(account);
-      this.bilingualTemplatesEnabled = Boolean(
-        account?.settings?.bilingual_templates_enabled ??
-          account?.bilingual_templates_enabled
-      );
       this.features = features;
       this.logoFile = null;
       this.logoUrl = logo_url || '';
@@ -340,177 +283,133 @@ addClientLanguage(event) {
 </script>
 
 <template>
-  <div class="flex flex-col w-full">
+  <div class="flex flex-col w-full min-w-0">
     <BaseSettingsHeader :title="$t('GENERAL_SETTINGS.TITLE')" />
-    <div class="w-full max-w-3xl mt-4">
-      <main class="min-w-0">
+    <div class="w-full min-w-0 mt-2">
+      <main class="min-w-0 flex flex-col gap-6">
         <div
           v-if="isWorkspaceReadOnly"
-          class="mb-6 flex items-start gap-2 rounded-xl bg-n-amber-3 px-4 py-3 text-sm text-n-amber-11"
+          class="flex items-start gap-2 rounded-xl border border-n-weak bg-n-amber-3 px-4 py-3 text-sm text-n-amber-11"
         >
-          <span class="i-lucide-lock-keyhole mt-0.5" />
+          <span class="i-lucide-lock-keyhole mt-0.5 shrink-0" />
           <span>{{ $t('GENERAL_SETTINGS.READ_ONLY') }}</span>
         </div>
 
-        <SectionLayout
-          :title="$t('GENERAL_SETTINGS.FORM.GENERAL_SECTION.TITLE')"
-          :description="$t('GENERAL_SETTINGS.FORM.GENERAL_SECTION.NOTE')"
-          class="!pt-0"
-        >
-          <form
-            v-if="!uiFlags.isFetchingItem"
-            class="grid gap-4"
-            @submit.prevent="updateAccount"
-          >
-            <WorkspaceLogo
-              :name="name"
-              :src="logoUrl"
-              :disabled="isWorkspaceReadOnly"
-              @change="updateWorkspaceLogo"
-              @delete="deleteWorkspaceLogo"
-            />
-            <WithLabel
-              name="account-name"
-              :has-error="v$.name.$error"
-              :label="$t('GENERAL_SETTINGS.FORM.NAME.LABEL')"
-              :error-message="$t('GENERAL_SETTINGS.FORM.NAME.ERROR')"
-            >
-              <NextInput
-                v-model="name"
-                type="text"
-                class="w-full"
-                :disabled="isWorkspaceReadOnly"
-                :placeholder="$t('GENERAL_SETTINGS.FORM.NAME.PLACEHOLDER')"
-                @blur="v$.name.$touch"
-              />
-            </WithLabel>
-            <WithLabel
-              name="site-language"
-              :has-error="v$.locale.$error"
-              :label="$t('GENERAL_SETTINGS.FORM.LANGUAGE.LABEL')"
-              :error-message="$t('GENERAL_SETTINGS.FORM.LANGUAGE.ERROR')"
-            >
-              <NextSelect
-                v-model="locale"
-                class="!mb-0 text-sm"
-                :disabled="isWorkspaceReadOnly"
-              >
-                <option
-                  v-for="lang in languagesSortedByCode"
-                  :key="lang.iso_639_1_code"
-                  :value="lang.iso_639_1_code"
-                >
-                  {{ lang.name }}
-                </option>
-              </NextSelect>
-            </WithLabel>
-
-            <div
-              data-test="client-languages-section"
-              class="rounded-xl border border-n-weak bg-n-alpha-black2 p-4 space-y-3"
-            >
-              <div>
-                <p class="m-0 text-sm font-medium text-n-slate-12">
-                  Языки общения с клиентами (WhatsApp)
-                </p>
-                <p class="m-0 text-xs text-n-slate-11">
-                  Первый язык в списке считается основным языком компании, если язык клиента ещё не определён.
-                </p>
-              </div>
-
-              <div class="flex flex-wrap items-center gap-2">
-                <span
-                  v-for="(code, idx) in clientLanguages"
-                  :key="code"
-                  :data-test="`client-lang-chip-${code}`"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-n-weak bg-n-surface-1 px-2.5 py-1 text-xs font-medium text-n-slate-12"
-                >
-                  <button
-                    v-if="idx > 0 && !isWorkspaceReadOnly"
-                    type="button"
-                    class="text-n-slate-10 hover:text-n-brand"
-                    title="Сделать основным языком"
-                    @click="makePrimaryClientLanguage(code)"
-                  >
-                    ↑
-                  </button>
-                  <span>{{ getClientLanguageLabel(code) }}</span>
-                  <span
-                    v-if="idx === 0"
-                    class="rounded bg-n-brand/15 px-1.5 py-0.5 text-[10px] text-n-brand"
-                  >
-                    Основной
-                  </span>
-                  <button
-                    v-if="clientLanguages.length > 1 && !isWorkspaceReadOnly"
-                    type="button"
-                    class="text-n-slate-10 hover:text-n-ruby-11"
-                    @click="removeClientLanguage(code)"
-                  >
-                    ×
-                  </button>
-                </span>
-
-                <select
-                  v-if="!isWorkspaceReadOnly && availableWhatsAppLanguages.length"
-                  data-test="add-client-language-select"
-                  :value="languageToAdd"
-                  class="rounded-lg border border-n-weak bg-n-surface-1 px-2.5 py-1 text-xs text-n-slate-12"
-                  @change="addClientLanguage"
-                >
-                  <option value="">+ Добавить язык WhatsApp</option>
-                  <option
-                    v-for="lang in availableWhatsAppLanguages"
-                    :key="lang.code"
-                    :value="lang.code"
-                  >
-                    {{ lang.name }} ({{ lang.code }})
-                  </option>
-                </select>
-              </div>
-
-              <label
-                class="flex items-center justify-between gap-3 border-t border-n-weak pt-3 text-sm text-n-slate-12"
-              >
-                <div>
-                  <span class="font-medium">Два языка в одном сообщении</span>
-                  <p class="m-0 text-xs text-n-slate-11">
-                    Отправлять двуязычный шаблон (например, Қазақша + Русский) вместо отдельных шаблонов по языкам
-                  </p>
-                </div>
-                <input
-                  v-model="bilingualTemplatesEnabled"
-                  data-test="bilingual-templates-checkbox"
-                  type="checkbox"
-                  :disabled="isWorkspaceReadOnly"
-                />
-              </label>
-            </div>
-          </form>
-        </SectionLayout>
-
         <woot-loading-state v-if="uiFlags.isFetchingItem" />
 
-        <div v-if="accountRecord?.id">
-          <AccountId />
-        </div>
-
         <div
-          v-if="
-            accountRecord?.id &&
-            !uiFlags.isFetchingItem &&
-            isOnChatwootCloud &&
-            !isWorkspaceReadOnly
-          "
+          v-else
+          data-test="general-settings-grid"
+          class="grid grid-cols-1 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-6 items-start"
         >
-          <AccountDelete />
+          <div class="flex flex-col gap-6 min-w-0">
+            <div
+              class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0"
+            >
+              <SectionLayout
+                :title="$t('GENERAL_SETTINGS.FORM.GENERAL_SECTION.TITLE')"
+                :description="$t('GENERAL_SETTINGS.FORM.GENERAL_SECTION.NOTE')"
+                class="!pt-0 !pb-0"
+              >
+                <form class="grid gap-4" @submit.prevent="updateAccount">
+                  <WorkspaceLogo
+                    :name="name"
+                    :src="logoUrl"
+                    :disabled="isWorkspaceReadOnly"
+                    @change="updateWorkspaceLogo"
+                    @delete="deleteWorkspaceLogo"
+                  />
+                  <WithLabel
+                    name="account-name"
+                    :has-error="v$.name.$error"
+                    :label="$t('GENERAL_SETTINGS.FORM.NAME.LABEL')"
+                    :error-message="$t('GENERAL_SETTINGS.FORM.NAME.ERROR')"
+                  >
+                    <NextInput
+                      v-model="name"
+                      type="text"
+                      class="w-full"
+                      :disabled="isWorkspaceReadOnly"
+                      :placeholder="
+                        $t('GENERAL_SETTINGS.FORM.NAME.PLACEHOLDER')
+                      "
+                      @blur="v$.name.$touch"
+                    />
+                  </WithLabel>
+                  <WithLabel
+                    name="site-language"
+                    :has-error="v$.locale.$error"
+                    :label="$t('GENERAL_SETTINGS.FORM.LANGUAGE.LABEL')"
+                    :error-message="$t('GENERAL_SETTINGS.FORM.LANGUAGE.ERROR')"
+                  >
+                    <NextSelect
+                      v-model="locale"
+                      class="!mb-0 text-sm"
+                      :disabled="isWorkspaceReadOnly"
+                    >
+                      <option
+                        v-for="lang in languagesSortedByCode"
+                        :key="lang.iso_639_1_code"
+                        :value="lang.iso_639_1_code"
+                      >
+                        {{ lang.name }}
+                      </option>
+                    </NextSelect>
+                  </WithLabel>
+                </form>
+              </SectionLayout>
+            </div>
+
+            <div
+              v-if="accountRecord?.id"
+              class="rounded-xl border border-n-weak bg-n-solid-2 px-6 py-4 min-w-0"
+            >
+              <AccountId class="!pt-0 !pb-0 !border-t-0" />
+            </div>
+
+            <div
+              v-if="
+                accountRecord?.id &&
+                !uiFlags.isFetchingItem &&
+                isOnChatwootCloud &&
+                !isWorkspaceReadOnly
+              "
+              class="rounded-xl border border-n-weak bg-n-solid-2 px-6 py-4 min-w-0"
+            >
+              <AccountDelete class="!pt-0 !pb-0 !border-t-0" />
+            </div>
+          </div>
+
+          <div v-if="accountRecord?.id" class="flex flex-col gap-6 min-w-0">
+            <div
+              data-test="company-working-hours-section"
+              class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0"
+            >
+              <WorkspaceWorkingHours
+                :account="accountRecord"
+                :read-only="isWorkspaceReadOnly"
+                embedded
+              />
+            </div>
+
+            <div
+              data-test="company-out-of-office-section"
+              class="rounded-xl border border-n-weak bg-n-solid-2 p-6 min-w-0"
+            >
+              <WorkspaceOutOfOfficeSettings
+                :account="accountRecord"
+                :disabled="isWorkspaceReadOnly"
+                class="!pt-0 !pb-0 !border-t-0"
+              />
+            </div>
+          </div>
         </div>
       </main>
     </div>
 
     <div
       v-if="hasWorkspaceChanges && !isWorkspaceReadOnly"
-      class="sticky bottom-4 z-20 mt-6 flex w-full max-w-3xl flex-col items-start gap-3 rounded-xl outline outline-1 -outline-offset-1 outline-n-weak bg-n-background/95 px-4 py-3 shadow-lg backdrop-blur"
+      class="sticky bottom-4 z-20 mt-6 flex w-full flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-n-weak bg-n-background/95 px-4 py-3 shadow-lg backdrop-blur"
     >
       <div class="flex items-center gap-2">
         <NextButton

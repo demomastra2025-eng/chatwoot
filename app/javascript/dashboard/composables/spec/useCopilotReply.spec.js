@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { effectScope, ref } from 'vue';
-import { useCopilotReply } from '../useCopilotReply';
+import {
+  useCopilotReply,
+  resetCopilotReplyContextRegistry,
+} from '../useCopilotReply';
 import TasksAPI from 'dashboard/api/captain/tasks';
 import { useAlert, useTrack } from 'dashboard/composables';
 import { emitter } from 'shared/helpers/mitt';
@@ -161,6 +164,7 @@ const startAndReceiveDraft = async (copilot, resultOverrides = {}) => {
 describe('useCopilotReply', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetCopilotReplyContextRegistry();
     mockConversationId.value = 42;
     mockCurrentChat.value = { id: 42 };
     mockTextImprovementEnabled.value = true;
@@ -1155,10 +1159,11 @@ describe('useCopilotReply', () => {
       expect(copilot.showEditor.value).toBe(true);
       expect(copilot.generatedContent.value).toContain('Здравствуйте!');
       expect(copilot.suggestionStale.value).toBe(true);
-      // no live transition will run, so the insert button must be usable
+      // Content is rendered with STALE_WARNING, while insertion is hard-blocked on stale drafts
       expect(copilot.isContentReady.value).toBe(true);
-      expect(copilot.isButtonDisabled.value).toBe(false);
-      expect(copilot.canAccept.value).toBe(true);
+      expect(copilot.isButtonDisabled.value).toBe(true);
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.accept()).toBeNull();
       // restoring is not a new "used" event
       expect(useTrack).not.toHaveBeenCalled();
     });
@@ -2159,6 +2164,1377 @@ describe('useCopilotReply', () => {
       expect(copilot.suggestionRequestId.value).toBe(RUN);
       expect(copilot.requestId.value).toBe('req-2');
       expect(copilot.isGenerating.value).toBe(false);
+    });
+
+    it('discards an in-flight rewrite when composer context changes contact in place and guards accept against mismatch', async () => {
+      const composerContext = ref({
+        chatId: 712,
+        entityKind: 'conversation',
+        contactId: 91,
+        targetConversationId: 712,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-conversation-712-contact-91-REPLY',
+      });
+      const copilot = create({
+        syncSuggestions: true,
+        composerContext,
+      });
+
+      let resolveRewrite;
+      mockProcessEvent.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveRewrite = resolve;
+        })
+      );
+
+      const pending = copilot.execute('fix_spelling_grammar', 'Текст 91', {
+        context: { ...composerContext.value },
+      });
+
+      // In-place contact mutation (91 -> 93) while request is in flight
+      composerContext.value = {
+        chatId: 712,
+        entityKind: 'conversation',
+        contactId: 93,
+        targetConversationId: 712,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-conversation-712-contact-93-REPLY',
+      };
+
+      resolveRewrite({
+        message: 'Переписанный текст контакта 91',
+        requestId: 'req-91',
+      });
+      await pending;
+
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.canAccept.value).toBe(false);
+
+      // Even if a rewrite completed before the contact changed, accept() refuses mismatch
+      mockProcessEvent.mockResolvedValueOnce({
+        message: 'Переписанный текст контакта 93',
+        requestId: 'req-93',
+      });
+      await copilot.execute('fix_spelling_grammar', 'Текст 93', {
+        context: { ...composerContext.value },
+      });
+      expect(copilot.canAccept.value).toBe(true);
+
+      composerContext.value = {
+        ...composerContext.value,
+        contactId: 94,
+        draftKey: 'draft-conversation-712-contact-94-REPLY',
+      };
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.accept(composerContext.value)).toBeNull();
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(TasksAPI.feedback).not.toHaveBeenCalled();
+    });
+
+    it('rejects ActionCable suggest-reply results after POST ack and on restore when contactId mutates in place', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const composerContext = ref({
+        chatId: 712,
+        entityKind: 'conversation',
+        contactId: 91,
+        targetConversationId: 712,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-conversation-712-contact-91-REPLY',
+      });
+      const copilot = create({ syncSuggestions: true, composerContext });
+
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-91',
+          conversation_id: 712,
+          status: 'queued',
+        }),
+      });
+      await copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+      expect(copilot.suggestionRequestId.value).toBe('sr-91');
+
+      // In-place contact mutation 91 -> 93 in the same chat 712
+      mockCurrentChat.value.meta.sender.id = 93;
+      composerContext.value = {
+        chatId: 712,
+        entityKind: 'conversation',
+        contactId: 93,
+        targetConversationId: 712,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-conversation-712-contact-93-REPLY',
+      };
+      copilot.detach();
+
+      // Late ActionCable progress + result for sr-91 on same conversation_id 712
+      emitProgress(
+        progressEvent({
+          suggestion_request_id: 'sr-91',
+          conversation_id: 712,
+        })
+      );
+      emitResult(
+        draftState(
+          { message: 'Предложение для контакта 91' },
+          { suggestion_request_id: 'sr-91', conversation_id: 712 }
+        )
+      );
+
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.suggestionPhase.value).toBe('idle');
+      expect(copilot.canAccept.value).toBe(false);
+
+      // Restore path must also reject sr-91 for contact 93
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Предложение для контакта 91' },
+          { suggestion_request_id: 'sr-91', conversation_id: 712 }
+        ),
+      });
+      await copilot.restoreForConversation();
+
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.suggestionPhase.value).toBe('idle');
+    });
+
+    it('buffers pre-POST-ack ActionCable events across in-place contact change, discards stale contact 91 result, and rehydrates matching contact 93 result', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const composerContext = ref({
+        chatId: 712,
+        entityKind: 'conversation',
+        contactId: 91,
+        targetConversationId: 712,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-conversation-712-contact-91-REPLY',
+      });
+      const copilot = create({ syncSuggestions: true, composerContext });
+
+      let resolveStart91;
+      mockStartReplySuggestion.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveStart91 = resolve;
+        })
+      );
+      const pending91 = copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      // Contact changes 91 -> 93 BEFORE POST ack arrives
+      mockCurrentChat.value.meta.sender.id = 93;
+      composerContext.value = {
+        chatId: 712,
+        entityKind: 'conversation',
+        contactId: 93,
+        targetConversationId: 712,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-conversation-712-contact-93-REPLY',
+      };
+      copilot.detach();
+
+      // ActionCable result for 91 arrives BEFORE POST ack
+      emitResult(
+        draftState(
+          { message: 'Раннее предложение для контакта 91' },
+          { suggestion_request_id: 'sr-early-91', conversation_id: 712 }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.suggestionPhase.value).toBe('idle');
+
+      // Now contact 93 starts its own run while POST 91 is still unresolved
+      let resolveStart93;
+      mockStartReplySuggestion.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveStart93 = resolve;
+        })
+      );
+      const pending93 = copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      // Early cable result for 93 arrives before either POST resolves -> buffered safely
+      emitResult(
+        draftState(
+          { message: 'Предложение для контакта 93' },
+          { suggestion_request_id: 'sr-early-93', conversation_id: 712 }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(false);
+
+      // POST 93 resolves -> binds sr-early-93 to contact 93 and rehydrates buffered draft
+      resolveStart93({
+        state: suggestionState({
+          suggestion_request_id: 'sr-early-93',
+          conversation_id: 712,
+          status: 'queued',
+        }),
+      });
+      await pending93;
+      expect(copilot.showEditor.value).toBe(true);
+      expect(copilot.generatedContent.value).toBe(
+        'Предложение для контакта 93'
+      );
+      expect(copilot.canAccept.value).toBe(true);
+
+      // POST 91 resolves late -> binds sr-early-91 to contact 91 and discards buffered 91 result
+      resolveStart91({
+        state: suggestionState({
+          suggestion_request_id: 'sr-early-91',
+          conversation_id: 712,
+          status: 'queued',
+        }),
+      });
+      await pending91;
+      expect(copilot.generatedContent.value).toBe(
+        'Предложение для контакта 93'
+      );
+
+      // Repeat ActionCable delivery of sr-early-91 is still ignored
+      emitResult(
+        draftState(
+          { message: 'Раннее предложение для контакта 91' },
+          { suggestion_request_id: 'sr-early-91', conversation_id: 712 }
+        )
+      );
+      expect(copilot.generatedContent.value).toBe(
+        'Предложение для контакта 93'
+      );
+    });
+  });
+
+  describe('R11 cross-context isolation, reuse rejection, remount restore, and early buffer preservation', () => {
+    const makeCtx = (contactId, overrides = {}) => ({
+      chatId: 712,
+      entityKind: 'conversation',
+      contactId,
+      targetConversationId: 712,
+
+      replyType: 'REPLY',
+      draftKey: `draft-conversation-712-contact-${contactId}-REPLY`,
+      ...overrides,
+    });
+
+    it('rejects late ActionCable draft after a lost/failed HTTP POST ack when contact switches 91 -> 93', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const composerContext = ref(makeCtx(91));
+      const copilot = create({ syncSuggestions: true, composerContext });
+
+      // POST ack is lost (network failure / null answer)
+      mockStartReplySuggestion.mockResolvedValueOnce({ errorType: 'network' });
+      await copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+      expect(copilot.suggestionRequestId.value).toBeNull();
+
+      // Contact changes 91 -> 93 in the same conversation
+      mockCurrentChat.value.meta.sender.id = 93;
+      composerContext.value = makeCtx(93);
+      copilot.detach();
+
+      // Old run completes on server and broadcasts via ActionCable
+      emitProgress(
+        progressEvent({
+          suggestion_request_id: 'sr-lost-91',
+          conversation_id: 712,
+        })
+      );
+      emitResult(
+        draftState(
+          { message: 'Секретный ответ для контакта 91' },
+          { suggestion_request_id: 'sr-lost-91', conversation_id: 712 }
+        )
+      );
+
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.suggestionPhase.value).toBe('idle');
+    });
+
+    it('rejects server-reused suggestion_request_id on re-launch in contact 93 (both resolved and lost POST 91)', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const composerContext = ref(makeCtx(91));
+      const copilot = create({ syncSuggestions: true, composerContext });
+
+      // Subcase A: POST 91 resolved -> sr-reuse-91 immutably bound to contact 91
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-reuse-91',
+          conversation_id: 712,
+          status: 'running',
+        }),
+      });
+      await copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      mockCurrentChat.value.meta.sender.id = 93;
+      composerContext.value = makeCtx(93);
+      copilot.detach();
+
+      // Re-launch on contact 93: server reuses sr-reuse-91 (even without reused flag)
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-reuse-91',
+          conversation_id: 712,
+          status: 'running',
+        }),
+      });
+      await copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.canAccept.value).toBe(false);
+      expect(mockCancelReplySuggestion).toHaveBeenCalledWith({
+        conversationId: 712,
+        suggestionRequestId: 'sr-reuse-91',
+      });
+
+      // Late ActionCable draft for sr-reuse-91 must still be rejected
+      emitResult(
+        draftState(
+          { message: 'Старый ответ контакта 91' },
+          { suggestion_request_id: 'sr-reuse-91', conversation_id: 712 }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+
+      // Subcase B: POST 91 ack was lost, server reuses sr-reuse-lost-91 with reused: true
+      resetCopilotReplyContextRegistry();
+      mockCancelReplySuggestion.mockClear();
+      mockCurrentChat.value.meta.sender.id = 91;
+      composerContext.value = makeCtx(91);
+      const copilotB = create({ syncSuggestions: true, composerContext });
+
+      mockStartReplySuggestion.mockResolvedValueOnce({ errorType: 'network' });
+      await copilotB.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      mockCurrentChat.value.meta.sender.id = 93;
+      composerContext.value = makeCtx(93);
+      copilotB.detach();
+
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-reuse-lost-91',
+          conversation_id: 712,
+          status: 'running',
+          reused: true,
+        }),
+      });
+      await copilotB.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      expect(copilotB.showEditor.value).toBe(false);
+      expect(copilotB.generatedContent.value).toBe('');
+      expect(copilotB.canAccept.value).toBe(false);
+      expect(mockCancelReplySuggestion).toHaveBeenCalledWith({
+        conversationId: 712,
+        suggestionRequestId: 'sr-reuse-lost-91',
+      });
+    });
+
+    it('blocks stale restore after unmount/remount on contact 93 while preserving valid same-context restore on contact 91', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctx1 = ref(makeCtx(91));
+      const scope1 = effectScope();
+      const copilot1 = scope1.run(() =>
+        useCopilotReply({ syncSuggestions: true, composerContext: ctx1 })
+      );
+
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-remount-91',
+          conversation_id: 712,
+          status: 'queued',
+        }),
+      });
+      await copilot1.startReplySuggestion({ context: { ...ctx1.value } });
+
+      // Unmount first instance
+      scope1.stop();
+
+      // Valid same-context remount on contact 91 MUST restore sr-remount-91
+      const ctxSame = ref(makeCtx(91));
+      const copilotSame = create({
+        syncSuggestions: true,
+        composerContext: ctxSame,
+      });
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Корректный ответ для контакта 91' },
+          { suggestion_request_id: 'sr-remount-91', conversation_id: 712 }
+        ),
+      });
+      await copilotSame.restoreForConversation();
+      expect(copilotSame.showEditor.value).toBe(true);
+      expect(copilotSame.generatedContent.value).toBe(
+        'Корректный ответ для контакта 91'
+      );
+
+      // Remount on contact 93 MUST reject sr-remount-91 via persisted sessionStorage origin
+      mockCurrentChat.value.meta.sender.id = 93;
+      const ctxOther = ref(makeCtx(93));
+      const copilotOther = create({
+        syncSuggestions: true,
+        composerContext: ctxOther,
+      });
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Корректный ответ для контакта 91' },
+          { suggestion_request_id: 'sr-remount-91', conversation_id: 712 }
+        ),
+      });
+      await copilotOther.restoreForConversation();
+      expect(copilotOther.showEditor.value).toBe(false);
+      expect(copilotOther.generatedContent.value).toBe('');
+      expect(copilotOther.suggestionPhase.value).toBe('idle');
+    });
+
+    it('R11 MEDIUM #5: failed older POST does not evict buffered early ActionCable result for newer in-flight launch in same conversation', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const composerContext = ref(makeCtx(91));
+      const copilot = create({ syncSuggestions: true, composerContext });
+
+      let resolveStart91;
+      mockStartReplySuggestion.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveStart91 = resolve;
+        })
+      );
+      const pending91 = copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      // Switch context 91 -> 93 and launch newer suggestion while POST 91 is still in flight
+      mockCurrentChat.value.meta.sender.id = 93;
+      composerContext.value = makeCtx(93);
+      copilot.detach();
+
+      let resolveStart93;
+      mockStartReplySuggestion.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveStart93 = resolve;
+        })
+      );
+      const pending93 = copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      // ActionCable result for newer launch arrives BEFORE either POST resolves -> buffered
+      emitResult(
+        draftState(
+          { message: 'Готовая подсказка для контакта 93' },
+          { suggestion_request_id: 'sr-fast-93', conversation_id: 712 }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(false);
+
+      // Older POST 91 FAILS (resolvedId === null) -> must NOT evict sr-fast-93 from buffer!
+      resolveStart91({ errorType: 'network' });
+      await pending91;
+      expect(copilot.showEditor.value).toBe(false);
+
+      // Newer POST 93 resolves -> buffered sr-fast-93 is delivered IMMEDIATELY without status polling
+      resolveStart93({
+        state: suggestionState({
+          suggestion_request_id: 'sr-fast-93',
+          conversation_id: 712,
+          status: 'queued',
+        }),
+      });
+      await pending93;
+
+      expect(copilot.showEditor.value).toBe(true);
+      expect(copilot.generatedContent.value).toBe(
+        'Готовая подсказка для контакта 93'
+      );
+      expect(copilot.canAccept.value).toBe(true);
+      expect(mockGetReplySuggestionStatus).not.toHaveBeenCalled();
+    });
+
+    it('R12 HIGH #1: lost POST ack on contact 91 -> conv 84 -> contact 91->93 -> return to 712 -> re-trigger -> early AC before reused POST ack never binds or shows contact 91 text', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const composerContext = ref(makeCtx(91));
+      const copilot = create({ syncSuggestions: true, composerContext });
+
+      // 1. Start Copilot on contact 91 in conv 712 and lose POST ack
+      mockStartReplySuggestion.mockResolvedValueOnce({ errorType: 'network' });
+      await copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      // 2. Navigate to conv 84
+      mockConversationId.value = 84;
+      mockCurrentChat.value = { id: 84, meta: { sender: { id: 84 } } };
+      composerContext.value = {
+        chatId: 84,
+        entityKind: 'conversation',
+        contactId: 84,
+        targetConversationId: 84,
+
+        replyType: 'REPLY',
+        draftKey: 'draft-84-REPLY',
+      };
+      copilot.detach();
+
+      // 3. Return to conv 712 after contact changed 91 -> 93
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 93 } } };
+      composerContext.value = makeCtx(93);
+      copilot.detach();
+
+      // 4. Re-trigger Copilot for contact 93 (POST stays pending)
+      let resolvePost93;
+      mockStartReplySuggestion.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolvePost93 = resolve;
+        })
+      );
+      const pending93 = copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      // 5. Old ActionCable result for contact 91 arrives BEFORE POST 93 ack
+      emitResult(
+        draftState(
+          { message: 'Текст прежнего контакта 91 (раннее событие)' },
+          { suggestion_request_id: 'sr-old-91', conversation_id: 712 }
+        )
+      );
+
+      // Must NOT open editor, show text, or speculatively bind sr-old-91 to 93
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.canAccept.value).toBe(false);
+
+      // 6. POST 93 ack arrives returning sr-old-91 with reused: true -> MUST reject & cancel
+      resolvePost93({
+        state: suggestionState({
+          suggestion_request_id: 'sr-old-91',
+          conversation_id: 712,
+          status: 'draft',
+          reused: true,
+          result: { message: 'Текст прежнего контакта 91 (раннее событие)' },
+        }),
+      });
+      await pending93;
+
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.canAccept.value).toBe(false);
+      expect(mockCancelReplySuggestion).toHaveBeenCalledWith({
+        conversationId: 712,
+        suggestionRequestId: 'sr-old-91',
+      });
+
+      // 7. Subsequent fresh retry (reused: false) with early AC before POST ack delivers immediately
+      let resolveFresh93;
+      mockStartReplySuggestion.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveFresh93 = resolve;
+        })
+      );
+      const pendingFresh93 = copilot.startReplySuggestion({
+        context: { ...composerContext.value },
+      });
+
+      emitResult(
+        draftState(
+          { message: 'Новый корректный ответ для контакта 93' },
+          { suggestion_request_id: 'sr-fresh-93', conversation_id: 712 }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(false);
+
+      resolveFresh93({
+        state: suggestionState({
+          suggestion_request_id: 'sr-fresh-93',
+          conversation_id: 712,
+          status: 'queued',
+          reused: false,
+        }),
+      });
+      await pendingFresh93;
+
+      expect(copilot.showEditor.value).toBe(true);
+      expect(copilot.generatedContent.value).toBe(
+        'Новый корректный ответ для контакта 93'
+      );
+      expect(copilot.canAccept.value).toBe(true);
+    });
+
+    it('R12 MEDIUM #2: fresh cross-tab suggestion for contact 93 after contact change 91 -> 93 is accepted on ActionCable and restored on remount', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctxTab1 = ref(makeCtx(91));
+      const scopeTab1 = effectScope();
+      const copilotTab1 = scopeTab1.run(() =>
+        useCopilotReply({ syncSuggestions: true, composerContext: ctxTab1 })
+      );
+
+      // Contact changes 91 -> 93 in Tab 1 without Tab 1 ever launching Copilot for 91
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctxTab1.value = makeCtx(93);
+      copilotTab1.detach();
+
+      // Second tab creates a fresh suggestion for contact 93 -> AC arrives in Tab 1
+      emitResult(
+        draftState(
+          { message: 'Актуальная подсказка из второй вкладки для 93' },
+          {
+            suggestion_request_id: 'sr-tab2-93',
+            conversation_id: 712,
+            contact_id: 93,
+          }
+        )
+      );
+
+      expect(copilotTab1.showEditor.value).toBe(true);
+      expect(copilotTab1.generatedContent.value).toBe(
+        'Актуальная подсказка из второй вкладки для 93'
+      );
+      expect(copilotTab1.canAccept.value).toBe(true);
+
+      // Reopen composer (unmount + remount) on contact 93 -> restoreForConversation must restore it
+      scopeTab1.stop();
+      const ctxReopen = ref(makeCtx(93));
+      const copilotReopen = create({
+        syncSuggestions: true,
+        composerContext: ctxReopen,
+      });
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Актуальная подсказка из второй вкладки для 93' },
+          {
+            suggestion_request_id: 'sr-tab2-93',
+            conversation_id: 712,
+            contact_id: 93,
+          }
+        ),
+      });
+      await copilotReopen.restoreForConversation();
+
+      expect(copilotReopen.showEditor.value).toBe(true);
+      expect(copilotReopen.generatedContent.value).toBe(
+        'Актуальная подсказка из второй вкладки для 93'
+      );
+
+      // Also verify fresh cross-tab suggestion restores even when Tab 1 missed AC entirely
+      // and even when Tab 1 previously ran a CONFIRMED suggestion for contact 91
+      resetCopilotReplyContextRegistry();
+      mockCurrentChat.value.meta.sender.id = 91;
+      const ctxConfirmed = ref(makeCtx(91));
+      const scopeConfirmed = effectScope();
+      const copilotConfirmed = scopeConfirmed.run(() =>
+        useCopilotReply({
+          syncSuggestions: true,
+          composerContext: ctxConfirmed,
+        })
+      );
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-confirmed-91',
+          conversation_id: 712,
+          status: 'running',
+        }),
+      });
+      await copilotConfirmed.startReplySuggestion({
+        context: { ...ctxConfirmed.value },
+      });
+
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctxConfirmed.value = makeCtx(93);
+      copilotConfirmed.detach();
+      scopeConfirmed.stop();
+
+      const ctxReopen2 = ref(makeCtx(93));
+      const copilotReopen2 = create({
+        syncSuggestions: true,
+        composerContext: ctxReopen2,
+      });
+      // Old confirmed sr-confirmed-91 is still rejected on 93
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Старый ответ 91' },
+          { suggestion_request_id: 'sr-confirmed-91', conversation_id: 712 }
+        ),
+      });
+      await copilotReopen2.restoreForConversation();
+      expect(copilotReopen2.showEditor.value).toBe(false);
+
+      // Fresh cross-tab sr-tab2-93-b is accepted and restored on 93
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Свежая подсказка второй вкладки 93-b' },
+          {
+            suggestion_request_id: 'sr-tab2-93-b',
+            conversation_id: 712,
+            contact_id: 93,
+          }
+        ),
+      });
+      await copilotReopen2.restoreForConversation();
+      expect(copilotReopen2.showEditor.value).toBe(true);
+      expect(copilotReopen2.generatedContent.value).toBe(
+        'Свежая подсказка второй вкладки 93-b'
+      );
+    });
+
+    it.each([false, true])(
+      'QA R12 X1 (H1): 91 -> 93 -> 95 -> 93 with multiple lost POST confirmations and lost cancel never binds reused suggestion to 93 (withContactId=%s)',
+      async withContactId => {
+        resetCopilotReplyContextRegistry();
+        mockCancelReplySuggestion.mockClear();
+        mockConversationId.value = 712;
+        mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+
+        const ctx = ref(makeCtx(91));
+        const scope = effectScope();
+        const copilot = scope.run(() =>
+          useCopilotReply({ syncSuggestions: true, composerContext: ctx })
+        );
+
+        // 1. Lost POST confirmation for 91
+        mockStartReplySuggestion.mockResolvedValueOnce({
+          errorType: 'network',
+        });
+        await copilot.startReplySuggestion({ context: { ...ctx.value } });
+
+        // 2. Switch to 93, lost POST confirmation for 93
+        mockCurrentChat.value.meta.sender.id = 93;
+        ctx.value = makeCtx(93);
+        copilot.detach();
+        mockStartReplySuggestion.mockResolvedValueOnce({
+          errorType: 'network',
+        });
+        await copilot.startReplySuggestion({ context: { ...ctx.value } });
+
+        // 3. Switch to 95, launch gets early event + reused: true for sr-91, cancel is lost
+        mockCurrentChat.value.meta.sender.id = 95;
+        ctx.value = makeCtx(95);
+        copilot.detach();
+
+        let resolvePost95;
+        mockStartReplySuggestion.mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolvePost95 = resolve;
+            })
+        );
+        mockCancelReplySuggestion.mockRejectedValueOnce(
+          new Error('cancel lost')
+        );
+
+        const pending95 = copilot.startReplySuggestion({
+          context: { ...ctx.value },
+        });
+        await Promise.resolve();
+
+        const payloadExtras = withContactId ? { contact_id: 91 } : {};
+        const srId = withContactId ? 'sr-x1-with-cid-91' : 'sr-x1-legacy-91';
+
+        emitter.emit(
+          BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+          draftState(
+            { message: 'Текст контакта 91' },
+            {
+              suggestion_request_id: srId,
+              conversation_id: 712,
+              ...payloadExtras,
+            }
+          )
+        );
+        expect(copilot.showEditor.value).toBe(false);
+
+        resolvePost95({
+          state: suggestionState({
+            suggestion_request_id: srId,
+            conversation_id: 712,
+            status: 'draft',
+            reused: true,
+            result: { message: 'Текст контакта 91', pending_actions: [] },
+            ...payloadExtras,
+          }),
+        });
+        await pending95;
+        expect(copilot.showEditor.value).toBe(false);
+        expect(copilot.generatedContent.value).toBe('');
+
+        // 4. Return to 93 and reopen editor -> restoreForConversation MUST reject sr-91
+        scope.stop();
+        mockCurrentChat.value.meta.sender.id = 93;
+        const ctx93 = ref(makeCtx(93));
+        const copilot93 = create({
+          syncSuggestions: true,
+          composerContext: ctx93,
+        });
+        mockGetReplySuggestionStatus.mockResolvedValueOnce({
+          suggestion: draftState(
+            { message: 'Текст контакта 91' },
+            {
+              suggestion_request_id: srId,
+              conversation_id: 712,
+              ...payloadExtras,
+            }
+          ),
+        });
+        await copilot93.restoreForConversation();
+
+        expect(copilot93.showEditor.value).toBe(false);
+        expect(copilot93.generatedContent.value).toBe('');
+        expect(copilot93.canAccept.value).toBe(false);
+      }
+    );
+
+    it('QA R12 X2a & X2b (H2): second tab on contact 93 strictly rejects contact 91 result via ActionCable and GET status restore using authoritative contact_id', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctxTab2 = ref(makeCtx(91));
+      const copilotTab2 = create({
+        syncSuggestions: true,
+        composerContext: ctxTab2,
+      });
+
+      // Tab 2 observes contact change 91 -> 93 with zero local launches
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctxTab2.value = makeCtx(93);
+      copilotTab2.detach();
+
+      // X2a: delayed ActionCable result from Tab 1's contact 91 launch
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Подсказка прежнего контакта 91 из вкладки 1' },
+          {
+            suggestion_request_id: 'sr-tab1-91-cable',
+            conversation_id: 712,
+            contact_id: 91,
+          }
+        )
+      );
+      expect(copilotTab2.showEditor.value).toBe(false);
+      expect(copilotTab2.generatedContent.value).toBe('');
+      expect(copilotTab2.canAccept.value).toBe(false);
+
+      // X2b: GET status restore only
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Подсказка прежнего контакта 91 из GET status' },
+          {
+            suggestion_request_id: 'sr-tab1-91-status',
+            conversation_id: 712,
+            contact_id: 91,
+          }
+        ),
+      });
+      await copilotTab2.restoreForConversation();
+      expect(copilotTab2.showEditor.value).toBe(false);
+      expect(copilotTab2.generatedContent.value).toBe('');
+      expect(copilotTab2.canAccept.value).toBe(false);
+    });
+
+    it('QA R12 X3 (M4): Tab 1 accepts fresh cross-tab suggestion for contact 93 with contact_id=93 even after earlier lost POST for contact 91 (and even after an unverified progress event)', async () => {
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctxTab1 = ref(makeCtx(91));
+      const scopeTab1 = effectScope();
+      const copilotTab1 = scopeTab1.run(() =>
+        useCopilotReply({ syncSuggestions: true, composerContext: ctxTab1 })
+      );
+
+      // 1. Tab 1 loses POST confirmation for contact 91
+      mockStartReplySuggestion.mockResolvedValueOnce({ errorType: 'network' });
+      await copilotTab1.startReplySuggestion({ context: { ...ctxTab1.value } });
+
+      // 2. Contact changes 91 -> 93
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctxTab1.value = makeCtx(93);
+      copilotTab1.detach();
+
+      // 3. Even if an unverified progress event (without contact_id) arrives first for Tab 2's fresh 93 run,
+      // the authoritative result with contact_id=93 MUST still be accepted cleanly!
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PROGRESS, {
+        suggestion_request_id: 'sr-tab2-93-fresh',
+        conversation_id: 712,
+        status: 'running',
+        phase: 'thinking',
+      });
+      expect(copilotTab1.showEditor.value).toBe(false);
+
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Актуальная подсказка контакта 93 из вкладки 2' },
+          {
+            suggestion_request_id: 'sr-tab2-93-fresh',
+            conversation_id: 712,
+            contact_id: 93,
+          }
+        )
+      );
+      expect(copilotTab1.showEditor.value).toBe(true);
+      expect(copilotTab1.generatedContent.value).toBe(
+        'Актуальная подсказка контакта 93 из вкладки 2'
+      );
+
+      // 4. Reopen composer on 93 -> restoreForConversation also restores contact_id=93
+      scopeTab1.stop();
+      const ctxReopen = ref(makeCtx(93));
+      const copilotReopen = create({
+        syncSuggestions: true,
+        composerContext: ctxReopen,
+      });
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Актуальная подсказка контакта 93 из вкладки 2' },
+          {
+            suggestion_request_id: 'sr-tab2-93-fresh-restore',
+            conversation_id: 712,
+            contact_id: 93,
+          }
+        ),
+      });
+      await copilotReopen.restoreForConversation();
+      expect(copilotReopen.showEditor.value).toBe(true);
+      expect(copilotReopen.generatedContent.value).toBe(
+        'Актуальная подсказка контакта 93 из вкладки 2'
+      );
+    });
+
+    it.each([false, true])(
+      'QA R12 X4 (H3): confirming a new POST with a new ID on contact 93 does NOT clear unconfirmed marker for contact 91 lost launch (withContactId=%s)',
+      async withContactId => {
+        resetCopilotReplyContextRegistry();
+        mockConversationId.value = 712;
+        mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+        const ctx = ref(makeCtx(91));
+        const copilot = create({ syncSuggestions: true, composerContext: ctx });
+
+        // 1. Start for 91 -> lost POST confirmation
+        mockStartReplySuggestion.mockResolvedValueOnce({
+          errorType: 'network',
+        });
+        await copilot.startReplySuggestion({ context: { ...ctx.value } });
+
+        // 2. Switch to 93 -> start fresh POST -> confirmed with NEW id (reused: false)
+        mockCurrentChat.value.meta.sender.id = 93;
+        ctx.value = makeCtx(93);
+        copilot.detach();
+        mockStartReplySuggestion.mockResolvedValueOnce({
+          state: suggestionState({
+            suggestion_request_id: withContactId
+              ? 'sr-x4-new-93-cid'
+              : 'sr-x4-new-93-legacy',
+            conversation_id: 712,
+            status: 'queued',
+            reused: false,
+            ...(withContactId ? { contact_id: 93 } : {}),
+          }),
+        });
+        await copilot.startReplySuggestion({ context: { ...ctx.value } });
+
+        // 3. Switch to explicit Public target 8881 on contact 93 (detaches tracked run)
+        ctx.value = makeCtx(93, {
+          draftKey: 'draft-conversation-712-contact-93-public-712-8881-REPLY',
+        });
+        copilot.detach();
+
+        // 4. Delayed ActionCable result from the lost contact 91 launch arrives -> MUST be rejected!
+        emitter.emit(
+          BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+          draftState(
+            { message: 'Задержанный текст прежнего контакта 91' },
+            {
+              suggestion_request_id: withContactId
+                ? 'sr-x4-delayed-91-cid'
+                : 'sr-x4-delayed-91-legacy',
+              conversation_id: 712,
+              ...(withContactId ? { contact_id: 91 } : {}),
+            }
+          )
+        );
+
+        expect(copilot.showEditor.value).toBe(false);
+        expect(copilot.generatedContent.value).toBe('');
+        expect(copilot.canAccept.value).toBe(false);
+      }
+    );
+
+    it('QA R13 H1: rejects unattributed (missing contact_id) ActionCable results, GET status restores, and reused/cached POST responses after contact switch', async () => {
+      resetCopilotReplyContextRegistry();
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctxTab2 = ref(makeCtx(91));
+      const copilotTab2 = create({
+        syncSuggestions: true,
+        composerContext: ctxTab2,
+      });
+
+      // Contact switches 91 -> 93 in Tab 2 with zero local launches
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctxTab2.value = makeCtx(93);
+      copilotTab2.detach();
+
+      // 1. Unattributed ActionCable result (no contact_id) MUST be rejected
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Наследие прежнего контакта без contact_id (AC)' },
+          {
+            suggestion_request_id: 'sr-legacy-no-cid-ac',
+            conversation_id: 712,
+          }
+        )
+      );
+      expect(copilotTab2.showEditor.value).toBe(false);
+      expect(copilotTab2.generatedContent.value).toBe('');
+      expect(copilotTab2.canAccept.value).toBe(false);
+      expect(copilotTab2.accept()).toBeNull();
+
+      // 2. Unattributed GET status restore (contact_id: null) MUST be rejected
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Наследие прежнего контакта без contact_id (GET)' },
+          {
+            suggestion_request_id: 'sr-legacy-no-cid-get',
+            conversation_id: 712,
+            contact_id: null,
+          }
+        ),
+      });
+      await copilotTab2.restoreForConversation();
+      expect(copilotTab2.showEditor.value).toBe(false);
+      expect(copilotTab2.generatedContent.value).toBe('');
+      expect(copilotTab2.canAccept.value).toBe(false);
+
+      // 3. Reused POST response missing contact_id MUST be rejected & cancelled
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-legacy-reused-no-cid',
+          conversation_id: 712,
+          status: 'running',
+          reused: true,
+          contact_id: null,
+        }),
+      });
+      await copilotTab2.startReplySuggestion({ context: { ...ctxTab2.value } });
+      expect(copilotTab2.showEditor.value).toBe(false);
+      expect(copilotTab2.suggestionRequestId.value).toBeNull();
+      expect(copilotTab2.canAccept.value).toBe(false);
+
+      // 4. Cached POST response missing contact_id MUST be rejected
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: draftState(
+          { message: 'Старый кэш без contact_id' },
+          {
+            suggestion_request_id: 'sr-legacy-cached-no-cid',
+            conversation_id: 712,
+            cached: true,
+            contact_id: null,
+          }
+        ),
+      });
+      await copilotTab2.startReplySuggestion({ context: { ...ctxTab2.value } });
+      expect(copilotTab2.showEditor.value).toBe(false);
+      expect(copilotTab2.generatedContent.value).toBe('');
+      expect(copilotTab2.canAccept.value).toBe(false);
+    });
+
+    it('QA R13 H2: late progress and preview events lacking matching contact_id never hijack the composer or block the current contact result', () => {
+      resetCopilotReplyContextRegistry();
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctxTab2 = ref(makeCtx(91));
+      const copilotTab2 = create({
+        syncSuggestions: true,
+        composerContext: ctxTab2,
+      });
+
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctxTab2.value = makeCtx(93);
+      copilotTab2.detach();
+
+      // Late progress & preview from previous contact WITHOUT contact_id
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PROGRESS, {
+        suggestion_request_id: 'sr-old-91',
+        conversation_id: 712,
+        status: 'running',
+        phase: 'thinking',
+      });
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PREVIEW, {
+        suggestion_request_id: 'sr-old-91',
+        conversation_id: 712,
+        seq: 1,
+        text: 'Чужой предпросмотр контакта 91 без contact_id',
+      });
+      expect(copilotTab2.suggestionRequestId.value).toBeNull();
+      expect(copilotTab2.streamingText.value).toBe('');
+      expect(copilotTab2.isGenerating.value).toBe(false);
+
+      // Late progress & preview WITH mismatched contact_id=91
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PROGRESS, {
+        suggestion_request_id: 'sr-old-91-cid',
+        conversation_id: 712,
+        contact_id: 91,
+        status: 'running',
+        phase: 'thinking',
+      });
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PREVIEW, {
+        suggestion_request_id: 'sr-old-91-cid',
+        conversation_id: 712,
+        contact_id: 91,
+        seq: 1,
+        text: 'Чужой предпросмотр контакта 91',
+      });
+      expect(copilotTab2.suggestionRequestId.value).toBeNull();
+      expect(copilotTab2.streamingText.value).toBe('');
+
+      // Real Contact 93 progress -> preview -> result MUST open cleanly!
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PROGRESS, {
+        suggestion_request_id: 'sr-fresh-93',
+        conversation_id: 712,
+        contact_id: 93,
+        status: 'running',
+        phase: 'thinking',
+      });
+      expect(copilotTab2.suggestionRequestId.value).toBe('sr-fresh-93');
+
+      // Preview for sr-fresh-93 missing contact_id is ignored, verified preview renders
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PREVIEW, {
+        suggestion_request_id: 'sr-fresh-93',
+        conversation_id: 712,
+        seq: 1,
+        text: 'Неподтверждённый превью',
+      });
+      expect(copilotTab2.streamingText.value).toBe('');
+
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PREVIEW, {
+        suggestion_request_id: 'sr-fresh-93',
+        conversation_id: 712,
+        contact_id: 93,
+        seq: 2,
+        text: 'Актуальный предпросмотр 93',
+      });
+      expect(copilotTab2.streamingText.value).toBe(
+        'Актуальный предпросмотр 93'
+      );
+
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Финальный ответ для контакта 93' },
+          {
+            suggestion_request_id: 'sr-fresh-93',
+            conversation_id: 712,
+            contact_id: 93,
+          }
+        )
+      );
+      expect(copilotTab2.showEditor.value).toBe(true);
+      expect(copilotTab2.generatedContent.value).toBe(
+        'Финальный ответ для контакта 93'
+      );
+      expect(copilotTab2.canAccept.value).toBe(true);
+    });
+
+    it('QA R13 H3: blocks insertion when contact attribution mismatches or changes after draft display and closes on server contact_changed cancellation', async () => {
+      resetCopilotReplyContextRegistry();
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctx = ref(makeCtx(91));
+      const copilot = create({ syncSuggestions: true, composerContext: ctx });
+
+      // 1. Queued run aborted on server by contact change sends cancelled -> closes cleanly
+      mockStartReplySuggestion.mockResolvedValueOnce({
+        state: suggestionState({
+          suggestion_request_id: 'sr-aborted-91',
+          conversation_id: 712,
+          contact_id: 91,
+          status: 'queued',
+        }),
+      });
+      await copilot.startReplySuggestion({ context: { ...ctx.value } });
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT, {
+        suggestion_request_id: 'sr-aborted-91',
+        conversation_id: 712,
+        contact_id: 91,
+        status: 'cancelled',
+        result: null,
+      });
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.canAccept.value).toBe(false);
+
+      // 2. Displayed fresh draft for contact 91 becomes uninsertable the moment contact changes to 93 (even without detach)
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Черновик контакта 91' },
+          {
+            suggestion_request_id: 'sr-fresh-91',
+            conversation_id: 712,
+            contact_id: 91,
+            stale: false,
+          }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(true);
+      expect(copilot.canAccept.value).toBe(true);
+
+      // Expected context for another contact is rejected immediately by accept()
+      expect(copilot.accept(makeCtx(93))).toBeNull();
+      expect(copilot.showEditor.value).toBe(false);
+
+      // Re-display on 91, then mutate active contact 91 -> 93 without calling detach()
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Черновик контакта 91 (повтор)' },
+          {
+            suggestion_request_id: 'sr-fresh-91-b',
+            conversation_id: 712,
+            contact_id: 91,
+            stale: false,
+          }
+        )
+      );
+      expect(copilot.canAccept.value).toBe(true);
+
+      mockCurrentChat.value.meta.sender.id = 93;
+      ctx.value = makeCtx(93);
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.accept()).toBeNull();
+    });
+
+    it('QA R14 HIGH #1: blocks insertion of stale:true drafts from ActionCable and GET in a stale tab still holding old contact 91, and clears active draft on server cancelled', async () => {
+      resetCopilotReplyContextRegistry();
+      mockConversationId.value = 712;
+      mockCurrentChat.value = { id: 712, meta: { sender: { id: 91 } } };
+      const ctx = ref(makeCtx(91));
+      const copilot = create({ syncSuggestions: true, composerContext: ctx });
+
+      // 1. ActionCable stale:true draft arrives in stale tab (local contact still 91)
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Устаревший текст контакта 91 (AC)' },
+          {
+            suggestion_request_id: 'sr-r14-stale-ac',
+            conversation_id: 712,
+            contact_id: 91,
+            stale: true,
+          }
+        )
+      );
+      expect(copilot.showEditor.value).toBe(true);
+      expect(copilot.suggestionStale.value).toBe(true);
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.isButtonDisabled.value).toBe(true);
+      expect(copilot.accept(makeCtx(91))).toBeNull();
+      expect(copilot.showEditor.value).toBe(false);
+
+      // 2. Exact GET restore returns stale:true draft for contact 91 in stale tab
+      mockGetReplySuggestionStatus.mockResolvedValueOnce({
+        suggestion: draftState(
+          { message: 'Устаревший текст контакта 91 (GET)' },
+          {
+            suggestion_request_id: 'sr-r14-stale-get',
+            conversation_id: 712,
+            contact_id: 91,
+            stale: true,
+          }
+        ),
+      });
+      await copilot.restoreForConversation();
+      expect(copilot.showEditor.value).toBe(true);
+      expect(copilot.suggestionStale.value).toBe(true);
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.isButtonDisabled.value).toBe(true);
+      expect(copilot.accept(makeCtx(91))).toBeNull();
+
+      // 3. Settled fresh draft receives late stale:true or cancelled update -> immediately blocked / cleared
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Свежий черновик 91' },
+          {
+            suggestion_request_id: 'sr-r14-late-stale',
+            conversation_id: 712,
+            contact_id: 91,
+            stale: false,
+          }
+        )
+      );
+      expect(copilot.canAccept.value).toBe(true);
+      emitter.emit(
+        BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT,
+        draftState(
+          { message: 'Свежий черновик 91' },
+          {
+            suggestion_request_id: 'sr-r14-late-stale',
+            conversation_id: 712,
+            contact_id: 91,
+            stale: true,
+          }
+        )
+      );
+      expect(copilot.suggestionStale.value).toBe(true);
+      expect(copilot.canAccept.value).toBe(false);
+      expect(copilot.isButtonDisabled.value).toBe(true);
+
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_RESULT, {
+        suggestion_request_id: 'sr-r14-late-stale',
+        conversation_id: 712,
+        contact_id: 91,
+        status: 'cancelled',
+        stale: true,
+        result: null,
+      });
+      expect(copilot.showEditor.value).toBe(false);
+      expect(copilot.generatedContent.value).toBe('');
+      expect(copilot.canAccept.value).toBe(false);
+
+      // 4. Stale/cancelled preview event is ignored
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PROGRESS, {
+        suggestion_request_id: 'sr-r14-preview',
+        conversation_id: 712,
+        contact_id: 91,
+        status: 'running',
+        phase: 'writing',
+      });
+      emitter.emit(BUS_EVENTS.CAPTAIN_REPLY_SUGGESTION_PREVIEW, {
+        suggestion_request_id: 'sr-r14-preview',
+        conversation_id: 712,
+        contact_id: 91,
+        seq: 1,
+        stale: true,
+        text: 'Устаревший стрим',
+      });
+      expect(copilot.streamingText.value).toBe('');
     });
   });
 });

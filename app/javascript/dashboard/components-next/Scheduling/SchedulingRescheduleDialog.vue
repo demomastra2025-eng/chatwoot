@@ -182,7 +182,7 @@ const confirm = () => {
             class="rounded-lg border border-n-weak p-1 text-xs"
             :class="
               day === selectedDate
-                ? 'bg-n-brand text-white'
+                ? 'bg-n-brand text-n-brand-contrast'
                 : 'bg-n-alpha-1 text-n-slate-12'
             "
             @click="selectedDate = day"

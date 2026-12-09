@@ -31,17 +31,18 @@ const showHeaders = computed(
 </script>
 
 <template>
-  <div class="w-full">
-    <table class="min-w-full table-auto divide-y divide-n-weak">
+  <div class="w-full min-w-0 overflow-x-auto">
+    <table class="min-w-full table-auto border-collapse divide-y divide-n-weak">
       <thead
         v-if="showHeaders"
+        class="bg-n-surface-1 border-b border-n-weak"
         :class="props.showHeaderTopBorder ? 'border-t border-n-weak' : ''"
       >
-        <tr>
+        <tr class="h-9">
           <th
             v-for="(header, index) in headers"
             :key="index"
-            class="py-4 ltr:pr-4 rtl:pl-4 text-start text-heading-3 text-n-slate-12 capitalize"
+            class="h-9 px-3 first:ltr:pl-0 first:rtl:pr-0 last:ltr:pr-0 last:rtl:pl-0 py-2 text-start text-xs font-medium text-n-slate-11 whitespace-nowrap"
           >
             <slot :name="`header-${index}`" :header="header">
               {{ header }}

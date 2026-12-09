@@ -2,6 +2,11 @@
 import { computed, ref, onMounted, nextTick, getCurrentInstance } from 'vue';
 const props = defineProps({
   modelValue: { type: [String, Number], default: '' },
+  variant: {
+    type: String,
+    default: 'default',
+    validator: value => ['default', 'flat'].includes(value),
+  },
   type: { type: String, default: 'text' },
   customInputClass: { type: [String, Object, Array], default: '' },
   placeholder: { type: String, default: '' },
@@ -122,8 +127,13 @@ onMounted(() => {
         :value="modelValue"
         :class="[
           customInputClass,
-          inputOutlineClass,
-          sizeClass,
+          variant === 'flat'
+            ? 'h-8 px-0 py-1 mb-0 bg-transparent border-0 rounded-none outline-none focus:ring-0'
+            : [
+                inputOutlineClass,
+                sizeClass,
+                'bg-n-alpha-black2 outline outline-1 outline-offset-[-1px] rounded-lg !mb-0',
+              ],
           {
             error: messageType === 'error',
             focus: isFocused,
@@ -140,7 +150,7 @@ onMounted(() => {
             ? max
             : undefined
         "
-        class="block w-full reset-base text-sm !mb-0 outline outline-1 border-none border-0 outline-offset-[-1px] rounded-lg bg-n-alpha-black2 file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-n-slate-10 dark:placeholder:text-n-slate-10 disabled:cursor-not-allowed disabled:opacity-50 text-n-slate-12 transition-all duration-500 ease-in-out [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none"
+        class="block w-full reset-base text-sm border-none border-0 file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-n-slate-10 dark:placeholder:text-n-slate-11/80 disabled:cursor-not-allowed disabled:opacity-50 text-n-slate-12 transition-all duration-500 ease-in-out [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none"
         @input="handleInput"
         @focus="handleFocus"
         @blur="handleBlur"

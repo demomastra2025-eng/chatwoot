@@ -46,3 +46,12 @@ export const redirectPlatformOnly = to =>
         params: { accountId: to.params.accountId },
         replace: true,
       };
+
+// The page of one internal role is for the platform team: a clinic user who
+// follows a link to it lands on the one AI agent screen without a request.
+// The platform team still cannot open a hidden (internal) assistant.
+export const redirectAgentPage = async to => {
+  const platform = redirectPlatformOnly(to);
+  if (platform !== true) return platform;
+  return redirectHiddenAssistant(to);
+};

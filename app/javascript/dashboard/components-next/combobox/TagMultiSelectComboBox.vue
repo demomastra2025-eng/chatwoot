@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n';
 
 import Avatar from 'dashboard/components-next/avatar/Avatar.vue';
 import ComboBoxDropdown from 'dashboard/components-next/combobox/ComboBoxDropdown.vue';
+import { hasBlockingModalDialog } from 'dashboard/components-next/ds/overlayLayer';
 import { normalizeComboboxSearchText } from 'dashboard/components-next/combobox/search';
 
 const props = defineProps({
@@ -244,6 +245,25 @@ watch(
   { deep: true }
 );
 
+const handleEscape = event => {
+  if (!open.value || event.key !== 'Escape' || event.defaultPrevented) return;
+  if (hasBlockingModalDialog(comboboxRef.value)) return;
+  const activeElement = document.activeElement;
+  const shouldRestoreTriggerFocus =
+    Boolean(dropdownRef.value?.contains?.(activeElement)) ||
+    !activeElement ||
+    activeElement === document.body;
+  open.value = false;
+  search.value = '';
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (shouldRestoreTriggerFocus) {
+    triggerRef.value?.focus?.();
+  }
+};
+
+useEventListener(window, 'keydown', handleEscape, { capture: true });
 useEventListener(window, 'resize', updateDropdownPosition);
 useEventListener(window, 'scroll', updateDropdownPosition, {
   capture: true,

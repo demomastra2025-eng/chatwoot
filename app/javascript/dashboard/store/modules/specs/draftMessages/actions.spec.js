@@ -73,4 +73,20 @@ describe('#actions', () => {
       ]);
     });
   });
+
+  describe('#setActiveDraftContext', () => {
+    it('commits active draft context payload', async () => {
+      const context = {
+        chatId: 42,
+        targetConversationId: 702,
+
+        entityKind: 'thread',
+        contactId: 10,
+      };
+      await actions.setActiveDraftContext({ commit }, context);
+      expect(commit.mock.calls).toEqual([
+        [types.SET_ACTIVE_DRAFT_CONTEXT, context],
+      ]);
+    });
+  });
 });
