@@ -350,4 +350,35 @@ RSpec.describe Integrations::Medelement::CronScheduleService do
 
     expect(described_class.cron_enabled?).to be(false)
   end
+
+  describe 'serialized Redis schedule sync under HookRuntimeLock (QA R5 M3)' do
+    self.use_transactional_tests = false
+
+    it 'does not let a stale disable after_commit erase a newer enabled delta schedule in Redis' do
+      allow(described_class).to receive(:cron_enabled?).and_return(true)
+      allow(Sidekiq::Cron::Job).to receive(:create).and_call_original
+      allow(Sidekiq::Cron::Job).to receive(:destroy).and_call_original
+      allow(Sidekiq::Cron::Job).to receive(:find).and_call_original
+
+      acc = create(:account).tap { |r| r.enable_features!('scheduling') }
+      hk = create(:integrations_hook, :medelement, account: acc)
+
+      stale_disabled = Integrations::Hook.find(hk.id)
+      Integrations::Medelement::HookRuntimeLock.update_hook!(
+        stale_disabled, settings: stale_disabled.settings.merge('incremental_receptions_enabled' => false)
+      )
+
+      fresh_enabled = Integrations::Hook.find(hk.id)
+      Integrations::Medelement::HookRuntimeLock.update_hook!(
+        fresh_enabled, settings: fresh_enabled.settings.merge('incremental_receptions_enabled' => true)
+      )
+
+      # Simulate delayed after_commit from the earlier disable running AFTER the newer enable committed.
+      stale_disabled.send(:sync_medelement_schedule)
+
+      expect(Sidekiq::Cron::Job.find("integrations_medelement_hook_#{hk.id}_receptions_delta")).to be_present
+    ensure
+      described_class.new(hook: hk).destroy! if hk
+    end
+  end
 end

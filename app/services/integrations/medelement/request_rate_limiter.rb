@@ -346,15 +346,7 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   end
 
   def release_idle_db_connection
-    return unless defined?(ActiveRecord::Base)
-
-    ar_pool = ActiveRecord::Base.connection_pool
-    return unless ar_pool.active_connection?
-    return unless ActiveRecord::Base.connection.open_transactions.zero?
-
-    ar_pool.release_connection
-  rescue StandardError
-    nil
+    Integrations::Medelement::DbConnection.release_idle!
   end
 
   def reserve_delay_ms(operation, max_wait_ms, lane:)

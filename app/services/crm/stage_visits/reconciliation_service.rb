@@ -54,7 +54,7 @@ class Crm::StageVisits::ReconciliationService
   end
 
   def fix_missing_visit(deal, report)
-    deal.with_lock do
+    Crm::Deals::StageTransition.with_locked_deal(deal.account, deal) do
       visit = Crm::StageVisits::Tracker.ensure_initial!(
         deal: deal,
         correlation_id: SecureRandom.uuid,

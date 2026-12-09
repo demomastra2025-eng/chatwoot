@@ -181,8 +181,22 @@ RSpec.describe Integrations::Medelement::ReceptionsSyncService, '#import_reporte
       )
     end
 
-    it 'of a specialist with several cabinets is out of scope with the cabinet unknown, and imports nothing' do
-      reason = refusal_reason { service.import_reported_reception!(detail('reception-9', 'SPECIALIST_CODE' => 'doctor-2')) }
+    it 'of a specialist with several cabinets imports immediately without guessing a cabinet when COMPANY_CABINET_CODE is absent' do
+      service.import_reported_reception!(detail('reception-9', 'SPECIALIST_CODE' => 'doctor-2'))
+
+      expect(imported('reception-9')).to have_attributes(
+        status: 'scheduled', resource_id: multi_cabinet_doctor.id, source: 'medelement', payment_status: 'awaiting_payment'
+      )
+      expect(imported('reception-9').custom_attributes['medelement_cabinet_code']).to be_nil
+    end
+
+    it 'of a specialist with no mapped cabinets is out of scope with the cabinet unknown, and imports nothing' do
+      create(
+        :scheduling_resource,
+        account: account,
+        custom_attributes: { 'medelement_specialist_code' => 'doctor-no-cab', 'medelement_cabinets' => [] }
+      )
+      reason = refusal_reason { service.import_reported_reception!(detail('reception-9', 'SPECIALIST_CODE' => 'doctor-no-cab')) }
 
       expect(reason).to eq(:cabinet_unknown)
       expect(account.scheduling_appointments.where(external_ref: 'medelement:reception:reception-9')).to be_empty
@@ -536,6 +550,100 @@ RSpec.describe Integrations::Medelement::ReceptionsSyncService, '#import_reporte
       expect(service.specialist_mapped?({ 'specialistCode' => 'doctor-1' })).to be(true)
       expect(service.specialist_mapped?(detail('reception-1', 'SPECIALIST_CODE' => 'left-the-clinic'))).to be(false)
       expect(service.specialist_mapped?({})).to be(false)
+    end
+  end
+
+  describe 'delta patient prefetch outside write_guard transaction' do
+    it 'fetches stale patient details before acquiring write_guard.synchronize and releases idle DB connection first' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => true))
+      call_order = []
+      guard = instance_double(Integrations::Medelement::DeltaPollGuard)
+      allow(guard).to receive(:synchronize) do |&blk|
+        call_order << :write_guard
+        blk.call
+      end
+      allow(Integrations::Medelement::DbConnection).to receive(:release_idle!) { call_order << :release_idle }
+      allow(client).to receive(:search_patients_by_codes).and_return([])
+      allow(client).to receive(:get_patient).with(patient_code: 'patient-1') do
+        call_order << :get_patient
+        { 'PROFILE_CODE' => 'patient-1', 'NAME' => 'Aigerim', 'LASTNAME' => 'Test', 'PHONE' => '+77001112233' }
+      end
+
+      guarded_service = described_class.new(account: account, client: client, configuration: configuration, write_guard: guard)
+      guarded_service.import_reported_reception!(detail('reception-prefetch-1'))
+
+      expect(call_order.index(:release_idle)).to be < call_order.index(:get_patient)
+      expect(call_order.index(:get_patient)).to be < call_order.index(:write_guard)
+      expect(client).to have_received(:get_patient).once
+    end
+
+    it 'refuses conflicting foreign or ambiguous entry cabinets without erasing them into blank (H1)' do
+      foreign_reason = refusal_reason do
+        service.import_reported_reception!(
+          detail('reception-h1-foreign', 'SPECIALIST_CODE' => 'doctor-2'),
+          entry_cabinet_code: %w[foreign-1 foreign-2]
+        )
+      end
+      ambiguous_reason = refusal_reason do
+        service.import_reported_reception!(
+          detail('reception-h1-ambig', 'SPECIALIST_CODE' => 'doctor-2'),
+          entry_cabinet_code: %w[cabinet-2 cabinet-3]
+        )
+      end
+
+      expect(foreign_reason).to eq(:cabinet_mismatch)
+      expect(ambiguous_reason).to eq(:cabinet_unknown)
+      refs = %w[medelement:reception:reception-h1-foreign medelement:reception:reception-h1-ambig]
+      expect(account.scheduling_appointments.where(external_ref: refs)).to be_empty
+    end
+
+    it 'prefetches both get_patient and search_patients_by_codes outside real DeltaPollGuard transaction (M2)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => true))
+      baseline_tx_depth = ActiveRecord::Base.connection.open_transactions
+      observed_depths = {}
+      patient_payload = {
+        'PROFILE_CODE' => 'patient-1', 'COMPANY_CODE' => configuration.organization_id,
+        'NAME' => 'Aigerim', 'LASTNAME' => 'Test', 'PHONE' => '+77001112233'
+      }
+      allow(client).to receive(:get_patient).with(patient_code: 'patient-1') do
+        observed_depths[:get_patient] = ActiveRecord::Base.connection.open_transactions
+        patient_payload
+      end
+      allow(client).to receive(:search_patients_by_codes).with(patient_codes: ['patient-1']) do
+        observed_depths[:search_patients_by_codes] = ActiveRecord::Base.connection.open_transactions
+        [patient_payload]
+      end
+
+      guarded_service = described_class.new(
+        account: account, client: client, configuration: configuration,
+        write_guard: Integrations::Medelement::DeltaPollGuard.new(hook: hook)
+      )
+      guarded_service.import_reported_reception!(detail('reception-prefetch-m2'))
+
+      expect(observed_depths).to eq(get_patient: baseline_tx_depth, search_patients_by_codes: baseline_tx_depth)
+      expect(client).to have_received(:get_patient).once
+      expect(client).to have_received(:search_patients_by_codes).once
+    end
+
+    it 'memoizes an empty get_patient prefetch so no second HTTP call runs inside write_guard (M2)' do
+      hook.update!(settings: hook.settings.merge('sync_patients' => true))
+      baseline_tx_depth = ActiveRecord::Base.connection.open_transactions
+      tx_depths = []
+      allow(client).to receive(:get_patient).with(patient_code: 'patient-1') do
+        tx_depths << ActiveRecord::Base.connection.open_transactions
+        {}
+      end
+      allow(client).to receive(:search_patients_by_codes)
+
+      guarded_service = described_class.new(
+        account: account, client: client, configuration: configuration,
+        write_guard: Integrations::Medelement::DeltaPollGuard.new(hook: hook)
+      )
+      guarded_service.import_reported_reception!(detail('reception-prefetch-empty'))
+
+      expect(tx_depths).to eq([baseline_tx_depth])
+      expect(client).to have_received(:get_patient).once
+      expect(client).not_to have_received(:search_patients_by_codes)
     end
   end
 end

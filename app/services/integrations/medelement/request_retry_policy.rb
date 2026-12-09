@@ -142,23 +142,15 @@ class Integrations::Medelement::RequestRetryPolicy
   def wait_for_busy_slot(state, delay, busy_retries)
     msg = "waiting_for_budget operation=#{state.operation} attempt=#{busy_retries}/#{state.limit} wait_seconds=#{format('%.3f', delay)}"
     Rails.logger.info("[MEDELEMENT::REQUEST] #{msg}")
-    release_idle_db_connection
+    Integrations::Medelement::DbConnection.release_idle!
     sleeper.call(delay)
-  end
-
-  def release_idle_db_connection
-    return unless defined?(ActiveRecord::Base) && ActiveRecord::Base.connection_pool.active_connection? &&
-                  ActiveRecord::Base.connection.open_transactions.zero?
-
-    ActiveRecord::Base.connection_pool.release_connection
-  rescue StandardError
-    nil
   end
 
   def perform_attempt(state, &)
     state.deadline&.check!
     rate_limiter.wait!(**{ operation: state.operation, write: state.write, max_wait_ms: effective_slot_wait_ms(state), lane: state.lane }.compact)
     state.deadline&.check!
+    Integrations::Medelement::DbConnection.release_idle! unless @deadline
     Attempt.new(response: execute_and_observe(state, &))
   rescue *transport_errors => e
     Attempt.new(error: e)
@@ -196,7 +188,7 @@ class Integrations::Medelement::RequestRetryPolicy
     reason = response ? "status=#{response.code.to_i}" : "transport=#{error.class.name}"
     msg = "retrying operation=#{state.operation} #{reason} attempt=#{retry_index + 1}/#{state.limit} wait_seconds=#{format('%.3f', delay)}"
     Rails.logger.warn("[MEDELEMENT::REQUEST] #{msg}")
-    release_idle_db_connection unless @deadline
+    Integrations::Medelement::DbConnection.release_idle! unless @deadline
     sleeper.call(delay)
     nil
   end

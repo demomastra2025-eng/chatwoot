@@ -1,19 +1,48 @@
 class Crm::Deals::StageTransition
-  Context = Data.define(
-    :account,
-    :actor,
-    :correlation_id,
-    :deal,
-    :params,
-    :requested_position,
-    :target_stage
-  )
+  Context = Data.define(:account, :actor, :correlation_id, :deal, :params, :requested_position, :target_stage)
+  MAX_LOCK_ATTEMPTS = 5
+  StageLockMismatch = Class.new(StandardError)
+
+  def self.with_contact_link_lock(account, contact_id)
+    ApplicationRecord.transaction do
+      conn = ActiveRecord::Base.connection
+      key = Digest::SHA256.digest("crm-contact-link:#{account.id}:#{contact_id}").unpack1('q>')
+      conn.execute("SELECT pg_advisory_xact_lock(#{conn.quote(key)})")
+      yield
+    end
+  end
+
+  def self.lock_stages!(account, *stage_ids)
+    ids = stage_ids.flatten.compact.uniq.sort
+    ids.empty? ? [] : account.crm_stages.where(id: ids).reorder(:id).lock.pluck(:id)
+  end
+
+  def self.with_locked_deal(account, deal, *extra_stage_ids, &)
+    attempts = 0
+    loop do
+      extra = extra_stage_ids.flat_map { |entry| entry.respond_to?(:call) ? entry.call : entry }.compact
+      return run_locked_deal_tx(account, deal, extra, &)
+    rescue StageLockMismatch
+      raise ActiveRecord::StaleObjectError.new(deal, 'lock') if (attempts += 1) >= MAX_LOCK_ATTEMPTS
+    end
+  end
+
+  def self.run_locked_deal_tx(account, deal, extra_stage_ids)
+    ApplicationRecord.transaction(requires_new: ActiveRecord::Base.connection.open_transactions.positive?) do
+      locked = lock_stages!(account, account.crm_deals.where(id: deal.id).pick(:stage_id) || deal.stage_id, *extra_stage_ids)
+      deal.lock!
+      raise StageLockMismatch unless locked.include?(deal.stage_id)
+
+      yield locked
+    end
+  end
 
   def initialize(context)
     @context = context
   end
 
   def perform(closing_reasons)
+    self.class.lock_stages!(account, deal.stage_id, target_stage.id)
     previous = previous_stage_state
     assign_stage!(closing_reasons)
     update_stage_visit!(previous[:stage_id])
@@ -28,13 +57,7 @@ class Crm::Deals::StageTransition
 
   delegate :account, :actor, :correlation_id, :deal, :params, :requested_position, :target_stage, to: :context
 
-  def previous_stage_state
-    {
-      stage_id: deal.stage_id,
-      pipeline_id: deal.pipeline_id,
-      closing_reasons: deal.closing_reasons
-    }
-  end
+  def previous_stage_state = { stage_id: deal.stage_id, pipeline_id: deal.pipeline_id, closing_reasons: deal.closing_reasons }
 
   def assign_stage!(closing_reasons)
     deal.assign_attributes(
@@ -51,24 +74,21 @@ class Crm::Deals::StageTransition
     deal.save!
   end
 
-  def update_stage_visit!(from_stage_id)
-    ::Crm::StageVisits::Tracker.transition!(
-      deal: deal,
-      from_stage_id: from_stage_id,
-      correlation_id: correlation_id
-    )
-  end
+  def update_stage_visit!(from_id) = ::Crm::StageVisits::Tracker.transition!(deal: deal, from_stage_id: from_id, correlation_id: correlation_id)
 
   def reposition_deal!(from_stage_id)
-    ::Crm::BoardPositioner.place!(
-      scope: account.crm_deals.kept.where(stage_id: target_stage.id),
-      record: deal,
-      target_position: requested_position
-    )
-    return if from_stage_id == target_stage.id
+    return place_in_target_stage! if from_stage_id == target_stage.id
 
-    ::Crm::BoardPositioner.normalize!(scope: account.crm_deals.kept.where(stage_id: from_stage_id))
+    [from_stage_id, target_stage.id].sort.each do |stage_id|
+      stage_id == from_stage_id ? normalize_source_stage!(from_stage_id) : place_in_target_stage!
+    end
   end
+
+  def place_in_target_stage!
+    ::Crm::BoardPositioner.place!(scope: account.crm_deals.kept.where(stage_id: target_stage.id), record: deal, target_position: requested_position)
+  end
+
+  def normalize_source_stage!(from_stage_id) = ::Crm::BoardPositioner.normalize!(scope: account.crm_deals.kept.where(stage_id: from_stage_id))
 
   def record_event!(previous)
     ::Crm::Events::Writer.record!(
@@ -100,24 +120,7 @@ class Crm::Deals::StageTransition
     }.compact
   end
 
-  def current_stage_state
-    {
-      stage_id: target_stage.id,
-      pipeline_id: target_stage.pipeline_id,
-      closing_reasons: deal.closing_reasons
-    }
-  end
-
-  def command_fingerprint
-    params.fetch(:command_fingerprint)
-  end
-
-  def clear_waiting_state
-    deal.assign_attributes(
-      waiting_until: nil,
-      waiting_reason: nil,
-      waiting_started_at: nil,
-      waiting_set_by: nil
-    )
-  end
+  def current_stage_state = { stage_id: target_stage.id, pipeline_id: target_stage.pipeline_id, closing_reasons: deal.closing_reasons }
+  def command_fingerprint = params.fetch(:command_fingerprint)
+  def clear_waiting_state = deal.assign_attributes(waiting_until: nil, waiting_reason: nil, waiting_started_at: nil, waiting_set_by: nil)
 end

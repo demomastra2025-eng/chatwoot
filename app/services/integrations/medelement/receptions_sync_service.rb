@@ -1,16 +1,16 @@
 # rubocop:disable Metrics/ClassLength
 class Integrations::Medelement::ReceptionsSyncService
   InvalidReceptionError = Class.new(StandardError)
-  # The reason is one of OUT_OF_SCOPE_REASONS, so that a dry run can say why a reception was refused.
   OutOfScopeReception = Class.new(StandardError) do
-    attr_reader :reason
+    attr_reader :reason, :allowed_cabinets, :appointment_updated_at
 
-    def initialize(message = nil, reason: nil)
+    def initialize(message = nil, reason: nil, allowed_cabinets: nil, appointment_updated_at: nil)
       super(message)
       @reason = reason
+      @allowed_cabinets = allowed_cabinets
+      @appointment_updated_at = appointment_updated_at
     end
   end
-  OutOfScope = Data.define(:reason)
   OUT_OF_SCOPE_REASONS = %i[specialist_not_mapped cabinet_unknown cabinet_mismatch].freeze
   IncompleteSnapshotError = Class.new(StandardError)
   MAX_RECEPTIONS_PER_REQUEST = 1000
@@ -18,7 +18,7 @@ class Integrations::Medelement::ReceptionsSyncService
   DETAIL_SYNCED_AT_KEY = 'medelement_detail_synced_at'.freeze
   DETAIL_RETRY_AT_KEY = 'medelement_detail_retry_at'.freeze
   AUDIT_METADATA_KEYS = [LIST_FINGERPRINT_KEY, DETAIL_SYNCED_AT_KEY, DETAIL_RETRY_AT_KEY,
-                         'provider_status_audit', 'medelement_source_created_at'].freeze
+                         'provider_status_audit', 'medelement_source_created_at', 'medelement_cabinet_code'].freeze
   DETAIL_STATE_KEY = '_MEDELEMENT_DETAIL_STATE'.freeze
   DETAIL_RETRY_INTERVAL = 15.minutes
   REALTIME_DAYS_BACK = 1
@@ -26,12 +26,38 @@ class Integrations::Medelement::ReceptionsSyncService
   WINDOW_MODES = %i[full realtime].freeze
   LIST_FINGERPRINT_FIELDS = %w[
     RECEPTION_CODE PATIENT_CODE STARTTIME ENDTIME ACTIVE REMOVED PAID NOTIFY MARKER_CODE
-    SPECIALIST_CODE COMPANY_CABINET_CODE specialistCode
+    SPECIALIST_CODE COMPANY_CABINET_CODE specialistCode VISIT_STATUS_NAME RECEPTION_STATUS STATUS
   ].freeze
   PROVIDER_BINDING_GRACE_PERIOD = Integrations::Medelement::SpecialistsSyncService::MISSING_GRACE_PERIOD
   PROVIDER_LAST_SEEN_AT_KEY = Integrations::Medelement::SpecialistsSyncService::LAST_SEEN_AT_KEY
   CONFLICT_PATIENT_REFRESH_WINDOW = 15.minutes
   MAX_CONFLICT_PATIENT_REFRESHES_PER_RUN = 20
+
+  def self.allowed_cabinets_map(account)
+    cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD
+    medelement_resources(account).each_with_object({}) do |resource, map|
+      attrs = resource.custom_attributes
+      next if stale_binding_time?(attrs[PROVIDER_LAST_SEEN_AT_KEY], cutoff)
+
+      map[attrs['medelement_specialist_code'].to_s] = mapped_cabinet_codes(resource).sort.join(',')
+    end
+  end
+
+  def self.medelement_resources(account)
+    account.scheduling_resources.available_for_scheduling.where("custom_attributes ->> 'medelement_specialist_code' IS NOT NULL")
+  end
+
+  def self.mapped_cabinet_codes(resource)
+    Array(resource.custom_attributes['medelement_cabinets']).filter_map { |cabinet| Integrations::Medelement::CabinetAttributes.code(cabinet) }.uniq
+  end
+
+  def self.specialist_code(row) = (row && (row['SPECIALIST_CODE'] || row['specialistCode'])).to_s
+
+  def self.stale_binding_time?(value, cutoff = Time.current - PROVIDER_BINDING_GRACE_PERIOD)
+    value.present? && Time.iso8601(value.to_s) < cutoff
+  rescue ArgumentError
+    true
+  end
 
   def initialize(account:, client:, configuration:, **options)
     @account = account
@@ -42,6 +68,7 @@ class Integrations::Medelement::ReceptionsSyncService
     @sync_run = options[:sync_run]
     @window_mode = options.fetch(:window_mode, :full).to_sym
     @authoritative_specialist_codes = options[:authoritative_specialist_codes]
+    @write_guard = options[:write_guard]
     raise ArgumentError, "Unsupported Medelement receptions window mode: #{@window_mode}" unless @window_mode.in?(WINDOW_MODES)
 
     @importer = Integrations::Medelement::AppointmentImporterService.new(
@@ -61,15 +88,22 @@ class Integrations::Medelement::ReceptionsSyncService
     finalize_sync_result(sync_result)
   end
 
-  # A reported delta code does not authorize absence reconciliation for any other reception. The single-reception detail has
-  # no cabinet (the list has), so a cabinet that the update list reported for the code can be passed in; it is used only for a
-  # reception that is new to OneLink.
+  # Apply only the reported reception. Use the list cabinet only for a reception new to OneLink.
   def import_reported_reception!(detail, entry_cabinet_code: nil, snapshot_version: nil)
-    import_delta_reception!(detail, entry_cabinet_code, snapshot_version)
+    external_ref = importer.external_ref_for(detail.fetch('RECEPTION_CODE').to_s)
+    appointment = account.scheduling_appointments.find_by(external_ref: external_ref)
+    snapshot_version ||= { exists: appointment.present?, updated_at: appointment&.updated_at }
+    if detail['REMOVED'].to_i == 1
+      return with_delta_reception_write { reconcile_reported_removal(appointment, snapshot_version: snapshot_version[:updated_at]) }
+    end
+
+    resource, cabinet_code = delta_scope!(detail, appointment, entry_cabinet_code)
+    reception = delta_reception(detail, cabinet_code)
+    @appointment_snapshot_versions = snapshot_version[:exists] ? { external_ref => snapshot_version[:updated_at] } : {}
+    apply_delta_reception!(reception, resource)
   end
 
-  # The status apply_reported_status! would give the appointment of this reception, from the importer's own status mapping
-  # and without saving anything. :absent when OneLink has no such appointment.
+  # Preview the importer's status without saving. Return :absent when OneLink has no appointment.
   def preview_reported_status(detail)
     appointment = reported_appointment(detail)
     return :absent unless appointment
@@ -91,57 +125,57 @@ class Integrations::Medelement::ReceptionsSyncService
     importer.apply_provider_status!(appointment, status_reception(detail), starts_at: reported_starts_at(detail), only_from: only_from)
   end
 
-  # Whether the specialist of the detail is one of OneLink's. Only worth reporting for an appointment OneLink already has:
-  # applying its status does not depend on it.
+  # Report specialist mapping separately from status updates for appointments OneLink already has.
   def specialist_mapped?(detail)
     @mapped_specialist_codes ||= medelement_resource_map.keys.to_set
-    @mapped_specialist_codes.include?(reported_specialist_code(detail))
+    @mapped_specialist_codes.include?(self.class.specialist_code(detail))
   end
 
   private
 
   attr_reader :account, :client, :configuration, :conflict_tracker, :importer, :appointment_snapshot_versions, :window_mode
 
-  def import_delta_reception!(detail, entry_cabinet_code, snapshot_version)
-    external_ref = importer.external_ref_for(detail.fetch('RECEPTION_CODE').to_s)
-    appointment = account.scheduling_appointments.find_by(external_ref: external_ref)
-    snapshot_version ||= { exists: appointment.present?, updated_at: appointment&.updated_at }
-    if detail['REMOVED'].to_i == 1
-      return with_reception_write { reconcile_reported_removal(appointment, snapshot_version: snapshot_version[:updated_at]) }
+  def apply_delta_reception!(reception, resource)
+    attempts = 0
+    loop do
+      prefetched = prefetch_delta_patients(reception, force_fetch: attempts.positive?)
+      return with_delta_reception_write do
+        contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')], prefetched: prefetched, forbid_http: true)
+        sync_reception(reception, resource, contacts)
+      end
+    rescue Integrations::Medelement::ContactResolverService::PrefetchMissError
+      raise if (attempts += 1) >= 2
     end
-
-    resource, cabinet_code = delta_scope!(detail, appointment, entry_cabinet_code)
-    reception = delta_reception(detail, cabinet_code)
-    @appointment_snapshot_versions = snapshot_version[:exists] ? { external_ref => snapshot_version[:updated_at] } : {}
-    contacts = synced_contacts([reception.merge(DETAIL_STATE_KEY => 'fetched')])
-    with_reception_write { sync_reception(reception, resource, contacts) }
   end
 
-  def with_reception_write(&)
-    Integrations::Medelement::ReceptionWriteLock.with_account(account_id: account.id, &)
+  def with_delta_reception_write(&)
+    return with_reception_write(&) unless @write_guard
+
+    @write_guard.synchronize { with_reception_write(&) }
   end
+
+  def prefetch_delta_patients(reception, force_fetch: false)
+    return {} unless configuration.sync_patients? && (code = reception['PATIENT_CODE'].to_s.presence)
+
+    build_patients_sync_service.prefetch_patient_bundle(code, force_fetch: force_fetch || conflict_refresh_patient_codes([reception]).include?(code))
+  end
+
+  def with_reception_write(&) = Integrations::Medelement::ReceptionWriteLock.with_account(account_id: account.id, &)
 
   def reconcile_reported_removal(appointment, snapshot_version: appointment&.updated_at)
     return :absent unless appointment
 
-    Integrations::Medelement::MissingAppointmentReconciler.new(
-      appointment: appointment, snapshot_version: snapshot_version, provider_removal_confirmed: true
-    ).perform
+    Integrations::Medelement::MissingAppointmentReconciler
+      .new(appointment: appointment, snapshot_version: snapshot_version, provider_removal_confirmed: true).perform
   end
 
-  # The resource of the specialist and the cabinet the reception is imported with. The cabinet of a reception never changes
-  # once it is created, so a reception that OneLink already has keeps its stored cabinet, also when MedElement now gives it to
-  # another specialist: nil here, and the cabinet is neither looked up, compared nor guessed.
+  # An existing reception keeps its stored cabinet even when the specialist changes.
   def delta_scope!(detail, appointment, entry_cabinet_code)
-    resource = medelement_resource_map[reported_specialist_code(detail)]
-    raise OutOfScopeReception.new('Medelement delta specialist is not mapped', reason: :specialist_not_mapped) unless resource
+    resource = medelement_resource_map[self.class.specialist_code(detail)]
+    raise_out_of_scope!('Medelement delta specialist is not mapped', :specialist_not_mapped, 'unmapped', appointment&.updated_at) unless resource
     return [resource, nil] if appointment
 
     [resource, new_reception_cabinet_code!(detail, resource, entry_cabinet_code)]
-  end
-
-  def reported_specialist_code(detail)
-    (detail['SPECIALIST_CODE'] || detail['specialistCode']).to_s
   end
 
   def reported_appointment(detail)
@@ -149,9 +183,7 @@ class Integrations::Medelement::ReceptionsSyncService
   end
 
   # What the importer reads to give a status: the detail alone, and marked as such so that what it does not say stays.
-  def status_reception(detail)
-    detail.merge(Integrations::Medelement::AppointmentImporterService::DETAIL_ONLY_KEY => true)
-  end
+  def status_reception(detail) = detail.merge(Integrations::Medelement::AppointmentImporterService::DETAIL_ONLY_KEY => true)
 
   def reported_starts_at(detail)
     parse_time(detail['STARTTIME'])
@@ -159,28 +191,35 @@ class Integrations::Medelement::ReceptionsSyncService
     nil
   end
 
-  # A reception that is new to OneLink needs a cabinet, and the v2 single-reception detail carries none. A cabinet that is
-  # reported (by the detail, else by the update list) must be one of the specialist cabinets. Without one, the only cabinet of
-  # the specialist is used; a specialist with several cabinets leaves the reception out of scope.
+  # Explicit detail/entry cabinets must match the specialist; missing cabinet uses sole cabinet or nil (backfilled on full sweep).
   def new_reception_cabinet_code!(detail, resource, entry_cabinet_code)
-    mapped = mapped_cabinet_codes(resource)
-    reported = detail['COMPANY_CABINET_CODE'].to_s.presence || entry_cabinet_code.to_s.presence
-    return reported_cabinet_code!(reported, mapped) if reported
-    return mapped.first if mapped.one?
+    mapped = self.class.mapped_cabinet_codes(resource)
+    detail_cabinet = detail['COMPANY_CABINET_CODE'].to_s.presence
+    return reported_cabinet_code!(detail_cabinet, mapped) if detail_cabinet
 
-    raise OutOfScopeReception.new('Medelement delta cabinet is unknown', reason: :cabinet_unknown)
+    entry_cabinets = Array(entry_cabinet_code).filter_map { |code| code.to_s.presence }.uniq
+    return resolve_entry_cabinets!(entry_cabinets, mapped) if entry_cabinets.any?
+    return mapped.first if mapped.one?
+    return nil if mapped.many?
+
+    raise_out_of_scope!('Medelement delta cabinet is unknown', :cabinet_unknown, mapped.sort.join(','))
+  end
+
+  def resolve_entry_cabinets!(entry_cabinets, mapped)
+    return reported_cabinet_code!(entry_cabinets.first, mapped) if entry_cabinets.one?
+
+    reason = (entry_cabinets - mapped).any? ? :cabinet_mismatch : :cabinet_unknown
+    raise_out_of_scope!('Medelement delta cabinet is ambiguous', reason, mapped.sort.join(','))
   end
 
   def reported_cabinet_code!(reported, mapped)
     return reported if mapped.include?(reported)
 
-    raise OutOfScopeReception.new('Medelement delta cabinet is not mapped', reason: :cabinet_mismatch)
+    raise_out_of_scope!('Medelement delta cabinet is not mapped', :cabinet_mismatch, mapped.sort.join(','))
   end
 
-  def mapped_cabinet_codes(resource)
-    Array(resource.custom_attributes['medelement_cabinets']).filter_map do |cabinet|
-      Integrations::Medelement::CabinetAttributes.code(cabinet)&.to_s
-    end.uniq
+  def raise_out_of_scope!(message, reason, allowed_cabinets, appointment_updated_at = nil)
+    raise OutOfScopeReception.new(message, reason: reason, allowed_cabinets: allowed_cabinets, appointment_updated_at: appointment_updated_at)
   end
 
   # cabinet_code nil: the appointment keeps its stored cabinet, whatever cabinet the detail names.
@@ -241,15 +280,14 @@ class Integrations::Medelement::ReceptionsSyncService
     @detail_budget_remaining -= 1
 
     reception_code = reception['RECEPTION_CODE'].to_s
+    Integrations::Medelement::DbConnection.release_idle!
     detail = client.get_reception(reception_code: reception_code, version: :v2)
     validate_reception_detail!(detail, reception)
 
     enriched_reception(reception, detail, fingerprint)
   end
 
-  def deferred_reception(reception, fingerprint)
-    reception.merge(DETAIL_STATE_KEY => 'deferred', '_MEDELEMENT_LIST_FINGERPRINT' => fingerprint)
-  end
+  def deferred_reception(reception, fingerprint) = reception.merge(DETAIL_STATE_KEY => 'deferred', '_MEDELEMENT_LIST_FINGERPRINT' => fingerprint)
 
   def enriched_reception(reception, detail, fingerprint)
     reception.merge(detail).merge(
@@ -265,9 +303,7 @@ class Integrations::Medelement::ReceptionsSyncService
     account.scheduling_appointments.where(external_ref: external_refs).index_by(&:external_ref)
   end
 
-  def appointments_by_external_ref_cache
-    @appointments_by_external_ref || {}
-  end
+  def appointments_by_external_ref_cache = @appointments_by_external_ref || {}
 
   def detail_priority(reception)
     return 4 if reception['REMOVED'].to_i == 1
@@ -310,9 +346,7 @@ class Integrations::Medelement::ReceptionsSyncService
     Digest::SHA256.hexdigest(payload.sort.to_h.to_json)
   end
 
-  def detail_budget_remaining
-    @detail_budget_remaining.to_i
-  end
+  def detail_budget_remaining = @detail_budget_remaining.to_i
 
   def validate_reception_detail!(detail, listed_reception)
     valid = detail.is_a?(Hash) &&
@@ -330,11 +364,10 @@ class Integrations::Medelement::ReceptionsSyncService
     raise IncompleteSnapshotError, "Medelement reception detail scope is invalid for account=#{account.id}: #{e.message}"
   end
 
-  def detail_patient_code(detail)
-    (detail['PROFILE_CODE'] || detail['PATIENT_CODE']).to_s
-  end
+  def detail_patient_code(detail) = (detail['PROFILE_CODE'] || detail['PATIENT_CODE']).to_s
 
   def fetch_receptions_for_pair(specialist_code:, company_cabinet_code:, from:, to:)
+    Integrations::Medelement::DbConnection.release_idle!
     receptions = client.get_receptions(
       company_cabinet_code: company_cabinet_code,
       specialist_code: specialist_code,
@@ -374,14 +407,7 @@ class Integrations::Medelement::ReceptionsSyncService
       .select(:appointment_id)
   end
 
-  def medelement_resources
-    account.scheduling_resources.available_for_scheduling
-           .where("custom_attributes ->> 'medelement_specialist_code' IS NOT NULL")
-  end
-
-  def parse_time(value)
-    ActiveSupport::TimeZone[configuration.time_zone].parse(value.to_s)
-  end
+  def parse_time(value) = ActiveSupport::TimeZone[configuration.time_zone].parse(value.to_s)
 
   def range_end
     @range_end ||= begin
@@ -458,9 +484,10 @@ class Integrations::Medelement::ReceptionsSyncService
 
     Integrations::Medelement::DeltaMissAudit.new(hook: @hook).record_change!(
       reception_code: reception['RECEPTION_CODE'].to_s,
-      change_marker: Integrations::Medelement::ReceptionChangeMarker.call(reception),
+      change_marker: Integrations::Medelement::ReceptionChangeMarker.call(reception, time_zone: configuration.time_zone),
       kind: appointment.previous_changes.key?('id') ? 'created' : 'changed',
-      changed_fields: changed_fields, full_sweep_run: @sync_run
+      changed_fields: changed_fields, full_sweep_run: @sync_run,
+      provider_updated_at: Integrations::Medelement::ReceptionChangeMarker.provider_updated_at(reception, time_zone: configuration.time_zone)
     )
     Integrations::Medelement::ScheduleChangeTracker.new(hook: @hook).mark_reception!(reception)
   rescue ActiveRecord::ActiveRecordError => e
@@ -488,8 +515,8 @@ class Integrations::Medelement::ReceptionsSyncService
   end
 
   def medelement_resource_map
-    medelement_resources.each_with_object({}) do |resource, result|
-      if stale_provider_binding?(resource)
+    self.class.medelement_resources(account).each_with_object({}) do |resource, result|
+      if self.class.stale_binding_time?(resource.custom_attributes[PROVIDER_LAST_SEEN_AT_KEY])
         skip_stale_provider_bindings!(resource)
         next
       end
@@ -523,16 +550,6 @@ class Integrations::Medelement::ReceptionsSyncService
         'COMPANY_CABINET_CODE' => reception['COMPANY_CABINET_CODE'].presence || company_cabinet_code
       )
     end
-  end
-
-  def stale_provider_binding?(resource)
-    value = resource.custom_attributes[PROVIDER_LAST_SEEN_AT_KEY].to_s
-    return false if value.blank?
-
-    last_seen_at = Time.iso8601(value)
-    last_seen_at < Time.current - PROVIDER_BINDING_GRACE_PERIOD
-  rescue ArgumentError
-    true
   end
 
   def skip_stale_provider_bindings!(resource)
@@ -569,9 +586,7 @@ class Integrations::Medelement::ReceptionsSyncService
     }
   end
 
-  def skipped_pair_count
-    @skipped_pair_count.to_i
-  end
+  def skipped_pair_count = @skipped_pair_count.to_i
 
   def split_fetch_receptions_for_pair(specialist_code:, company_cabinet_code:, from:, to:)
     midpoint = from + ((to - from) / 2)
@@ -667,9 +682,7 @@ class Integrations::Medelement::ReceptionsSyncService
     end
   end
 
-  def external_ref_for(reception)
-    importer.external_ref_for(reception['RECEPTION_CODE'].to_s)
-  end
+  def external_ref_for(reception) = importer.external_ref_for(reception['RECEPTION_CODE'].to_s)
 
   def import_context_for(reception)
     starts_at = parse_time(reception['STARTTIME'])
@@ -736,9 +749,7 @@ class Integrations::Medelement::ReceptionsSyncService
     )
   end
 
-  def reception_entity_key(reception)
-    reception['RECEPTION_CODE'].presence || [reception['specialistCode'], reception['STARTTIME']].join(':')
-  end
+  def reception_entity_key(reception) = reception['RECEPTION_CODE'].presence || [reception['specialistCode'], reception['STARTTIME']].join(':')
 
   def reception_time_epoch(value)
     parse_time(value)&.to_i
@@ -788,16 +799,16 @@ class Integrations::Medelement::ReceptionsSyncService
     )
   end
 
-  def synced_contacts(snapshot)
+  def synced_contacts(snapshot, prefetched: {}, forbid_http: false)
     return {} unless configuration.sync_patients?
 
     patients_sync = build_patients_sync_service
-    fetched_codes = reception_patient_codes(snapshot)
     force_refresh_codes = conflict_refresh_patient_codes(snapshot)
-    codes = (fetched_codes + force_refresh_codes).uniq
+    codes = (reception_patient_codes(snapshot) + force_refresh_codes).uniq
     return {} if codes.empty?
 
-    options = force_refresh_codes.any? ? { force_refresh_codes: force_refresh_codes } : {}
+    options = { force_refresh_codes: force_refresh_codes.presence, prefetched_patients: prefetched[:patients].presence,
+                prefetched_indexed_patients: prefetched[:indexed_patients].presence, forbid_http: (true if forbid_http) }.compact
     patients_sync.sync_patient_codes(codes, **options)
   end
 
@@ -814,9 +825,7 @@ class Integrations::Medelement::ReceptionsSyncService
     end.first(MAX_CONFLICT_PATIENT_REFRESHES_PER_RUN)
   end
 
-  def active_snapshot_patient_codes(snapshot)
-    snapshot.filter_map { |item| item['PATIENT_CODE'].to_s.presence if item['REMOVED'].to_i != 1 }.uniq
-  end
+  def active_snapshot_patient_codes(snapshot) = snapshot.filter_map { |item| item['PATIENT_CODE'].to_s.presence if item['REMOVED'].to_i != 1 }.uniq
 
   def open_phone_conflict_patient_codes(codes)
     digest_to_code = codes.index_by { |code| Integrations::Medelement::ErrorSanitizer.digest(code) }

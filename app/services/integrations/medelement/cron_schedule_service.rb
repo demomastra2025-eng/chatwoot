@@ -13,10 +13,9 @@ class Integrations::Medelement::CronScheduleService
 
     Sidekiq::Cron::Job.destroy(LEGACY_DISPATCH_JOB_NAME)
 
-    hook_ids = Integrations::Hook.where(app_id: 'medelement').pluck(:id)
-    Integrations::Hook.where(app_id: 'medelement').find_each do |hook|
-      new(hook: hook).sync!
-    end
+    hooks = Integrations::Hook.where(app_id: 'medelement')
+    hook_ids = hooks.pluck(:id)
+    hooks.find_each { |hook| new(hook: hook).sync! }
 
     destroy_stale_jobs!(hook_ids)
   end
@@ -26,9 +25,7 @@ class Integrations::Medelement::CronScheduleService
   # backoff changes it, has the flag off. DISABLE_MEDELEMENT_CRON_SYNC=true is the explicit opt-out for a process that
   # must not touch the schedules (config/initializers/sidekiq.rb still calls sync_all! only in the poller process).
   def self.cron_enabled?
-    return false if Rails.env.test?
-
-    !ActiveModel::Type::Boolean.new.cast(ENV.fetch('DISABLE_MEDELEMENT_CRON_SYNC', false))
+    !Rails.env.test? && !ActiveModel::Type::Boolean.new.cast(ENV.fetch('DISABLE_MEDELEMENT_CRON_SYNC', false))
   end
 
   def self.destroy_stale_jobs!(hook_ids)
@@ -43,17 +40,9 @@ class Integrations::Medelement::CronScheduleService
     # rubocop:enable Rails/FindEach
   end
 
-  def self.extract_hook_id(job_name)
-    job_name.delete_prefix("#{JOB_NAME_PREFIX}_").to_i
-  end
-
-  def self.job_name_for(hook_id)
-    "#{JOB_NAME_PREFIX}_#{hook_id}"
-  end
-
-  def self.medelement_job_name?(job_name)
-    job_name.to_s.start_with?("#{JOB_NAME_PREFIX}_")
-  end
+  def self.extract_hook_id(job_name) = job_name.delete_prefix("#{JOB_NAME_PREFIX}_").to_i
+  def self.job_name_for(hook_id) = "#{JOB_NAME_PREFIX}_#{hook_id}"
+  def self.medelement_job_name?(job_name) = job_name.to_s.start_with?("#{JOB_NAME_PREFIX}_")
 
   def initialize(hook:)
     @hook = hook
@@ -63,9 +52,7 @@ class Integrations::Medelement::CronScheduleService
   def destroy!
     return true unless self.class.cron_enabled?
 
-    job_names.each { |name| Sidekiq::Cron::Job.destroy(name) }
-    Sidekiq::Cron::Job.destroy(legacy_job_name)
-    Sidekiq::Cron::Job.destroy(job_name('contacts'))
+    with_hook_lock { destroy_jobs! }
   end
 
   def jobs
@@ -74,13 +61,8 @@ class Integrations::Medelement::CronScheduleService
     job_names.filter_map { |name| Sidekiq::Cron::Job.find(name) }
   end
 
-  def last_enqueue_at
-    jobs.filter_map(&:last_enqueue_time).max
-  end
-
-  def last_enqueue_at_display
-    format_time(last_enqueue_at)
-  end
+  def last_enqueue_at = jobs.filter_map(&:last_enqueue_time).max
+  def last_enqueue_at_display = format_time(last_enqueue_at)
 
   def next_sync_at
     return unless hook.enabled?
@@ -90,21 +72,20 @@ class Integrations::Medelement::CronScheduleService
     nil
   end
 
-  def next_sync_at_display
-    format_time(next_sync_at)
-  end
+  def next_sync_at_display = format_time(next_sync_at)
 
   def sync!
     return true unless self.class.cron_enabled?
+    return apply_sync! unless persisted_hook?
 
-    Sidekiq::Cron::Job.destroy(legacy_job_name)
-    Sidekiq::Cron::Job.destroy(job_name('contacts'))
-    unless delta_enabled?
-      Sidekiq::Cron::Job.destroy(job_name('receptions_delta'))
-      Sidekiq::Cron::Job.destroy(job_name('receptions_delta_night'))
+    with_hook_lock do
+      current = Integrations::Hook.lock('FOR NO KEY UPDATE').find_by(id: hook.id, account_id: hook.account_id)
+      next destroy_jobs! unless current
+
+      @hook = current
+      @configuration = Integrations::Medelement::Configuration.new(hook: current)
+      apply_sync!
     end
-    Sidekiq::Cron::Job.destroy(job_name('receptions_delta_night')) if delta_enabled? && !night_delta_schedule?
-    schedules.map { |schedule| Sidekiq::Cron::Job.create(job_attributes(schedule)) }.all?
   end
 
   def schedule_payload
@@ -127,11 +108,24 @@ class Integrations::Medelement::CronScheduleService
 
   attr_reader :configuration, :hook
 
-  def format_time(time)
-    return nil unless time
-
-    time.in_time_zone(configuration.time_zone).strftime('%Y-%m-%d %H:%M %Z')
+  def apply_sync!
+    stale = [legacy_job_name, job_name('contacts')]
+    stale << job_name('receptions_delta') unless delta_enabled?
+    stale << job_name('receptions_delta_night') if !delta_enabled? || configuration.receptions_delta_night_cron_expression.blank?
+    stale.each { |name| Sidekiq::Cron::Job.destroy(name) }
+    schedules.map { |schedule| Sidekiq::Cron::Job.create(job_attributes(schedule)) }.all?
   end
+
+  def destroy_jobs! = (job_names + [legacy_job_name, job_name('contacts')]).uniq.each { |name| Sidekiq::Cron::Job.destroy(name) }
+  def persisted_hook? = hook.is_a?(Integrations::Hook) && !hook.new_record? && hook.method(:persisted?).owner == ActiveRecord::Persistence
+
+  def with_hook_lock(&)
+    return yield unless hook.account_id.present? && hook.id.present?
+
+    Integrations::Medelement::HookRuntimeLock.with_lock(account_id: hook.account_id, hook_id: hook.id, &)
+  end
+
+  def format_time(time) = time&.in_time_zone(configuration.time_zone)&.strftime('%Y-%m-%d %H:%M %Z')
 
   def schedules
     result = [
@@ -147,20 +141,10 @@ class Integrations::Medelement::CronScheduleService
     result
   end
 
-  def delta_enabled?
-    configuration.incremental_receptions_enabled? && configuration.sync_receptions?
-  end
-
-  def night_delta_schedule?
-    configuration.receptions_delta_night_cron_expression.present?
-  end
-
-  def delta_schedule_key?(key)
-    %w[receptions_delta receptions_delta_night].include?(key)
-  end
+  def delta_enabled? = configuration.incremental_receptions_enabled? && configuration.sync_receptions?
 
   def job_attributes(schedule)
-    delta = delta_schedule_key?(schedule.fetch(:key))
+    delta = %w[receptions_delta receptions_delta_night].include?(schedule.fetch(:key))
     {
       name: job_name(schedule.fetch(:key)),
       klass: delta ? 'Integrations::Medelement::ReceptionsDeltaJob' : 'Integrations::Medelement::ScheduledSyncJob',
@@ -180,15 +164,7 @@ class Integrations::Medelement::CronScheduleService
     ).uniq
   end
 
-  def job_name(key)
-    "#{self.class.job_name_for(hook.id)}_#{key}"
-  end
-
-  def legacy_job_name
-    self.class.job_name_for(hook.id)
-  end
-
-  def next_time(cron)
-    Fugit.do_parse_cronish(cron)&.next_time&.to_t
-  end
+  def job_name(key) = "#{legacy_job_name}_#{key}"
+  def legacy_job_name = self.class.job_name_for(hook.id)
+  def next_time(cron) = Fugit.do_parse_cronish(cron)&.next_time&.to_t
 end

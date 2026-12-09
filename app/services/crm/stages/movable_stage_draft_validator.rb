@@ -5,7 +5,7 @@ class Crm::Stages::MovableStageDraftValidator
   end
 
   def validate!
-    current_ids = movable_stages_scope.lock.pluck(:id)
+    current_ids = movable_stages_scope.reorder(:id).lock.pluck(:id)
     deleted_ids = normalize_ids(Array(attributes[:deleted_stage_ids]))
     submitted_ids = normalize_ids(submitted_stage_values)
     ensure_unique_valid_ids!(deleted_ids, submitted_ids)

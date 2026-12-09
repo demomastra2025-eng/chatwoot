@@ -17,6 +17,8 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   retry_on Integrations::Medelement::ReceptionsSyncService::IncompleteSnapshotError, wait: 5.minutes, attempts: 3
   retry_on Integrations::Medelement::ServicesSyncService::IncompleteSnapshotError, wait: 5.minutes, attempts: 3
   retry_on Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError, wait: 5.minutes, attempts: 3
+  retry_on ActiveRecord::ConnectionNotEstablished, wait: 15.seconds, attempts: 3
+  retry_on ActiveRecord::Deadlocked, wait: 5.seconds, attempts: 3
   discard_on ActiveRecord::RecordNotFound
 
   def perform(hook_id, sync_run_id = nil, scheduled_phases = nil)
@@ -46,11 +48,13 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
   end
 
   def handle_sync_error(hook, sync_run, error)
-    return if sync_run_terminal?(sync_run)
-    return sync_run&.retry!(error) if retry_will_be_enqueued?(error)
+    Integrations::Medelement::DbConnection.with_retry do
+      next if sync_run_terminal?(sync_run)
+      next sync_run&.retry!(error) if retry_will_be_enqueued?(error)
 
-    sync_run&.fail!(error) unless sync_run&.failed?
-    enqueue_pending_sync(hook, sync_run) if hook && sync_run
+      sync_run&.fail!(error) unless sync_run&.failed?
+      enqueue_pending_sync(hook, sync_run) if hook && sync_run
+    end
   end
 
   def reroute_legacy_queue(hook_id, sync_run_id, scheduled_phases)
@@ -184,8 +188,7 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
 
   def own_sync_run?(active_run) = active_run.worker_state['job_id'].present? && active_run.worker_state['job_id'] == job_id
 
-  def retryable_error?(error) = retry_error_classes.any? { |error_class| error.is_a?(error_class) }
-  def retry_will_be_enqueued?(error) = retryable_error?(error) && current_retry_execution(error) < retry_attempts_for(error)
+  def retry_will_be_enqueued?(error) = retry_error_class(error).present? && current_retry_execution(error) < retry_attempts_for(error)
 
   def current_retry_execution(error)
     return executions unless exception_executions
@@ -201,7 +204,9 @@ class Integrations::Medelement::SyncJob < MutexApplicationJob
       ActiveJob::EnqueueError, Integrations::Medelement::Client::ApiError,
       Integrations::Medelement::ReceptionsSyncService::IncompleteSnapshotError,
       Integrations::Medelement::ServicesSyncService::IncompleteSnapshotError,
-      Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError
+      Integrations::Medelement::SpecialistsSnapshotService::IncompleteSnapshotError,
+      ActiveRecord::ConnectionNotEstablished,
+      ActiveRecord::Deadlocked
     ]
   end
 

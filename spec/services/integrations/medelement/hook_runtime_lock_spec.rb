@@ -48,4 +48,42 @@ RSpec.describe Integrations::Medelement::HookRuntimeLock do
       thread.kill if thread.alive?
     end
   end
+
+  it 'blocks concurrent direct hook UPDATE until with_hook finishes and observes committed updates (QA R4 M1)' do
+    account = create(:account)
+    account.enable_features!('scheduling')
+    hook = create(:integrations_hook, :medelement, account: account)
+    entered = Queue.new
+    release_first = Queue.new
+    update_finished = Queue.new
+
+    first = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        described_class.with_hook(account_id: account.id, hook_id: hook.id) do |_locked_hook|
+          entered << :locked
+          release_first.pop
+        end
+      end
+    end
+    expect(Timeout.timeout(2) { entered.pop }).to eq(:locked)
+
+    second = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Integrations::Hook.find(hook.id).update!(status: 'disabled')
+        update_finished << :updated
+      end
+    end
+
+    expect { Timeout.timeout(0.25) { update_finished.pop } }.to raise_error(Timeout::Error)
+    release_first << true
+    expect(Timeout.timeout(2) { update_finished.pop }).to eq(:updated)
+    [first, second].each(&:join)
+    expect(hook.reload.status).to eq('disabled')
+  ensure
+    release_first&.push(true) if first&.alive?
+    [first, second].compact.each do |thread|
+      thread.join(2)
+      thread.kill if thread.alive?
+    end
+  end
 end

@@ -11,7 +11,8 @@ class Api::V1::Accounts::Integrations::HooksController < Api::V1::Accounts::Base
   end
 
   def update
-    @hook.update!(normalized_params.slice(:status, :settings, :access_token))
+    attrs = ->(hook) { normalized_params(hook).slice(:status, :settings, :access_token) }
+    @hook = @hook.medelement? ? Integrations::Medelement::HookRuntimeLock.update_hook!(@hook, &attrs) : @hook.tap { |h| h.update!(attrs.call(h)) }
   end
 
   def process_event
@@ -141,33 +142,24 @@ class Api::V1::Accounts::Integrations::HooksController < Api::V1::Accounts::Base
 
   private
 
-  def fetch_hook
-    @hook = Current.account.hooks.find(params[:id])
-  end
+  def fetch_hook = @hook = Current.account.hooks.find(params[:id])
+  def check_authorization = authorize(:hook)
+  def permitted_params = params.require(:hook).permit(:app_id, :inbox_id, :status, :access_token, settings: {}, secret_settings: {})
 
-  def check_authorization
-    authorize(:hook)
-  end
-
-  def permitted_params
-    params.require(:hook).permit(:app_id, :inbox_id, :status, :access_token, settings: {}, secret_settings: {})
-  end
-
-  def normalized_params
-    params = permitted_params.to_h
-    secret_settings = compact_secret_settings(params.delete('secret_settings'))
-
-    if secret_settings.present?
-      existing_secret_settings = @hook&.secret_settings || {}
-      params['access_token'] = existing_secret_settings.merge(secret_settings).to_json
+  def normalized_params(hook = @hook)
+    attrs = permitted_params.to_h
+    merge_medelement_params!(attrs, hook)
+    if [true, false, 'true', 'false'].include?(attrs['status'])
+      attrs['status'] = ActiveModel::Type::Boolean.new.cast(attrs['status']) ? 'enabled' : 'disabled'
     end
+    attrs.delete('access_token') if attrs['access_token'].blank?
+    attrs
+  end
 
-    if [true, false, 'true', 'false'].include?(params['status'])
-      params['status'] = ActiveModel::Type::Boolean.new.cast(params['status']) ? 'enabled' : 'disabled'
-    end
-
-    params.delete('access_token') if params['access_token'].blank?
-    params
+  def merge_medelement_params!(attrs, hook)
+    secrets = compact_secret_settings(attrs.delete('secret_settings'))
+    attrs['access_token'] = (hook&.secret_settings || {}).merge(secrets).to_json if secrets.present?
+    attrs['settings'] = (hook.settings || {}).merge(attrs['settings']) if hook&.medelement? && attrs['settings'].is_a?(Hash)
   end
 
   def compact_secret_settings(secret_settings)

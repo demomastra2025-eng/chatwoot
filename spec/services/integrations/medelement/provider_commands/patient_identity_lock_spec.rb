@@ -68,4 +68,39 @@ RSpec.describe Integrations::Medelement::ProviderCommands::PatientIdentityLock d
       end
     end
   end
+
+  describe 'aborted outer PostgreSQL transaction (QA R2 H1)' do
+    self.use_transactional_tests = false
+
+    it 'discards the failed connection so the session-level advisory lock never leaks into the pool' do
+      lock = described_class.new(account_id: 91, iin: '940720300129')
+      lock_key = lock.send(:lock_key)
+      pid_before = nil
+
+      expect do
+        ActiveRecord::Base.transaction do
+          lock.synchronize do
+            pid_before = ActiveRecord::Base.connection.select_value('SELECT pg_backend_pid()').to_i
+            ActiveRecord::Base.connection.execute("SET LOCAL statement_timeout = '50ms'")
+            ActiveRecord::Base.connection.execute('SELECT pg_sleep(0.25)')
+          end
+        end
+      end.to raise_error(ActiveRecord::QueryCanceled)
+
+      pid_after = ActiveRecord::Base.connection_pool.with_connection { |c| c.select_value('SELECT pg_backend_pid()').to_i }
+      expect(pid_after).not_to eq(pid_before)
+
+      acquired_in_second_thread = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do |conn|
+          got = conn.select_value("SELECT pg_try_advisory_lock(#{conn.quote(lock_key)})")
+          conn.execute("SELECT pg_advisory_unlock(#{conn.quote(lock_key)})") if got
+          got
+        end
+      end.value
+
+      expect(acquired_in_second_thread).to be(true)
+    ensure
+      ActiveRecord::Base.connection_pool.release_connection
+    end
+  end
 end

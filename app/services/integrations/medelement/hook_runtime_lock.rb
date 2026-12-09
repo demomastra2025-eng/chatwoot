@@ -2,11 +2,20 @@ require 'digest'
 
 class Integrations::Medelement::HookRuntimeLock
   class << self
-    def with_hook(account_id:, hook_id:)
+    def update_hook!(hook, attrs = nil)
+      with_hook(account_id: hook.account_id, hook_id: hook.id) { |locked| locked.tap { |h| h.update!(block_given? ? yield(h) : attrs) } }
+    end
+
+    def with_lock(account_id:, hook_id:)
       Integrations::Hook.transaction(requires_new: true) do
         acquire!(account_id: account_id, hook_id: hook_id)
-        hook = Integrations::Hook.find_by!(id: hook_id, account_id: account_id)
-        yield hook
+        yield
+      end
+    end
+
+    def with_hook(account_id:, hook_id:)
+      with_lock(account_id: account_id, hook_id: hook_id) do
+        yield Integrations::Hook.lock('FOR NO KEY UPDATE').find_by!(id: hook_id, account_id: account_id)
       end
     end
 

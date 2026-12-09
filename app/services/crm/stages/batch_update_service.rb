@@ -8,7 +8,8 @@ class Crm::Stages::BatchUpdateService
   end
 
   def perform
-    pipeline.with_lock do
+    pipeline.with_lock('FOR NO KEY UPDATE') do
+      lock_pipeline_stages!
       validate_movable_stage_draft!
       validate_client_ids!
       validate_default_selection!(stage_rows)
@@ -128,21 +129,17 @@ class Crm::Stages::BatchUpdateService
     raise_stage_error!('INVALID_STAGE_DRAFT', 'Choose at most one active open stage as the default.')
   end
 
-  def validate_movable_stage_draft!
-    Crm::Stages::MovableStageDraftValidator.new(pipeline: pipeline, attributes: attributes).validate!
-  end
+  def validate_movable_stage_draft! = Crm::Stages::MovableStageDraftValidator.new(pipeline: pipeline, attributes: attributes).validate!
 
   def validate_client_ids!
     rows = stage_rows.select { |row| row.key?(:client_id) }
-    ids = rows.map { |row| row[:client_id] }
-    valid = rows.all? do |row|
-      row[:id].blank? && row[:client_id].is_a?(String) &&
-        row[:client_id].match?(/\A[a-zA-Z][a-zA-Z0-9_-]{0,127}\z/)
-    end
-    return if valid && ids.uniq.length == ids.length
+    ids = rows.pluck(:client_id)
+    return if rows.all? { |row| valid_client_id_row?(row) } && ids.uniq.length == ids.length
 
     raise_stage_error!('INVALID_STAGE_DRAFT', 'New stages require unique client IDs beginning with a letter.')
   end
+
+  def valid_client_id_row?(row) = row[:id].blank? && row[:client_id].is_a?(String) && row[:client_id].match?(/\A[a-zA-Z][a-zA-Z0-9_-]{0,127}\z/)
 
   def validate_terminal_stage_draft!
     rows = terminal_stage_rows
@@ -153,18 +150,13 @@ class Crm::Stages::BatchUpdateService
     raise_stage_error!('INVALID_STAGE_DRAFT', 'The terminal-stage draft must include each terminal stage in this pipeline exactly once.')
   end
 
-  def clear_existing_default!
-    pipeline.stages.where(outcome: 'open', default: true).find_each { |stage| stage.update!(default: false) }
-  end
+  def clear_existing_default! = pipeline.stages.where(outcome: 'open', default: true).find_each { |stage| stage.update!(default: false) }
 
   def ensure_complete_stage_order!(ordered_stage_ids)
     expected_stage_ids = movable_stages_scope.pluck(:id)
     return if ordered_stage_ids.length == expected_stage_ids.length && ordered_stage_ids.sort == expected_stage_ids.sort
 
-    raise_stage_error!(
-      'INVALID_STAGE_ORDER',
-      'Stage order must contain every movable stage in this pipeline exactly once.'
-    )
+    raise_stage_error!('INVALID_STAGE_ORDER', 'Stage order must contain every movable stage in this pipeline exactly once.')
   end
 
   def persist_stage_order!(ordered_stage_ids)
@@ -192,6 +184,8 @@ class Crm::Stages::BatchUpdateService
 
     replacement.update!(default: true)
   end
+
+  def lock_pipeline_stages! = pipeline.stages.reorder(:id).lock.load
 
   def movable_stages_scope
     pipeline.stages.where(outcome: 'open').where.not(code: Crm::Stage::TECHNICAL_STAGE_CODES)

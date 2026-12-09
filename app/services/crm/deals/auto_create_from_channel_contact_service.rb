@@ -4,54 +4,55 @@ class Crm::Deals::AutoCreateFromChannelContactService
   pattr_initialize [:contact_inbox!, { conversation: nil, message: nil }]
 
   def perform
-    return [] unless account.feature_enabled?('crm_deals')
-    return [] if contact.blank? || contact.account_id != account.id
-    return [] if conversation && (conversation.account_id != account.id || conversation.contact_id != contact.id)
-    return [] if message.present? && (!message.incoming? || message.private? || message.account_id != account.id || message.conversation_id != conversation&.id)
+    return [] unless eligible_context?
 
-    contact.with_lock do
-      auto_create_pipelines.filter_map do |pipeline|
-        create_deal_for_pipeline(pipeline)
-      end
+    Crm::Deals::StageTransition.with_contact_link_lock(account, contact.id) do
+      next [] if (pipelines = auto_create_pipelines.to_a).empty?
+
+      Crm::Bootstrap::AccountService.new(account: account).perform
+      stages = pipelines.index_with { |pipeline| default_stage_for(pipeline) }
+      Crm::Deals::StageTransition.lock_stages!(account, stages.values.compact.map(&:id))
+      pipelines.filter_map { |pipeline| create_deal_for_pipeline(pipeline, stages[pipeline]) }
     end
   end
 
   private
 
-  def account
-    @account ||= contact_inbox.inbox.account
+  def eligible_context?
+    account.feature_enabled?('crm_deals') && contact.present? && contact.account_id == account.id &&
+      valid_conversation? && valid_message?
   end
 
-  def contact
-    @contact ||= contact_inbox.contact
+  def valid_conversation? = !conversation || (conversation.account_id == account.id && conversation.contact_id == contact.id)
+  def account = (@account ||= contact_inbox.inbox.account)
+
+  def valid_message?
+    message.blank? || (message.incoming? && !message.private? && message.account_id == account.id && message.conversation_id == conversation&.id)
   end
+
+  def contact = (@contact ||= contact_inbox.contact)
 
   def auto_create_pipelines
-    return [lead_form_pipeline] if lead_form_pipeline.present?
-
-    account.crm_pipelines.active.where(auto_create_deal_on_channel_contact: true).ordered
+    lead_form_pipeline ? [lead_form_pipeline] : account.crm_pipelines.active.where(auto_create_deal_on_channel_contact: true).ordered
   end
 
   def lead_form
     return @lead_form if defined?(@lead_form)
 
-    lead_form_id = message&.additional_attributes&.dig('lead_form_id') ||
-                   conversation&.additional_attributes&.dig('lead_form_id')
-    @lead_form = lead_form_id.present? ? account.lead_forms.find_by(id: lead_form_id) : nil
+    id = [message, conversation].compact.filter_map { |r| r.additional_attributes&.dig('lead_form_id') }.first
+    @lead_form = id.present? ? account.lead_forms.find_by(id: id) : nil
   end
 
   def lead_form_pipeline
-    return @lead_form_pipeline if defined?(@lead_form_pipeline)
-
-    pipeline = lead_form&.target_pipeline
-    @lead_form_pipeline = pipeline&.active? ? pipeline : nil
+    @lead_form_pipeline = lead_form&.target_pipeline.then { |pl| pl if pl&.active? } unless defined?(@lead_form_pipeline)
+    @lead_form_pipeline
   end
 
-  def create_deal_for_pipeline(pipeline)
+  def create_deal_for_pipeline(pipeline, stage = default_stage_for(pipeline))
     return if processed_event?(pipeline)
 
     ApplicationRecord.transaction(requires_new: true) do
-      deal = create_when_no_active_deal(pipeline)
+      deal = create_when_no_active_deal(pipeline, stage)
       record_processed_event!(pipeline)
       deal
     end
@@ -67,14 +68,12 @@ class Crm::Deals::AutoCreateFromChannelContactService
     nil
   end
 
-  def create_when_no_active_deal(pipeline)
-    return if existing_deal_for_pipeline?(pipeline)
-    return if superseded_message?(pipeline)
+  def create_when_no_active_deal(pipeline, stage)
+    return if existing_deal_for_pipeline?(pipeline) || superseded_message?(pipeline) || stage.blank?
 
-    stage = default_stage_for(pipeline)
-    return if stage.blank?
-
-    ::Crm::Deals::UpsertService.new(account: account, params: deal_params(pipeline: pipeline, stage: stage), actor: nil).perform
+    ::Crm::Deals::UpsertService.new(
+      account: account, params: deal_params(pipeline: pipeline, stage: stage), actor: nil, defaults_bootstrapped: true
+    ).perform
   end
 
   def processed_event?(pipeline)
@@ -100,20 +99,15 @@ class Crm::Deals::AutoCreateFromChannelContactService
   end
 
   def existing_deal_for_pipeline?(pipeline)
-    account.crm_deals
-           .kept
-           .where(closed_at: nil)
-           .joins(:deal_contacts, :stage)
-           .where(pipeline_id: pipeline.id)
+    account.crm_deals.kept.where(closed_at: nil, pipeline_id: pipeline.id).joins(:deal_contacts, :stage)
            .exists?(crm_deal_contacts: { contact_id: contact.id, primary: true }, crm_stages: { outcome: 'open' })
   end
 
   def superseded_message?(pipeline)
     return false if message.blank?
 
-    account.crm_deals.joins(:deal_contacts).where(pipeline_id: pipeline.id)
-           .where(crm_deal_contacts: { contact_id: contact.id, primary: true })
-           .where('crm_deals.closed_at >= :event_at OR crm_deals.archived_at >= :event_at', event_at: message.created_at).exists?
+    account.crm_deals.joins(:deal_contacts).where(pipeline_id: pipeline.id, crm_deal_contacts: { contact_id: contact.id, primary: true })
+           .exists?(['crm_deals.closed_at >= :event_at OR crm_deals.archived_at >= :event_at', { event_at: message.created_at }])
   end
 
   def default_stage_for(pipeline)
@@ -127,21 +121,11 @@ class Crm::Deals::AutoCreateFromChannelContactService
   end
 
   def deal_params(pipeline:, stage:)
-    params = {
-      pipeline_id: pipeline.id,
-      stage_id: stage.id,
-      contact_ids: [contact.id],
-      primary_contact_id: contact.id,
-      title: deal_title,
-      idempotency_key: idempotency_key_for(pipeline)
-    }
-    params[:originating_conversation_id] = conversation.id if conversation.present?
-    params
+    { pipeline_id: pipeline.id, stage_id: stage.id, contact_ids: [contact.id], primary_contact_id: contact.id,
+      title: deal_title, idempotency_key: idempotency_key_for(pipeline), originating_conversation_id: conversation&.id }.compact
   end
 
-  def deal_title
-    contact.name.presence || contact.email.presence || contact.phone_number.presence || "Contact ##{contact.id}"
-  end
+  def deal_title = contact.name.presence || contact.email.presence || contact.phone_number.presence || "Contact ##{contact.id}"
 
   def idempotency_key_for(pipeline)
     return "#{AUTO_IDEMPOTENCY_KEY_PREFIX}:pipeline:#{pipeline.id}:message:#{message.id}" if message.present?

@@ -16,11 +16,11 @@ class Crm::BoardPositioner
   end
 
   def normalize!
-    persist_positions!(ordered_scope.to_a)
+    persist_positions!(ordered_records)
   end
 
   def place!
-    records = ordered_scope.to_a.reject { |item| item.id == record.id }
+    records = ordered_records.reject { |item| item.id == record.id }
     records.insert(normalized_index(records.length), record)
     persist_positions!(records)
   end
@@ -33,11 +33,11 @@ class Crm::BoardPositioner
     requested_position = target_position.to_i
     return length if requested_position <= 0
 
-    [[requested_position - 1, 0].max, length].min
+    (requested_position - 1).clamp(0, length)
   end
 
-  def ordered_scope
-    scope.lock.reorder(position: :asc, id: :asc)
+  def ordered_records
+    scope.reorder(id: :asc).lock('FOR NO KEY UPDATE').to_a.sort_by { |item| [item.position.nil? ? 1 : 0, item.position.to_i, item.id] }
   end
 
   def persist_positions!(records)
@@ -45,7 +45,7 @@ class Crm::BoardPositioner
       next_position = index + 1
       next if item.position == next_position
 
-      item.update_columns(position: next_position)
+      item.update_columns(position: next_position) # rubocop:disable Rails/SkipsModelValidations
       item.position = next_position
     end
   end

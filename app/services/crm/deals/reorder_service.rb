@@ -7,7 +7,7 @@ class Crm::Deals::ReorderService < Crm::BaseWriteService
   def perform
     target_position = resolve_integer(:position, current: deal.position)
     fingerprint = command_fingerprint(target_position)
-    saved_deal, changed = ApplicationRecord.transaction { persist_reorder!(target_position, fingerprint) }
+    saved_deal, changed = Crm::Deals::StageTransition.with_locked_deal(account, deal) { persist_reorder!(target_position, fingerprint) }
 
     dispatch_crm_deal_realtime_event!(Events::Types::CRM_DEAL_UPDATED, saved_deal, meta: { event_type: 'deal_updated' }) if changed
     saved_deal
@@ -22,7 +22,6 @@ class Crm::Deals::ReorderService < Crm::BaseWriteService
   end
 
   def persist_reorder!(target_position, fingerprint)
-    deal.lock!
     return [deal.reload, false] if replayed_command?(fingerprint)
 
     assert_lock_version!

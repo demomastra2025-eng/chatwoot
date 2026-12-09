@@ -68,6 +68,56 @@ RSpec.describe Integrations::Medelement::DeltaMissAudit do
     expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
   end
 
+  %w[retry out_of_scope].each do |service_marker|
+    it "keeps the successful observation visible after #{service_marker} (M1)", :aggregate_failures do
+      backoff = Integrations::Medelement::SyncCursor.create!(
+        hook: hook, name: described_class::BACKOFF_CURSOR_NAME, current_interval_seconds: 1800
+      )
+      seen = Integrations::Medelement::DeltaSeenReception
+      seen.create!(hook: hook, reception_code: 'reception-1', change_marker: 'marker-1', processed_at: 2.minutes.ago)
+      seen.record!(hook: hook, reception_code: 'reception-1', change_marker: "#{service_marker}:{}")
+
+      audit.record_change!(reception_code: 'reception-1', change_marker: 'marker-1', kind: 'changed',
+                           changed_fields: ['status'], provider_updated_at: 3.minutes.ago)
+      expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook)).to be_empty
+
+      travel 3.minutes do
+        complete_delta_poll!
+        expect(audit.resolve_candidates!(poll_completed_at: Time.current)).to eq(0)
+      end
+      expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
+      expect(backoff.reload.current_interval_seconds).to eq(1800)
+
+      audit.record_change!(reception_code: 'reception-1', change_marker: 'marker-2', kind: 'changed',
+                           changed_fields: ['status'], provider_updated_at: 1.minute.ago)
+      expect(Integrations::Medelement::DeltaMissCandidate.find_by!(hook: hook).change_marker).to eq('marker-2')
+
+      seen.record!(hook: hook, reception_code: 'reception-1', change_marker: 'marker-2')
+      audit.record_change!(reception_code: 'reception-1', change_marker: 'marker-1', kind: 'changed', changed_fields: ['status'])
+      expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook).pluck(:change_marker)).to match_array(%w[marker-1 marker-2])
+    end
+  end
+
+  it 'reconciles an unchanged sweep interval with a healthy cursor and a candidate still in grace (M2)' do
+    record_change
+    backoff = Integrations::Medelement::SyncCursor.create!(
+      hook: hook, name: described_class::BACKOFF_CURSOR_NAME, current_interval_seconds: 900
+    )
+    cron = Integrations::Medelement::CronScheduleService
+    schedule_service = instance_double(cron)
+    allow(cron).to receive(:cron_enabled?).and_return(true)
+    allow(cron).to receive(:new).with(hook: hook).and_return(schedule_service)
+    stale_job = instance_double(Sidekiq::Cron::Job, cron: '*/2 * * * *')
+    allow(Sidekiq::Cron::Job).to receive(:find).with("#{cron.job_name_for(hook.id)}_realtime").and_return(stale_job)
+    allow(schedule_service).to receive(:sync!).and_raise(RedisClient::ReadTimeoutError, 'timeout')
+
+    audit.record_full_sweep_result!
+
+    expect(schedule_service).to have_received(:sync!).once
+    expect(backoff.reload.current_interval_seconds).to eq(900)
+    expect(Integrations::Medelement::DeltaMiss.where(hook: hook)).to be_empty
+  end
+
   it 'does not create a candidate when the delta feature is off' do
     hook.update!(settings: hook.settings.merge('incremental_receptions_enabled' => false))
     record_change
@@ -240,5 +290,25 @@ RSpec.describe Integrations::Medelement::DeltaMissAudit do
       )
       expect(backoff.current_interval_seconds).to eq(120)
     end
+  end
+
+  it 'closes candidate A with 0 misses when delta saw A after detection and later saw B (QA R3 M3)' do
+    audit.record_change!(reception_code: 'rx-m3', change_marker: 'marker-a', kind: 'changed', changed_fields: ['status'])
+    expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-m3').count).to eq(1)
+
+    travel 5.seconds do
+      Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: 'rx-m3', change_marker: 'marker-a')
+    end
+    travel 20.seconds do
+      Integrations::Medelement::DeltaSeenReception.record!(hook: hook, reception_code: 'rx-m3', change_marker: 'marker-b')
+    end
+
+    travel 3.minutes do
+      complete_delta_poll!
+      expect(audit.resolve_candidates!(poll_completed_at: Time.current)).to eq(0)
+    end
+
+    expect(Integrations::Medelement::DeltaMiss.where(hook: hook, reception_code: 'rx-m3')).to be_empty
+    expect(Integrations::Medelement::DeltaMissCandidate.where(hook: hook, reception_code: 'rx-m3')).to be_empty
   end
 end
