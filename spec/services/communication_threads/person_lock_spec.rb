@@ -12,14 +12,28 @@ RSpec.describe CommunicationThreads::PersonLock do
   let(:api_inbox) { create(:channel_api, account: account).inbox }
   let(:projection_lock_id) { Digest::SHA256.digest("communication-thread:#{account.id}:#{contact.id}").unpack1('q>') }
 
-  def send_message(echo_id, **destination)
+  def sender_service(echo_id, **destination)
     CommunicationThreads::MessageCreateService.new(
       contact: contact,
       current_user: agent,
       params: ActionController::Parameters.new(channel_key: "inbox:#{api_inbox.id}", content: 'Hello', echo_id: echo_id, **destination),
       accessible_inboxes: account.inboxes,
       accessible_conversations: account.conversations
-    ).perform
+    )
+  end
+
+  def send_message(echo_id, **destination)
+    sender_service(echo_id, **destination).perform
+  end
+
+  def send_with_legacy_lock(conversation, echo_id)
+    # 20ccc50b6e checks for a replay under the legacy key before calling the builder.
+    Conversation.transaction do
+      Conversation.connection.execute("SELECT pg_advisory_xact_lock(#{projection_lock_id})")
+      replay = sender_service(echo_id).send(:message_for_echo_id)
+      yield replay if block_given?
+      replay || Messages::MessageBuilder.new(agent, conversation, { content: 'Legacy message', echo_id: echo_id }).perform
+    end
   end
 
   def capture_sql(&)
@@ -51,14 +65,26 @@ RSpec.describe CommunicationThreads::PersonLock do
   end
 
   def start_sender(echo_id, **destination)
+    start_request { send_message(echo_id, **destination) }
+  end
+
+  def start_request
     ready = Queue.new
     sender = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do |connection|
         ready << connection.raw_connection.backend_pid
-        send_message(echo_id, **destination)
+        yield
+      ensure
+        connection.execute('SELECT pg_stat_force_next_flush()')
       end
     end
     [sender, ready.pop(timeout: 5)]
+  end
+
+  def pg_deadlocks
+    connection = Conversation.connection
+    connection.execute('SELECT pg_stat_clear_snapshot()')
+    connection.select_value('SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()').to_i
   end
 
   def wait_until_blocked(connection, sender_pid)
@@ -106,6 +132,49 @@ RSpec.describe CommunicationThreads::PersonLock do
     expect(CommunicationThread.where(contact: contact).count).to eq(1)
   ensure
     second&.join(8)
+  end
+
+  context 'with the previous release still serving requests' do
+    let!(:conversation) { create(:conversation, account: account, contact: contact, inbox: api_inbox) }
+    let(:echo_id) { 'mixed-release-echo' }
+
+    it 'replays the legacy message when the legacy request checks first', :aggregate_failures do
+      agent
+      deadlocks_before = pg_deadlocks
+      current_sender = nil
+      legacy_message = send_with_legacy_lock(conversation, echo_id) do |replay|
+        expect(replay).to be_nil
+        current_sender, pid = start_sender(echo_id)
+        wait_until_blocked(Conversation.connection, pid)
+      end
+
+      expect(Timeout.timeout(8) { current_sender.value }.id).to eq(legacy_message.id)
+      expect(conversation.messages.outgoing.pluck(:id)).to eq([legacy_message.id])
+      expect(pg_deadlocks - deadlocks_before).to eq(0)
+    ensure
+      current_sender&.join(8)
+    end
+
+    it 'makes the legacy request wait to check until the current message commits', :aggregate_failures do
+      agent
+      deadlocks_before = pg_deadlocks
+      legacy_sender = nil
+      service = sender_service(echo_id)
+      allow(service).to receive(:message_for_echo_id).and_wrap_original do |lookup|
+        expect(lookup.call).to be_nil
+        legacy_sender, pid = start_request { send_with_legacy_lock(conversation, echo_id) }
+        wait_until_blocked(Conversation.connection, pid)
+        nil
+      end
+
+      current_message = service.perform
+
+      expect(Timeout.timeout(8) { legacy_sender.value }.id).to eq(current_message.id)
+      expect(conversation.messages.outgoing.pluck(:id)).to eq([current_message.id])
+      expect(pg_deadlocks - deadlocks_before).to eq(0)
+    ensure
+      legacy_sender&.join(8)
+    end
   end
 
   it 'locks accessible conversations by id before the projection and Captain thread locks', :aggregate_failures do

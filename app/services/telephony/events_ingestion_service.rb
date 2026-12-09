@@ -2130,10 +2130,9 @@ class Telephony::EventsIngestionService
       data['data']['to_number'] = call_session.to_number
     end
     reconcile_wazo_cdr_missed_siblings!(call_session) if call_session.answered_at.present?
-    if (communication_thread_id = communication_thread_id_for(call_session)).present?
-      data['data']['communication_thread_id'] = communication_thread_id
-      data['data']['communicationThreadId'] = communication_thread_id
-    end
+    threading_enabled = message.account.feature_enabled?('communication_threads')
+    thread_id = message.conversation&.communication_thread&.display_id if threading_enabled
+    data['data'].merge!(voice_thread_attributes(thread_id)) if thread_id.present?
     data['data']['provider'] ||= call_session.provider
     data['data']['inbox_id'] ||= call_session.inbox_id
     existing_ai_voice = data['data']['ai_voice'].is_a?(Hash) ? data['data']['ai_voice'] : {}
@@ -2177,6 +2176,7 @@ class Telephony::EventsIngestionService
     message.assign_conversation_to_responding_agent if message.outgoing? && message.sender.is_a?(User)
     remove_native_sip_group_duplicate_messages!(call_session, message)
     mark_linked_runtime_duplicate_message!(call_session, message)
+    repair_voice_thread_after_commit!(message.id) if threading_enabled && thread_id.blank?
     message
   end
 
@@ -2606,11 +2606,36 @@ class Telephony::EventsIngestionService
     call_session.direction == 'outbound' ? :outgoing : :incoming
   end
 
-  def communication_thread_id_for(call_session)
-    conversation = call_session.conversation
-    return unless conversation&.account&.feature_enabled?('communication_threads')
+  def voice_thread_attributes(thread_id)
+    { 'communication_thread_id' => thread_id, 'communicationThreadId' => thread_id }
+  end
 
-    (conversation.communication_thread || conversation.refresh_communication_thread!)&.display_id
+  def repair_voice_thread_after_commit!(message_id)
+    ActiveRecord.after_all_transactions_commit { Message.uncached { repair_voice_thread!(message_id) } }
+  end
+
+  def repair_voice_thread!(message_id)
+    message = Message.voice_calls.find(message_id)
+    conversation = Conversation.find(message.conversation_id)
+    return unless conversation.account&.feature_enabled?('communication_threads')
+
+    thread = conversation.communication_thread || conversation.refresh_communication_thread!
+    update_voice_thread_attributes!(message, thread) if thread
+  rescue ActiveRecord::RecordNotFound
+    nil
+  rescue StandardError => e
+    Rails.logger.warn("TELEPHONY_VOICE_THREAD_REPAIR_ERROR message_id=#{message_id} error=#{e.class.name}: #{e.message}")
+  end
+
+  def update_voice_thread_attributes!(message, thread)
+    message.with_lock do
+      next unless message.voice_call? && message.conversation&.communication_thread == thread
+
+      attrs = normalized_content_attributes(message)
+      attrs['data'] ||= {}
+      attrs['data'].merge!(voice_thread_attributes(thread.display_id))
+      message.update!(content_attributes: attrs) if message.content_attributes != attrs
+    end
   end
 
   def voice_message_sender(call_session, conversation)

@@ -356,7 +356,8 @@ RSpec.describe Telephony::MissedCallCallbackTracker do
 
       ActiveRecord::Base.transaction do
         Telephony::CallSession.transaction(requires_new: true) do
-          expect(described_class.sync_for_call_session!(session)).to eq(:missed_marked)
+          expect(described_class.sync_for_call_session!(session)).to eq(:deferred)
+          expect(described_class.waiting_for_callback?(call.reload)).to be(false)
         end
         expect(statements.grep(/pg_advisory_xact_lock/)).to be_empty
         inside_intake = [chat.reload.status, call.reload.status]
