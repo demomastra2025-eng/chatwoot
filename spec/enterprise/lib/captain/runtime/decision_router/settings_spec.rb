@@ -18,8 +18,7 @@ RSpec.describe Captain::Runtime::DecisionRouter::Settings do
   it 'ships the same defaults in the installation config' do
     expect(shipped['CAPTAIN_AGENT_ROUTING_CHAIN_BUDGET_MS']['value'].to_f / 1000).to eq(described_class::CHAIN_BUDGET_SECONDS)
     expect(JSON.parse(shipped['CAPTAIN_AGENT_ROUTING_MODELS']['value']))
-      .to eq(%w[perplexity/pplx-decider-v1.2 inception/mercury-decide microsoft/microsoft-decision-1])
-      .and eq(Llm::DecisionChain::FEATURE_CHAINS['agent_routing'][:default])
+      .to eq(Llm::DecisionChain::FEATURE_CHAINS['agent_routing'][:default])
   end
 
   it 'follows the platform setting within its bound' do

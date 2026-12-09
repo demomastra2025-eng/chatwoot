@@ -6,6 +6,10 @@ class Instagram::BaseSendService < Base::SendOnChannelService
   delegate :additional_attributes, to: :contact
 
   def perform_reply
+    if quick_replies.present? && !Conversations::MessageWindowService.new(conversation).within_24_hour_window?
+      return Messages::StatusUpdateService.new(message, 'failed', 'Instagram quick replies require an open 24-hour messaging window').perform
+    end
+
     send_attachments if message.attachments.present?
     send_content if message.content.present?
   rescue StandardError => e
@@ -34,7 +38,29 @@ class Instagram::BaseSendService < Base::SendOnChannelService
       }
     }
 
-    merge_human_agent_tag(params)
+    return merge_human_agent_tag(params) if quick_replies.empty?
+
+    params[:message][:quick_replies] = quick_replies
+    params
+  end
+
+  def quick_replies
+    return [] unless message.input_select? && message.content.present?
+
+    @quick_replies ||= Array(message.items).filter_map { |item| quick_reply(item) }.first(13)
+  end
+
+  def quick_reply(item)
+    title = item['title'] if item.is_a?(Hash)
+    return unless title.is_a?(String) && title.present?
+
+    { content_type: 'text', title: title, payload: title }
+  end
+
+  def message_request_options(payload, query)
+    return { body: payload, query: query } if payload.dig(:message, :quick_replies).blank?
+
+    { body: payload.to_json, headers: { 'Content-Type' => 'application/json' }, query: query }
   end
 
   def attachment_message_params(attachment)

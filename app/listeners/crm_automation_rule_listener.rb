@@ -47,7 +47,7 @@ class CrmAutomationRuleListener < BaseListener
   private
 
   def process_crm_event(event, event_name, entity_kind)
-    return if performed_by_automation?(event)
+    return if performed_by_automation?(event) && event_name != 'deal_stage_changed'
 
     record, account = extract_record_and_account(event, entity_kind)
     return unless record.present? && account.present?
@@ -80,7 +80,8 @@ class CrmAutomationRuleListener < BaseListener
       entity_kind: entity_kind,
       options: {
         changed_attributes: event.data[:changed_attributes],
-        source_snapshot: event.data[:automation_matching_snapshot]
+        source_snapshot: event.data[:automation_matching_snapshot],
+        stage_notifications_only: performed_by_automation?(event)
       }
     ).perform
   end

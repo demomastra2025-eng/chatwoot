@@ -92,6 +92,15 @@ RSpec.describe Captain::PatientIntent do
       ].each { |text| expect(described_class.human_request?(text)).to be(true), text }
     end
 
+    it 'distinguishes a mention of management or an administrator from a request for them' do
+      ['Согласую с руководством', 'Вакансия администратора', 'Администратор клиники сказал прийти'].each do |text|
+        expect(described_class.human_request?(text)).to be(false), text
+      end
+      ['Администратор!', 'Мне нужен админ', 'Соедините с руководством', 'Админге қосыңыз'].each do |text|
+        expect(described_class.human_request?(text)).to be(true), text
+      end
+    end
+
     it 'sees a legal or regulatory escalation in Russian and Kazakh' do
       [
         'Подам в Минздрав', 'Обратимся в суд', 'Напишу в прокуратуру', 'Передам дело юристу', 'Нужен адвокат',

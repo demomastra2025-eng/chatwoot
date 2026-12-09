@@ -188,6 +188,7 @@ module AccountSettingsSchema
             'assistant': { 'type': %w[boolean null] },
             'copilot': { 'type': %w[boolean null] },
             'label_suggestion': { 'type': %w[boolean null] },
+            'opt_out_handled_by_agent': { 'type': %w[boolean null] },
             'audio_transcription': { 'type': %w[boolean null] },
             'help_center_search': { 'type': %w[boolean null] },
             'text_improvement': { 'type': %w[boolean null] }

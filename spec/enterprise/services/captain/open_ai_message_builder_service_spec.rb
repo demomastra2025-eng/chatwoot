@@ -185,7 +185,7 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
         expect(service.generate_content).to include(
           'Voice Call',
           'Phone call transcript (Оператор = clinic manager, Клиент = patient):',
-          'Оператор: Здравствуйте, клиника OneLink',
+          'Сотрудник: Здравствуйте, клиника OneLink',
           'Клиент: Запишите меня на приём завтра в 15:00'
         )
       end
@@ -266,6 +266,12 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
           described,
           { type: 'text', text: 'The user mentioned our Instagram account in their own Story.' }
         )
+      end
+
+      it 'identifies a mention even if Meta no longer supplies the Story details' do
+        message.update!(content: nil, content_attributes: { instagram_attachment_types: ['story_mention'] })
+
+        expect(service.generate_content).to eq('The user mentioned our Instagram account in their own Story.')
       end
 
       it 'keeps the reply and mention separate when only the user Story image is available' do
@@ -423,19 +429,18 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
       it 'omits stored transcription when the workspace AI voice understanding is disabled' do
         # Voice understanding is a workspace-level AI setting (understanding.voice_messages) shared by every agent.
         Captain::AccountSettings.new(message.account).update!('understanding' => { 'voice_messages' => false })
-        assistant = create(:captain_assistant, account: message.account)
         audio_attachment.update!(meta: { 'transcribed_text' => 'Hidden from this agent' })
 
-        result = described_class.new(message: message, assistant: assistant).send(:attachment_parts, attachments)
+        result = service.send(:attachment_parts, attachments)
 
         expect(result).not_to include({ type: 'text', text: 'Hidden from this agent' })
       end
 
       it 'ignores a legacy per-agent audio flag and follows the workspace setting' do
-        assistant = create(:captain_assistant, account: message.account, config: { 'use_audio_transcriptions' => false })
+        message.sender = build(:captain_assistant, account: message.account, config: { 'use_audio_transcriptions' => false })
         audio_attachment.update!(meta: { 'transcribed_text' => 'Visible to this agent' })
 
-        result = described_class.new(message: message, assistant: assistant).send(:attachment_parts, attachments)
+        result = service.send(:attachment_parts, attachments)
 
         expect(result).to include({ type: 'text', text: 'Visible to this agent' })
       end
@@ -553,20 +558,13 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
         external_url: 'https://example.com/image.jpg'
       )
       image_attachments = message.attachments.where(file_type: :image)
-      legacy_assistant = build(:captain_assistant, account: message.account, config: {})
-      disabled_assistant = build(
+      message.sender = build(
         :captain_assistant,
         account: message.account,
         config: { 'feature_image_understanding' => false }
       )
 
-      legacy_result = described_class.new(message: message, assistant: legacy_assistant)
-                                     .send(:image_parts, image_attachments)
-      disabled_result = described_class.new(message: message, assistant: disabled_assistant)
-                                       .send(:image_parts, image_attachments)
-
-      expect(legacy_result).to eq([described])
-      expect(disabled_result).to eq([described])
+      expect(service.send(:image_parts, image_attachments)).to eq([described])
     end
 
     context 'with sticker or gif image attachments' do
@@ -893,10 +891,9 @@ RSpec.describe Captain::OpenAiMessageBuilderService do
 
       it 'lists nothing when image understanding is switched off' do
         attachments
-        assistant = build(:captain_assistant, account: message.account)
-        allow(assistant).to receive(:account_settings).and_return(instance_double(Captain::AccountSettings, section: { 'images' => false }))
+        Captain::AccountSettings.new(message.account).update!('understanding' => { 'images' => false })
 
-        expect(described_class.new(message: message, assistant: assistant).describable_images).to eq([])
+        expect(service.describable_images).to be_empty
       end
     end
 

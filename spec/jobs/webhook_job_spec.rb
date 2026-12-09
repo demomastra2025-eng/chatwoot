@@ -116,6 +116,17 @@ RSpec.describe WebhookJob do
       end
     end
 
+    it 'does not sign CRM automation using a webhook from another account or fall back to unsigned delivery' do
+      other_webhook = create(:webhook, account: create(:account), url: url, subscriptions: ['message_created'])
+      payload = { event: 'automation_event.deal_stage_changed', account: { id: account.id } }
+      allow(Webhooks::Trigger).to receive(:execute)
+
+      described_class.perform_now(url, payload, :crm_automation_webhook, webhook_id: other_webhook.id)
+      described_class.perform_now(url, payload, :crm_automation_webhook)
+
+      expect(Webhooks::Trigger).not_to have_received(:execute)
+    end
+
     it 'defaults webhook_type to :account_webhook on exhaustion when positional webhook_type is omitted with kwargs' do
       retryable_error = Webhooks::Trigger::RetryableError.new(status: 503, message: '503 Service Unavailable')
       expect(Webhooks::Trigger).to receive(:execute).with(

@@ -83,6 +83,7 @@ class AutomationRule < ApplicationRecord
   ].freeze
   DEAL_ACTION_ATTRIBUTES = %w[
     send_webhook_event
+    send_rating_survey
     change_deal_stage
     assign_deal_owner
     assign_deal_team
@@ -889,6 +890,8 @@ class AutomationRule < ApplicationRecord
   # rubocop:disable Metrics/CyclomaticComplexity, Metrics/MethodLength
   def crm_action_params_supported?(action_name, action_params)
     case action_name
+    when 'send_rating_survey'
+      event_name == 'deal_stage_changed' && AutomationRules::DealRatingSurveyService.valid_params?(action_params)
     when 'change_deal_stage'
       normalized_action_param(action_params).present?
     when 'assign_deal_owner', 'assign_task_assignee'

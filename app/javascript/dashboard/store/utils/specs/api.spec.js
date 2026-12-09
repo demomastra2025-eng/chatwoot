@@ -1,9 +1,13 @@
 import Cookies from 'js-cookie';
+import { emitter } from 'shared/helpers/mitt';
+import { CHATWOOT_SET_USER } from 'dashboard/constants/appEvents';
 import { releaseWebphoneWithoutWaiting } from 'dashboard/api/channel/voice/webphoneLogoutRelease';
 import {
+  AuthCookiePersistenceError,
   clearCookiesOnLogoutTo,
   getLoadingStatus,
   parseAPIErrorResponse,
+  setAuthCredentials,
   setLoadingStatus,
   throwErrorMessage,
   parseLinearAPIErrorResponse,
@@ -12,6 +16,81 @@ import {
 vi.mock('dashboard/api/channel/voice/webphoneLogoutRelease', () => ({
   releaseWebphoneWithoutWaiting: vi.fn(),
 }));
+
+describe('#setAuthCredentials', () => {
+  const cookie = 'cw_d_session_info';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
+    Cookies.remove(cookie);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Cookies.remove(cookie);
+    vi.useRealTimers();
+  });
+
+  const loginResponse = expiry => ({
+    headers: {
+      expiry: Math.floor(Date.now() / 1000) + expiry,
+      'access-token': 'test-token',
+    },
+    data: { data: { id: 1 } },
+  });
+
+  it.each([
+    [-3600, 1],
+    [3600, 1],
+    [172800, 2],
+  ])(
+    'persists a cookie with expiry offset %s seconds for %s days',
+    (expiry, days) => {
+      const set = vi.spyOn(Cookies, 'set');
+      const response = loginResponse(expiry);
+
+      setAuthCredentials(response);
+
+      expect(set).toHaveBeenCalledWith(
+        cookie,
+        JSON.stringify(response.headers),
+        {
+          expires: days,
+          sameSite: 'Lax',
+        }
+      );
+      expect(Cookies.get(cookie)).toBe(JSON.stringify(response.headers));
+    }
+  );
+
+  it.each([undefined, '{"access-token":"old-token"}'])(
+    'rejects a failed write without authenticating from a missing or stale cookie',
+    existingCookie => {
+      vi.spyOn(Cookies, 'set').mockImplementation(() => undefined);
+      vi.spyOn(Cookies, 'get').mockReturnValue(existingCookie);
+      const emit = vi.spyOn(emitter, 'emit');
+
+      expect(() => setAuthCredentials(loginResponse(3600))).toThrow(
+        AuthCookiePersistenceError
+      );
+      expect(emit).not.toHaveBeenCalledWith(
+        CHATWOOT_SET_USER,
+        expect.anything()
+      );
+    }
+  );
+
+  it('surfaces the same login error when writing the cookie throws', () => {
+    vi.spyOn(Cookies, 'set').mockImplementation(() => {
+      throw new DOMException('Cookie access denied', 'SecurityError');
+    });
+
+    expect(() => setAuthCredentials(loginResponse(3600))).toThrow(
+      AuthCookiePersistenceError
+    );
+  });
+});
 
 describe('#clearCookiesOnLogoutTo', () => {
   afterEach(() => {

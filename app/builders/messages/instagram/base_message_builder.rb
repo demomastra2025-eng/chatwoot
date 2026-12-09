@@ -178,6 +178,8 @@ class Messages::Instagram::BaseMessageBuilder < Messages::Messenger::MessageBuil
 
   def message_content_attributes
     attributes = { in_reply_to_external_id: message_reply_attributes }
+    attachment_types = attachments.pluck(:type) & %w[story_mention share ig_post]
+    attributes[:instagram_attachment_types] = attachment_types if attachment_types.present?
     meta_referral = Meta::AdReferralNormalizer.from_messenger_payload(@messaging, provider: 'instagram')
     attributes[:meta_referral] = meta_referral if meta_referral.present?
     attributes

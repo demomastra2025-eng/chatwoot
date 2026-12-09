@@ -17,6 +17,16 @@ RSpec.describe Captain::Labels::SmartTaggingService do
       end
     end
 
+    it 'ignores exact rating labels and button replies while preserving substantive text' do
+      ratings = (1..5).flat_map { |rating| ["Оценка #{rating}", "Баға #{rating}", "#{rating} ⭐"] }
+      ratings.each do |text|
+        message = build(:message, conversation: conversation, message_type: :incoming, content: text)
+        expect(described_class.meaningful_message?(message)).to be(false), text
+      end
+      message = build(:message, conversation: conversation, message_type: :incoming, content: 'Оценка 3, где мой отчёт?')
+      expect(described_class.meaningful_message?(message)).to be(true)
+    end
+
     it 'returns true for substantive customer messages' do
       msg = build(:message, conversation: conversation, message_type: :incoming,
                             content: 'У ребенка сильная зубная боль, можно сегодня попасть к врачу?')
@@ -60,6 +70,24 @@ RSpec.describe Captain::Labels::SmartTaggingService do
       expect(conversation.reload.label_list).to include('острая-боль')
       expect(conversation.label_list).not_to include('дмс', 'имплантация')
       expect(conversation.additional_attributes['ai_suggested_labels']).to eq(['дмс'])
+    end
+
+    it 'keeps survey tags out of the model task and strips rating replies from its transcript' do
+      create(:label, account: account, title: 'оценка-3')
+      create(:label, account: account, title: 'automation-only', display_title: 'Баға 5')
+      create(:message, conversation: conversation, message_type: :incoming, content: '5 ⭐')
+      create(:message, conversation: conversation, message_type: :incoming, content: 'Оценка 3')
+      result = Llm::OpenRouterDecisionClient::MultiResult.new(answers: {}, usage: {})
+      allow(Llm::Runtime).to receive(:decide_many) do |**options|
+        questions = options.dig(:options, :decision_questions)
+        expect(questions.size).to eq(3)
+        expect(questions.to_json).not_to match(/оценка|Баға|automation-only/)
+        expect(options.dig(:input, 'conversation_transcript')).not_to match(/5 ⭐|Оценка 3/)
+        result
+      end
+
+      described_class.new(conversation: conversation).perform
+      expect(Llm::Runtime).to have_received(:decide_many).once
     end
 
     it 'never re-applies or suggests a label that a human operator manually removed' do

@@ -14,8 +14,6 @@ import {
   CHATWOOT_SET_USER,
 } from '../../constants/appEvents';
 
-Cookies.defaults = { sameSite: 'Lax' };
-
 let isHandlingSessionReplacement = false;
 const SESSION_REPLACED_LOGIN_ERROR = 'session-replaced';
 
@@ -32,11 +30,32 @@ export const setUser = user => {
 export const getHeaderExpiry = response =>
   fromUnixTime(response.headers.expiry);
 
+export class AuthCookiePersistenceError extends Error {
+  constructor() {
+    super(
+      'Could not save your login. Allow cookies for this site and try again.'
+    );
+  }
+}
+
 export const setAuthCredentials = response => {
   const expiryDate = getHeaderExpiry(response);
-  Cookies.set('cw_d_session_info', JSON.stringify(response.headers), {
-    expires: differenceInDays(expiryDate, new Date()),
-  });
+  const credentials = JSON.stringify(response.headers);
+  let persisted = false;
+  try {
+    Cookies.set('cw_d_session_info', credentials, {
+      expires: Math.max(differenceInDays(expiryDate, new Date()), 1),
+      sameSite: 'Lax',
+    });
+    persisted = Cookies.get('cw_d_session_info') === credentials;
+  } catch {
+    // Browsers can throw when cookie access is blocked.
+  }
+
+  if (!persisted) {
+    throw new AuthCookiePersistenceError();
+  }
+
   setUser(response.data.data, expiryDate);
 };
 

@@ -1,19 +1,19 @@
 class AutomationRules::CrmActionService
+  STAGE_NOTIFICATION_ACTIONS = %w[send_webhook_event send_rating_survey].freeze
+
   def initialize(rule, account, record, entity_kind:, options: {})
     @rule = rule
     @account = account
     @record = record
     @entity_kind = entity_kind.to_s
     @changed_attributes = options[:changed_attributes]
-    @source_webhook_data = AutomationRules::CrmMatchingSnapshot.webhook_data_from(
-      options[:source_snapshot],
-      entity_kind: @entity_kind
-    )
+    @stage_notifications_only = options[:stage_notifications_only]
+    @source_webhook_data = AutomationRules::CrmMatchingSnapshot.webhook_data_from(options[:source_snapshot], entity_kind: @entity_kind)
     Current.executed_by = rule
   end
 
   def perform
-    @rule.actions.each do |action|
+    actions.each do |action|
       @record.reload
       action = action.with_indifferent_access
       begin
@@ -33,11 +33,31 @@ class AutomationRules::CrmActionService
 
   attr_reader :account, :record, :rule, :entity_kind, :source_webhook_data
 
+  # A stage set by another automation can notify, but must not trigger further CRM mutations.
+  def actions
+    return rule.actions unless @stage_notifications_only
+
+    rule.actions.select { |action| STAGE_NOTIFICATION_ACTIONS.include?(action['action_name']) }
+  end
+
   def send_webhook_event(webhook_url)
     payload = (source_webhook_data || record.automation_webhook_data).deep_dup
     payload[:event] = "automation_event.#{rule.event_name}"
     payload[:changed_attributes] = formatted_changed_attributes if formatted_changed_attributes.present?
-    WebhookJob.perform_later(webhook_url[0], payload)
+    url = webhook_url.first
+    webhook = account.webhooks.account_type.find_by(url: url)
+    return WebhookJob.perform_later(url, payload) unless webhook || @stage_notifications_only
+    return unless webhook
+
+    WebhookJob.perform_later(url, payload, :crm_automation_webhook, webhook_id: webhook.id, delivery_id: SecureRandom.uuid)
+  end
+
+  def send_rating_survey(action_params)
+    ensure_entity_kind!('deal')
+    event_stage_id = source_webhook_data&.dig(:deal, :stage_id)
+    return if event_stage_id.present? && event_stage_id != record.stage_id
+
+    AutomationRules::DealRatingSurveyService.new(deal: record, rule: rule, action_params: action_params).perform
   end
 
   def change_deal_stage(action_params)

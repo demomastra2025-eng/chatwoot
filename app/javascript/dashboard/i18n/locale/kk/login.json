@@ -13,6 +13,7 @@
     "API": {
       "SUCCESS_MESSAGE": "Login successful",
       "ERROR_MESSAGE": "Could not connect to Onelink server. Please try again.",
+      "COOKIE_ERROR": "Кіру сеансын сақтау мүмкін болмады. Осы сайт үшін cookie файлдарына рұқсат беріңіз. Содан кейін қайта кіріп көріңіз.",
       "UNAUTH": "Username or password is incorrect. Please try again."
     },
     "OAUTH": {

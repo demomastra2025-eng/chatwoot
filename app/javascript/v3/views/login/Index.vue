@@ -3,6 +3,7 @@
 import { login } from '../../api/auth';
 import { mapGetters } from 'vuex';
 import { useAlert } from 'dashboard/composables/useAlert';
+import { AuthCookiePersistenceError } from 'dashboard/store/utils/api';
 import { required, email } from '@vuelidate/validators';
 import { useVuelidate } from '@vuelidate/core';
 import { SESSION_STORAGE_KEYS } from 'dashboard/constants/sessionStorage';
@@ -192,11 +193,16 @@ export default {
           this.showAlertMessage(this.$t('LOGIN.API.SUCCESS_MESSAGE'));
         })
         .catch(response => {
+          this.loginApi.hasErrored = true;
+          if (response instanceof AuthCookiePersistenceError) {
+            this.showAlertMessage(this.$t('LOGIN.API.COOKIE_ERROR'));
+            return;
+          }
+
           // Reset URL Params if the authentication is invalid
           if (this.email) {
             window.location = '/app/login';
           }
-          this.loginApi.hasErrored = true;
           this.showAlertMessage(
             response?.message || this.$t('LOGIN.API.UNAUTH')
           );
@@ -347,6 +353,13 @@ export default {
           />
         </form>
       </div>
+      <p
+        v-else-if="loginApi.hasErrored && loginApi.message"
+        class="text-sm font-medium text-n-ruby-11"
+        role="alert"
+      >
+        {{ loginApi.message }}
+      </p>
       <div v-else class="flex items-center justify-center">
         <Spinner color-scheme="primary" size="" />
       </div>

@@ -6,6 +6,7 @@ RSpec.describe Captain::Runtime::DecisionRouter::Smoke do
   let(:account) { create(:account) }
   let(:smoke) { described_class.new(account: account) }
   let(:calls) { [] }
+  let(:routing_models) { Llm::DecisionChain.models(:agent_routing) }
 
   def answer_with(mode, yes)
     lambda do |question:, models:, **|
@@ -21,22 +22,20 @@ RSpec.describe Captain::Runtime::DecisionRouter::Smoke do
 
     rows = smoke.call
 
-    expect(calls.pluck(:model)).to eq(Llm::DecisionChain.models(:agent_routing))
-    expect(rows.map { |row| [row.role, row.model, row.ok, row.decision] }).to eq(
-      [['chain#1', 'perplexity/pplx-decider-v1.2', true, 'route_agent_1'], ['chain#2', 'inception/mercury-decide', true, 'route_agent_1'],
-       ['chain#3', 'microsoft/microsoft-decision-1', true, 'route_agent_1']]
-    )
+    expect(calls.pluck(:model)).to eq(routing_models)
+    expected_rows = routing_models.map.with_index(1) { |model, index| ["chain##{index}", model, true, 'route_agent_1'] }
+    expect(rows.map { |row| [row.role, row.model, row.ok, row.decision] }).to eq(expected_rows)
     expect(rows).to all(have_attributes(latency_ms: be >= 0))
     expect(described_class.ok?(rows)).to be(true)
   end
 
   it 'reports a model that fails, with the error class only, and resolves a council of one agent into a route' do
     allow(Llm::DecisionChain).to receive(:decide) do |models:, **kwargs|
-      if models.sole == 'inception/mercury-decide'
+      if models.sole == routing_models.fetch(1)
         raise Llm::DecisionChain::ExhaustedError.new(feature: :agent_routing, attempts: [{ model: models.sole, error_class: 'Timeout::Error' }])
       end
 
-      answer_with(models.sole == 'perplexity/pplx-decider-v1.2' ? 'council' : 'route_agent', 2).call(models: models, **kwargs)
+      answer_with(models.sole == routing_models.first ? 'council' : 'route_agent', 2).call(models: models, **kwargs)
     end
 
     rows = smoke.call
@@ -64,7 +63,7 @@ RSpec.describe Captain::Runtime::DecisionRouter::Smoke do
 
     printed = smoke.call.map(&:to_s).join("\n")
 
-    expect(printed).to include('perplexity/pplx-decider-v1.2', 'ok decision=route_agent_1', 'latency_ms=')
+    expect(printed).to include(routing_models.first, 'ok decision=route_agent_1', 'latency_ms=')
     expect(printed).not_to include(described_class::MESSAGE, 'Doctors', Captain::Runtime::DecisionRouter::INSTRUCTIONS.first(40))
     expect(calls.first[:question][:state][:latest_message]).to eq(described_class::MESSAGE)
   end
