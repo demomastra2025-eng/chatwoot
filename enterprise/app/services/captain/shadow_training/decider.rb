@@ -180,8 +180,7 @@ class Captain::ShadowTraining::Decider
       payload = { question: run.snapshot.fetch('history').last, human_reply: run.human_reply,
                   ai_reply: run.shadow_reply, facts: run.snapshot.fetch('facts', []) }
       payload[:post_booking_slot_race] = true if slot_race
-      clinic_context = run.snapshot.dig('agent_contexts', run.assistant_id.to_s, 'stable_system_prompt')
-      state = Captain::ShadowTraining::DataScope.judge_input(payload, clinic_context: clinic_context)
+      state = Captain::ShadowTraining::DataScope.judge_input(payload)
       decide(run.conversation, state.except(:facts), CATEGORIES, instructions: COMPARE_INSTRUCTIONS)
     end
     Captain::ShadowTraining::SlotRaceGuard.build_decider_result(
@@ -190,19 +189,15 @@ class Captain::ShadowTraining::Decider
   end
 
   def self.decide(conversation, state, criteria, instructions: GATE_INSTRUCTIONS)
-    scope_id = Llm::IinTokenVault.conversation_scope_id(conversation)
-    Captain::ShadowTraining::DataScope.with_redaction do
-      Llm::IinTokenVault.with_scope(account_id: conversation.account_id, scope_id: scope_id) do
-        Llm::PiiSessionPseudonymizer.with_scope(account_id: conversation.account_id, scope_id: scope_id, conversation: conversation) do
-          Llm::DecisionChain.decide(
-            feature: :agent_routing, account: conversation.account, conversation: conversation,
-            models: Llm::TaskModelTier.fast_zdr_decision_models,
-            question: { state: state, criteria: criteria, instructions: instructions },
-            total_timeout: 6.5, observability: { operation: 'captain.shadow_training.gate', conversation_id: conversation.id,
-                                                 project_case_id: 'shadow_training', source: 'shadow_training' }
-          ).choice
-        end
-      end
+    scope = Captain::ShadowTraining::DataScope
+    scope.with_conversation(conversation) do
+      Llm::DecisionChain.decide(
+        feature: :agent_routing, account: conversation.account, conversation: conversation,
+        models: Llm::TaskModelTier.fast_zdr_decision_models,
+        question: { state: scope.redact_payload(state), criteria: criteria, instructions: instructions },
+        total_timeout: 6.5, observability: { operation: 'captain.shadow_training.gate', conversation_id: conversation.id,
+                                             project_case_id: 'shadow_training', source: 'shadow_training' }
+      ).choice
     end
   end
 end

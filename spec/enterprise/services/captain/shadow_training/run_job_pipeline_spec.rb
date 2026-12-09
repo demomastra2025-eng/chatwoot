@@ -485,6 +485,78 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     expect(Llm::PiiSessionPseudonymizer).not_to be_active
   end
 
+  it 'redacts a raw patient email and phone when the capture service saves a draft without tokens' do
+    draft = {
+      'id' => 'raw-shadow-draft', 'status' => 'draft', 'account_id' => account.id, 'conversation_id' => conversation.id,
+      'based_on_message_id' => inbound.id, 'last_message_id' => inbound.id, 'history_cutoff' => true,
+      'result' => { 'message' => 'Почта patient@example.test и телефон +7 705 000 01 22.', 'agent' => { 'id' => assistant.id } }
+    }
+    allow(Captain::ReplySuggestion::RequestStore).to receive(:latest_id).with(account.id, user.id, conversation.id).and_return(draft['id'])
+    allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with(draft['id']).and_return(draft)
+
+    run = Captain::ShadowTraining::CaptureService.call(reply).reload
+
+    expect(run.comparison).to include('source' => 'background_draft')
+    expect(run.shadow_reply).to eq('Почта [СКРЫТО] и телефон [СКРЫТО].')
+  end
+
+  it 'keeps birth dates out of persisted evidence and all three fields of both comparison requests' do
+    question = 'Ребёнок родился 12 января 1990. Приём 12.01.2027 в 14:30?'
+    human_text = 'Дата рождения: 2025-02-13. Приём 12.01.2027 в 14:30.'
+    ai_text = 'Туған күні: 23/04/1993. Приём 12.01.2027 в 14:30.'
+    inbound.update!(content: question)
+    reply.update!(content: human_text)
+    run = capture
+    run.update!(shadow_reply: ai_text)
+    run.reload
+
+    stored = [run.snapshot['history'].last['content'], run.human_reply, run.shadow_reply]
+    expect(stored).to all(include('[ДАТА РОЖДЕНИЯ СКРЫТА]', '12.01.2027 в 14:30'))
+    expect(stored.join).not_to include('12 января 1990', '2025-02-13', '23/04/1993')
+
+    # Simulate values read from a legacy run, before sanitization at persistence was in place.
+    legacy_snapshot = run.snapshot.deep_dup
+    legacy_snapshot['history'].last['content'] = question
+    run.class.where(id: run.id).update_all( # rubocop:disable Rails/SkipsModelValidations
+      snapshot: legacy_snapshot, human_reply: human_text, shadow_reply: ai_text
+    )
+    run.reload
+    received = []
+    stub_request(:post, 'http://127.0.0.1:18080/completion').to_return do |request|
+      prompt = JSON.parse(request.body).fetch('prompt')
+      data = JSON.parse(prompt.split("\nData: ", 2).last.delete_suffix("\nJSON:"))
+      received << [data['history'].last['content'], data['human_reply'], data['ai_reply']]
+      { status: 200, body: JSON.generate(content: JSON.generate(verdict)) }
+    end
+    allow(Llm::DecisionChain).to receive(:decide) do |**kwargs|
+      state = kwargs.dig(:question, :state)
+      received << [state[:question]['content'], state[:human_reply], state[:ai_reply]]
+      Llm::DecisionChain::Result.new(choice: 'equivalent')
+    end
+
+    Captain::ShadowTraining::LocalJudge.new.compare(run)
+    Captain::ShadowTraining::Decider.compare(run)
+
+    expect(received).to eq([stored, stored])
+  end
+
+  it 'masks an address token and private contact details copied from an assistant prompt example' do
+    account.update!(organization: create(:organization, address: 'Лазурная 17'))
+    example = 'Адрес: ул. Секретная, 42. Телефон: +7 705 000 01 22. Почта patient@example.test.'
+    assistant.update!(description: "Пример заполнения анкеты. #{example}")
+    run = capture
+    token = Llm::PiiSessionPseudonymizer.with_scope(account_id: account.id, scope_id: Llm::IinTokenVault.conversation_scope_id(conversation)) do
+      Llm::PiiSessionPseudonymizer.tokenize_name('Секретная')
+    end
+    run.update!(shadow_reply: "Адрес: ул. #{token}, 42. Адрес: Лазурная 17, кв. 8. #{example}")
+
+    run.reload
+    expect(run.snapshot.to_json).to include('Пример заполнения анкеты')
+    expect(run.snapshot.to_json).not_to include('Секретная', '705 000 01 22', 'patient@example.test')
+    expect(run.shadow_reply).to include('[СКРЫТО]')
+    expect(run.shadow_reply).not_to include('Секретная', 'Лазурная 17', 'кв. 8', '705 000 01 22', 'patient@example.test', 'PII_NAME_')
+  end
+
   it 'enforces outbound DPA phone and IIN redaction outside ShadowTraining::DataScope while keeping unseeded free-text names' do
     sample = 'Меня зовут Айгерим Ахметова, телефон +77015556677, ИИН 950412400123.'
     expect(Captain::ShadowTraining::DataScope).not_to be_active

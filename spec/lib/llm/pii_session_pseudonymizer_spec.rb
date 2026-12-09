@@ -25,6 +25,27 @@ RSpec.describe Llm::PiiSessionPseudonymizer do
     described_class.clear_whitelist_cache!
   end
 
+  describe '.redact_birth_dates' do
+    [
+      '12.01.1990', '12/01/1990', '1990-01-12', '12 января 1990', '12 қаңтар 1990', '1990 жылғы 12 қаңтар',
+      'Дата рождения: 2025-01-12', 'Туған күні 12/01/2025', '12.01.2025 г.р.', '1990 г. р.',
+      'год рождения 2019', '"dateOfBirth": "2025-01-12T00:00:00Z"'
+    ].each do |birth_text|
+      it "redacts the birth date in #{birth_text.inspect} and retains the appointment" do
+        appointment = 'Приём 12.01.2027 в 14:30, цена 1990 тенге.'
+        result = described_class.redact_birth_dates("#{birth_text}. #{appointment}")
+
+        expect(result).to include(described_class::REDACTED_BIRTH_DATE, appointment)
+        expect(result.delete_suffix(appointment)).not_to match(/\d/)
+      end
+    end
+
+    it 'keeps current and future booking dates in numeric and written forms' do
+      dates = 'Приём 2026-12-09 в 15:30; 10/12/2026 в 16:00; 12 января 2027 в 14:00.'
+      expect(described_class.redact_birth_dates(dates)).to eq(dates)
+    end
+  end
+
   # rubocop:disable RSpec/ExampleLength, RSpec/MultipleExpectations
   it 'masks contact card FIO, email, free-text phones and IINs reversibly while keeping clinic doctors and services' do
     intro_text = [

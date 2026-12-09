@@ -53,7 +53,7 @@ class Captain::ShadowTraining::Generator
     content = response&.content
     raise ArgumentError, 'invalid_shadow_response' unless content.is_a?(Hash) && content['response'].is_a?(String)
 
-    text = Captain::ShadowTraining::DataScope.reply_text(content['response'], clinic_context: stable_system_prompt)
+    text = Captain::ShadowTraining::DataScope.reply_text(content['response'])
     raise ArgumentError, 'oversized_shadow_response' if text.length > MAX_REPLY
 
     text
@@ -80,7 +80,8 @@ class Captain::ShadowTraining::Generator
   end
 
   def stable_system_content
-    [stable_system_prompt, CONSTRAINT.strip, compact_catalog_block].compact_blank.join("\n\n")
+    prompt = Captain::ShadowTraining::DataScope.static_text(stable_system_prompt)
+    [prompt, CONSTRAINT.strip, compact_catalog_block].compact_blank.join("\n\n")
   end
 
   def dynamic_user_content(message_text, memory_text: nil)

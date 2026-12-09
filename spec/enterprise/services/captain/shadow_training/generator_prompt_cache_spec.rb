@@ -141,8 +141,10 @@ RSpec.describe Captain::ShadowTraining::Generator do
 
   it 'restores only public clinic details and removes technical tokens before returning the reply' do
     context = 'МЦ "Лазурь", проспект Левина Гранатова, 12. Тел: +7 700 123 45 67.'
-    account.update!(captain_clinic_context: context)
+    organization = create(:organization, name: 'Лазурь', address: 'проспект Левина Гранатова, 12', phone: '+7 700 123 45 67')
+    account.update!(organization: organization, captain_clinic_context: context)
     create(:scheduling_resource, account: account, name: 'Тестова Милана Викторовна')
+    create(:scheduling_service, account: account, name: 'Массаж кисти', base_price: 15_000)
     run = build_run(message_text: 'Где принимает врач?', now_text: 'Current time: 10:00', facts: [])
     ctx = run.snapshot.dig('agent_contexts', assistant.id.to_s).merge('stable_system_prompt' => context)
     run.update!(snapshot: run.snapshot.merge('agent_contexts' => { assistant.id.to_s => ctx }))
@@ -152,15 +154,18 @@ RSpec.describe Captain::ShadowTraining::Generator do
       clinic = pii.tokenize_name('Лазурь')
       address = pii.tokenize_name('Левина Гранатова')
       phone = pii.send(:register_token, 'PHONE', '77001234567', '+7 700 123 45 67')
+      service = pii.tokenize_name('Массаж кисти')
       private_name = pii.tokenize_name('Клиентов Андрей Петрович')
       private_iin = Llm::IinTokenVault.tokenize('900101300123')
       reply = %(МЦ "#{clinic}", проспект #{address}, 12. Врач #{doctor}. Тел: #{phone}. Пациент: #{private_name} #{private_iin} [ORG_1].)
+      reply << " Услуга: #{service}, 15 000 тенге."
       Struct.new(:content).new({ 'response' => reply })
     end
 
     result = described_class.new(run).call
 
-    expect(result).to include('МЦ "Лазурь"', 'проспект Левина Гранатова, 12', 'Тестова Милана Викторовна', '+7 700 123 45 67')
+    expect(result).to include('МЦ "Лазурь"', 'проспект Левина Гранатова, 12', 'Тестова Милана Викторовна', '+7 700 123 45 67',
+                              'Массаж кисти, 15 000 тенге')
     expect(result).not_to match(/PII_|IIN_TOKEN_|ORG_1|Клиентов|900101300123/)
   end
 
@@ -208,6 +213,8 @@ RSpec.describe Captain::ShadowTraining::Generator do
     let(:captured_flags) { [] }
 
     before do
+      organization = create(:organization, name: 'Әлия', address: 'проспект Алии Молдагуловой, 12', phone: '+7 701 758 55 21')
+      account.update!(organization: organization, custom_attributes: { 'clinic_branches' => [{ 'address' => 'ул. Рыскулова, 45' }] })
       [run_a, run_b].each do |run|
         ctx = run.snapshot.dig('agent_contexts', assistant.id.to_s).merge('stable_system_prompt' => clinic_rules)
         run.update!(snapshot: run.snapshot.merge('agent_contexts' => { assistant.id.to_s => ctx }))
