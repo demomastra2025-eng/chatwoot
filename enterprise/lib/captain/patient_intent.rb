@@ -91,10 +91,10 @@ module Captain::PatientIntent
   ].freeze
 
   # Explicit requests for a live person, operator, administrator, call-back, demand to stop writing, or legal/regulatory escalation
-  # (the stems are folded). These always hand over to staff regardless of which agents exist.
+  # The stems are folded. Stop requests are handled separately so a workspace can delegate them to its agent.
   HUMAN_STEMS = [
     # Russian: a person, an operator, an administrator, the front desk, a manager
-    'оператор', 'админ', 'менеджер', 'сотрудник', 'консультант', 'регистратур', 'ресепш', 'руководител', 'руководств', 'директор', 'главврач',
+    'оператор', 'менеджер', 'сотрудник', 'консультант', 'регистратур', 'ресепш', 'руководител', 'директор', 'главврач',
     'главн\p{L}* врач', 'начальник', 'начальств', 'живо\p{L}* человек', 'живо\p{L}* оператор', '(?:с|к) человек',
     'дай\p{L}* (?:живо\p{L}* )?человек', 'не бот', 'не робот', 'бот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])', 'робот(?:а|у|ом|е|ы|ов)?(?![[:alpha:]])',
     # Russian: a call, a call-back, to get in touch or to talk («позвоночник», «позвонок» and «позвоню» are no call)
@@ -102,25 +102,31 @@ module Captain::PatientIntent
     'переведит', 'позов', 'позвать', 'зовите', 'поговор', 'пообщ',
     # Russian: anybody alive there, the doctor in person, a demand to stop writing
     'кто живо\p{L}*', '(?:с|со) (?:врач|доктор)\p{L}* лично', 'лично (?:с|со) (?:врач|доктор)', 'обсуд\p{L}* лично',
-    'перестань', 'прекратите', 'прекрати(?![[:alpha:]])', 'хватит (?:мне )?(?:писать|слать|присылать)', 'не пиши', 'не надо (?:мне )?писать',
-    'больше не пиш', 'не присылай', 'не шлите', 'отпиш\p{L}* меня', 'отписат\p{L}* от рассылк', 'отстан', 'не беспокой',
     # Russian: a legal or regulatory matter
     'судебн', 'суд', 'иск', 'прокуратур', 'юрист', 'адвокат', 'полици', 'роспотреб', 'минздрав',
     'министерств', 'защит\p{L}* прав',
     # Kazakh: a person or an operator, a call-back, a demand to stop writing, a legal matter
     'тири адам', 'тири оператор', 'адаммен', 'акимши', 'кызметкер', 'басшы', 'бас даригер', 'байланыстыр', 'хабарлас', 'конырау', 'звонда',
-    'жазбаныз', 'маган жазба', 'енди жазба', 'артык жазба', 'жаза берме', 'жазуды токтат', 'хабарлама жиберме', 'мазалама', 'мазамды алма',
     'сот', 'соттас', 'зангер', 'занды шара', 'прокуратура', 'денсаулык сактау министр', 'кукык коргау',
     # English: a person, a call-back, a demand to stop writing, or a legal/regulatory matter
     'operator', 'admin', 'manager', 'supervisor', 'director', 'human', 'real person', 'live person', 'live agent', 'real agent', 'human agent',
     'support agent', 'customer service', 'representative', 'staff', 'reception', 'call me', 'call back', 'callback', 'phone me',
     'talk to', 'talk with', 'speak to', 'speak with', 'connect me (?:to|with)', 'transfer me',
     'bot(?:s)?(?![[:alpha:]])', 'robot(?:s)?(?![[:alpha:]])', 'a person(?![[:alpha:]])', '(?:anyone|anybody|somebody) (?:there|alive)',
-    'stop (?:messaging|texting|writing|contacting|sending|spamming|bothering|harassing)', 'quit (?:messaging|texting|writing|contacting)',
-    "(?:do not|don['’]?t|never) (?:message|text|write|contact|bother)", 'leave me alone', 'unsubscribe', 'opt out', 'opt-out',
     'lawyer', 'attorney', 'lawsuit', 'legal action', 'su(?:e|es|ed|ing)(?![[:alpha:]])', 'court(?:s)?(?![[:alpha:]])',
     'police(?![[:alpha:]])', 'prosecut', 'ombudsman', 'ministry of health', 'health ministry', 'consumer protection'
   ].freeze
+
+  STOP_CONTACT_STEMS = [
+    'хватит (?:мне )?(?:писать|слать|присылать)', 'не пиши', 'не надо (?:мне )?писать', 'больше не пиш', 'не присылай', 'не шлите',
+    'отпиш\p{L}* меня', 'отписат\p{L}* от рассылк', 'отстан', 'не беспокой', '(?:перестан|прекрат)\p{L}* (?:мне )?(?:писать|слать|присылать)',
+    'жазбаныз', 'маган жазба', 'енди жазба', 'артык жазба', 'жаза берме', 'жазуды токтат', 'хабарлама жиберме', 'мазалама', 'мазамды алма',
+    'stop (?:messaging|texting|writing|contacting|sending|spamming|bothering|harassing)', 'quit (?:messaging|texting|writing|contacting)',
+    "(?:do not|don['’]?t|never) (?:message|text|write|contact|bother)", 'leave me alone', 'unsubscribe', 'opt out', 'opt-out'
+  ].freeze
+  STAFF_TARGET = '(?:админ(?:истратор)?|руководств)'
+  # A bare staff title or an explicit request for it. A vacancy or coordination with one's own management is not a request.
+  DIRECT_STAFF_TARGET = /\A#{STAFF_TARGET}\p{L}*[[:punct:]]*\z/i
 
   # Complaints, dissatisfaction and refund demands (without an explicit demand for a live person, call or legal escalation). Clinics
   # with a dedicated patient-care / complaints agent can route these to that agent; clinics without one keep human_handoff.
@@ -150,6 +156,13 @@ module Captain::PatientIntent
   DONE = pattern(DONE_STEMS, whole_word: true)
   # «суд» and «иск» are whole words (not «судороги», «искать»), the others stems.
   HUMAN = pattern(HUMAN_STEMS - %w[суд иск сот])
+  STOP_CONTACT = pattern(STOP_CONTACT_STEMS)
+  GENERIC_STOP = pattern(['перестань', 'прекратите', 'прекрати(?![[:alpha:]])'])
+  STAFF_REQUEST_STEMS = [
+    "(?:нуж(?:ен|на|но)|дайте|хочу) (?:мне )?(?:живо\\p{L}* )?#{STAFF_TARGET}",
+    "#{STAFF_TARGET}\\p{L}* (?:нуж(?:ен|на|но)|керек|кос|сойлес|шакыр)"
+  ].freeze
+  STAFF_REQUEST = pattern(STAFF_REQUEST_STEMS)
   WHOLE_WORD_HUMAN = /(?<![[:alpha:]])(?:суд|иск|сот)(?:у|а|е|ы|ом|ка|ке|та|те|ты|ти|тын|тин|тан|тен|пен)?(?![[:alpha:]])/
   COMPLAINT = pattern(COMPLAINT_STEMS)
   ACCEPT = pattern(ACCEPT_STEMS)
@@ -186,9 +199,16 @@ module Captain::PatientIntent
   end
 
   # The patient explicitly asks for a live person, operator, call-back, stop-writing, or raises a legal/regulatory matter.
-  def human_request?(text)
-    folded = folded(text)
-    folded.match?(HUMAN) || folded.match?(WHOLE_WORD_HUMAN)
+  def human_request?(text, stop_contact_handoff: true)
+    normalized = folded(text)
+    return true if [HUMAN, WHOLE_WORD_HUMAN, DIRECT_STAFF_TARGET, STAFF_REQUEST].any? { |pattern| normalized.match?(pattern) }
+    return stop_contact_handoff if normalized.match?(STOP_CONTACT)
+
+    normalized.match?(GENERIC_STOP)
+  end
+
+  def stop_contact?(text)
+    folded(text).match?(STOP_CONTACT)
   end
 
   # The patient complains, expresses dissatisfaction or asks for a refund/compensation.

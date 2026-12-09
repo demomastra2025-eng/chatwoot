@@ -56,6 +56,30 @@ describe Messages::Instagram::MessageBuilder do
       expect(message.content).to eq('This is the first message from the customer')
     end
 
+    it 'forwards the tapped quick reply title as normal inbound text' do
+      messaging = dm_params[:entry][0]['messaging'][0]
+      messaging[:message].merge!(text: '5 ⭐', quick_reply: { payload: '5 ⭐' })
+      create_instagram_contact_for_sender(messaging['sender']['id'], instagram_inbox)
+
+      described_class.new(messaging, instagram_inbox).perform
+
+      expect(instagram_inbox.messages.last).to have_attributes(content: '5 ⭐', message_type: 'incoming')
+    end
+
+    it 'retains a legacy Instagram share for Captain after normalizing the attachment' do
+      messaging = dm_params[:entry][0]['messaging'][0]
+      messaging[:message][:attachments] = [{ 'type' => 'share', 'payload' => { 'url' => 'https://www.example.com/test.jpeg' } }]
+      create_instagram_contact_for_sender(messaging['sender']['id'], instagram_inbox)
+
+      described_class.new(messaging, instagram_inbox).perform
+
+      message = instagram_inbox.messages.last
+      expect(message.content_attributes['instagram_attachment_types']).to eq(['share'])
+      expect(Captain::OpenAiMessageBuilderService.new(message: message).generate_content).to include(
+        { type: 'text', text: 'The user shared an Instagram post.' }
+      )
+    end
+
     it 'persists Meta ads referral for Instagram direct messages' do
       messaging = dm_params[:entry][0]['messaging'][0]
       messaging[:message][:referral] = {

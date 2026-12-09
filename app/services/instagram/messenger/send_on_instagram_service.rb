@@ -15,8 +15,7 @@ class Instagram::Messenger::SendOnInstagramService < Instagram::BaseSendService
 
     response = HTTParty.post(
       'https://graph.facebook.com/v11.0/me/messages',
-      body: message_content,
-      query: query
+      **message_request_options(message_content, query)
     )
 
     process_response(response, message_content)

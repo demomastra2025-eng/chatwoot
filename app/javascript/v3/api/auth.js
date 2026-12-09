@@ -1,4 +1,5 @@
 import {
+  AuthCookiePersistenceError,
   setAuthCredentials,
   throwErrorMessage,
   clearLocalStorageOnLogout,
@@ -42,8 +43,9 @@ export const login = async ({
         mfaToken: error.response.data.mfa_token,
       };
     }
-    throwErrorMessage(error);
-    throw error;
+    if (error instanceof AuthCookiePersistenceError) throw error;
+
+    return throwErrorMessage(error);
   }
 };
 

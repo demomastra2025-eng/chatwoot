@@ -146,6 +146,27 @@ RSpec.describe Captain::Runtime::DecisionRouter do
       expect(pg_status).to eq('open')
     end
 
+    it 'routes management coordination and a job ad to the advertising agent' do
+      ['Согласую с руководством', 'Вакансия администратора'].each do |text|
+        decision = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
+
+        expect(decision).to have_attributes(kind: 'agent', agent_ids: [ads_agent.id])
+      end
+    end
+
+    it 'lets the workspace agent process opt-outs while preserving clinics and legal escalations' do
+      text = 'Больше не пишите мне'
+      decision = route_message(agents: clinic_agents, message: text, mode: 'human_handoff', topic: 'yes')
+      expect(decision).to be_human
+
+      account.update!(captain_features: { opt_out_handled_by_agent: true })
+      result = route_message(agents: newsroom_agents, message: text, mode: 'human_handoff', topic: 'yes', yes: [ads_agent.id])
+      expect(result).to have_attributes(kind: 'agent', agent_ids: [ads_agent.id], in_scope: true)
+
+      result = route_message(agents: newsroom_agents, message: "#{text}. Подам в суд!", mode: 'human_handoff', topic: 'yes')
+      expect(result).to be_human
+    end
+
     it 'preserves human_outcome and handoff for lawsuit threats and explicit human requests' do
       [
         'Я подам на вас в суд за клевету, соедините с руководством!',

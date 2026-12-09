@@ -17,10 +17,14 @@ class Captain::Labels::SmartTaggingService
   MEDIA_PLACEHOLDER_REGEX = /\A[\s\[\]()<>]*(?:sticker|стикер|photo|фото|image|video|видео|gif|audio|аудио|voice|голосовое|
     document|файл|media)[\s\[\]()<>.,!\p{Emoji_Presentation}\p{Extended_Pictographic}]*\z/ix
 
+  SURVEY_LABEL_PATTERN = '(?:оценка|ба[ғг]а(?:лау)?)[[:space:]_-]+[1-5]'.freeze
+  SURVEY_REPLY = /\A(?:#{SURVEY_LABEL_PATTERN}|[1-5][[:space:]]*⭐\uFE0F?)[[:space:]]*\z/i
+
   def self.meaningful_message?(message)
     return false unless eligible_incoming_message?(message)
 
-    !trivial_text?(message.content.to_s.strip)
+    text = message.content.to_s.strip
+    !trivial_text?(text) && !text.match?(SURVEY_REPLY)
   end
 
   def self.eligible_incoming_message?(message)
@@ -51,7 +55,7 @@ class Captain::Labels::SmartTaggingService
   def perform
     return nil unless valid_for_tagging?
 
-    label_records = account.labels.reorder(:id).limit(MAX_LABELS).pluck(:title, :display_title, :description)
+    label_records = taggable_labels
     return nil if label_records.empty?
 
     transcript = build_transcript
@@ -87,6 +91,13 @@ class Captain::Labels::SmartTaggingService
     return false unless conversation.messages.incoming.where(private: false).exists?
 
     true
+  end
+
+  def taggable_labels
+    reserved_label = "^[[:space:]]*#{SURVEY_LABEL_PATTERN}[[:space:]]*$"
+    account.labels.where('title !~* ?', reserved_label)
+           .where("COALESCE(display_title, '') !~* ?", reserved_label)
+           .reorder(:id).limit(MAX_LABELS).pluck(:title, :display_title, :description)
   end
 
   def resolved_model
@@ -191,7 +202,9 @@ class Captain::Labels::SmartTaggingService
                            .limit(MAX_MESSAGES)
                            .reverse
 
-    messages.map do |msg|
+    messages.filter_map do |msg|
+      next if msg.incoming? && msg.content.to_s.strip.match?(SURVEY_REPLY)
+
       role = msg.incoming? ? 'Customer' : 'Agent'
       "#{role}: #{msg.content.to_s.strip.truncate(400)}"
     end.join("\n")

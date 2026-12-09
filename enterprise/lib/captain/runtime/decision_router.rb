@@ -96,11 +96,13 @@ class Captain::Runtime::DecisionRouter
     @request = request.to_h.compact
     @chain_models = Array(chain_models).presence
     @chain_budget = Settings.chain_budget_seconds
+    @stop_contact_handoff = account.captain_features.to_h['opt_out_handled_by_agent'] != true
   end
 
   # The decision for the whole turn.
   def decide
-    decide_with(Questions.build(@snapshot, instructions: INSTRUCTIONS, mode: :full), @snapshot, mode: 'turn')
+    questions = Questions.build(@snapshot, instructions: INSTRUCTIONS, stop_contact_handoff: @stop_contact_handoff)
+    decide_with(questions, @snapshot, mode: 'turn')
   end
 
   # A council part answered that it is not its owner's: the same turn, decided again on the part's own words among the other agents

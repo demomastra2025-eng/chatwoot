@@ -128,16 +128,17 @@ class Captain::Runtime::DecisionRouter::Questions
   Outcome = Struct.new(:kind, :agent_ids, :key, :confidence, :in_scope, :clinical_topic, keyword_init: true)
 
   # mode: :full (a patient turn) or :singles (a council part that was not its owner's: one agent, staff or nobody, never a council).
-  def self.build(snapshot, instructions:, mode: :full)
-    new(snapshot, instructions, mode)
+  def self.build(snapshot, instructions:, mode: :full, stop_contact_handoff: true)
+    new(snapshot, instructions, mode, stop_contact_handoff: stop_contact_handoff)
   end
 
-  def initialize(snapshot, instructions, mode)
+  def initialize(snapshot, instructions, mode, stop_contact_handoff: true)
     raise ArgumentError, "The router asks about #{MAX_AGENTS} agents at most" if snapshot.agents.size > MAX_AGENTS
 
     @snapshot = snapshot
     @instructions = instructions
     @mode = mode
+    @stop_contact_handoff = stop_contact_handoff
     @agents = snapshot.agents.sort_by(&:id)
   end
 
@@ -213,8 +214,12 @@ class Captain::Runtime::DecisionRouter::Questions
 
   def resolve_mode(mode, resolver, yes)
     return unless resolver && mode_criteria.key?(mode)
-    return human_outcome(yes) if full_human_available? && human_requested?
-    return complaint_outcome(mode, yes) if full_human_available? && complaint_requested?
+
+    if full_human_available?
+      return human_outcome(yes) if human_requested?
+      return complaint_outcome(mode, yes) if complaint_requested?
+    end
+    return opt_out_outcome(yes) if agent_handles_opt_out?
 
     send(resolver, yes)
   end
@@ -254,7 +259,18 @@ class Captain::Runtime::DecisionRouter::Questions
   end
 
   def human_requested?
-    @in_scope != false && Captain::PatientIntent.human_request?(@snapshot.latest_message)
+    @in_scope != false && Captain::PatientIntent.human_request?(
+      @snapshot.latest_message, stop_contact_handoff: @stop_contact_handoff
+    )
+  end
+
+  def agent_handles_opt_out?
+    @mode == :full && !@stop_contact_handoff && @agents.present? && Captain::PatientIntent.stop_contact?(@snapshot.latest_message)
+  end
+
+  def opt_out_outcome(yes)
+    @in_scope = true
+    agent_outcome(likeliest_agent(yes))
   end
 
   def complaint_requested?

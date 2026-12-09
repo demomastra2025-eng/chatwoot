@@ -479,7 +479,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
       it 'updates captain_features' do
         put "/api/v1/accounts/#{account.id}/captain/preferences",
             headers: admin.create_new_auth_token,
-            params: { captain_features: { editor: true } },
+            params: { captain_features: { editor: true, opt_out_handled_by_agent: true } },
             as: :json
 
         expect(response).to have_http_status(:success)
@@ -488,7 +488,7 @@ RSpec.describe 'Api::V1::Accounts::Captain::Preferences', type: :request do
         expect(json_response).to have_key(:features)
         expect(json_response).to have_key(:runtime)
         expect(json_response).to have_key(:observability)
-        expect(account.reload.captain_features['editor']).to be true
+        expect(account.reload.captain_features).to include('editor' => true, 'opt_out_handled_by_agent' => true)
       end
 
       it 'saves the text improvement switch under its own key' do

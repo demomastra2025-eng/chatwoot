@@ -2,7 +2,7 @@
 
 require 'rails_helper'
 
-RSpec.describe 'Captain follow-up WhatsApp retry dispatch', type: :job do
+RSpec.describe 'Captain follow-up WhatsApp retry dispatch', :captain_live_rollout, type: :job do
   let(:api_version) { 'v25.0' }
 
   before do

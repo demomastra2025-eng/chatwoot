@@ -3,7 +3,7 @@
 require 'rails_helper'
 require 'timeout'
 
-RSpec.describe 'Captain follow-up assistant deletion boundary', type: :job do
+RSpec.describe 'Captain follow-up assistant deletion boundary', :captain_live_rollout, type: :job do
   self.use_transactional_tests = false
 
   let(:api_version) { 'v25.0' }

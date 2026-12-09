@@ -76,6 +76,10 @@ class Conversations::MessageWindowService
     last_message_in_messaging_window?(messaging_window)
   end
 
+  def within_24_hour_window?
+    last_message_in_messaging_window?(MESSAGING_WINDOW_24_HOURS)
+  end
+
   private
 
   def messaging_window

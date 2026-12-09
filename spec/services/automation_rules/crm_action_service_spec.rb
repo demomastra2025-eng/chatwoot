@@ -59,6 +59,27 @@ RSpec.describe AutomationRules::CrmActionService do
       )
     end
 
+    it 'signs the sales stage webhook using the same account registration and raw body' do
+      url = 'https://example.com/webhooks/onelink'
+      rule.update!(event_name: 'deal_stage_changed', actions: [{ action_name: 'send_webhook_event', action_params: [url] }])
+      webhook = create(:webhook, account: account, url: url, subscriptions: ['message_created'])
+      allow(SafeFetch).to receive(:fetch) do |target, **options|
+        headers = options[:headers]
+        timestamp = headers.fetch('X-OneLink-Timestamp')
+        expected_signature = OpenSSL::HMAC.hexdigest('SHA256', webhook.secret, "#{timestamp}.#{options[:body]}")
+        expect(target).to eq(url)
+        expect(headers).to include('X-OneLink-Signature' => "sha256=#{expected_signature}", 'X-OneLink-Delivery' => be_present)
+        expect(JSON.parse(options[:body])).to include(
+          'event' => 'automation_event.deal_stage_changed', 'account' => include('id' => account.id)
+        )
+      end
+
+      described_class.new(rule, account, deal, entity_kind: 'deal').perform
+      expect(enqueued_jobs.find { |job| job[:job] == WebhookJob }.to_json).not_to include(webhook.secret)
+      perform_enqueued_jobs(only: WebhookJob)
+      expect(SafeFetch).to have_received(:fetch).once
+    end
+
     it 'uses the event-time webhook snapshot after the live deal changes' do
       original_title = deal.title
       source_snapshot = AutomationRules::CrmMatchingSnapshot.build(deal)

@@ -400,6 +400,74 @@ RSpec.describe Captain::Conversation::FollowUpJob, type: :job do
     end
   end
 
+  context 'with automatic assignment to staff' do
+    let(:inbox) { create(:channel_instagram, account: account).inbox }
+    let(:assignee) { create(:user, account: account, role: :agent) }
+    let(:steps) { [{ 'delay_seconds' => 2.hours.to_i, 'mode' => 'static', 'message' => 'Связаться с Вами по рекламе?' }] }
+
+    before do
+      policy = create(:assignment_policy, account: account, assign_pending_conversations: true, assign_online_only: false)
+      account.enable_features!('assignment_v2')
+      account.update!(conversation_assignment_policy_id: policy.id)
+      create(:inbox_assignment_policy, inbox: inbox, assignment_policy: policy)
+      create(:inbox_member, inbox: inbox, user: assignee)
+      AutoAssignment::AssignmentService.new(inbox: inbox.reload).perform_bulk_assignment
+    end
+
+    def schedule_assigned_follow_up
+      expect(conversation.reload).to have_attributes(assignee_id: assignee.id, status: 'pending')
+      described_class.schedule!(
+        conversation: conversation,
+        assistant: assistant,
+        anchor_message: anchor_message,
+        step: { index: 0, delay_seconds: 2.hours.to_i },
+        control_fence: {
+          control_generation: conversation.current_captain_control_generation,
+          status_transition_id: conversation.status_transitions.maximum(:id).to_i,
+          last_message_id: conversation.messages.incoming.maximum(:id)
+        }
+      )
+    end
+
+    it 'schedules and sends after two hours while the customer is silent' do
+      Captain::Rollout.for(assistant).update!(percentage: 100)
+      evaluator_returns_incomplete
+      request = stub_request(:post, %r{https://graph\.instagram\.com/.+/messages})
+                .to_return_json(body: { message_id: 'follow-up-sent' })
+
+      now = Time.current.change(usec: 0)
+      reminder = travel_to(now) { schedule_assigned_follow_up }
+      expect(reminder.scheduled_at).to eq(now + 2.hours)
+      travel_to(reminder.scheduled_at + 1.second) do
+        claim = reminder.mark_processing!
+        message = Reminders::ExecuteService.new(reminder: reminder, processing_claim: claim).perform
+        Reminders::DeliverMaterializedMessageJob.perform_now(reminder.id, message.id, claim)
+
+        expect(message.reload.source_id).to eq('follow-up-sent')
+        expect(request).to have_been_requested.once
+      end
+    end
+
+    %i[reply close].each do |change|
+      it "does not send if the customer or conversation changed by #{change}" do
+        reminder = schedule_assigned_follow_up
+        travel_to(2.hours.from_now + 1.second) do
+          claim = reminder.mark_processing!
+          if change == :reply
+            reply = create(:message, conversation: conversation, inbox: inbox, account: account, message_type: :incoming)
+            Reminders::AutoCancelOnIncomingService.new(message: reply).perform
+          else
+            Conversations::StatusTransitionService.new(conversation: conversation, params: { status: 'resolved' }, source: 'system').perform
+          end
+
+          expect do
+            Reminders::ExecuteReminderJob.perform_now(reminder.id, claim)
+          end.not_to(change { conversation.messages.outgoing.count })
+        end
+      end
+    end
+  end
+
   describe '#perform_for_reminder' do
     it 'saves and executes every configured step in a chain longer than five steps idempotently' do
       evaluator_returns_incomplete

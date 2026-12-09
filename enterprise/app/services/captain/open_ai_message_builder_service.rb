@@ -186,18 +186,17 @@ class Captain::OpenAiMessageBuilderService
   end
 
   def instagram_story_parts(story_attachments)
-    return [] unless @message.incoming?
+    return [] unless @message.incoming? && @message.instagram_direct_message?
 
     attributes = @message.content_attributes.to_h
     reply_attachments, shared_attachments = partition_story_attachments(story_attachments, attributes)
     contexts = [
       instagram_story_reply_text(attributes, reply_attachments),
       instagram_story_share_text(attributes, shared_attachments),
-      instagram_story_mention_text(attributes['image_type'], story_attachments)
+      instagram_story_mention_text(attributes, story_attachments)
     ].compact
     contexts << 'This message references an Instagram Story.' if contexts.empty? && story_attachments.present?
-    return [] unless contexts.present? && @message.instagram_direct_message?
-
+    contexts << 'The user shared an Instagram post.' if instagram_post_shared?(attributes)
     contexts.map { |context| text_part(context) }
   end
 
@@ -226,10 +225,15 @@ class Captain::OpenAiMessageBuilderService
     'The user shared an Instagram Story.'
   end
 
-  def instagram_story_mention_text(image_type, story_attachments)
-    return unless image_type == 'story_mention' || story_attachments.any?(&:story_mention?)
+  def instagram_story_mention_text(attributes, story_attachments)
+    return unless attributes['image_type'] == 'story_mention' || story_attachments.any?(&:story_mention?) ||
+                  Array(attributes['instagram_attachment_types']).include?('story_mention')
 
     'The user mentioned our Instagram account in their own Story.'
+  end
+
+  def instagram_post_shared?(attributes)
+    attributes['image_type'] == 'ig_post' || Array(attributes['instagram_attachment_types']).intersect?(%w[share ig_post])
   end
 
   def image_parts(image_attachments)

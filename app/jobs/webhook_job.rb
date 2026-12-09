@@ -20,7 +20,7 @@ class WebhookJob < ApplicationJob
 
   # Jobs from the previous version identify signed deliveries by the legacy secret argument.
   def perform(url, payload, webhook_type = :account_webhook, **options)
-    if options[:webhook_id] || options[:secret].present?
+    if options[:webhook_id] || options[:secret].present? || webhook_type.to_s == 'crm_automation_webhook'
       signing_secret = signing_target(url, payload.with_indifferent_access, webhook_type, options[:webhook_id])&.secret
       return if signing_secret.blank?
     end
@@ -56,7 +56,12 @@ class WebhookJob < ApplicationJob
 
   def signing_target(url, payload, webhook_type, webhook_id)
     account_id = webhook_account_id(payload)
-    return api_channel(url, inbox_id(payload), account_id, webhook_id) if webhook_type.to_s == 'api_inbox_webhook'
+    case webhook_type.to_s
+    when 'api_inbox_webhook'
+      return api_channel(url, inbox_id(payload), account_id, webhook_id)
+    when 'crm_automation_webhook'
+      return crm_automation_webhook(url, account_id, webhook_id)
+    end
 
     account_webhook(url, payload[:event], account_id, webhook_id)
   end
@@ -73,6 +78,13 @@ class WebhookJob < ApplicationJob
     scope = scope.where(account_id: account_id) if account_id
     webhook = webhook_id ? scope.find_by(id: webhook_id) : scope.first
     webhook if Array(webhook&.subscriptions).include?(event)
+  end
+
+  # The automation rule chooses the event and URL. The account webhook supplies only the signing key.
+  def crm_automation_webhook(url, account_id, webhook_id)
+    return unless account_id && webhook_id
+
+    Webhook.account_type.find_by(account_id: account_id, url: url, id: webhook_id)
   end
 
   def inbox_id(payload)
