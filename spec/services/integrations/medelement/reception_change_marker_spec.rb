@@ -89,13 +89,36 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
     expect(described_class.latest_version([], time_zone: 'Asia/Almaty', previous: token)).to eq(token)
   end
 
-  it 'hashes opaque versions above 128 bytes and preserves shorter and blank versions', :aggregate_failures, :mini_r21 do
+  it 'compacts versions above 128 bytes and preserves stored tokens', :aggregate_failures, :mini_r21 do
     boundary = 'я' * 64
     long = "#{boundary}a"
 
-    expect(described_class.version_token(boundary)).to eq(boundary)
-    expect(described_class.version_token(long)).to eq("sha256:#{Digest::SHA256.hexdigest(long)}")
-    expect(described_class.version_token(' ')).to be_nil
+    expect(described_class.compact_version(boundary)).to eq(boundary)
+    expect(described_class.compact_version(long)).to eq("sha256:#{Digest::SHA256.hexdigest(long)}")
+    expect(described_class.compact_version('raw:unconfirmed:123')).to eq('raw:unconfirmed:123')
+    expect(described_class.compact_version(' ')).to be_nil
+  end
+
+  it 'leaves room to escape a short opaque version and hashes longer input by bytes', :aggregate_failures, :mini_r22 do
+    boundary = "raw:#{'я' * 60}"
+    long = "#{boundary}a"
+
+    expect(described_class.encode_opaque(boundary)).to eq("raw:#{boundary}")
+    expect(described_class.encode_opaque(boundary).bytesize).to eq(128)
+    expect(described_class.encode_opaque(long)).to eq("sha256:#{Digest::SHA256.hexdigest(long)}")
+    expect(described_class.encode_opaque('revision-a')).to eq('revision-a')
+    expect(described_class.encode_opaque(' ')).to be_nil
+  end
+
+  %w[raw:2026-10-07T06:50:30Z unconfirmed:2026100712 sha256:2026-10-07T06:50:30Z].each do |raw|
+    it "escapes the provider literal #{raw} once and treats it as opaque", :aggregate_failures, :mini_r22 do
+      row = { 'UPDATE_DATE' => raw }
+      token = "raw:#{raw}"
+
+      expect(described_class.provider_updated_at(row)).to be_nil
+      expect(described_class.latest_version([row], time_zone: 'Asia/Almaty')).to eq(token)
+      expect(described_class.latest_version([], time_zone: 'Asia/Almaty', previous: token)).to eq(token)
+    end
   end
 
   context 'with a known list version' do
@@ -203,13 +226,18 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
   end
 
   describe '.stale_retry_state' do
-    it 'recognizes the full opaque version on a previously applied card', :mini_r21 do
-      raw = 'я' * 3000
+    it 'matches a hashed version on an applied card and distinguishes the literal digest', :aggregate_failures, :mini_r21, :mini_r22 do
+      raw = "#{'q' * 2999}1"
+      token = "sha256:#{Digest::SHA256.hexdigest(raw)}"
       detail = delta_detail.merge('UPDATE_DATE' => raw)
-      state = { 'v' => "sha256:#{Digest::SHA256.hexdigest(raw)}" }
-      observation = { matching_applied_at: Time.iso8601('2026-10-07T05:41:00Z'), retrying: true }
+      state = { 'v' => token }
+      started_at = Time.iso8601('2026-10-07T06:55:00Z')
+      observation = { started_at: started_at, matching_applied_at: Time.iso8601('2026-10-07T05:41:00Z'), retrying: true }
 
       expect(described_class.stale_retry_state(detail, [], time_zone: 'Asia/Almaty', retry_state: state, observation: observation)).to be_nil
+      expect(described_class.stale_retry_state(detail.merge('UPDATE_DATE' => token), [], time_zone: 'Asia/Almaty',
+                                                                                         retry_state: state, observation: observation)).to eq([token,
+                                                                                                                                               nil])
     end
 
     it 'keeps 24 exact values and overflows the field on the 25th distinct value', :aggregate_failures, :mini_r21 do
@@ -233,6 +261,55 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
                                                             observation: { started_at: started_at })
 
       expect(stale.last).to eq(expected)
+    end
+
+    context 'with overflowed intervals from an undated poll', :mini_r22 do
+      let(:started_at) { Time.iso8601('2026-10-07T06:55:00Z') }
+      let(:overflow) { { 'STARTTIME' => true, 'ENDTIME' => true } }
+      let(:listed) { { 'UPDATE_DATE' => '2026-10-07T06:54:40Z', 'STARTTIME' => '2026-10-07T05:25:00Z', 'ENDTIME' => '2026-10-07T05:45:00Z' } }
+      let(:card) { delta_detail.merge(listed, 'STATUS' => 'no_show') }
+
+      def pending_from(rows, detail: card, expected: overflow, version: "unconfirmed:#{started_at.to_i}")
+        retry_state = { 'at' => started_at.to_i, 'v' => version, 'e' => expected }
+        described_class.stale_retry_state(detail, rows, time_zone: 'Asia/Almaty', retry_state: retry_state,
+                                                        observation: { started_at: started_at })&.last
+      end
+
+      it 'clears overflow when a dated row confirms both times' do
+        expect(pending_from([listed])).to be_nil
+      end
+
+      it 'keeps overflow when the matching card predates the list' do
+        older_card = card.merge('UPDATE_DATE' => '2026-10-07T06:50:00Z')
+
+        expect(pending_from([listed], detail: older_card)).to eq(overflow)
+      end
+
+      it 'keeps the explicit no-show expectation when the row only confirms the interval' do
+        completed = card.merge('STATUS' => 'Завершено')
+        expected = overflow.merge('PROVIDER_STATUS' => 'no_show')
+
+        expect(pending_from([listed], detail: completed, expected: expected)).to eq('PROVIDER_STATUS' => 'no_show')
+      end
+
+      it 'clears only the overflowed fields the row asserts' do
+        expect(pending_from([listed.except('ENDTIME')])).to eq('ENDTIME' => true)
+      end
+
+      it 'keeps overflow when the list is empty or the matching row is undated', :aggregate_failures do
+        expect(pending_from([])).to eq(overflow)
+        expect(pending_from([listed.except('UPDATE_DATE')])).to eq(overflow)
+      end
+
+      [nil, '2026-10-07T06:54:40Z'].each do |date|
+        it "remembers conflicting times from a sibling row with #{date || 'no date'}", :aggregate_failures do
+          times = { 'STARTTIME' => '2026-10-07T05:30:00Z', 'ENDTIME' => '2026-10-07T05:50:00Z' }
+          rows = [listed, times.merge('UPDATE_DATE' => date)]
+
+          expect(pending_from(rows)).to eq(times)
+          expect(pending_from(rows, version: listed.fetch('UPDATE_DATE'))).to eq(times)
+        end
+      end
     end
 
     it 'keeps retrying when the only card is a previously applied removal outside the overlap', :mini_r20 do

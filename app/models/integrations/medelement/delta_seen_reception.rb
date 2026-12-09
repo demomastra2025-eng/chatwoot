@@ -29,10 +29,10 @@ class Integrations::Medelement::DeltaSeenReception < ApplicationRecord
 
   def self.retry_marker(hook_id, code, cabinets, marker:, **expectation)
     version, stale, expected = expectation.values_at(:version, :stale, :expected)
-    version = ChangeMarker.version_token(version)
+    version = ChangeMarker.compact_version(version)
     previous = recent_first_for(hook_id, code).pick(:change_marker).to_s
     retry_data = previous.start_with?(RETRY_PREFIX) ? decode(previous).to_h : {}
-    retry_data['v'] = ChangeMarker.version_token(retry_data['v'])
+    retry_data['v'] = ChangeMarker.compact_version(retry_data['v'])
     first_at, stored_version, stored_expected = retry_data.values_at('at', 'v', 'e') if same_retry_event?(retry_data, version, marker, stale: stale)
     encode_retry('at' => first_at || Time.current.to_i, 'c' => cabinets.first(8), 'm' => marker,
                  'v' => version || stored_version, 'e' => (expected.presence || stored_expected.presence if stale))

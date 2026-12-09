@@ -58,16 +58,15 @@ class Integrations::Medelement::RequestRetryPolicy
   end
 
   def resolve_attempt(attempt, operation:, write:, retry_429:, retry_index:)
-    if attempt.error
-      raise attempt.error if write || retry_index >= read_retry_limit
+    if (error = attempt.error)
+      raise error if write || retry_index >= read_retry_limit
 
-      wait_before_retry(operation, retry_index, error: attempt.error)
-      return nil
+      wait_before_retry(operation, retry_index, error: error)
+    elsif final_response?(attempt.response, write: write, retry_429: retry_429, retry_index: retry_index)
+      return attempt.response
+    else
+      wait_before_retry(operation, retry_index, response: attempt.response)
     end
-
-    return attempt.response if final_response?(attempt.response, write: write, retry_429: retry_429, retry_index: retry_index)
-
-    wait_before_retry(operation, retry_index, response: attempt.response)
     nil
   end
 
@@ -86,9 +85,7 @@ class Integrations::Medelement::RequestRetryPolicy
     busy_retries < read_retry_limit
   end
 
-  def rollover_wait_allowed?(error, busy_retries)
-    !error.paused? && busy_retries.zero? && error.retry_after_ms.to_f <= MAX_ROLLOVER_WAIT_MS
-  end
+  def rollover_wait_allowed?(error, busy_retries) = !error.paused? && busy_retries.zero? && error.retry_after_ms.to_f <= MAX_ROLLOVER_WAIT_MS
 
   def wait_for_busy_slot(operation, error, busy_retries)
     base_wait = [error.retry_after_ms.to_f / 1000.0, 0.05].max
@@ -97,22 +94,18 @@ class Integrations::Medelement::RequestRetryPolicy
       "[MEDELEMENT::REQUEST] waiting_for_budget operation=#{operation} " \
       "attempt=#{busy_retries}/#{read_retry_limit} wait_seconds=#{format('%.3f', delay)}"
     )
-    release_idle_db_connection
-    sleeper.call(delay)
-  end
-
-  def release_idle_db_connection
     Integrations::Medelement::DbConnection.release_idle!
+    sleeper.call(delay)
   end
 
   # Every attempt, including a retry, takes its own slot for this request type before it goes out.
   def perform_attempt(operation, write, lane, &)
-    perform_transport do
-      wait_for_slot(operation, write, lane)
-      @deadline&.check!
-      release_idle_db_connection unless @deadline
-      execute_and_observe(operation, lane, &)
-    end
+    wait_for_slot(operation, write, lane)
+    @deadline&.check!
+    Integrations::Medelement::DbConnection.release_idle! unless @deadline
+    Attempt.new(response: execute_and_observe(operation, lane, &))
+  rescue *transport_errors => e
+    Attempt.new(error: e)
   end
 
   def wait_for_slot(operation, write, lane)
@@ -141,15 +134,7 @@ class Integrations::Medelement::RequestRetryPolicy
     @observer&.record_pause(pause_ms)
   end
 
-  def elapsed_ms(started)
-    ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
-  end
-
-  def perform_transport
-    Attempt.new(response: yield)
-  rescue *transport_errors => e
-    Attempt.new(error: e)
-  end
+  def elapsed_ms(started) = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
 
   def retryable_response?(response, write)
     return false if write
@@ -167,7 +152,7 @@ class Integrations::Medelement::RequestRetryPolicy
     )
     @deadline&.check!
     delay = [delay, @deadline.remaining].min if @deadline
-    release_idle_db_connection unless @deadline
+    Integrations::Medelement::DbConnection.release_idle! unless @deadline
     sleeper.call(delay)
   end
 

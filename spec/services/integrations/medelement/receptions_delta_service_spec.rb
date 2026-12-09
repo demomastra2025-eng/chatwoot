@@ -812,6 +812,33 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect(appointment.reload.starts_at).to eq(start + 40.minutes)
       end
 
+      it 'applies a dated no-show corroborated by the list after 25 undated intervals overflow (R21 H1)', :aggregate_failures, :mini_r22 do
+        provider[:replay_older_rows] = true
+        completed = completed_at(start + 39.minutes)
+        expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+        retry_at = start + 115.minutes
+        rows = (1..25).map do |minute|
+          { 'RECEPTION_CODE' => code, 'STARTTIME' => (start + minute.minutes).iso8601,
+            'ENDTIME' => (start + (minute + 20).minutes).iso8601 }
+        end
+        overflow = { 'STARTTIME' => true, 'ENDTIME' => true }
+        rows.first['STATUS'] = 'no_show'
+
+        expect(version_poll(retry_at, rows, [completed])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data).to include('at' => retry_at.to_i, 'e' => overflow.merge('PROVIDER_STATUS' => 'no_show'))
+        rows.first(3).each_with_index do |row, index|
+          intermediate = no_show_at(retry_at - (3 - index).minutes).merge(row.except('STATUS'))
+          expect(version_poll(start + (120 + index).minutes, [], [intermediate])).to include(applied: 0, skipped: 1, complete: true)
+          expect(retry_data).to include('at' => retry_at.to_i, 'e' => overflow)
+        end
+        expect(appointment.reload).to have_attributes(status: 'completed', starts_at: start)
+
+        confirmed = no_show_at(retry_at - 20.seconds).merge(rows.last)
+        expect { expect(version_poll(start + 123.minutes, [confirmed])).to include(changed_codes: 1, applied: 1, complete: true) }
+          .to change(provider[:card_reads], :size).by(1)
+        expect(appointment.reload).to have_attributes(status: 'no_show', starts_at: start + 25.minutes, ends_at: start + 45.minutes)
+      end
+
       it 'preserves a no-show expectation with a large multibyte version (R20 H3)', :aggregate_failures, :mini_r21 do
         completed = completed_at(start + 39.minutes)
         expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
@@ -849,6 +876,26 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
           expect(version_poll(start + 236.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true)
           expect(appointment.reload.status).to eq('no_show')
         end
+      end
+
+      it 'starts a fresh retry for a provider revision that spells the previous revision digest (R21 M1)', :aggregate_failures, :mini_r22 do
+        completed = completed_at(start + 39.minutes)
+        expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+        first = "#{'q' * 2999}1"
+        second = "sha256:#{Digest::SHA256.hexdigest(first)}"
+        row = { 'RECEPTION_CODE' => code, 'STATUS' => 'no_show' }
+        first_at = start + 115.minutes
+        second_at = start + 230.minutes
+
+        expect(version_poll(first_at, [row.merge('UPDATE_DATE' => first)], [completed])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data).to include('at' => first_at.to_i, 'v' => second)
+        expect(version_poll(second_at, [row.merge('UPDATE_DATE' => second)], [completed])).to include(applied: 0, skipped: 1, complete: true)
+        expect(retry_data).to include('at' => second_at.to_i, 'v' => "raw:#{second}")
+
+        fresh = no_show_at(second_at - 30.seconds)
+        expect { expect(version_poll(start + 236.minutes, [], [fresh])).to include(changed_codes: 1, applied: 1, complete: true) }
+          .to change(provider[:card_reads], :size).by(1)
+        expect(appointment.reload.status).to eq('no_show')
       end
 
       it 'applies a fresh no-show beside an undated copy whose deleted service disappeared (R19 H3)', :aggregate_failures, :mini_r20 do
