@@ -11,14 +11,15 @@ class ConversationBuilder
   pattr_initialize [:params!, :contact_inbox!, { started_by: nil }]
 
   def perform(existing_conversations: nil)
-    @contact_inbox.with_lock do
+    # Thread links take a foreign-key lock on this row after locking the conversation.
+    @contact_inbox.with_lock('FOR NO KEY UPDATE') do
       look_up_existing_conversation(existing_conversations) || create_new_conversation
     end
   end
 
   # Always a new conversation, never an existing one: a call is a conversation of its own, see Voice::OutboundCallBuilder.
   def create_new
-    @contact_inbox.with_lock { create_new_conversation }
+    @contact_inbox.with_lock('FOR NO KEY UPDATE') { create_new_conversation }
   end
 
   private

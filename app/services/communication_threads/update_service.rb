@@ -22,17 +22,16 @@ class CommunicationThreads::UpdateService
     @communication_thread = communication_thread
     @current_account = communication_thread.account
     @params = params.to_h.with_indifferent_access
-    @accessible_links = accessible_links.respond_to?(:includes) ? accessible_links.includes(:conversation) : accessible_links
+    @accessible_links = accessible_links
     @actor = actor
     @source = source.to_s.presence || 'communication_thread'
   end
 
   def perform
-    source_conversation = ordered_links.first&.conversation
-    updated_thread = CommunicationThread.transaction do
-      sync_accessible_conversations!
-      refresh_communication_thread!
-      communication_thread.reload
+    updated_thread, source_conversation = CommunicationThread.transaction do
+      @accessible_links = lock_accessible_links
+      conversation = sync_and_refresh!
+      [communication_thread.reload, conversation]
     end
     updated_thread = settle_other_dialogs(updated_thread)
 
@@ -43,6 +42,30 @@ class CommunicationThreads::UpdateService
   private
 
   attr_reader :communication_thread, :current_account, :params, :accessible_links, :actor, :source
+
+  def lock_accessible_links
+    links = accessible_links.to_a
+    conversations = current_account.conversations.where(id: links.map(&:conversation_id), contact_id: communication_thread.contact_id)
+                                   .order(:id).lock.index_by(&:id)
+    links.filter_map do |link|
+      conversation = conversations[link.conversation_id]
+      next unless conversation
+
+      link.conversation = conversation
+      link
+    end
+  end
+
+  def sync_and_refresh!
+    conversation = ordered_links.first&.conversation
+    return unless conversation
+
+    # Status transitions can lock the thread for Captain control before refreshing the projection.
+    CommunicationThreads::PersonLock.lock!(account_id: conversation.account_id, contact_id: conversation.contact_id)
+    sync_accessible_conversations!
+    Conversations::CommunicationThreadResolver.new(conversation: conversation).perform
+    conversation
+  end
 
   def sync_accessible_conversations!
     ordered_links.each_with_index do |link, index|
@@ -106,7 +129,7 @@ class CommunicationThreads::UpdateService
     @dialogs_to_settle || []
   end
 
-  # After the commit, so the status event of the conversation that changed is dispatched first and no row is locked under the
+  # After the commit, so the status event of the conversation that changed is dispatched first and no sibling row is locked under the
   # contact advisory lock of the refresh. The rule of the thread resolver already merges a snoozed channel next to an open or
   # pending dialog; a snoozed person (all_snoozed) is merged here, into the conversation that was just snoozed.
   def settle_other_dialogs(updated_thread)
@@ -199,15 +222,5 @@ class CommunicationThreads::UpdateService
       source_event: params.key?(:status) ? 'conversation.status_changed' : 'conversation.updated',
       performer_id: actor&.id
     )
-  end
-
-  def refresh_communication_thread!
-    seed_conversation = ordered_links.first&.conversation
-    return unless seed_conversation
-
-    # Resolver#lock! reloads its record. Use a separate instance so the saved
-    # conversations retain saved_changes for their after_commit activity callbacks.
-    resolver_conversation = current_account.conversations.find(seed_conversation.id)
-    Conversations::CommunicationThreadResolver.new(conversation: resolver_conversation).perform
   end
 end

@@ -217,11 +217,12 @@ class Telephony::MissedCallCallbackTracker
     end
 
     def refresh_thread_if_present!(conversation)
-      return unless conversation.account&.feature_enabled?('communication_threads')
-
-      conversation.refresh_communication_thread!
-    rescue StandardError
-      nil
+      # Call intake can still update sibling conversations after this callback.
+      ActiveRecord.after_all_transactions_commit do
+        conversation.refresh_communication_thread!
+      rescue StandardError
+        # A failed projection must leave the committed call state intact.
+      end
     end
   end
 end

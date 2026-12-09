@@ -3,7 +3,7 @@
 # One message of a person, written from the dialog screen: into a channel the person already has a conversation in, or into a
 # channel they have none in yet. The first message, call or note of a person who has no dialog yet starts the dialog.
 #
-# The send runs in one transaction under the lock of the person (CommunicationThreads::PersonLock), so
+# The send runs in one transaction under the person's send lock, so
 # - a refused send (a template is missing, the channel cannot be reached, the number belongs to someone else) leaves no
 #   ContactInbox, conversation, thread or message behind;
 # - two staff members who write to the same person at the same moment end up in one dialog: the conversation, its thread and
@@ -37,7 +37,7 @@ class CommunicationThreads::MessageCreateService
 
   def perform
     CommunicationThread.transaction do
-      CommunicationThreads::PersonLock.lock!(account_id: contact.account_id, contact_id: contact.id)
+      CommunicationThreads::PersonLock.lock_message_send!(account_id: contact.account_id, contact_id: contact.id)
       @message = message_for_echo_id
       @message ||= create_message!
     end
@@ -106,7 +106,7 @@ class CommunicationThreads::MessageCreateService
 
   # A conversation in a channel the person has none in yet. Under the lock the thread is either there (the conversation joins it,
   # with its status, assignee and team) or not (the conversation starts the dialog). Either way the thread and the link are made
-  # now, inside the transaction (the resolver takes the lock again, which the same connection may), not after its commit.
+  # inside the send transaction. The resolver takes the projection lock after locking the conversation.
   def start_conversation!
     raise Error.new('Contact is blocked', code: 'contact_blocked') if contact.blocked?
 
