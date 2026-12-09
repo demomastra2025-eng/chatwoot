@@ -3,7 +3,7 @@
 # Local evidence only. Never a reply suggestion, a session, or approved knowledge.
 class Captain::ShadowTraining::Run < ApplicationRecord
   self.table_name = 'captain_shadow_training_runs'
-  before_save :resolve_shadow_placeholders, if: :shadow_placeholders_changed?
+  before_save :redact_evidence, if: :evidence_changed?
   after_update_commit -> { Captain::RolloutRuntime.capture_shadow(self) }, if: :saved_change_to_comparison?
 
   belongs_to :account, class_name: '::Account'
@@ -38,14 +38,19 @@ class Captain::ShadowTraining::Run < ApplicationRecord
 
   private
 
-  def shadow_placeholders_changed?
-    will_save_change_to_shadow_reply? && shadow_reply.to_s.match?(Llm::PiiSessionPseudonymizer::RAW_TECHNICAL_PLACEHOLDER_PATTERN)
+  def evidence_changed?
+    new_record? || will_save_change_to_shadow_reply? || will_save_change_to_comparison?
   end
 
-  def resolve_shadow_placeholders
-    context = snapshot.dig('agent_contexts', assistant_id.to_s, 'stable_system_prompt') || account.captain_clinic_context
-    Captain::ShadowTraining::DataScope.with(self) do
-      self.shadow_reply = Captain::ShadowTraining::DataScope.reply_text(shadow_reply, clinic_context: context)
+  def redact_evidence
+    scope = Captain::ShadowTraining::DataScope
+    scope.with(self) do
+      self.shadow_reply = scope.reply_text(shadow_reply) if will_save_change_to_shadow_reply?
+      self.comparison = scope.redact_payload(comparison) if will_save_change_to_comparison?
+      if new_record?
+        self.human_reply = scope.redact_payload(human_reply)
+        self.snapshot = scope.redact_snapshot(snapshot)
+      end
     end
   end
 

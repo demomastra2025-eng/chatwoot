@@ -82,8 +82,7 @@ class Captain::ShadowTraining::LocalJudge
       run.snapshot.fetch('agent_contexts').keys.all? do |actor_id|
         snapshot = run.evaluation_snapshot(actor_id)
         data = input(run, snapshot: snapshot, shadow_reply: worst_case_reply)
-        context = snapshot['stable_system_prompt']
-        payload_for(Captain::ShadowTraining::DataScope.judge_input(data, clinic_context: context)).bytesize <= MAX_REQUEST_BYTES
+        payload_for(Captain::ShadowTraining::DataScope.judge_input(data)).bytesize <= MAX_REQUEST_BYTES
       end
     end
   end
@@ -130,7 +129,7 @@ class Captain::ShadowTraining::LocalJudge
   def private_input(run)
     Captain::ShadowTraining::DataScope.with(run) do
       snapshot = run.evaluation_snapshot
-      Captain::ShadowTraining::DataScope.judge_input(input(run, snapshot: snapshot), clinic_context: snapshot['stable_system_prompt'])
+      Captain::ShadowTraining::DataScope.judge_input(input(run, snapshot: snapshot))
     end
   end
 

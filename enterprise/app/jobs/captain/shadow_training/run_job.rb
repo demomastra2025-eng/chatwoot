@@ -183,9 +183,11 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     return false unless record.is_a?(Hash) && record['status'] == 'draft'
 
     draft_text = record.dig('result', 'message').to_s.strip
-    draft_text.present? &&
-      draft_text == @run.shadow_reply.to_s.strip &&
-      record.values_at('account_id', 'conversation_id', 'based_on_message_id') == [@run.account_id, @run.conversation_id, inbound.id]
+    return false if draft_text.blank? ||
+                    record.values_at('account_id', 'conversation_id', 'based_on_message_id') != [@run.account_id, @run.conversation_id, inbound.id]
+
+    scope = Captain::ShadowTraining::DataScope
+    scope.with(@run) { scope.reply_text(draft_text).strip == scope.reply_text(@run.shadow_reply).strip }
   end
 
   def compare_actual_draft(resume: false)

@@ -23,6 +23,25 @@ module Llm::PiiSessionPseudonymizer
   REDACTED_PLACEHOLDER = '[СКРЫТО]'
   REDACTED_PHONE_PLACEHOLDER = '[ТЕЛЕФОН СКРЫТ]'
   REDACTED_EMAIL_PLACEHOLDER = '[EMAIL СКРЫТ]'
+  REDACTED_BIRTH_DATE = '[ДАТА РОЖДЕНИЯ СКРЫТА]'
+
+  BIRTH_MONTH = /(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|
+                  қа[ңн]тар|а[қк]пан|наурыз|с[әа]у[іи]р|мамыр|маусым|ш[іи]лде|тамыз|[қк][ыі]рк[үу]йек|[қк]азан|[қк]араша|желто[қк]сан)/ix
+  BIRTH_DAY = /(?:0?[1-9]|[12]\d|3[01])/
+  BIRTH_MONTH_NUMBER = /(?:0?[1-9]|1[0-2])/
+  BIRTH_YEAR = /[12]\d{3}/
+  BIRTH_DATE = %r{
+    #{BIRTH_YEAR}-#{BIRTH_MONTH_NUMBER}-#{BIRTH_DAY}(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)? |
+    #{BIRTH_DAY}[./-]#{BIRTH_MONTH_NUMBER}[./-]#{BIRTH_YEAR} |
+    #{BIRTH_DAY}[[:blank:]]+#{BIRTH_MONTH}[[:blank:]]+#{BIRTH_YEAR} |
+    #{BIRTH_YEAR}[[:blank:]]+жыл[ғг]ы[[:blank:]]+#{BIRTH_DAY}[[:blank:]]+#{BIRTH_MONTH}
+  }ix
+  BIRTH_VALUE = /(?<![[:alnum:]_])(?:#{BIRTH_DATE}|#{BIRTH_YEAR})(?![[:alnum:]_])/
+  BIRTH_LABEL = /(?:дата[ _]+рождения|год[ _]+рождения|д\.\s*р\.?|родил(?:ся|ась|ись)|рожд[её]н[аы]?|
+                  (?:ту[ғг]ан|туыл[ғг]ан)(?:[ _]+(?:к[үу]н[іи]|жылы))?|д[үу]ниеге\s+келген|
+                  (?:(?:client|patient|medelement)_)?(?:date[ _]?of[ _]?birth|birth[ _]?date|birthday|dob))/ix
+  BIRTH_PREFIX = /(?<![[:alnum:]_])#{BIRTH_LABEL}["»']?\s*[:=—-]?\s*(?:["«']\s*)?\z/i
+  BIRTH_SUFFIX = /\A[[:blank:]]*(?:г\.\s*р\.?|года\s+рождения|жылы\s+ту[ғг]ан)(?![[:alpha:]])/i
 
   RAW_TECHNICAL_PLACEHOLDER_PATTERN = /
     \[(?:REDACTED|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|(?:PHONE|EMAIL|NAME|PERSON|ORG|ADDRESS)(?:_\d+)?|PII(?:_[A-Z0-9_]+)?)\] |
@@ -533,13 +552,14 @@ module Llm::PiiSessionPseudonymizer
     end
   end
 
-  def with_scope(account_id:, scope_id:, conversation: nil, contact: nil, &)
+  def with_scope(account_id:, scope_id:, conversation: nil, contact: nil, evidence: false, &)
     return yield if account_id.blank? || scope_id.blank?
 
     previous = Thread.current[THREAD_KEY]
-    return reuse_existing_scope(previous, conversation, contact, &) if same_scope?(previous, account_id, scope_id)
+    evidence ||= previous&.dig(:evidence) == true
+    return reuse_existing_scope(previous, conversation, contact, &) if same_scope?(previous, account_id, scope_id) && previous[:evidence] == evidence
 
-    activate_new_scope(previous, account_id, scope_id, conversation, contact, &)
+    activate_new_scope(previous, conversation, contact, account_id: account_id.to_i, scope_id: scope_id.to_s, evidence: evidence, &)
   end
 
   def reuse_existing_scope(scope, conversation, contact)
@@ -547,10 +567,8 @@ module Llm::PiiSessionPseudonymizer
     yield
   end
 
-  def activate_new_scope(previous, account_id, scope_id, conversation, contact)
-    Thread.current[THREAD_KEY] = build_scope(
-      account_id: account_id.to_i, scope_id: scope_id.to_s, conversation: conversation, contact: contact
-    )
+  def activate_new_scope(previous, conversation, contact, **scope_options)
+    Thread.current[THREAD_KEY] = build_scope(conversation: conversation, contact: contact, **scope_options)
     yield
   ensure
     Thread.current[THREAD_KEY] = previous
@@ -563,6 +581,7 @@ module Llm::PiiSessionPseudonymizer
     copy = {
       account_id: scope[:account_id],
       scope_id: scope[:scope_id],
+      evidence: scope[:evidence],
       memory: scope[:memory].dup,
       whitelist: scope[:whitelist],
       seeded_names: scope[:seeded_names].dup,
@@ -602,6 +621,8 @@ module Llm::PiiSessionPseudonymizer
     return unless active? && text.is_a?(String) && text.present?
 
     scope = current_scope
+    return if scope[:evidence]
+
     extract_canonical_phones(text).each do |phone|
       next if scope[:excluded_public_phones].include?(phone)
 
@@ -613,6 +634,8 @@ module Llm::PiiSessionPseudonymizer
     return unless active? && text.is_a?(String) && text.present?
 
     scope = current_scope
+    return if scope[:evidence]
+
     extract_canonical_emails(text).each do |email|
       next if scope[:excluded_public_emails].include?(email)
 
@@ -806,20 +829,29 @@ module Llm::PiiSessionPseudonymizer
     return safe if safe.empty? || data_uri_base64?(safe)
 
     scope = current_scope
-    out = mask_phones(safe, scope)
+    out = mask_phones(scope[:evidence] ? redact_birth_dates(safe) : safe, scope)
     out = mask_emails(out, scope, ignore_clinic_emails: ignore_clinic_emails)
     masked = mask_seeded_names(out, scope)
     Llm::PiiShadowAuditor.record_mask_pass!(safe, masked, account_id: scope[:account_id]) if defined?(Llm::PiiShadowAuditor)
     masked
   end
 
-  def redact_text_stateless(text, account_id: nil, ignore_clinic_emails: false)
+  def redact_birth_dates(text)
+    text.gsub(BIRTH_VALUE) do |value|
+      match = Regexp.last_match
+      historical_date = BIRTH_DATE.match?(value) && (1920..2015).cover?(value[BIRTH_YEAR].to_i)
+      explicit_birth = match.pre_match.last(80).match?(BIRTH_PREFIX) || match.post_match.first(40).match?(BIRTH_SUFFIX)
+      historical_date || explicit_birth ? REDACTED_BIRTH_DATE : value
+    end
+  end
+
+  def redact_text_stateless(text, account_id: nil, ignore_clinic_emails: false, evidence: false)
     return text unless text.is_a?(String)
 
     safe = safe_utf8_text(text)
     return safe if safe.empty? || data_uri_base64?(safe)
 
-    whitelist = account_id.present? ? clinic_whitelist_for(account_id.to_i) : empty_whitelist
+    whitelist = account_id.present? ? clinic_whitelist_for(account_id.to_i, evidence: evidence) : empty_whitelist
     out = replace_phones(safe, whitelist[:clinic_phones]) { REDACTED_PHONE_PLACEHOLDER }
     clinic_emails = ignore_clinic_emails ? Set.new : whitelist[:clinic_emails]
     replace_emails(out, clinic_emails) { REDACTED_EMAIL_PLACEHOLDER }
@@ -974,6 +1006,10 @@ module Llm::PiiSessionPseudonymizer
     empty_whitelist
   end
 
+  def verified_clinic_labels
+    current_scope&.dig(:whitelist, :clinic_labels) || {}
+  end
+
   LINKED_APPOINTMENTS_DISTINCT_LIMIT = 500
   APPOINTMENT_SEED_COLUMNS = %i[
     contact_id patient_contact_id client_name client_first_name client_last_name client_middle_name client_phone
@@ -987,6 +1023,7 @@ module Llm::PiiSessionPseudonymizer
     restored = {
       account_id: snapshot[:account_id],
       scope_id: snapshot[:scope_id],
+      evidence: snapshot[:evidence] || false,
       memory: snapshot[:memory].dup,
       whitelist: snapshot[:whitelist] || empty_whitelist,
       seeded_names: Array(snapshot[:seeded_names]).dup,
@@ -998,10 +1035,10 @@ module Llm::PiiSessionPseudonymizer
     restored
   end
 
-  def build_scope(account_id:, scope_id:, conversation:, contact:)
+  def build_scope(account_id:, scope_id:, conversation:, contact:, evidence:)
     scope = {
-      account_id: account_id, scope_id: scope_id, memory: {},
-      whitelist: clinic_whitelist_for(account_id),
+      account_id: account_id, scope_id: scope_id, memory: {}, evidence: evidence,
+      whitelist: clinic_whitelist_for(account_id, evidence: evidence),
       seeded_names: [], seeded_phones: [], seeded_emails: [], external_tokens: {}
     }
     SCOPE_SET_KEYS.each { |key| scope[key] = Set.new }
@@ -1909,19 +1946,20 @@ module Llm::PiiSessionPseudonymizer
     }.freeze
   end
 
-  def clinic_whitelist_for(account_id)
+  def clinic_whitelist_for(account_id, evidence: false)
+    cache_key = evidence ? [account_id, :evidence] : account_id
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    cached_data = fetch_cached_whitelist(account_id, now)
+    cached_data = fetch_cached_whitelist(cache_key, now)
     return cached_data if cached_data
 
-    loader_mutex = whitelist_loader_mutex_for(account_id)
+    loader_mutex = whitelist_loader_mutex_for(cache_key)
     loader_mutex.synchronize do
       fresh_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      cached_after_wait = fetch_cached_whitelist(account_id, fresh_now)
+      cached_after_wait = fetch_cached_whitelist(cache_key, fresh_now)
       return cached_after_wait if cached_after_wait
 
-      data = load_clinic_whitelist(account_id)
-      store_cached_whitelist(account_id, data, fresh_now + WHITELIST_TTL_SECONDS)
+      data = load_clinic_whitelist(account_id, evidence: evidence)
+      store_cached_whitelist(cache_key, data, fresh_now + WHITELIST_TTL_SECONDS)
       data
     end
   rescue StandardError
@@ -1956,12 +1994,14 @@ module Llm::PiiSessionPseudonymizer
     end
   end
 
-  def load_clinic_whitelist(account_id)
+  def load_clinic_whitelist(account_id, evidence: false)
+    clinic = evidence ? verified_clinic_fields(account_id) : nil
     service_words = Set.new
-    fetch_clinic_non_doctor_names(account_id).each { |entry| add_whitelist_words!(service_words, entry) }
+    labels = clinic ? clinic.fetch(:names) : fetch_clinic_non_doctor_names(account_id)
+    labels.each { |entry| add_whitelist_words!(service_words, entry) }
     doctor_sets, doctor_words, doctor_display_names = build_doctor_whitelist_data(account_id)
     all_words = (service_words + doctor_words).to_set
-    clinic_phones, clinic_emails = extract_clinic_contacts(account_id)
+    clinic_phones, clinic_emails = extract_clinic_contacts(account_id, clinic: clinic)
     {
       service_words: service_words.freeze,
       doctor_sets: doctor_sets.freeze,
@@ -1969,26 +2009,47 @@ module Llm::PiiSessionPseudonymizer
       doctor_display_names: doctor_display_names.freeze,
       doctor_display_keys: doctor_display_names.to_set { |dn| normalize_name_key(dn) }.freeze,
       all_words: all_words.freeze,
+      clinic_labels: clinic&.slice(:names, :addresses)&.freeze,
       clinic_phones: clinic_phones.freeze,
       clinic_emails: clinic_emails.freeze
     }.freeze
   end
 
-  def extract_clinic_contacts(account_id)
-    phones = Set.new
+  def verified_clinic_fields(account_id)
+    account = Account.includes(:organization).find_by(id: account_id)
+    organization = account&.organization
+    branches = structured_clinic_branches(account)
+    services = Scheduling::Service.where(account_id: account_id).active.pluck(:name)
+    {
+      names: [account&.name, organization&.name, *branches.pluck('name'), *services].grep(String).compact_blank.freeze,
+      addresses: [organization&.address, *branches.pluck('address')].grep(String).compact_blank.freeze,
+      phones: [organization&.phone, *branches.pluck('phone')].grep(String).filter_map { |phone| normalize_allowlist_phone(phone) }
+    }
+  end
+
+  def structured_clinic_branches(account)
+    [account&.settings, account&.custom_attributes, account&.internal_attributes].grep(Hash).flat_map do |attributes|
+      Array(attributes['branches'] || attributes['clinic_branches']).grep(Hash)
+    end
+  end
+
+  def extract_clinic_contacts(account_id, clinic: nil)
+    phones = Set.new(clinic&.fetch(:phones))
     emails = Set.new
-    fetch_clinic_contact_texts(account_id).each do |chunk|
+    fetch_clinic_contact_texts(account_id, public_only: !clinic.nil?).each do |chunk|
       extract_canonical_phones(chunk).each { |p| phones << p }
       extract_canonical_emails(chunk).each { |e| emails << e }
     end
     [phones, emails]
   end
 
-  def fetch_clinic_contact_texts(account_id)
+  def fetch_clinic_contact_texts(account_id, public_only: false)
     texts = []
-    append_account_and_assistant_texts!(texts, account_id)
-    append_kb_texts!(texts, account_id)
-    append_channel_contact_texts!(texts, account_id)
+    unless public_only
+      append_account_and_assistant_texts!(texts, account_id)
+      append_kb_texts!(texts, account_id)
+    end
+    append_channel_contact_texts!(texts, account_id, public_only: public_only)
     texts
   end
 
@@ -2023,13 +2084,17 @@ module Llm::PiiSessionPseudonymizer
     scope.limit(200).pluck(:answer).each { |a| texts << a.to_s if a.present? }
   end
 
-  def append_channel_contact_texts!(texts, account_id)
+  def append_channel_contact_texts!(texts, account_id, public_only:)
     append_plucked_texts!(texts, Channel::Whatsapp, account_id, :phone_number) if defined?(Channel::Whatsapp)
     append_plucked_texts!(texts, Channel::WhatsappWeb, account_id, :phone_number) if defined?(Channel::WhatsappWeb)
-    append_plucked_texts!(texts, Channel::Email, account_id, :email, :forward_to_email) if defined?(Channel::Email)
+    if defined?(Channel::Email)
+      columns = public_only ? [:email] : [:email, :forward_to_email]
+      append_plucked_texts!(texts, Channel::Email, account_id, *columns)
+    end
     return unless defined?(Telephony::NumberBinding)
 
-    append_plucked_texts!(texts, Telephony::NumberBinding, account_id, :phone_number, :display_phone_number, :ingress_number)
+    columns = public_only ? [:display_phone_number] : [:phone_number, :display_phone_number, :ingress_number]
+    append_plucked_texts!(texts, Telephony::NumberBinding, account_id, *columns)
   end
 
   def append_plucked_texts!(texts, model_class, account_id, *columns)
