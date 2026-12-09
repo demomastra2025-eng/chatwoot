@@ -81,7 +81,13 @@ Rails.application.routes.draw do
               resources :annotations, only: [:index, :create, :destroy], controller: 'observability_annotations'
             end
             resource :preferences, only: [:show, :update]
+            resource :ai_agent_profile, only: [:update], controller: 'ai_agent_profiles' do
+              patch :avatar
+              delete :avatar
+              post :toggle
+            end
             resource :rollout, only: [:show], controller: 'rollouts' do
+              get :workspace_summary
               post :advance
               post :resolve
               post :pause
@@ -353,6 +359,7 @@ Rails.application.routes.draw do
 
             member do
               get :messages
+              get 'messages/search', action: :search_messages
               post :messages, action: :create_message
               get :channels
               get :attachments
@@ -374,6 +381,7 @@ Rails.application.routes.draw do
             end
             scope module: :conversations do
               resources :messages, only: [:index, :create, :destroy, :update] do
+                get :search, on: :collection
                 member do
                   post :translate
                   post :retry
@@ -492,6 +500,7 @@ Rails.application.routes.draw do
             get :campaigns, on: :member
             delete :avatar, on: :member
             post :sync_templates, on: :member
+            post :sync_emails, on: :member, to: 'email_channels#sync_emails'
             get :health, on: :member
             post :register_webhook, on: :member
             post :reset_secret, on: :member
@@ -527,7 +536,7 @@ Rails.application.routes.draw do
             end
 
             resources :whatsapp_templates,
-                      only: [:create, :destroy],
+                      only: [:create, :update, :destroy],
                       controller: 'inbox_whatsapp_templates',
                       param: :template_name do
               patch :visibility, on: :member
@@ -546,6 +555,7 @@ Rails.application.routes.draw do
           end
 
           get 'voice/calls/export', to: 'telephony/calls#export'
+          get 'calls_journal', to: 'calls_journal#index'
 
           namespace :telephony do
             resource :autodialer, only: [:show, :update], controller: 'autodialer' do
@@ -939,6 +949,8 @@ Rails.application.routes.draw do
               get :conversation_traffic
               get :bot_metrics
               get :inbox_label_matrix
+              get :end_to_end
+              get :end_to_end_csv
               get :first_response_time_distribution
               get :outgoing_messages_count
             end

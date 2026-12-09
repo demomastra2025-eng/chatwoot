@@ -7,6 +7,7 @@ class Api::V1::Accounts::CommunicationThreadsController < Api::V1::Accounts::Bas
     :show,
     :update,
     :messages,
+    :search_messages,
     :channels,
     :attachments,
     :labels,
@@ -116,12 +117,26 @@ class Api::V1::Accounts::CommunicationThreadsController < Api::V1::Accounts::Bas
 
   def messages
     preload_accessible_links([@communication_thread], include_unlinked: true, include_list_context: false)
-    @messages = CommunicationThreadMessageFinder.new(
+    @message_finder = CommunicationThreadMessageFinder.new(
       communication_thread: @communication_thread,
       current_user: Current.user,
       params: params
-    ).perform
+    )
+    @messages = @message_finder.perform
     @first_unread_message_id = first_unread_message_id_for(@communication_thread) if first_unread_cursor_requested?
+  end
+
+  def search_messages
+    finder = CommunicationThreadMessageFinder.new(
+      communication_thread: @communication_thread,
+      current_user: Current.user
+    )
+    result = Messages::InChatSearchService.new(
+      messages_scope: finder.searchable_scope,
+      query: params[:q],
+      limit: params[:limit]
+    ).perform
+    render json: result
   end
 
   def attachments
@@ -271,7 +286,7 @@ class Api::V1::Accounts::CommunicationThreadsController < Api::V1::Accounts::Bas
   end
 
   def first_unread_cursor_requested?
-    params[:after].blank? && params[:before].blank?
+    params[:after].blank? && params[:before].blank? && params[:around].blank?
   end
 
   def permitted_update_params

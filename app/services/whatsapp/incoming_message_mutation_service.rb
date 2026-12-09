@@ -95,6 +95,7 @@ class Whatsapp::IncomingMessageMutationService
   def reaction_attributes(reaction)
     {
       'emoji' => reaction[:emoji],
+      'user_name' => message[:from_name].to_s.strip.presence,
       **reaction_event_attributes
     }.compact
   end

@@ -142,6 +142,7 @@ class CommunicationThreadFinder # rubocop:disable Metrics/ClassLength
     set_up
     count = include_meta? ? thread_counts : {}
     filter_by_assignee_type
+    filter_by_awaiting_reply
 
     {
       communication_threads: communication_threads,
@@ -160,6 +161,7 @@ class CommunicationThreadFinder # rubocop:disable Metrics/ClassLength
   def selection_scope
     set_up
     filter_by_assignee_type
+    filter_by_awaiting_reply
     @communication_threads
   end
 
@@ -249,6 +251,14 @@ class CommunicationThreadFinder # rubocop:disable Metrics/ClassLength
     @communication_threads = apply_calls_only_filter(@communication_threads)
   end
 
+  def filter_by_awaiting_reply
+    return unless ActiveModel::Type::Boolean.new.cast(params[:awaiting_reply].presence || params[:awaitingReply].presence)
+
+    @communication_threads = Conversations::AwaitingReplyScope.apply_to_threads(
+      @communication_threads, accessible_conversations: accessible_conversations
+    )
+  end
+
   def filter_by_assignee_type
     case params[:assignee_type]
     when 'me'
@@ -286,6 +296,10 @@ class CommunicationThreadFinder # rubocop:disable Metrics/ClassLength
       assigned_unread_count: all_unread_count - unassigned_unread_count,
       unassigned_unread_count: unassigned_unread_count,
       all_unread_count: all_unread_count,
+      awaiting_reply_count: Conversations::AwaitingReplyScope.count_threads(
+        unnested_thread_relation(@communication_threads), accessible_conversations: accessible_conversations
+      ),
+      **Conversations::CallsStreamMeta.for_threads(account: current_account, scope: accessible_conversations),
       assignee_counts: thread_assignee_counts(mine_count, unassigned_count, all_count),
       unread_counts: unread_counts
     }

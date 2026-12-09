@@ -5,7 +5,8 @@ class Crm::Timelines::TaskService < Crm::Timelines::BaseService
   end
 
   def perform
-    timeline_response(event_items + comment_items + conversation_items)
+    comments = ActiveModel::Type::Boolean.new.cast(params[:exclude_comments]) ? [] : comment_items
+    timeline_response(event_items + comments + conversation_items)
   end
 
   private

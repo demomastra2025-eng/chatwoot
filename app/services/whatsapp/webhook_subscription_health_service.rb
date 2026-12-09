@@ -119,7 +119,8 @@ class Whatsapp::WebhookSubscriptionHealthService
 
   def eligible_channel?
     @channel.provider == 'whatsapp_cloud' && @channel.account.active? &&
-      @channel.inbox.present? && @channel.inbox.deleting_at.nil?
+      @channel.inbox.present? && @channel.inbox.deleting_at.nil? &&
+      !@channel.demo_seed?
   end
 
   def repair_subscription!(snapshot)

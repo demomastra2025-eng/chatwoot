@@ -7,27 +7,19 @@ class Conversations::FilterService < FilterService
   end
 
   def perform
-    @conversations = selection_scope
+    @conversations = build_filtered_scope
+    counts = include_meta? ? conversation_counts : {}
+    filter_by_awaiting_reply
 
-    {
-      conversations: conversations,
-      count: include_meta? ? conversation_counts : {}
-    }
+    { conversations: conversations, count: counts }
   end
 
   # Returns the complete matching scope using the same advanced, CRM,
   # appointment, sidebar, and permission filters as the paginated list.
   def selection_scope
-    validate_query_operator
-    @base_filtered_conversations = query_builder(@filters['conversations'])
-    @conversations = Conversations::ThreadRowDeduplicator.apply(
-      apply_sidebar_scopes(
-        apply_scheduling_appointment_context(
-          apply_crm_deal_context(@base_filtered_conversations)
-        )
-      ),
-      account: @account
-    )
+    @conversations = build_filtered_scope
+    filter_by_awaiting_reply
+    @conversations
   end
 
   def base_relation
@@ -59,6 +51,14 @@ class Conversations::FilterService < FilterService
 
   private
 
+  def build_filtered_scope
+    validate_query_operator
+    @base_filtered_conversations = query_builder(@filters['conversations'])
+    scope = apply_crm_deal_context(@base_filtered_conversations)
+    scope = apply_scheduling_appointment_context(scope)
+    Conversations::ThreadRowDeduplicator.apply(apply_sidebar_scopes(scope), account: @account)
+  end
+
   def include_meta?
     !@params.key?(:include_meta) || ActiveModel::Type::Boolean.new.cast(@params[:include_meta])
   end
@@ -72,7 +72,11 @@ class Conversations::FilterService < FilterService
       all_count: all_count
     }
 
-    assignee_counts.merge(assignee_counts: assignee_counts, unread_counts: unread_counts)
+    assignee_counts.merge(
+      awaiting_reply_count: Conversations::AwaitingReplyScope.count_conversations(@conversations),
+      **Conversations::CallsStreamMeta.for_conversations(account: @account, scope: base_relation),
+      assignee_counts: assignee_counts, unread_counts: unread_counts
+    )
   end
 
   def set_count_for_all_conversations
@@ -121,6 +125,12 @@ class Conversations::FilterService < FilterService
       account: @account,
       status: scheduling_appointment_status
     ).filter_conversations(scope)
+  end
+
+  def filter_by_awaiting_reply
+    return unless boolean_param?(:awaiting_reply, :awaitingReply)
+
+    @conversations = Conversations::AwaitingReplyScope.apply_to_conversations(@conversations)
   end
 
   def apply_sidebar_scopes(scope, include_unread: true)
@@ -192,23 +202,13 @@ class Conversations::FilterService < FilterService
     (@params[:team_scope].presence || @params[:teamScope].presence).to_s == 'any'
   end
 
-  def unread_only?
-    ActiveModel::Type::Boolean.new.cast(
-      @params[:unread].presence || @params[:unread_only].presence || @params[:unreadOnly].presence
-    )
+  def boolean_param?(*keys)
+    ActiveModel::Type::Boolean.new.cast(keys.lazy.map { |key| @params[key].presence }.find(&:present?))
   end
 
-  def waiting_for_callback_only?
-    ActiveModel::Type::Boolean.new.cast(
-      @params[:waiting_for_callback].presence || @params[:waitingForCallback].presence
-    )
-  end
-
-  def calls_only?
-    ActiveModel::Type::Boolean.new.cast(
-      @params[:calls_only].presence || @params[:callsOnly].presence
-    )
-  end
+  def unread_only? = boolean_param?(:unread, :unread_only, :unreadOnly)
+  def waiting_for_callback_only? = boolean_param?(:waiting_for_callback, :waitingForCallback)
+  def calls_only? = boolean_param?(:calls_only, :callsOnly)
 
   # The label is on the conversation or on its contact (labels belong to the person).
   def conversations_with_any_label(scope)

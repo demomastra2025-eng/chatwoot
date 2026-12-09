@@ -10,7 +10,7 @@ message_push_data = lambda do |message|
   message_push_data_by_id[message.id] ||= begin
     options = {}
     options[:conversation_unread_count] = conversation_unread_counts.fetch(message.conversation_id, 0) if conversation_unread_counts
-    message.push_event_data(**options)
+    message.push_event_data(**options, resolve_reaction_authors: false)
   end
 end
 linked_conversations = links.filter_map(&:conversation)
@@ -106,6 +106,8 @@ json.updated_at CommunicationThread.effective_updated_at(
 json.timestamp communication_thread.last_activity_at.to_i
 json.last_activity_at communication_thread.last_activity_at.to_i
 json.session_started_at communication_thread.session_started_at&.to_i
+json.captain_handoff_applied_at communication_thread.captain_handoff_applied_at&.to_i
+json.awaiting_reply(@awaiting_reply_thread_ids&.include?(communication_thread.id) == true)
 json.waiting_since communication_thread[:thread_waiting_since_sort_at]&.to_i if communication_thread.has_attribute?(:thread_waiting_since_sort_at)
 json.last_incoming_message_at directional_message_timestamps[:incoming]&.to_i
 json.last_outgoing_message_at directional_message_timestamps[:outgoing]&.to_i

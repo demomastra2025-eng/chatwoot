@@ -13,7 +13,18 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
     return render_handoff_snapshot if params.key?(:handoff_generation)
 
     @messages = message_finder.perform
+    @has_more_before = message_finder.has_more_before
+    @has_more_after = message_finder.has_more_after
     @first_unread_message_id = first_unread_message_id if first_unread_cursor_requested?
+  end
+
+  def search
+    result = Messages::InChatSearchService.new(
+      messages_scope: message_finder.searchable_scope,
+      query: params[:q],
+      limit: params[:limit]
+    ).perform
+    render json: result
   end
 
   def create
@@ -150,7 +161,7 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
   end
 
   def first_unread_cursor_requested?
-    params[:after].blank? && params[:before].blank?
+    params[:after].blank? && params[:before].blank? && params[:around].blank?
   end
 
   def permitted_params

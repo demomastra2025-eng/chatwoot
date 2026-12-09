@@ -5,7 +5,7 @@ class Crm::Tasks::SaveFormService < Crm::Tasks::CommandService
     completed_at completed_by_id cancelled_at cancelled_by_id reschedule_count
   ].freeze
   DETAIL_KEYS = %i[
-    context_kind deal_id creator_id team_id originating_conversation_id title description
+    context_kind deal_id contact_id appointment_id creator_id team_id originating_conversation_id title description
     task_type_id task_outcome_id activity_type outcome outcome_note priority
     position external_ref custom_attributes
   ].freeze

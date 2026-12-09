@@ -51,6 +51,10 @@ class InboxPolicy < ApplicationPolicy
     @account_user.administrator?
   end
 
+  def sync_emails?
+    @account_user.administrator? || show?
+  end
+
   def whatsapp_templates?
     @account_user.administrator?
   end

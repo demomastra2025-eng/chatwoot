@@ -70,7 +70,7 @@ class Api::V1::Accounts::Crm::TasksController < Api::V1::Accounts::Crm::BaseCont
       account: Current.account,
       task: @task,
       actor: Current.user,
-      params: params.permit(:before, :limit)
+      params: params.permit(:before, :limit, :exclude_comments)
     ).perform
 
     render_payload(timeline[:items], meta: timeline[:meta])
@@ -172,19 +172,21 @@ class Api::V1::Accounts::Crm::TasksController < Api::V1::Accounts::Crm::BaseCont
     ).perform
   end
 
+  def preload_task_details(scope)
+    scope.preload(:contact, :appointment, :task_type, :task_outcome, completed_by: :account_users, cancelled_by: :account_users)
+  end
+
   def idempotent_task
     return if create_task_params[:idempotency_key].blank?
 
     existing_task = Current.account.crm_tasks.find_by(idempotency_key: create_task_params[:idempotency_key])
     return if existing_task.blank?
 
-    scope = policy_scope(Current.account.crm_tasks)
-    scope.preload(:task_type, :task_outcome, { completed_by: :account_users, cancelled_by: :account_users }).find(existing_task.id)
+    preload_task_details(policy_scope(Current.account.crm_tasks)).find(existing_task.id)
   end
 
   def set_task
-    scope = policy_scope(::Crm::Task)
-    @task = scope.preload(:task_type, :task_outcome, { completed_by: :account_users, cancelled_by: :account_users }).find(params[:id])
+    @task = preload_task_details(policy_scope(::Crm::Task)).find(params[:id])
   end
 
   def update_task_params

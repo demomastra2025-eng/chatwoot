@@ -26,8 +26,22 @@ RSpec.describe Whatsapp::TokenHealthCheckChannelJob do
       validate_provider_config: false
     )
 
+    demo_channel = create(
+      :channel_whatsapp,
+      provider: 'whatsapp_cloud',
+      provider_config: {
+        'api_key' => 'demo-seed-token',
+        'business_account_id' => 'demo-waba-1',
+        'phone_number_id' => 'demo-phone-1',
+        'demo_seed' => true
+      },
+      sync_templates: false,
+      validate_provider_config: false
+    )
+
     described_class.perform_now(default_channel.id)
     described_class.perform_now(suspended_channel.id)
+    described_class.perform_now(demo_channel.id)
     described_class.perform_now(-1)
 
     expect(Whatsapp::TokenHealthCheckService).not_to have_received(:new)

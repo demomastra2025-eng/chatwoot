@@ -3,7 +3,6 @@ class Api::V1::Accounts::AutomationRulesController < Api::V1::Accounts::BaseCont
 
   before_action :check_authorization
   before_action :fetch_automation_rule, only: [:show, :update, :destroy, :clone, :adopt_calendar_notification]
-  before_action :ensure_calendar_management, only: [:update, :destroy, :clone]
 
   def index
     @automation_rules = Current.account.automation_rules
@@ -78,7 +77,11 @@ class Api::V1::Accounts::AutomationRulesController < Api::V1::Accounts::BaseCont
     @automation_rule.actions = actions if params[:actions]
     apply_min_minutes_before_appointment
     @automation_rule.conditions = params[:conditions] if params[:conditions]
-    @automation_rule.calendar_managed = true if boolean_param?(:calendar_managed)
+    if boolean_param?(:calendar_managed)
+      @automation_rule.calendar_managed = true
+    elsif @automation_rule.calendar_managed? && !calendar_managed_compatible_rule?
+      @automation_rule.calendar_managed = false
+    end
   end
 
   def persist_rule_with_blobs!(blobs)
@@ -98,12 +101,9 @@ class Api::V1::Accounts::AutomationRulesController < Api::V1::Accounts::BaseCont
     ActiveModel::Type::Boolean.new.cast(params[key]) == true
   end
 
-  def ensure_calendar_management
-    return unless @automation_rule.calendar_managed?
-
-    return if action_name == 'update' && boolean_param?(:calendar_context)
-
-    head :forbidden
+  def calendar_managed_compatible_rule?
+    @automation_rule.appointment_event? &&
+      Array(@automation_rule.actions).any? { |action| action.to_h['action_name'] == 'create_touch' }
   end
 
   def apply_min_minutes_before_appointment

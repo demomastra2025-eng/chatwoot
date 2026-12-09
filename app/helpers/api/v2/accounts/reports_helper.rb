@@ -1,4 +1,20 @@
 module Api::V2::Accounts::ReportsHelper
+  END_TO_END_PERMITTED_PARAMS = %i[
+    from_date to_date since until inbox_id pipeline_id assistant_id
+    call_duration_threshold_seconds section csv
+  ].freeze
+
+  def render_end_to_end_report(force_csv: false)
+    query = Reports::EndToEndQuery.new(account: Current.account, params: end_to_end_report_params)
+    return send_end_to_end_csv(query) if end_to_end_csv_request?(force_csv)
+
+    render json: query.perform
+  rescue Reports::AiAgentsQuery::InvalidAssistantFilter => e
+    render json: { code: 'INVALID_REPORT_AGENT', error: e.message }, status: :unprocessable_content
+  rescue ArgumentError => e
+    render json: { code: 'INVALID_REPORT_RANGE', error: e.message }, status: :unprocessable_content
+  end
+
   def generate_agents_report
     reports = V2::Reports::AgentSummaryBuilder.new(
       account: Current.account,
@@ -54,6 +70,19 @@ module Api::V2::Accounts::ReportsHelper
   end
 
   private
+
+  def end_to_end_report_params = params.slice(*END_TO_END_PERMITTED_PARAMS).to_unsafe_h
+
+  def end_to_end_csv_request?(force_csv)
+    force_csv || request.format.csv? || params[:format].to_s == 'csv' || ActiveModel::Type::Boolean.new.cast(params[:csv])
+  end
+
+  def send_end_to_end_csv(query)
+    csv_body = query.to_csv(section: params[:section])
+    meta = query.meta
+    filename = "end_to_end_report_#{meta[:from_date]}_#{meta[:to_date]}.csv"
+    send_data csv_body, type: 'text/csv; charset=utf-8', disposition: "attachment; filename=#{filename}"
+  end
 
   def build_params(base_params)
     base_params.merge(

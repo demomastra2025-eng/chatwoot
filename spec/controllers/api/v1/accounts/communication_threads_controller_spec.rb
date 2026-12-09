@@ -551,7 +551,7 @@ RSpec.describe 'Communication Threads API', type: :request do
       )
     end
 
-    it 'returns ownership and team facet counts with the expected filter scope' do
+    it 'returns scoped ownership facets with team unread badges disabled' do
       first_inbox = create(:inbox, account: account)
       second_inbox = create(:inbox, account: account)
       team = create(:team, account: account)
@@ -589,7 +589,7 @@ RSpec.describe 'Communication Threads API', type: :request do
         'all' => 0,
         'statuses' => {},
         'inboxes' => {},
-        'teams' => { team.id.to_s => 1 },
+        'teams' => {},
         'labels' => {},
         'pipelines' => {},
         'stages' => {},
@@ -771,7 +771,7 @@ RSpec.describe 'Communication Threads API', type: :request do
   end
 
   describe 'GET /api/v1/accounts/:account_id/communication_threads/sidebar_unread_counts' do
-    it 'returns the unread team counts scoped to the current user without full list metadata' do
+    it 'returns compact unread counts with team badges disabled' do
       team = create(:team, account: account)
       accessible_conversation = create(:conversation, account: account, status: :pending)
       create(:inbox_member, user: agent, inbox: accessible_conversation.inbox)
@@ -795,7 +795,7 @@ RSpec.describe 'Communication Threads API', type: :request do
         'all' => 0,
         'statuses' => {},
         'inboxes' => {},
-        'teams' => { team.id.to_s => 1 },
+        'teams' => {},
         'labels' => {},
         'pipelines' => {},
         'stages' => {},
@@ -1229,7 +1229,7 @@ RSpec.describe 'Communication Threads API', type: :request do
       expect(message_ids).not_to include(hidden_message.id)
     end
 
-    it 'keeps the first unread cursor inside the current thread session' do
+    it 'keeps the first unread cursor in the current session while showing full history' do
       conversation = create(:conversation, account: account, agent_last_seen_at: 3.days.ago)
       create(:inbox_member, user: agent, inbox: conversation.inbox)
       historical_message = create(
@@ -1266,7 +1266,7 @@ RSpec.describe 'Communication Threads API', type: :request do
       expect(response.parsed_body.dig('meta', 'first_unread_message_id')).to eq(current_message.id)
       expect(response.parsed_body['payload'].pluck('id')).to include(current_message.id)
       expect(response.parsed_body['payload'].pluck('id')).to include(imported_message.id)
-      expect(response.parsed_body['payload'].pluck('id')).not_to include(historical_message.id)
+      expect(response.parsed_body['payload'].pluck('id')).to include(historical_message.id)
     end
   end
 
@@ -2412,10 +2412,11 @@ RSpec.describe 'Communication Threads API', type: :request do
     let!(:latest_accessible_referral) do
       MetaAdReferral.create!(account: account, inbox: whatsapp_inbox, contact: ad_contact, conversation: whatsapp_conv,
                              communication_thread_id: nil, provider: 'whatsapp', attribution_type: 'ctwa_ad',
-                             source_url: 'https://fb.me/older-ad', received_at: 2.days.ago)
+                             provider_message_id: 'older-wa-ad', source_url: 'https://fb.me/older-ad', received_at: 2.days.ago)
       MetaAdReferral.create!(account: account, inbox: whatsapp_inbox, contact: ad_contact, conversation: whatsapp_conv,
                              communication_thread_id: nil, provider: 'whatsapp', attribution_type: 'ctwa_ad',
-                             source_url: 'https://fb.me/latest-ad', headline: 'Latest WhatsApp Ad', received_at: 1.day.ago)
+                             provider_message_id: 'latest-wa-ad', source_url: 'https://fb.me/latest-ad',
+                             headline: 'Latest WhatsApp Ad', received_at: 1.day.ago)
     end
 
     before do
@@ -2424,7 +2425,7 @@ RSpec.describe 'Communication Threads API', type: :request do
       InboxMember.where(user: agent, inbox: hidden_inbox).delete_all
       MetaAdReferral.create!(account: account, inbox: hidden_inbox, contact: ad_contact, conversation: hidden_conv,
                              communication_thread_id: nil, provider: 'instagram', attribution_type: 'ig_ad',
-                             source_url: 'https://instagram.com/p/hidden', received_at: 1.hour.ago)
+                             provider_message_id: 'hidden-ig-ad', source_url: 'https://instagram.com/p/hidden', received_at: 1.hour.ago)
     end
 
     it 'returns the latest accessible MetaAdReferral on index, show, and filter when Voice is latest', :aggregate_failures do
@@ -2451,7 +2452,7 @@ RSpec.describe 'Communication Threads API', type: :request do
              { attribute_key: 'labels', filter_operator: 'equal_to', values: ['первичка'], query_operator: nil }
            ] }, headers: headers, as: :json
       expect(response).to have_http_status(:success)
-      expect(response.parsed_body['payload'].first.dig('meta', 'meta_ad_referral', 'id')).to eq(latest_accessible_referral.id)
+      expect(response.parsed_body.dig('data', 'payload').first.dig('meta', 'meta_ad_referral', 'id')).to eq(latest_accessible_referral.id)
     end
   end
 

@@ -14,6 +14,8 @@ module CommunicationThreads::FilterService::Counters
       assigned_unread_count: unread_assignee_counts[:assigned_count],
       unassigned_unread_count: unread_assignee_counts[:unassigned_count],
       all_unread_count: unread_assignee_counts[:all_count],
+      awaiting_reply_count: Conversations::AwaitingReplyScope.count_threads(@communication_threads, accessible_conversations: base_relation),
+      **Conversations::CallsStreamMeta.for_threads(account: @account, scope: base_relation),
       assignee_counts: assignee_counts,
       unread_counts: unread_counts(unread_scope)
     }

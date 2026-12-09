@@ -41,7 +41,7 @@ class Crm::Tasks::UpsertService < Crm::BaseWriteService
 
   def resolve_task_context!
     @requested_position = resolve_requested_position
-    @deal = resolve_optional_record(:deal_id, account.crm_deals, current: task.deal)
+    resolve_entity_links!
     @context_kind = resolve_context_kind(deal: @deal)
     @status = resolve_status!
     @task_type = resolve_task_type!
@@ -52,6 +52,12 @@ class Crm::Tasks::UpsertService < Crm::BaseWriteService
     authorize_assignment! if assignment_authorization_required?
     @external_ref = resolve_optional_text(:external_ref, current: task.external_ref)
     @idempotency_key = resolve_optional_text(:idempotency_key, current: task.idempotency_key)
+  end
+
+  def resolve_entity_links!
+    @deal = resolve_optional_record(:deal_id, account.crm_deals, current: task.deal)
+    @contact = resolve_optional_record(:contact_id, account.contacts, current: nil) if params.key?(:contact_id)
+    @appointment = resolve_optional_record(:appointment_id, account.scheduling_appointments, current: nil) if params.key?(:appointment_id)
   end
 
   def assignment_authorization_required?
@@ -80,10 +86,9 @@ class Crm::Tasks::UpsertService < Crm::BaseWriteService
   end
 
   def relationship_attributes
-    {
+    attributes = {
       account: account,
       context_kind: @context_kind,
-      deal: @deal,
       status: @status,
       task_type: @task_type,
       task_outcome: @task_outcome,
@@ -92,6 +97,10 @@ class Crm::Tasks::UpsertService < Crm::BaseWriteService
       team: @team,
       originating_conversation: @originating_conversation
     }
+    attributes[:deal] = @deal if params.key?(:deal_id)
+    attributes[:contact] = @contact if params.key?(:contact_id)
+    attributes[:appointment] = @appointment if params.key?(:appointment_id)
+    attributes
   end
 
   def content_attributes

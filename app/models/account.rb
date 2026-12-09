@@ -190,7 +190,8 @@ class Account < ApplicationRecord
 
   has_one_attached :contacts_export
   has_one_attached :logo
-  account_storage_attachments :logo
+  has_one_attached :ai_agent_avatar
+  account_storage_attachments :logo, :ai_agent_avatar
 
   enum :locale, LANGUAGES_CONFIG.map { |key, val| [val[:iso_639_1_code], key] }.to_h, prefix: true
   enum :status, { active: 0, suspended: 1 }

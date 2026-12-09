@@ -123,7 +123,7 @@ class Contacts::OwnerSyncService
       originating_conversation_id: contact.conversations.where(account_id: contact.account_id).select(:id)
     )
 
-    deal_scope.or(conversation_scope)
+    scope.where(contact_id: contact.id).or(deal_scope).or(conversation_scope)
   end
 
   def sync_scheduling_appointments!

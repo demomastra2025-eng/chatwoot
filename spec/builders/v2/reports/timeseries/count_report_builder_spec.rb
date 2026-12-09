@@ -110,4 +110,66 @@ describe V2::Reports::Timeseries::CountReportBuilder do
       expect(account2_count).to eq(3)
     end
   end
+
+  describe 'QA R3 #5 & #6: inbox_id scoping and DST-safe timezone bucketing' do
+    it 'scopes agent conversations_count and resolutions_count by inbox_id' do
+      other_inbox = create(:inbox, account: account)
+      conv_other = create(:conversation, account: account, inbox: other_inbox, assignee: user, created_at: current_time - 2.hours)
+      create(:reporting_event,
+             name: 'conversation_resolved', account: account, user: user,
+             inbox: other_inbox, conversation: conv_other, created_at: current_time - 1.hour)
+
+      scoped_res = described_class.new(account, params.merge(inbox_id: other_inbox.id.to_s)).aggregate_value
+      expect(scoped_res).to eq(1)
+
+      scoped_conv = described_class.new(
+        account,
+        params.merge(metric: 'conversations_count', inbox_id: other_inbox.id.to_s)
+      ).aggregate_value
+      expect(scoped_conv).to eq(1)
+    end
+
+    it 'buckets Berlin 2026-03-29 23h DST events (00:30 CET & 23:59:59 CEST) into 2026-03-29 using Rails short timezone name' do
+      zone = ActiveSupport::TimeZone['Berlin']
+      since_ts = zone.local(2026, 3, 29, 0, 0, 0).to_i
+      until_ts = zone.local(2026, 3, 30, 0, 0, 0).to_i
+
+      create(:conversation, account: account, inbox: inbox, created_at: zone.local(2026, 3, 29, 0, 30, 0))
+      create(:conversation, account: account, inbox: inbox, created_at: zone.local(2026, 3, 29, 23, 59, 59))
+
+      series = described_class.new(
+        account,
+        {
+          type: 'account', metric: 'conversations_count', group_by: 'day',
+          since: since_ts.to_s, until: until_ts.to_s, timezone: 'Berlin'
+        }
+      ).timeseries
+
+      expect(series.size).to eq(1)
+      expect(series.first[:value]).to eq(2)
+      expect(Time.zone.at(series.first[:timestamp]).in_time_zone(zone).to_date).to eq(Date.new(2026, 3, 29))
+    end
+
+    it 'computes DST-safe calendar previous range bounds for Berlin spring-forward and Santiago midnight DST' do
+      berlin = ActiveSupport::TimeZone['Berlin']
+      b_since = berlin.local(2026, 3, 29).to_i
+      b_until = berlin.local(2026, 3, 30).to_i
+      b_prev = V2::Reports::PreviousRangeCalculator.call(
+        params: { since: b_since.to_s, until: b_until.to_s, timezone: 'Berlin' },
+        account: account
+      )
+      expect(b_prev[:since].to_i).to eq(berlin.local(2026, 3, 28).to_i)
+      expect(b_prev[:until].to_i).to eq(b_since)
+
+      santiago = ActiveSupport::TimeZone['America/Santiago']
+      s_since = Date.new(2026, 9, 6).in_time_zone(santiago).to_i
+      s_until = Date.new(2026, 9, 7).in_time_zone(santiago).to_i
+      s_prev = V2::Reports::PreviousRangeCalculator.call(
+        params: { since: s_since.to_s, until: s_until.to_s, timezone: 'America/Santiago' },
+        account: account
+      )
+      expect(s_prev[:since].to_i).to eq(Date.new(2026, 9, 5).in_time_zone(santiago).to_i)
+      expect(s_prev[:until].to_i).to eq(s_since)
+    end
+  end
 end

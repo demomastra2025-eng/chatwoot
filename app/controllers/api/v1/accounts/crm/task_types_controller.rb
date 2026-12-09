@@ -39,7 +39,7 @@ class Api::V1::Accounts::Crm::TaskTypesController < Api::V1::Accounts::Crm::Base
   end
 
   def task_type_params
-    params.permit(:name, :code, :icon, :position, :active, :default)
+    params.permit(:name, :code, :icon, :color, :position, :active, :default)
   end
 
   def ensure_destroyable!

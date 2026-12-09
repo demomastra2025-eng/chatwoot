@@ -57,6 +57,7 @@ class ConversationFinder # rubocop:disable Metrics/ClassLength
     count = include_meta? ? conversation_counts : {}
 
     filter_by_assignee_type
+    filter_by_awaiting_reply
 
     {
       conversations: conversations,
@@ -75,6 +76,7 @@ class ConversationFinder # rubocop:disable Metrics/ClassLength
   def selection_scope
     set_up
     filter_by_assignee_type
+    filter_by_awaiting_reply
     @conversations
   end
 
@@ -139,6 +141,12 @@ class ConversationFinder # rubocop:disable Metrics/ClassLength
     ).perform
     filter_by_conversation_type if params[:conversation_type]
     @conversations
+  end
+
+  def filter_by_awaiting_reply
+    return unless ActiveModel::Type::Boolean.new.cast(params[:awaiting_reply].presence || params[:awaitingReply].presence)
+
+    @conversations = Conversations::AwaitingReplyScope.apply_to_conversations(@conversations)
   end
 
   def filter_by_assignee_type
@@ -240,9 +248,16 @@ class ConversationFinder # rubocop:disable Metrics/ClassLength
     filtered_counts = assignee_counts_for(@conversations)
 
     filtered_counts.merge(
+      awaiting_reply_count: Conversations::AwaitingReplyScope.count_conversations(@conversations),
+      **calls_stream_meta,
       assignee_counts: assignee_counts_for(base_count_scope),
       unread_counts: unread_counts
     )
+  end
+
+  def calls_stream_meta
+    accessible = Conversations::PermissionFilterService.new(current_account.conversations, current_user, current_account).perform
+    Conversations::CallsStreamMeta.for_conversations(account: current_account, scope: accessible)
   end
 
   def assignee_counts_for(scope)

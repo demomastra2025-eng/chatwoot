@@ -11,16 +11,16 @@ class CommunicationThreads::FilterService < FilterService # rubocop:disable Metr
   end
 
   def perform
-    selection_scope
+    set_up
+    counts = include_meta? ? thread_counts : {}
+    filter_by_awaiting_reply
 
-    {
-      communication_threads: meta_only? ? CommunicationThread.none : communication_threads,
-      count: include_meta? ? thread_counts : {}
-    }
+    { communication_threads: meta_only? ? CommunicationThread.none : communication_threads, count: counts }
   end
 
   def perform_sidebar_unread_counts
     set_up
+    filter_by_awaiting_reply
     unread_counts
   end
 
@@ -28,6 +28,7 @@ class CommunicationThreads::FilterService < FilterService # rubocop:disable Metr
   # appointment, sidebar, and permission filters as the paginated list.
   def selection_scope
     set_up
+    filter_by_awaiting_reply
     @communication_threads
   end
 
@@ -124,6 +125,12 @@ class CommunicationThreads::FilterService < FilterService # rubocop:disable Metr
       "COALESCE(conversations.additional_attributes ->> 'waiting_for_callback', " \
       "conversations.custom_attributes ->> 'waiting_for_callback') = 'true'"
     )
+  end
+
+  def filter_by_awaiting_reply
+    return unless ActiveModel::Type::Boolean.new.cast(@params[:awaiting_reply].presence || @params[:awaitingReply].presence)
+
+    @communication_threads = Conversations::AwaitingReplyScope.apply_to_threads(@communication_threads, accessible_conversations: base_relation)
   end
 
   def apply_thread_scopes(scope, include_unread: true)

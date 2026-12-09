@@ -70,6 +70,7 @@ class Crm::Task < ApplicationRecord
 
   include LlmFormattable
   include Crm::TaskOutcomeNoteValidation
+  include Crm::TaskContext
 
   ACTIVITY_TYPES = %w[task call meeting message touch].freeze
   OUTCOMES = %w[
@@ -200,16 +201,8 @@ class Crm::Task < ApplicationRecord
     self.activity_type = activity_type.to_s.strip.downcase.presence || 'task'
   end
 
-  def normalize_context_kind
-    self.context_kind = context_kind.to_s.strip.downcase.presence || inferred_context_kind
-  end
-
   def normalize_task_type
     self.task_type ||= effective_task_type
-  end
-
-  def inferred_context_kind
-    deal_id.present? ? 'sales' : 'personal'
   end
 
   def sync_catalog_snapshots

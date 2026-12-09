@@ -6,6 +6,8 @@ class Whatsapp::WebhookSubscriptionHealthCheckJob < ApplicationJob
   def perform
     seen_credentials = {}
     active_cloud_channels.find_each do |channel|
+      next if channel.demo_seed?
+
       provider_config = channel.provider_config.to_h
       waba_id = provider_config['business_account_id'].to_s
       fingerprint = Digest::SHA256.hexdigest(provider_config['api_key'].to_s)

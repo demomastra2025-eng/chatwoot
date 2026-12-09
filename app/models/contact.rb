@@ -105,6 +105,7 @@ class Contact < ApplicationRecord
                                      dependent: :nullify, inverse_of: :owner_contact
   has_many :crm_deal_contacts, class_name: 'Crm::DealContact', dependent: :destroy_async
   has_many :crm_deals, through: :crm_deal_contacts, source: :deal
+  has_many :crm_tasks, class_name: 'Crm::Task', dependent: :nullify, inverse_of: :contact
   has_many :csat_survey_responses, dependent: :destroy_async
   has_many :inboxes, through: :contact_inboxes
   has_many :messages, as: :sender, dependent: :destroy_async

@@ -7,7 +7,7 @@ class AccountLimits::StorageUsageService
 
   RECORD_TYPE_SCOPES = {
     'Attachment' => nil,
-    'Account' => %w[contacts_export logo],
+    'Account' => %w[contacts_export logo ai_agent_avatar],
     'CampaignAudienceImport' => %w[import_file],
     'Call' => %w[recording recording_manifest recording_tracks decoded_recording_manifest decoded_recording_chunks],
     'ContactChannelProfile' => %w[avatar],

@@ -358,4 +358,140 @@ RSpec.describe Crm::Task do
       ).to be(true)
     end
   end
+
+  describe 'contact and appointment bindings' do
+    let(:account) { create(:account) }
+    let(:other_account) { create(:account) }
+    let(:contact) { create(:contact, account: account) }
+    let(:appointment) { create(:scheduling_appointment, account: account, contact: contact) }
+
+    it 'persists same-account contact and appointment bindings' do
+      task = create(:crm_task, account: account, contact: contact, appointment: appointment)
+      expect(task.reload.contact).to eq(contact)
+      expect(task.appointment).to eq(appointment)
+      expect(contact.crm_tasks).to include(task)
+      expect(appointment.crm_tasks).to include(task)
+    end
+
+    it 'rejects a contact from another account' do
+      foreign_contact = create(:contact, account: other_account)
+      task = build(:crm_task, account: account, contact: foreign_contact)
+
+      expect(task).not_to be_valid
+      expect(task.errors[:contact]).to include('must belong to the current account')
+    end
+
+    it 'rejects an appointment from another account' do
+      foreign_appointment = create(:scheduling_appointment, account: other_account)
+      task = build(:crm_task, account: account, appointment: foreign_appointment)
+
+      expect(task).not_to be_valid
+      expect(task.errors[:appointment]).to include('must belong to the current account')
+    end
+
+    it 'scopes contact and appointment reads by account_id and rejects foreign foreign keys without loading foreign rows' do
+      foreign_contact = create(:contact, account: other_account)
+      foreign_appointment = create(:scheduling_appointment, account: other_account, contact: foreign_contact)
+      task = build(:crm_task, account: account, contact_id: foreign_contact.id, appointment_id: foreign_appointment.id)
+
+      queries = []
+      callback = ->(*, event) { queries << event[:sql] if event[:name] != 'SCHEMA' && !event[:cached] }
+      valid = ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') { task.valid? }
+
+      entity_queries = queries.grep(/FROM "?(?:contacts|scheduling_appointments)"?/i)
+      expect(valid).to be(false)
+      expect(task.errors[:contact]).to include('must belong to the current account')
+      expect(task.errors[:appointment]).to include('must belong to the current account')
+      expect(entity_queries.size).to eq(2)
+      expect(entity_queries).to all(match(/"account_id"\s*=\s*/i))
+    end
+
+    it 'consistently rejects foreign contact_id and appointment_id across repeated valid? calls and save!' do
+      other_account = create(:account)
+      foreign_contact = create(:contact, account: other_account)
+      foreign_appointment = create(:scheduling_appointment, account: other_account, contact: foreign_contact)
+      task = build(:crm_task, account: account, contact_id: foreign_contact.id, appointment_id: foreign_appointment.id)
+
+      expect([task.valid?, task.valid?]).to eq([false, false])
+      expect(task.errors[:contact]).to include('must belong to the current account')
+      expect(task.errors[:appointment]).to include('must belong to the current account')
+      expect { task.save! }.to raise_error(ActiveRecord::RecordInvalid)
+    end
+
+    it 'still rejects foreign links after reading associations first, and recovers once reassigned to same-account links' do
+      other_account = create(:account)
+      foreign_contact = create(:contact, account: other_account)
+      foreign_appointment = create(:scheduling_appointment, account: other_account, contact: foreign_contact)
+      task = build(:crm_task, account: account, contact_id: foreign_contact.id, appointment_id: foreign_appointment.id)
+
+      expect([task.contact, task.appointment]).to eq([nil, nil])
+      expect(task.valid?).to be(false)
+      expect { task.save! }.to raise_error(ActiveRecord::RecordInvalid)
+
+      task.contact_id = contact.id
+      task.appointment_id = appointment.id
+      expect([task.contact, task.appointment]).to eq([contact, appointment])
+      expect(task.valid?).to be(true)
+    end
+
+    it 'invalidates preloaded associations when contact_id or appointment_id changes and keeps queries account-scoped' do
+      other_account = create(:account)
+      foreign_contact = create(:contact, account: other_account)
+      foreign_appointment = create(:scheduling_appointment, account: other_account, contact: foreign_contact)
+      task = create(:crm_task, account: account, contact: contact, appointment: appointment)
+      reloaded = described_class.preload(:contact, :appointment).find(task.id)
+
+      expect([reloaded.contact, reloaded.appointment]).to eq([contact, appointment])
+
+      reloaded.contact_id = foreign_contact.id
+      reloaded.appointment_id = foreign_appointment.id
+
+      queries = []
+      callback = ->(*, event) { queries << event[:sql] if event[:name] != 'SCHEMA' && !event[:cached] }
+      loaded_pair = ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+        [reloaded.contact, reloaded.appointment]
+      end
+
+      entity_queries = queries.grep(/FROM "?(?:contacts|scheduling_appointments)"?/i)
+      expect(loaded_pair).to eq([nil, nil])
+      expect(entity_queries.size).to eq(2)
+      expect(entity_queries).to all(match(/"account_id"\s*=\s*/i))
+      expect([reloaded.valid?, reloaded.valid?]).to eq([false, false])
+      expect { reloaded.save! }.to raise_error(ActiveRecord::RecordInvalid)
+    end
+
+    it 'nullifies contact_id and appointment_id when the linked entity is deleted' do
+      task = create(:crm_task, account: account, contact: contact, appointment: appointment)
+
+      appointment.destroy!
+      expect(task.reload.appointment_id).to be_nil
+
+      contact.destroy!
+      expect(task.reload.contact_id).to be_nil
+    end
+
+    it 'auto-derives context_kind when deal_id is added or removed' do
+      deal = create(:crm_deal, account: account)
+      task = create(:crm_task, account: account)
+      expect(task.context_kind).to eq('personal')
+
+      task.update!(deal: deal)
+      expect(task.reload.context_kind).to eq('sales')
+
+      task.update!(deal: nil)
+      expect(task.reload.context_kind).to eq('personal')
+    end
+
+    it 'preserves explicit context_kind when attaching a deal and resumes auto-derivation on later updates' do
+      deal = create(:crm_deal, account: account)
+      other_deal = create(:crm_deal, account: account)
+      task = create(:crm_task, account: account, context_kind: 'personal')
+
+      task.update!(deal: deal, context_kind: 'personal')
+      expect(task.reload).to have_attributes(deal_id: deal.id, context_kind: 'personal')
+
+      task.update!(deal: other_deal)
+      expect(task.reload).to have_attributes(deal_id: other_deal.id, context_kind: 'sales')
+    end
+  end
 end

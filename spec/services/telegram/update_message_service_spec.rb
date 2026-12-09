@@ -56,6 +56,32 @@ describe Telegram::UpdateMessageService do
         expect(message.content_attributes['edited']).to eq(true)
       end
 
+      it 'records recent_reactions with actor peer_id and display name on message_reaction updates' do
+        message = create(:message, conversation: conversation, source_id: '55')
+        reaction_params = {
+          'update_id' => 99,
+          'message_reaction' => {
+            'chat' => { 'id' => 789, 'type' => 'supergroup' },
+            'message_id' => 55,
+            'user' => { 'id' => 148_055_071, 'first_name' => 'Yerman', 'last_name' => 'Abdulov', 'username' => 'abduloverman' },
+            'old_reaction' => [],
+            'new_reaction' => [{ 'type' => 'emoji', 'emoji' => '👍' }]
+          }
+        }
+
+        described_class.new(inbox: telegram_channel.inbox, params: reaction_params.with_indifferent_access).perform
+
+        tg_reactions = message.reload.content_attributes['telegram_reactions']
+        expect(tg_reactions['total_count']).to eq(1)
+        expect(tg_reactions['recent_reactions']).to eq([
+                                                         {
+                                                           'peer_id' => { 'type' => 'user', 'id' => '148055071' },
+                                                           'user_name' => 'Yerman Abdulov',
+                                                           'reaction' => { 'type' => 'emoji', 'emoji' => '👍' }
+                                                         }
+                                                       ])
+      end
+
       context 'when business message' do
         let(:text_update_params) do
           {

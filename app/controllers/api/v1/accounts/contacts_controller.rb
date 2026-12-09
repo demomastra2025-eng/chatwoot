@@ -21,6 +21,7 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
   def index
     @contacts = fetch_contacts(resolved_contacts)
     @contacts_count = @contacts.total_count
+    @contact_channels_by_contact_id = load_contact_channels(@contacts)
   end
 
   def search
@@ -34,6 +35,7 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
                  Search::ContactQuery.new(params[:q], identifier_case_sensitive: true).apply(Current.account.contacts)
                end
     @contacts = fetch_contacts_with_has_more(contacts)
+    @contact_channels_by_contact_id = load_contact_channels(@contacts)
   end
 
   def import
@@ -63,15 +65,19 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
                   .get_available_contact_ids(Current.account.id))
     @contacts = fetch_contacts(contacts)
     @contacts_count = @contacts.total_count
+    @contact_channels_by_contact_id = load_contact_channels(@contacts)
   end
 
-  def show; end
+  def show
+    @contact_channels_by_contact_id = load_contact_channels([@contact])
+  end
 
   def filter
     result = ::Contacts::FilterService.new(Current.account, Current.user, params.permit!).perform
     contacts = result[:contacts]
     @contacts_count = result[:count]
     @contacts = fetch_contacts(contacts)
+    @contact_channels_by_contact_id = load_contact_channels(@contacts)
   rescue CustomExceptions::CustomFilter::InvalidAttribute,
          CustomExceptions::CustomFilter::InvalidOperator,
          CustomExceptions::CustomFilter::InvalidQueryOperator,
@@ -117,6 +123,7 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
       @contact.save!
     end
     process_avatar_from_url
+    @contact_channels_by_contact_id = load_contact_channels([@contact])
   end
 
   def destroy
@@ -326,6 +333,41 @@ class Api::V1::Accounts::ContactsController < Api::V1::Accounts::BaseController
     includes << :contact_channel_profiles
     includes << { contact_inboxes: [{ inbox: :channel }, :channel_profile] }
     includes
+  end
+
+  def load_contact_channels(contacts)
+    contact_ids = Array(contacts).filter_map(&:id)
+    return {} if contact_ids.empty?
+
+    allowed_inbox_ids = Current.user.assigned_inboxes.pluck(:id)
+    return contact_ids.index_with { [] } if allowed_inbox_ids.empty?
+
+    grouped = contact_ids.index_with { [] }
+    seen = Hash.new { |hash, key| hash[key] = Set.new }
+    fetch_allowed_contact_inboxes(contact_ids, allowed_inbox_ids).each do |contact_inbox|
+      append_contact_channel(grouped, seen, contact_inbox)
+    end
+    grouped
+  end
+
+  def fetch_allowed_contact_inboxes(contact_ids, allowed_inbox_ids)
+    ContactInbox.where(contact_id: contact_ids, inbox_id: allowed_inbox_ids)
+                .includes(inbox: :channel)
+                .order(:id)
+  end
+
+  def append_contact_channel(grouped, seen, contact_inbox)
+    inbox = contact_inbox.inbox
+    return if inbox.blank? || !seen[contact_inbox.contact_id].add?(inbox.id)
+
+    summary = {
+      id: inbox.id,
+      name: inbox.name,
+      channel_type: inbox.display_channel_type
+    }
+    medium = inbox.twilio? ? inbox.channel.try(:medium) : nil
+    summary[:medium] = medium if medium.present?
+    grouped[contact_inbox.contact_id] << summary
   end
 
   def process_avatar_from_url

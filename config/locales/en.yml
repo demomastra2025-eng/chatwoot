@@ -121,6 +121,9 @@ en:
         not_supported: 'Reauthorization is not supported for this type of WhatsApp channel.'
     inboxes:
       imap:
+        not_enabled: IMAP sync is not enabled for this inbox.
+        reauthorization_required: Email channel requires reauthorization before syncing.
+        pending_deletion: This inbox is scheduled for deletion and cannot sync emails.
         socket_error: Please check the network connection, IMAP address and try again.
         no_response_error: Please check the IMAP credentials and try again.
         host_unreachable_error: Host unreachable, Please check the IMAP address, IMAP port and try again.

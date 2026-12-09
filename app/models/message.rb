@@ -572,11 +572,11 @@ class Message < ApplicationRecord
     @update_event_dispatched == true
   end
 
-  def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET)
+  def push_event_data(include_communication_thread: true, conversation_unread_count: CONVERSATION_UNREAD_COUNT_UNSET, resolve_reaction_authors: true)
     data = {
       **attributes.except('shadow_training_sampled', 'shadow_training_capture_reason', 'shadow_training_prefetch_request_id').symbolize_keys,
       additional_attributes: public_additional_attributes,
-      content_attributes: public_content_attributes,
+      content_attributes: public_content_attributes(resolve_reaction_authors: resolve_reaction_authors),
       content: content_for_display,
       processed_message_content: processed_message_content_for_display,
       created_at: created_at.to_i,
@@ -606,7 +606,7 @@ class Message < ApplicationRecord
   end
 
   def external_push_event_data(**)
-    data = push_event_data(**).merge(
+    data = push_event_data(resolve_reaction_authors: false, **).merge(
       additional_attributes: external_additional_attributes,
       content_attributes: external_content_attributes
     )
@@ -619,15 +619,18 @@ class Message < ApplicationRecord
   end
 
   def external_content_attributes
-    external_attributes(public_content_attributes)
+    external_attributes(public_content_attributes(resolve_reaction_authors: false))
   end
 
   def public_additional_attributes
     public_additional_attributes_for(additional_attributes)
   end
 
-  def public_content_attributes
-    Messages::HistoryMediaProjection.call(content_attributes, outgoing? ? 'outbound' : 'inbound', content)
+  def public_content_attributes(resolve_reaction_authors: true)
+    projected = Messages::HistoryMediaProjection.call(content_attributes, outgoing? ? 'outbound' : 'inbound', content)
+    return projected unless resolve_reaction_authors
+
+    Messages::ReactionAuthorsResolver.call(projected, message: self)
   end
 
   def public_previous_changes(changes)

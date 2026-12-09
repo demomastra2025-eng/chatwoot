@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
+ActiveRecord::Schema[7.2].define(version: 2026_12_04_100500) do
   create_schema "agent_transport"
   create_schema "evolution_api"
   create_schema "mastra_agent"
@@ -2216,6 +2216,7 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.boolean "default", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "color", default: "#0D9488", null: false
     t.index ["account_id", "code"], name: "index_crm_task_types_on_account_id_and_code", unique: true
     t.index ["account_id"], name: "index_crm_task_types_on_account_default", unique: true, where: "((\"default\" = true) AND (active = true))"
     t.index ["account_id"], name: "index_crm_task_types_on_account_id"
@@ -2257,7 +2258,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.text "cancellation_reason"
     t.integer "reschedule_count", default: 0, null: false
     t.string "context_kind"
+    t.bigint "contact_id"
+    t.bigint "appointment_id"
     t.index ["account_id", "activity_type", "due_at"], name: "index_crm_tasks_on_account_activity_type_due_at"
+    t.index ["account_id", "appointment_id"], name: "index_crm_tasks_on_account_appointment", where: "(appointment_id IS NOT NULL)"
+    t.index ["account_id", "contact_id"], name: "index_crm_tasks_on_account_contact", where: "(contact_id IS NOT NULL)"
     t.index ["account_id", "deal_id", "activity_type"], name: "index_crm_tasks_on_account_deal_activity_type"
     t.index ["account_id", "deal_id"], name: "index_crm_tasks_on_account_deal"
     t.index ["account_id", "due_at", "updated_at", "id"], name: "index_crm_tasks_on_active_ordering", order: { updated_at: :desc, id: :desc }, where: "(archived_at IS NULL)"
@@ -2270,9 +2275,11 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
     t.index ["account_id", "task_type_id", "due_at"], name: "index_crm_tasks_on_account_type_due_at"
     t.index ["account_id", "team_id"], name: "index_crm_tasks_on_account_team"
     t.index ["account_id"], name: "index_crm_tasks_on_account_id"
+    t.index ["appointment_id"], name: "index_crm_tasks_on_appointment_id", where: "(appointment_id IS NOT NULL)"
     t.index ["assignee_id"], name: "index_crm_tasks_on_assignee_id"
     t.index ["cancelled_by_id"], name: "index_crm_tasks_on_cancelled_by_id"
     t.index ["completed_by_id"], name: "index_crm_tasks_on_completed_by_id"
+    t.index ["contact_id"], name: "index_crm_tasks_on_contact_id", where: "(contact_id IS NOT NULL)"
     t.index ["creator_id"], name: "index_crm_tasks_on_creator_id"
     t.index ["custom_attributes"], name: "index_crm_tasks_on_custom_attributes", using: :gin
     t.index ["deal_id"], name: "index_crm_tasks_on_deal_id"
@@ -4883,11 +4890,13 @@ ActiveRecord::Schema[7.2].define(version: 2026_12_01_040000) do
   add_foreign_key "crm_task_statuses", "accounts"
   add_foreign_key "crm_task_types", "accounts"
   add_foreign_key "crm_tasks", "accounts"
+  add_foreign_key "crm_tasks", "contacts", on_delete: :nullify
   add_foreign_key "crm_tasks", "conversations", column: "originating_conversation_id"
   add_foreign_key "crm_tasks", "crm_deals", column: "deal_id"
   add_foreign_key "crm_tasks", "crm_task_outcomes", column: "task_outcome_id"
   add_foreign_key "crm_tasks", "crm_task_statuses", column: "status_id"
   add_foreign_key "crm_tasks", "crm_task_types", column: "task_type_id"
+  add_foreign_key "crm_tasks", "scheduling_appointments", column: "appointment_id", on_delete: :nullify
   add_foreign_key "crm_tasks", "teams"
   add_foreign_key "crm_tasks", "users", column: "assignee_id"
   add_foreign_key "crm_tasks", "users", column: "cancelled_by_id", on_delete: :nullify

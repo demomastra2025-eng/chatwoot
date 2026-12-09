@@ -90,6 +90,15 @@ class Captain::AccountSettings
     value
   end
 
+  def sync_ai_enabled!(enabled)
+    return if @account.captain_ai_enabled? == enabled
+
+    stored = @account.settings.to_h.deep_stringify_keys
+    agent_settings = stored.fetch(KEY, {}).to_h
+    routing = agent_settings.fetch('routing', {}).to_h.merge('ai_enabled' => enabled)
+    @account.update!(settings: stored.merge(KEY => agent_settings.merge('routing' => routing)))
+  end
+
   def defaults(include_availability: true)
     result = {
       'understanding' => { 'voice_messages' => true, 'images' => true, 'documents' => true,

@@ -17,7 +17,7 @@ RSpec.describe 'Calendar appointment notification rules', type: :request do
     }
   end
 
-  it 'marks the rule and prevents editing it through the generic automation form' do
+  it 'marks the rule and allows toggling and updating it from Automations' do
     post path, params: rule_params, headers: headers
     expect(response).to have_http_status(:success)
     rule = account.automation_rules.last
@@ -25,12 +25,26 @@ RSpec.describe 'Calendar appointment notification rules', type: :request do
     expect(rule.actions.first['action_params'].first['relative_offset_seconds'].to_i).to eq(0)
 
     put "#{path}/#{rule.id}", params: { active: true }, headers: headers
-    expect(response).to have_http_status(:forbidden)
-    expect(rule.reload).not_to be_active
-
-    put "#{path}/#{rule.id}", params: { active: true, calendar_context: true }, headers: headers
     expect(response).to have_http_status(:success)
     expect(rule.reload).to be_active
+
+    put "#{path}/#{rule.id}", params: { name: 'Renamed visit message' }, headers: headers
+    expect(response).to have_http_status(:success)
+    expect(rule.reload.name).to eq('Renamed visit message')
+  end
+
+  it 'allows cloning and deleting calendar_managed rules from Automations' do
+    post path, params: rule_params, headers: headers
+    rule = account.automation_rules.last
+
+    post "#{path}/#{rule.id}/clone", headers: headers
+    expect(response).to have_http_status(:success)
+    cloned_rule = account.automation_rules.order(:id).last
+    expect(cloned_rule.id).not_to eq(rule.id)
+
+    delete "#{path}/#{cloned_rule.id}", headers: headers
+    expect(response).to have_http_status(:ok)
+    expect(account.automation_rules.exists?(cloned_rule.id)).to be(false)
   end
 
   it 'returns an account-scoped appointment notification summary' do

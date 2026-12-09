@@ -15,7 +15,7 @@ class Contacts::ReferenceMergeService
     %w[contact_channel_profiles contact_id],
     %w[contact_inboxes contact_id],
     %w[conversations contact_id],
-    %w[crm_deal_contacts contact_id],
+    *%w[crm_deal_contacts crm_tasks].map { |table| [table, 'contact_id'] },
     %w[csat_survey_responses contact_id],
     %w[lead_submissions contact_id],
     %w[medelement_provider_commands contact_id],

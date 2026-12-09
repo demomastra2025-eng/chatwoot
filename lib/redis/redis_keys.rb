@@ -49,6 +49,7 @@ module Redis::RedisKeys
   TIKTOK_REFRESH_TOKEN_MUTEX = 'TIKTOK_REFRESH_TOKEN_LOCK::%<channel_id>s'.freeze
   SLACK_MESSAGE_MUTEX = 'SLACK_MESSAGE_LOCK::%<conversation_id>s::%<reference_id>s'.freeze
   EMAIL_MESSAGE_MUTEX = 'EMAIL_CHANNEL_LOCK::%<inbox_id>s'.freeze
+  EMAIL_MANUAL_SYNC_RATE_LIMIT = 'EMAIL_MANUAL_SYNC_RATE_LIMIT::%<inbox_id>s'.freeze
   WHATSAPP_WEB_HISTORY_SYNC_MUTEX = 'WHATSAPP_WEB_HISTORY_SYNC_LOCK::%<channel_id>s'.freeze
   WHATSAPP_WEB_LIFECYCLE_MUTEX = 'WHATSAPP_WEB_LIFECYCLE_LOCK::%<channel_id>s'.freeze
   WHATSAPP_WEB_MESSAGE_EVENT_MUTEX = 'WHATSAPP_WEB_MESSAGE_EVENT_LOCK::%<channel_id>s::%<source_id>s'.freeze

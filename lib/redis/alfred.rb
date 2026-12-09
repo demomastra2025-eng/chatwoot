@@ -60,6 +60,10 @@ module Redis::Alfred
       $alfred.with { |conn| conn.exists?(key) }
     end
 
+    def ttl(key)
+      $alfred.with { |conn| conn.ttl(key) }
+    end
+
     # set expiry on a key in seconds
     def expire(key, seconds)
       $alfred.with { |conn| conn.expire(key, seconds) }

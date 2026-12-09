@@ -67,4 +67,30 @@ RSpec.describe 'CRM Task catalogs', type: :request do
     expect(response).to have_http_status(:not_found)
     expect(foreign_type.reload.name).not_to eq('Changed')
   end
+
+  it 'creates, updates, and validates hex colors on task types' do
+    post types_path,
+         params: { name: 'VIP Follow-up', code: 'vip_follow_up', icon: 'i-lucide-star', color: '#7c3aed' },
+         headers: headers,
+         as: :json
+
+    expect(response).to have_http_status(:created)
+    created = response.parsed_body.fetch('payload')
+    expect(created['color']).to eq('#7C3AED')
+
+    patch "#{types_path}/#{created.fetch('id')}",
+          params: { color: '#059669' },
+          headers: headers,
+          as: :json
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'color')).to eq('#059669')
+
+    patch "#{types_path}/#{created.fetch('id')}",
+          params: { color: 'invalid' },
+          headers: headers,
+          as: :json
+
+    expect(response).to have_http_status(:unprocessable_entity)
+  end
 end

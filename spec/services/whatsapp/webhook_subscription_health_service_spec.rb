@@ -257,4 +257,12 @@ RSpec.describe Whatsapp::WebhookSubscriptionHealthService do
     expect { described_class.new(channel).perform }
       .to raise_error(described_class::CheckError, /request failed \[FILTERED\]/)
   end
+
+  it 'skips demo_seed channels without calling Meta API or requiring reauthorization' do
+    channel.update!(provider_config: channel.provider_config.merge('demo_seed' => true))
+
+    expect(described_class.new(channel).perform).to eq(:skipped)
+    expect(Whatsapp::FacebookApiClient).not_to have_received(:new)
+    expect(channel.reload.reauthorization_required?).to be(false)
+  end
 end

@@ -5,7 +5,54 @@ module Reports
     MAX_LOGICAL_CALLS = 50_000
     MAX_CALL_ROWS = 100
     BOUNDARY_HANDOFF_PADDING = Telephony::CallSession::LogicalGrouping::LOGICAL_GROUP_WINDOW
-    CREATED_AT_INDEX_PADDING = 1.day
+    START_WINDOW_SQL = '(started_at >= :from AND started_at < :until) OR (started_at IS NULL AND created_at >= :from AND created_at < :until)'
+
+    def self.in_start_window(scope, from_at, until_at)
+      scope.where(START_WINDOW_SQL, from: from_at, until: until_at)
+    end
+
+    def self.answered_leg?(session)
+      return false if Telephony::CallSession::UNANSWERED_TERMINAL_STATUSES.include?(session.canonical_status)
+
+      session.answered_at.present?
+    end
+
+    def self.ordered_group_sessions(group)
+      rep = group.fetch(:representative)
+      others = group.fetch(:sessions).reject { |sess| sess.id == rep.id }.sort_by do |sess|
+        [
+          answered_leg?(sess) ? 0 : 1,
+          Telephony::LogicalCallHistoryQuery::STATUS_PRIORITY.fetch(sess.canonical_status, 6),
+          -(sess.last_event_at || sess.updated_at || sess.created_at).to_f,
+          -sess.id
+        ]
+      end
+      [rep, *others]
+    end
+
+    def self.attribution_sessions(group)
+      ordered = ordered_group_sessions(group)
+      return ordered unless answered_leg?(group.fetch(:representative))
+
+      ordered.select { |sess| answered_leg?(sess) }
+    end
+
+    def self.resolved_group_agent(group, account_id:)
+      first_account_attr(attribution_sessions(group), :agent_binding, :user, account_id) ||
+        first_account_attr(ordered_group_sessions(group), :conversation, :assignee, account_id)
+    end
+
+    def self.resolved_group_user_id(group, account_id:)
+      first_account_attr(attribution_sessions(group), :agent_binding, :user_id, account_id) ||
+        first_account_attr(ordered_group_sessions(group), :conversation, :assignee_id, account_id)
+    end
+
+    def self.first_account_attr(sessions, assoc, attr, account_id)
+      sessions.filter_map do |sess|
+        rec = sess.public_send(assoc)
+        rec.public_send(attr) if rec&.account_id == account_id
+      end.first
+    end
 
     attr_reader :account, :params, :date_range
 
@@ -43,13 +90,7 @@ module Reports
       scope = account.telephony_call_sessions
       window_from = date_range.from_at - BOUNDARY_HANDOFF_PADDING
       window_until = date_range.until_at + BOUNDARY_HANDOFF_PADDING
-      candidates = scope.where(
-        created_at: (window_from - CREATED_AT_INDEX_PADDING)..(window_until + CREATED_AT_INDEX_PADDING)
-      ).where(
-        'COALESCE(started_at, created_at) >= ? AND COALESCE(started_at, created_at) < ?',
-        window_from,
-        window_until
-      )
+      candidates = self.class.in_start_window(scope, window_from, window_until)
       groups = Telephony::LogicalCallHistoryQuery.new(
         relation: scope,
         candidate_relation: candidates,

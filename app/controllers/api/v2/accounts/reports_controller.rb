@@ -10,6 +10,14 @@ class Api::V2::Accounts::ReportsController < Api::V1::Accounts::BaseController
     render json: data
   end
 
+  def end_to_end
+    render_end_to_end_report(force_csv: false)
+  end
+
+  def end_to_end_csv
+    render_end_to_end_report(force_csv: true)
+  end
+
   def summary
     render json: build_summary(:summary)
   end
@@ -103,7 +111,9 @@ class Api::V2::Accounts::ReportsController < Api::V1::Accounts::BaseController
     {
       type: params[:type].to_sym,
       id: params[:id],
+      inbox_id: params[:inbox_id],
       group_by: params[:group_by],
+      timezone: params[:timezone],
       business_hours: ActiveModel::Type::Boolean.new.cast(params[:business_hours])
     }
   end
@@ -147,10 +157,7 @@ class Api::V2::Accounts::ReportsController < Api::V1::Accounts::BaseController
         since: params[:since],
         until: params[:until]
       },
-      previous: {
-        since: (params[:since].to_i - (params[:until].to_i - params[:since].to_i)).to_s,
-        until: params[:since]
-      }
+      previous: V2::Reports::PreviousRangeCalculator.call(params: params, account: Current.account)
     }
   end
 

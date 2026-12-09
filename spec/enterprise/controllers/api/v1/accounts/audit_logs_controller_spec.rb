@@ -112,6 +112,64 @@ RSpec.describe 'Enterprise Audit API', type: :request do
           'runtime_state' => [{ 'sync_groups' => false }, { 'sync_groups' => true }]
         )
       end
+
+      it 'filters audit logs by date range, action_type, auditable_type, and search query safely' do
+        account.enable_features(:audit_logs)
+        account.save!
+        # rubocop:disable Rails/SkipsModelValidations
+        Audited::Audit.insert_all!(
+          [
+            {
+              auditable_type: 'Webhook', auditable_id: 901, associated_type: 'Account', associated_id: account.id,
+              action: 'create', username: 'alice@example.com', remote_address: '10.20.30.40',
+              audited_changes: { 'url' => 'https://example.com', 'api_key' => 'super-secret-value' },
+              created_at: Time.zone.parse('2026-11-10 12:00:00')
+            },
+            {
+              auditable_type: 'Team', auditable_id: 902, associated_type: 'Account', associated_id: account.id,
+              action: 'destroy', username: 'bob@example.com', remote_address: '10.20.30.99',
+              audited_changes: { 'name' => 'Support' },
+              created_at: Time.zone.parse('2026-11-20 12:00:00')
+            }
+          ]
+        )
+        # rubocop:enable Rails/SkipsModelValidations
+
+        headers = admin.create_new_auth_token
+
+        get "/api/v1/accounts/#{account.id}/audit_logs",
+            params: {
+              from: '2026-11-01',
+              to: '2026-11-15',
+              action_type: 'create',
+              auditable_type: 'Webhook',
+              q: '10.20.30.40'
+            },
+            headers: headers,
+            as: :json
+
+        expect(response).to have_http_status(:success)
+        logs = response.parsed_body['audit_logs']
+        expect(logs.size).to eq(1)
+        expect(logs.first['auditable_id']).to eq(901)
+
+        # Does not leak secrets via search query oracle
+        get "/api/v1/accounts/#{account.id}/audit_logs",
+            params: { q: 'super-secret-value' },
+            headers: headers,
+            as: :json
+
+        expect(response).to have_http_status(:success)
+        expect(response.parsed_body['audit_logs']).to be_empty
+
+        # Ignores malformed date strings gracefully
+        get "/api/v1/accounts/#{account.id}/audit_logs",
+            params: { from: 'not-a-date', to: 'also-invalid' },
+            headers: headers,
+            as: :json
+
+        expect(response).to have_http_status(:success)
+      end
     end
   end
 end

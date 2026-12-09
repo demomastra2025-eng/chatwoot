@@ -4,6 +4,10 @@ class Telephony::LogicalCallHistoryQuery
   MAX_SQL_WINDOW_CLAUSES = 20
   WINDOW_TIME_CONDITION = '(COALESCE(started_at, created_at) BETWEEN ? AND ? OR answered_at BETWEEN ? AND ?)'.freeze
   CANONICAL_SIBLING_TIME_PADDING = 2.days
+  GROUP_PARENT_KEYS = %w[logical_call_group_ref logical_call_root_ref bridge_call_ref bridgeCallRef].freeze
+  GROUP_PARENT_PATHS = ['{', '{metadata,', '{last_payload,', '{last_payload,payload,'].product(GROUP_PARENT_KEYS).map do |prefix, key|
+    "#{prefix}#{key}}"
+  end.freeze
   CANONICAL_GROUP_KEY_PATHS = {
     history_group_ref: ['{history_handoff,group_ref}'],
     logical_call_key: [
@@ -128,7 +132,7 @@ class Telephony::LogicalCallHistoryQuery
 
     windows = sibling_windows(inbound)
     siblings = query_window_siblings(inbound, windows, sessions_by_id)
-    siblings.concat(load_canonical_group_siblings(batch, sessions_by_id)) if include_canonical_group_siblings
+    siblings.concat(report_group_siblings(inbound, sessions_by_id)) if include_canonical_group_siblings
     siblings = siblings.uniq(&:id).reject { |session| sessions_by_id.key?(session.id) }
     return if siblings.empty?
 
@@ -182,34 +186,59 @@ class Telephony::LogicalCallHistoryQuery
     idx.present? && timestamp >= windows[idx][0]
   end
 
+  def report_group_siblings(batch, sessions_by_id)
+    load_canonical_group_siblings(batch, sessions_by_id) + load_explicit_group_children(batch, sessions_by_id)
+  end
+
   def load_canonical_group_siblings(batch, sessions_by_id)
     # Reports assign grouped calls to their first leg, so a keyed handoff may
     # need context from outside the nearby-leg window or date range.
     signatures = batch.filter_map { |session| canonical_group_signature(session) }.to_set
     return [] if signatures.empty?
 
-    timestamps = batch.filter_map(&:created_at)
-    time_range = ((timestamps.min - CANONICAL_SIBLING_TIME_PADDING)..(timestamps.max + CANONICAL_SIBLING_TIME_PADDING) if timestamps.any?)
+    time_range = canonical_sibling_time_range(batch)
 
     scopes = signatures.group_by { |provider, inbox_id, key_type, _logical_key| [provider, inbox_id, key_type] }
     scoped_relations = scopes.map do |(provider, inbox_id, key_type), scoped_signatures|
       keys = scoped_signatures.map(&:last).uniq
 
-      key_conditions = CANONICAL_GROUP_KEY_PATHS.fetch(key_type).map do |path|
-        json_key = Arel::Nodes::InfixOperation.new(
-          '#>>', relation.klass.arel_table[:metadata], Arel::Nodes.build_quoted(path)
-        )
-        Arel::Nodes::NamedFunction.new('BTRIM', [json_key]).in(keys)
-      end
-
-      scope = relation.where(direction: 'inbound', provider: provider, inbox_id: inbox_id)
-      scope = scope.where(created_at: time_range) if time_range
-      scope.where.not(id: sessions_by_id.keys).where(key_conditions.reduce(&:or))
+      scope = canonical_sibling_scope(provider, inbox_id, time_range)
+      scope.where.not(id: sessions_by_id.keys).where(metadata_key_conditions(CANONICAL_GROUP_KEY_PATHS.fetch(key_type), keys))
     end
 
     scoped_relations.reduce(&:or)
                     .to_a
                     .select { |session| signatures.include?(canonical_group_signature(session)) }
+  end
+
+  def canonical_sibling_time_range(batch)
+    times = batch.filter_map { |session| session_event_time(session) }
+    (times.min - CANONICAL_SIBLING_TIME_PADDING)..(times.max + CANONICAL_SIBLING_TIME_PADDING)
+  end
+
+  def canonical_sibling_scope(provider, inbox_id, range)
+    scope = relation.where(direction: 'inbound', provider: provider, inbox_id: inbox_id)
+    scope.where(started_at: range).or(scope.where(started_at: nil, created_at: range))
+  end
+
+  def metadata_key_conditions(paths, values)
+    paths.map do |path|
+      json_key = Arel::Nodes::InfixOperation.new('#>>', relation.klass.arel_table[:metadata], Arel::Nodes.build_quoted(path))
+      Arel::Nodes::NamedFunction.new('BTRIM', [json_key]).in(values)
+    end.reduce(&:or)
+  end
+
+  def load_explicit_group_children(batch, sessions_by_id)
+    time_range = canonical_sibling_time_range(batch)
+    batch.group_by { |row| [row.provider, row.inbox_id] }.flat_map do |(provider, inbox_id), parents|
+      refs = parents.filter_map(&:external_call_ref).uniq
+      next [] if refs.empty?
+
+      scope = canonical_sibling_scope(provider, inbox_id, time_range)
+      scope.where.not(id: sessions_by_id.keys)
+           .where(metadata_key_conditions(GROUP_PARENT_PATHS, refs))
+           .select { |child| refs.include?(child.logical_call_group_ref) }
+    end
   end
 
   def canonical_group_signature(session)

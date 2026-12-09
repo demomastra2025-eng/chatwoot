@@ -31,7 +31,7 @@ RSpec.describe Crm::Tasks::UpsertService do
     expect(task).to have_attributes(context_kind: 'personal', deal_id: nil)
   end
 
-  it 'repairs catalog and context fields left null by an old writer on update' do
+  it 'repairs outcome and context fields left null by an old writer on update' do
     task = create(
       :crm_task,
       account: account,
@@ -40,8 +40,8 @@ RSpec.describe Crm::Tasks::UpsertService do
       outcome: 'answered',
       outcome_note: 'Reached the client'
     )
-    # rubocop:disable Rails/SkipsModelValidations -- Simulates a mixed-version writer against the expand schema.
-    task.update_columns(task_type_id: nil, context_kind: nil)
+    # rubocop:disable Rails/SkipsModelValidations -- Simulates an older writer omitting the derived outcome and context.
+    task.update_columns(task_outcome_id: nil, context_kind: nil)
     # rubocop:enable Rails/SkipsModelValidations
 
     updated_task = described_class.new(

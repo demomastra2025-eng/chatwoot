@@ -248,6 +248,9 @@ class Whatsapp::TemplateRequestBuilderService
       end
     end
 
+    existing_handle = media_config[:existing_header_handle].to_s.strip
+    return existing_handle if media_config[:sample_media_url].to_s.strip.blank? && existing_handle.present?
+
     asset_upload_service.upload(
       url: required_value(media_config[:sample_media_url], missing_error),
       media_type: media_type

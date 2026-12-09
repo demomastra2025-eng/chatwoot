@@ -9,7 +9,7 @@ class Conversations::EventDataPresenter < SimpleDelegator
     value.except(*excluded, *excluded.map(&:to_sym))
   end
 
-  def push_data
+  def push_data(messages_payload: push_messages)
     {
       additional_attributes: public_additional_attributes,
       can_reply: can_reply?,
@@ -21,7 +21,7 @@ class Conversations::EventDataPresenter < SimpleDelegator
       inbox_id: inbox_id,
       has_calls: calls?,
       last_reaction: last_reaction_payload,
-      messages: push_messages,
+      messages: messages_payload,
       labels: payload_labels,
       meta: push_meta,
       status: status,
@@ -33,14 +33,15 @@ class Conversations::EventDataPresenter < SimpleDelegator
 
   # Like #push_data but with message text normalized for external integrations (webhooks).
   def webhook_data
-    push_data.except(:last_reaction).merge(
-      account_id: account_id, additional_attributes: external_additional_attributes, messages: webhook_push_messages
+    push_data(messages_payload: webhook_push_messages).except(:last_reaction, :captain_handoff_applied_at).merge(
+      account_id: account_id, additional_attributes: external_additional_attributes
     )
   end
 
   def external_push_data
     @customer_facing = true
-    push_data.except(:last_reaction).merge(additional_attributes: external_additional_attributes, messages: external_push_messages)
+    data = push_data(messages_payload: external_push_messages)
+    data.except(:last_reaction, :captain_handoff_applied_at).merge(additional_attributes: external_additional_attributes)
   end
 
   private
@@ -111,7 +112,8 @@ class Conversations::EventDataPresenter < SimpleDelegator
       last_activity_at: last_activity_at.to_i,
       timestamp: last_activity_at.to_i,
       created_at: created_at.to_i,
-      updated_at: updated_at.to_f
+      updated_at: updated_at.to_f,
+      captain_handoff_applied_at: (communication_thread&.captain_handoff_applied_at || captain_handoff_applied_at)&.to_i
     }
   end
 

@@ -27,6 +27,7 @@ class Conversations::ListPreloader
     preload_message_state
     preload_labels
     preload_call_state
+    preload_awaiting_reply_state
     self
   end
 
@@ -64,12 +65,21 @@ class Conversations::ListPreloader
     (@call_conversation_ids || Set.new).include?(conversation.id)
   end
 
+  def awaiting_reply?(conversation)
+    @awaiting_reply_conversation_ids.include?(conversation.id)
+  end
+
+  def captain_handoff_applied_at(conversation)
+    conversation.communication_thread&.captain_handoff_applied_at || conversation.captain_handoff_applied_at
+  end
+
   def message_payload(message)
     return if message.nil?
 
     @message_payloads ||= {}
     @message_payloads[message.id] ||= message.push_event_data(
-      conversation_unread_count: unread_count(@conversations_by_id.fetch(message.conversation_id))
+      conversation_unread_count: unread_count(@conversations_by_id.fetch(message.conversation_id)),
+      resolve_reaction_authors: false
     )
   end
 
@@ -134,6 +144,12 @@ class Conversations::ListPreloader
     @call_conversation_ids = Conversations::CallsOnlyScope.conversation_ids_with_calls(
       account_id: @account.id,
       conversations: @conversations
+    )
+  end
+
+  def preload_awaiting_reply_state
+    @awaiting_reply_conversation_ids = Conversations::AwaitingReplyScope.awaiting_reply_conversation_ids(
+      account_id: @account.id, conversations: @conversations
     )
   end
 

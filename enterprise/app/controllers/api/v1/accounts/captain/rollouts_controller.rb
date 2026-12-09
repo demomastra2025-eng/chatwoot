@@ -1,11 +1,16 @@
 # frozen_string_literal: true
 
 class Api::V1::Accounts::Captain::RolloutsController < Api::V1::Accounts::BaseController
-  before_action :set_assistant
+  before_action :set_assistant, except: [:workspace_summary]
   before_action :check_admin_authorization?, only: [:advance, :resolve]
 
   def show
     render json: service.summary
+  end
+
+  def workspace_summary
+    platform = Captain::PromptInspectorAccess.allowed?(user: Current.user, impersonation: @super_admin_impersonation)
+    render json: Captain::WorkspaceSummary.new(Current.account, platform: platform).value
   end
 
   def advance

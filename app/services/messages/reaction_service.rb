@@ -228,10 +228,28 @@ class Messages::ReactionService
     end
 
     results.reject! { |r| r['count'].to_i <= 0 }
-    content_attributes['telegram_reactions'] = {
+    updated_payload = {
       'total_count' => results.sum { |r| r['count'].to_i },
       'results' => results
     }
+    recent_reactions = existing['recent_reactions']
+    updated_payload['recent_reactions'] = update_recent_telegram_reactions(recent_reactions, effective_emoji) if recent_reactions.is_a?(Array)
+    content_attributes['telegram_reactions'] = updated_payload
+  end
+
+  def update_recent_telegram_reactions(recent, emoji)
+    user_id = user&.id
+    entries = recent.grep(Hash).map(&:deep_stringify_keys)
+    entries.reject! { |entry| entry['chosen'] == true || entry['user_id'].to_i == user_id }
+    return entries if emoji.blank?
+
+    entries << {
+      'reaction' => { 'type' => 'emoji', 'emoji' => emoji },
+      'user_id' => user_id,
+      'user_name' => user&.name,
+      'chosen' => true
+    }.compact
+    entries.last(50)
   end
 
   def find_telegram_reaction(results, emoji)

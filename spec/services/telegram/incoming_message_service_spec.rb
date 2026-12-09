@@ -72,7 +72,7 @@ describe Telegram::IncomingMessageService do
     end
 
     context 'when group messages' do
-      it 'doesnot create conversations, message and contacts' do
+      it 'creates a group conversation with the incoming message' do
         params = {
           'update_id' => 2_342_342_343_242,
           'message' => {
@@ -85,7 +85,9 @@ describe Telegram::IncomingMessageService do
           }
         }.with_indifferent_access
         described_class.new(inbox: telegram_channel.inbox, params: params).perform
-        expect(telegram_channel.inbox.conversations.count).to eq(0)
+        conversation = telegram_channel.inbox.conversations.sole
+        expect(conversation).to be_group_conversation
+        expect(conversation.messages.sole.content).to eq('test')
       end
     end
 

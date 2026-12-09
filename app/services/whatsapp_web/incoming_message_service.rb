@@ -168,8 +168,15 @@ class WhatsappWeb::IncomingMessageService < Whatsapp::IncomingMessageBaseService
 
     {
       from: remote_identity,
-      from_user_id: (group_participant_jid if group_message?(remote_identity))
+      from_user_id: (group_participant_jid if group_message?(remote_identity)),
+      from_name: incoming_sender_display_name(remote_identity)
     }.compact
+  end
+
+  def incoming_sender_display_name(remote_identity)
+    return group_sender_attributes&.dig('name').presence if group_message?(remote_identity)
+
+    params[:pushName].to_s.strip.presence
   end
 
   def set_contact_from_echo

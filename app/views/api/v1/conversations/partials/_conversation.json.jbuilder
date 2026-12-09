@@ -102,5 +102,20 @@ json.last_reaction conversation.last_reaction_payload(last_message: resolved_las
 json.last_activity_at conversation.last_activity_at.to_i
 json.priority conversation.priority
 json.waiting_since conversation.waiting_since.to_i.to_i
+handoff_at = if list_preloader
+               list_preloader.captain_handoff_applied_at(conversation)
+             else
+               conversation.communication_thread&.captain_handoff_applied_at || conversation.captain_handoff_applied_at
+             end
+json.captain_handoff_applied_at handoff_at&.to_i
+json.awaiting_reply(
+  if list_preloader
+    list_preloader.awaiting_reply?(conversation)
+  else
+    Conversations::AwaitingReplyScope.awaiting_reply_conversation_ids(
+      account_id: conversation.account_id, conversations: [conversation]
+    ).include?(conversation.id)
+  end
+)
 json.sla_policy_id conversation.sla_policy_id
 json.partial! 'enterprise/api/v1/conversations/partials/conversation', conversation: conversation if ChatwootApp.enterprise?

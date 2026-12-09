@@ -68,6 +68,10 @@ class Channel::Whatsapp < ApplicationRecord # rubocop:disable Metrics/ClassLengt
     ActiveModel::Type::Boolean.new.cast(provider_config['calling_capable'])
   end
 
+  def demo_seed?
+    provider_config&.dig('demo_seed') == true
+  end
+
   def provider_service
     if provider == 'whatsapp_cloud'
       Whatsapp::Providers::WhatsappCloudService.new(whatsapp_channel: self)

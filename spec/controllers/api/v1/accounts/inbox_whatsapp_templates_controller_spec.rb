@@ -368,6 +368,7 @@ RSpec.describe Api::V1::Accounts::InboxWhatsappTemplatesController, type: :reque
     end
 
     before do
+      allow(Whatsapp::TemplateManagementService).to receive(:new).and_call_original
       whatsapp_channel.update!(
         message_templates: [
           {
@@ -444,6 +445,96 @@ RSpec.describe Api::V1::Accounts::InboxWhatsappTemplatesController, type: :reque
             as: :json
 
       expect(response).to have_http_status(:bad_request)
+    end
+  end
+
+  describe 'PATCH /api/v1/accounts/{account.id}/inboxes/{inbox.id}/whatsapp_templates/{template_name}' do
+    let(:update_path) do
+      "/api/v1/accounts/#{account.id}/inboxes/#{whatsapp_inbox.id}/whatsapp_templates/appointment_reminder"
+    end
+
+    before do
+      allow(Whatsapp::TemplateManagementService).to receive(:new).and_call_original
+      whatsapp_channel.update!(
+        message_templates: [
+          {
+            'id' => 'meta-100',
+            'name' => 'appointment_reminder',
+            'language' => 'ru',
+            'status' => 'APPROVED',
+            'category' => 'UTILITY',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Old text' }]
+          },
+          {
+            'id' => 'meta-200',
+            'name' => 'pending_notice',
+            'language' => 'ru',
+            'status' => 'PENDING',
+            'category' => 'UTILITY',
+            'components' => [{ 'type' => 'BODY', 'text' => 'Pending text' }]
+          }
+        ]
+      )
+    end
+
+    it 'updates local display_name without calling Meta even for PENDING templates' do
+      expect(whatsapp_channel.provider_service).not_to receive(:update_template)
+
+      patch "/api/v1/accounts/#{account.id}/inboxes/#{whatsapp_inbox.id}/whatsapp_templates/pending_notice",
+            headers: admin.create_new_auth_token,
+            params: { template: { display_name: 'Уведомление на проверке', display_name_only: true } },
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      tpl = response.parsed_body['message_templates'].find { |item| item['name'] == 'pending_notice' }
+      expect(tpl['display_name']).to eq('Уведомление на проверке')
+    end
+
+    it 'updates an APPROVED template via Meta and returns the updated inbox' do
+      service_double = instance_double(Whatsapp::TemplateManagementService)
+      allow(Whatsapp::TemplateManagementService).to receive(:new).with(whatsapp_channel: whatsapp_channel).and_return(service_double)
+      allow(service_double).to receive(:update_template).and_return({ success: true })
+
+      patch update_path,
+            headers: admin.create_new_auth_token,
+            params: { template: { id: 'meta-100', language: 'ru', category: 'UTILITY', body_text: 'New body text' } },
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(service_double).to have_received(:update_template).with(
+        'appointment_reminder',
+        hash_including('body_text' => 'New body text')
+      )
+    end
+
+    it 'blocks Meta edits for CSAT-managed templates' do
+      whatsapp_inbox.update!(csat_config: { 'template' => { 'name' => 'appointment_reminder' } })
+
+      patch update_path,
+            headers: admin.create_new_auth_token,
+            params: { template: { id: 'meta-100', language: 'ru', category: 'UTILITY', body_text: 'Edited' } },
+            as: :json
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body['error']).to include('CSAT')
+    end
+
+    it 'returns not_found when the template does not exist' do
+      patch "/api/v1/accounts/#{account.id}/inboxes/#{whatsapp_inbox.id}/whatsapp_templates/unknown_tpl",
+            headers: admin.create_new_auth_token,
+            params: { template: { display_name: 'Alias', display_name_only: true } },
+            as: :json
+
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it 'returns unauthorized for non-admin users' do
+      patch update_path,
+            headers: agent.create_new_auth_token,
+            params: { template: { display_name: 'Alias', display_name_only: true } },
+            as: :json
+
+      expect(response).to have_http_status(:unauthorized)
     end
   end
 end

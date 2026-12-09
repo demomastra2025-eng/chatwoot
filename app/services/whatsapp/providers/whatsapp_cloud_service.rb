@@ -105,6 +105,8 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   def sync_templates
     # ensuring that channels with wrong provider config wouldn't keep trying to sync templates
     whatsapp_channel.mark_message_templates_updated
+    return true if whatsapp_channel.demo_seed?
+
     templates = fetch_templates
     return false if templates.nil?
 
@@ -116,6 +118,16 @@ class Whatsapp::Providers::WhatsappCloudService < Whatsapp::Providers::BaseServi
   def create_template(request_body)
     HTTParty.post(
       "#{business_account_path}/message_templates",
+      headers: api_headers,
+      query: graph_api_query,
+      body: request_body.to_json,
+      timeout: request_timeout
+    )
+  end
+
+  def update_template(template_id, request_body)
+    HTTParty.post(
+      "#{api_base_path}/#{api_version}/#{template_id}",
       headers: api_headers,
       query: graph_api_query,
       body: request_body.to_json,

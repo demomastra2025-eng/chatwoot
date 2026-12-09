@@ -2,6 +2,8 @@ module Crm::Tasks::RequestParams
   CREATE_KEYS = %i[
     context_kind
     deal_id
+    contact_id
+    appointment_id
     status_id
     assignee_id
     creator_id
@@ -30,6 +32,8 @@ module Crm::Tasks::RequestParams
   UPDATE_KEYS = %i[
     context_kind
     deal_id
+    contact_id
+    appointment_id
     assignee_id
     creator_id
     team_id

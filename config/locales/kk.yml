@@ -81,6 +81,9 @@ kk:
         not_supported: Reauthorization is not supported for this type of WhatsApp channel.
     inboxes:
       imap:
+        not_enabled: Бұл арна үшін IMAP синхрондауы қосылмаған.
+        reauthorization_required: Пошта арнасын қайта авторизациялау қажет.
+        pending_deletion: Бұл пошта жәшігі жойылу үдерісінде және поштаны тексере алмайды.
         socket_error: Please check the network connection, IMAP address and try again.
         no_response_error: Please check the IMAP credentials and try again.
         host_unreachable_error: Host unreachable, Please check the IMAP address, IMAP port and try again.

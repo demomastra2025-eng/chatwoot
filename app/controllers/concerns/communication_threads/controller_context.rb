@@ -78,6 +78,7 @@ module CommunicationThreads::ControllerContext # rubocop:disable Metrics/ModuleL
     preload_list_message_associations
     preload_thread_labels(communication_threads)
     preload_directional_message_timestamps_by_thread
+    preload_thread_awaiting_reply_state(communication_threads)
     preload_scheduling_appointment_statuses(communication_threads)
     preload_list_presence(communication_threads) if OnlineStatusTracker.presence_cache
   end
@@ -198,6 +199,12 @@ module CommunicationThreads::ControllerContext # rubocop:disable Metrics/ModuleL
     @call_conversation_ids = Conversations::CallsOnlyScope.conversation_ids_with_calls(
       account_id: Current.account.id,
       conversations: linked_conversations
+    )
+  end
+
+  def preload_thread_awaiting_reply_state(communication_threads)
+    @awaiting_reply_thread_ids = Conversations::AwaitingReplyScope.awaiting_reply_thread_ids(
+      account_id: Current.account.id, threads: communication_threads, accessible_conversations: accessible_conversations
     )
   end
 

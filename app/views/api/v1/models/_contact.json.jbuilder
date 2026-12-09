@@ -34,6 +34,7 @@ json.primary_name_source resource.resolved_primary_name_source
 json.primary_avatar_source resource.resolved_primary_avatar_source
 json.last_activity_at resource.last_activity_at.to_i if resource[:last_activity_at].present?
 json.created_at resource.created_at.to_i if resource[:created_at].present?
+json.channels contact_channels if defined?(contact_channels) && !contact_channels.nil?
 # we only want to output contact inbox when its /contacts endpoints
 if defined?(with_contact_inboxes) && with_contact_inboxes.present?
   json.channel_profiles do

@@ -172,7 +172,9 @@ class CommunicationThreads::RealtimeUpdateService # rubocop:disable Metrics/Clas
     {
       last_activity_at: communication_thread.last_activity_at.to_i, last_incoming_message_at: timestamps[:incoming]&.to_i,
       last_outgoing_message_at: timestamps[:outgoing]&.to_i, timestamp: communication_thread.last_activity_at.to_i,
-      session_started_at: communication_thread.session_started_at&.to_i, updated_at: communication_thread.updated_at.to_f
+      session_started_at: communication_thread.session_started_at&.to_i,
+      captain_handoff_applied_at: communication_thread.captain_handoff_applied_at&.to_i,
+      updated_at: communication_thread.updated_at.to_f
     }
   end
 

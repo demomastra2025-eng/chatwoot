@@ -7,7 +7,7 @@ json.message_type message.message_type_before_type_cast
 json.content_type message.content_type
 json.status message.status
 json.additional_attributes message.public_additional_attributes
-json.content_attributes message.public_content_attributes
+json.content_attributes(local_assigns[:resolved_content_attributes] || message.public_content_attributes)
 json.created_at message.created_at.to_i
 json.updated_at message.updated_at
 json.private message.private

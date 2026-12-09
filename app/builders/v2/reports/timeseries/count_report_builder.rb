@@ -25,40 +25,53 @@ class V2::Reports::Timeseries::CountReportBuilder < V2::Reports::Timeseries::Bas
     send("scope_for_#{metric}")
   end
 
+  def apply_direct_inbox_filter(relation)
+    return relation if filtered_inbox_id.nil?
+    return relation.none if filtered_inbox_id == :unmatched
+
+    relation.where(inbox_id: filtered_inbox_id)
+  end
+
   def scope_for_conversations_count
-    scope.conversations.where(account_id: account.id, created_at: range)
+    apply_direct_inbox_filter(scope.conversations.where(account_id: account.id, created_at: range))
   end
 
   def scope_for_incoming_messages_count
-    scope.messages.where(account_id: account.id, created_at: range).incoming.unscope(:order)
+    apply_direct_inbox_filter(scope.messages.where(account_id: account.id, created_at: range).incoming.unscope(:order))
   end
 
   def scope_for_outgoing_messages_count
-    scope.messages.where(account_id: account.id, created_at: range).outgoing.unscope(:order)
+    apply_direct_inbox_filter(scope.messages.where(account_id: account.id, created_at: range).outgoing.unscope(:order))
   end
 
   def scope_for_resolutions_count
-    scope.reporting_events.where(
-      name: :conversation_resolved,
-      account_id: account.id,
-      created_at: range
+    apply_reporting_event_inbox_filter(
+      scope.reporting_events.where(
+        name: :conversation_resolved,
+        account_id: account.id,
+        created_at: range
+      )
     )
   end
 
   def scope_for_bot_resolutions_count
-    scope.reporting_events.where(
-      name: :conversation_bot_resolved,
-      account_id: account.id,
-      created_at: range
+    apply_reporting_event_inbox_filter(
+      scope.reporting_events.where(
+        name: :conversation_bot_resolved,
+        account_id: account.id,
+        created_at: range
+      )
     )
   end
 
   def scope_for_bot_handoffs_count
-    scope.reporting_events.joins(:conversation).select(:conversation_id).where(
-      name: :conversation_bot_handoff,
-      account_id: account.id,
-      created_at: range
-    ).distinct
+    apply_reporting_event_inbox_filter(
+      scope.reporting_events.joins(:conversation).select(:conversation_id).where(
+        name: :conversation_bot_handoff,
+        account_id: account.id,
+        created_at: range
+      ).distinct
+    )
   end
 
   def grouped_count

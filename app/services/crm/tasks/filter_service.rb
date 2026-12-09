@@ -16,6 +16,7 @@ class Crm::Tasks::FilterService
     filtered_scope = filter_by_time_bucket(filtered_scope)
     filtered_scope = filter_by_state(filtered_scope)
     filtered_scope = filter_by_contact(filtered_scope)
+    filtered_scope = filter_by_appointment(filtered_scope)
     filtered_scope = filter_by_query(filtered_scope)
     apply_custom_attribute_filters(filtered_scope)
   end
@@ -44,7 +45,16 @@ class Crm::Tasks::FilterService
     contact = account.contacts.find(params[:contact_id])
     conversation_ids = account.conversations.where(contact_id: contact.id).select(:id)
     deal_ids = ::Crm::DealContact.where(account_id: account.id, contact_id: contact.id).select(:deal_id)
-    scope.where(originating_conversation_id: conversation_ids).or(scope.where(deal_id: deal_ids))
+    scope.where(contact_id: contact.id)
+         .or(scope.where(originating_conversation_id: conversation_ids))
+         .or(scope.where(deal_id: deal_ids))
+  end
+
+  def filter_by_appointment(scope)
+    return scope if params[:appointment_id].blank?
+
+    appointment = account.scheduling_appointments.find(params[:appointment_id])
+    scope.where(appointment_id: appointment.id)
   end
 
   def filter_by_due_range(scope)

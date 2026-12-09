@@ -52,11 +52,8 @@ class Telegram::UpdateMessageService
 
     @message.with_lock do
       attrs = (@message.content_attributes || {}).to_h.deep_dup.deep_stringify_keys
-      attrs['telegram_reactions'] = apply_telegram_reaction_diff(
-        attrs['telegram_reactions'],
-        old_reactions: Array(reaction_event[:old_reaction]),
-        new_reactions: Array(reaction_event[:new_reaction])
-      )
+      existing = attrs['telegram_reactions'].to_h.with_indifferent_access
+      attrs['telegram_reactions'] = reaction_payload(existing, reaction_event)
       record_telegram_actor_reaction!(attrs, reaction_event)
       @message.update!(content_attributes: attrs)
     end
@@ -102,6 +99,14 @@ class Telegram::UpdateMessageService
     ''
   end
 
+  def reaction_payload(existing, event)
+    new_reactions = Array(event[:new_reaction])
+    payload = apply_telegram_reaction_diff(existing, old_reactions: Array(event[:old_reaction]), new_reactions: new_reactions)
+    recent = update_recent_reactions(existing[:recent_reactions], actor: telegram_reaction_actor(event), new_reactions: new_reactions)
+    payload['recent_reactions'] = recent if recent.present?
+    payload
+  end
+
   def apply_telegram_reaction_diff(existing_payload, old_reactions:, new_reactions:)
     results = Array(existing_payload.to_h.with_indifferent_access[:results]).map do |entry|
       item = entry.to_h.deep_stringify_keys
@@ -139,6 +144,46 @@ class Telegram::UpdateMessageService
       'total_count' => total_count,
       'results' => results
     }
+  end
+
+  def update_recent_reactions(existing_recent, actor:, new_reactions:)
+    recent = Array(existing_recent).map { |entry| entry.to_h.deep_stringify_keys }
+    return recent if actor.blank?
+
+    peer_id = actor['peer_id']
+    recent.reject! { |entry| entry['peer_id'] == peer_id }
+
+    new_reactions.each do |raw|
+      norm = normalize_telegram_reaction_item(raw)
+      next if norm.blank?
+
+      recent << {
+        'peer_id' => peer_id,
+        'user_name' => actor['user_name'],
+        'reaction' => norm
+      }.compact
+    end
+    recent.last(50)
+  end
+
+  def telegram_reaction_actor(reaction_event)
+    user = reaction_event[:user].to_h.with_indifferent_access
+    return telegram_peer('user', user[:id], telegram_user_name(user)) if user[:id].present?
+
+    actor_chat = reaction_event[:actor_chat].to_h.with_indifferent_access
+    return if actor_chat[:id].blank?
+
+    telegram_peer('chat', actor_chat[:id], actor_chat[:title].to_s.strip.presence)
+  end
+
+  def telegram_peer(type, id, name)
+    { 'peer_id' => { 'type' => type, 'id' => id.to_s }, 'user_name' => name }.compact
+  end
+
+  def telegram_user_name(user)
+    name = [user[:first_name], user[:last_name]].compact_blank.join(' ').presence
+    username = user[:username].to_s.strip.presence
+    name || (username && "@#{username.delete_prefix('@')}")
   end
 
   def normalize_telegram_reaction_item(raw)

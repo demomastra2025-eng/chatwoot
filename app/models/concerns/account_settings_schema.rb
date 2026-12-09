@@ -31,6 +31,11 @@ module AccountSettingsSchema
           end,
           'additionalProperties': false
         },
+        'ai_agent_profile': {
+          'type': %w[object null],
+          'properties': { 'display_name': { 'type': %w[string null], 'maxLength': 80 } },
+          'additionalProperties': false
+        },
         'conversation_assignment_policy_id': { 'type': %w[integer null] },
         'conversation_auto_assignment_enabled': { 'type': %w[boolean null] },
         'conversation_assign_on_first_reply_enabled': { 'type': %w[boolean null] },

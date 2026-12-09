@@ -803,4 +803,230 @@ RSpec.describe 'CRM Tasks Runtime API', type: :request do
     expect(response.parsed_body.dig('payload', 'custom_attributes')).to eq({})
     expect(task.reload.custom_attributes).to eq({})
   end
+
+  describe 'contact and appointment bindings' do
+    let(:other_account) { create(:account) }
+    let(:contact) { create(:contact, account: account, name: 'Aigerim') }
+    let(:appointment) { create(:scheduling_appointment, account: account, contact: contact, client_name: 'Aigerim') }
+
+    it 'creates and updates tasks with contact_id and appointment_id and returns color on task_type' do
+      post path,
+           params: {
+             title: 'Confirm visit',
+             activity_type: 'call',
+             contact_id: contact.id,
+             appointment_id: appointment.id
+           },
+           headers: headers,
+           as: :json
+
+      expect(response).to have_http_status(:created)
+      payload = response.parsed_body.fetch('payload')
+      expect(payload).to include(
+        'contact_id' => contact.id,
+        'appointment_id' => appointment.id,
+        'context_kind' => 'personal',
+        'contact' => a_hash_including('id' => contact.id),
+        'appointment' => a_hash_including('id' => appointment.id),
+        'task_type' => a_hash_including('color' => '#D97706')
+      )
+
+      patch "#{path}/#{payload.fetch('id')}",
+            params: {
+              contact_id: nil,
+              appointment_id: nil,
+              lock_version: payload.fetch('lock_version')
+            },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload')).to include(
+        'contact_id' => nil,
+        'appointment_id' => nil
+      )
+    end
+
+    it 'returns tasks linked directly via contact_id without deal or conversation and deduplicates overlaps' do
+      direct_task = create(:crm_task, account: account, contact: contact, title: 'Direct contact task')
+      deal = create(:crm_deal, account: account)
+      create(:crm_deal_contact, account: account, deal: deal, contact: contact, primary: true)
+      dual_task = create(:crm_task, account: account, deal: deal, contact: contact, title: 'Deal and contact task')
+      other_contact = create(:contact, account: account)
+      create(:crm_task, account: account, contact: other_contact, title: 'Other contact task')
+
+      get path, params: { contact_id: contact.id }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok)
+      returned_ids = response.parsed_body.fetch('payload').map { |item| item.fetch('id') }
+      expect(returned_ids).to contain_exactly(direct_task.id, dual_task.id)
+    end
+
+    it 'filters tasks by appointment_id' do
+      linked = create(:crm_task, account: account, appointment: appointment, title: 'Prepare chart')
+      create(:crm_task, account: account, title: 'Unrelated task')
+
+      get path, params: { appointment_id: appointment.id }, headers: headers, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload').map { |item| item.fetch('id') }).to eq([linked.id])
+    end
+
+    it 'rejects cross-account contact_id and appointment_id on write and filter' do
+      foreign_contact = create(:contact, account: other_account)
+      foreign_appointment = create(:scheduling_appointment, account: other_account)
+
+      post path,
+           params: { title: 'Leak contact', contact_id: foreign_contact.id },
+           headers: headers,
+           as: :json
+      expect(response).to have_http_status(:not_found)
+
+      post path,
+           params: { title: 'Leak appointment', appointment_id: foreign_appointment.id },
+           headers: headers,
+           as: :json
+      expect(response).to have_http_status(:not_found)
+
+      get path, params: { contact_id: foreign_contact.id }, headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
+
+      get path, params: { appointment_id: foreign_appointment.id }, headers: headers, as: :json
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it 'preserves explicit context_kind on PATCH with deal_id and rejects explicit blank context_kind on POST/PATCH' do
+      deal = create(:crm_deal, account: account)
+      task = create(:crm_task, account: account, context_kind: 'personal', title: 'Personal task')
+
+      patch "#{path}/#{task.id}",
+            params: {
+              deal_id: deal.id,
+              context_kind: 'personal',
+              lock_version: task.lock_version
+            },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload')).to include(
+        'deal_id' => deal.id,
+        'context_kind' => 'personal'
+      )
+
+      patch "#{path}/#{task.id}",
+            params: {
+              deal_id: deal.id,
+              lock_version: task.reload.lock_version
+            },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig('payload', 'context_kind')).to eq('sales')
+
+      post path,
+           params: { title: 'Blank context', context_kind: '' },
+           headers: headers,
+           as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+
+      patch "#{path}/#{task.id}",
+            params: { context_kind: '', lock_version: task.reload.lock_version },
+            headers: headers,
+            as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+    end
+
+    it 'scopes contact and appointment preload SQL queries by account_id on task list' do
+      other_account = create(:account)
+      foreign_contact = create(:contact, account: other_account, name: 'Foreign Contact Leak')
+      foreign_appointment = create(
+        :scheduling_appointment,
+        account: other_account,
+        contact: foreign_contact,
+        client_name: 'Foreign Appointment Leak'
+      )
+      task = create(:crm_task, account: account, title: 'Inconsistent list links')
+      task.update_columns(contact_id: foreign_contact.id, appointment_id: foreign_appointment.id) # rubocop:disable Rails/SkipsModelValidations
+
+      queries = []
+      callback = ->(*, event) { queries << event[:sql] if event[:name] != 'SCHEMA' && !event[:cached] }
+      ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+        get path, headers: headers, as: :json
+      end
+
+      expect(response).to have_http_status(:ok)
+      entity_queries = queries.grep(/FROM "?(?:contacts|scheduling_appointments)"?/i)
+      expect(entity_queries.size).to eq(2)
+      expect(entity_queries).to all(match(/"account_id"\s*=\s*/i))
+      listed = response.parsed_body.fetch('payload').find { |item| item['id'] == task.id }
+      expect(listed).to include('contact_id' => nil, 'contact' => nil, 'appointment_id' => nil, 'appointment' => nil)
+    end
+
+    it 'scopes contact and appointment preload SQL queries by account_id on task show' do
+      other_account = create(:account)
+      foreign_contact = create(:contact, account: other_account, name: 'Foreign Contact Leak')
+      foreign_appointment = create(
+        :scheduling_appointment,
+        account: other_account,
+        contact: foreign_contact,
+        client_name: 'Foreign Appointment Leak'
+      )
+      task = create(:crm_task, account: account, title: 'Inconsistent show links')
+      task.update_columns(contact_id: foreign_contact.id, appointment_id: foreign_appointment.id) # rubocop:disable Rails/SkipsModelValidations
+
+      queries = []
+      callback = ->(*, event) { queries << event[:sql] if event[:name] != 'SCHEMA' && !event[:cached] }
+      ActiveSupport::Notifications.subscribed(callback, 'sql.active_record') do
+        get "#{path}/#{task.id}", headers: headers, as: :json
+      end
+
+      expect(response).to have_http_status(:ok)
+      entity_queries = queries.grep(/FROM "?(?:contacts|scheduling_appointments)"?/i)
+      expect(entity_queries.size).to eq(2)
+      expect(entity_queries).to all(match(/"account_id"\s*=\s*/i))
+      expect(response.parsed_body.fetch('payload')).to include(
+        'contact_id' => nil,
+        'contact' => nil,
+        'appointment_id' => nil,
+        'appointment' => nil
+      )
+    end
+
+    it 'preserves untouched pre-existing inconsistent links when renaming a task via PATCH, and clears them only when explicitly sent' do
+      other_account = create(:account)
+      foreign_contact = create(:contact, account: other_account)
+      foreign_appointment = create(:scheduling_appointment, account: other_account, contact: foreign_contact)
+      task = create(:crm_task, account: account, title: 'Original title')
+      task.update_columns(contact_id: foreign_contact.id, appointment_id: foreign_appointment.id) # rubocop:disable Rails/SkipsModelValidations
+
+      patch "#{path}/#{task.id}",
+            params: { title: 'Renamed title', lock_version: task.reload.lock_version },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch('payload')).to include(
+        'title' => 'Renamed title',
+        'contact_id' => nil,
+        'contact' => nil,
+        'appointment_id' => nil,
+        'appointment' => nil
+      )
+      expect(task.reload).to have_attributes(
+        title: 'Renamed title',
+        contact_id: foreign_contact.id,
+        appointment_id: foreign_appointment.id
+      )
+
+      patch "#{path}/#{task.id}",
+            params: { contact_id: nil, appointment_id: nil, lock_version: task.lock_version },
+            headers: headers,
+            as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(task.reload).to have_attributes(contact_id: nil, appointment_id: nil)
+    end
+  end
 end

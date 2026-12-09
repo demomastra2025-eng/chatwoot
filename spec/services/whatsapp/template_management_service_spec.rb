@@ -186,4 +186,154 @@ RSpec.describe Whatsapp::TemplateManagementService do
       ).not_to include('test_no_params_template')
     end
   end
+
+  describe '#update_template' do
+    let(:approved_template) do
+      {
+        'id' => 'meta-tpl-123',
+        'name' => 'appointment_reminder',
+        'language' => 'ru',
+        'status' => 'APPROVED',
+        'category' => 'UTILITY',
+        'components' => [{ 'type' => 'BODY', 'text' => 'Old reminder text' }]
+      }
+    end
+    let(:rejected_template) do
+      {
+        'id' => 'meta-tpl-456',
+        'name' => 'promo_offer',
+        'language' => 'ru',
+        'status' => 'REJECTED',
+        'category' => 'UTILITY',
+        'components' => [{ 'type' => 'BODY', 'text' => 'Old promo text' }]
+      }
+    end
+    let(:pending_template) do
+      {
+        'id' => 'meta-tpl-789',
+        'name' => 'under_review',
+        'language' => 'ru',
+        'status' => 'PENDING',
+        'category' => 'UTILITY',
+        'components' => [{ 'type' => 'BODY', 'text' => 'Reviewing text' }]
+      }
+    end
+
+    before do
+      allow(Whatsapp::TemplateRequestBuilderService).to receive(:new).and_call_original
+      whatsapp_channel.update!(message_templates: [approved_template, rejected_template, pending_template])
+    end
+
+    it 'updates APPROVED template components without sending category and marks status PENDING' do
+      response = instance_double(HTTParty::Response, success?: true, body: '{}', parsed_response: { 'success' => true })
+      expect(provider_service).to receive(:update_template).with(
+        'meta-tpl-123',
+        hash_including(components: [{ type: 'BODY', text: 'Updated reminder text' }])
+      ) do |_id, payload|
+        expect(payload).not_to have_key(:category)
+        response
+      end
+
+      result = nil
+      expect do
+        result = described_class.new(whatsapp_channel: whatsapp_channel).update_template(
+          'appointment_reminder',
+          {
+            id: 'meta-tpl-123',
+            language: 'ru',
+            category: 'UTILITY',
+            body_text: 'Updated reminder text',
+            display_name: 'Напоминание о визите'
+          }
+        )
+      end.to have_enqueued_job(Channels::Whatsapp::TemplatesSyncJob).with(whatsapp_channel)
+
+      expect(result[:success]).to be(true)
+      updated = whatsapp_channel.reload.message_templates.find { |tpl| tpl['name'] == 'appointment_reminder' }
+      expect(updated['status']).to eq('PENDING')
+      expect(updated['display_name']).to eq('Напоминание о визите')
+      expect(updated['components'].first['text']).to eq('Updated reminder text')
+    end
+
+    it 'rejects changing category on an APPROVED template without calling Meta' do
+      expect(provider_service).not_to receive(:update_template)
+
+      result = described_class.new(whatsapp_channel: whatsapp_channel).update_template(
+        'appointment_reminder',
+        { id: 'meta-tpl-123', language: 'ru', category: 'MARKETING', body_text: 'Updated reminder text' }
+      )
+
+      expect(result[:success]).to be(false)
+      expect(result[:error]).to include('Category cannot be changed')
+    end
+
+    it 'updates both category and components for REJECTED templates' do
+      response = instance_double(HTTParty::Response, success?: true, body: '{}', parsed_response: { 'status' => 'PENDING' })
+      expect(provider_service).to receive(:update_template).with(
+        'meta-tpl-456',
+        hash_including(category: 'MARKETING', components: [{ type: 'BODY', text: 'New promo text' }])
+      ).and_return(response)
+
+      result = described_class.new(whatsapp_channel: whatsapp_channel).update_template(
+        'promo_offer',
+        { id: 'meta-tpl-456', language: 'ru', category: 'MARKETING', body_text: 'New promo text' }
+      )
+
+      expect(result[:success]).to be(true)
+      updated = whatsapp_channel.reload.message_templates.find { |tpl| tpl['name'] == 'promo_offer' }
+      expect(updated['category']).to eq('MARKETING')
+      expect(updated['status']).to eq('PENDING')
+    end
+
+    it 'blocks Meta edits for PENDING templates' do
+      expect(provider_service).not_to receive(:update_template)
+
+      result = described_class.new(whatsapp_channel: whatsapp_channel).update_template(
+        'under_review',
+        { id: 'meta-tpl-789', language: 'ru', category: 'UTILITY', body_text: 'Changed text' }
+      )
+
+      expect(result[:success]).to be(false)
+      expect(result[:error]).to include('PENDING')
+    end
+
+    it 'updates display_name locally without calling Meta even on PENDING templates' do
+      expect(provider_service).not_to receive(:update_template)
+
+      result = described_class.new(whatsapp_channel: whatsapp_channel).update_template(
+        'under_review',
+        { display_name: 'На проверке', display_name_only: true }
+      )
+
+      expect(result[:success]).to be(true)
+      expect(result[:local_only]).to be(true)
+      updated = whatsapp_channel.reload.message_templates.find { |tpl| tpl['name'] == 'under_review' }
+      expect(updated['display_name']).to eq('На проверке')
+      expect(updated['status']).to eq('PENDING')
+    end
+
+    it 'surfaces Meta rate-limit errors clearly' do
+      response = instance_double(
+        HTTParty::Response,
+        success?: false,
+        body: {
+          error: {
+            code: 100,
+            error_subcode: 2_388_072,
+            error_user_msg: 'Template cannot be edited more than once in 24 hours.'
+          }
+        }.to_json
+      )
+      allow(provider_service).to receive(:update_template).and_return(response)
+
+      result = described_class.new(whatsapp_channel: whatsapp_channel).update_template(
+        'appointment_reminder',
+        { id: 'meta-tpl-123', language: 'ru', category: 'UTILITY', body_text: 'Second edit today' }
+      )
+
+      expect(result[:success]).to be(false)
+      expect(result[:error]).to include('24 hours')
+      expect(result[:details]).to include(subcode: 2_388_072)
+    end
+  end
 end

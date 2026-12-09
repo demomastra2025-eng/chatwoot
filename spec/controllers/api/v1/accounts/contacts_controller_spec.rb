@@ -83,6 +83,76 @@ RSpec.describe 'Contacts API', type: :request do
         expect(contact_inboxes).to eq([])
       end
 
+      it 'returns lightweight RBAC-scoped channels summary when include_contact_inboxes=false' do
+        assigned_inbox = create(:inbox, account: account, name: 'Assigned Channel')
+        unassigned_inbox = create(:inbox, account: account, name: 'Private Channel')
+        create(:contact_inbox, contact: contact, inbox: assigned_inbox)
+        create(:contact_inbox, contact: contact, inbox: unassigned_inbox)
+
+        agent = create(:user, account: account, role: :agent)
+        InboxMember.where(user: agent).where.not(inbox_id: assigned_inbox.id).delete_all
+        create(:inbox_member, inbox: assigned_inbox, user: agent)
+
+        get "/api/v1/accounts/#{account.id}/contacts?include_contact_inboxes=false",
+            headers: agent.create_new_auth_token,
+            as: :json
+
+        expect(response).to have_http_status(:success)
+        serialized = response.parsed_body['payload'].find { |item| item['id'] == contact.id }
+        expect(serialized['contact_inboxes']).to be_nil
+        expect(serialized['channels']).to contain_exactly(
+          a_hash_including(
+            'id' => assigned_inbox.id,
+            'name' => 'Assigned Channel',
+            'channel_type' => assigned_inbox.channel_type
+          )
+        )
+        expect(serialized['channels'].first.keys - %w[id name channel_type medium]).to eq([])
+      end
+
+      it 'includes lightweight channels summary on search endpoint when include_contact_inboxes=false' do
+        inbox = create(:inbox, account: account, name: 'Searchable Inbox')
+        create(:contact_inbox, contact: contact, inbox: inbox)
+
+        get "/api/v1/accounts/#{account.id}/contacts/search",
+            params: { q: contact.email, include_contact_inboxes: 'false' },
+            headers: admin.create_new_auth_token,
+            as: :json
+
+        expect(response).to have_http_status(:success)
+        search_contact = response.parsed_body['payload'].find { |item| item['id'] == contact.id }
+        expect(search_contact['contact_inboxes']).to be_nil
+        expect(search_contact['channels']).to include(
+          a_hash_including('id' => inbox.id, 'name' => 'Searchable Inbox', 'channel_type' => inbox.channel_type)
+        )
+      end
+
+      it 'includes lightweight channels summary on filter endpoint when include_contact_inboxes=false' do
+        inbox = create(:inbox, account: account, name: 'Filterable Inbox')
+        create(:contact_inbox, contact: contact, inbox: inbox)
+
+        post "/api/v1/accounts/#{account.id}/contacts/filter?include_contact_inboxes=false",
+             params: {
+               payload: [
+                 {
+                   attribute_key: 'email',
+                   filter_operator: 'equal_to',
+                   values: [contact.email],
+                   attribute_model: 'standard'
+                 }
+               ]
+             },
+             headers: admin.create_new_auth_token,
+             as: :json
+
+        expect(response).to have_http_status(:success)
+        filtered_contact = response.parsed_body['payload'].find { |item| item['id'] == contact.id }
+        expect(filtered_contact['contact_inboxes']).to be_nil
+        expect(filtered_contact['channels']).to include(
+          a_hash_including('id' => inbox.id, 'name' => 'Filterable Inbox', 'channel_type' => inbox.channel_type)
+        )
+      end
+
       it 'allows custom-role users with contact_manage to list contacts' do
         custom_role = create(:custom_role, account: account, permissions: ['contact_manage'])
         custom_role_user = create(:user, account: account, role: :agent)

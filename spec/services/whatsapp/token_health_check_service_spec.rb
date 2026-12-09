@@ -278,4 +278,28 @@ RSpec.describe Whatsapp::TokenHealthCheckService do
       expect(Whatsapp::TokenInspectionService).not_to have_received(:new)
     end
   end
+
+  context 'when the channel is a demo_seed channel' do
+    let(:token_inspection_service) { instance_double(Whatsapp::TokenInspectionService) }
+
+    it 'skips token inspection without HTTP calls and keeps reauthorization_required false' do
+      demo_channel = create(
+        :channel_whatsapp,
+        account: account,
+        provider: 'whatsapp_cloud',
+        provider_config: {
+          'api_key' => 'demo-seed-token',
+          'business_account_id' => 'demo-waba-1',
+          'phone_number_id' => 'demo-phone-1',
+          'demo_seed' => true
+        },
+        validate_provider_config: false,
+        sync_templates: false
+      )
+
+      expect(described_class.new(demo_channel).perform).to be_nil
+      expect(Whatsapp::TokenInspectionService).not_to have_received(:new)
+      expect(demo_channel.reload.reauthorization_required?).to be(false)
+    end
+  end
 end

@@ -8,11 +8,11 @@ class Crm::TaskCatalogs::Provisioner
     { code: 'cancelled', category: 'cancelled', default: false }
   ].freeze
   TASK_TYPE_DEFINITIONS = [
-    { code: 'task', icon: 'i-lucide-list-todo', default: true },
-    { code: 'call', icon: 'i-lucide-phone' },
-    { code: 'meeting', icon: 'i-lucide-users' },
-    { code: 'message', icon: 'i-lucide-message-square' },
-    { code: 'touch', icon: 'i-lucide-handshake' }
+    { code: 'task', icon: 'i-lucide-list-todo', color: '#0D9488', default: true },
+    { code: 'call', icon: 'i-lucide-phone', color: '#D97706' },
+    { code: 'meeting', icon: 'i-lucide-users', color: '#6366F1' },
+    { code: 'message', icon: 'i-lucide-message-square', color: '#2563EB' },
+    { code: 'touch', icon: 'i-lucide-handshake', color: '#E11D48' }
   ].freeze
   TASK_OUTCOMES = {
     'task' => %w[completed not_done cancelled other],

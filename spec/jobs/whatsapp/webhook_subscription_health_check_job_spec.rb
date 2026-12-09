@@ -11,6 +11,18 @@ RSpec.describe Whatsapp::WebhookSubscriptionHealthCheckJob do
       sync_templates: false,
       validate_provider_config: false
     )
+    create(
+      :channel_whatsapp,
+      provider: 'whatsapp_cloud',
+      provider_config: {
+        'api_key' => 'demo-seed-token',
+        'business_account_id' => 'demo-waba-1',
+        'phone_number_id' => 'demo-phone-1',
+        'demo_seed' => true
+      },
+      sync_templates: false,
+      validate_provider_config: false
+    )
 
     expect do
       described_class.perform_now

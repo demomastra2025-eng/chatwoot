@@ -133,6 +133,7 @@ module Crm::PayloadBuilder
       name: task_type.name,
       code: task_type.code,
       icon: task_type.icon,
+      color: task_type.color,
       position: task_type.position,
       active: task_type.active,
       default: task_type.default
@@ -452,11 +453,17 @@ module Crm::PayloadBuilder
   # rubocop:disable Metrics/AbcSize, Metrics/MethodLength
   def task(task, catalog_snapshot: nil)
     read_model = Crm::Tasks::ReadModel.new(task: task, catalog_snapshot: catalog_snapshot)
+    contact = same_account_record(task, task.contact)
+    appointment = same_account_record(task, task.appointment)
     {
       id: task.id,
       account_id: task.account_id,
       context_kind: read_model.context_kind,
       deal_id: task.deal_id,
+      contact_id: contact&.id,
+      appointment_id: appointment&.id,
+      contact: compact_contact(contact),
+      appointment: compact_appointment(appointment),
       status_id: task.status_id,
       task_type_id: read_model.task_type&.id,
       task_outcome_id: read_model.task_outcome&.id,
@@ -505,6 +512,26 @@ module Crm::PayloadBuilder
     }
   end
 
+  def same_account_record(owner, record)
+    return if record.blank?
+    return if owner.account_id.blank? || record.account_id != owner.account_id
+
+    record
+  end
+
+  def compact_appointment(appointment)
+    return if appointment.blank?
+
+    {
+      id: appointment.id,
+      starts_at: iso8601(appointment.starts_at),
+      ends_at: iso8601(appointment.ends_at),
+      status: appointment.status,
+      client_name: appointment.client_name,
+      service_name_snapshot: appointment.service_name_snapshot
+    }
+  end
+
   def legacy_task_type_summary(task)
     return if task.activity_type.blank?
 
@@ -514,6 +541,7 @@ module Crm::PayloadBuilder
       name: task.activity_type.humanize,
       code: task.activity_type,
       icon: ::Crm::TaskType::DEFAULT_ICON,
+      color: ::Crm::TaskType.default_color_for(code: task.activity_type),
       position: nil,
       active: true,
       default: task.activity_type == 'task'

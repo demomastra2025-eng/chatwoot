@@ -12,6 +12,13 @@ class Conversations::CallsOnlyScope
     ) IS NOT NULL
   SQL
 
+  WAITING_FOR_CALLBACK_SQL = <<~SQL.squish.freeze
+    COALESCE(
+      conversations.additional_attributes ->> 'waiting_for_callback',
+      conversations.custom_attributes ->> 'waiting_for_callback'
+    ) = 'true'
+  SQL
+
   ACCOUNT_SCOPED_PREDICATE_SQL = <<~SQL.squish.freeze
     (
       conversations.id IN (

@@ -7,6 +7,7 @@ class Whatsapp::TokenHealthCheckService
 
   def perform
     return unless whatsapp_cloud_channel?
+    return if @channel.demo_seed?
 
     inspection_snapshot = nil
     inspection_snapshot = current_inspection_snapshot
@@ -138,5 +139,4 @@ class Whatsapp::TokenHealthCheckService
     secrets = Meta::CredentialDataSanitizer.channel_secrets(@channel)
     Meta::CredentialDataSanitizer.sanitize(error.message.to_s, secrets: secrets)
   end
-
 end
