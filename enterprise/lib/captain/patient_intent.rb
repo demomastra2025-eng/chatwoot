@@ -124,9 +124,9 @@ module Captain::PatientIntent
     'stop (?:messaging|texting|writing|contacting|sending|spamming|bothering|harassing)', 'quit (?:messaging|texting|writing|contacting)',
     "(?:do not|don['’]?t|never) (?:message|text|write|contact|bother)", 'leave me alone', 'unsubscribe', 'opt out', 'opt-out'
   ].freeze
-  STAFF_TARGET = '(?:админ|руководств)\p{L}*'
+  STAFF_TARGET = '(?:админ(?!истратив)|руководств)\p{L}*'
   STAFF_TITLE = "(?:ваш\\p{L}* )?(?:жив\\p{L}* |старш\\p{L}* )?#{STAFF_TARGET}(?: (?:клиник|филиал|центр|отделени)\\p{L}*)?".freeze
-  STAFF_REQUEST_END = '(?=\s*(?:[.!?;…？]|\z))'
+  STAFF_REQUEST_END = '(?:[,\s]+(?:срочно|немедленно|к телефону|на минут(?:у|ку)|пожалуйста|(?:прямо )?сейчас))*(?=[,\s]*(?:[.!?;…？]|\z))'
   # A bare staff title or an explicit request for it. A vacancy or coordination with one's own management is not a request.
   DIRECT_STAFF_TARGET = /\A#{STAFF_TITLE}[[:punct:]]*\z/i
 
@@ -161,9 +161,9 @@ module Captain::PatientIntent
   STOP_CONTACT = pattern(STOP_CONTACT_STEMS)
   GENERIC_STOP = pattern(['перестань', 'прекратите', 'прекрати(?![[:alpha:]])'])
   STAFF_REQUEST_STEMS = [
-    '(?:можно(?: ли)?(?: мне)?|нуж(?:ен|на|но)|дайте(?: мне)?|мне|хочу|пожалуйста),? ' \
-    "(?:пожалуйста,? )?(?:(?:с|со|к) )?#{STAFF_TITLE}(?:,? пожалуйста)?#{STAFF_REQUEST_END}",
-    "#{STAFF_TITLE},? (?:нуж(?:ен|на|но)|можно(?: ли)?|пожалуйста)#{STAFF_REQUEST_END}",
+    '(?:можно(?: ли)?(?: мне)?|нуж(?:ен|на|но)|дайте(?: мне)?|мне(?: бы)?|хочу|пожалуйста),? ' \
+    "(?:пожалуйста,? )?(?:(?:с|со|к) )?#{STAFF_TITLE}#{STAFF_REQUEST_END}",
+    "#{STAFF_TITLE},? (?:нуж(?:ен|на|но)|можно(?: ли)?|пожалуйста|мне|хочу)#{STAFF_REQUEST_END}",
     "#{STAFF_TARGET} (?:керек|кос|сойлес|шакыр)"
   ].freeze
   STAFF_REQUEST = pattern(STAFF_REQUEST_STEMS)
@@ -206,10 +206,10 @@ module Captain::PatientIntent
   # The patient explicitly asks for a live person, operator, call-back, stop-writing, or raises a legal/regulatory matter.
   def human_request?(text, stop_contact_handoff: true)
     normalized = folded(text)
-    return true if normalized.match?(WHOLE_WORD_HUMAN)
+    return true if normalized.match?(WHOLE_WORD_HUMAN) || normalized.match?(HUMAN)
 
     request = normalized.gsub(STAFF_RETELLING, '')
-    return true if [HUMAN, DIRECT_STAFF_TARGET, STAFF_REQUEST].any? { |pattern| request.match?(pattern) }
+    return true if request.match?(DIRECT_STAFF_TARGET) || request.match?(STAFF_REQUEST)
     return stop_contact_handoff if normalized.match?(STOP_CONTACT)
 
     normalized.match?(GENERIC_STOP)

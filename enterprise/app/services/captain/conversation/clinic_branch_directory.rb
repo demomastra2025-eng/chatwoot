@@ -225,7 +225,8 @@ class Captain::Conversation::ClinicBranchDirectory # rubocop:disable Metrics/Cla
       scope = Captain::KnowledgeNode.where(account_id: account_id, node_type: 'location')
       scope = scope.visibility_general if public_only
       scope.pluck(:canonical_name, :aliases, :attributes_data).filter_map do |canonical, aliases, attributes|
-        build_knowledge_location(canonical, aliases)&.merge(attributes.to_h.slice('address', 'phone').symbolize_keys)
+        contact_details = attributes.is_a?(Hash) ? attributes.slice('address', 'phone') : {}
+        build_knowledge_location(canonical, aliases)&.merge(contact_details.symbolize_keys)
       end
     rescue StandardError
       []
