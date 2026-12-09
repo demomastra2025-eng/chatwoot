@@ -80,7 +80,7 @@ class Integrations::Medelement::ReceptionChangeMarker
       ignore_undated = changed_date && times.last ? card.keys - overflowed : []
       conflicts, removal_reported, confirmed = contradicting_fields(entries, card, zone, times.compact.max, ignore_undated: ignore_undated)
       # A dated row can corroborate an equal-time card even when the retry still holds an opaque version.
-      pending.except!(*(overflowed & confirmed)) if changed_date && !stale
+      pending.clear if changed_date && [!stale, conflicts.empty?, pending.values.all?(true), (overflowed - confirmed).empty?].all?
       merge_expected(pending, conflicts)
       confirmed_removal?(card, pending, stale, expected, removal_reported) ? {} : pending
     end

@@ -285,15 +285,15 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
         expect(pending_from([listed], detail: older_card)).to eq(overflow)
       end
 
-      it 'keeps the explicit no-show expectation when the row only confirms the interval' do
+      it 'keeps overflow while the explicit no-show expectation is unresolved', :mini_r23 do
         completed = card.merge('STATUS' => 'Завершено')
         expected = overflow.merge('PROVIDER_STATUS' => 'no_show')
 
-        expect(pending_from([listed], detail: completed, expected: expected)).to eq('PROVIDER_STATUS' => 'no_show')
+        expect(pending_from([listed], detail: completed, expected: expected)).to eq(expected)
       end
 
-      it 'clears only the overflowed fields the row asserts' do
-        expect(pending_from([listed.except('ENDTIME')])).to eq('ENDTIME' => true)
+      it 'keeps both overflowed times when only one is confirmed', :mini_r23 do
+        expect(pending_from([listed.except('ENDTIME')])).to eq(overflow)
       end
 
       it 'keeps overflow when the list is empty or the matching row is undated', :aggregate_failures do
@@ -302,13 +302,19 @@ RSpec.describe Integrations::Medelement::ReceptionChangeMarker do
       end
 
       [nil, '2026-10-07T06:54:40Z'].each do |date|
-        it "remembers conflicting times from a sibling row with #{date || 'no date'}", :aggregate_failures do
+        it "keeps both overflowed times with a conflicting sibling row with #{date || 'no date'}", :aggregate_failures, :mini_r23 do
           times = { 'STARTTIME' => '2026-10-07T05:30:00Z', 'ENDTIME' => '2026-10-07T05:50:00Z' }
           rows = [listed, times.merge('UPDATE_DATE' => date)]
 
-          expect(pending_from(rows)).to eq(times)
-          expect(pending_from(rows, version: listed.fetch('UPDATE_DATE'))).to eq(times)
+          expect(pending_from(rows)).to eq(overflow)
+          expect(pending_from(rows, version: listed.fetch('UPDATE_DATE'))).to eq(overflow)
         end
+      end
+
+      it 'keeps overflow when a sibling contradicts the card status', :mini_r23 do
+        sibling = { 'STATUS' => 'completed', 'UPDATE_DATE' => listed.fetch('UPDATE_DATE') }
+
+        expect(pending_from([listed, sibling])).to eq(overflow.merge('PROVIDER_STATUS' => 'completed'))
       end
     end
 

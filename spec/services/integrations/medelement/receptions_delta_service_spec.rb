@@ -723,6 +723,13 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
       def no_show_at(at) = scheduled.merge('VISIT_STATUS_NAME' => 'Не явился', 'UPDATE_DATE' => at.iso8601)
       def completed_at(at) = scheduled.merge('VISIT_STATUS_NAME' => 'Завершено', 'UPDATE_DATE' => at.iso8601)
 
+      def overflow_intervals
+        (1..25).map do |minute|
+          { 'RECEPTION_CODE' => code, 'STARTTIME' => (start + minute.minutes).iso8601,
+            'ENDTIME' => (start + (minute + 20).minutes).iso8601 }
+        end
+      end
+
       def start_scheduled_retry
         prior = scheduled.merge('UPDATE_DATE' => (start - 90.seconds).iso8601)
         version_poll(start - 1.minute, [prior])
@@ -817,10 +824,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         completed = completed_at(start + 39.minutes)
         expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
         retry_at = start + 115.minutes
-        rows = (1..25).map do |minute|
-          { 'RECEPTION_CODE' => code, 'STARTTIME' => (start + minute.minutes).iso8601,
-            'ENDTIME' => (start + (minute + 20).minutes).iso8601 }
-        end
+        rows = overflow_intervals
         overflow = { 'STARTTIME' => true, 'ENDTIME' => true }
         rows.first['STATUS'] = 'no_show'
 
@@ -837,6 +841,50 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaService do
         expect { expect(version_poll(start + 123.minutes, [confirmed])).to include(changed_codes: 1, applied: 1, complete: true) }
           .to change(provider[:card_reads], :size).by(1)
         expect(appointment.reload).to have_attributes(status: 'no_show', starts_at: start + 25.minutes, ends_at: start + 45.minutes)
+      end
+
+      %i[dated_sibling undated_sibling pending_status].each do |scenario|
+        it "keeps retrying after #{scenario.to_s.tr('_', ' ')} until a newer card arrives (R22 H1)", :aggregate_failures, :mini_r23 do
+          provider[:replay_older_rows] = true
+          completed = completed_at(start + 39.minutes)
+          expect(version_poll(start + 41.minutes, [completed])).to include(applied: 1, complete: true)
+          retry_at = start + 115.minutes
+          rows = overflow_intervals
+          rows.last['STATUS'] = 'no_show'
+          overflow = { 'STARTTIME' => true, 'ENDTIME' => true }
+          expected = overflow.merge('PROVIDER_STATUS' => 'no_show')
+
+          expect(version_poll(retry_at, rows, [completed])).to include(applied: 0, skipped: 1, complete: true)
+          expect(retry_data).to include('at' => retry_at.to_i, 'e' => expected)
+
+          version = retry_at - 20.seconds
+          confirmed = rows.fetch(16).merge('UPDATE_DATE' => version.iso8601)
+          no_show = no_show_at(version).merge(confirmed)
+          if scenario == :pending_status
+            listed = [confirmed]
+            card = completed_at(version).merge(confirmed)
+            intermediate = no_show
+            pending = expected
+          else
+            sibling = rows.fetch(21)
+            sibling = sibling.merge('UPDATE_DATE' => version.iso8601) if scenario == :dated_sibling
+            listed = [confirmed, sibling]
+            card = no_show
+            intermediate = card.merge(sibling)
+            pending = overflow
+          end
+
+          expect(version_poll(start + 123.minutes, listed, [card])).to include(applied: 0, skipped: 1, complete: true)
+          expect(retry_data).to include('at' => retry_at.to_i, 'e' => pending)
+          expect(version_poll(start + 124.minutes, [], [intermediate])).to include(changed_codes: 1, applied: 0, skipped: 1, complete: true)
+          expect(retry_data).to include('at' => retry_at.to_i, 'e' => overflow)
+          expect(appointment.reload).to have_attributes(status: 'completed', starts_at: start, ends_at: start + 20.minutes)
+
+          latest = no_show_at(retry_at + 3.minutes).merge(rows.last)
+          expect(version_poll(start + 125.minutes, [], [latest])).to include(changed_codes: 1, applied: 1, complete: true)
+          expect(appointment.reload).to have_attributes(status: 'no_show', starts_at: start + 25.minutes, ends_at: start + 45.minutes)
+          expect(provider[:card_reads]).to eq([code] * 5)
+        end
       end
 
       it 'preserves a no-show expectation with a large multibyte version (R20 H3)', :aggregate_failures, :mini_r21 do
