@@ -135,7 +135,7 @@ class Integrations::Medelement::RequestRetryPolicy
 
   def busy_slot_delay(error, lane)
     base_wait = [error.retry_after_ms.to_f / 1000.0, 0.05].max
-    jitter = error.paused? && lane.to_s != 'sync_near' ? randomizer.call(1.0, 3.0) : randomizer.call(0.05, 0.5)
+    jitter = error.paused? && lane.to_s != 'sync_near' ? randomizer.call(2.0, 12.0) : randomizer.call(0.05, 0.5)
     [base_wait + jitter, max_delay_seconds.to_f].min
   end
 
@@ -167,11 +167,18 @@ class Integrations::Medelement::RequestRetryPolicy
 
   def observe_response(response, state, effective_lane, started)
     @observer&.record(operation: state.operation, lane: effective_lane, response: response, duration_ms: elapsed_ms(started))
-    if response.code.to_i == 429 && rate_limiter.respond_to?(:record_429!)
-      @observer&.record_pause(rate_limiter.record_429!(retry_after_seconds: retry_after_seconds(response, maximum: 3600)))
-    end
+    record_rate_limit_status(response)
     @deadline&.check! unless state.write
     response
+  end
+
+  def record_rate_limit_status(response)
+    status = response.code.to_i
+    return rate_limiter.record_success! if status != 429 && status < 500 && rate_limiter.respond_to?(:record_success!)
+    return unless status == 429 && rate_limiter.respond_to?(:record_429!)
+
+    pause_ms = rate_limiter.record_429!(retry_after_seconds: retry_after_seconds(response, maximum: 3600))
+    @observer&.record_pause(pause_ms)
   end
 
   def with_deadline_timeout(state, &)

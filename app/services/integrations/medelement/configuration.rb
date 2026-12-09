@@ -4,7 +4,7 @@ class Integrations::Medelement::Configuration # rubocop:disable Metrics/ClassLen
   DEFAULT_DAYS_FORWARD = 89
   # MedElement allows five requests per second for each request type of an account.
   DEFAULT_THROTTLE_MS = Integrations::Medelement::RequestRateLimiter::DEFAULT_INTERVAL_MS
-  DEFAULT_GLOBAL_THROTTLE_MS = 125
+  DEFAULT_GLOBAL_THROTTLE_MS = 400
   DEFAULT_REQUEST_BUDGET_PER_MINUTE = 30
   DEFAULT_LIVE_RESERVE_PER_MINUTE = 10
   DEFAULT_RATE_ALERT_THRESHOLD_PER_HOUR = 3
@@ -208,7 +208,9 @@ class Integrations::Medelement::Configuration # rubocop:disable Metrics/ClassLen
   end
 
   def global_throttle_ms
-    [integer_setting('global_throttle_ms', DEFAULT_GLOBAL_THROTTLE_MS), DEFAULT_GLOBAL_THROTTLE_MS].max
+    override = Integer(ENV.fetch('MEDELEMENT_GLOBAL_THROTTLE_MS', nil), 10, exception: false)
+    minimum = (override || DEFAULT_GLOBAL_THROTTLE_MS).clamp(125, 5000)
+    [integer_setting('global_throttle_ms', minimum), minimum].max
   end
 
   def request_budget_per_minute

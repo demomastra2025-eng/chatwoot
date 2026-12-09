@@ -5,4 +5,5 @@
 :max_retries: 3
 :queues:
   - [medelement_provider_commands, 5]
+  - [medelement_delta, 3]
   - [medelement_sync, 1]

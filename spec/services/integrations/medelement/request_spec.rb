@@ -5,7 +5,7 @@ RSpec.describe Integrations::Medelement::Request do
     described_class.new(
       configuration: configuration,
       sleeper: ->(seconds) { sleeps << seconds },
-      randomizer: ->(_minimum, maximum) { maximum },
+      randomizer: randomizer,
       rate_limiter: rate_limiter
     )
   end
@@ -26,6 +26,7 @@ RSpec.describe Integrations::Medelement::Request do
     )
   end
   let(:rate_limiter) { instance_double(Integrations::Medelement::RequestRateLimiter, wait!: nil) }
+  let(:randomizer) { ->(_minimum, maximum) { maximum } }
   let(:sleeps) { [] }
   let(:base_url) { Integrations::Medelement::Client::BASE_URL }
 
@@ -63,12 +64,26 @@ RSpec.describe Integrations::Medelement::Request do
 
     it 'passes Retry-After to the shared background pause after a provider 429' do
       allow(rate_limiter).to receive(:record_429!).and_return(30_000)
+      allow(rate_limiter).to receive(:record_success!)
       stub_request(:get, "#{base_url}/v1/timetable/get_timetable")
         .to_return(status: 429, body: '{}', headers: { 'Retry-After' => '30', 'Content-Type' => 'application/json' })
 
       expect { request.call(:get, '/v1/timetable/get_timetable', operation: 'timetable', retry_429: false) }
         .to raise_error(Integrations::Medelement::Client::ApiError)
       expect(rate_limiter).to have_received(:record_429!).with(retry_after_seconds: 30.0)
+      expect(rate_limiter).not_to have_received(:record_success!)
+    end
+
+    it 'records both successful reads and empty 404 responses as recovery from throttling' do
+      allow(rate_limiter).to receive(:record_success!)
+      stub_request(:get, "#{base_url}/doctor/v1/patients").to_return(
+        { status: 200, body: '[]', headers: { 'Content-Type' => 'application/json' } },
+        { status: 404, body: '[]', headers: { 'Content-Type' => 'application/json' } }
+      )
+
+      2.times { request.call(:get, '/doctor/v1/patients', operation: 'patient search', empty_not_found: true) }
+
+      expect(rate_limiter).to have_received(:record_success!).twice
     end
 
     it 'retries safe reads with exponential backoff and stops after the retry limit' do
@@ -87,6 +102,7 @@ RSpec.describe Integrations::Medelement::Request do
     end
 
     it 'retries a failing read of a command only twice and quickly, because someone waits for the answer' do
+      allow(rate_limiter).to receive(:record_success!)
       command_request = described_class.new(
         configuration: configuration, sleeper: ->(seconds) { sleeps << seconds }, randomizer: ->(_minimum, maximum) { maximum },
         rate_limiter: rate_limiter, retry_profile: :command
@@ -100,6 +116,7 @@ RSpec.describe Integrations::Medelement::Request do
 
       expect(provider_request).to have_been_requested.times(3)
       expect(sleeps).to eq([1.0, 2.0])
+      expect(rate_limiter).not_to have_received(:record_success!)
     end
 
     it 'honors Retry-After while capping a provider delay at five minutes' do
@@ -175,9 +192,10 @@ RSpec.describe Integrations::Medelement::Request do
         Integrations::Medelement::RequestRateLimiter::BusyError.new(operation: 'reception move', retry_after_ms: 4200, write: true)
       )
 
-      expect do
+      move_reception = lambda do
         request.call(:post, '/v2/doctor/reception/change_reception_date', operation: 'reception move', body: 'a=b', write: true)
-      end.to raise_error(Integrations::Medelement::Client::RateLimitedError) do |error|
+      end
+      expect(&move_reception).to raise_error(Integrations::Medelement::Client::RateLimitedError) do |error|
         expect(error).to have_attributes(operation: 'reception move', retry_after_ms: 4200, status: nil)
         expect(error).to be_retryable
         expect(error).not_to be_ambiguous
@@ -264,6 +282,21 @@ RSpec.describe Integrations::Medelement::Request do
       allow(rate_limiter).to receive(:wait!).and_raise(
         Integrations::Medelement::RequestRateLimiter::BusyError.new(operation: 'receptions', retry_after_ms: 3500)
       )
+    end
+
+    { 60_000 => 72.0, 294_000 => 300.0 }.each do |pause_ms, wait_seconds|
+      it "spreads background wakeups after a #{pause_ms} ms provider pause within the retry cap" do
+        pause = Integrations::Medelement::RequestRateLimiter::BusyError.new(operation: 'patient', retry_after_ms: pause_ms, paused: true)
+        expect(rate_limiter).to receive(:wait!).ordered.and_raise(pause)
+        expect(rate_limiter).to receive(:wait!).ordered.and_return(nil)
+        allow(randomizer).to receive(:call).and_call_original
+        stub_request(:get, "#{base_url}/doctor/v1/patient/patient-1").to_return(status: 200)
+
+        request.call(:get, '/doctor/v1/patient/patient-1', operation: 'patient')
+
+        expect(randomizer).to have_received(:call).with(2.0, 12.0).once
+        expect(sleeps).to eq([wait_seconds])
+      end
     end
 
     it 'is reported as a retryable error by every kind of read, and nothing is sent' do

@@ -17,13 +17,34 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
     )
   end
 
+  shared_examples '429 strike reset' do
+    it 'resets the shared escalation after a sibling succeeds without ending the active pause' do
+      clinic, sibling = %w[clinic-1 clinic-2].map do |login|
+        described_class.new(integrator_key: 'shared-test-key', account_login: login, interval_ms: 200,
+                            budget_per_minute: 10, live_reserve_per_minute: 2, connection_pool: pool)
+      end
+      scope = clinic.send(:pause_keys)
+      pause_keys = scope.map { |key| "#{key}:pause" }
+
+      expect(clinic.record_429!).to eq(5000)
+      pool.with { |conn| conn.del(*pause_keys) }
+      expect(clinic.record_429!).to eq(10_000)
+      sibling.record_success!
+
+      expect(clinic.active_pause_ms).to be_positive
+      pool.with { |conn| conn.del(*pause_keys) }
+      expect(clinic.record_429!).to eq(5000)
+    ensure
+      pool.with { |conn| conn.del(*pause_keys, "#{scope.last}:strikes") } if scope
+    end
+  end
+
   it 'reserves a distributed slot of the request type and sleeps for the returned delay' do
     expect(connection).to receive(:call_with_namespace) do |command, script, keys:, argv:|
       expect(command).to eq(:eval)
       expect(script).to eq(described_class::RESERVE_SCRIPT)
       expect(keys).to eq([lane_key(login: 'clinic-1', operation: 'reception_create')])
-      expect(keys.first).not_to include('provider-secret')
-      expect(keys.first).not_to include('clinic-1')
+      expect(keys.first).not_to match(/provider-secret|clinic-1/)
       expect(argv).to eq([275, described_class::MAX_INLINE_WAIT_MS])
       425
     end
@@ -92,6 +113,15 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
     end.to raise_error(described_class::UnavailableError) { |error| expect(error.message).not_to include('provider-secret') }
   end
 
+  it 'ignores Redis failures when recording a success' do
+    allow(connection).to receive(:del).and_raise(Redis::CannotConnectError)
+    limiter = described_class.new(integrator_key: 'shared-test-key', interval_ms: 200, budget_per_minute: 10,
+                                  live_reserve_per_minute: 2, connection_pool: connection_pool)
+
+    expect { limiter.record_success! }.not_to raise_error
+    expect(connection).to have_received(:del)
+  end
+
   it 'defaults to the 200 ms spacing that keeps an account within five requests per second' do
     expect(described_class::DEFAULT_INTERVAL_MS).to eq(200)
     expect(Integrations::Medelement::Configuration::DEFAULT_THROTTLE_MS).to eq(200)
@@ -140,6 +170,8 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
     let(:pool) { ConnectionPool.new(size: 1, timeout: 1) { namespace } }
     let(:now) { Time.zone.at(1_700_000_000) }
     let(:clock) { -> { now } }
+
+    it_behaves_like '429 strike reset'
 
     def limiter(login: 'clinic-1', interval_ms: 200)
       described_class.new(
@@ -432,6 +464,10 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
     let(:real_pool) do
       ns = Redis::Namespace.new(namespace, redis: real_redis)
       ConnectionPool.new(size: 2, timeout: 2) { ns }
+    end
+
+    it_behaves_like '429 strike reset' do
+      let(:pool) { real_pool }
     end
 
     it 'blocks all 11 sibling clinics during an active shared pause and refunds 0ms-wait reservations' do

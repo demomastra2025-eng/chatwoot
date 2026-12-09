@@ -47,14 +47,26 @@ RSpec.describe Integrations::Medelement::Configuration do
   end
 
   describe '#global_throttle_ms' do
-    it 'defaults to 125 ms cross-clinic background spacing and clamps shorter values' do
-      expect(configuration.global_throttle_ms).to eq(125)
+    it 'defaults to 400 ms cross-clinic background spacing and honors only slower hook settings' do
+      with_modified_env('MEDELEMENT_GLOBAL_THROTTLE_MS' => nil) do
+        expect(configuration.global_throttle_ms).to eq(400)
 
-      allow(hook).to receive(:settings).and_return('global_throttle_ms' => 50)
-      expect(configuration.global_throttle_ms).to eq(125)
+        allow(hook).to receive(:settings).and_return('global_throttle_ms' => 250)
+        expect(configuration.global_throttle_ms).to eq(400)
 
-      allow(hook).to receive(:settings).and_return('global_throttle_ms' => 250)
-      expect(configuration.global_throttle_ms).to eq(250)
+        allow(hook).to receive(:settings).and_return('global_throttle_ms' => 900)
+        expect(configuration.global_throttle_ms).to eq(900)
+      end
+    end
+
+    it 'uses the bounded environment override as the floor for hook settings' do
+      allow(hook).to receive(:settings).and_return('global_throttle_ms' => 100)
+
+      { '250' => 250, '0' => 125, '6000' => 5000, 'invalid' => 400 }.each do |override, expected|
+        with_modified_env('MEDELEMENT_GLOBAL_THROTTLE_MS' => override) do
+          expect(configuration.global_throttle_ms).to eq(expected)
+        end
+      end
     end
   end
 

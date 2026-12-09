@@ -173,6 +173,14 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
     raise UnavailableError, "Medelement request pause is unavailable (#{e.class})"
   end
 
+  def record_success!
+    return unless budget_per_minute
+
+    pool.with { |connection| connection.del(strikes_key) }
+  rescue Redis::BaseError, ConnectionPool::Error
+    nil
+  end
+
   def active_pause_ms
     pool.with { |connection| [pause_keys.map { |key| connection.pttl("#{key}:pause").to_i }.max, 0].max }
   rescue Redis::BaseConnectionError, ConnectionPool::TimeoutError => e
@@ -205,6 +213,8 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   def pause_keys
     integrator_key.present? ? [budget_key, global_key] : [budget_key]
   end
+
+  def strikes_key = "#{pause_keys.last}:strikes"
 
   def recheck_pause_or_refund!(operation, write, lane, reserved_minute)
     return unless budget_per_minute && !live_lane?(lane)
@@ -243,11 +253,11 @@ class Integrations::Medelement::RequestRateLimiter # rubocop:disable Metrics/Cla
   end
 
   def next_mock_strikes(connection, active_pause)
-    strikes_key = "#{pause_keys.last}:strikes"
-    return connection.get(strikes_key).to_i if active_pause.positive?
+    key = strikes_key
+    return connection.get(key).to_i if active_pause.positive?
 
-    strikes = connection.incr(strikes_key)
-    connection.expire(strikes_key, STRIKES_TTL_SECONDS)
+    strikes = connection.incr(key)
+    connection.expire(key, STRIKES_TTL_SECONDS)
     strikes
   end
 

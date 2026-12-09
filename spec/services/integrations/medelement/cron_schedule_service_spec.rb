@@ -65,13 +65,13 @@ RSpec.describe Integrations::Medelement::CronScheduleService do
       hash_including(name: "integrations_medelement_hook_#{hook.id}_receptions_delta",
                      klass: 'Integrations::Medelement::ReceptionsDeltaJob',
                      cron: '* 7-20 * * * Asia/Almaty',
-                     args: [hook.id], queue: 'medelement_sync')
+                     args: [hook.id], queue: 'medelement_delta')
     ).and_return(true)
     expect(Sidekiq::Cron::Job).to receive(:create).with(
       hash_including(name: "integrations_medelement_hook_#{hook.id}_receptions_delta_night",
                      klass: 'Integrations::Medelement::ReceptionsDeltaJob',
                      cron: config.receptions_delta_night_cron_expression,
-                     args: [hook.id], queue: 'medelement_sync')
+                     args: [hook.id], queue: 'medelement_delta')
     ).and_return(true)
 
     described_class.new(hook: hook).sync!
@@ -331,6 +331,7 @@ RSpec.describe Integrations::Medelement::CronScheduleService do
         klass: 'Integrations::Medelement::ReceptionsDeltaJob',
         cron: Integrations::Medelement::Configuration.new(hook: hook).receptions_delta_night_cron_expression
       )
+      expect([day_job, night_job].map(&:queue_name_with_prefix)).to eq(%w[medelement_delta medelement_delta])
     ensure
       described_class.new(hook: hook).destroy!
     end

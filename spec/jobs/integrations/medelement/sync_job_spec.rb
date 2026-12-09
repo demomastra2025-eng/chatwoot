@@ -34,16 +34,16 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
       )
     end
 
-    it 'routes provider reads and cleanup to the isolated sync queue' do
+    it 'routes full sync and cleanup to the sync queue and delta polls to the delta queue' do
       jobs = [
         described_class,
-        Integrations::Medelement::ReceptionsDeltaJob,
         Integrations::Medelement::PatientEnrichmentJob,
         Integrations::Medelement::CleanupJob,
         Integrations::Medelement::DispatchJob
       ]
 
       expect(jobs.map(&:queue_name).uniq).to eq(['medelement_sync'])
+      expect(Integrations::Medelement::ReceptionsDeltaJob.queue_name).to eq('medelement_delta')
     end
 
     it 'routes provider writes and their dispatcher to the isolated commands queue' do
@@ -67,12 +67,22 @@ RSpec.describe Integrations::Medelement::SyncJob, type: :job do
         commands_config = rendered_config('config/sidekiq_medelement_commands.yml')
         shared_config = rendered_config('config/sidekiq.yml')
 
-        expect(sync_config[:queues]).to eq(['medelement_sync'])
+        expect(sync_config[:queues]).to eq([['medelement_delta', 3], ['medelement_sync', 1]])
         expect(sync_config[:concurrency]).to eq(1)
         expect(commands_config[:queues]).to eq(['medelement_provider_commands'])
         expect(commands_config[:concurrency]).to eq(5)
-        expect(shared_config[:queues]).not_to include('medelement_sync', 'medelement_provider_commands')
+        shared_queues = shared_config[:queues].map { |entry| Array(entry).first }
+        expect(shared_queues).not_to include('medelement_sync', 'medelement_delta', 'medelement_provider_commands')
       end
+    end
+
+    it 'gives delta polls priority in both consolidated worker profiles' do
+      queues = [['medelement_provider_commands', 5], ['medelement_delta', 3], ['medelement_sync', 1]]
+      dedicated = rendered_config('config/sidekiq_capsule_medelement.yml')
+      consolidated = rendered_config('config/sidekiq_capsules.yml')
+
+      expect(dedicated[:queues]).to eq(queues)
+      expect(consolidated.dig(:capsules, 'medelement', :queues)).to eq(queues)
     end
   end
 

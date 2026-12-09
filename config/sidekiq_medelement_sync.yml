@@ -5,7 +5,8 @@
 :max_retries: 3
 
 :queues:
-  - medelement_sync
+  - [medelement_delta, 3]
+  - [medelement_sync, 1]
 
 production:
   :concurrency: <%= ENV.fetch("MEDELEMENT_SYNC_SIDEKIQ_CONCURRENCY", 1) %>

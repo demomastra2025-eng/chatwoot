@@ -51,9 +51,10 @@
     :concurrency: <%= ENV.fetch("CAPSULE_MEDELEMENT_CONCURRENCY", 5) %>
     :queues:
       - [medelement_provider_commands, 5]
+      - [medelement_delta, 3]
       - [medelement_sync, 1]
 
-  # 6. Core Default, Webhooks, Cron # 6. Core Default (incl. ReceptionsDeltaJob), Webhooks, Cron & Mailers Mailers
+  # 6. Core Default, Webhooks, Cron & Mailers
   core_scheduled:
     :concurrency: <%= ENV.fetch("CAPSULE_CORE_SCHEDULED_CONCURRENCY", 8) %>
     :queues:

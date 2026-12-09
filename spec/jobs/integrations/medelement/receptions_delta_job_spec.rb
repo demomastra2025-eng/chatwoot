@@ -40,7 +40,7 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
     )
     described_class.perform_now(hook.id)
     cursor.reload
-    expect(cursor.current_interval_seconds).to eq(120)
+    expect(cursor.current_interval_seconds).to be_between(121, 173)
     expect(cursor.value).to be_within(1.second).of(lower_bound)
     expect(cursor.last_success_at).to be_nil
 
@@ -50,6 +50,31 @@ RSpec.describe Integrations::Medelement::ReceptionsDeltaJob do
     end
     described_class.perform_now(hook.id)
     expect(cursor.reload.current_interval_seconds).to eq(60)
+  end
+
+  it 'schedules capped rate-limit retries at different times for different hooks', :aggregate_failures do
+    second_account = create(:account).tap { |record| record.enable_features!('scheduling') }
+    second_hook = create(:integrations_hook, :medelement, account: second_account)
+    hooks = [hook, second_hook]
+    started_at = ActiveSupport::TimeZone['Asia/Almaty'].parse('2026-11-02 14:10:00')
+    cursors = hooks.map do |integration|
+      Integrations::Medelement::SyncCursor.create!(
+        hook: integration, name: 'receptions_delta', current_interval_seconds: 300, last_poll_at: started_at - 6.minutes
+      )
+    end
+    allow(poller).to receive(:perform).and_raise(Integrations::Medelement::Client::RateLimitedError.new(retry_after_ms: 60_000))
+
+    travel_to(started_at) { hooks.each { |integration| described_class.perform_now(integration.id) } }
+
+    intervals = cursors.map { |cursor| cursor.reload.current_interval_seconds }
+    expect(intervals).to all(be_between(301, 353))
+    expect(intervals.uniq.size).to eq(hooks.size)
+    cursors.zip(intervals).each do |cursor, interval|
+      expect(described_class).to have_been_enqueued.with(cursor.hook_id).on_queue('medelement_delta').at(started_at + interval.seconds)
+    end
+
+    travel_to(started_at + 300.seconds) { hooks.each { |integration| described_class.perform_now(integration.id) } }
+    expect(poller).to have_received(:perform).twice
   end
 
   it 'continues polling while another full sync holds the account mutex' do
