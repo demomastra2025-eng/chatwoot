@@ -37,6 +37,14 @@ class Captain::KnowledgeNode < ApplicationRecord
   end
 
   def conflicts
-    Array(metadata.to_h['conflicts'])
+    Array(metadata.to_h['conflicts']).filter_map do |conflict|
+      next conflict unless conflict['fact'].in?(%w[primary_price_kzt repeat_price_kzt])
+
+      values = Array(conflict['values']).select { |value| Scheduling::Service.quoted_price(value) }
+      next if values.size < 2
+
+      sources = Array(conflict['sources']).select { |source| values.include?(source['value']) }
+      conflict.merge('values' => values, 'sources' => sources)
+    end
   end
 end

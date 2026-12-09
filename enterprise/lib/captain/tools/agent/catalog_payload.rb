@@ -3,7 +3,7 @@
 # The compact answer of the catalog search tools for the patient-facing agent. The model re-reads every tool result on every later
 # step of a run, so a result holds only what the model needs to choose and to call the next tool: ids, names, prices, the status of
 # the search. It never holds the admin view of a record (custom attributes, timestamps, account ids, compensation fields, empty
-# fields). Staff and Copilot keep the full payload of the admin API; this module is used for the agent scope only.
+# fields). Staff and Copilot use the admin shapes with the same quotable price rule.
 module Captain::Tools::Agent::CatalogPayload
   # A service answer lists at most this many entries per mention: more would only be read again on every step.
   SERVICE_LIMIT = 10
@@ -20,25 +20,48 @@ module Captain::Tools::Agent::CatalogPayload
   # service shows no duration: its duration_min is the column default, and the real length depends on the specialist (a slot search
   # answers it).
   def service(service, links, components: [])
+    base_price = Scheduling::Service.quoted_price(service.base_price)
     {
       id: service.id,
       name: service.name.to_s.squish,
-      price: service.base_price,
+      price: base_price,
       duration_min: (service.duration_min.presence unless service.medelement_service?),
       active: (false unless service.active),
-      doctors: doctor_entries(links, service.base_price).presence,
+      doctors: doctor_entries(links, base_price).presence,
       component_services: components.presence,
-      components_total_price: (components.sum { |item| item[:price].to_i } if components.present?)
+      components_total_price: (components.sum { |item| item.fetch(:price) } if fully_priced?(components))
     }.compact
+  end
+
+  def staff_service(service, prices)
+    public_service_fields(Scheduling::PayloadBuilder.service(service, prices: []).merge(prices: prices))
+  end
+
+  def public_service_fields(payload)
+    return if payload.nil?
+
+    cleaned = payload.merge(custom_attributes: payload[:custom_attributes].to_h.except('medelement_price_raw'))
+    Scheduling::Service.quoted_price(payload[:base_price]) ? cleaned : cleaned.except(:base_price)
+  end
+
+  def staff_price(price)
+    payload = Scheduling::PayloadBuilder.service_price(price).merge(service_eligibility_status: 'price_link_unverified')
+    Scheduling::Service.quoted_price(price.price) ? payload : payload.except(:price)
   end
 
   # links: [{ resource_id:, resource_name:, price: }] of the active price links of one service.
   def doctor_entries(links, base_price)
     links.map do |link|
       entry = "#{link[:resource_id]} #{link[:resource_name].to_s.squish}"
-      link[:price] == base_price ? entry : "#{entry} (#{link[:price]})"
+      price = Scheduling::Service.quoted_price(link[:price])
+      price && price != base_price ? "#{entry} (#{price})" : entry
     end
   end
+
+  def fully_priced?(components)
+    components.present? && components.all? { |item| item[:price].present? }
+  end
+  private_class_method :fully_priced?
 
   # One specialist or room of a search answer: id, name, specialty. The names of the cabinets only for a specialist who sits in
   # more than one (a booking never needs a cabinet: the server picks a free one); never the codes or any other MedElement field.

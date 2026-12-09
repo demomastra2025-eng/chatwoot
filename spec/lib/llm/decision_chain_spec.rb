@@ -45,7 +45,7 @@ RSpec.describe Llm::DecisionChain do
   it 'uses the reply claim feature profile and its own ordered model chain' do
     profile = Llm::FeatureProfile.for(:reply_claim_check, account: account)
     expect(profile).to have_attributes(timeout_seconds: 1.5, strict_timeout?: true, native_endpoint: '/alpha/decisions')
-    expect(described_class.models(:reply_claim_check)).to eq(%w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14])
+    expect(described_class.models(:reply_claim_check)).to eq(%w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14])
     setting = YAML.load_file(Rails.root.join('config/installation_config.yml')).find { |entry| entry['name'] == 'CAPTAIN_REPLY_CLAIM_CHECK_MODELS' }
     expect(JSON.parse(setting.fetch('value'))).to eq(described_class.models(:reply_claim_check))
   end
@@ -74,22 +74,19 @@ RSpec.describe Llm::DecisionChain do
 
   it 'passes the same question to the next model when one fails or times out and records which model answered' do
     first = stub_decision_model('perplexity/pplx-decider-v1.2', { status: 503, body: { error: { message: "#{api_key} provider text" } }.to_json })
-    second = stub_request(:post, endpoint).with { |request| JSON.parse(request.body)['model'] == 'liquid/d1' }
-                                          .to_timeout
-    third = stub_decision_model('typesafe/jev-1.14', answer('typesafe/jev-1.14', choice: 'human', confidence: 0.81))
+    second = stub_decision_model('typesafe/jev-1.14', answer('typesafe/jev-1.14', choice: 'human', confidence: 0.81))
 
     result = decide
 
-    expect(result).to have_attributes(choice: 'human', confidence: 0.81, model: 'typesafe/jev-1.14', position: 3)
+    expect(result).to have_attributes(choice: 'human', confidence: 0.81, model: 'typesafe/jev-1.14', position: 2)
     expect(result).to be_fallback
-    expect([first, second, third]).to all(have_been_requested.once)
+    expect([first, second]).to all(have_been_requested.once)
     expect(a_request(:post, endpoint).with do |request|
       body = JSON.parse(request.body)
       body['state'] == question[:state] && body.dig('questions', 'reason', 'criteria') == criteria
-    end).to have_been_made.times(3)
+    end).to have_been_made.twice
     expect(chain_events.map { |event| [event.payload['requested_model'], event.status, event.payload['decision_chain_position']] })
-      .to eq([['perplexity/pplx-decider-v1.2', 'error', 1], ['liquid/d1', 'error', 2],
-              ['typesafe/jev-1.14', 'success', 3]])
+      .to eq([['perplexity/pplx-decider-v1.2', 'error', 1], ['typesafe/jev-1.14', 'success', 2]])
     expect(chain_events.map(&:payload).to_json).not_to include('SYNTHETIC_PRIVATE', api_key)
   end
 
@@ -104,14 +101,14 @@ RSpec.describe Llm::DecisionChain do
       expect(error.message).to start_with('No decision model answered for fact_check_gate')
       expect(error.message).not_to include(api_key, 'SYNTHETIC_PRIVATE')
     end
-    expect(a_request(:post, endpoint)).to have_been_made.times(3)
+    expect(a_request(:post, endpoint)).to have_been_made.twice
   end
 
   it 'treats an answer outside the criteria as a failure of that model' do
     stub_decision_model('perplexity/pplx-decider-v1.2', answer('perplexity/pplx-decider-v1.2', choice: 'agent_invented'))
-    stub_decision_model('liquid/d1', answer('liquid/d1'))
+    stub_decision_model('typesafe/jev-1.14', answer('typesafe/jev-1.14'))
 
-    expect(decide).to have_attributes(choice: 'agent_ent', model: 'liquid/d1', position: 2)
+    expect(decide).to have_attributes(choice: 'agent_ent', model: 'typesafe/jev-1.14', position: 2)
   end
 
   it 'stops within the total bound instead of starting a call that cannot finish' do
@@ -128,7 +125,8 @@ RSpec.describe Llm::DecisionChain do
   end
 
   it 'gives the third model of the routing chain a full attempt within the router budget when the first two time out' do
-    InstallationConfig.where(name: 'CAPTAIN_AGENT_ROUTING_MODELS').delete_all
+    upsert_installation_config('CAPTAIN_AGENT_ROUTING_MODELS',
+                               %w[perplexity/pplx-decider-v1.2 perplexity/pplx-decider-flash-v1.2 typesafe/jev-1.14])
     clock = 1000.0
     allow(Process).to receive(:clock_gettime).and_call_original
     allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { clock }
@@ -144,7 +142,7 @@ RSpec.describe Llm::DecisionChain do
     result = described_class.decide(feature: :agent_routing, account: account, question: question,
                                     total_timeout: Captain::Runtime::DecisionRouter::Settings::CHAIN_BUDGET_SECONDS)
 
-    expect(attempts).to eq([['perplexity/pplx-decider-v1.2', 2.0], ['liquid/d1', 2.0], ['typesafe/jev-1.14', 2.0]])
+    expect(attempts).to eq([['perplexity/pplx-decider-v1.2', 2.0], ['perplexity/pplx-decider-flash-v1.2', 2.0], ['typesafe/jev-1.14', 2.0]])
     expect(result).to have_attributes(choice: 'agent_ent', model: 'typesafe/jev-1.14', position: 3)
   end
 
@@ -180,7 +178,7 @@ RSpec.describe Llm::DecisionChain do
     it 'asks only the models the caller names (the evaluation harness)' do
       stub = stub_decision_model('typesafe/jev-1.14', answer('typesafe/jev-1.14'))
 
-      expect(decide(models: ['typesafe/jev-1.14', 'vendor/unknown'])).to have_attributes(model: 'typesafe/jev-1.14', position: 1)
+      expect(decide(models: ['typesafe/jev-1.14', 'liquid/d1', 'liquid/d1-ultra'])).to have_attributes(model: 'typesafe/jev-1.14', position: 1)
       expect(stub).to have_been_requested.once
     end
   end
@@ -188,9 +186,9 @@ RSpec.describe Llm::DecisionChain do
   describe '.models' do
     it 'is the built-in chain while the platform setting is absent, blank or unreadable' do
       InstallationConfig.where(name: described_class::CONFIG_NAME).delete_all
-      expect(described_class.models).to eq(%w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14])
+      expect(described_class.models).to eq(%w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14])
 
-      ['', '[not json', '["openai/gpt-6-luna", "vendor/unknown-decision"]'].each do |value|
+      ['', '[not json', '["liquid/d1", "liquid/d1-ultra"]', '["openai/gpt-6-luna", "vendor/unknown-decision"]'].each do |value|
         upsert_installation_config(described_class::CONFIG_NAME, value)
         expect(described_class.models).to eq(described_class::DEFAULT_MODELS)
       end
@@ -198,7 +196,7 @@ RSpec.describe Llm::DecisionChain do
 
     it 'follows the platform setting, keeping only supported decision models, at most three' do
       upsert_installation_config(described_class::CONFIG_NAME,
-                                 '["microsoft/microsoft-decision-1", "openai/gpt-6-luna", "inception/mercury-decide", ' \
+                                 '["microsoft/microsoft-decision-1", "liquid/d1", "inception/mercury-decide", ' \
                                  '"microsoft/microsoft-decision-1", "openai/gpt-6-luna-decisions", "microsoft/microsoft-decision-1-20261009"]')
       expect(described_class.models).to eq(%w[microsoft/microsoft-decision-1 inception/mercury-decide openai/gpt-6-luna-decisions])
 
@@ -206,12 +204,12 @@ RSpec.describe Llm::DecisionChain do
       expect(described_class.models).to eq(%w[openai/gpt-6-luna-decisions inception/mercury-decide])
     end
 
-    it 'gives agent_routing its own chain: Perplexity Decider, then Liquid D1, then TypeSafe JEV, and never the shared one' do
+    it 'gives agent_routing its own chain: Perplexity Decider, then TypeSafe JEV, and never the shared one' do
       InstallationConfig.where(name: 'CAPTAIN_AGENT_ROUTING_MODELS').delete_all
       upsert_installation_config(described_class::CONFIG_NAME, '["openai/gpt-6-luna-decisions"]')
 
       expect(described_class.models(:agent_routing))
-        .to eq(%w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14])
+        .to eq(%w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14])
       expect(described_class.models(:agent_routing)).not_to include('openai/gpt-6-luna-decisions')
 
       upsert_installation_config('CAPTAIN_AGENT_ROUTING_MODELS', '["typesafe/jev-1.14", "perplexity/pplx-decider-flash-v1.2"]')

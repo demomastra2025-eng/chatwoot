@@ -6,16 +6,12 @@ RSpec.describe Llm::FeatureProfile do
   it 'describes the Captain agent runtime contract' do
     profile = described_class.for(:assistant)
 
-    expect(profile.feature_key).to eq('captain_agent')
-    expect(profile.config_feature_key).to eq('assistant')
-    expect(profile.required_capabilities).to include('text_input', 'text_output', 'tool_calling', 'tool_choice', 'structured_output')
-    expect(profile.timeout_seconds).to eq(60)
-    expect(profile.max_retries).to eq(2)
-    expect(profile.streaming?).to be(false)
-    expect(profile.native_endpoint).to be_nil
-    expect(profile.structured_output?).to be(true)
-    expect(profile.response_healing?).to be(true)
-    expect(profile.fallback_strategy).to eq('short_reliable')
+    expect(profile).to have_attributes(
+      feature_key: 'captain_agent', config_feature_key: 'assistant',
+      required_capabilities: include('text_input', 'text_output', 'tool_calling', 'tool_choice', 'structured_output'),
+      timeout_seconds: 60, max_retries: 2, streaming?: false, native_endpoint: nil,
+      structured_output?: true, response_healing?: true, fallback_strategy: 'short_reliable'
+    )
   end
 
   it 'marks audio transcription, embedding, and rerank as native endpoint features' do
@@ -23,22 +19,18 @@ RSpec.describe Llm::FeatureProfile do
     embedding = described_class.for(:help_center_search)
     rerank = described_class.for(:knowledge_rerank)
 
-    expect(transcription.feature_key).to eq('audio_transcription')
-    expect(transcription.config_feature_key).to eq('audio_transcription')
-    expect(transcription.native_endpoint).to eq('/audio/transcriptions')
-    expect(transcription.required_capabilities).to include('audio_input', 'transcription')
-    expect(transcription.structured_output?).to be(false)
-    expect(transcription.response_healing?).to be(false)
-
-    expect(embedding.feature_key).to eq('embedding')
-    expect(embedding.config_feature_key).to eq('help_center_search')
-    expect(embedding.native_endpoint).to eq('/embeddings')
-    expect(embedding.required_capabilities).to include('embedding')
-
-    expect(rerank.feature_key).to eq('knowledge_rerank')
-    expect(rerank.config_feature_key).to eq('knowledge_rerank')
-    expect(rerank.native_endpoint).to eq('/rerank')
-    expect(rerank.required_capabilities).to include('rerank')
+    expect(transcription).to have_attributes(
+      feature_key: 'audio_transcription', config_feature_key: 'audio_transcription', native_endpoint: '/audio/transcriptions',
+      required_capabilities: include('audio_input', 'transcription'), structured_output?: false, response_healing?: false
+    )
+    expect(embedding).to have_attributes(
+      feature_key: 'embedding', config_feature_key: 'help_center_search', native_endpoint: '/embeddings',
+      required_capabilities: include('embedding')
+    )
+    expect(rerank).to have_attributes(
+      feature_key: 'knowledge_rerank', config_feature_key: 'knowledge_rerank', native_endpoint: '/rerank',
+      required_capabilities: include('rerank')
+    )
   end
 
   it 'keeps latency-first Copilot policy separate from background features' do
@@ -84,9 +76,9 @@ RSpec.describe Llm::FeatureProfile do
   end
 
   it 'gives the background decision features ordered fallback decision models, and the turn decisions none (their chain falls back)' do
-    expect(described_class.for(:custom_guardrail).decision_fallback_models).to eq(%w[liquid/d1 typesafe/jev-1.14])
-    expect(described_class.for(:language_detection).decision_fallback_models).to eq(%w[liquid/d1 typesafe/jev-1.14])
-    expect(described_class.for(:outcome_classification).decision_fallback_models).to eq(%w[liquid/d1 typesafe/jev-1.14])
+    expect(described_class.for(:custom_guardrail).decision_fallback_models).to eq(%w[typesafe/jev-1.14])
+    expect(described_class.for(:language_detection).decision_fallback_models).to eq(%w[typesafe/jev-1.14])
+    expect(described_class.for(:outcome_classification).decision_fallback_models).to eq(%w[typesafe/jev-1.14])
     %i[agent_routing fact_check_gate inbound_triage assistant].each do |feature|
       expect(described_class.for(feature).decision_fallback_models).to eq([])
     end

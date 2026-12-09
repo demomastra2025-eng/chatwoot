@@ -97,7 +97,8 @@ RSpec.describe Captain::Tools::Account::GetSchedulingResourceAvailabilityService
   it 'does not return a resource of another account' do
     foreign = create(:scheduling_resource, account: create(:account), name: 'Local')
 
-    expect(tool.execute(resource_id: foreign.id, from: from_time.iso8601, to: to_time.iso8601)).to start_with('ERROR:')
+    result = tool.execute(resource_id: foreign.id, from: from_time.iso8601, to: to_time.iso8601)
+    expect(result).to include(success: false, retryable: false, data: hash_including(code: 'RESOURCE_NOT_FOUND'))
   end
 
   it 'does not count a price row of another account as a link' do

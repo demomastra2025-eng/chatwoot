@@ -1,6 +1,6 @@
 require 'rails_helper'
 
-RSpec.describe Captain::ShadowTraining::RunJob do
+RSpec.describe Captain::ShadowTraining::RunJob do # rubocop:disable RSpec/SpecFilePathFormat
   let(:account) { create(:account, shadow_training_settings: { mode: 'maintenance' }) }
   let(:user) { create(:user, account: account) }
   let(:conversation) { create(:conversation, account: account) }
@@ -15,7 +15,7 @@ RSpec.describe Captain::ShadowTraining::RunJob do
 
   before do
     inbound.update!(shadow_training_prefetch_request_id: 'synthetic-request')
-    expect(Captain::ShadowTraining::Generator).not_to receive(:new)
+    allow(Captain::ShadowTraining::Generator).to receive(:new).and_raise('Unexpected shadow regeneration')
   end
 
   it 'waits for existing generation instead of generating twice' do
@@ -36,6 +36,23 @@ RSpec.describe Captain::ShadowTraining::RunJob do
     described_class.perform_now(run.id)
     expect(run.reload.status).to eq('completed')
     expect(run.shadow_reply).to eq('1000')
+  end
+
+  it 'uses another exact pre-human draft when the pinned prefetch failed' do
+    human
+    available = {
+      'id' => 'successful-request', 'status' => 'draft', 'account_id' => account.id, 'conversation_id' => conversation.id,
+      'based_on_message_id' => inbound.id, 'last_message_id' => inbound.id, 'history_cutoff' => true,
+      'result' => { 'message' => '1000', 'agent' => { 'id' => assistant.id } }
+    }
+    allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with('synthetic-request').and_return('status' => 'failed')
+    allow(Captain::ReplySuggestion::RequestStore).to receive(:latest_id).with(account.id, user.id, conversation.id).and_return(available['id'])
+    allow(Captain::ReplySuggestion::RequestStore).to receive(:fetch_raw).with(available['id']).and_return(available)
+    allow(Captain::ShadowTraining::Decider).to receive(:compare).and_return('verdict' => 'equivalent')
+
+    described_class.perform_now(run.id)
+
+    expect(run.reload).to have_attributes(status: 'completed', error_code: nil, shadow_reply: '1000')
   end
 
   it 'does not pay for another generator after prefetch fails' do

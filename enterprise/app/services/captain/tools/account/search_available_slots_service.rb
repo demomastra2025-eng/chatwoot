@@ -1,4 +1,4 @@
-class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Account::BaseAccountTool
+class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Account::BaseAccountTool # rubocop:disable Metrics/ClassLength
   include Captain::Tools::Account::SchedulingQueryValidation
   include Captain::Tools::Account::AgentTimeRange
 
@@ -47,6 +47,7 @@ class Captain::Tools::Account::SearchAvailableSlotsService < Captain::Tools::Acc
 
     payload = Scheduling::AvailableSlotSearchService.new(**search_params, limit: limit).perform
     payload = filter_past_staff_slots(payload) if @filter_staff_past_slots
+    payload[:service] = Captain::Tools::Agent::CatalogPayload.public_service_fields(payload[:service]) if payload.key?(:service)
     publish_service_match(payload)
     formatted_payload(prioritize_slot_keys(payload))
   rescue Scheduling::AvailableSlotSearchService::ResourceSelectionRequiredError

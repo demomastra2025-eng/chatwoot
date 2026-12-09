@@ -149,7 +149,7 @@ RSpec.describe Llm::Models do
     end
 
     it 'allows the routing chain of Decision models for agent_routing, without Luna Decisions' do
-      chain = %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14]
+      chain = %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14]
 
       expect(described_class.configured_default_model_for('agent_routing')).to eq('perplexity/pplx-decider-v1.2')
       expect(described_class.models_for('agent_routing')).to include(*chain)
@@ -158,7 +158,7 @@ RSpec.describe Llm::Models do
     end
 
     it 'allows the platform chain of Decision models for the other decisions of a patient turn' do
-      chain = %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14]
+      chain = %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14]
 
       %w[fact_check_gate inbound_triage].each do |feature|
         expect(described_class.configured_default_model_for(feature)).to eq('perplexity/pplx-decider-v1.2')
@@ -358,7 +358,7 @@ RSpec.describe Llm::Models do
         { 'supported_parameters' => %w[top_p temperature] }
       )
       allow(described_class).to receive(:registry_info_for).with('vendor/model').and_return(
-        double(metadata: { 'temperature' => false })
+        instance_double(RubyLLM::Model::Info, metadata: { 'temperature' => false })
       )
 
       expect(described_class.supports_temperature?('vendor/model')).to be(true)
@@ -367,7 +367,7 @@ RSpec.describe Llm::Models do
     it 'uses the RubyLLM registry metadata for bundled models and fails closed when unknown' do
       allow(described_class).to receive(:model_config).with('registered/model', account: nil).and_return(nil)
       allow(RubyLLM.models).to receive(:find).with('registered/model').and_return(
-        double(metadata: { temperature: true })
+        instance_double(RubyLLM::Model::Info, metadata: { temperature: true })
       )
       allow(described_class).to receive(:model_config).with('unknown/model', account: nil).and_return(nil)
       allow(RubyLLM.models).to receive(:find).with('unknown/model').and_return(nil)
@@ -381,7 +381,7 @@ RSpec.describe Llm::Models do
         { 'supported_parameters' => ['top_p'] }
       )
       allow(described_class).to receive(:registry_info_for).with('vendor/model').and_return(
-        double(metadata: { temperature: true })
+        instance_double(RubyLLM::Model::Info, metadata: { temperature: true })
       )
 
       expect(described_class.supports_temperature?('vendor/model')).to be(false)
@@ -392,7 +392,7 @@ RSpec.describe Llm::Models do
         { 'supported_parameters' => [] }
       )
       allow(described_class).to receive(:registry_info_for).with('vendor/model').and_return(
-        double(metadata: { temperature: true })
+        instance_double(RubyLLM::Model::Info, metadata: { temperature: true })
       )
 
       expect(described_class.supports_temperature?('vendor/model')).to be(false)
@@ -435,7 +435,7 @@ RSpec.describe Llm::Models do
       expect(claude[:capabilities]).to include('reasoning', 'structured_output', 'tool_calling')
     end
 
-    it 'includes dynamically fetched OpenRouter chat models that satisfy assistant capabilities when OpenRouter is configured' do
+    it 'includes dynamically fetched OpenRouter chat models that satisfy assistant capabilities when OpenRouter is configured' do # rubocop:disable RSpec/ExampleLength
       allow(Llm::Config).to receive(:provider_available?) { |provider, **| provider == 'openrouter' }
       allow(Llm::OpenRouterModelCatalog).to receive(:model_configs).and_return(
         'openai/gpt-4o' => {
@@ -501,7 +501,8 @@ RSpec.describe Llm::Models do
     end
 
     it 'adds reasoning to assistant requirements only when Captain thinking is enabled' do
-      account = create(:account, captain_runtime: { 'assistant_thinking_effort' => 'low' })
+      account = create(:account)
+      upsert_installation_config('CAPTAIN_AI_AGENT_THINKING_EFFORT', 'low')
       upsert_installation_config('CAPTAIN_OPENROUTER_API_KEY', 'global-openrouter-key')
       allow(Llm::OpenRouterModelCatalog).to receive(:model_configs).and_return(
         'openai/gpt-reasoning' => {
@@ -885,7 +886,7 @@ RSpec.describe Llm::Models do
       expect(described_class.model_allowed_for_feature?(:help_center_search, 'google/gemini-embedding-001-unlisted')).to be false
     end
 
-    it 'includes dynamically fetched OpenRouter embedding models compatible with the knowledge index' do
+    it 'includes dynamically fetched OpenRouter embedding models compatible with the knowledge index' do # rubocop:disable RSpec/ExampleLength, RSpec/MultipleExpectations
       allow(Llm::Config).to receive(:provider_available?) { |provider, **| provider == 'openrouter' }
       allow(Llm::OpenRouterModelCatalog).to receive(:model_configs).and_return(
         'openai/text-embedding-3-small' => {

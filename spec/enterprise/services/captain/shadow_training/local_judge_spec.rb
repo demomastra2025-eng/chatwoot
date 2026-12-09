@@ -50,6 +50,26 @@ RSpec.describe Captain::ShadowTraining::LocalJudge do
     expect(request).to have_been_requested.once
   end
 
+  it 'expands unique specialist aliases before judging while preserving conflicting names and factual claims' do
+    snapshot['facts'] += ['Капышева Айгуль Жанатовна', 'Елубаев Ернар Мухитович', 'Омаров Самат Аманович', 'Омаров Сергей Валерьевич']
+                         .each_with_index.map { |name, i| { 'ref' => "resource:#{i}", 'data' => { 'name' => name } } }
+    allow(run).to receive(:shadow_reply).and_return(
+      'Профессор Айгуль Жанатовна принимает. Приём у Ернара Мухитовича стоит 2500 тг. Омаров С. свободен.'
+    )
+    allow(run).to receive(:human_reply).and_return(
+      'Доктор Капышевой А. принимает. Приём у Елубаева Ернара Мухитовича стоит 4000 тг. Омаров Самат Александрович занят.'
+    )
+    stub_request(:post, 'http://127.0.0.1:18080/completion').with do |http|
+      prompt = JSON.parse(http.body).fetch('prompt')
+      data = JSON.parse(prompt.split("\nData: ", 2).last.delete_suffix("\nJSON:"))
+      expect(data['ai_reply']).to include('Капышева Айгуль Жанатовна', 'Елубаев Ернар Мухитович', '2500 тг', 'Омаров С.')
+      expect(data['human_reply']).to include('Капышева Айгуль Жанатовна', 'Елубаев Ернар Мухитович', '4000 тг', 'Омаров Самат Александрович')
+      true
+    end.to_return(status: 200, body: JSON.generate(content: JSON.generate(result)))
+
+    expect(judge.compare(run)).to eq(result)
+  end
+
   it 'rejects public, DNS, credentials, redirects, paths and insecure private endpoints before any HTTP' do
     [
       'https://8.8.8.8', 'https://judge.example', 'http://127.0.0.1@8.8.8.8', 'http://127.0.0.1/path',

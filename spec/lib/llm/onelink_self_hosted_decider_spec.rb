@@ -42,8 +42,8 @@ RSpec.describe Llm::OnelinkSelfHostedDecider do
     upsert_config('CAPTAIN_ONELINK_DECIDER_URL', cloudrun_endpoint)
     upsert_config('CAPTAIN_ONELINK_DECIDER_SA_JSON', sa_json)
     InstallationConfig.where(name: 'CAPTAIN_ONELINK_DECIDER_API_KEY').delete_all
-    upsert_config('CAPTAIN_AGENT_ROUTING_MODELS', %w[onelink/flash-v1.3 perplexity/pplx-decider-v1.2 liquid/d1])
-    upsert_config('CAPTAIN_REPLY_CLAIM_CHECK_MODELS', %w[onelink/flash-v1.3 perplexity/pplx-decider-v1.2 liquid/d1])
+    upsert_config('CAPTAIN_AGENT_ROUTING_MODELS', %w[onelink/flash-v1.3 perplexity/pplx-decider-v1.2 typesafe/jev-1.14])
+    upsert_config('CAPTAIN_REPLY_CLAIM_CHECK_MODELS', %w[onelink/flash-v1.3 perplexity/pplx-decider-v1.2 typesafe/jev-1.14])
     upsert_config('CAPTAIN_LANGUAGE_DETECTION_MODEL', 'onelink/flash-v1.3')
     upsert_config('CAPTAIN_CUSTOM_GUARDRAIL_MODEL', 'onelink/flash-v1.3')
     upsert_config('CAPTAIN_OUTCOME_CLASSIFIER_MODEL', 'onelink/flash-v1.3')

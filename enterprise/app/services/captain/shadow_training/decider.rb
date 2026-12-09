@@ -177,9 +177,12 @@ class Captain::ShadowTraining::Decider
     appointments = Captain::ShadowTraining::SlotRaceGuard.matching_appointments_in_window(run)
     slot_race = appointments.any?
     category = Captain::ShadowTraining::DataScope.with(run) do
-      payload = { question: run.snapshot.fetch('history').last, ai_reply: run.shadow_reply, human_reply: run.human_reply }
+      payload = { question: run.snapshot.fetch('history').last, human_reply: run.human_reply,
+                  ai_reply: run.shadow_reply, facts: run.snapshot.fetch('facts', []) }
       payload[:post_booking_slot_race] = true if slot_race
-      decide(run.conversation, Llm::OutboundIinRedactor.redact_payload(payload), CATEGORIES, instructions: COMPARE_INSTRUCTIONS)
+      clinic_context = run.snapshot.dig('agent_contexts', run.assistant_id.to_s, 'stable_system_prompt')
+      state = Captain::ShadowTraining::DataScope.judge_input(payload, clinic_context: clinic_context)
+      decide(run.conversation, state.except(:facts), CATEGORIES, instructions: COMPARE_INSTRUCTIONS)
     end
     Captain::ShadowTraining::SlotRaceGuard.build_decider_result(
       category, categories: CATEGORIES, slot_race: slot_race, run: run, appointments: appointments

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class Llm::FeatureProfile
+class Llm::FeatureProfile # rubocop:disable Metrics/ClassLength
   FEATURE_ALIASES = {
     'assistant' => 'captain_agent',
     'captain' => 'captain_agent',
@@ -87,7 +87,7 @@ class Llm::FeatureProfile
       cost_policy: 'speed_cost',
       fallback_strategy: 'fast_background',
       decisions: true,
-      decision_fallback_models: %w[liquid/d1 typesafe/jev-1.14]
+      decision_fallback_models: %w[typesafe/jev-1.14]
     },
     'language_detection' => {
       config_feature_key: 'language_detection',
@@ -103,7 +103,7 @@ class Llm::FeatureProfile
       cost_policy: 'speed_cost',
       fallback_strategy: 'skip',
       decisions: true,
-      decision_fallback_models: %w[liquid/d1 typesafe/jev-1.14]
+      decision_fallback_models: %w[typesafe/jev-1.14]
     },
     'custom_guardrail' => {
       config_feature_key: 'custom_guardrail',
@@ -119,7 +119,7 @@ class Llm::FeatureProfile
       cost_policy: 'guardrail',
       fallback_strategy: 'skip',
       decisions: true,
-      decision_fallback_models: %w[liquid/d1 typesafe/jev-1.14]
+      decision_fallback_models: %w[typesafe/jev-1.14]
     },
     'agent_routing' => TURN_DECISION_DEFINITION.merge(config_feature_key: 'agent_routing'),
     'reply_claim_check' => TURN_DECISION_DEFINITION.merge(config_feature_key: 'reply_claim_check', timeout_seconds: 1.5,

@@ -164,7 +164,7 @@ class Captain::Tools::Account::SearchSchedulingServicesService < Captain::Tools:
     score = hit.score.round(2)
     return Captain::Tools::Agent::CatalogPayload.service(hit.service, prices, components: components).merge(score: score) if agent_scope?
 
-    Scheduling::PayloadBuilder.service(hit.service, prices: []).merge(prices: prices, score: score)
+    Captain::Tools::Agent::CatalogPayload.staff_service(hit.service, prices).merge(score: score)
   end
 
   # The parts of the package services among the answers (patient agent only): see Captain::Tools::Account::ServicePackageComponents.
@@ -190,7 +190,7 @@ class Captain::Tools::Account::SearchSchedulingServicesService < Captain::Tools:
     linked_prices(services).group_by(&:service_id).transform_values do |prices|
       next agent_price_links(prices) if agent_scope?
 
-      prices.map { |price| Scheduling::PayloadBuilder.service_price(price).merge(service_eligibility_status: 'price_link_unverified') }
+      prices.map { |price| Captain::Tools::Agent::CatalogPayload.staff_price(price) }
     end
   end
 
@@ -229,7 +229,7 @@ class Captain::Tools::Account::SearchSchedulingServicesService < Captain::Tools:
     total_count = services.count
     page = services.offset(offset).limit(limit).to_a
     prices = price_rows_by_service(page)
-    records = page.map { |service| Scheduling::PayloadBuilder.service(service, prices: []).merge(prices: prices.fetch(service.id, [])) }
+    records = page.map { |service| Captain::Tools::Agent::CatalogPayload.staff_service(service, prices.fetch(service.id, [])) }
     next_offset = offset + records.length
     has_more = next_offset < total_count
     formatted_payload(

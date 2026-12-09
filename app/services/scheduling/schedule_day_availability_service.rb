@@ -32,15 +32,22 @@ class Scheduling::ScheduleDayAvailabilityService
   def provider_result(policy)
     range = policy.clipped_range(from: @from, to: @to)
     return result([], 'schedule_not_confirmed', nil) unless range
-    return result([], 'provider_unavailable', nil) unless hook&.feature_allowed? && cabinets.present?
+    return result([], 'provider_unavailable', nil) unless provider_available?
 
     days = schedule_days(range.first, range.last)
     req_days = requested_days(days, range)
-    cached = policy.cached_range?(from: range.first, to: range.last)
-    confirmed = req_days.all? { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
-    return provider_days_result(range, days, req_days) if !@allow_live || cached || confirmed
+    return provider_days_result(range, days, req_days) if !@allow_live || cache_usable?(policy, range, req_days)
 
     live_provider_result(range)
+  end
+
+  def provider_available?
+    hook&.feature_allowed? && cabinets.present?
+  end
+
+  def cache_usable?(policy, range, requested_days)
+    policy.cached_range?(from: range.first, to: range.last) ||
+      requested_days.all? { |day| fresh?(day) && day.status.in?(%w[confirmed empty_confirmed]) }
   end
 
   def provider_days_result(range, days, req_days = days)
@@ -58,7 +65,6 @@ class Scheduling::ScheduleDayAvailabilityService
   end
 
   def state_for(days)
-    return 'ok' if days.any? { |day| fresh?(day) && day.status == 'confirmed' }
     return 'schedule_not_confirmed' if days.any? { |day| !fresh?(day) || day.status.in?(%w[empty_unconfirmed unverified]) }
     return 'closed_day' if days.all? { |day| day.status == 'empty_confirmed' }
 
@@ -82,20 +88,22 @@ class Scheduling::ScheduleDayAvailabilityService
         cabinets.flat_map { |code| slots_for_cabinet(code, provider_windows, range) }
       end
     ).perform
-    unless availability.status == 'fresh'
-      state = case availability.reason
-              when 'provider_response_invalid' then 'schedule_not_confirmed'
-              when 'internal_failure' then 'internal_failure'
-              else 'provider_unavailable'
-              end
-      return result([], state, availability.checked_at)
-    end
+    return unavailable_live_result(availability) unless availability.status == 'fresh'
 
     slots = availability.slots.map do |slot|
       slot.merge(cabinet_code: slot[:medelement_cabinet_code])
     end
     slots.uniq! { |slot| [slot[:starts_at], slot[:ends_at]] } unless @cabinet_code
     result(slots, windows.blank? ? 'closed_day' : 'ok', availability.checked_at)
+  end
+
+  def unavailable_live_result(availability)
+    state = case availability.reason
+            when 'provider_response_invalid' then 'schedule_not_confirmed'
+            when 'internal_failure' then 'internal_failure'
+            else 'provider_unavailable'
+            end
+    result([], state, availability.checked_at)
   end
 
   def windows_for_day(day)

@@ -22,7 +22,8 @@
 #
 # Indexes
 #
-#  idx_scheduling_services_account_medelement_code_unique  (account_id, ((custom_attributes ->> 'medelement_nomenclature_code'::text))) UNIQUE WHERE (NULLIF(btrim((custom_attributes ->> 'medelement_nomenclature_code'::text)), ''::text) IS NOT NULL)
+#  idx_scheduling_services_account_medelement_code_unique  (account_id, custom_attributes ->> 'medelement_nomenclature_code')
+#    UNIQUE for nonblank MedElement codes
 #  idx_scheduling_services_on_account_active_name          (account_id,active,name)
 #  index_scheduling_services_on_account_id                 (account_id)
 #
@@ -53,6 +54,12 @@ class Scheduling::Service < ApplicationRecord
 
   scope :ordered, -> { order(:name, :id) }
   scope :active, -> { where(active: true) }
+
+  # Unpriced catalog rows use zero in storage. Only positive amounts can be quoted.
+  def self.quoted_price(amount)
+    number = BigDecimal(amount.to_s, exception: false)
+    amount if number&.finite? && number.positive?
+  end
 
   # A service imported from MedElement. Its duration_min is the column default, not a real length (MedElement gives none): the real
   # length comes from the visit history (see Scheduling::VisitDuration).

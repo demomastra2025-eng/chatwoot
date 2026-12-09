@@ -27,10 +27,10 @@ RSpec.describe Llm::OpenRouterWorkspacePolicy do
 
   it 'uses the approved decision defaults and fallback chains' do
     expect(Llm::Models.configured_default_model_for('language_detection')).to eq('perplexity/pplx-decider-v1.2')
-    expect(Llm::FeatureProfile.for(:language_detection).decision_fallback_models).to eq(%w[liquid/d1 typesafe/jev-1.14])
-    expect(Llm::FeatureProfile.for(:custom_guardrail).decision_fallback_models).to eq(%w[liquid/d1 typesafe/jev-1.14])
+    expect(Llm::FeatureProfile.for(:language_detection).decision_fallback_models).to eq(%w[typesafe/jev-1.14])
+    expect(Llm::FeatureProfile.for(:custom_guardrail).decision_fallback_models).to eq(%w[typesafe/jev-1.14])
     expect(Llm::DecisionChain::DEFAULT_MODELS).to eq(
-      %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14]
+      %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14]
     )
   end
 

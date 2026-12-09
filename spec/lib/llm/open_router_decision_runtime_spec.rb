@@ -2,7 +2,7 @@
 
 require 'rails_helper'
 
-RSpec.describe Llm::OpenRouterRuntime, '#decide' do
+RSpec.describe Llm::OpenRouterRuntime, '#decide' do # rubocop:disable RSpec/SpecFilePathFormat
   let(:account) { create(:account) }
   let(:model) { 'microsoft/microsoft-decision-1' }
   let(:served_model) { 'microsoft/microsoft-decision-1-20261009' }
@@ -133,9 +133,9 @@ RSpec.describe Llm::OpenRouterRuntime, '#decide' do
     end
 
     {
-      custom_guardrail: %w[perplexity/pplx-decider-v1.2 liquid/d1],
-      language_detection: %w[perplexity/pplx-decider-v1.2 liquid/d1],
-      outcome_classification: %w[perplexity/pplx-decider-v1.2 liquid/d1]
+      custom_guardrail: %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14],
+      language_detection: %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14],
+      outcome_classification: %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14]
     }.each do |feature, (primary, fallback)|
       it "asks #{fallback} for #{feature} when #{primary} fails, and records both attempts" do
         stub_decider(primary, { status: 503, body: 'SYNTHETIC_PRIVATE_PROVIDER_TEXT' })
@@ -385,14 +385,15 @@ RSpec.describe Llm::OpenRouterRuntime, '#decide' do
     )
 
     expect { Llm::Runtime.decide(decision_request) }.to raise_error do |error|
-      expect(error.class.name).to eq('Llm::OpenRouterDecisionClient::Error')
-      expect(error.message).to eq('OpenRouter decision request failed (HTTP 503).')
+      expect([error.class.name, error.message]).to eq(
+        ['Llm::OpenRouterDecisionClient::Error', 'OpenRouter decision request failed (HTTP 503).']
+      )
     end
 
     events = LlmEvent.where(account_id: account.id, event_name: 'llm.decision.complete').order(:id)
     usages = LlmUsageEvent.where(llm_event_id: events.pluck(:id)).order(:id)
-    expect(stub).to have_been_requested.times(3)
-    expect(usages.map(&:requested_model)).to eq([model, 'liquid/d1', 'typesafe/jev-1.14'])
+    expect(stub).to have_been_requested.twice
+    expect(usages.map(&:requested_model)).to eq([model, 'typesafe/jev-1.14'])
     expect(usages).to all(have_attributes(status: 'error', actual_model: nil))
     expect(events).to all(have_attributes(status: 'error', error: true))
     expect((events.map(&:attributes) + usages.map(&:attributes)).to_json).not_to include(*private_values)

@@ -87,7 +87,7 @@ class Captain::ShadowTraining::Snapshot
 
   def resources
     Scheduling::Resource.where(account_id: account.id).available_for_scheduling.order(:id).limit(MAX_FACTS).map do |row|
-      fact('resource', row, row.attributes.slice('name', 'specialty'))
+      fact('resource', row, { 'name' => row.public_display_name, 'specialty' => row.specialty })
     end
   end
 

@@ -25,7 +25,7 @@ module Llm::PiiSessionPseudonymizer
   REDACTED_EMAIL_PLACEHOLDER = '[EMAIL СКРЫТ]'
 
   RAW_TECHNICAL_PLACEHOLDER_PATTERN = /
-    \[(?:REDACTED|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|PHONE|EMAIL|NAME|PII(?:_[A-Z0-9_]+)?)\] |
+    \[(?:REDACTED|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|(?:PHONE|EMAIL|NAME|PERSON|ORG|ADDRESS)(?:_\d+)?|PII(?:_[A-Z0-9_]+)?)\] |
     \{\{\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*\}\} |
     <\s*(?:PII_[A-Z0-9_]+|IIN(?:_TOKEN)?(?:_[A-Z0-9_]+)?|REDACTED)\s*>
   /xi
@@ -834,17 +834,17 @@ module Llm::PiiSessionPseudonymizer
     scope = current_scope
     s_key = scope_key(scope)
     safe.gsub(TOKEN_PATTERN) do |full|
-      kind = Regexp.last_match(1)
-      token_id = Regexp.last_match(2)
-      resolve_token(scope, s_key, kind, token_id) || full
+      match = Regexp.last_match
+      value = resolve_token(scope, s_key, match[1], match[2])
+      value && (!block_given? || yield(value, match)) ? value : full
     end
   end
 
-  def unmask_customer_text(text)
+  def unmask_customer_text(text, &)
     return text unless text.is_a?(String)
 
     safe = safe_utf8_text(text)
-    unmasked = active? && safe.include?('[PII_') ? unmask_text(safe) : safe
+    unmasked = active? && safe.include?('[PII_') ? unmask_text(safe, &) : safe
     stripped = strip_tokens(unmasked, REDACTED_PLACEHOLDER)
     scrub_technical_placeholders(stripped)
   end

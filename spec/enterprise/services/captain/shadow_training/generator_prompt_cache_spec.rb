@@ -119,6 +119,51 @@ RSpec.describe Captain::ShadowTraining::Generator do
     expect(system_content.length).to be <= described_class::MAX_CATALOG_CHARS + 1000
   end
 
+  it 'omits legacy unpriced catalog values without removing the service, specialist links or positive prices' do
+    facts = [
+      { 'ref' => 'service:1', 'data' => { 'name' => 'Анализ', 'base_price' => 0.0 } },
+      { 'ref' => 'price:1', 'data' => { 'service_id' => 1, 'resource_id' => 3, 'price' => '0' } },
+      { 'ref' => 'price:2', 'data' => { 'service_id' => 1, 'resource_id' => 4, 'price' => 2500 } }
+    ]
+    run = build_run(message_text: 'Сколько стоит анализ?', now_text: 'Current time: 10:00', facts: facts)
+    allow(Llm::Runtime).to receive(:chat) do |messages:, **|
+      entries = JSON.parse(messages.first[:content].lines.last)
+      expect(entries).to eq([
+                              { 'ref' => 'service:1', 'name' => 'Анализ' },
+                              { 'ref' => 'price:1', 'service_id' => 1, 'resource_id' => 3 },
+                              { 'ref' => 'price:2', 'service_id' => 1, 'resource_id' => 4, 'price' => 2500 }
+                            ])
+      Struct.new(:content).new({ 'response' => 'Стоимость 2500 тг.' })
+    end
+
+    described_class.new(run).call
+  end
+
+  it 'restores only public clinic details and removes technical tokens before returning the reply' do
+    context = 'МЦ "Лазурь", проспект Левина Гранатова, 12. Тел: +7 700 123 45 67.'
+    account.update!(captain_clinic_context: context)
+    create(:scheduling_resource, account: account, name: 'Тестова Милана Викторовна')
+    run = build_run(message_text: 'Где принимает врач?', now_text: 'Current time: 10:00', facts: [])
+    ctx = run.snapshot.dig('agent_contexts', assistant.id.to_s).merge('stable_system_prompt' => context)
+    run.update!(snapshot: run.snapshot.merge('agent_contexts' => { assistant.id.to_s => ctx }))
+    allow(Llm::Runtime).to receive(:chat) do
+      pii = Llm::PiiSessionPseudonymizer
+      doctor = pii.tokenize_name('Тестова Милана Викторовна')
+      clinic = pii.tokenize_name('Лазурь')
+      address = pii.tokenize_name('Левина Гранатова')
+      phone = pii.send(:register_token, 'PHONE', '77001234567', '+7 700 123 45 67')
+      private_name = pii.tokenize_name('Клиентов Андрей Петрович')
+      private_iin = Llm::IinTokenVault.tokenize('900101300123')
+      reply = %(МЦ "#{clinic}", проспект #{address}, 12. Врач #{doctor}. Тел: #{phone}. Пациент: #{private_name} #{private_iin} [ORG_1].)
+      Struct.new(:content).new({ 'response' => reply })
+    end
+
+    result = described_class.new(run).call
+
+    expect(result).to include('МЦ "Лазурь"', 'проспект Левина Гранатова, 12', 'Тестова Милана Викторовна', '+7 700 123 45 67')
+    expect(result).not_to match(/PII_|IIN_TOKEN_|ORG_1|Клиентов|900101300123/)
+  end
+
   it 'compresses long snapshot histories into 3-layer memory in dynamic user content while preserving static system prefix' do
     account.update!(captain_clinic_context: 'Филиалы: Достык.')
     facts = [{ 'ref' => 'service:10', 'updated_at' => '2026-11-25T08:00:00Z', 'data' => { 'name' => 'УЗИ', 'base_price' => 15_000 } }]
@@ -198,7 +243,8 @@ RSpec.describe Captain::ShadowTraining::Generator do
       expect(captured_redacted[0][:messages].last[:content]).not_to include('+7 705 111 22 33', '900101300123')
       expect(captured_redacted[1][:messages].last[:content]).to include('[PII_PHONE_', '[IIN_TOKEN_')
       expect(captured_redacted[1][:messages].last[:content]).not_to include('+7 707 444 55 66', '940720300129')
-      expect(replies).to all(include('[PII_PHONE_'))
+      expect(replies).to all(include('[СКРЫТО]'))
+      expect(replies.join).not_to include('[PII_', '+7 705 111 22 33')
     end
   end
 end

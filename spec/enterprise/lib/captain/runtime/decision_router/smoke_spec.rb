@@ -23,8 +23,7 @@ RSpec.describe Captain::Runtime::DecisionRouter::Smoke do
 
     expect(calls.pluck(:model)).to eq(Llm::DecisionChain.models(:agent_routing))
     expect(rows.map { |row| [row.role, row.model, row.ok, row.decision] }).to eq(
-      [['chain#1', 'perplexity/pplx-decider-v1.2', true, 'route_agent_1'], ['chain#2', 'inception/mercury-decide', true, 'route_agent_1'],
-       ['chain#3', 'microsoft/microsoft-decision-1', true, 'route_agent_1']]
+      [['chain#1', 'perplexity/pplx-decider-v1.2', true, 'route_agent_1'], ['chain#2', 'typesafe/jev-1.14', true, 'route_agent_1']]
     )
     expect(rows).to all(have_attributes(latency_ms: be >= 0))
     expect(described_class.ok?(rows)).to be(true)
@@ -32,17 +31,17 @@ RSpec.describe Captain::Runtime::DecisionRouter::Smoke do
 
   it 'reports a model that fails, with the error class only, and resolves a council of one agent into a route' do
     allow(Llm::DecisionChain).to receive(:decide) do |models:, **kwargs|
-      if models.sole == 'inception/mercury-decide'
+      if models.sole == 'typesafe/jev-1.14'
         raise Llm::DecisionChain::ExhaustedError.new(feature: :agent_routing, attempts: [{ model: models.sole, error_class: 'Timeout::Error' }])
       end
 
-      answer_with(models.sole == 'perplexity/pplx-decider-v1.2' ? 'council' : 'route_agent', 2).call(models: models, **kwargs)
+      answer_with('council', 2).call(models: models, **kwargs)
     end
 
     rows = smoke.call
 
     expect(rows.map { |row| [row.ok, row.decision, row.error] }).to eq(
-      [[true, 'route_agent_2', nil], [false, nil, 'Llm::DecisionChain::ExhaustedError:Timeout::Error'], [true, 'route_agent_2', nil]]
+      [[true, 'route_agent_2', nil], [false, nil, 'Llm::DecisionChain::ExhaustedError:Timeout::Error']]
     )
     expect(described_class.ok?(rows)).to be(false)
   end

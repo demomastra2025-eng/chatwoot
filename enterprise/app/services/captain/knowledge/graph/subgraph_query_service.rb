@@ -174,11 +174,12 @@ class Captain::Knowledge::Graph::SubgraphQueryService
 
   def collect_conflicts(nodes)
     nodes.uniq(&:id).filter_map do |node|
-      next if node.conflicts.empty?
+      conflicts = sanitized_value(node.conflicts)
+      next if conflicts.empty?
 
       {
         node_id: node.id, node_type: node.node_type,
-        canonical_name: sanitized_value(node.canonical_name), conflicts: sanitized_value(node.conflicts)
+        canonical_name: sanitized_value(node.canonical_name), conflicts: conflicts
       }
     end
   end

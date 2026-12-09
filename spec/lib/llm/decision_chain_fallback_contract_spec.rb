@@ -6,7 +6,7 @@ require 'rails_helper'
 RSpec.describe Llm::DecisionChain do
   let(:account) { create(:account) }
   let(:endpoint) { 'https://openrouter.example/api/alpha/decisions' }
-  let(:primary_chain) { %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14] }
+  let(:primary_chain) { %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14] }
   let(:state) { { 'message' => 'SYNTHETIC_PRIVATE_TRANSPORT_FIXTURE' } }
   let(:questions) do
     { 'route_mode' => { criteria: { 'agent' => 'One agent.', 'human' => 'A staff member.' }, instructions: 'Select a route.' },
@@ -65,7 +65,7 @@ RSpec.describe Llm::DecisionChain do
   end
 
   %i[agent_routing reply_claim_check fact_check_gate inbound_triage outcome_classification custom_guardrail language_detection].each do |feature|
-    (1..3).each do |position|
+    (1..2).each do |position|
       it "selects the source defaults for #{feature} and stops after native multi-question answer #{position}" do
         chain = primary_chain
         seen = []
@@ -90,7 +90,7 @@ RSpec.describe Llm::DecisionChain do
       end
     end
 
-    it "terminates #{feature} after exactly three native failures with no extra HTTP" do
+    it "terminates #{feature} after both native failures with no extra HTTP" do
       seen = []
       stub_request(:post, endpoint).to_return do |request|
         record_wire(request, seen)
@@ -102,7 +102,7 @@ RSpec.describe Llm::DecisionChain do
 
       expected = primary_chain
       expect(seen).to eq(expected)
-      expect(a_request(:post, endpoint)).to have_been_made.times(3)
+      expect(a_request(:post, endpoint)).to have_been_made.twice
     end
 
     it "propagates egress revocation for #{feature} without sending or falling back" do
@@ -115,7 +115,7 @@ RSpec.describe Llm::DecisionChain do
   end
 
   it 'keeps new selectable models native-only despite a refreshed chat catalog claiming tools and reasoning' do
-    %w[liquid/d1 cloudflare/clef].each do |model|
+    %w[cloudflare/clef].each do |model|
       allow(Llm::OpenRouterModelCatalog).to receive(:model_configs).and_return(
         model => { 'provider' => 'openrouter', 'type' => 'chat', 'capabilities' => %w[tool_calling reasoning structured_output] }
       )
@@ -148,7 +148,7 @@ RSpec.describe Llm::DecisionChain do
   end
 
   it 'does not offer a model without endpoint ZDR evidence under mandatory ZDR' do
-    %w[liquid/d1 cloudflare/clef respan/span-02].each do |model|
+    %w[cloudflare/clef respan/span-02].each do |model|
       result = Llm::OpenRouterCapabilityResolver.call(model_id: model, feature: 'agent_routing',
                                                       runtime_preferences: { privacy_profile: 'zdr_required' })
       expect(result).not_to be_allowed
@@ -166,8 +166,7 @@ RSpec.describe Llm::DecisionChain do
       expect(installation.fetch(key).fetch('value')).to eq(primary_chain.first)
       locales.each do |locale|
         hint = I18n.t("super_admin.app_config.fields.#{key}.hint", locale: locale, fallback: false, raise: true)
-        last = key == 'CAPTAIN_LANGUAGE_DETECTION_MODEL' ? 'Respan Span 02' : 'TypeSafe JEV'
-        expect(hint).to include("Perplexity Decider → Liquid D1 → #{last}")
+        expect(hint).to include('Perplexity Decider → TypeSafe JEV')
       end
     end
   end

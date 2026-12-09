@@ -11,11 +11,11 @@ require_relative 'onelink_self_hosted_decider'
 # question "reason") or several questions at once (questions: { name => { criteria:, instructions: } }), and the model answers
 # every question with one of its criteria. Only bounded metadata comes back: the chosen keys, their confidence and probabilities,
 # the served model, the provider, the generation id and the usage; never prose, never the request.
-class Llm::OpenRouterDecisionClient
+class Llm::OpenRouterDecisionClient # rubocop:disable Metrics/ClassLength
   SELF_HOSTED_MODEL = Llm::OnelinkSelfHostedDecider::MODEL_ID
   SUPPORTED_MODELS = %w[
     onelink/flash-v1.3
-    perplexity/pplx-decider-v1.2 liquid/d1 liquid/d1-ultra typesafe/jev-1.14 cloudflare/clef
+    perplexity/pplx-decider-v1.2 typesafe/jev-1.14 cloudflare/clef
     respan/span-02 perplexity/pplx-decider-flash-v1.2 openai/gpt-6-luna-decisions
     inception/mercury-decide microsoft/microsoft-decision-1 microsoft/microsoft-decision-1-20261009
     nace-ai/drex-max
@@ -239,11 +239,13 @@ class Llm::OpenRouterDecisionClient
       value if value.is_a?(String) && value.length.between?(1, 256) && !value.match?(/[\r\n]/)
     end
 
+    def valid_endpoint?(uri)
+      uri.is_a?(URI::HTTPS) && uri.host.present? && [uri.userinfo, uri.query, uri.fragment].all?(&:nil?)
+    end
+
     def decision_uri(api_base)
       uri = URI(api_base.presence || DEFAULT_API_BASE)
-      unless uri.is_a?(URI::HTTPS) && uri.host.present? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil?
-        raise ArgumentError, 'Invalid OpenRouter decision endpoint.'
-      end
+      raise ArgumentError, 'Invalid OpenRouter decision endpoint.' unless valid_endpoint?(uri)
 
       base_path = uri.path.chomp('/').delete_suffix('/chat/completions').delete_suffix('/models')
       uri.path = case base_path

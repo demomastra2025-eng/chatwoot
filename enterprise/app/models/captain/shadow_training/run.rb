@@ -3,6 +3,7 @@
 # Local evidence only. Never a reply suggestion, a session, or approved knowledge.
 class Captain::ShadowTraining::Run < ApplicationRecord
   self.table_name = 'captain_shadow_training_runs'
+  before_save :resolve_shadow_placeholders, if: :shadow_placeholders_changed?
   after_update_commit -> { Captain::RolloutRuntime.capture_shadow(self) }, if: :saved_change_to_comparison?
 
   belongs_to :account, class_name: '::Account'
@@ -31,11 +32,29 @@ class Captain::ShadowTraining::Run < ApplicationRecord
       'system_prompt' => context.fetch('system_prompt'),
       'stable_system_prompt' => context['stable_system_prompt'],
       'volatile_system_prompt' => context['volatile_system_prompt'],
-      'facts' => snapshot.fetch('facts') + context.fetch('faq')
+      'facts' => snapshot.fetch('facts').map { |fact| without_unpriced_amount(fact) } + context.fetch('faq')
     )
   end
 
   private
+
+  def shadow_placeholders_changed?
+    will_save_change_to_shadow_reply? && shadow_reply.to_s.match?(Llm::PiiSessionPseudonymizer::RAW_TECHNICAL_PLACEHOLDER_PATTERN)
+  end
+
+  def resolve_shadow_placeholders
+    context = snapshot.dig('agent_contexts', assistant_id.to_s, 'stable_system_prompt') || account.captain_clinic_context
+    Captain::ShadowTraining::DataScope.with(self) do
+      self.shadow_reply = Captain::ShadowTraining::DataScope.reply_text(shadow_reply, clinic_context: context)
+    end
+  end
+
+  def without_unpriced_amount(fact)
+    price_key = { 'service' => 'base_price', 'price' => 'price' }[fact.fetch('ref').split(':', 2).first]
+    return fact unless price_key && fact['data'].is_a?(Hash) && !Scheduling::Service.quoted_price(fact['data'][price_key])
+
+    fact.merge('data' => fact['data'].except(price_key))
+  end
 
   def assistant_account
     errors.add(:assistant, 'must belong to this account') if assistant && assistant.account_id != account_id

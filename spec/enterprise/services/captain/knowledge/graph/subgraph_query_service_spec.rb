@@ -187,6 +187,27 @@ RSpec.describe Captain::Knowledge::Graph::SubgraphQueryService do
       )
     end
 
+    it 'ignores stale zero catalog prices on reads and removes them from nodes and edges on sync' do
+      node = account.captain_knowledge_nodes.find_by!(source_type: 'Scheduling::Service', source_id: crm_service.id)
+      edge = Captain::KnowledgeEdge.find_by!(target_node: node, relation_type: 'performs_service')
+      node.update!(attributes_data: node.attributes_data.merge('primary_price_kzt' => '0'),
+                   metadata: node.metadata.merge('conflicts' => [{ 'fact' => 'primary_price_kzt', 'values' => [0, 2500] }]))
+      edge.update!(properties: edge.properties.merge('price_kzt' => 0))
+      payload = described_class.new(account: account, assistant: assistant).call(query: 'ФГДС гастроскопия')
+      fact = payload[:verified_facts].find { |row| row[:entity_type] == 'service' }
+
+      expect(fact[:attributes]).not_to have_key('primary_price_kzt')
+      expect(fact[:relations]).not_to include(hash_including(properties: hash_including('price_kzt' => 0)))
+      expect(payload[:conflicts]).to be_empty
+
+      crm_service.update!(base_price: 0)
+      crm_service.prices.update!(price: 0)
+      Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)
+
+      expect(node.reload.attributes_data).not_to have_key('primary_price_kzt')
+      expect(edge.reload.public_properties).not_to have_key('price_kzt')
+    end
+
     it 'updates specialist node in place when public_display_name is set without leaving old stems' do
       resource = create(:scheduling_resource, account: account, name: 'Валиева Айдана', specialty: 'гигиенист', active: true)
       Captain::Knowledge::Graph::CatalogSyncService.sync_account!(account)

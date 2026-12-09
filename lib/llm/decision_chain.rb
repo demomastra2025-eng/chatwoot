@@ -7,15 +7,15 @@
 # technical-failure path, the same as when OpenRouter is down for generation.
 #
 # Agent routing and reply claim checks have their own installation settings; the other turn decisions use
-# CAPTAIN_DECISION_MODEL_CHAIN. Their built-in order is Perplexity Decider, Liquid D1, then TypeSafe JEV 1.14.
+# CAPTAIN_DECISION_MODEL_CHAIN. Their built-in order is Perplexity Decider, then TypeSafe JEV 1.14.
 class Llm::DecisionChain
   CONFIG_NAME = 'CAPTAIN_DECISION_MODEL_CHAIN'
-  DEFAULT_MODELS = %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14].freeze
+  DEFAULT_MODELS = %w[perplexity/pplx-decider-v1.2 typesafe/jev-1.14].freeze
   FEATURE_CHAINS = {
     'agent_routing' => { config: 'CAPTAIN_AGENT_ROUTING_MODELS',
-                         default: %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14].freeze },
+                         default: DEFAULT_MODELS },
     'reply_claim_check' => { config: 'CAPTAIN_REPLY_CLAIM_CHECK_MODELS',
-                             default: %w[perplexity/pplx-decider-v1.2 liquid/d1 typesafe/jev-1.14].freeze }
+                             default: DEFAULT_MODELS }
   }.freeze
   MAX_MODELS = 3
   # Below this a call cannot finish, so the chain stops instead of starting it.

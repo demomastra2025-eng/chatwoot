@@ -106,7 +106,7 @@ RSpec.describe Captain::ShadowTraining::Decider do
     'equivalent' => %w[equivalent equivalent normal] }.each do |choice, expected|
     it "preserves rollout severity for #{choice}" do
       run = instance_double(Captain::ShadowTraining::Run,
-                            snapshot: { 'history' => ['Question'] },
+                            assistant_id: nil, snapshot: { 'history' => ['Question'] },
                             shadow_reply: 'AI reply', human_reply: 'Human reply', conversation: nil)
       allow(Captain::ShadowTraining::DataScope).to receive(:with).with(run).and_yield
       allow(described_class).to receive(:decide).and_return(choice)

@@ -67,6 +67,21 @@ RSpec.describe Captain::Tools::Account::SearchSchedulingServicesService do
       expect(entry).to eq('id' => ultrasound.id, 'name' => 'УЗИ малого таза', 'price' => 9000, 'score' => 0.9)
     end
 
+    it 'omits unpriced MedElement amounts but preserves the service and its links for both AI tools' do
+      visit.update!(base_price: 0, custom_attributes: { 'medelement_nomenclature_code' => 'A01', 'medelement_price_raw' => '0.0' })
+      visit.prices.find_by!(resource: therapist).update!(price: 0)
+
+      agent_entry = first_entries(agent_tool.execute(queries: ['терапевт'])).first
+      staff_entry = first_entries(staff_tool.execute(queries: ['терапевт'])).first
+
+      expect(agent_entry).not_to have_key('price')
+      expect(agent_entry['doctors']).to eq(["#{therapist.id} Асланова Айгерим", "#{second_therapist.id} Бекова Динара (18000)"])
+      expect(staff_entry).not_to have_key('base_price')
+      expect(staff_entry['custom_attributes']).not_to have_key('medelement_price_raw')
+      expect(staff_entry['prices']).to include(hash_including('resource_id' => therapist.id))
+      expect(staff_entry['prices'].find { |price| price['resource_id'] == therapist.id }).not_to have_key('price')
+    end
+
     it 'writes a specialist price only when it differs from the base price' do
       doctors = first_entries(agent_tool.execute(queries: ['терапевт'])).first['doctors']
 
@@ -115,6 +130,16 @@ RSpec.describe Captain::Tools::Account::SearchSchedulingServicesService do
       expect(entry['component_services']).to contain_exactly({ 'id' => first.id, 'name' => 'Консультация терапевта', 'price' => 10_000 },
                                                              { 'id' => second.id, 'name' => 'ЭКГ', 'price' => 5000 })
       expect(entry['components_total_price']).to eq(15_000)
+    end
+
+    it 'withholds a partial package total when a listed component is unpriced' do
+      second.update!(base_price: 0)
+
+      entry = first_entries(agent_tool.execute(queries: ['пакет'])).find { |item| item['id'] == package.id }
+
+      expect(entry).to include('price' => 14_000)
+      expect(entry).not_to have_key('components_total_price')
+      expect(entry['component_services']).to include({ 'id' => second.id, 'name' => 'ЭКГ' })
     end
 
     it 'adds no request when no package is among the answers, and leaves the entry plain when a part has no close service' do

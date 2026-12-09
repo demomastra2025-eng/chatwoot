@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class Captain::Knowledge::Graph::CatalogSyncService
+  PRICE_KEYS = %w[price_kzt primary_price_kzt repeat_price_kzt].freeze
+
   def self.sync_account!(account)
     new(account).sync!
   end
@@ -14,6 +16,8 @@ class Captain::Knowledge::Graph::CatalogSyncService
   end
 
   def self.sanitize_attributes(attrs, resources)
+    attrs = attrs.reject { |key, value| PRICE_KEYS.include?(key.to_s) && !Scheduling::Service.quoted_price(value) } if attrs.is_a?(Hash)
+
     Captain::Knowledge::Graph::SpecialistIdentity.sanitize_attributes(attrs, resources)
   end
 
@@ -41,7 +45,8 @@ class Captain::Knowledge::Graph::CatalogSyncService
   end
 
   def upsert_service_node(service)
-    attrs = { available: true, scheduling_service_id: service.id, primary_price_kzt: service.base_price, duration_min: service.duration_min }.compact
+    attrs = { available: true, scheduling_service_id: service.id, duration_min: service.duration_min,
+              primary_price_kzt: Scheduling::Service.quoted_price(service.base_price) }.compact
     @upserter.upsert_node(
       node_type: :service, canonical_name: service.name, aliases: [service.name], attributes: attrs,
       source_key: "scheduling_service:#{service.id}", source_type: 'Scheduling::Service', source_id: service.id
@@ -120,7 +125,7 @@ class Captain::Knowledge::Graph::CatalogSyncService
         source_node: specialist_node,
         target_node: service_node,
         relation_type: :performs_service,
-        properties: { price_kzt: sp.price }
+        properties: { price_kzt: Scheduling::Service.quoted_price(sp.price) }.compact
       )
     end
     @upserter.prune_catalog_edges!(specialist_node, relation_type: 'performs_service', except_target_ids: kept_target_ids)

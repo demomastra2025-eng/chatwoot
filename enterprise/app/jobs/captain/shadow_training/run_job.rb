@@ -85,13 +85,13 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
     return false unless prefetch_started?(request_id, inbound)
 
     record = Captain::ReplySuggestion::RequestStore.fetch_raw(request_id)
+    return false if reuse_prefetch(record, inbound, request_id)
+
     if pending_prefetch?(record)
       @run.update!(status: 'awaiting_comparison', error_code: 'prefetch_pending')
       self.class.set(wait: 10.seconds).perform_later(@run.id)
       return true
     end
-    return false if adopt_prefetch(record, inbound)
-
     return false if @run.comparison['capture_reason'].present?
 
     @run.update!(status: 'skipped', error_code: 'prefetch_unavailable_without_regeneration')
@@ -104,6 +104,10 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
 
   def pending_prefetch?(record)
     (record.nil? || record['status'].in?(Captain::ReplySuggestion::RequestStore::ACTIVE_STATUSES)) && @run.created_at > 10.minutes.ago
+  end
+
+  def reuse_prefetch(record, inbound, request_id)
+    adopt_prefetch(record, inbound) || adopt_prefetch(find_alternate_saved_draft(inbound, skip_id: request_id), inbound)
   end
 
   def adopt_prefetch(record, inbound)
@@ -145,7 +149,13 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
       return record if matching_saved_draft?(record, inbound)
     end
 
-    find_user_saved_draft(inbound, skip_id: prefetch_id) || find_assignee_saved_draft(inbound)
+    find_alternate_saved_draft(inbound, skip_id: prefetch_id)
+  end
+
+  def find_alternate_saved_draft(inbound, skip_id:)
+    find_user_saved_draft(inbound, skip_id: skip_id) || find_assignee_saved_draft(inbound)
+  rescue Redis::BaseError
+    nil
   end
 
   def find_user_saved_draft(inbound, skip_id:)
@@ -169,6 +179,7 @@ class Captain::ShadowTraining::RunJob < ApplicationJob # rubocop:disable Metrics
   end
 
   def matching_saved_draft?(record, inbound)
+    return usable_prefetch?(record, inbound) if @run.shadow_reply.nil?
     return false unless record.is_a?(Hash) && record['status'] == 'draft'
 
     draft_text = record.dig('result', 'message').to_s.strip

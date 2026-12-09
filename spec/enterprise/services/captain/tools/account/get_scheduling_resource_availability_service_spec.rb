@@ -135,8 +135,9 @@ RSpec.describe Captain::Tools::Account::GetSchedulingResourceAvailabilityService
       end
 
       result = agent_service.execute(resource_id: resource.id, from: from_time.iso8601, to: to_time.iso8601, service_id: other_service.id)
-      expect(result).to start_with('ERROR:')
-      expect(result).to include('SERVICE_RESOURCE_MISMATCH', 'Dana')
+      expect(result).to include(
+        success: false, retryable: true, error: include('Dana'), data: hash_including(code: 'SERVICE_RESOURCE_MISMATCH')
+      )
     end
   end
 end

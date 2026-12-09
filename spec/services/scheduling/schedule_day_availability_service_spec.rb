@@ -55,6 +55,15 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
     end
   end
 
+  it 'keeps known slots while reporting a partially unverified requested range' do
+    stored_day
+    stored_day(on: date + 1, status: 'empty_unconfirmed', windows: [])
+    availability = described_class.new(resource: resource, from: from, to: to + 1.day, duration_min: 30, allow_live: false).perform
+
+    expect(availability.state).to eq('schedule_not_confirmed')
+    expect(availability.slots.map { |slot| Time.iso8601(slot[:starts_at]) }).to include(zone.local(2026, 4, 20, 10))
+  end
+
   it 'treats a confirmed empty day as closed' do
     stored_day(status: 'empty_confirmed', windows: [])
     expect(result.state).to eq('closed_day')
@@ -109,7 +118,7 @@ RSpec.describe Scheduling::ScheduleDayAvailabilityService do
       duration_min: 60, allow_live: false
     ).perform
 
-    expect(availability.state).to eq('ok')
+    expect(availability.state).to eq('schedule_not_confirmed')
     expect(availability.source).to eq('provider_schedule')
     expect(availability.checked_at).to eq(Time.current)
     expect(availability.last_bookable_date).to be_nil

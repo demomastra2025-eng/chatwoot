@@ -16,7 +16,7 @@ class Captain::Tools::Account::GetSchedulingResourceAvailabilityService < Captai
   param :duration_min, type: :number, desc: 'Optional appointment duration in minutes', required: false
   param :limit, type: :number, desc: 'Maximum number of slots to return', required: false
 
-  def execute(resource_id:, from:, to:, service_id: nil, duration_min: nil, limit: nil)
+  def execute(resource_id:, from:, to:, service_id: nil, duration_min: nil, limit: nil) # rubocop:disable Metrics/ParameterLists
     service_id = scheduling_service_id(service_id)
     range_from, range_to = validated_range(from, to)
     resource = find_resource!(resource_id)
@@ -29,11 +29,8 @@ class Captain::Tools::Account::GetSchedulingResourceAvailabilityService < Captai
     return formatted_payload(passed_range_payload(resource)) unless present
 
     range_from, range_to = present
-    payload = post_process_slots(availability_payload(resource, service_record, service_id, range_from, range_to, duration_min, limit), resource)
-    absences = Scheduling::TimeOffPayload.for(account: account, resource_ids: [resource.id], from: range_from, to: range_to)
-    payload[:absences] = absences if absences.any?
-
-    formatted_payload(with_provider_note(resource, range_from, range_to, payload.merge(availability_metadata(resource, service_record))))
+    payload = availability_payload(resource, service_record, service_id, range_from, range_to, duration_min, limit)
+    formatted_availability(resource, service_record, present, payload)
   rescue StandardError => e
     scheduling_tool_failure(e)
   end
@@ -43,6 +40,16 @@ class Captain::Tools::Account::GetSchedulingResourceAvailabilityService < Captai
   end
 
   private
+
+  def formatted_availability(resource, service, range, payload)
+    from, to = range
+    payload = post_process_slots(payload, resource)
+    payload[:service] = Captain::Tools::Agent::CatalogPayload.public_service_fields(payload[:service]) if payload.key?(:service)
+    absences = Scheduling::TimeOffPayload.for(account: account, resource_ids: [resource.id], from: from, to: to)
+    payload[:absences] = absences if absences.any?
+
+    formatted_payload(with_provider_note(resource, from, to, payload.merge(availability_metadata(resource, service))))
+  end
 
   def validated_range(from, to)
     range_from = scheduling_datetime(from, field_name: 'from')
@@ -90,7 +97,7 @@ class Captain::Tools::Account::GetSchedulingResourceAvailabilityService < Captai
       requested_range_status: RANGE_PASSED_STATUS, requested_range_note: range_passed_note('from now, found with search_available_slots.') }
   end
 
-  def availability_payload(resource, service_record, service_id, range_from, range_to, duration_min, limit)
+  def availability_payload(resource, service_record, service_id, range_from, range_to, duration_min, limit) # rubocop:disable Metrics/ParameterLists
     if Scheduling::ResourceHoursPolicy.new(resource: resource).provider_hours?
       payload = Scheduling::AvailableSlotSearchService.new(
         account: account, from: range_from, to: range_to, resource_ids: [resource.id],

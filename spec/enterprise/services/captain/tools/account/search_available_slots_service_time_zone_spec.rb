@@ -1,14 +1,14 @@
 require 'rails_helper'
 
 # A date or a time without an offset that the model passes to the scheduling reads is the clinic time that the Now block of the
-# prompt states (the zone of the inbox, else the reporting zone of the account), not the UTC of the server. A value with an offset
+# prompt states (the workspace zone for an inbox, else the reporting zone of the account), not the UTC of the server. A value with an offset
 # keeps it. All data is synthetic.
 RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
-  let(:account) { create(:account) }
+  let(:account) { create(:account, workspace_timezone: workspace_zone) }
   let(:user) { create(:user, account: account) }
   let(:assistant) { create(:captain_assistant, account: account) }
-  let(:inbox_zone) { 'Asia/Almaty' }
-  let(:inbox) { create(:inbox, account: account, timezone: inbox_zone) }
+  let(:workspace_zone) { 'Asia/Almaty' }
+  let(:inbox) { create(:inbox, account: account) }
   let(:conversation) { create(:conversation, account: account, inbox: inbox) }
   let(:tool) { described_class.new(assistant, user: user, conversation: conversation) }
   let(:resource) { create(:scheduling_resource, account: account, name: 'Aigerim', timezone: 'Asia/Almaty', slot_duration_min: 30) }
@@ -36,8 +36,8 @@ RSpec.describe Captain::Tools::Account::SearchAvailableSlotsService do
     expect(payload['range']).to eq('from' => '2026-04-20T00:00:00+05:00', 'to' => '2026-04-21T00:00:00+05:00')
   end
 
-  context 'when the inbox has another zone' do
-    let(:inbox_zone) { 'Europe/Moscow' }
+  context 'when the workspace has another zone' do
+    let(:workspace_zone) { 'Europe/Moscow' }
 
     it 'reads the time in that zone' do
       payload = search(from: '2026-04-20T09:00', to: '2026-04-20T12:00')

@@ -45,7 +45,7 @@ class Captain::Tools::Account::ServicePackageComponents
     components = parts.filter_map do |part|
       services = services_by_part.fetch(part, [])
       match = services.find { |item| !item.name.to_s.match?(/повторн/i) } || services.first
-      { id: match.id, name: match.name, price: match.base_price } if match
+      { id: match.id, name: match.name, price: Scheduling::Service.quoted_price(match.base_price) }.compact if match
     end
     components.uniq { |item| item[:id] }
   end
