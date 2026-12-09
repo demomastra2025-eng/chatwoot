@@ -3,7 +3,7 @@
 # One message of a person, written from the dialog screen: into a channel the person already has a conversation in, or into a
 # channel they have none in yet. The first message, call or note of a person who has no dialog yet starts the dialog.
 #
-# The send runs in one transaction under the person's send lock, so
+# The send commits under the person's shared transaction lock, so
 # - a refused send (a template is missing, the channel cannot be reached, the number belongs to someone else) leaves no
 #   ContactInbox, conversation, thread or message behind;
 # - two staff members who write to the same person at the same moment end up in one dialog: the conversation, its thread and
@@ -23,6 +23,16 @@ class CommunicationThreads::MessageCreateService
     end
   end
 
+  class DestinationLocked < StandardError
+    attr_reader :record
+
+    def initialize(record)
+      @record = record
+      super()
+    end
+  end
+  private_constant :DestinationLocked
+
   REPLAY_WINDOW = 24.hours
 
   attr_reader :message, :conversation, :communication_thread
@@ -36,12 +46,7 @@ class CommunicationThreads::MessageCreateService
   end
 
   def perform
-    CommunicationThread.transaction do
-      CommunicationThreads::PersonLock.lock_message_send!(account_id: contact.account_id, contact_id: contact.id)
-      @message = message_for_echo_id
-      @message ||= create_message!
-    end
-
+    @message = CommunicationThread.uncached { send_or_replay_message! }
     @conversation = @message.conversation
     @communication_thread = person_thread!
     @message
@@ -51,13 +56,38 @@ class CommunicationThreads::MessageCreateService
 
   attr_reader :contact, :current_user, :params, :accessible_inboxes, :accessible_conversations
 
+  def send_or_replay_message!
+    CommunicationThread.transaction(requires_new: true) do
+      # The previous release takes this same lock before checking echo_id.
+      CommunicationThreads::PersonLock.lock!(account_id: contact.account_id, contact_id: contact.id)
+      message_for_echo_id || create_message!
+    end
+  rescue DestinationLocked => e
+    # Rollback released the projection lock. Wait for the row on its own,
+    # then resolve the destination and check echo_id again.
+    raise e.cause if CommunicationThread.current_transaction.open?
+
+    record = e.record
+    record.class.transaction { record.class.where(id: record.id).lock.load }
+    retry
+  end
+
   def create_message!
     # Read under the lock, so a thread another request has just made is never missed.
     @communication_thread = person_thread
-    @conversation = selected_conversation || start_conversation!
+    selected = selected_conversation
+    @conversation = selected || start_conversation!
+    lock_destination!(conversation, 'FOR UPDATE')
+    join_dialog!(conversation) unless selected
     validate_send_capability!
     annotate_delivery_policy_params!
     Messages::MessageBuilder.new(current_user, @conversation, params).perform
+  end
+
+  def lock_destination!(record, mode)
+    record.lock!("#{mode} NOWAIT")
+  rescue ActiveRecord::LockWaitTimeout
+    raise DestinationLocked, record
   end
 
   def person_thread
@@ -106,24 +136,23 @@ class CommunicationThreads::MessageCreateService
 
   # A conversation in a channel the person has none in yet. Under the lock the thread is either there (the conversation joins it,
   # with its status, assignee and team) or not (the conversation starts the dialog). Either way the thread and the link are made
-  # inside the send transaction. The resolver takes the projection lock after locking the conversation.
+  # inside the send transaction, once the destination row has been locked.
   def start_conversation!
     raise Error.new('Contact is blocked', code: 'contact_blocked') if contact.blocked?
 
     contact_inbox = find_or_create_contact_inbox!(selected_inbox)
+    lock_destination!(contact_inbox, 'FOR NO KEY UPDATE')
     # A conversation created before its thread link may still be reused if the address and permissions match.
-    conversation = ConversationBuilder.new(
+    ConversationBuilder.new(
       params: ActionController::Parameters.new(conversation_seed_params(contact_inbox)),
       contact_inbox: contact_inbox,
       started_by: current_user
     ).perform(existing_conversations: accessible_conversations)
-    join_dialog!(conversation)
   end
 
   def join_dialog!(conversation)
     conversation.refresh_communication_thread!
     @communication_thread = person_thread
-    conversation
   end
 
   def selected_inbox
