@@ -18,24 +18,35 @@ RSpec.describe Integrations::Medelement::RequestRateLimiter do
   end
 
   shared_examples '429 strike reset' do
-    it 'resets the shared escalation after a sibling succeeds without ending the active pause' do
-      clinic, sibling = %w[clinic-1 clinic-2].map do |login|
-        described_class.new(integrator_key: 'shared-test-key', account_login: login, interval_ms: 200,
-                            budget_per_minute: 10, live_reserve_per_minute: 2, connection_pool: pool)
+    clinic_logins = %w[clinic-1 clinic-2]
+    { 200 => 0, 404 => 0, 302 => 2, 401 => 2, 403 => 2, 408 => 2, 429 => 2, 503 => 2 }.each do |status, expected_strikes|
+      it "leaves #{expected_strikes} shared 429 strikes after a sibling returns HTTP #{status}" do
+        clinic, sibling = clinic_logins.map do |login|
+          described_class.new(integrator_key: 'shared-test-key', account_login: login, interval_ms: 200,
+                              budget_per_minute: 10, live_reserve_per_minute: 2, connection_pool: pool)
+        end
+        scope = clinic.send(:pause_keys)
+        pause_keys = scope.map { |key| "#{key}:pause" }
+        strikes_key = "#{scope.last}:strikes"
+
+        expect(clinic.record_429!).to eq(5000)
+        pool.with { |conn| conn.del(*pause_keys) }
+        expect(clinic.record_429!).to eq(10_000)
+
+        policy = Integrations::Medelement::RequestRetryPolicy.new(
+          rate_limiter: sibling, transport_errors: [], sleeper: ->(_seconds) {},
+          randomizer: ->(_minimum, maximum) { maximum }, read_retry_limit: 0
+        )
+        response = Net::HTTPResponse.new('1.1', status.to_s, '')
+        policy.call(operation: 'patient search', lane: :live) { response }
+
+        expect(pool.with { |conn| conn.get(strikes_key).to_i }).to eq(expected_strikes)
+        expect(clinic.active_pause_ms).to be_positive
+        pool.with { |conn| conn.del(*pause_keys) }
+        expect(clinic.record_429!).to eq(expected_strikes.zero? ? 5000 : 20_000)
+      ensure
+        pool.with { |conn| conn.del(*pause_keys, strikes_key) } if strikes_key
       end
-      scope = clinic.send(:pause_keys)
-      pause_keys = scope.map { |key| "#{key}:pause" }
-
-      expect(clinic.record_429!).to eq(5000)
-      pool.with { |conn| conn.del(*pause_keys) }
-      expect(clinic.record_429!).to eq(10_000)
-      sibling.record_success!
-
-      expect(clinic.active_pause_ms).to be_positive
-      pool.with { |conn| conn.del(*pause_keys) }
-      expect(clinic.record_429!).to eq(5000)
-    ensure
-      pool.with { |conn| conn.del(*pause_keys, "#{scope.last}:strikes") } if scope
     end
   end
 

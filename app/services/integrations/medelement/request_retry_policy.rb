@@ -174,7 +174,7 @@ class Integrations::Medelement::RequestRetryPolicy
 
   def record_rate_limit_status(response)
     status = response.code.to_i
-    return rate_limiter.record_success! if status != 429 && status < 500 && rate_limiter.respond_to?(:record_success!)
+    return rate_limiter.record_success! if ((200..299).cover?(status) || status == 404) && rate_limiter.respond_to?(:record_success!)
     return unless status == 429 && rate_limiter.respond_to?(:record_429!)
 
     pause_ms = rate_limiter.record_429!(retry_after_seconds: retry_after_seconds(response, maximum: 3600))
