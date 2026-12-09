@@ -25,17 +25,39 @@ class Reports::EndToEndQuery
     Reports::EndToEnd::CsvExporter.new(perform, section: section).perform
   end
 
+  def with_sales_comparison(previous_from_date:, previous_to_date:)
+    return perform if previous_from_date.nil? && previous_to_date.nil?
+    raise ArgumentError, 'Both previous report dates are required' if previous_from_date.blank? || previous_to_date.blank?
+
+    previous_params = params.merge(from_date: previous_from_date, to_date: previous_to_date)
+    previous = self.class.new(account: account, params: previous_params)
+    perform.merge(comparison: previous.sales_comparison)
+  end
+
+  def sales_comparison
+    summary = source_attribution.fetch(:summary).slice(:leads_count, :booked_leads_count, :visited_leads_count, :won_leads_count)
+    { summary: summary, clinic_breakdown: { attendance: clinic_breakdown_query.attendance } }
+  end
+
   private
 
   def build_sections
     {
-      source_attribution: Reports::EndToEnd::SourceAttributionQuery.new(account: account, period_range: period_range, now: @now).perform,
-      clinic_breakdown: Reports::EndToEnd::ClinicBreakdownQuery.new(account: account, period_range: period_range).perform,
+      source_attribution: source_attribution,
+      clinic_breakdown: clinic_breakdown_query.perform,
       crm_diagnostics: Reports::EndToEnd::CrmDiagnosticsQuery.new(account: account, period_range: period_range).perform,
       team_end_to_end: Reports::EndToEnd::TeamQuery.new(account: account, period_range: period_range).perform,
       calls_diagnostics: Reports::EndToEnd::CallsDiagnosticsQuery.new(account: account, period_range: period_range).perform,
       ai_benefit: Reports::EndToEnd::AiBenefitQuery.new(account: account, period_range: period_range).perform
     }
+  end
+
+  def source_attribution
+    Reports::EndToEnd::SourceAttributionQuery.new(account: account, period_range: period_range, now: @now).perform
+  end
+
+  def clinic_breakdown_query
+    Reports::EndToEnd::ClinicBreakdownQuery.new(account: account, period_range: period_range)
   end
 
   def build_executive_summary(sections)

@@ -50,11 +50,16 @@ class AddContactAndAppointmentToCrmTasks < ActiveRecord::Migration[7.2]
   end
 
   def add_crm_task_foreign_key(to_table, column)
-    unless foreign_key_exists?(:crm_tasks, to_table, column: column)
-      add_foreign_key :crm_tasks, to_table, column: column, on_delete: :nullify, validate: false
-    end
+    add_unvalidated_crm_task_foreign_key(to_table, column) unless foreign_key_exists?(:crm_tasks, to_table, column: column)
 
     validate_foreign_key :crm_tasks, to_table, column: column unless foreign_key_validated?(to_table, column)
+  end
+
+  def add_unvalidated_crm_task_foreign_key(to_table, column)
+    execute "SET lock_timeout = '5s'"
+    add_foreign_key :crm_tasks, to_table, column: column, on_delete: :nullify, validate: false
+  ensure
+    execute 'RESET lock_timeout'
   end
 
   def remove_crm_task_foreign_key(to_table, column)

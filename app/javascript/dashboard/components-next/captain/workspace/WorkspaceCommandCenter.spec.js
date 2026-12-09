@@ -137,6 +137,23 @@ describe('WorkspaceCommandCenter', () => {
     ).toBe('ИИ-агент выключен');
   });
 
+  it('reports the pending handoff as queued without a completed count', () => {
+    const wrapper = mountCenter({
+      active: false,
+      transition: {
+        action: 'disabled',
+        transferred_conversations_count: null,
+        steps: [{ key: 'transfer_conversations', status: 'queued' }],
+      },
+    });
+
+    const handoff = wrapper.get(
+      '[data-testid="workspace-process-step-transfer_conversations"]'
+    );
+    expect(handoff.text()).toContain('Диалоги в очереди на передачу');
+    expect(handoff.find('.i-lucide-check-circle-2').exists()).toBe(false);
+  });
+
   it('renders zero-conversations disable text cleanly in ru, en, and kk without forbidden punctuation', () => {
     const forbidden = /[:—–()«»]/;
     const cases = [

@@ -31,6 +31,27 @@ RSpec.describe 'Account AI Agents Reports API', type: :request do
     expect(payload.dig('availability', 'latency')).to eq('available' => false, 'reason' => 'native_attribution_unavailable')
   end
 
+  it 'includes the selected agent benefit breakdown on request' do
+    event_at = Time.iso8601('2026-03-29T12:00:00Z')
+    first = create(:captain_assistant, account: account)
+    second = create(:captain_assistant, account: account)
+    [first, second].each do |assistant|
+      conversation = create(:conversation, account: account)
+      create(:message, account: account, conversation: conversation, inbox: conversation.inbox, sender: assistant,
+                       message_type: :outgoing, created_at: event_at,
+                       skip_runtime_events: true, skip_send_reply: true)
+      ConversationStatusTransition.create!(account: account, conversation: conversation, actor: assistant,
+                                           from_status: 'pending', to_status: 'resolved', source: 'captain', created_at: event_at + 1.minute)
+    end
+
+    get path, params: date_params.merge(assistant_id: first.id, include_benefit: 'true'), headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    benefit = response.parsed_body.dig('payload', 'benefit')
+    expect(benefit.fetch('summary')).to include('ai_conversations_count' => 1, 'saved_minutes' => 4, 'ai_revenue_kzt' => 0)
+    expect(benefit.fetch('night_weekend')).to include('after_hours_conversations_count' => 1)
+  end
+
   it 'requires report permission before running an aggregation' do
     agent = create(:user)
     create(:account_user, user: agent, account: account, role: :agent)

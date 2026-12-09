@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { format } from 'date-fns';
@@ -2131,22 +2131,17 @@ const fetchData = async () => {
         ])
       : Promise.resolve([]);
 
-    const e2ePromise = Promise.allSettled([
-      Promise.resolve().then(() =>
+    const e2ePromise = Promise.resolve()
+      .then(() =>
         ReportsAPI.getEndToEnd?.({
           from_date: fromDate,
           to_date: toDate,
+          previous_from_date: prevFromDate,
+          previous_to_date: prevToDate,
           ...(pipelineParam ? { pipeline_id: pipelineParam } : {}),
         })
-      ),
-      Promise.resolve().then(() =>
-        ReportsAPI.getEndToEnd?.({
-          from_date: prevFromDate,
-          to_date: prevToDate,
-          ...(pipelineParam ? { pipeline_id: pipelineParam } : {}),
-        })
-      ),
-    ]);
+      )
+      .catch(() => null);
 
     const inqTrendPromise = Promise.allSettled([
       Promise.resolve().then(
@@ -2175,7 +2170,7 @@ const fetchData = async () => {
       ),
     ]);
 
-    const [leadsResults, crmResults, e2eResults, inqTrendResults] =
+    const [leadsResults, crmResults, e2eResponse, inqTrendResults] =
       await Promise.all([
         leadsPromise,
         crmPromise,
@@ -2187,14 +2182,9 @@ const fetchData = async () => {
 
     const [leadsCurRes, leadsPrevRes] = leadsResults;
     const [crmCurRes, crmPrevRes] = crmResults;
-    const [e2eCurRes, e2ePrevRes] = e2eResults || [];
-
     const leadsFailed = leadsCurRes?.status === 'rejected';
     const crmFailed = !hasCrmDeals.value || crmCurRes?.status === 'rejected';
-    const e2eCurData =
-      e2eCurRes?.status === 'fulfilled' ? e2eCurRes.value?.data || {} : {};
-    const e2ePrevData =
-      e2ePrevRes?.status === 'fulfilled' ? e2ePrevRes.value?.data || {} : {};
+    const e2eCurData = e2eResponse?.data || {};
     const hasE2eData = Object.keys(e2eCurData).length > 0;
 
     if (leadsFailed && crmFailed && !hasE2eData) {
@@ -2228,7 +2218,7 @@ const fetchData = async () => {
         ? normalizePayload(crmPrevRes.value?.data) || {}
         : {};
     endToEndData.value = e2eCurData;
-    endToEndPrevious.value = e2ePrevData;
+    endToEndPrevious.value = e2eCurData.comparison || {};
     const [inqCurRes, inqPrevRes] = inqTrendResults || [];
     inquiriesSeriesCurrent.value =
       inqCurRes?.status === 'fulfilled' && Array.isArray(inqCurRes.value?.data)
@@ -2251,18 +2241,9 @@ const fetchData = async () => {
   }
 };
 
-watch([preset, customFrom, customTo, selectedPipelineId, accountId], () => {
-  fetchData();
-});
-
-watch(hasCrmDeals, () => {
-  fetchPipelines();
-  fetchData();
-});
-
-onMounted(() => {
-  fetchPipelines();
-  fetchData();
+watch([accountId, hasCrmDeals], fetchPipelines, { immediate: true });
+watch([periods, selectedPipelineId, accountId, hasCrmDeals], fetchData, {
+  immediate: true,
 });
 
 onBeforeUnmount(() => {

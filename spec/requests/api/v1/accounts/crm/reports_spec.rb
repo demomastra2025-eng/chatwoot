@@ -311,4 +311,172 @@ RSpec.describe 'CRM Deal Reports API', type: :request do
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body['code']).to eq('FEATURE_DISABLED')
   end
+
+  it 'includes tenant-scoped deals_without_next_action_count and pipeline_discipline rows' do
+    new_stage, proposal_stage, owner = create_deal_report_fixture_data
+    other_account = create(:account)
+    other_pipeline = create(:crm_pipeline, account: other_account, name: 'Foreign', code: 'foreign', default: true)
+    other_stage = create(
+      :crm_stage, account: other_account, pipeline: other_pipeline,
+                  name: 'Foreign Open', code: 'f_open', outcome: 'open', position: 1
+    )
+    create(:crm_deal, account: other_account, pipeline: other_pipeline, stage: other_stage, amount_minor: 999_000, currency: 'KZT')
+
+    get path, headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    payload = response.parsed_body.fetch('payload')
+    expect(payload.dig('summary', 'deals_without_next_action_count')).to eq(2)
+
+    discipline = payload.fetch('pipeline_discipline')
+    expect(discipline.map { |row| row['stage_id'] }).to contain_exactly(new_stage.id, proposal_stage.id)
+    first_row = discipline.find { |row| row['stage_id'] == proposal_stage.id }
+    expect(first_row).to include(
+      'owner_id' => owner.id,
+      'owner_name' => 'Sarah Sales',
+      'deals_without_next_action_count' => 1,
+      'at_risk_amount_minor' => 200_000
+    )
+  end
+
+  it 'returns 200 with accurate discipline counts when crm_deals is enabled and crm_tasks is disabled' do
+    account.enable_features!('crm_deals')
+    account.disable_features!('crm_tasks')
+    create_deal_report_fixture_data
+
+    get legacy_path, headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    payload = response.parsed_body.fetch('payload')
+    expect(payload.dig('summary', 'deals_without_next_action_count')).to eq(2)
+    expect(payload.fetch('pipeline_discipline').sum { |r| r['deals_without_next_action_count'] }).to eq(2)
+  end
+
+  it 'returns per-inbox CRM attribution in by_inbox without leaking foreign conversation inboxes' do
+    pipeline = create(:crm_pipeline, account: account, name: 'Sales', code: 'sales_ch', default: true)
+    open_stage = create(:crm_stage, account: account, pipeline: pipeline, outcome: 'open', position: 1)
+    won_stage = create(:crm_stage, account: account, pipeline: pipeline, outcome: 'won', position: 2)
+    wa_inbox = create(:inbox, account: account, name: 'WhatsApp Sales')
+    ig_inbox = create(:inbox, account: account, name: 'Instagram Direct')
+    wa_conv = create(:conversation, account: account, inbox: wa_inbox)
+    ig_conv = create(:conversation, account: account, inbox: ig_inbox)
+
+    create(:crm_deal, account: account, pipeline: pipeline, stage: open_stage,
+                      originating_conversation: wa_conv, amount_minor: 150_000, currency: 'KZT', created_at: 2.days.ago)
+    create(:crm_deal, account: account, pipeline: pipeline, stage: won_stage,
+                      originating_conversation: wa_conv, amount_minor: 450_000, currency: 'KZT',
+                      created_at: 3.days.ago, closed_at: 1.day.ago)
+    corrupted = create(:crm_deal, account: account, pipeline: pipeline, stage: won_stage,
+                                  originating_conversation: ig_conv, amount_minor: 200_000, currency: 'KZT',
+                                  created_at: 2.days.ago, closed_at: 1.day.ago)
+
+    foreign_account = create(:account)
+    foreign_conv = create(:conversation, account: foreign_account, inbox: create(:inbox, account: foreign_account))
+    corrupted.update_columns(originating_conversation_id: foreign_conv.id) # rubocop:disable Rails/SkipsModelValidations
+
+    get legacy_path, headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'by_inbox')).to contain_exactly(
+      include('inbox_id' => wa_inbox.id, 'inbox_name' => 'WhatsApp Sales',
+              'created_deals_count' => 2, 'won_deals_count' => 1, 'won_amount_minor' => 450_000, 'currency' => 'KZT')
+    )
+  end
+
+  it 'filters funnels summary by inbox_id and returns empty counts for foreign or unmatched inboxes' do
+    pipeline = create(:crm_pipeline, account: account, name: 'Sales', code: 'sales_flt', default: true)
+    won_stage = create(:crm_stage, account: account, pipeline: pipeline, outcome: 'won', position: 1)
+    wa_inbox = create(:inbox, account: account, name: 'WhatsApp Sales')
+    ig_inbox = create(:inbox, account: account, name: 'Instagram Direct')
+    wa_conv = create(:conversation, account: account, inbox: wa_inbox)
+    create(:crm_deal, account: account, pipeline: pipeline, stage: won_stage,
+                      originating_conversation: wa_conv, amount_minor: 450_000, currency: 'KZT',
+                      created_at: 2.days.ago, closed_at: 1.day.ago)
+    foreign_inbox = create(:inbox, account: create(:account))
+
+    get legacy_path, params: { inbox_id: wa_inbox.id }, headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'summary')).to include(
+      'created_deals_count' => 1, 'won_deals_count' => 1, 'won_amount_minor' => 450_000
+    )
+
+    get legacy_path, params: { inbox_id: ig_inbox.id }, headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'summary', 'created_deals_count')).to eq(0)
+
+    get legacy_path, params: { inbox_id: foreign_inbox.id }, headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'summary', 'created_deals_count')).to eq(0)
+  end
+
+  it 'never serializes foreign tenant pipeline or stage names when stored deal FKs are inconsistent' do
+    local_pipeline = create(:crm_pipeline, account: account, name: 'Local Pipeline', code: 'local_p', default: true)
+    local_stage = create(:crm_stage, account: account, pipeline: local_pipeline, name: 'Local Open', code: 'l_open', outcome: 'open', position: 1)
+    corrupted_deal = create(:crm_deal, account: account, pipeline: local_pipeline, stage: local_stage, amount_minor: 500_000, currency: 'KZT')
+
+    other_account = create(:account)
+    foreign_pipeline = create(:crm_pipeline, account: other_account, name: 'Foreign Leaked Pipeline', code: 'f_pipe', default: true)
+    foreign_stage = create(:crm_stage, account: other_account, pipeline: foreign_pipeline,
+                                       name: 'Foreign Leaked Stage', code: 'f_stage', outcome: 'open', position: 1)
+    corrupted_deal.update_columns(pipeline_id: foreign_pipeline.id, stage_id: foreign_stage.id) # rubocop:disable Rails/SkipsModelValidations
+
+    get legacy_path, headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    expect(response.body).not_to include('Foreign Leaked Pipeline', 'Foreign Leaked Stage')
+    expect(response.parsed_body.dig('payload', 'pipeline_discipline')).to be_empty
+    expect(response.parsed_body.dig('payload', 'summary', 'deals_without_next_action_count')).to eq(0)
+  end
+
+  it 'filters deals index accurately by owner_id=none and next_action=no_action' do
+    pipeline = create(:crm_pipeline, account: account, name: 'Main', code: 'main_f', default: true)
+    open_stage = create(:crm_stage, account: account, pipeline: pipeline, outcome: 'open', position: 1)
+    owner = create(:user, account: account, role: :agent)
+    unassigned_no_action = create(:crm_deal, account: account, pipeline: pipeline, stage: open_stage, owner: nil, title: 'Unassigned Stuck')
+    create(:crm_deal, account: account, pipeline: pipeline, stage: open_stage, owner: owner, title: 'Owned Stuck')
+    create(:crm_deal, account: account, pipeline: pipeline, stage: open_stage, owner: nil,
+                      waiting_until: 2.days.from_now, waiting_started_at: Time.current,
+                      waiting_reason: 'Callback scheduled', title: 'Unassigned Waiting')
+
+    get "/api/v1/accounts/#{account.id}/crm/deals",
+        params: { pipeline_id: pipeline.id, stage_id: open_stage.id, owner_id: 'none', next_action: 'no_action' },
+        headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch('payload').map { |d| d['id'] }).to eq([unassigned_no_action.id])
+  end
+
+  it 'isolates funnels diagnostics (closing_reasons, summary, stage_conversion_and_time) by both pipeline_id and inbox_id' do
+    pipe_a = create(:crm_pipeline, account: account, name: 'Clinic Sales', code: 'pipe_a', default: true)
+    pipe_b = create(:crm_pipeline, account: account, name: 'VIP Upsell', code: 'pipe_b', default: false)
+    lost_a = create(:crm_stage, account: account, pipeline: pipe_a, name: 'Lost A', code: 'lost_a', outcome: 'lost', position: 1)
+    lost_b = create(:crm_stage, account: account, pipeline: pipe_b, name: 'Lost B', code: 'lost_b', outcome: 'lost', position: 1)
+    wa_inbox = create(:inbox, account: account, name: 'WhatsApp A')
+    ig_inbox = create(:inbox, account: account, name: 'Instagram B')
+    wa_conv = create(:conversation, account: account, inbox: wa_inbox)
+    ig_conv = create(:conversation, account: account, inbox: ig_inbox)
+
+    create(:crm_deal, account: account, pipeline: pipe_a, stage: lost_a, originating_conversation: wa_conv,
+                      amount_minor: 1_500_000, currency: 'KZT', closing_reasons: ['Дорого'],
+                      created_at: 2.days.ago, closed_at: 1.day.ago)
+    create(:crm_deal, account: account, pipeline: pipe_a, stage: lost_a, originating_conversation: ig_conv,
+                      amount_minor: 2_000_000, currency: 'KZT', closing_reasons: ['Ушёл к конкуренту'],
+                      created_at: 2.days.ago, closed_at: 1.day.ago)
+    create(:crm_deal, account: account, pipeline: pipe_b, stage: lost_b, originating_conversation: wa_conv,
+                      amount_minor: 5_000_000, currency: 'KZT', closing_reasons: ['Передумал VIP'],
+                      created_at: 2.days.ago, closed_at: 1.day.ago)
+
+    get legacy_path, params: { pipeline_id: pipe_a.id, inbox_id: wa_inbox.id }, headers: headers, as: :json
+
+    expect(response).to have_http_status(:ok)
+    diag = response.parsed_body.dig('payload', 'diagnostics')
+    expect(diag['summary']).to include('created_deals_count' => 1, 'lost_deals_count' => 1, 'lost_revenue_kzt' => 15_000)
+    expect(diag['closing_reasons']).to contain_exactly(
+      include('reason' => 'Дорого', 'deals_count' => 1, 'lost_revenue_kzt' => 15_000)
+    )
+    stage_ids = diag['stage_conversion_and_time'].map { |r| r['stage_id'] }
+    expect(stage_ids).to contain_exactly(lost_a.id)
+
+    foreign_inbox = create(:inbox, account: create(:account))
+    get legacy_path, params: { pipeline_id: pipe_a.id, inbox_id: foreign_inbox.id }, headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'diagnostics', 'summary', 'created_deals_count')).to eq(0)
+    expect(response.parsed_body.dig('payload', 'diagnostics', 'closing_reasons')).to be_empty
+  end
 end

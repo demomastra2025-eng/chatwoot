@@ -176,12 +176,18 @@ const thresholdSeconds = computed(() =>
   Number(teamData.value?.summary?.call_duration_threshold_seconds || 30)
 );
 
+const slaPercent = computed(
+  () =>
+    activeAgentRow.value?.detail?.sla?.compliance_percent ??
+    activeAgentRow.value?.sla_compliance_percent ??
+    null
+);
+
 const statItems = computed(() => {
   const row = activeAgentRow.value || {};
-  const hasSla =
-    row.sla_compliance_percent !== null &&
-    row.sla_compliance_percent !== undefined;
-  const overdue = Number(row.overdue_count || 0);
+  const overdue = Number(
+    row.detail?.sla?.overdue_count ?? row.overdue_count ?? 0
+  );
   const talkSecs = Number(row.talk_time_seconds || 0);
   const answeredCalls = Number(row.answered_calls_count || 0);
   const targetCalls = Number(row.calls_over_threshold_count || 0);
@@ -189,17 +195,18 @@ const statItems = computed(() => {
   const revKzt = Number(row.revenue_kzt || 0);
   const kaspiKzt = Number(row.kaspi_paid_kzt || 0);
 
-  const items = [
-    {
+  const items = [];
+  if (slaPercent.value !== null) {
+    items.push({
       key: 'sla',
       label: t('REPORTS_V2.TEAM.STATS.SLA_COMPLIANCE'),
-      value: hasSla
-        ? formatPercent(row.sla_compliance_percent, localeCode.value)
-        : '—',
+      value: formatPercent(slaPercent.value, localeCode.value),
       note: t('REPORTS_V2.TEAM.SHOW.ROWS.SLA_RESULT', {
         overdue: formatNumber(overdue, localeCode.value),
       }),
-    },
+    });
+  }
+  items.push(
     {
       key: 'talk_time',
       label: t('REPORTS_V2.TEAM.STATS.TALK_TIME'),
@@ -217,8 +224,8 @@ const statItems = computed(() => {
       note: t('REPORTS_V2.TEAM.STATS.CALLS_TOTAL_NOTE', {
         total: formatNumber(totalCalls, localeCode.value),
       }),
-    },
-  ];
+    }
+  );
 
   if (hasScheduling.value || hasCrmDeals.value || revKzt > 0) {
     items.push({
@@ -229,7 +236,7 @@ const statItems = computed(() => {
         amount: formatCurrencyKzt(kaspiKzt, localeCode.value),
       }),
     });
-  } else {
+  } else if (slaPercent.value !== null) {
     items.push({
       key: 'overdue',
       label: t('REPORTS_V2.TEAM.STATS.OVERDUE'),
@@ -309,7 +316,6 @@ const detailRows = computed(() => {
   const crm = detail.crm || {};
   const payments = detail.payments || {};
 
-  const slaPct = sla.compliance_percent ?? row.sla_compliance_percent ?? null;
   const overdue = Number(sla.overdue_count ?? row.overdue_count ?? 0);
 
   const callsTotal = Number(calls.total_count ?? row.calls_total_count ?? 0);
@@ -318,49 +324,47 @@ const detailRows = computed(() => {
   );
   const callsRate = safePercent(callsOver, callsTotal);
 
-  const list = [
-    {
+  const list = [];
+  if (slaPercent.value !== null) {
+    list.push({
       id: 'sla',
       category: t('REPORTS_V2.TEAM.SHOW.ROWS.SLA'),
       result: t('REPORTS_V2.TEAM.SHOW.ROWS.SLA_RESULT', {
         overdue: formatNumber(overdue, localeCode.value),
       }),
-      hasMeter: slaPct !== null && slaPct !== undefined,
-      ratePercent: Number(slaPct || 0),
-      rate:
-        slaPct !== null && slaPct !== undefined
-          ? formatPercent(slaPct, localeCode.value)
-          : '—',
+      hasMeter: true,
+      ratePercent: Number(slaPercent.value),
+      rate: formatPercent(slaPercent.value, localeCode.value),
       statusTone: overdue > 0 ? 'bad' : 'good',
       status:
         overdue > 0
           ? t('REPORTS_V2.TEAM.SHOW.ROWS.STATUS_WARN')
           : t('REPORTS_V2.TEAM.SHOW.ROWS.STATUS_GOOD'),
-    },
-    {
-      id: 'calls',
-      category: t('REPORTS_V2.TEAM.SHOW.ROWS.CALLS', {
-        seconds: thresholdSeconds.value,
-      }),
-      result: t('REPORTS_V2.TEAM.SHOW.ROWS.CALLS_RESULT', {
-        over: formatNumber(callsOver, localeCode.value),
-        total: formatNumber(callsTotal, localeCode.value),
-        inbound: formatNumber(
-          calls.inbound_over_threshold_count || 0,
-          localeCode.value
-        ),
-        outbound: formatNumber(
-          calls.outbound_over_threshold_count || 0,
-          localeCode.value
-        ),
-      }),
-      hasMeter: callsTotal > 0,
-      ratePercent: callsRate,
-      rate: callsTotal > 0 ? formatPercent(callsRate, localeCode.value) : '—',
-      statusTone: 'good',
-      status: t('REPORTS_V2.TEAM.SHOW.ROWS.STATUS_GOOD'),
-    },
-  ];
+    });
+  }
+  list.push({
+    id: 'calls',
+    category: t('REPORTS_V2.TEAM.SHOW.ROWS.CALLS', {
+      seconds: thresholdSeconds.value,
+    }),
+    result: t('REPORTS_V2.TEAM.SHOW.ROWS.CALLS_RESULT', {
+      over: formatNumber(callsOver, localeCode.value),
+      total: formatNumber(callsTotal, localeCode.value),
+      inbound: formatNumber(
+        calls.inbound_over_threshold_count || 0,
+        localeCode.value
+      ),
+      outbound: formatNumber(
+        calls.outbound_over_threshold_count || 0,
+        localeCode.value
+      ),
+    }),
+    hasMeter: callsTotal > 0,
+    ratePercent: callsRate,
+    rate: callsTotal > 0 ? formatPercent(callsRate, localeCode.value) : '—',
+    statusTone: 'good',
+    status: t('REPORTS_V2.TEAM.SHOW.ROWS.STATUS_GOOD'),
+  });
 
   const bookings = Number(clinic.bookings_count ?? row.bookings_count ?? 0);
   const visits = Number(clinic.visits_count ?? row.visits_count ?? 0);

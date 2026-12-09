@@ -30,7 +30,7 @@ class Api::V1::Accounts::Captain::AiAgentProfilesController < Api::V1::Accounts:
     active = params[:active]
     return render json: { error: 'active_required' }, status: :unprocessable_entity unless [true, false].include?(active)
 
-    render json: summary.set_active!(active)
+    render json: summary.set_active!(active, actor_user_id: Current.user.id)
   end
 
   private

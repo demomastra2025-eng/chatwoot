@@ -412,6 +412,272 @@ RSpec.describe Reports::CallsQuery do
     expect(report.dig(:coverage, :sampled_calls)).to eq(1)
   end
 
+  it 'isolates summary, daily, rows, coverage, and diagnostics by inbox_id and exposes conversation_display_id' do
+    inbox_a = create(:inbox, account: account, name: 'SIP Clinic A')
+    inbox_b = create(:inbox, account: account, name: 'SIP Clinic B')
+    conv_a = create(:conversation, account: account, inbox: inbox_a)
+    conv_b = create(:conversation, account: account, inbox: inbox_b)
+    started_at = Time.iso8601('2026-03-29T10:00:00Z')
+
+    create_call(account: account, inbox: inbox_a, conversation: conv_a, started_at: started_at,
+                direction: 'inbound', status: 'completed', answered_at: started_at + 5.seconds,
+                ended_at: started_at + 45.seconds, duration_seconds: 40)
+    create_call(account: account, inbox: inbox_b, conversation: conv_b, started_at: started_at + 10.minutes,
+                direction: 'inbound', status: 'no_answer', answered_at: nil)
+
+    params_base = { from_date: '2026-03-29', to_date: '2026-03-29' }
+    report_a = described_class.new(account: account, params: params_base.merge(inbox_id: inbox_a.id)).perform
+    report_b = described_class.new(account: account, params: params_base.merge(inbox_id: inbox_b.id)).perform
+    foreign_inbox = create(:inbox, account: create(:account))
+    report_foreign = described_class.new(account: account, params: params_base.merge(inbox_id: foreign_inbox.id)).perform
+
+    expect(report_a[:summary]).to include(logical_call_count: 1, answered_count: 1, unanswered_count: 0)
+    expect(report_a[:rows].first).to include(inbox_id: inbox_a.id, conversation_id: conv_a.id, conversation_display_id: conv_a.display_id)
+    expect(report_a.dig(:diagnostics, :summary)).to include(logical_call_count: 1, missed_calls_count: 0)
+    expect(report_b.dig(:diagnostics, :summary)).to include(logical_call_count: 1, missed_calls_count: 1)
+    expect(report_foreign[:summary]).to include(logical_call_count: 0)
+    expect(report_foreign.dig(:diagnostics, :summary, :logical_call_count)).to eq(0)
+  end
+
+  it 'computes calls_over_threshold_count across the full period even when call_log is capped and ignores unanswered calls' do
+    base_time = Time.iso8601('2026-03-29T10:00:00Z')
+    4.times do |i|
+      create_call(
+        account: account,
+        started_at: base_time + (i * 5).minutes,
+        direction: 'inbound',
+        status: 'completed',
+        answered_at: base_time + (i * 5).minutes + 2.seconds,
+        ended_at: base_time + (i * 5).minutes + 47.seconds,
+        duration_seconds: 45
+      )
+    end
+    # Unanswered call with long ring duration must NOT be counted as target call
+    create_call(
+      account: account,
+      started_at: base_time + 30.minutes,
+      direction: 'inbound',
+      status: 'no_answer',
+      answered_at: nil,
+      ended_at: base_time + 31.minutes,
+      duration_seconds: 60
+    )
+    stub_const('Reports::EndToEnd::CallsDiagnosticsQuery::MAX_CALL_ROWS', 2)
+
+    report = described_class.new(
+      account: account,
+      params: { from_date: '2026-03-29', to_date: '2026-03-29' }
+    ).perform
+
+    expect(report.dig(:summary, :logical_call_count)).to eq(5)
+    expect(report.dig(:summary, :answered_count)).to eq(4)
+    expect(report.dig(:summary, :calls_over_threshold_count)).to eq(4)
+    expect(report.dig(:diagnostics, :summary, :calls_over_threshold_count)).to eq(4)
+    expect(report.dig(:diagnostics, :call_log).size).to eq(2)
+  end
+
+  it 'QA R3 #11: loads period calls before 24h callback lookahead so next-day calls never evict period totals' do
+    base_time = Time.find_zone('Asia/Almaty').local(2026, 3, 29, 10, 0, 0)
+    next_day = Time.find_zone('Asia/Almaty').local(2026, 3, 30, 9, 0, 0)
+
+    create_call(
+      account: account, started_at: base_time, direction: 'inbound',
+      status: 'completed', answered_at: base_time + 2.seconds,
+      ended_at: base_time + 50.seconds, duration_seconds: 48
+    )
+    create_call(
+      account: account, started_at: base_time + 10.minutes, direction: 'inbound',
+      status: 'no_answer', answered_at: nil, ended_at: base_time + 10.minutes + 20.seconds,
+      duration_seconds: 20, from_number: '+77015550101'
+    )
+    5.times do |i|
+      create_call(
+        account: account, started_at: next_day + (i * 5).minutes, direction: 'outbound',
+        status: 'completed', answered_at: next_day + (i * 5).minutes + 2.seconds,
+        ended_at: next_day + (i * 5).minutes + 40.seconds, duration_seconds: 38,
+        to_number: '+77015550101'
+      )
+    end
+
+    stub_const('Reports::EndToEnd::CallsDiagnosticsQuery::MAX_LOGICAL_CALLS', 3)
+
+    report = described_class.new(
+      account: account,
+      params: { from_date: '2026-03-29', to_date: '2026-03-29' }
+    ).perform
+
+    expect(report.dig(:summary, :logical_call_count)).to eq(2)
+    expect(report.dig(:summary, :calls_over_threshold_count)).to eq(1)
+    expect(report.dig(:diagnostics, :summary, :logical_call_count)).to eq(2)
+    expect(report.dig(:diagnostics, :summary, :calls_over_threshold_count)).to eq(1)
+    expect(report.dig(:diagnostics, :summary, :callback_within_24h_count)).to eq(1)
+    expect(report.dig(:diagnostics, :truncated)).to be(false)
+  end
+
+  it 'QA R5 #5: includes late-ingested calls by started_at and falls back to created_at only when started_at is nil' do
+    utc_account = create(:account, reporting_timezone: 'UTC')
+    call_start = Time.iso8601('2026-03-29T10:00:00Z')
+    ingested_at = Time.iso8601('2026-03-31T10:00:00Z')
+
+    create_call(
+      account: utc_account, started_at: call_start, created_at: ingested_at, updated_at: ingested_at,
+      direction: 'inbound', status: 'completed', answered_at: call_start + 2.seconds,
+      ended_at: call_start + 32.seconds, duration_seconds: 30
+    )
+    create_call(
+      account: utc_account, started_at: nil, created_at: Time.iso8601('2026-03-29T11:00:00Z'),
+      updated_at: Time.iso8601('2026-03-29T11:00:00Z'),
+      direction: 'inbound', status: 'completed', answered_at: Time.iso8601('2026-03-29T11:00:02Z'),
+      ended_at: Time.iso8601('2026-03-29T11:00:32Z'), duration_seconds: 30
+    )
+
+    report = described_class.new(
+      account: utc_account,
+      params: { from_date: '2026-03-29', to_date: '2026-03-29' }
+    ).perform
+
+    expect(report.dig(:summary, :logical_call_count)).to eq(2)
+    expect(report.dig(:summary, :calls_over_threshold_count)).to eq(2)
+    expect(report.dig(:diagnostics, :summary, :logical_call_count)).to eq(2)
+    expect(report.dig(:diagnostics, :summary, :calls_over_threshold_count)).to eq(2)
+  end
+
+  it 'QA R6 #3: links late-ingested first leg across midnight so call lands on 29.03 and not 30.03' do
+    utc_account = create(:account, reporting_timezone: 'UTC')
+    utc_inbox = create(:inbox, account: utc_account, name: 'SIP Midnight')
+    first_leg_start = Time.iso8601('2026-03-29T23:55:00Z')
+    late_ingest = Time.iso8601('2026-04-03T10:00:00Z')
+    answered_start = Time.iso8601('2026-03-30T00:05:00Z')
+
+    create_call(
+      account: utc_account, inbox: utc_inbox, provider: 'asterisk', external_call_ref: 'midnight-leg-1',
+      direction: 'inbound', status: 'missed', started_at: first_leg_start,
+      answered_at: nil, ended_at: first_leg_start + 15.seconds, duration_seconds: 0,
+      created_at: late_ingest, updated_at: late_ingest,
+      metadata: { 'metadata' => { 'logical_call_key' => 'provider-midnight-key-1' } }
+    )
+    create_call(
+      account: utc_account, inbox: utc_inbox, provider: 'asterisk', external_call_ref: 'midnight-leg-2',
+      direction: 'inbound', status: 'completed', started_at: answered_start,
+      answered_at: answered_start + 2.seconds, ended_at: answered_start + 32.seconds, duration_seconds: 30,
+      created_at: answered_start, updated_at: answered_start + 32.seconds,
+      metadata: { 'metadata' => { 'logical_call_key' => 'provider-midnight-key-1' } }
+    )
+
+    day29 = described_class.new(account: utc_account, params: { from_date: '2026-03-29', to_date: '2026-03-29' }).perform
+    day30 = described_class.new(account: utc_account, params: { from_date: '2026-03-30', to_date: '2026-03-30' }).perform
+
+    expect(day29.dig(:summary, :logical_call_count)).to eq(1)
+    expect(day29.dig(:summary, :calls_over_threshold_count)).to eq(1)
+    expect(day29.dig(:diagnostics, :summary, :calls_over_threshold_count)).to eq(1)
+    expect(day30.dig(:summary, :logical_call_count)).to eq(0)
+    expect(day30.dig(:summary, :calls_over_threshold_count)).to eq(0)
+    expect(day30.dig(:diagnostics, :summary, :calls_over_threshold_count)).to eq(0)
+  end
+
+  it 'keeps parent-child call without shared provider key on 29.03 across single-day and multi-day totals' do
+    utc_account = create(:account, reporting_timezone: 'UTC')
+    utc_inbox = create(:inbox, account: utc_account, name: 'SIP UTC Parent Child')
+    parent_start = Time.iso8601('2026-03-29T23:55:00Z')
+    late_ingest = Time.iso8601('2026-04-03T10:00:00Z')
+    child_start = Time.iso8601('2026-03-30T00:05:00Z')
+
+    create_call(
+      account: utc_account, inbox: utc_inbox, provider: 'asterisk', external_call_ref: 'pc-parent-leg',
+      direction: 'inbound', status: 'missed', started_at: parent_start,
+      answered_at: nil, ended_at: parent_start + 15.seconds, duration_seconds: 0,
+      created_at: late_ingest, updated_at: late_ingest, metadata: {}
+    )
+    create_call(
+      account: utc_account, inbox: utc_inbox, provider: 'asterisk', external_call_ref: 'pc-child-leg',
+      direction: 'inbound', status: 'completed', started_at: child_start,
+      answered_at: child_start + 2.seconds, ended_at: child_start + 32.seconds, duration_seconds: 30,
+      created_at: child_start, updated_at: child_start + 32.seconds,
+      metadata: { 'metadata' => { 'logical_call_group_ref' => 'pc-parent-leg' } }
+    )
+
+    day29 = described_class.new(account: utc_account, params: { from_date: '2026-03-29', to_date: '2026-03-29' }).perform
+    day30 = described_class.new(account: utc_account, params: { from_date: '2026-03-30', to_date: '2026-03-30' }).perform
+    both = described_class.new(account: utc_account, params: { from_date: '2026-03-29', to_date: '2026-03-30' }).perform
+
+    expect([
+             day29.dig(:summary, :calls_over_threshold_count),
+             day29.dig(:diagnostics, :summary, :calls_over_threshold_count),
+             day29.dig(:diagnostics, :call_log, 0, :answered)
+           ]).to eq([1, 1, true])
+    expect([
+             day30.dig(:summary, :logical_call_count),
+             day30.dig(:summary, :calls_over_threshold_count),
+             day30.dig(:diagnostics, :summary, :calls_over_threshold_count)
+           ]).to eq([0, 0, 0])
+    expect([
+             both.dig(:summary, :calls_over_threshold_count),
+             both.dig(:diagnostics, :summary, :calls_over_threshold_count)
+           ]).to eq([1, 1])
+  end
+
+  it 'reuses the period groups in diagnostics when the report has more than 200 call keys' do
+    utc_account = create(:account, reporting_timezone: 'UTC')
+    utc_inbox = create(:inbox, account: utc_account, name: 'SIP M5 Perf')
+    old_base = Time.iso8601('2026-01-15T10:00:00Z')
+    day_base = Time.iso8601('2026-03-29T10:00:00Z')
+    older_rows = (1..500).map do |i|
+      ts = old_base + i.seconds
+      { account_id: utc_account.id, inbox_id: utc_inbox.id, provider: 'asterisk', direction: 'inbound',
+        external_call_ref: "m5-old-#{i}", status: 'completed', started_at: ts, answered_at: ts + 1.second,
+        ended_at: ts + 31.seconds, duration_seconds: 30, metadata: { 'metadata' => { 'logical_call_key' => "m5-old-k-#{i}" } },
+        created_at: ts, updated_at: ts }
+    end
+    day_rows = (1..450).map do |i|
+      ts = day_base + i.seconds
+      missed = (i % 10).zero?
+      { account_id: utc_account.id, inbox_id: utc_inbox.id, provider: 'asterisk', direction: 'inbound',
+        external_call_ref: "m5-day-#{i}", status: missed ? 'missed' : 'completed', started_at: ts,
+        answered_at: missed ? nil : ts + 1.second, ended_at: ts + 31.seconds, duration_seconds: missed ? 0 : 30,
+        metadata: { 'metadata' => { 'logical_call_key' => "m5-day-k-#{i}" } }, created_at: ts, updated_at: ts }
+    end
+    Telephony::CallSession.insert_all!(older_rows + day_rows) # rubocop:disable Rails/SkipsModelValidations
+
+    allow(Telephony::LogicalCallHistoryQuery).to receive(:new).and_call_original
+    report = described_class.new(
+      account: utc_account, params: { from_date: '2026-03-29', to_date: '2026-03-29', inbox_id: utc_inbox.id }
+    ).perform
+
+    expect(report.dig(:summary, :logical_call_count)).to eq(450)
+    expect(report.dig(:diagnostics, :summary, :logical_call_count)).to eq(450)
+    expect(Telephony::LogicalCallHistoryQuery).to have_received(:new).twice
+  end
+
+  it 'groups numeric logical_call_key and numeric logical_call_group_ref into 3 calls in Calls Report (QA R12 repro)' do
+    utc_account = create(:account, reporting_timezone: 'UTC')
+    utc_inbox = create(:inbox, account: utc_account, name: 'SIP R13 Numeric')
+    base = Time.iso8601('2026-03-29T10:00:00Z')
+    events = [
+      ['r13-num-k-1', { 'metadata' => { 'logical_call_key' => 31_057 }, 'last_payload' => { 'logical_call_key' => 31_057 } }],
+      ['r13-num-k-2', { 'metadata' => { 'logical_call_key' => 31_057 }, 'last_payload' => { 'logical_call_key' => 31_057 } }],
+      ['31059', { 'metadata' => {}, 'last_payload' => {} }],
+      ['r13-num-g-2', { 'metadata' => { 'logical_call_group_ref' => 31_059 }, 'last_payload' => { 'logical_call_group_ref' => 31_059 } }],
+      ['r13-str-k-1', { 'metadata' => { 'logical_call_key' => '31058' }, 'last_payload' => { 'logical_call_key' => '31058' } }],
+      ['r13-str-k-2', { 'metadata' => { 'logical_call_key' => '31058' }, 'last_payload' => { 'logical_call_key' => '31058' } }]
+    ]
+    events.each_with_index do |(ref, meta), idx|
+      ts = base + idx.minutes
+      create_call(account: utc_account, inbox: utc_inbox, provider: 'asterisk', external_call_ref: ref,
+                  direction: 'inbound', status: 'completed', started_at: ts, answered_at: ts + 2.seconds,
+                  ended_at: ts + 32.seconds, duration_seconds: 30, created_at: ts, updated_at: ts, metadata: meta)
+    end
+
+    report = described_class.new(
+      account: utc_account,
+      params: { from_date: '2026-03-29', to_date: '2026-03-29', inbox_id: utc_inbox.id.to_s }
+    ).perform
+
+    expect(report.dig(:summary, :logical_call_count)).to eq(3)
+    expect(report.dig(:diagnostics, :summary, :logical_call_count)).to eq(3)
+    expect(report[:rows].size).to eq(3)
+    expect(report.dig(:diagnostics, :call_log).size).to eq(3)
+  end
+
   describe 'Case #977 late ring-group leg grouping in LogicalCallHistoryQuery and CallsQuery' do
     let(:inbox) { create(:inbox, account: account) }
     let(:conversation) { create(:conversation, account: account, inbox: inbox) }

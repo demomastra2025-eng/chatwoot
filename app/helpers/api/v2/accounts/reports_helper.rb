@@ -4,17 +4,6 @@ module Api::V2::Accounts::ReportsHelper
     call_duration_threshold_seconds section csv
   ].freeze
 
-  def render_end_to_end_report(force_csv: false)
-    query = Reports::EndToEndQuery.new(account: Current.account, params: end_to_end_report_params)
-    return send_end_to_end_csv(query) if end_to_end_csv_request?(force_csv)
-
-    render json: query.perform
-  rescue Reports::AiAgentsQuery::InvalidAssistantFilter => e
-    render json: { code: 'INVALID_REPORT_AGENT', error: e.message }, status: :unprocessable_content
-  rescue ArgumentError => e
-    render json: { code: 'INVALID_REPORT_RANGE', error: e.message }, status: :unprocessable_content
-  end
-
   def generate_agents_report
     reports = V2::Reports::AgentSummaryBuilder.new(
       account: Current.account,

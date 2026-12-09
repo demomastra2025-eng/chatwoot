@@ -11,8 +11,7 @@ class Reports::EndToEnd::ClinicBreakdownQuery
   def perform
     return empty_result if @range.inbox_filter_unmatched?
 
-    appts = fetch_period_appointments
-    kaspis = fetch_appointment_kaspis(appts)
+    appts, kaspis = period_appointments
     kaspis_by_appt = kaspis.group_by { |pay| pay[:appointment_id] }
     {
       attendance: build_attendance(appts, kaspis),
@@ -24,7 +23,18 @@ class Reports::EndToEnd::ClinicBreakdownQuery
     }
   end
 
+  def attendance
+    build_attendance(*period_appointments)
+  end
+
   private
+
+  def period_appointments
+    return [[], []] if @range.inbox_filter_unmatched?
+
+    appts = fetch_period_appointments
+    [appts, fetch_appointment_kaspis(appts)]
+  end
 
   def fetch_period_appointments
     Reports::EndToEnd::RevenueLedger.fetch_appointments(

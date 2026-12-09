@@ -1,38 +1,14 @@
 import { API } from 'widget/helpers/axios';
+import { buildSearchParamsWithLocale } from '../helpers/urlParamsHelper';
 
-const BASE_SEARCH_PARAMS = ['website_token', 'clinic_preset'];
-const CONFIG_SEARCH_PARAMS = [...BASE_SEARCH_PARAMS, 'service_id'];
-
-const getSearch = (allowedParams = BASE_SEARCH_PARAMS) => {
-  const sourceParams = new URLSearchParams(window.location.search);
-  const cleanParams = new URLSearchParams();
-
-  allowedParams.forEach(key => {
-    const value = sourceParams.get(key);
-    if (value) {
-      cleanParams.set(key, value);
-    }
-  });
-
-  const locale =
-    sourceParams.get('locale') || window.WOOT_WIDGET?.$root?.$i18n?.locale;
-  if (locale) {
-    cleanParams.set('locale', locale);
-  }
-
-  const query = cleanParams.toString();
-  return query ? `?${query}` : '';
-};
+const getSearch = () => buildSearchParamsWithLocale(window.location.search);
 
 export default {
   getConfig() {
-    return API.get(`/api/v1/widget/booking${getSearch(CONFIG_SEARCH_PARAMS)}`);
+    return API.get(`/api/v1/widget/booking${getSearch()}`);
   },
-  getSlots(params = {}, config = {}) {
-    return API.get(`/api/v1/widget/booking/slots${getSearch()}`, {
-      ...config,
-      params,
-    });
+  getSlots(params = {}) {
+    return API.get(`/api/v1/widget/booking/slots${getSearch()}`, { params });
   },
   createBooking(payload = {}) {
     return API.post(`/api/v1/widget/booking${getSearch()}`, {

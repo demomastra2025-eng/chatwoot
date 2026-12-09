@@ -14,6 +14,8 @@ import ReportsAPI from 'dashboard/api/reports';
 
 import CrmPipelinesAPI from 'dashboard/api/crm/pipelines';
 import DsChartFrame from 'dashboard/components-next/ds/DsChartFrame.vue';
+import DsStatGroup from 'dashboard/components-next/ds/DsStatGroup.vue';
+import DsTable from 'dashboard/components-next/ds/DsTable.vue';
 import SelectMenu from 'dashboard/components-next/selectmenu/SelectMenu.vue';
 import ReportPeriodToolbar from './components/ReportPeriodToolbar.vue';
 import AgentReportsIndex from './AgentReportsIndex.vue';
@@ -337,6 +339,52 @@ describe('Screen 4 — Команда 2.0 (AgentReportsIndex & AgentReportsShow)
     expect(text).toContain('Выиграно 6 из 10');
     expect(wrapper.findAll('[role="meter"]').length).toBeGreaterThanOrEqual(4);
   });
+
+  it('hides team and agent SLA and overdue indicators when measurements are missing', async () => {
+    mockFeatures.list = [];
+    const payload = teamPayload();
+    const team = payload.data.team_end_to_end;
+    team.summary.sla_compliance_percent = null;
+    team.summary.overdue_count = 0;
+    team.agents.forEach(agent => {
+      agent.sla_compliance_percent = null;
+      agent.overdue_count = 0;
+      if (agent.detail) {
+        agent.detail.sla = { compliance_percent: null, overdue_count: 0 };
+      }
+    });
+    ReportsAPI.getEndToEnd.mockResolvedValue(payload);
+
+    const index = mountComponent(AgentReportsIndex);
+    const detail = mountComponent(AgentReportsShow);
+    await flushPromises();
+
+    [index, detail].forEach(wrapper => {
+      const statKeys = wrapper
+        .getComponent(DsStatGroup)
+        .props('items')
+        .map(({ key }) => key);
+      expect(statKeys).toContain('calls');
+      expect(statKeys).not.toContain('sla');
+      expect(statKeys).not.toContain('overdue');
+    });
+    const columns = index
+      .getComponent(DsTable)
+      .props('columns')
+      .map(({ key }) => key);
+    expect(columns).toContain('calls');
+    expect(columns).not.toContain('sla');
+    expect(columns).not.toContain('overdue');
+    expect(
+      detail
+        .getComponent(DsTable)
+        .props('rows')
+        .map(({ id }) => id)
+    ).not.toContain('sla');
+    index.unmount();
+    detail.unmount();
+  });
+
   it('maintains fixed 192px chart height and 360px table viewport across loading and error states (CLS = 0)', async () => {
     let resolvePending;
     ReportsAPI.getEndToEnd.mockImplementationOnce(

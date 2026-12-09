@@ -327,47 +327,50 @@ describe('CRM pipeline settings', () => {
     testState.router.replace.mockClear();
   });
 
-  it('opens bare CRM settings without treating pipeline hydration as an edit', async () => {
-    const originalRoute = testState.route;
-    const params = { accountId: '1' };
-    testState.route = reactive({ params, query: {} });
-    testState.pipelineList = reactive([]);
-    testState.loadPipelines.mockImplementationOnce(async () => {
-      testState.pipelineList.push({
-        ...pipeline,
-        stages: [...pipeline.stages],
+  it.each([{}, { pipelineId: '999999' }])(
+    'opens CRM settings with query %j without treating pipeline hydration as an edit',
+    async initialQuery => {
+      const originalRoute = testState.route;
+      const params = { accountId: '1' };
+      testState.route = reactive({ params, query: initialQuery });
+      testState.pipelineList = reactive([]);
+      testState.loadPipelines.mockImplementationOnce(async () => {
+        testState.pipelineList.push({
+          ...pipeline,
+          stages: [...pipeline.stages],
+        });
       });
-    });
-    testState.router.replace.mockImplementationOnce(async ({ query }) => {
-      // A newer store response supplies the terminal stage while navigation is pending.
-      testState.pipelineList[0].stages.push({
-        id: 14,
-        name: 'Won',
-        outcome: 'won',
-        pipelineId: 1,
+      testState.router.replace.mockImplementationOnce(async ({ query }) => {
+        // A newer store response supplies the terminal stage while navigation is pending.
+        testState.pipelineList[0].stages.push({
+          id: 14,
+          name: 'Won',
+          outcome: 'won',
+          pipelineId: 1,
+        });
+        await nextTick();
+        const navigate = await testState.routeUpdateGuard(
+          { params, query },
+          { params, query: testState.route.query }
+        );
+        if (navigate) testState.route.query = query;
       });
-      await nextTick();
-      const navigate = await testState.routeUpdateGuard(
-        { params, query },
-        { params, query: testState.route.query }
-      );
-      if (navigate) testState.route.query = query;
-    });
 
-    const wrapper = mountComponent();
-    try {
-      await flushPromises();
+      const wrapper = mountComponent();
+      try {
+        await flushPromises();
 
-      expect(testState.openUnsavedChangesDialog).not.toHaveBeenCalled();
-      expect(testState.route.query).toEqual({ pipelineId: '1' });
-      expect(
-        wrapper.get('[data-testid="save-settings-button"]').attributes()
-      ).toHaveProperty('disabled');
-    } finally {
-      wrapper.unmount();
-      testState.route = originalRoute;
+        expect(testState.openUnsavedChangesDialog).not.toHaveBeenCalled();
+        expect(testState.route.query).toEqual({ pipelineId: '1' });
+        expect(
+          wrapper.get('[data-testid="save-settings-button"]').attributes()
+        ).toHaveProperty('disabled');
+      } finally {
+        wrapper.unmount();
+        testState.route = originalRoute;
+      }
     }
-  });
+  );
 
   it('shows unsorted as the fixed first stage with its own switch', async () => {
     const wrapper = mountComponent();

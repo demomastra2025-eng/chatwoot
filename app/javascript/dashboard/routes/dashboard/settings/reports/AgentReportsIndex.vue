@@ -183,15 +183,9 @@ const showRevenue = computed(
 
 const statItems = computed(() => {
   const s = summary.value;
-  const slaVal =
-    s.sla_compliance_percent !== null && s.sla_compliance_percent !== undefined
-      ? formatPercent(s.sla_compliance_percent, localeCode.value)
-      : '—';
-  const slaDelta =
-    s.sla_compliance_percent !== null &&
-    s.sla_compliance_percent !== undefined &&
-    s.previous_sla_compliance_percent !== null &&
-    s.previous_sla_compliance_percent !== undefined
+  const items = [];
+  if (hasNumericField(s, 'sla_compliance_percent')) {
+    const slaDelta = hasNumericField(s, 'previous_sla_compliance_percent')
       ? formatDeltaBadge(
           s.sla_compliance_percent,
           s.previous_sla_compliance_percent,
@@ -199,36 +193,35 @@ const statItems = computed(() => {
           { isPercentPoint: true, localeCode: localeCode.value }
         )
       : null;
-  const slaNote = t('REPORTS_V2.TEAM.STATS.SLA_TARGET_NOTE', {
-    frt: Math.round(s.frt_minutes || 10),
-    nrt: Math.round(s.nrt_minutes || 15),
+    items.push(
+      {
+        key: 'sla',
+        label: t('REPORTS_V2.TEAM.STATS.SLA_COMPLIANCE'),
+        value: formatPercent(s.sla_compliance_percent, localeCode.value),
+        delta: slaDelta,
+        note: t('REPORTS_V2.TEAM.STATS.SLA_TARGET_NOTE', {
+          frt: Math.round(s.frt_minutes || 10),
+          nrt: Math.round(s.nrt_minutes || 15),
+        }),
+      },
+      {
+        key: 'overdue',
+        label: t('REPORTS_V2.TEAM.STATS.OVERDUE'),
+        value: formatNumber(s.overdue_count, localeCode.value),
+        note: t('REPORTS_V2.TEAM.STATS.OVERDUE_NOTE'),
+      }
+    );
+  }
+  items.push({
+    key: 'calls',
+    label: t('REPORTS_V2.TEAM.STATS.TARGET_CALLS', {
+      seconds: thresholdSeconds.value,
+    }),
+    value: formatNumber(s.calls_over_threshold_count, localeCode.value),
+    note: t('REPORTS_V2.TEAM.STATS.CALLS_TOTAL_NOTE', {
+      total: formatNumber(s.calls_total_count, localeCode.value),
+    }),
   });
-
-  const items = [
-    {
-      key: 'sla',
-      label: t('REPORTS_V2.TEAM.STATS.SLA_COMPLIANCE'),
-      value: slaVal,
-      delta: slaDelta,
-      note: slaNote,
-    },
-    {
-      key: 'overdue',
-      label: t('REPORTS_V2.TEAM.STATS.OVERDUE'),
-      value: formatNumber(s.overdue_count, localeCode.value),
-      note: t('REPORTS_V2.TEAM.STATS.OVERDUE_NOTE'),
-    },
-    {
-      key: 'calls',
-      label: t('REPORTS_V2.TEAM.STATS.TARGET_CALLS', {
-        seconds: thresholdSeconds.value,
-      }),
-      value: formatNumber(s.calls_over_threshold_count, localeCode.value),
-      note: t('REPORTS_V2.TEAM.STATS.CALLS_TOTAL_NOTE', {
-        total: formatNumber(s.calls_total_count, localeCode.value),
-      }),
-    },
-  ];
 
   if (hasCrmDeals.value) {
     items.push({
@@ -393,22 +386,28 @@ const formatChartValue = val =>
 const formatFunnelValue = val => formatNumber(val, localeCode.value);
 
 const tableColumns = computed(() => {
-  const cols = [
-    { key: 'agent', label: t('REPORTS_V2.TEAM.TABLE.AGENT') },
-    { key: 'sla', label: t('REPORTS_V2.TEAM.TABLE.SLA'), numeric: true },
-    {
-      key: 'overdue',
-      label: t('REPORTS_V2.TEAM.TABLE.OVERDUE'),
-      numeric: true,
-    },
-    {
-      key: 'calls',
-      label: t('REPORTS_V2.TEAM.TABLE.CALLS', {
-        seconds: thresholdSeconds.value,
-      }),
-      numeric: true,
-    },
-  ];
+  const cols = [{ key: 'agent', label: t('REPORTS_V2.TEAM.TABLE.AGENT') }];
+  if (
+    agentsRaw.value.some(agent =>
+      hasNumericField(agent, 'sla_compliance_percent')
+    )
+  ) {
+    cols.push(
+      { key: 'sla', label: t('REPORTS_V2.TEAM.TABLE.SLA'), numeric: true },
+      {
+        key: 'overdue',
+        label: t('REPORTS_V2.TEAM.TABLE.OVERDUE'),
+        numeric: true,
+      }
+    );
+  }
+  cols.push({
+    key: 'calls',
+    label: t('REPORTS_V2.TEAM.TABLE.CALLS', {
+      seconds: thresholdSeconds.value,
+    }),
+    numeric: true,
+  });
   if (hasScheduling.value) {
     cols.push({
       key: 'visits',
@@ -436,14 +435,8 @@ const tableColumns = computed(() => {
 const tableRows = computed(() => {
   const rows = agentsRaw.value.map(agent => {
     const agentId = agent.user_id ?? agent.id;
-    const slaPct =
-      agent.sla_compliance_percent !== null &&
-      agent.sla_compliance_percent !== undefined
-        ? toFiniteNumber(agent.sla_compliance_percent)
-        : 0;
-    const hasSla =
-      agent.sla_compliance_percent !== null &&
-      agent.sla_compliance_percent !== undefined;
+    const hasSla = hasNumericField(agent, 'sla_compliance_percent');
+    const slaPct = toFiniteNumber(agent.sla_compliance_percent);
     const overdueCount = toFiniteNumber(agent.overdue_count);
     const callsOverRaw = toFiniteNumber(agent.calls_over_threshold_count);
     const callsTotalRaw = toFiniteNumber(agent.calls_total_count);
@@ -913,14 +906,8 @@ onBeforeUnmount(() => {
           </template>
 
           <template #cell-overdue="{ row }">
-            <span
-              v-if="row.isUnassigned && row.overdueCount === 0"
-              class="text-n-slate-11"
-            >
-              {{ row.overdue }}
-            </span>
             <DsStatusDot
-              v-else
+              v-if="row.hasSla || row.overdueCount > 0"
               :status="row.overdueCount > 0 ? 'bad' : 'good'"
               :label="row.overdue"
             />

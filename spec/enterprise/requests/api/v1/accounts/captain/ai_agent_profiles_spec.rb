@@ -159,25 +159,28 @@ RSpec.describe 'Captain AI agent profile API', type: :request do
       expect(other.reload.active?).to be(true)
     end
 
-    it 'transfers pending conversations on disable and returns transition metadata with backwards-compatible summary fields' do
+    it 'disables routing, queues a handoff, and reports it as queued' do
       inbox = create(:inbox, account: account)
       create(:captain_inbox, inbox: inbox, ai_enabled: true)
       pending_conv = create(:conversation, account: account, inbox: inbox, status: :pending)
       open_conv = create(:conversation, account: account, inbox: inbox).tap { |conv| conv.update!(status: :open) }
 
-      post "#{url}/toggle", params: { active: false }, headers: admin_headers, as: :json
+      expect do
+        post "#{url}/toggle", params: { active: false }, headers: admin_headers, as: :json
+      end.to have_enqueued_job(Captain::WorkspaceHandoffPendingJob).with(account.id, admin.id)
 
       expect(response).to have_http_status(:ok)
       body = response.parsed_body
-      expect([pending_conv.reload.status, open_conv.reload.status]).to eq(%w[open open])
+      expect([pending_conv.reload.status, open_conv.reload.status]).to eq(%w[pending open])
       expect(body).to include('active' => false, 'routing_ai_enabled' => false, 'agents_count' => 2, 'reply_time_mode' => 'always')
       expect(body['transition']).to include(
         'action' => 'disabled',
-        'transferred_conversations_count' => 1,
+        'transferred_conversations_count' => nil,
         'active_channels_count' => 1,
         'reply_time_mode' => 'always'
       )
       expect(body['transition']['steps'].pluck('key')).to eq(%w[stop_agent transfer_conversations handoff_channels agent_disabled])
+      expect(body['transition']['steps']).to include('key' => 'transfer_conversations', 'status' => 'queued')
     end
 
     it 'leaves open conversations untouched on enable and returns enable transition steps' do
@@ -188,7 +191,9 @@ RSpec.describe 'Captain AI agent profile API', type: :request do
       create(:captain_inbox, inbox: inbox, ai_enabled: true)
       open_conv = create(:conversation, account: account, inbox: inbox).tap { |conv| conv.update!(status: :open) }
 
-      post "#{url}/toggle", params: { active: true }, headers: admin_headers, as: :json
+      expect do
+        post "#{url}/toggle", params: { active: true }, headers: admin_headers, as: :json
+      end.not_to have_enqueued_job(Captain::WorkspaceHandoffPendingJob)
 
       expect(response).to have_http_status(:ok)
       re_enabled = response.parsed_body

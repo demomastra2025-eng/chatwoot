@@ -100,5 +100,38 @@ RSpec.describe 'End-to-end reports v2 API', type: :request do
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to include('code' => 'INVALID_REPORT_RANGE')
     end
+
+    { 'end_to_end' => :with_sales_comparison, 'end_to_end_csv' => :to_csv }.each do |action, query_method|
+      it "returns 503 JSON when #{action} times out" do
+        query = instance_double(Reports::EndToEndQuery)
+        allow(Reports::EndToEndQuery).to receive(:new).and_return(query)
+        allow(query).to receive(query_method).and_raise(ActiveRecord::QueryCanceled)
+
+        get "/api/v2/accounts/#{account.id}/reports/#{action}", headers: admin_headers
+
+        expect(response).to have_http_status(:service_unavailable)
+        expect(response.media_type).to eq('application/json')
+        expect(response.parsed_body).to include('error' => 'report_timeout', 'message' => a_string_matching(/shorter date range/))
+      end
+    end
+
+    it 'returns the prior sales metrics with the current report while keeping the channel filter' do
+      inbox = create(:inbox, account: account)
+      other_inbox = create(:inbox, account: account)
+      [inbox, other_inbox].each do |channel|
+        conversation = create(:conversation, account: account, inbox: channel)
+        create(:message, account: account, inbox: channel, conversation: conversation, sender: conversation.contact,
+                         message_type: :incoming, created_at: Time.utc(2026, 10, 5, 8))
+      end
+
+      get endpoint, params: { from_date: '2026-10-10', to_date: '2026-10-15', inbox_id: inbox.id,
+                              previous_from_date: '2026-10-04', previous_to_date: '2026-10-09' }, headers: admin_headers, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig('summary', 'leads_count')).to eq(0)
+      previous = response.parsed_body.fetch('comparison')
+      expect(previous.fetch('summary')).to include('leads_count' => 1)
+      expect(previous.dig('clinic_breakdown', 'attendance')).to include('total_appointments' => 0, 'completed_count' => 0, 'revenue_kzt' => 0)
+    end
   end
 end

@@ -3714,6 +3714,7 @@
         "STEPS": {
           "STOP_AGENT": "Остановка ИИ-агента",
           "TRANSFER_CONVERSATIONS": "Перевод активных диалогов из ИИ в Открыто",
+          "TRANSFER_QUEUED": "Диалоги в очереди на передачу",
           "TRANSFER_ZERO": "Активных диалогов в статусе ИИ нет",
           "TRANSFER_ONE": "Переведён {count} диалог",
           "TRANSFER_FEW": "Переведено {count} диалога",

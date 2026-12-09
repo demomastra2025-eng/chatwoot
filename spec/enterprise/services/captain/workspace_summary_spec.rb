@@ -138,64 +138,23 @@ RSpec.describe Captain::WorkspaceSummary do
       expect(account.reload.captain_ai_enabled?).to be(false)
     end
 
-    it 'transfers only pending conversations of the account to open on disable and reports real transition data' do
+    it 'persists AI off and queues the pending conversation handoff' do
       booking_agent
-      text_inbox = create(:inbox, account: account)
-      create(:captain_inbox, inbox: text_inbox, ai_enabled: true)
-      disabled_text_inbox = create(:inbox, account: account)
-      create(:captain_inbox, inbox: disabled_text_inbox, ai_enabled: false)
-      voice_inbox = create(:channel_voice, :sipuni, account: account).inbox
-      create(:captain_inbox, inbox: voice_inbox, captain_assistant: booking_agent)
-
-      pending_one = create(:conversation, account: account, inbox: text_inbox, status: :pending)
-      pending_two = create(:conversation, account: account, inbox: text_inbox, status: :pending)
-      open_conv = create(:conversation, account: account, inbox: text_inbox).tap { |conv| conv.update!(status: :open) }
-      resolved_conv = create(:conversation, account: account, inbox: text_inbox).tap { |conv| conv.update!(status: :resolved) }
-      snoozed_conv = create(:conversation, account: account, inbox: text_inbox).tap { |conv| conv.update!(status: :snoozed) }
-      other_pending = create(:conversation, status: :pending)
-
-      result = described_class.new(account).set_active!(false)
-
-      statuses = [pending_one, pending_two, open_conv, resolved_conv, snoozed_conv, other_pending].map { |conv| conv.reload.status }
-      expect(statuses).to eq(%w[open open open resolved snoozed pending])
-      expect(result).to include(
-        active: false,
-        routing_ai_enabled: false,
-        reply_time_mode: 'always',
-        agents_count: 1,
-        accuracy: 0,
-        evaluated: 0,
-        counters: { success: 0, booking: 0, takeover: 0 }
-      )
-      expect(result[:transition]).to eq(
-        action: 'disabled',
-        transferred_conversations_count: 2,
-        active_channels_count: 2,
-        reply_time_mode: 'always',
-        steps: [
-          { key: 'stop_agent', status: 'completed' },
-          { key: 'transfer_conversations', status: 'completed', count: 2 },
-          { key: 'handoff_channels', status: 'completed', count: 2 },
-          { key: 'agent_disabled', status: 'completed' }
-        ]
-      )
-    end
-
-    it 'is idempotent on repeat disable and reports zero transferred conversations' do
-      booking_agent
+      actor = create(:user, account: account, role: :administrator)
       inbox = create(:inbox, account: account)
       create(:captain_inbox, inbox: inbox, ai_enabled: true)
-      pending_conv = create(:conversation, account: account, inbox: inbox, status: :pending)
+      pending = create(:conversation, account: account, inbox: inbox, status: :pending)
 
-      first = described_class.new(account).set_active!(false)
-      expect(first[:transition][:transferred_conversations_count]).to eq(1)
-      expect(pending_conv.reload.status).to eq('open')
+      result = nil
+      expect do
+        result = described_class.new(account).set_active!(false, actor_user_id: actor.id)
+      end.to have_enqueued_job(Captain::WorkspaceHandoffPendingJob).with(account.id, actor.id).on_queue('default')
 
-      second = described_class.new(account.reload).set_active!(false)
-      expect(second[:active]).to be(false)
-      expect(second[:transition][:action]).to eq('disabled')
-      expect(second[:transition][:transferred_conversations_count]).to eq(0)
-      expect(second[:transition][:steps][1]).to eq(key: 'transfer_conversations', status: 'completed', count: 0)
+      expect(account.reload.captain_ai_enabled?).to be(false)
+      expect(pending.reload).to be_pending
+      expect(result).to include(active: false, routing_ai_enabled: false, agents_count: 1)
+      expect(result[:transition]).to include(action: 'disabled', transferred_conversations_count: nil, active_channels_count: 1)
+      expect(result.dig(:transition, :steps)).to include(key: 'transfer_conversations', status: 'queued')
     end
 
     it 'leaves existing open operator conversations untouched on enable and reports zero transferred' do
@@ -226,33 +185,16 @@ RSpec.describe Captain::WorkspaceSummary do
       )
     end
 
-    it 'skips orphaned, deleting-inbox, and failing pending conversations while handing off valid ones' do
+    it 'queues no handoff when an enclosing transaction rolls back' do
       booking_agent
-      inbox = create(:inbox, account: account)
-      deleting_inbox = create(:inbox, account: account)
-      valid_pending = create(:conversation, account: account, inbox: inbox, status: :pending)
-      orphaned_pending = create(:conversation, account: account, inbox: inbox, status: :pending)
-      deleting_pending = create(:conversation, account: account, inbox: deleting_inbox, status: :pending)
-      failing_pending = create(:conversation, account: account, inbox: inbox, status: :pending)
+      expect do
+        account.transaction(requires_new: true) do
+          described_class.new(account).set_active!(false)
+          raise ActiveRecord::Rollback
+        end
+      end.not_to have_enqueued_job(Captain::WorkspaceHandoffPendingJob)
 
-      orphaned_pending.update_columns(contact_inbox_id: nil) # rubocop:disable Rails/SkipsModelValidations
-      deleting_inbox.update_columns(deleting_at: Time.current) # rubocop:disable Rails/SkipsModelValidations
-
-      failing_service = instance_double(Captain::Conversation::ControlService)
-      allow(failing_service).to receive(:handoff!).and_raise(ActiveRecord::RecordInvalid, failing_pending)
-      allow(Captain::Conversation::ControlService).to receive(:new).and_call_original
-      allow(Captain::Conversation::ControlService).to receive(:new).with(failing_pending, anything).and_return(failing_service)
-      allow(Rails.logger).to receive(:warn)
-
-      result = described_class.new(account).set_active!(false)
-
-      expect(result[:active]).to be(false)
-      expect(result[:transition][:transferred_conversations_count]).to eq(1)
-      expect(valid_pending.reload.status).to eq('open')
-      expect(orphaned_pending.reload.status).to eq('pending')
-      expect(deleting_pending.reload.status).to eq('pending')
-      expect(failing_pending.reload.status).to eq('pending')
-      expect(Rails.logger).to have_received(:warn).with(/conversation=#{failing_pending.id}/)
+      expect(account.reload.captain_ai_enabled?).to be(true)
     end
   end
 end

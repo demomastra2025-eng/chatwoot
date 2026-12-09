@@ -16,6 +16,7 @@ import CrmPipelinesAPI from 'dashboard/api/crm/pipelines';
 import { buildNextDealListFilterState } from 'dashboard/routes/dashboard/crm/helpers/dealListFilterQuery';
 import DsChartFrame from 'dashboard/components-next/ds/DsChartFrame.vue';
 import SelectMenu from 'dashboard/components-next/selectmenu/SelectMenu.vue';
+import ReportPeriodToolbar from './components/ReportPeriodToolbar.vue';
 import SalesReports from './SalesReports.vue';
 
 const mockFeatures = { list: [] };
@@ -270,6 +271,36 @@ describe('SalesReports (Screen 2 — Продажи и реклама 2.0)', () 
         ).toBe(true);
       })
     );
+  });
+
+  it('fetches both periods in one end-to-end request on mount and on a period change', async () => {
+    ReportsAPI.getEndToEnd.mockResolvedValue({
+      data: {
+        summary: { leads_count: 70 },
+        comparison: { summary: { leads_count: 37 } },
+      },
+    });
+
+    const wrapper = mountSales('en');
+    await flushPromises();
+
+    expect(ReportsAPI.getEndToEnd).toHaveBeenCalledTimes(1);
+    expect(ReportsAPI.getEndToEnd).toHaveBeenCalledWith({
+      from_date: expect.any(String),
+      to_date: expect.any(String),
+      previous_from_date: expect.any(String),
+      previous_to_date: expect.any(String),
+    });
+    expect(wrapper.text()).toContain('Previous period: 37');
+
+    wrapper.getComponent(ReportPeriodToolbar).vm.$emit('update:preset', '7d');
+    await flushPromises();
+
+    expect(ReportsAPI.getEndToEnd).toHaveBeenCalledTimes(2);
+    expect(ReportsAPI.getEndToEnd.mock.calls[1][0].from_date).not.toBe(
+      ReportsAPI.getEndToEnd.mock.calls[0][0].from_date
+    );
+    wrapper.unmount();
   });
 
   it('keeps the available table modes stable while the initial data is pending', async () => {

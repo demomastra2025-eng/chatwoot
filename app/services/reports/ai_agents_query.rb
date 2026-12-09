@@ -13,21 +13,22 @@ class Reports::AiAgentsQuery
     values = params.to_h.symbolize_keys
     @date_range = Reports::DateRange.new(account: account, params: values)
     @assistant_id = resolve_assistant_id(values[:assistant_id])
+    @include_benefit = ActiveModel::Type::Boolean.new.cast(values[:include_benefit])
   end
 
   def perform
     rows = Reports::AiAgentEventsQuery.new(account: account, date_range: date_range, assistant_id: assistant_id).perform
     metrics, reasons = rows.partition { |row| row[:kind] == 'metric' }.map { |group| group.pluck(:data) }
-    {
-      totals: metric_values(metrics.find { |row| row[:row_type] == 'total' }),
-      series: daily_series(metrics),
-      agents: available_agents,
-      agent_breakdown: agent_breakdown(metrics),
-      reasons: reasons.sort_by { |row| [-row[:count], row[:type], row[:assistant_id], row[:reason_id]] },
-      coordination: Reports::AiAgentTransfersQuery.new(account: account, date_range: date_range,
-                                                        assistant_id: assistant_id).perform,
-      availability: unavailable_metrics
-    }
+    payload = base_payload(metrics, reasons)
+    @include_benefit ? payload.merge(benefit: ai_benefit) : payload
+  end
+
+  def ai_benefit
+    range = Reports::EndToEnd::PeriodRange.new(
+      account: account,
+      params: { from_date: date_range.from_date.iso8601, to_date: date_range.to_date.iso8601, assistant_id: assistant_id }
+    )
+    Reports::EndToEnd::AiBenefitQuery.new(account: account, period_range: range).perform
   end
 
   def meta
@@ -36,11 +37,23 @@ class Reports::AiAgentsQuery
 
   private
 
+  def base_payload(metrics, reasons)
+    {
+      totals: metric_values(metrics.find { |row| row[:row_type] == 'total' }),
+      series: daily_series(metrics),
+      agents: available_agents,
+      agent_breakdown: agent_breakdown(metrics),
+      reasons: reasons.sort_by { |row| [-row[:count], row[:type], row[:assistant_id], row[:reason_id]] },
+      coordination: Reports::AiAgentTransfersQuery.new(account: account, date_range: date_range, assistant_id: assistant_id).perform,
+      availability: unavailable_metrics
+    }
+  end
+
   def resolve_assistant_id(value)
     return if value.nil? || value.to_s.blank?
 
     id = value.to_s.to_i if value.to_s.match?(/\A[1-9]\d*\z/)
-    return id if id && id <= MAX_ASSISTANT_ID && Captain::Assistant.where(account_id: account.id, id: id).exists?
+    return id if id && id <= MAX_ASSISTANT_ID && Captain::Assistant.exists?(account_id: account.id, id: id)
 
     raise InvalidAssistantFilter, 'assistant_id must identify an assistant in this account'
   end

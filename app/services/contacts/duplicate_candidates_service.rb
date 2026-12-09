@@ -58,6 +58,9 @@ class Contacts::DuplicateCandidatesService
     ignored_pairs = load_ignored_conflict_pairs(contact_ids)
     open_conflicts = load_open_conflicts_by_pair(contact_ids)
     counts = preload_relation_counts(contact_ids)
+    @deal_ids = Crm::DealContact.where(account_id: account.id, contact_id: contact_ids)
+                                .pluck(:contact_id, :deal_id).group_by(&:first)
+                                .transform_values { |rows| rows.map(&:last) }
 
     build_duplicate_items(pairs, contacts_by_id, ignored_pairs, open_conflicts, counts)
   end
@@ -99,8 +102,14 @@ class Contacts::DuplicateCandidatesService
   def collect_candidate_pairs
     raw_pairs = Set.new
     add_group_pairs(raw_pairs, iin_candidate_groups)
+    add_group_pairs(raw_pairs, exact_field_candidate_groups(:phone_number))
+    add_direct_pairs(raw_pairs, secondary_phone_owner_pairs)
+    add_group_pairs(raw_pairs, exact_field_candidate_groups(:email))
+    add_group_pairs(raw_pairs, full_name_candidate_groups(:birth_date))
+    add_group_pairs(raw_pairs, full_name_candidate_groups(:patient_code))
     add_direct_pairs(raw_pairs, conflict_and_shared_phone_pairs)
     add_group_pairs(raw_pairs, full_name_candidate_groups)
+    add_group_pairs(raw_pairs, exact_field_candidate_groups(:name))
     raw_pairs.to_a.first(MAX_PAIRS * 3)
   end
 
@@ -130,7 +139,7 @@ class Contacts::DuplicateCandidatesService
   end
 
   def conflict_and_shared_phone_pairs
-    open_conflict_pairs + shared_phone_owner_pairs + secondary_phone_owner_pairs
+    open_conflict_pairs + shared_phone_owner_pairs
   end
 
   def open_conflict_pairs
@@ -156,13 +165,29 @@ class Contacts::DuplicateCandidatesService
     ActiveRecord::Base.connection.select_rows(query)
   end
 
-  def full_name_candidate_groups
-    account.contacts
-           .where("LENGTH(#{FIRST_NAME_SQL_EXPR}) >= 2 AND LENGTH(#{LAST_NAME_SQL_EXPR}) >= 2")
-           .group(Arel.sql("LEAST(#{FIRST_NAME_SQL_EXPR}, #{LAST_NAME_SQL_EXPR}), GREATEST(#{FIRST_NAME_SQL_EXPR}, #{LAST_NAME_SQL_EXPR})"))
+  def exact_field_candidate_groups(field)
+    expression = field == :phone_number ? field : Arel.sql("LOWER(TRIM(#{field}))")
+    account.contacts.where.not(field => [nil, '']).group(expression)
            .having('COUNT(*) BETWEEN 2 AND ?', MAX_NAME_GROUP_SIZE)
-           .limit(MAX_PAIRS)
-           .pluck(Arel.sql('ARRAY_AGG(id ORDER BY id)'))
+           .limit(MAX_PAIRS).pluck(Arel.sql('ARRAY_AGG(id ORDER BY id)'))
+  end
+
+  def full_name_candidate_groups(identity_field = nil)
+    scope = account.contacts
+    if identity_field
+      expression = if identity_field == :birth_date
+                     "COALESCE(NULLIF(custom_attributes ->> 'birth_date', ''), NULLIF(custom_attributes ->> 'medelement_birth_date', ''))"
+                   else
+                     "NULLIF(custom_attributes ->> 'medelement_patient_code', '')"
+                   end
+      scope = scope.where("#{expression} IS NOT NULL").group(Arel.sql(expression))
+    end
+    scope
+      .where("LENGTH(#{FIRST_NAME_SQL_EXPR}) >= 2 AND LENGTH(#{LAST_NAME_SQL_EXPR}) >= 2")
+      .group(Arel.sql("LEAST(#{FIRST_NAME_SQL_EXPR}, #{LAST_NAME_SQL_EXPR}), GREATEST(#{FIRST_NAME_SQL_EXPR}, #{LAST_NAME_SQL_EXPR})"))
+      .having('COUNT(*) BETWEEN 2 AND ?', MAX_NAME_GROUP_SIZE)
+      .limit(MAX_PAIRS)
+      .pluck(Arel.sql('ARRAY_AGG(id ORDER BY id)'))
   end
 
   def build_duplicate_items(pairs, contacts_by_id, ignored_pairs, open_conflicts, counts)
@@ -172,9 +197,8 @@ class Contacts::DuplicateCandidatesService
       next unless item
 
       items << item
-      break if items.size >= MAX_PAIRS
     end
-    items
+    items.sort_by { |item| [-item[:confidence_score], item[:id]] }.first(MAX_PAIRS)
   end
 
   def build_pair_item(first, second, ignored_pairs, open_conflicts, counts)
@@ -183,11 +207,12 @@ class Contacts::DuplicateCandidatesService
     primary, conflicting = order_pair(first, second, counts)
     pair_key = [first.id, second.id].sort
     reasons = match_reasons_for(primary, conflicting, open_conflicts[pair_key])
-    return if reasons.empty?
+    return if reasons.empty? && normalized_name(first.name) != normalized_name(second.name)
 
     {
       id: "#{primary.id}:#{conflicting.id}",
       match_reasons: reasons,
+      **confidence_for(primary, conflicting),
       conflict_id: open_conflicts[pair_key],
       primary_contact: serialize_contact(primary, counts),
       conflicting_contact: serialize_contact(conflicting, counts)
@@ -198,9 +223,22 @@ class Contacts::DuplicateCandidatesService
     return false if first.blank? || second.blank?
     return false if ignored_pairs.include?([first.id, second.id].sort)
     return false if dismissed_in_attributes?(first, second.id) || dismissed_in_attributes?(second, first.id)
-    return false unless Contacts::PatientIdentityMergeGuard.same_person_cards?(first, second)
 
-    Contacts::PatientIdentityMergeGuard.explicit_merge_allowed?(base_contact: first, mergee_contact: second)
+    !hard_identity_conflict?(first, second) &&
+      Contacts::PatientIdentityMergeGuard.explicit_merge_allowed?(base_contact: first, mergee_contact: second)
+  end
+
+  def hard_identity_conflict?(first, second)
+    identities = [first, second].map { |contact| extract_iin(contact) }
+    birth_dates = [first, second].map { |contact| normalized_birth_date_for(contact) }
+    identities.compact_blank.uniq.size > 1 || birth_dates.compact_blank.uniq.size > 1
+  end
+
+  def normalized_birth_date_for(contact)
+    value = birth_date_for(contact)
+    Date.parse(value.to_s).iso8601 if value.present?
+  rescue ArgumentError
+    nil
   end
 
   def dismissed_in_attributes?(contact, other_id)
@@ -223,11 +261,51 @@ class Contacts::DuplicateCandidatesService
 
   def match_reasons_for(first, second, conflict_id)
     reasons = []
+    reasons << 'same_email' if same_email?(first, second)
     reasons << 'same_iin' if same_iin?(first, second)
     reasons << 'shared_phone' if conflict_id.present? || shares_phone?(first, second)
     reasons << 'same_full_name' if same_full_name?(first, second)
     reasons << 'same_birth_date' if same_birth_date?(first, second)
     reasons
+  end
+
+  def confidence_for(first, second)
+    score, reason = confidence_signal_for(first, second)
+    tier = case score
+           when 95..100 then 'exact'
+           when 70..94 then 'likely'
+           else 'review'
+           end
+    { confidence_score: score, confidence_tier: tier, primary_match_reason: reason }
+  end
+
+  def confidence_signal_for(first, second)
+    full_name = same_full_name?(first, second)
+    signals = [
+      [99, 'same_iin', same_iin?(first, second)],
+      [98, 'shared_phone', all_phones_for(first).intersect?(all_phones_for(second))],
+      [98, 'same_email', same_email?(first, second)],
+      [95, 'name_birth_date', full_name && same_birth_date?(first, second)],
+      [92, 'name_patient_code', full_name && same_patient_code?(first, second)],
+      [80, 'same_full_name', full_name && full_display_name(first).split.size >= 3],
+      [75, 'name_company', full_name && shared_company_or_deal?(first, second)],
+      [50, 'short_name', true]
+    ]
+    signals.find(&:last).first(2)
+  end
+
+  def same_email?(first, second)
+    first.email.present? && first.email.strip.casecmp?(second.email.to_s.strip)
+  end
+
+  def shared_company_or_deal?(first, second)
+    (first.company_id.present? && first.company_id == second.company_id) ||
+      Array(@deal_ids&.[](first.id)).intersect?(Array(@deal_ids&.[](second.id)))
+  end
+
+  def same_patient_code?(first, second)
+    code = first.custom_attributes.to_h['medelement_patient_code']
+    code.present? && code == second.custom_attributes.to_h['medelement_patient_code']
   end
 
   def same_iin?(first, second)
@@ -262,7 +340,7 @@ class Contacts::DuplicateCandidatesService
   def same_full_name?(first, second)
     first_parts = extract_names(first)
     second_parts = extract_names(second)
-    return false if first_parts.any?(&:blank?) || second_parts.any?(&:blank?)
+    return false if first_parts.size < 2 || second_parts.size < 2 || first_parts.any?(&:blank?) || second_parts.any?(&:blank?)
 
     first_parts.sort == second_parts.sort
   end
@@ -271,11 +349,9 @@ class Contacts::DuplicateCandidatesService
     attrs = contact.custom_attributes.to_h
     first = attrs['medelement_first_name'].presence || contact.name.to_s.strip.presence
     last = attrs['medelement_last_name'].presence || contact.last_name.to_s.strip.presence
-    if last.blank? && first.present?
-      tokens = first.split(/\s+/).compact_blank
-      return tokens.map { |t| normalized_name(t) } if tokens.size == 2
-    end
-    [normalized_name(first), normalized_name(last)]
+    [first, last, contact.middle_name].compact_blank
+                                      .flat_map { |part| part.split(/\s+/) }
+                                      .map { |part| normalized_name(part) }
   end
 
   def normalized_name(value)

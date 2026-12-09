@@ -36,26 +36,23 @@ class Captain::WorkspaceSummary
 
   # Switches every internal role of the workspace at once: the clinic has one AI agent, so a
   # partial state (some roles on, some off) never exists after this call. Turning off also
-  # hands every pending (AI) conversation of the account over to operators.
-  def set_active!(active)
+  # queues the handoff of pending conversations to operators.
+  def set_active!(active, actor_user_id: nil)
     target = ActiveModel::Type::Boolean.new.cast(active) == true
     @account.with_lock do
       @account.reload
       # One statement for every role: a legacy row with an invalid config must not keep the switch half-way.
-      Captain::Assistant.where(id: agents.map(&:id)).update_all(active: target, updated_at: Time.current) # rubocop:disable Rails/SkipsModelValidations
+      @account.captain_assistants.external_agent.update_all(active: target, updated_at: Time.current) # rubocop:disable Rails/SkipsModelValidations
       Captain::AccountSettings.new(@account).sync_ai_enabled!(target)
     end
-    transferred_count = target ? 0 : handoff_pending_conversations!
+    Captain::WorkspaceHandoffPendingJob.perform_later(@account.id, actor_user_id) unless target
     @account.update_cache_key(Inbox.name.underscore) unless Current.suppress_runtime_events
     @agents = nil
-    channels_count = active_channels_count
-    reply_mode = @account.captain_reply_time_mode
     value.merge(
       transition: build_transition(
         target: target,
-        transferred_count: transferred_count,
-        channels_count: channels_count,
-        reply_mode: reply_mode
+        channels_count: active_channels_count,
+        reply_mode: @account.captain_reply_time_mode
       )
     )
   end
@@ -70,37 +67,6 @@ class Captain::WorkspaceSummary
     agents.map(&:id)
   end
 
-  def handoff_pending_conversations!
-    transferred = 0
-    handoff_pending_scope.find_each(batch_size: 100) do |conversation|
-      transferred += 1 if handoff_conversation(conversation)
-    end
-    transferred
-  end
-
-  def handoff_pending_scope
-    @account.conversations
-            .pending
-            .joins(:inbox, :contact_inbox, :contact)
-            .where(inboxes: { deleting_at: nil })
-            .includes(:account, :inbox, :communication_thread, :contact, :contact_inbox)
-  end
-
-  def handoff_conversation(conversation)
-    result = conversation.bot_handoff!(
-      actor: nil,
-      source: 'system',
-      audit: { metadata: { trigger: 'workspace_ai_disabled' } }
-    )
-    result == :applied || conversation.saved_change_to_status == %w[pending open]
-  rescue StandardError => e
-    Rails.logger.warn(
-      "[Captain::WorkspaceSummary] Skipped pending conversation=#{conversation.id} " \
-      "account=#{@account.id} during handoff: #{e.class}: #{e.message}"
-    )
-    false
-  end
-
   def active_channels_count
     scope = CaptainInbox.joins(:inbox).where(inboxes: { account_id: @account.id, deleting_at: nil })
     text_scope = scope.where.not(inboxes: { channel_type: CaptainInbox::VOICE_CHANNEL_TYPE }).where(ai_enabled: true)
@@ -111,22 +77,21 @@ class Captain::WorkspaceSummary
     text_scope.or(voice_scope).count
   end
 
-  def build_transition(target:, transferred_count:, channels_count:, reply_mode:)
+  def build_transition(target:, channels_count:, reply_mode:)
     {
       action: target ? 'enabled' : 'disabled',
-      transferred_conversations_count: transferred_count,
+      transferred_conversations_count: target ? 0 : nil,
       active_channels_count: channels_count,
       reply_time_mode: reply_mode,
       steps: transition_steps(
         target: target,
-        transferred_count: transferred_count,
         channels_count: channels_count,
         reply_mode: reply_mode
       )
     }
   end
 
-  def transition_steps(target:, transferred_count:, channels_count:, reply_mode:)
+  def transition_steps(target:, channels_count:, reply_mode:)
     if target
       [
         { key: 'check_channels', status: 'completed', count: channels_count, reply_time_mode: reply_mode },
@@ -137,7 +102,7 @@ class Captain::WorkspaceSummary
     else
       [
         { key: 'stop_agent', status: 'completed' },
-        { key: 'transfer_conversations', status: 'completed', count: transferred_count },
+        { key: 'transfer_conversations', status: 'queued' },
         { key: 'handoff_channels', status: 'completed', count: channels_count },
         { key: 'agent_disabled', status: 'completed' }
       ]

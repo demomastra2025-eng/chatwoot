@@ -369,6 +369,7 @@ const loadSettings = async () => {
   ]);
   if (String(accountId.value) !== requestAccountId) return;
   fetchPipelineLeadForms();
+  stageDraftBaseline.value = '';
   await syncSelectedPipelineRoute();
   syncSelectedPipelineState();
 };

@@ -97,6 +97,21 @@ class Api::V2::Accounts::ReportsController < Api::V1::Accounts::BaseController
 
   private
 
+  def render_end_to_end_report(force_csv:)
+    query = Reports::EndToEndQuery.new(account: Current.account, params: end_to_end_report_params)
+    return send_end_to_end_csv(query) if end_to_end_csv_request?(force_csv)
+
+    render json: query.with_sales_comparison(previous_from_date: params[:previous_from_date], previous_to_date: params[:previous_to_date])
+  rescue ActiveRecord::QueryCanceled => e
+    log_handled_error(e)
+    message = I18n.t('errors.reports.timeout', default: 'Report query timed out. Try a shorter date range.')
+    render json: { error: 'report_timeout', message: message }, status: :service_unavailable
+  rescue Reports::AiAgentsQuery::InvalidAssistantFilter => e
+    render json: { code: 'INVALID_REPORT_AGENT', error: e.message }, status: :unprocessable_content
+  rescue ArgumentError => e
+    render json: { code: 'INVALID_REPORT_RANGE', error: e.message }, status: :unprocessable_content
+  end
+
   def generate_csv(filename, template)
     response.headers['Content-Type'] = 'text/csv'
     response.headers['Content-Disposition'] = "attachment; filename=#{filename}.csv"

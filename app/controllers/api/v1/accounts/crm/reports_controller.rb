@@ -127,7 +127,7 @@ class Api::V1::Accounts::Crm::ReportsController < Api::V1::Accounts::Crm::BaseCo
   end
 
   def deal_report_params
-    params.permit(:since, :until, :group_by, :currency, :pipeline_id)
+    params.permit(:since, :until, :group_by, :currency, :pipeline_id, :inbox_id, :timezone)
   end
 
   def manager_effectiveness_report_params

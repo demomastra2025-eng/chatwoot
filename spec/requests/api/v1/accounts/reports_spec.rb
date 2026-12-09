@@ -74,4 +74,56 @@ RSpec.describe 'Account Calls and Leads Reports API', type: :request do
 
     expect(response).to have_http_status(:unauthorized)
   end
+
+  it 'filters V1 calls by inbox_id, includes conversation_display_id, and rejects non-scalar inbox_id' do
+    inbox_a = create(:inbox, account: account, name: 'SIP Line A')
+    inbox_b = create(:inbox, account: account, name: 'SIP Line B')
+    started_at = Time.iso8601('2026-03-29T10:00:00Z')
+    conv_a = create(:conversation, account: account, inbox: inbox_a)
+    bind_a = create(:telephony_number_binding, account: account, inbox: inbox_a)
+    bind_b = create(:telephony_number_binding, account: account, inbox: inbox_b)
+    create(:telephony_call_session, account: account, inbox: inbox_a, number_binding: bind_a, conversation: conv_a,
+                                    direction: 'inbound', status: 'completed', started_at: started_at, created_at: started_at,
+                                    answered_at: started_at + 4.seconds, ended_at: started_at + 34.seconds, duration_seconds: 30)
+    create(:telephony_call_session, account: account, inbox: inbox_b, number_binding: bind_b, created_at: started_at + 5.minutes,
+                                    direction: 'inbound', status: 'no_answer', started_at: started_at + 5.minutes)
+
+    get calls_path, params: date_params.merge(inbox_id: inbox_a.id), headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig('payload', 'summary', 'logical_call_count')).to eq(1)
+    expect(response.parsed_body.dig('payload', 'diagnostics', 'summary', 'missed_calls_count')).to eq(0)
+    expect(response.parsed_body.dig('payload', 'rows', 0, 'conversation_display_id')).to eq(conv_a.display_id)
+
+    get calls_path, params: date_params.merge(inbox_id: [inbox_a.id]), headers: headers
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body['code']).to eq('INVALID_REPORT_RANGE')
+  end
+
+  it 'filters V1 daily_response by inbox_id and rejects non-scalar inbox_id' do
+    inbox_a = create(:inbox, account: account, name: 'WA Line A')
+    inbox_b = create(:inbox, account: account, name: 'IG Line B')
+    contact = create(:contact, account: account)
+    started_at = Time.iso8601('2026-03-29T10:00:00Z')
+    conv_a = nil
+    travel_to(started_at) do
+      conv_a = create(:conversation, account: account, inbox: inbox_a, contact: contact)
+      create(:conversation, account: account, inbox: inbox_b, contact: contact)
+    end
+    ReportingEvent.create!(
+      account: account, inbox: inbox_a, conversation: conv_a, name: 'first_response',
+      value: 90, event_start_time: started_at, event_end_time: started_at + 90.seconds,
+      created_at: started_at + 90.seconds, updated_at: started_at + 90.seconds
+    )
+
+    daily_path = "/api/v1/accounts/#{account.id}/reports/daily_response"
+    get daily_path, params: date_params.merge(inbox_id: inbox_a.id), headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'summary')).to include('total' => 1, 'answered' => 1)
+
+    get daily_path, params: date_params.merge(inbox_id: inbox_b.id), headers: headers, as: :json
+    expect(response.parsed_body.dig('payload', 'summary')).to include('total' => 1, 'answered' => 0)
+
+    get daily_path, params: date_params.merge(inbox_id: [inbox_a.id]), headers: headers
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body['code']).to eq('INVALID_REPORT_RANGE')
+  end
 end

@@ -4360,6 +4360,7 @@
         "STEPS": {
           "STOP_AGENT": "Stopping AI agent",
           "TRANSFER_CONVERSATIONS": "Transferring active conversations from AI to Open",
+          "TRANSFER_QUEUED": "Conversations are queued for handoff",
           "TRANSFER_ZERO": "No active conversations in AI status",
           "TRANSFER_ONE": "Transferred {count} conversation",
           "TRANSFER_FEW": "Transferred {count} conversations",

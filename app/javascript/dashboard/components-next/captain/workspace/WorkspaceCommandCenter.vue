@@ -86,9 +86,12 @@ const formatStep = step => {
         key: step.key,
         status: step.status,
         title: t('CAPTAIN.WORKSPACE.COMMAND.STEPS.TRANSFER_CONVERSATIONS'),
-        detail: t(`CAPTAIN.WORKSPACE.COMMAND.STEPS.TRANSFER_${suffix}`, {
-          count,
-        }),
+        detail:
+          step.status === 'queued'
+            ? t('CAPTAIN.WORKSPACE.COMMAND.STEPS.TRANSFER_QUEUED')
+            : t(`CAPTAIN.WORKSPACE.COMMAND.STEPS.TRANSFER_${suffix}`, {
+                count,
+              }),
       };
     case 'handoff_channels':
       return {
@@ -307,6 +310,11 @@ const handlePowerClick = () => {
             <span
               v-if="step.status === 'running'"
               class="i-lucide-loader-2 mt-0.5 size-4 shrink-0 animate-spin text-n-blue-10"
+              aria-hidden="true"
+            />
+            <span
+              v-else-if="step.status === 'queued'"
+              class="i-lucide-clock mt-0.5 size-4 shrink-0 text-n-slate-11"
               aria-hidden="true"
             />
             <span

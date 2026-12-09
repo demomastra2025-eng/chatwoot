@@ -1,9 +1,7 @@
 module Api::V1::Accounts::Crm::Concerns::DealsIndexFiltering
   private
 
-  def deal_preloads
-    self.class::DEAL_PRELOADS
-  end
+  def deal_preloads = self.class::DEAL_PRELOADS
 
   def visible_board_deals(scope)
     active_pipeline_ids = Current.account.crm_pipelines.active.select(:id)
@@ -36,7 +34,8 @@ module Api::V1::Accounts::Crm::Concerns::DealsIndexFiltering
   def filter_by_exact(scope, field_name)
     return scope if params[field_name].blank?
 
-    scope.where(field_name => params[field_name])
+    value = field_name == :owner_id && params[field_name].to_s == 'none' ? nil : params[field_name]
+    scope.where(field_name => value)
   end
 
   def filter_by_created_range(scope)
@@ -110,7 +109,7 @@ module Api::V1::Accounts::Crm::Concerns::DealsIndexFiltering
   def open_task_deal_ids
     policy_scope(::Crm::Task).kept
                              .joins(:status)
-                             .where(crm_task_statuses: { category: %w[open in_progress] })
+                             .where(crm_task_statuses: { account_id: Current.account.id, category: %w[open in_progress] })
                              .where.not(deal_id: nil)
                              .select(:deal_id)
   end
